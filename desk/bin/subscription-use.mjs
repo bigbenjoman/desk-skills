@@ -7,8 +7,8 @@
 // folder, and to the login whose folder it was read from. Reading every transcript takes seconds, so
 // cost-cache.mjs reads this in the background and keeps it in use.json; desk-q only reads that file.
 import { readFileSync, statSync } from 'node:fs';
-import { dirname } from 'node:path';
-import { transcripts, requestOf, requestUsd } from './cache-report.mjs';
+import { basename, dirname, relative, sep } from 'node:path';
+import { callerOf, textOf, transcripts, requestOf, requestUsd, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { codexLogins, logText, rolloutLogs } from './codex-usage.mjs';
 import { configuredRepos, repoDirs, subscriptionsPath } from './desk-env.mjs';
@@ -35,9 +35,18 @@ export function monthWindow(now) {
 
 const lines = (text) => String(text).split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
 
+// The session a transcript under a projects folder belongs to: <project>/<id>.jsonl is session <id>,
+// and a subagent's transcript under <project>/<id>/ is its session's too.
+export function sessionOfFile(projects, file) {
+  const parts = relative(projects, file).split(sep);
+  return parts.length === 2 ? basename(parts[1], '.jsonl') : parts[1] ?? null;
+}
+
 // Each Claude request in the window across `dirs` ([{ dir: <login folder>, projects }]), counted once by
-// request id, keeping its largest output: -> [{ login, cwd, r }]
-export function claudeRequests(dirs, { from, to }) {
+// request id, keeping its largest output: -> [{ login, cwd, r, session, caller }]. `caller` is
+// cache-report.mjs callerOf's, read from a session's own transcript (`worktrees` the folders workers
+// run in), and null on a subagent's transcript, whose session's caller is its own.
+export function claudeRequests(dirs, { from, to }, worktrees = []) {
   const seen = new Map();
   for (const { dir, projects } of dirs) {
     for (const file of transcripts(projects)) {
@@ -46,17 +55,38 @@ export function claudeRequests(dirs, { from, to }) {
       try { text = readFileSync(file, 'utf8'); } catch { continue; }
       const all = lines(text);
       const fileCwd = all.find((d) => d.cwd)?.cwd ?? '';
+      const session = sessionOfFile(projects, file);
+      const own = relative(projects, file).split(sep).length === 2;
+      const main = all.filter((d) => !d.isSidechain);
+      const first = main.find((d) => d.type === 'user' && textOf(d.message?.content));
+      const caller = own ? callerOf({ prompt: textOf(first?.message?.content), cwd: fileCwd, entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees) : null;
       for (const d of all) {
         const r = requestOf(d);
         if (!r || !(r.at >= from && r.at < to)) continue;
         const key = r.id ?? `${file}:${seen.size}`;
         const had = seen.get(key);
         if (had) had.r.output = Math.max(had.r.output, r.output);
-        else seen.set(key, { login: dir, cwd: d.cwd ?? fileCwd, r });
+        else seen.set(key, { login: dir, cwd: d.cwd ?? fileCwd, r, session, caller });
       }
     }
   }
   return [...seen.values()];
+}
+
+// The tokens of requests `reqs` (claudeRequests') by session: { <session>: { slug, caller, input, output,
+// cache_read, cache_write } }, each session's repo the one its first request's folder is in, and its
+// caller its own transcript's (`other` where only a subagent's was read). The usage ledger reconciles
+// its lines against it (usage-ledger.mjs reconcile).
+export function sessionTokens(reqs, places) {
+  const out = {};
+  for (const { cwd, r, session, caller } of reqs) {
+    if (!session) continue;
+    const s = (out[session] ??= { slug: repoOfCwd(cwd, places), caller: null, input: 0, output: 0, cache_read: 0, cache_write: 0 });
+    if (caller) s.caller = caller;
+    s.input += r.uncached; s.output += r.output; s.cache_read += r.read; s.cache_write += r.w1h + r.w5m;
+  }
+  for (const s of Object.values(out)) s.caller ??= 'other';
+  return out;
 }
 
 // One Codex session log's use in the window, from the running total each token_count event carries:
@@ -92,12 +122,13 @@ export function codexUseDirs(subs = readSubscriptions(subscriptionsPath())) {
 }
 
 // This month's use.  -> { v, at, period: { year, month }, repos: { <slug>: { claude, codex } },
-//   logins: [{ tool, dir, usd, repos: [slug] }], other: { claude, codex }, unpriced: { claude, codex } }
+//   logins: [{ tool, dir, usd, repos: [slug] }], other: { claude, codex }, unpriced: { claude, codex },
+//   sessions: sessionTokens' Claude tokens by session }
 // `other` is use in no configured repo; `unpriced` counts requests or turns on a model with no price.
 export function readUse({ now = Date.now(), places = repoPlaces(), claudeDirs = projectsDirs().map((projects) => ({ dir: dirname(projects), projects })),
-  codexDirs = codexUseDirs() } = {}) {
+  codexDirs = codexUseDirs(), worktrees = (() => { try { return worktreeDirs(); } catch { return []; } })() } = {}) {
   const w = monthWindow(now);
-  const out = { v: 1, at: now, period: { year: w.year, month: w.month }, repos: {}, logins: [], other: { claude: 0, codex: 0 }, unpriced: { claude: 0, codex: 0 } };
+  const out = { v: 1, at: now, period: { year: w.year, month: w.month }, repos: {}, logins: [], other: { claude: 0, codex: 0 }, unpriced: { claude: 0, codex: 0 }, sessions: {} };
   const logins = new Map();
   const add = (tool, dir, cwd, usd) => {
     const slug = repoOfCwd(cwd, places);
@@ -108,7 +139,9 @@ export function readUse({ now = Date.now(), places = repoPlaces(), claudeDirs = 
     l.usd += usd;
     if (slug) l.repos.add(slug);
   };
-  for (const { login, cwd, r } of claudeRequests(claudeDirs, w)) {
+  const reqs = claudeRequests(claudeDirs, w, worktrees);
+  out.sessions = sessionTokens(reqs, places);
+  for (const { login, cwd, r } of reqs) {
     const usd = requestUsd(r);
     if (!usd) { out.unpriced.claude += 1; continue; }
     add('claude', login, cwd, usd.total);

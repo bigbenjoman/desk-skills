@@ -107,6 +107,9 @@ export const EVENTS = Object.freeze({
   // session or shell). A step that could not be read whole is complete false, its figures what was read
   // (null for none), never 0; approx marks a figure that is an attribution, not a reading.
   ask_tokens: { scope: 'ticket', data: { ask: 'string', step: 'tokenStep', source: 'string', input: 'int?', output: 'int?', cache_read: 'int?', cache_write: 'int?', usd: 'usd?', complete: 'bool', approx: 'bool?' } },
+  // One ended worker session's usage line (usage-ledger.mjs sessionLine): `run` names the session's run
+  // (its session id and start time), and the rest of the line rides beside `tokens`, its tokens by type.
+  session_usage: { scope: 'ticket', data: { run: 'string', session: 'string?', tokens: 'object?' } },
   // fields: the done fields written with it (queue-ledger.mjs DONE_FIELDS), laid on as a legacy_set's are.
   finished: { scope: 'ticket', data: { pr: 'int?', fields: 'object?' } },
   failed: { scope: 'ticket', data: { subtype: 'string' } },
@@ -122,10 +125,10 @@ export const EVENTS = Object.freeze({
 
 export const ASK_EVENTS = ['ask_raised', 'ask_presented', 'ask_answered', 'ask_acted', 'ask_tokens'];
 // The ticket events no queue write makes: each is appended by its own writer (the pass's auto-merge
-// lines from the merge log, a merged PR's stages, a stuck interval, an ask's steps), naming the batch
+// lines from the merge log, a merged PR's stages, a stuck interval, a session's usage, an ask's steps), naming the batch
 // that writer is in. They are history, so they never move a ticket into that batch, and queue.json
 // never owes the log one (queue-ledger.mjs).
-export const HISTORY_EVENTS = ['automerge_armed', 'automerge_disarmed', 'merge_stages', 'stuck', 'verdict_read', 'shadow_review', 'shadow_hold', ...ASK_EVENTS];
+export const HISTORY_EVENTS = ['automerge_armed', 'automerge_disarmed', 'merge_stages', 'stuck', 'verdict_read', 'shadow_review', 'shadow_hold', 'session_usage', ...ASK_EVENTS];
 const UNFINISHED = STATES.filter((s) => !FINISHED.includes(s));
 const ANY = [null, ...STATES];
 const KEEP = Symbol('unchanged');
@@ -157,6 +160,8 @@ export const TRANSITIONS = Object.freeze({
   shadow_hold: { from: ANY, to: KEEP },
   // A stuck interval opens and closes whatever the ticket's state, as a pass reads it.
   stuck: { from: ANY, to: KEEP },
+  // A session's usage line is written once the session has ended, whatever the ticket's state by then.
+  session_usage: { from: ANY, to: KEEP },
   // An ask's steps are recorded whatever the ticket's state by the time each is written.
   ...Object.fromEntries(ASK_EVENTS.map((t) => [t, { from: ANY, to: KEEP }])),
 });
@@ -279,7 +284,7 @@ function apply(state, ev) {
   switch (ev.type) {
     // merge_log is how far the log has folded the merge log for this ticket, which no seed restates.
     // Nor its asks, which are history no queue field holds.
-    case 'seeded': Object.assign(t, newTicket(ev.key), { batch: ev.batch, merge_log: t.merge_log, asks: t.asks ?? {} }); overlay(t, d.fields); break;
+    case 'seeded': Object.assign(t, newTicket(ev.key), { batch: ev.batch, merge_log: t.merge_log, asks: t.asks ?? {}, ...(t.usage ? { usage: t.usage } : {}) }); overlay(t, d.fields); break;
     case 'legacy_set': overlay(t, d.fields); break;
     case 'admitted': t.archived = false; t.park = null; break;
     case 'triaged': t.questions = [...d.questions]; break;
@@ -311,6 +316,9 @@ function apply(state, ev) {
     // t.asks: each ask's record, its steps as they were written (ask-ledger.mjs readAsks). No queue field
     // holds it, so the projection never shows it.
     case 'ask_raised': case 'ask_presented': case 'ask_answered': case 'ask_acted': case 'ask_tokens': askStep(t, ev); break;
+    // t.usage: each ended session's usage line by its run, the first kept (usage-ledger.mjs). History no
+    // queue field holds, so the projection never shows it.
+    case 'session_usage': t.usage ??= {}; t.usage[d.run] ??= { ...d, at: ev.at }; break;
     case 'finished': t.park = null; if (d.fields) overlay(t, d.fields); if (d.pr != null) t.pr = d.pr; break;
     // A ticket that leaves every batch leaves its blockers there: added again, it is held by what then holds it.
     case 'moved': t.batch = d.to; if (d.to == null) { t.holds = []; delete t.fields.held_by; } break;
