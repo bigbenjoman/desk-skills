@@ -1,0 +1,290 @@
+// The flows desk promises happen on their own (a timer, a pass step, a graduation, an alert, a reclaim,
+// an install), each with the evidence it leaves when it runs and the window that evidence must appear
+// in, and the one checker that reads them. `desk-env promises` prints the report.
+//
+// A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
+//   file      the newest modification time of `path` (a `*` in its last part matches any name)
+//   log       the time of the last line in `path` matching `pattern`: its `at`/`ts`/`time` field when
+//             the line is JSON, else the first ISO timestamp in it, else that of the nearest timed line
+//             above it (a supervisor report's `== <time>` header), else the file's mtime
+//   pr        the newest PR in `repo` matching the GitHub search `search`
+//   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion` if given
+//   needs-you the time of the last item in `path` (JSON lines) whose text matches `pattern`
+// `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
+// `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<repo-desk>` this repo's folder
+// under desk's home, `~` the home folder. A `repo` is `owner/name`, `<gh-repo>` (this repo, the
+// default) or `<home-repo>` (desk's home repo, the origin of the checkout desk installs from).
+//
+// `when` names what must hold for the flow to be owed on this machine (an unmet one reports the row
+// n/a, with why): `platform` (darwin|linux), `wsl` (true), `rows` ([[config id, value]...]),
+// `machine` ([machine profile key, value]), `perm` (a §3 key that must be yes); a value `!<v>` means
+// set and not <v>. `ticket` names the open ticket already covering a flow known to be broken: the
+// report prints it instead of adding a finding.
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { findingEntry } from './findings-log.mjs';
+
+const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+
+export const KINDS = ['file', 'log', 'pr', 'workflow', 'needs-you'];
+export const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm'];
+
+const RUN_BY_SUPERVISOR = ['batches-run-by', 'supervisor'];
+const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
+const SUPERVISOR_LOG = '<state>/supervisor.log';
+
+export const FLOWS = Object.freeze([
+  { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
+    window: '15m', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z ' }, when: SUPERVISED },
+  { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md:83',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z pass: exit' }, when: SUPERVISED },
+  { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md:65',
+    window: '1h', evidence: { kind: 'file', path: '<state>/passes.jsonl' }, when: SUPERVISED },
+  { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:88',
+    window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
+  { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:88',
+    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: (?!failed|not sent)' }, when: SUPERVISED },
+  { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md:63',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: SUPERVISED },
+  { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md:12',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^free slot: ' }, when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']] } },
+  { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md:12',
+    window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
+  { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/SKILL.md:63',
+    window: '1d', evidence: { kind: 'file', path: '<autopilot>/digest/*.md' } },
+  { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md:135',
+    window: '1h', evidence: { kind: 'file', path: '<autopilot>/maintenance/release.json' }, when: SUPERVISED },
+  { id: 'auto-release', what: 'the auto-release installs each commit the macOS lane has passed', source: 'docs/guide/development.md:135',
+    window: '2d', evidence: { kind: 'file', path: '<desk>/installed.json' }, ticket: 'DS-1429' },
+  { id: 'release-watch', what: 'the release watch judges each release the auto-release installs', source: 'docs/guide/autopilot.md:107',
+    window: '2d', evidence: { kind: 'file', path: '<autopilot>/maintenance/release-watch.json' }, ticket: 'DS-1429' },
+  { id: 'maintenance-window', what: 'the maintenance window opens each week and updates desk', source: 'docs/guide/autopilot.md:116',
+    window: '8d', evidence: { kind: 'log', path: '<autopilot>/maintenance/maintenance.log', pattern: 'window .*(opened|missed)' }, when: { rows: [['maintenance-window', '!none']] } },
+  { id: 'graduation', what: 'a new setting on for 7 days on an early computer graduates', source: 'docs/guide/shipping-changes.md:40',
+    window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
+  { id: 'update-check', what: 'the first session each day says when desk-skills has new commits', source: 'docs/guide/install.md:35',
+    window: '2d', evidence: { kind: 'file', path: '<desk>/update-check.last' } },
+  { id: 'vmmem-reclaim', what: 'the WSL page-cache reclaim runs when vmmem is 3 GiB over RSS, at most every 5 minutes', source: 'skills/desk-autopilot/references/concurrency-and-memory.md:211',
+    window: '1d', evidence: { kind: 'file', path: '<autopilot>/vmmem-reclaim.jsonl' }, when: { wsl: true, machine: ['vmmem-reclaim', 'on'] }, ticket: 'DS-1432' },
+  { id: 'macos-lane', what: 'every 6 hours main\'s head runs every suite on macOS', source: 'docs/guide/development.md:127',
+    window: '12h', evidence: { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, ticket: 'DS-1429' },
+  { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md:134',
+    window: '2d', evidence: { kind: 'workflow', workflow: 'ci-main-red.yml', repo: '<home-repo>' } },
+  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md:171',
+    window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: '<home-repo>' } },
+  { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md:177',
+    window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
+]);
+
+// '15m', '6h', '2d' as milliseconds; null for anything else.
+export function parseSpan(s) {
+  const m = /^(\d+)([mhd])$/.exec(String(s ?? '').trim());
+  return m ? Number(m[1]) * { m: MIN, h: HOUR, d: DAY }[m[2]] : null;
+}
+
+// A milliseconds span in the largest whole unit that reads it: 90s -> 1m, 26h -> 1d.
+export function spanWords(ms) {
+  if (ms == null) return '-';
+  if (ms < HOUR) return `${Math.max(0, Math.round(ms / MIN))}m`;
+  if (ms < 2 * DAY) return `${Math.round(ms / HOUR)}h`;
+  return `${Math.round(ms / DAY)}d`;
+}
+
+// Why a row is malformed, one string each; [] for a good one. The registry's own check.
+export function rowErrors(f) {
+  const out = [], ev = f?.evidence ?? {};
+  if (!/^[a-z0-9-]+$/.test(f?.id ?? '')) out.push(`id "${f?.id}" is not kebab-case`);
+  for (const k of ['what', 'source']) if (!f?.[k]) out.push(`${f?.id}: no ${k}`);
+  if (parseSpan(f?.window) == null) out.push(`${f?.id}: window "${f?.window}" is not <n>m|h|d`);
+  if (!KINDS.includes(ev.kind)) out.push(`${f?.id}: evidence kind "${ev.kind}" is not one of ${KINDS.join(', ')}`);
+  if (['file', 'log', 'needs-you'].includes(ev.kind) && !ev.path) out.push(`${f?.id}: ${ev.kind} evidence has no path`);
+  if (['log', 'needs-you'].includes(ev.kind)) { try { new RegExp(ev.pattern); } catch { out.push(`${f?.id}: pattern does not compile`); } if (!ev.pattern) out.push(`${f?.id}: ${ev.kind} evidence has no pattern`); }
+  if (ev.kind === 'pr' && !ev.search) out.push(`${f?.id}: pr evidence has no search`);
+  if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
+  if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
+  for (const k of Object.keys(f?.when ?? {})) if (!WHEN_KEYS.includes(k)) out.push(`${f?.id}: when "${k}" is not one of ${WHEN_KEYS.join(', ')}`);
+  return out;
+}
+
+// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, repoDesk, home }).
+export function expand(path, dirs) {
+  return path
+    .replace(/^~(?=\/|$)/, dirs.home)
+    .replace('<state>', dirs.state).replace('<desk>', dirs.desk)
+    .replace('<autopilot>', dirs.autopilot).replace('<repo-desk>', dirs.repoDesk);
+}
+
+// The files a path names: itself, or with a `*` in its last part, each match in its folder.
+function filesOf(path) {
+  const name = basename(path);
+  if (!name.includes('*')) return existsSync(path) ? [path] : [];
+  const re = new RegExp(`^${name.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  try { return readdirSync(dirname(path)).filter((n) => re.test(n)).map((n) => join(dirname(path), n)); } catch { return []; }
+}
+
+const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; } };
+const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
+
+// How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
+export const TAIL_BYTES = 2 * 1024 * 1024;
+function tailText(path) {
+  const size = statSync(path).size, n = Math.min(TAIL_BYTES, size), buf = Buffer.alloc(n);
+  const fd = openSync(path, 'r');
+  try { readSync(fd, buf, 0, n, size - n); } finally { closeSync(fd); }
+  return buf.toString('utf8');
+}
+
+// A line's own time: a JSON line's at/ts/time field, else its first ISO timestamp; null with neither.
+export function lineTime(line) {
+  try {
+    const o = JSON.parse(line);
+    for (const k of ['at', 'ts', 'time', 'started', 'startedAt']) {
+      const t = o?.[k] == null ? NaN : (typeof o[k] === 'number' ? o[k] : Date.parse(o[k]));
+      if (Number.isFinite(t)) return t;
+    }
+  } catch { /* not JSON */ }
+  const m = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?/.exec(line);
+  const t = m ? Date.parse(m[0].replace(' ', 'T')) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+
+// The time of the last line matching `re` across `files`: its own (lineTime), else the nearest timed
+// line's above it, else its file's mtime.
+function lastLine(files, re) {
+  let best = null;
+  for (const p of files) {
+    let text;
+    try { text = tailText(p); } catch { continue; }
+    let above = null, hit;
+    for (const l of text.split('\n')) {
+      const own = lineTime(l);
+      if (re.test(l)) hit = own ?? above ?? mtime(p);
+      if (own != null) above = own;
+    }
+    if (hit != null && (best == null || hit > best)) best = hit;
+  }
+  return best;
+}
+
+// The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
+export function ghJson(args) {
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000 });
+  if (r.status !== 0) return null;
+  try { return JSON.parse(r.stdout); } catch { return null; }
+}
+
+// When the flow's evidence last appeared, as { at } (ms, or null for never), or { error } when it
+// could not be read at all (GitHub unreachable): a read that failed is not a flow that stopped.
+export function evidenceTime(f, ctx) {
+  const ev = f.evidence, gh = ctx.gh ?? ghJson;
+  const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
+  if (['pr', 'workflow'].includes(ev.kind) && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
+  switch (ev.kind) {
+    case 'file': return { at: newest(filesOf(expand(ev.path, ctx.dirs)).map(mtime)) };
+    case 'log':
+    case 'needs-you': return { at: lastLine(filesOf(expand(ev.path, ctx.dirs)), new RegExp(ev.pattern)) };
+    case 'pr': {
+      const prs = gh(['pr', 'list', '--repo', repo(ev.repo), '--state', 'all', '--search', ev.search, '--limit', '1', '--json', 'createdAt']);
+      if (!Array.isArray(prs)) return { error: `GitHub did not answer for ${repo(ev.repo)}` };
+      return { at: prs[0] ? Date.parse(prs[0].createdAt) : null };
+    }
+    case 'workflow': {
+      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
+      if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
+      const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
+      return { at: run ? Date.parse(run.createdAt) : null };
+    }
+    default: return { error: `unknown evidence kind ${ev.kind}` };
+  }
+}
+
+// Whether a value meets a `when` value: equal to it, or for `!<v>`, set and not equal to <v>.
+const meets = (got, want) => (want.startsWith('!') ? got != null && got !== want.slice(1) : got === want);
+const wantWords = (want) => (want.startsWith('!') ? `not ${want.slice(1)}` : want);
+
+// Why the flow is not owed on this machine, or null when it is.
+export function notOwed(f, ctx) {
+  const w = f.when ?? {};
+  if (w.platform && ctx.platform !== w.platform) return `only on ${w.platform}`;
+  if (w.wsl && !ctx.wsl) return 'only on WSL';
+  for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return `only where ${id} is ${wantWords(want)}`;
+  if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return `only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`;
+  if (w.perm && ctx.perm(w.perm) !== 'yes') return `only where §3 ${w.perm} is yes`;
+  return null;
+}
+
+// One report row per flow: state ok (inside its window), late (evidence older than it), never (none
+// found), n/a (not owed here) or unread (the evidence could not be read).
+export function check(flows, ctx, now = ctx.now ?? Date.now()) {
+  return flows.map((f) => {
+    const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
+    const why = notOwed(f, ctx);
+    if (why) return { ...base, state: 'n/a', why };
+    const e = evidenceTime(f, ctx);
+    if (e.error) return { ...base, state: 'unread', why: e.error };
+    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}` };
+    const age = Math.max(0, now - e.at), late = age > parseSpan(f.window);
+    return { ...base, last: new Date(e.at).toISOString(), age, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(age)} ago, window ${f.window}` : null };
+  });
+}
+
+export const broken = (r) => r.state === 'late' || r.state === 'never';
+
+// Where the evidence is looked for, in words.
+export function evidenceWords(f) {
+  const ev = f.evidence;
+  if (ev.kind === 'pr') return `a PR matching "${ev.search}"${ev.repo ? ` in ${ev.repo}` : ''}`;
+  if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}run of ${ev.workflow}${ev.repo ? ` in ${ev.repo}` : ''}`;
+  if (ev.kind === 'file') return ev.path;
+  return `${ev.path} /${ev.pattern}/`;
+}
+
+const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
+
+// The report: one line per flow, its last evidence and whether it is inside its window, then a count.
+export function reportLines(rows) {
+  const w = Math.max(...rows.map((r) => r.id.length), 4);
+  const out = [`${'flow'.padEnd(w)}  ${'last evidence'.padEnd(26)}  window  state`];
+  for (const r of rows) {
+    const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never';
+    const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : '';
+    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${r.why ? `: ${r.why}` : ''}`);
+  }
+  const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
+  out.push(`${n('ok')} working, ${n('broken')} broken (${rows.filter((r) => broken(r) && r.ticket).length} with an open ticket), ${n('n/a')} not owed here, ${n('unread')} unread`);
+  return out;
+}
+
+// A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
+// at the same last evidence, so a report run again adds nothing new.
+export function findingsFor(rows, flows, at = new Date().toISOString()) {
+  return rows.filter((r) => broken(r) && !r.ticket).map((r) => {
+    const f = flows.find((x) => x.id === r.id);
+    return findingEntry({
+      id: `promise-${r.id}-${r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
+      source: 'promises', at,
+      finding: {
+        what: `desk promises "${f.what}" (${f.source}), but its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`,
+        evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source],
+        fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
+      },
+    });
+  });
+}
+
+// The machine and repo the checker reads, built from desk-env: what desk-env promises passes check().
+export function liveContext(E) {
+  const home = homedir(), src = E.sourceCheckout();
+  const origin = src ? spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }) : null;
+  const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
+  return {
+    dirs: { home, state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), repoDesk: dirname(E.queueFile()) },
+    platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
+    homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
+    row: (id) => quiet(() => E.rowValue(id).value, null),
+    machine: (k) => quiet(() => E.machineValue(k), null),
+    perm: (k) => quiet(() => E.permission(k), 'no'),
+  };
+}

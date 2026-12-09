@@ -140,3 +140,17 @@ offers on macOS (it installs the agent, and Stage 4 hands each batch over and en
 desk-q reads the same row: a repo at `session` is shown as run by its session, with a red band naming
 that session once its loop stops with work left, and desk-q offers `supervisor on` only on a computer
 where a supervisor can run (launchd, or a systemd user manager that answers).
+
+## Promised flows
+
+Tests prove a code path works, not that it runs on a live computer. The flow registry,
+`FLOWS` in `desk/bin/promises.mjs`, lists each flow these pages and the skills promise happens on
+its own: the supervisor's tick and pass, the merge driver, notifications, the check-in digest, the
+release check, auto-release and release watch, the maintenance window, graduation, the update
+notice, findings filing, the WSL reclaim and desk-skills' scheduled workflows. Each row names the
+line that promises it, the evidence it leaves (a file, a log line, a PR, a workflow run or a
+needs-you item) and how often that evidence must appear. `desk-env promises` prints, for this
+computer and repo, each flow's last evidence and whether it is inside its window: `working`,
+`BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
+repo whose batches a session runs). A broken flow with an open ticket names it; `desk-env promises
+--findings` adds a finding for each of the others. A new promise in these pages needs its row.

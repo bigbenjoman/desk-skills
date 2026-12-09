@@ -1,0 +1,118 @@
+// suite: promises: the registry of flows desk promises happen on their own, and the checker that reads their evidence
+// layer: L1
+// covers: desk/bin/promises.mjs
+// The registry's rows are well formed; check() reads each evidence kind from scratch files and a fake
+// GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
+// flow no open ticket covers, with an id stable across runs.
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, spanWords } from '../desk/bin/promises.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+// AC1: every row names its promise, its source, its evidence and its window.
+t('AC1 the registry lists flows', FLOWS.length >= 15, true);
+t('AC1 every row is well formed', FLOWS.flatMap(rowErrors), []);
+t('AC1 ids are unique', FLOWS.length, new Set(FLOWS.map((f) => f.id)).size);
+t('AC1 every source is a guide page or a skill\'s file, with its line', FLOWS.filter((f) => !/^(docs\/guide\/[\w-]+\.md|skills\/[\w-]+\/(SKILL|references\/[\w-]+)\.md):\d+$/.test(f.source)).map((f) => f.id), []);
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const sourceLine = (s) => { const [file, n] = s.split(':'); return readFileSync(join(root, file), 'utf8').split('\n')[Number(n) - 1] ?? null; };
+t('AC1 every source line is in its file', FLOWS.filter((f) => !sourceLine(f.source)?.trim()).map((f) => f.id), []);
+t('AC1 the registry covers a timer, a pass step, a graduation, an alert, a reclaim and an install',
+  ['supervisor-tick', 'supervisor-pass', 'graduation', 'notification', 'vmmem-reclaim', 'auto-release'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { kind: 'tweet' } }), [
+  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, pr, workflow, needs-you']);
+
+t('spans read', [parseSpan('15m'), parseSpan('2h'), parseSpan('1d'), parseSpan('soon')], [900000, 7200000, 86400000, null]);
+t('spans print in the largest unit', [spanWords(90_000), spanWords(26 * 3600_000), spanWords(3 * 86400_000)], ['2m', '26h', '3d']);
+t('a JSON line gives its at', lineTime('{"at":"2026-12-09T10:00:00.000Z","x":1}'), Date.parse('2026-12-09T10:00:00.000Z'));
+t('a text line gives its first ISO time', lineTime('[2026-12-09T10:00:00Z] tick: 2 batches'), Date.parse('2026-12-09T10:00:00Z'));
+t('a line with no time gives null', lineTime('tick done'), null);
+
+// AC2 / AC3: check() over scratch evidence.
+const S = scratch('promises-');
+const dirs = { home: S, state: join(S, 'state'), desk: join(S, 'desk'), autopilot: join(S, 'ap'), repoDesk: join(S, 'desk', 'repos', 'r') };
+for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
+const now = Date.parse('2026-12-09T12:00:00Z');
+const at = (iso) => { const s = Date.parse(iso) / 1000; return [s, s]; };
+writeFileSync(join(dirs.state, 'beat.json'), '{}'); utimesSync(join(dirs.state, 'beat.json'), ...at('2026-12-09T11:55:00Z'));
+writeFileSync(join(dirs.state, 'old.json'), '{}'); utimesSync(join(dirs.state, 'old.json'), ...at('2026-12-01T00:00:00Z'));
+writeFileSync(join(dirs.state, 'a.log'), '{"at":"2026-12-09T11:00:00Z","msg":"reclaim ran"}\n{"at":"2026-12-09T11:50:00Z","msg":"other"}\n');
+writeFileSync(join(dirs.state, 'b-1.log'), '2026-12-08T01:00:00Z tick\n');
+writeFileSync(join(dirs.state, 'b-2.log'), '2026-12-09T11:58:00Z tick\n');
+writeFileSync(join(dirs.state, 'asks.jsonl'), '{"at":"2026-12-09T09:00:00Z","question":"release trip: revert 3 merges"}\n');
+writeFileSync(join(dirs.state, 'supervisor.log'), '== 2026-12-09T11:30:00Z pass: exit 11 (idle)\nhealth: all checks pass\n== 2026-12-09T11:33:00Z idle maintenance:\nrelease: waiting\n');
+
+const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md', window, evidence, ...extra });
+const flows = [
+  row('fresh-file', { kind: 'file', path: '<state>/beat.json' }),
+  row('stale-file', { kind: 'file', path: '<state>/old.json' }, '1d'),
+  row('stale-covered', { kind: 'file', path: '<state>/old.json' }, '1d', { ticket: 'DS-1432' }),
+  row('missing-file', { kind: 'file', path: '<state>/nope.json' }),
+  row('log-line', { kind: 'log', path: '<state>/a.log', pattern: 'reclaim ran' }),
+  row('glob-newest', { kind: 'log', path: '<state>/b-*.log', pattern: 'tick' }, '15m'),
+  row('needs-you', { kind: 'needs-you', path: '<state>/asks.jsonl', pattern: 'release trip' }, '1d'),
+  row('mac-only', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { platform: 'darwin' } }),
+  row('wsl-only', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { wsl: true } }),
+  row('by-row', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { rows: [['slot-candidates', 'on'], ['batches-run-by', 'supervisor']] } }),
+  row('by-not-none', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { rows: [['maintenance-window', '!none']] } }),
+  row('by-machine', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { machine: ['release-channel', 'early'] } }),
+  row('by-perm', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { perm: 'desk-file-findings' } }),
+  row('header-timed', { kind: 'log', path: '<state>/supervisor.log', pattern: '^health: ' }),
+  row('pr', { kind: 'pr', search: 'revert in:title' }, '7d'),
+  row('workflow', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>' }, '1d'),
+  row('workflow-passed', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, '7d'),
+  row('gh-down', { kind: 'workflow', workflow: 'gone.yml', repo: 'o/other' }, '1d'),
+];
+const ghCalls = [];
+const gh = (args) => {
+  ghCalls.push(args.join(' '));
+  if (args.includes('o/other')) return null;
+  if (args[0] === 'pr') return [{ createdAt: '2026-12-05T00:00:00Z' }];
+  return [{ createdAt: '2026-12-07T00:00:00Z', conclusion: 'failure' }, { createdAt: '2026-12-03T00:00:00Z', conclusion: 'success' }];
+};
+const values = { 'batches-run-by': 'session', 'slot-candidates': 'on', 'maintenance-window': 'none' };
+const ctx = { dirs, now, platform: 'linux', wsl: false, ghRepo: 'o/r', homeRepo: 'o/home', gh, row: (id) => values[id] ?? null, machine: () => null, perm: () => 'yes' };
+const rows = check(flows, ctx);
+const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+const st = (id) => by[id].state;
+
+t('AC2 a file inside its window is working', [st('fresh-file'), by['fresh-file'].last], ['ok', '2026-12-09T11:55:00.000Z']);
+t('AC2 a file older than its window is late', [st('stale-file'), by['stale-file'].why], ['late', 'last 8d ago, window 1d']);
+t('AC2 no file at all is never', [st('missing-file'), by['missing-file'].why], ['never', 'no file evidence: <state>/nope.json']);
+t('AC2 a log line is timed by its own at, not the file', by['log-line'].last, '2026-12-09T11:00:00.000Z');
+t('AC2 a glob takes the newest matching line of any file', [st('glob-newest'), by['glob-newest'].last], ['ok', '2026-12-09T11:58:00.000Z']);
+t('AC2 a needs-you item counts as evidence', st('needs-you'), 'ok');
+t('a macOS flow is not owed on Linux', [st('mac-only'), by['mac-only'].why], ['n/a', 'only on darwin']);
+t('a WSL flow is not owed off WSL', st('wsl-only'), 'n/a');
+t('a flow owed only under config values names the one unmet', [st('by-row'), by['by-row'].why], ['n/a', 'only where batches-run-by is supervisor']);
+t('a !value is unmet by that value', [st('by-not-none'), by['by-not-none'].why], ['n/a', 'only where maintenance-window is not none']);
+t('a machine value unset is unmet', [st('by-machine'), by['by-machine'].why], ['n/a', 'only where the machine\'s release-channel is early']);
+t('a flow owed under a granted §3 key is checked', st('by-perm'), 'never');
+t('a log line with no time of its own takes its report header\'s', by['header-timed'].last, '2026-12-09T11:30:00.000Z');
+t('a PR search reads this repo', [st('pr'), ghCalls.some((c) => c.startsWith('pr list --repo o/r --state all --search revert in:title'))], ['ok', true]);
+t('a workflow run past its window is late, read in the home repo', [st('workflow'), by.workflow.last, ghCalls.some((c) => c.startsWith('run list --repo o/home --workflow nightly-macos.yml'))], ['late', '2026-12-07T00:00:00.000Z', true]);
+t('a workflow with a conclusion takes the newest run that ended so', [st('workflow-passed'), by['workflow-passed'].last], ['ok', '2026-12-03T00:00:00.000Z']);
+t('no home repo known is unread', check([row('w', { kind: 'workflow', workflow: 'x.yml', repo: '<home-repo>' })], { ...ctx, homeRepo: null })[0].state, 'unread');
+t('GitHub not answering is unread, not broken', [st('gh-down'), by['gh-down'].why], ['unread', 'GitHub did not answer for gone.yml in o/other']);
+
+// AC3: the report prints each flow, its last evidence and whether it is in its window.
+const lines = reportLines(rows);
+t('AC3 one line per flow, a header and a count', lines.length, flows.length + 2);
+t('AC3 a working flow prints its last evidence', lines.find((l) => l.startsWith('fresh-file')).replace(/\s+/g, ' '), 'fresh-file 2026-12-09 11:55Z (5m ago) 1h working');
+t('AC3 a never-seen flow prints never and BROKEN', /never .*BROKEN: no file evidence/.test(lines.find((l) => l.startsWith('missing-file'))), true);
+t('AC2 a broken flow with an open ticket names it', /BROKEN \(open: DS-1432\)/.test(lines.find((l) => l.startsWith('stale-covered'))), true);
+t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticket), 5 not owed here, 1 unread');
+
+// AC2: a finding for each broken flow no ticket covers, stable across runs.
+const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
+t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
+t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
+t('the finding reads as a finding', Object.keys(found[0]).sort(), ['at', 'evidence', 'fix', 'id', 'source', 'ticket', 'what']);
+t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md), but its evidence last appeared 8d ago, outside its 1d window');
+t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
+
+if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
