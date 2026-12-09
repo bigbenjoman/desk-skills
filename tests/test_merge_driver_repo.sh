@@ -275,6 +275,9 @@ checks204 SUCCESS
 addpr 205 fix/stray-205 feat/x "$SHA5" "$FENCE"
 addpr 206 fix/stray-206 feat/z "$SHA6" "$FENCE"
 addpr 207 fix/hand-207 feat/z "$SHA7" "a PR opened by hand"
+# DS-1460: desk adopts it all the same, so it is gated as a fenced one is; its review here has a P1, so
+# it is held, and feat/z keeps a PR for its light loop below.
+vp 207 "$SHA7" 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
 addpr 208 main release "$SHA8" "$FENCE"
 # The pass records #205 on X-1's queue as a desk PR no ticket owns.
 cp "$XQ" "$T/xq.json"; jq '.ticketless_prs = [{ pr: 205, title: "t", branch: "fix/stray-205", since: "2026-11-29T10:00:00Z" }]' "$T/xq.json" > "$XQ"
@@ -292,7 +295,7 @@ $out"
 check "DS-1154 AC1: a desk PR into a live batch's base merges in that batch's loop, onto that base" 'grep -qx "205 feat/x $SHA5" "$T/merges.log" && echo "$out" | grep -q "#205 MERGED (a desk PR no ticket owns)"'
 check "DS-1154 AC2: a desk PR into a base no live batch owns merges in a light loop under the standing grant" 'grep -qx "206 feat/z $SHA6" "$T/merges.log" && echo "$out" | grep -q "merge driver up: .*base=feat/z .*light loop"'
 check "DS-1154 AC2: the sweep names the bases its light loops run, and none for a live batch's base or main" 'echo "$out" | grep -q "bases no live batch owns, each run by a light loop: feat/z$" && ! echo "$out" | grep -q "base=feat/x .*light loop"'
-check "DS-1154 AC3: a PR into that base without desk's fence is listed only" '! grep -q "^207 " "$T/merges.log" && echo "$out" | grep -q "#207 listed only: it is into feat/z, which no live batch owns, and it has no desk fence"'
+check "DS-1460 AC2: a PR into that base without desk's fence is adopted: gated as a desk PR, held here on its review" '! grep -q "^207 " "$T/merges.log" && ! echo "$out" | grep -q "#207 listed only" && echo "$out" | grep -q "#207 green at 777777777, HELD with no clean review at its head"'
 check "DS-1154: a production branch gets no light loop, whatever its PR carries" '! grep -q "^208 " "$T/merges.log" && ! echo "$out" | grep -q "base=release"'
 check "DS-1154: the light loop's merges are logged under its base, so the standing base's red-base diagnosis never names them" 'jq -e -s "(map(select(.event == \"merged\" and (.pr | tostring) == \"206\"))[-1].by | endswith(\" base=feat/z\")) and (map(select(.event == \"merged\" and (.pr | tostring) == \"205\"))[-1].by | contains(\"base=\") | not)" "$HOME/.desk-autopilot/merges.jsonl" >/dev/null'
 check "DS-1154: the light loop keeps its records apart from the standing batch's" '[ "$(jq -r .branch "$SS/merge-driver/bases/feat~z/base-green.json")" = feat/z ] && [ "$(jq -r .branch "$SS/base-green.json" 2>/dev/null)" != feat/z ]'
