@@ -4817,8 +4817,21 @@ const VMMEM = (() => {
 })();
 report.recovered.push(...VMMEM.lines);
 const HARM = HARM_HELD.filter((h) => (h.signal !== 'TMPFS-HIGH' || TMPFS.over) && (h.signal !== 'VMMEM-HIGH' || VMMEM.over));
-const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : null;
-const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0);
+// DS-1467: on WSL, Windows' own free memory under 2G holds spawns too, whatever vmmem reads, under the
+// same switches as the harm signals; once held, two readings in a row back over 2G lift it
+// (desk-env.mjs windowsFreeStep). Off WSL nothing is read. The count between passes is kept in STATE.
+const WIN_FREE_FILE = join(STATE, 'windows-free.json');
+const WINFREE = (() => {
+  if (!(MIN_AVAIL_GB > 0 && MEM_MODE !== 'off') || !E.wslOrNot()) return { hold: null, line: null };
+  let prev = null;
+  try { prev = JSON.parse(readFileSync(WIN_FREE_FILE, 'utf8')); } catch { /* first reading */ }
+  const step = E.windowsFreeStep(prev, E.windowsFreeGiB());
+  if (!DRY) try { writeJsonAtomic(WIN_FREE_FILE, step.state); } catch { /* the next pass starts the count afresh */ }
+  return step;
+})();
+if (WINFREE.line) report.recovered.push(WINFREE.line);
+const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : WINFREE.hold;
+const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0 || !!WINFREE.hold);
 // The disk the worktrees live on, or /tmp, full or out of inodes (fix-tries.mjs hostFull): read from the
 // health check's free-disk result and the memory watch's /tmp holds (HARM, TMPFS-HIGH only while /tmp is
 // still over its line after the sweep). While it holds no fix try is started or spent (applyFix), and the
@@ -10265,7 +10278,7 @@ if (!DRY) {
   // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done
   // ticket's open PR), into the repo's stuck-intervals.jsonl and, with the ledger lever on, the ledger.
   // A ticket finished (stuck-time.mjs finishedAt) closes its intervals at its finish.
-  const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? null });
+  const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? (WINFREE.hold ? 'WINDOWS-FREE-LOW' : null) });
   let down = new Set();
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
   const waits = [

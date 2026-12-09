@@ -1969,6 +1969,38 @@ export const reclaimLogFile = () => RC.reclaimLogPath(HOME);
 // figure VMMEM-HIGH is judged on, by the watch (harmSample) and the pass's release (vmmemNow) alike.
 const vmmemOf = (m) => ({ usedGiB: m ? (m.MemTotal - m.MemFree) / GiB : NaN, grantGiB: m ? m.MemTotal / GiB : NaN });
 export const vmmemNow = () => ({ ...vmmemOf(linuxMeminfo()), rssGiB: rssGiB() });
+// Windows' own free memory, which on a WSL host can run out while the VM is still under its grant
+// (DS-1467: 0.3G free on 8 Dec with vmmem under the VMMEM-HIGH line, then /mnt/c failed with EIO).
+// Read through powershell.exe as { gib, why }: gib null where it cannot be read, `why` saying how.
+export const WIN_FREE_FLOOR_GIB = 2;
+export const WIN_FREE_CLEAR_READINGS = 2;
+export function windowsFreeGiB() {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, cwd: '/' });
+  const out = outOrNull(r);
+  if (out == null) return { gib: null, why: r.error ? String(r.error.code ?? r.error.message) : r.signal ? `killed by ${r.signal}` : `exit ${r.status}` };
+  // A Windows locale with a decimal comma prints 1,2 for 1.2.
+  const gib = Number(out.replace(/\r/g, '').trim().replace(',', '.'));
+  return Number.isFinite(gib) && gib >= 0 && out.trim() !== '' ? { gib, why: null } : { gib: null, why: `it printed "${clip(out, 60)}"` };
+}
+// One Windows free memory reading in, the pass's hold out. Under `floorGiB` holds spawns; once held,
+// the hold stays until `clearReadings` readings in a row are back over it, so one good reading on a
+// host hovering at the line does not let a spawn through. A reading that fails holds nothing and leaves
+// the count where it was. state: { held, over }  ->  { state, hold (the reason, or null), line (to report, or null) }
+export function windowsFreeStep(prev, { gib, why = null }, { floorGiB = WIN_FREE_FLOOR_GIB, clearReadings = WIN_FREE_CLEAR_READINGS } = {}) {
+  const was = { held: prev?.held === true, over: Number.isInteger(prev?.over) && prev.over > 0 ? prev.over : 0 };
+  if (!Number.isFinite(gib)) {
+    return { state: was, hold: null, line: `Windows free memory: could not be read${why ? ` (${why})` : ''}, so it holds no spawn this pass` };
+  }
+  const g = gib.toFixed(1);
+  if (gib < floorGiB) return { state: { held: true, over: 0 }, hold: `memory: Windows free memory is ${g}G, under ${floorGiB}G on this WSL host`, line: null };
+  if (!was.held) return { state: { held: false, over: 0 }, hold: null, line: null };
+  const over = was.over + 1;
+  if (over >= clearReadings) {
+    return { state: { held: false, over: 0 }, hold: null, line: `Windows free memory: ${g}G, over ${floorGiB}G for ${clearReadings} readings in a row, so its hold on spawns is lifted` };
+  }
+  return { state: { held: true, over }, hold: `memory: Windows free memory is ${g}G, back over ${floorGiB}G for ${over} of the ${clearReadings} readings in a row that lift its hold`, line: null };
+}
 // The Windows user's .wslconfig as a path inside WSL: DESK_WSLCONFIG where set (tests), else
 // %USERPROFILE% read through cmd.exe and turned into a WSL path; null where either cannot be read.
 export function wslconfigPath() {
