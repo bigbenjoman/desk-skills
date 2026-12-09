@@ -1170,6 +1170,13 @@ const g7line = G7.frame().find((l) => l.includes('checked by the last pass')) ??
 await G7.press('g');
 t('DS-194 AC7 on the screen the line offers g, and g opens the PR', `${g7line.trim()} | ${G7.opened.join()}`, 'checked by the last pass, 1m ago · g open #164 on GitHub | https://github.com/acme/land/pull/164');
 G7.ui.finish(0);
+// DS-1492 AC5: g with no page opener installed says the PR could not open, with its address.
+const G1492 = screen({ kind: 'ticket', slug: 'acme__land', key: 'LD-2' }, 140, () => NOW, Q, { opener: (u) => Q.systemOpener(u, { plat: 'linux', wsl: false, has: () => false }) });
+await sleep(20);
+await G1492.press('g');
+t('DS-1492 AC5 g with no opener says it could not open the PR', G1492.frame().find((l) => l.startsWith('Could not open')),
+  'Could not open https://github.com/acme/land/pull/164: xdg-open is not on PATH, and nothing else here opens it');
+G1492.ui.finish(0);
 // AC8: with passes stopped, the merging row says when its checks were read, dimmed.
 const stoppedRow = landRow(landQueue(landRepo([ubuntu, macos], { beat: 300 })), 'LD-1');
 const hhmm = new Date(NOW - 60000).toTimeString().slice(0, 5);

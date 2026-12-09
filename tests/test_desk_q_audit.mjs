@@ -392,6 +392,7 @@ const broken = {
   cap: (v) => { v.passCap = { config: 3, effective: 2, why: 'memory reservations' }; },
   needs: (v) => { v.homeNeeds = { header: 1, cells: [{ name: 'shop', n: 2 }], key: 2 }; },
   width: (v) => { v.lines.push({ view: 'timeline', text: 'y'.repeat(176) }); },
+  tools: (v) => { v.tools = ['v, o and g open nothing here: the page opener cannot run (xdg-open is not on PATH, and nothing else here opens it).']; },
 };
 t('AC3 a fixture breaks each invariant', Object.keys(broken).sort().join(), [...INVARIANTS].sort().join());
 for (const [inv, breakIt] of Object.entries(broken)) {

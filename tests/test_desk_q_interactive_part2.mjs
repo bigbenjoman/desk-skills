@@ -209,6 +209,41 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   levers654({ line: WORKING654 });
   const out = Q.run(['levers'], { now: NOW, opener: (u) => Q.systemOpener(u, { ...wsl1492, run: () => ({ status: 1 }) }), rebuild: () => {}, say: () => {} });
   t('DS-1492 AC2 desk-q levers never says Opened when the page did not open', out, `Could not open ${WIN}: cmd.exe exited 1`);
+
+  // AC4: the check desk-q runs as it starts and in its audit, and Home's red line naming the keys.
+  const NO_XDG = 'xdg-open is not on PATH, and nothing else here opens it';
+  const linux = { plat: 'linux', wsl: false, has: () => false };
+  t('DS-1492 AC4 with no opener the check says why', Q.openerBroken(linux), NO_XDG);
+  t('DS-1492 AC4 xdg-open on PATH, cmd.exe under the automount root, or macOS: nothing to say',
+    JSON.stringify([Q.openerBroken({ ...linux, has: (n) => n === 'xdg-open' }), Q.openerBroken(wsl1492), Q.openerBroken({ plat: 'darwin' })]), '[null,null,null]');
+  t('DS-1492 AC4 on WSL with neither wslview nor cmd.exe it says so', Q.openerBroken({ ...wsl1492, winTool: () => null }), 'neither wslview nor cmd.exe is on PATH or under /mnt/c/');
+  const raw1492 = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200, broken: NO_XDG });
+  t('DS-1492 AC4 Home shows it on a line naming the keys it breaks', lines(raw1492).find((l) => l.includes('✕ keys'))?.replace(/^note +/, '').replace(/\s+/g, ' '),
+    `✕ keys v, o and g open nothing here: the page opener cannot run (${NO_XDG}).`);
+  // As desk-q starts with the system's opener: the check runs once, and Home's line is red, tag and text.
+  let checks1492 = 0;
+  const H = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, openerCheck: () => { checks1492++; return NO_XDG; } });
+  await sleep(20);
+  const h1492 = H.output.buf.split('\x1b[H').at(-1);
+  H.ui.finish(0);
+  t('DS-1492 AC4 desk-q checks the opener as it starts, and Home shows it in red, tag and text',
+    `${checks1492} ${h1492.includes('\x1b[38;5;210m✕ keys') && h1492.includes('\x1b[38;5;210mv, o and g open nothing')}`, '1 true');
+  t('DS-1492 AC4 with the opener working, Home has no such line', lines(Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200 })).some((l) => l.includes('✕ keys')), false);
+
+  // AC5: each key that opens a page, with no opener installed, says it could not open and gives the path.
+  const noOpener = (u) => Q.systemOpener(u, linux);
+  levers654({ line: WORKING654 });
+  const V = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: noOpener });
+  await sleep(20);
+  await V.press('v');
+  t('DS-1492 AC5 v with no opener says Levers could not open, with its path', V.frame().join(' ').replace(/\s+/g, ' ').includes(`Could not open ${join(LV, 'index.html')}: ${NO_XDG}`), true);
+  V.ui.finish(0);
+  const O = screen({ kind: 'ticket', slug: 'acme__voicepa', key: 'VPL-3' }, 200, () => NOW, Q, { opener: noOpener });
+  await sleep(20);
+  await O.press('o');
+  t('DS-1492 AC5 o on a ticket with no opener says the Jira page could not open, with its address', O.frame().find((l) => l.startsWith('Could not open')),
+    `Could not open https://acme.atlassian.net/browse/VPL-3: ${NO_XDG}`);
+  O.ui.finish(0);
 }
 
 // ---- DS-701: desk-q --json, the same views as data

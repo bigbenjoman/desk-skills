@@ -4478,7 +4478,7 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
-function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now) } = {}) {
+function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now), broken = null } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const cost = homeCost({ costs, cache });
@@ -4531,6 +4531,8 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));
+  // The page opener that cannot run here (openerBroken), in red and first.
+  if (broken) notes.unshift({ tag: '✕ keys', sgr: FAIL, text: [[openerBrokenText(broken), FAIL]] });
   const seen = new Set();
   // Ports are claimed per repo, so each repo is checked once, as its standing batch.
   const standing = repos.filter((r) => !r.batch);
@@ -6410,7 +6412,7 @@ export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By
 // the registry's session ids, null when it cannot be read. `ownBatch` holds only the batch whose id is
 // the place's against its pass's line, as a pass auditing itself does.
 export const AUDIT_WIDTH = 175;
-export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false } = {}) {
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false, opener = null } = {}) {
   const renders = [], lines = [];
   const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
   const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
@@ -6507,6 +6509,8 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     passCap: place.passLine?.cap ?? null, configCap: place.cap,
     // Home is every repo's, so one audit of several places checks it once.
     homeNeeds: home && homeChecks ? homeNeedsOf({ head: home.head.map(textOf), rows: home.rows.map(textOf), foot: home.foot.map(textOf) }) : null,
+    // The machine's, so checked with home's checks: why the page opener cannot run (openerBroken).
+    tools: homeChecks && opener ? [openerBrokenText(opener)] : [],
   };
 }
 
@@ -6523,9 +6527,10 @@ export function auditCommand(argv, now) {
   // The same read the screens counted their running workers by (workerGone).
   const reg = registryRead();
   const liveSids = liveSessions();
+  const opener = openerBroken();
   const out = [], notes = [];
   for (const [i, place] of places.entries()) {
-    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch });
+    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch, opener });
     const breaks = auditViews(input);
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
     notes.push(...olderPasses(input.passRunning));
@@ -6574,6 +6579,12 @@ export function systemOpener(target, { run = spawnSync, ...deps } = {}) {
   }
   throw new OpenFailed(failed.join('; '), shown);
 }
+
+// Why the page opener v, o and g run cannot run here, or null when it can. It is the one outside program
+// desk-q's keys need: the clipboard falls back to the terminal's own (OSC 52), and the title is an
+// escape sequence, not a program.
+export const openerBroken = (deps = {}) => openPlan('https://example.invalid/', deps).none ?? null;
+const openerBrokenText = (why) => `v, o and g open nothing here: the page opener cannot run (${why}).`;
 
 // Log text can carry a worker's own escape codes; only printable text reaches the screen.
 export const printable = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\t/g, '  ').replace(/[\x00-\x1f\x7f]/g, '');

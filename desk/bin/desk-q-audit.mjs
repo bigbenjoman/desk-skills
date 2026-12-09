@@ -28,6 +28,8 @@
 //               "asks you about N" agree; the key line is skipped where home does not show it
 //   width       no line of any view is wider than the terminal the audit renders at
 //   render      every view renders, as text and as JSON
+//   tools       the page opener desk-q's v, o and g run can run on this machine (desk-q-model.mjs
+//               openerBroken); a break names those keys
 //
 // auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
 // a pass does with them, and the one write here.
@@ -39,7 +41,7 @@ import { endedNormally } from './harvest.mjs';
 import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
 import { capExceeded } from './pass-metrics.mjs';
 
-export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
+export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
@@ -246,6 +248,8 @@ const checks = {
 
   width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)
     .map((l) => `${l.view} has a line ${l.text.length} wide at ${v.width} columns: ${l.text.slice(0, 60)}…`),
+
+  tools: (v) => v.tools ?? [],
 };
 
 // What desk-q audit says of each batch whose last pass's figure is older than the count shown (a pass

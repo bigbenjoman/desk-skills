@@ -72,7 +72,7 @@
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
-import { describeCrash } from './batch-state.mjs';
+import { Refusal, describeCrash } from './batch-state.mjs';
 import { behaviourOf } from './behaviours.mjs';
 import {
   newBuild,
@@ -157,6 +157,7 @@ import {
   noSupervisor,
   numberOf,
   openLeversPage,
+  openerBroken,
   overviewParts,
   parkedBadge,
   pickKeys,
@@ -311,7 +312,7 @@ function systemCopier(text, out = null) {
   const tries = process.platform === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
   for (const [bin, args] of tries) { try { execFileSync(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
   if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
-  throw new Error(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
+  throw new Refusal(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
 }
 
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each
@@ -462,7 +463,7 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
-  restart = restartInstalled, goKeyWith = checkGoKey,
+  restart = restartInstalled, goKeyWith = checkGoKey, openerCheck = openerBroken,
 } = {}) {
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
@@ -490,6 +491,8 @@ export function interactive({
   };
   let repos = reload();
   if (scope != null) scope = repos[0].slug;
+  // Checked once as it starts: why the system's page opener cannot run here, shown in red on Home.
+  const broken = opener === systemOpener ? openerCheck() : null;
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
   function widen(always = false) {
     if (scope == null || (!always && inScope())) return;
@@ -629,7 +632,7 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details, broken }), ...claude(shownRepos(repos, view.all)),
         keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
