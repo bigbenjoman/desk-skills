@@ -3,25 +3,34 @@
 // in, and the one checker that reads them. `desk-env promises` prints the report.
 //
 // A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
-//   file      the newest modification time of `path` (a `*` in its last part matches any name)
-//   log       the time of the last line in `path` matching `pattern`: its `at`/`ts`/`time` field when
-//             the line is JSON, else a timestamp it starts with (`== <time>`, `[<time>]`), else that of
-//             the nearest such line above it (a supervisor report's header), else the file's mtime
+//   file      the newest modification time of `path` (a `*` in any part matches any name; `path` may
+//             be a list of such paths)
+//   log       the time of the last line in `path` matching `pattern`: the time its named group `at`
+//             captured, else its `at`/`ts`/`time` field when the line is JSON, else a timestamp it
+//             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
+//             supervisor report's header), else the file's mtime
 //   pr        the newest PR in `repo` matching the GitHub search `search`
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion` if given
 //   needs-you the time of the last item in `path` (JSON lines) whose text matches `pattern`
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
-// `<autopilot>` the machine's autopilot folder (~/.desk-autopilot). A `repo` is `owner/name`,
+// `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
+// checkout. A `repo` is `owner/name`,
 // `<gh-repo>` (this repo, the default) or `<home-repo>` (desk's home repo, the origin of the checkout
 // desk installs from).
 //
 // `when` names what must hold for the flow to be owed on this machine (an unmet one reports the row
 // n/a, with why): `platform` (darwin|linux), `wsl` (true), `rows` ([[config id, value]...]),
-// `machine` ([machine profile key, value]), `perm` (a §3 key that must be yes), `last` ([[path,
+// `machine` ([machine profile key, value]), `perm` (a §3 key that must be yes), `lever` (a lever that
+// must be on), `last` ([[path,
 // field, value]...]: a field of a JSON file, or of a JSON-lines file's last line, dotted for a nested
 // one, so a flow that runs only with work is owed only while there is some); a value `!<v>` means
 // set and not <v>, and in `last` `null` means unset. `ticket` names the open ticket already covering
 // a flow known to be broken: the report prints it instead of adding a finding.
+//
+// A flow that runs only when something calls for it (an archive once a batch is ready, an upload once
+// a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
+// With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
+// time, and only once the trigger is older than the window is its absence broken.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -32,7 +41,8 @@ import { tailText } from './harvest.mjs';
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
 const KINDS = ['file', 'log', 'pr', 'workflow', 'needs-you'];
-const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'last'];
+const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'lever', 'last'];
+const TRIGGER_KINDS = ['file', 'log'];
 
 const RUN_BY_SUPERVISOR = ['batches-run-by', 'supervisor'];
 const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
@@ -40,6 +50,8 @@ const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
 const NOT_IDLE = ['<state>/supervisor.json', 'idle', null];
 const PASSING = { ...SUPERVISED, last: [NOT_IDLE] };
 const SUPERVISOR_LOG = '<state>/supervisor.log';
+// Every batch's pass log: the standing batch's, and each named batch's under batches/.
+const BATCH_LOGS = [SUPERVISOR_LOG, '<state>/batches/*/supervisor.log'];
 
 export const FLOWS = Object.freeze([
   { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
@@ -84,6 +96,32 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: '<home-repo>' } },
   { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md:177',
     window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
+  { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md:12',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^desk-q audit: (?!did not run)' }, when: PASSING },
+  { id: 'ledger-compare', what: 'each pass compares queue.json with the queue rebuilt from the ledger', source: 'docs/guide/autopilot.md:64',
+    window: '1h', evidence: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"ledger_diffs":\\d' }, when: { ...PASSING, lever: 'ledger' } },
+  { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md:93',
+    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z batch \\S+ archived: ' },
+    trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'archive: batch \\S+ is ready to archive' }, when: SUPERVISED },
+  { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md:122',
+    window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
+  { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md:127',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
+  { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md:132',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
+  { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md:135',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'images → #\\d+(?=$| \\||, \\d+ cell)' },
+    trigger: { kind: 'file', path: '<state>/images/*/*' }, when: { ...SUPERVISED, perm: 'pr-images' } },
+  { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md:137',
+    window: '3d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
+  { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md:139',
+    window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
+  { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md:38',
+    window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -107,8 +145,17 @@ export function rowErrors(f) {
   for (const k of ['what', 'source']) if (!f?.[k]) out.push(`${f?.id}: no ${k}`);
   if (parseSpan(f?.window) == null) out.push(`${f?.id}: window "${f?.window}" is not <n>m|h|d`);
   if (!KINDS.includes(ev.kind)) out.push(`${f?.id}: evidence kind "${ev.kind}" is not one of ${KINDS.join(', ')}`);
-  if (['file', 'log', 'needs-you'].includes(ev.kind) && !ev.path) out.push(`${f?.id}: ${ev.kind} evidence has no path`);
-  if (['log', 'needs-you'].includes(ev.kind)) { try { new RegExp(ev.pattern); } catch { out.push(`${f?.id}: pattern does not compile`); } if (!ev.pattern) out.push(`${f?.id}: ${ev.kind} evidence has no pattern`); }
+  const pathErrors = (e, what) => {
+    const paths = [e.path].flat();
+    if (['file', 'log', 'needs-you'].includes(e.kind) && (!paths.length || paths.some((p) => typeof p !== 'string' || !p))) out.push(`${f?.id}: ${what} has no path`);
+    if (['log', 'needs-you'].includes(e.kind)) { try { new RegExp(e.pattern); } catch { out.push(`${f?.id}: ${what} pattern does not compile`); } if (!e.pattern) out.push(`${f?.id}: ${what} has no pattern`); }
+  };
+  pathErrors(ev, `${ev.kind} evidence`);
+  if (f?.trigger != null) {
+    if (!TRIGGER_KINDS.includes(f.trigger.kind)) out.push(`${f?.id}: trigger kind "${f.trigger.kind}" is not one of ${TRIGGER_KINDS.join(', ')}`);
+    else pathErrors(f.trigger, 'trigger');
+  }
+  if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'pr' && !ev.search) out.push(`${f?.id}: pr evidence has no search`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
@@ -117,17 +164,27 @@ export function rowErrors(f) {
   return out;
 }
 
-// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot }).
+// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, checkout }).
+// A placeholder with no folder known (no checkout) leaves the path naming nothing.
 function expand(path, dirs) {
-  return path.replace('<state>', dirs.state).replace('<desk>', dirs.desk).replace('<autopilot>', dirs.autopilot);
+  if (Array.isArray(path)) return path.map((p) => expand(p, dirs));
+  const fill = (s, key) => s.replace(`<${key}>`, dirs[key] ?? '\0');
+  return ['state', 'desk', 'autopilot', 'checkout'].reduce(fill, path);
 }
 
-// The files a path names: itself, or with a `*` in its last part, each match in its folder.
+// The files a path names: itself, or with a `*` in any of its parts, each match of that part in its
+// folder. A list of paths names the files of each.
 function filesOf(path) {
-  const name = basename(path);
-  if (!name.includes('*')) return existsSync(path) ? [path] : [];
-  const re = new RegExp(`^${name.split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
-  try { return readdirSync(dirname(path)).filter((n) => re.test(n)).map((n) => join(dirname(path), n)); } catch { return []; }
+  if (Array.isArray(path)) return path.flatMap(filesOf);
+  if (path.includes('\0')) return [];
+  if (!path.includes('*')) return existsSync(path) ? [path] : [];
+  const parts = path.split('/');
+  const at = parts.findIndex((p) => p.includes('*'));
+  const dir = parts.slice(0, at).join('/') || '/', rest = parts.slice(at + 1).join('/');
+  const re = new RegExp(`^${parts[at].split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  let names;
+  try { names = readdirSync(dir).filter((n) => re.test(n) && !(n.startsWith('.') && !parts[at].startsWith('.'))); } catch { return []; }
+  return names.flatMap((n) => (rest ? filesOf(join(dir, n, rest)) : [join(dir, n)]));
 }
 
 const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; } };
@@ -151,8 +208,8 @@ export function lineTime(line) {
   return Number.isFinite(t) ? t : null;
 }
 
-// The time of the last line matching `re` across `files`: its own (lineTime), else the nearest timed
-// line's above it, else its file's mtime.
+// The time of the last line matching `re` across `files`: the time the match's group `at` captured,
+// else the line's own (lineTime), else the nearest timed line's above it, else its file's mtime.
 function lastLine(files, re) {
   let best = null;
   for (const p of files) {
@@ -161,7 +218,9 @@ function lastLine(files, re) {
     let above = null, hit;
     for (const l of text.split('\n')) {
       const own = lineTime(l);
-      if (re.test(l)) hit = own ?? above ?? mtime(p);
+      const m = re.exec(l);
+      const said = m?.groups?.at ? Date.parse(m.groups.at) : NaN;
+      if (m) hit = (Number.isFinite(said) ? said : null) ?? own ?? above ?? mtime(p);
       if (own != null) above = own;
     }
     if (hit != null && (best == null || hit > best)) best = hit;
@@ -213,6 +272,7 @@ function notOwed(f, ctx) {
   for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return `only where ${id} is ${wantWords(want)}`;
   if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return `only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`;
   if (w.perm && ctx.perm(w.perm) !== 'yes') return `only where §3 ${w.perm} is yes`;
+  if (w.lever && !ctx.lever?.(w.lever)) return `only while the ${w.lever} lever is on`;
   for (const [path, field, want] of w.last ?? []) {
     const got = lastField(expand(path, ctx.dirs), field);
     const ok = want === null ? got == null : want.startsWith('!') ? got != null && String(got) !== want.slice(1) : got != null && String(got) === want;
@@ -240,9 +300,19 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
     if (why) return { ...base, state: 'n/a', why };
     const e = evidenceTime(f, ctx);
     if (e.error) return { ...base, state: 'unread', why: e.error };
+    const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
+    if (f.trigger) {
+      // Owed only once called for, and then only evidence from that call on counts.
+      const called = evidenceTime({ evidence: f.trigger }, ctx).at;
+      if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
+      if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
+      const since = Math.max(0, now - called);
+      if (since <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(since)} ago, due within ${f.window}` };
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since` };
+    }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}` };
-    const age = Math.max(0, now - e.at), late = age > parseSpan(f.window);
-    return { ...base, last: new Date(e.at).toISOString(), age, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(age)} ago, window ${f.window}` : null };
+    const late = seen.age > parseSpan(f.window);
+    return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null };
   });
 }
 
@@ -253,8 +323,9 @@ function evidenceWords(f) {
   const ev = f.evidence;
   if (ev.kind === 'pr') return `a PR matching "${ev.search}"${ev.repo ? ` in ${ev.repo}` : ''}`;
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}run of ${ev.workflow}${ev.repo ? ` in ${ev.repo}` : ''}`;
-  if (ev.kind === 'file') return ev.path;
-  return `${ev.path} /${ev.pattern}/`;
+  const paths = [ev.path].flat().join(' or ');
+  if (ev.kind === 'file') return paths;
+  return `${paths} /${ev.pattern}/`;
 }
 
 const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
@@ -282,7 +353,7 @@ export function findingsFor(rows, flows, at = new Date().toISOString()) {
       id: `promise-${r.id}-${r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
       source: 'promises', at,
       finding: {
-        what: `desk promises "${f.what}" (${f.source}), but its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`,
+        what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
         evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
       },
@@ -294,13 +365,16 @@ export function findingsFor(rows, flows, at = new Date().toISOString()) {
 export function liveContext(E) {
   const home = homedir(), src = E.sourceCheckout();
   const origin = src ? spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }) : null;
+  // This repo's main checkout, whichever worktree desk-env runs in: the folder holding the common git dir.
+  const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
   const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
   return {
-    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot') },
+    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
     row: (id) => quiet(() => E.rowValue(id).value, null),
     machine: (k) => quiet(() => E.machineValue(k), null),
     perm: (k) => quiet(() => E.permission(k), 'no'),
+    lever: (k) => quiet(() => E.leverOn(k), false),
   };
 }

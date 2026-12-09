@@ -130,4 +130,46 @@ t('the finding reads as a finding', Object.keys(found[0]).sort(), ['at', 'eviden
 t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
+// AC1 (fix try 1): every flow the guide and the skill promise has its row, including the ten the review named.
+t('AC1 the audit, ledger, archive, code, base sync, requeue, uploads, undraft, merge and handoff flows have rows',
+  ['desk-q-audit', 'ledger-compare', 'batch-archive', 'supervisor-code', 'base-sync', 'run-requeue', 'pr-images', 'pr-ready', 'merge-on-green', 'handoff-file'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('a bad trigger is named', rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'pr', search: 's' } })), ['x: trigger kind "pr" is not one of file, log']);
+t('a trigger log with no pattern is named', rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'log', path: 'p' } })), ['x: trigger has no pattern']);
+t('a list of paths is a path', rowErrors(row('x', { kind: 'log', path: ['a', 'b'], pattern: 'y' })), []);
+
+// Triggers, globbed folders, a captured time and a lever, over scratch evidence.
+mkdirSync(join(dirs.state, 'batches', 'EP-1'), { recursive: true });
+mkdirSync(join(dirs.state, 'batches', '.done', 'EP-0'), { recursive: true });
+writeFileSync(join(dirs.state, 'batches', 'EP-1', 'supervisor.log'), '== 2026-12-09T08:00:00Z archive: batch EP-1 is ready to archive, but its merge driver holds it\n');
+writeFileSync(join(dirs.state, 'batches', '.done', 'EP-0', 'supervisor.log'), '== 2026-12-09T11:59:00Z archive: batch EP-0 is ready to archive\n');
+writeFileSync(join(dirs.state, 'trig.log'), '== 2026-12-09T11:00:00Z called\n== 2026-12-09T11:30:00Z done\n== 2026-12-09T11:40:00Z called\n');
+writeFileSync(join(dirs.state, 'merges.log'), '00:52:48Z #2064 issue-1976 merged at 2026-12-09T10:52:47.000Z;eta\n');
+const tflows = [
+  row('t-none', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '1h', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: 'nobody' } }),
+  row('t-pending', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '1h', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: 'called' } }),
+  row('t-late', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '10m', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: 'called' } }),
+  row('t-met', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '10m', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: '11:00:00Z called' } }),
+  row('t-never', { kind: 'file', path: '<state>/nope.json' }, '1h', { trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'ready to archive' } }),
+  row('two-paths', { kind: 'log', path: ['<state>/nope.log', '<state>/batches/*/supervisor.log'], pattern: 'archive' }, '1d'),
+  row('captured', { kind: 'log', path: '<state>/merges.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' }, '1d'),
+  row('by-lever', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { lever: 'ledger' } }),
+  row('no-checkout', { kind: 'file', path: '<checkout>/.handoffs/*.md' }, '1d'),
+];
+const levers = new Set();
+const tctx = { ...ctx, lever: (k) => levers.has(k) };
+const tby = Object.fromEntries(check(tflows, tctx).map((r) => [r.id, r]));
+t('a flow nothing called for is n/a', [tby['t-none'].state, /^nothing has called for it here/.test(tby['t-none'].why)], ['n/a', true]);
+t('a flow called for inside its window is not yet owed', [tby['t-pending'].state, tby['t-pending'].why], ['ok', 'called for 20m ago, due within 1h']);
+t('a flow called for past its window with only older evidence is late', [tby['t-late'].state, tby['t-late'].last, /^called for 20m ago/.test(tby['t-late'].why)], ['late', '2026-12-09T11:30:00.000Z', true]);
+t('evidence at or after the call is working', [tby['t-met'].state, tby['t-met'].why], ['ok', null]);
+t('a call in a globbed folder with no evidence since is never, and an archived folder is not read', [tby['t-never'].state, /4h ago/.test(tby['t-never'].why)], ['never', true]);
+t('a list of paths reads each, a folder glob included', tby['two-paths'].last, '2026-12-09T08:00:00.000Z');
+t('a line is timed by what its at group captured', tby.captured.last, '2026-12-09T10:52:47.000Z');
+t('a flow under a lever that is off is n/a', [tby['by-lever'].state, tby['by-lever'].why], ['n/a', 'only while the ledger lever is on']);
+levers.add('ledger');
+t('and is checked once it is on', check([tflows[7]], tctx)[0].state, 'ok');
+t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
+t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
+  'desk promises "t-late" (docs/guide/autopilot.md), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

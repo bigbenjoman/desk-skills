@@ -145,12 +145,17 @@ where a supervisor can run (launchd, or a systemd user manager that answers).
 
 Tests prove a code path works, not that it runs on a live computer. The flow registry,
 `FLOWS` in `desk/bin/promises.mjs`, lists each flow these pages and the skills promise happens on
-its own: the supervisor's tick and pass, the merge driver, notifications, the check-in digest, the
-release check, auto-release and release watch, the maintenance window, graduation, the update
-notice, findings filing, the WSL reclaim and desk-skills' scheduled workflows. Each row names the
-line that promises it, the evidence it leaves (a file, a log line, a PR, a workflow run or a
-needs-you item) and how often that evidence must appear. `desk-env promises` prints, for this
+its own: the supervisor's tick and pass, the merge driver keeping running and merging on green,
+the code record in supervisor.json, notifications, the check-in digest, the release check,
+auto-release and release watch, the maintenance window, graduation, the update notice, the handoff
+file, findings filing, the desk-q audit, the ledger compare, the base sync, a finished batch's
+archive, the requeue after a worker's workflow run, image uploads, undrafting, the WSL reclaim and
+desk-skills' scheduled workflows. Each row names the line that promises it, the evidence it leaves
+(a file, a log line, a PR, a workflow run or a needs-you item) and how often that evidence must
+appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
+upload once a worker captured screenshots) also names that call, and is owed only once it has
+happened. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
-repo whose batches a session runs, a pass while the batch is idle). A broken flow with an open ticket names it; `desk-env promises
+repo whose batches a session runs, a pass while the batch is idle, an upload nothing called for). A broken flow with an open ticket names it; `desk-env promises
 --findings` adds a finding for each of the others. A new promise in these pages needs its row.
