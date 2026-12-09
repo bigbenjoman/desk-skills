@@ -81,7 +81,9 @@ export function cloudTicketText(ctx, key) {
 // the links could not be read at all. Either keeps the ticket off the cloud (spawnCloud).
 export function publishedLinks(root, text, ref, { dir: given, key = null } = {}) {
   let dir = given ?? null;
-  if (!dir) { try { dir = deskDesignDir(); } catch (e) { return { designs: [], dir: null, missing: [], error: `§2 Design canvases directory could not be read (${e.message})` }; } }
+  // A repo that saves no designs (§2 Design canvases directory `none`) has no copy to fetch, so nothing
+  // here keeps its tickets off the cloud.
+  if (!dir) { try { dir = deskDesignDir(); } catch { return { designs: [], dir: null, missing: [], error: null }; } }
   try {
     const refs = refsFor(text, root, dir);
     const section = designSection(plainText(text));

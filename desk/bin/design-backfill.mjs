@@ -90,14 +90,18 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     const hasLink = (s) => claudeDesignLinks(s).some((u) => canonicalUrl(u) === canonicalUrl(source.url));
     const section = designSection(text) ?? '';
     // Screens: each one the ticket's boards give whose name (attachName) it does not already carry. A
-    // ticket carrying none needs every one, read when they are sent; one carrying some is checked by name.
-    const attached = new Set((fields.attachment ?? []).map((a) => String(a?.filename ?? '')));
+    // ticket carrying some is checked by name. The screens are rendered only after any description edit,
+    // so the edit never writes back a description read before a long render.
+    const some = boards.length > 0 && designAttached(d.name, fields.attachment);
+    const unsent = async () => {
+      const p = await shots(key, boards);
+      if (p.why || !some) return p;
+      const attached = new Set((jira.read(key)?.attachment ?? fields.attachment ?? []).map((a) => String(a?.filename ?? '')));
+      return { ...p, shots: p.shots.filter((s) => !attached.has(attachName(d.name, s))) };
+    };
+    const want = { link: !hasLink(section), ref: !boards.length && !section.includes(d.ref), screens: boards.length > 0 };
     let pending = null;
-    if (boards.length && designAttached(d.name, fields.attachment)) {
-      pending = await shots(key, boards);
-      if (!pending.why) pending = { ...pending, shots: pending.shots.filter((s) => !attached.has(attachName(d.name, s))) };
-    }
-    const want = { link: !hasLink(section), ref: !boards.length && !section.includes(d.ref), screens: boards.length > 0 && (!pending || !!pending.why || pending.shots.length > 0) };
+    if (some && !want.link && !want.ref) { pending = await unsent(); want.screens = !!pending.why || pending.shots.length > 0; }
     if (!want.link && !want.ref && !want.screens) { skip('already handed off'); return; }
     if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
     const who = fields.assignee?.accountId ?? null;
@@ -115,9 +119,10 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
         if (want.link) wrote.push('the Claude Design link');
         if (want.ref) wrote.push(`a line naming ${d.ref}`);
       }
-      if (want.screens) {
-        const p = pending ?? await shots(key, boards);
-        if (p.why) throw new Error(p.why);
+      const p = want.screens ? pending ?? await unsent() : null;
+      if (p?.why) throw new Error(p.why);
+      // None left unsent: every screen was attached already, so nothing is sent.
+      if (p?.shots.length) {
         const sent = sendScreens(d.name, p.dir, p.shots, (files) => jira.attach(key, files));
         const names = new Set((jira.read(key)?.attachment ?? []).map((a) => String(a?.filename ?? '')));
         const missing = sent.filter((n) => !names.has(n));

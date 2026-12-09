@@ -281,7 +281,7 @@ delete process.env.DESK_BATCH;
 const issue = (desc, parent = { key: 'DS-50', fields: { issuetype: { name: 'Epic', hierarchyLevel: 1 } } }) => ({ key: 'DS-70', fields: { description: desc, parent } });
 const r5 = repo('r5');
 const git = (r, ...a) => execFileSync('git', ['-C', r, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-git(r1, 'add', '-A'); git(r1, 'commit', '-q', '-m', 'canvas');
+git(r1, 'add', '-f', '-A', '--', DIR); git(r1, 'commit', '-q', '-m', 'canvas');
 const unsaved = checkTicket(issue(`h2. Outcome\nx\nh2. Design\n* [Admin|${URL1}]\nh2. Out of scope\n* https://claude.ai/design/p/later`), { root: r5, dir: DIR });
 t('check: an unsaved link is one blocking finding', unsaved.map((f) => f.severity).join(' '), 'blocking');
 t('check: it names the URL and the epic path', unsaved[0].message.includes(URL1) && unsaved[0].message.includes('docs/design/DS-50/'), true);
@@ -760,6 +760,10 @@ t('DS-1291 AC5 publishedLinks: a design on a ref is named by its folder and ref'
 {
   const gone = publishedLinks(jRoot, nowhere.text, 'origin/main', { dir: DIR });
   t('DS-1287 publishedLinks: a linked design no ref or base copy holds is missing, so the cloud start is refused', JSON.stringify([gone.designs, gone.missing]), JSON.stringify([[], ['https://claude.ai/design/p/nowhere']]));
+  const wasDir = process.env.DESK_DESIGN_DIR;
+  process.env.DESK_DESIGN_DIR = 'none';
+  t('DS-1287 publishedLinks: a repo that saves no designs keeps nothing off the cloud', JSON.stringify(publishedLinks(jRoot, 'No UI.', 'origin/main')), JSON.stringify({ designs: [], dir: null, missing: [], error: null }));
+  if (wasDir === undefined) delete process.env.DESK_DESIGN_DIR; else process.env.DESK_DESIGN_DIR = wasDir;
   t('DS-1287 publishedLinks: a link the ticket uses no board from is not missing', JSON.stringify(publishedLinks(jRoot, usesNone.text, 'origin/main', { dir: DIR, key: usesNone.key }).missing), '[]');}
 put(join(jRoot, DIR, 'DS-1300/notes.md'), 'tracked\n'); put(join(jRoot, DIR, 'DS-1300/README.md'), 'hand-written\n'); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'track');
 t('DS-1291 AC5 publishedLinks: a folder the base tracks only other files in is still fetched, naming them to keep',
@@ -1000,7 +1004,7 @@ const cliW = spawnSync('node', [BIN, 'write', deckSnap, '--url', DECK_URL, '--ve
 t('deck write: a snapshot records its kind', `${cliW.status} ${json(join(deckSnap, 'source.json')).kind}`, '0 deck');
 
 // AC4: a deck saved on the base is no blocking finding; AC5: a page is advisory; an unknown kind blocks.
-git(rD, 'add', '-A'); git(rD, 'commit', '-q', '-m', 'deck');
+git(rD, 'add', '-f', '-A', '--', DIR); git(rD, 'commit', '-q', '-m', 'deck');
 const pmIssue = (desc) => ({ key: 'PM-3', fields: { description: desc, parent: { key: 'PM-2', fields: { issuetype: { name: 'Epic', hierarchyLevel: 1 } } } } });
 t('AC4 deck check: a saved deck named in the Design section is clean', checkTicket(pmIssue(`h2. Design\n${DECK_URL} · docs/design/PM-2/`), { root: rD, dir: DIR, ref: 'main' }).length, 0);
 t('AC4 deck check: a saved deck not named is advisory, not blocking', checkTicket(pmIssue(`h2. Design\n${DECK_URL}`), { root: rD, dir: DIR, ref: 'main' }).map((f) => f.severity).join(' '), 'advisory');

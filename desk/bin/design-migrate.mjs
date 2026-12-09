@@ -593,8 +593,6 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
 }
 
 
-// The §4 Jira project keys a hand-off may write to, and the link search reads ([] where the row is unset).
-export { jiraProjects };
 
 // The backfill migrate runs, writing through desk-jira in this checkout, so to this repo's own Jira site
 // (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit and
