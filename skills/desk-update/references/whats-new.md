@@ -49,8 +49,10 @@ node ~/.claude/desk/bin/graduation.mjs check --repo <owner/name>         # recor
 ```
 
 `check` records first, in `<desk home>/behaviour-on.json`, the day each new setting first read on
-here and the day it last did; a setting read off loses its entry. Each `GRADUATE` line is due; each
-`HELD` line is on here but not due yet, and says why. Exit 3 means the serious issues could not be
+here and the day it last did; a setting read off loses its entry. The supervisor also records once a
+day (`graduation.mjs daily`) and opens each due PR itself, so a `GRADUATE` line may already have its PR:
+`open` then names it. Each `GRADUATE` line is due; each `HELD` line is on here but not due yet, and
+says why. Exit 3 means the serious issues could not be
 read: report its line, and offer nothing.
 
 ```

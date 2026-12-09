@@ -92,6 +92,9 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
+// early-channel computer it records which new behaviour settings read on and opens the flip PR of each
+// one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
 // On macOS each tick, at its start, before each batch's pass and after its round, keeps idle system sleep
 // off while a pass runs or any batch has a running worker, a handed-over batch not yet idle, or the merge
 // driver with something to merge (keepAwake, a timed
@@ -167,6 +170,8 @@ import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
   JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
+import { dailyDone as graduationDone } from './graduation.mjs';
+import { appendDecisions, decisionEntry } from './decisions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // A filing run is due, or a filed ticket's admit refused only for now is due again.
@@ -679,6 +684,7 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  graduationDaily(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
@@ -729,6 +735,33 @@ function prStatusTick(batches) {
   } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} PR status: the round's batched read failed, so each pass reads its PRs live: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
+}
+
+// Graduation's daily run (graduation.mjs daily), once a local day per computer: a tick after the day's
+// run reads only its stamp. Its lines go to the standing batch's log, and each flip PR it opened to the
+// decision log as a call desk took, which the check-in digest lists with its PR.
+const GRADUATION_MS = 5 * 60 * 1000;
+function graduationDaily(standing) {
+  const script = join(HERE, 'graduation.mjs');
+  if (!existsSync(script) || graduationDone()) return;
+  const r = spawnSync(process.execPath, [script, 'daily', '--json'], { encoding: 'utf8', env: process.env, timeout: GRADUATION_MS, killSignal: 'SIGKILL' });
+  let res = null;
+  try { res = JSON.parse(String(r.stdout ?? '').trim().split('\n').at(-1)); } catch { /* said below */ }
+  // A computer off the early channel records nothing, so its daily run is not logged.
+  const lines = !res ? [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`]
+    : res.ran && res.channel === 'early' ? res.lines : [];
+  try {
+    mkdirSync(standing, { recursive: true });
+    if (res?.opened?.length) {
+      const repo = (() => { try { return E.repoSlug(); } catch { return null; } })();
+      appendDecisions(res.opened.map((o) => decisionEntry({
+        decision: { question: `\`${o.name}\` has been on for ${o.days} days on this early-channel computer, since ${o.since}, and no serious issue names it: open the PR that turns it on by default?`,
+          options: ['open the flip PR', 'leave it opt-in'], chose: 'open the flip PR', category: 'engineering' },
+        ticket: 'graduation', run: res.day, repo, pr: o.url, source: 'graduation',
+      })), standing);
+    }
+    if (lines.length) logTo(standing)([`== ${stamp()} graduation:`, ...lines]);
+  } catch { /* nowhere to say it */ }
 }
 
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
