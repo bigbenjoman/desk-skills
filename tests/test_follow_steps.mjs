@@ -115,6 +115,21 @@ t('AC3 a label is carried whole only', kind('needs-bento read audit.jsonl for th
   t('issue-1936 person: a step a review typed person', who([{ step: 'the CI run on main is green', row: null, type: 'person' }]), 'person');
   t('issue-1936 person: a step carrying a person-step label', who(['needs-ben: read audit.jsonl for the cost'], ['needs-ben']), 'person');
   t('issue-1936 person: no steps at all', who([]), 'person');
+  // DS-1422 AC2: desk's own setup for a read (installing a desk release, starting a session or a pass)
+  // is no write, so a check a session can run that way is a session's, and a release named as a thing
+  // read ("that release's commit") is no write either. Each pairs with a person control.
+  const SETUP = [
+    ["install a desk release, start a claude.ai cloud session on a repo that reviews with desk, and confirm its PR body carries desk-commit 0.0.0-<that release's 12-char commit> and the next pass logs no stale-desk finding for it",
+      'install the GitHub App on the org, then confirm the next pass logs no stale-desk finding'],
+    ['start a pass and read audit.jsonl for the cost', 'start the worker on main, then read audit.jsonl for the cost'],
+    ["check the next pass logs name that release's commit", 'release the hold, then check the next pass logs'],
+  ];
+  for (const [agent, person] of SETUP) {
+    t(`DS-1422 AC2 agent: ${agent}`, who([agent]), 'agent');
+    t(`DS-1422 AC2 person: ${person}`, who([person]), 'person');
+  }
+  t('DS-1422 AC2 a person-step label still makes desk\'s own setup the person\'s', who(['needs-ben: start a pass and read audit.jsonl'], ['needs-ben']), 'person');
+  t('DS-1422 AC2 and so does a §3 row', who([{ step: 'start a pass and read audit.jsonl', row: 'staging-write' }]), 'person');
 }
 {
   const STEP = "two weeks after the merge, compare ps + tail + TaskStop calls per session (phase0-report --per-ticket's wait_calls) and CI-red fix tries per ticket across the two weeks before and after, in DS-692's report.";

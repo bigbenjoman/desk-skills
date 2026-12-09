@@ -147,6 +147,8 @@ const runsOnProduction = (p) => p.split(/(?<=[.!?;])\s+/).some((s) => PRODUCTION
 const QUOTED = /"[^"\n]*"|“[^”\n]*”|‘[^’\n]*’|(?<!\w)'(?!\d)[^'\n]*'(?!\w)/g;
 const QUOTED_ASIDE = new RegExp(String.raw`\(\s*(?:${QUOTED.source})\s*\)`, 'g');
 const unquoted = (s) => s.replace(QUOTED_ASIDE, ' ').replace(QUOTED, ' ');
+// A ? that opens a URL query (`invite?reschedule=1`) asks nothing: it is followed at once by a name and =.
+const URL_QUERY = /\?(?=[\w.~%-]+=)/g;
 const asides = (s, drop) => s.replace(/\(([^()\n]*)\)/g, (m, inner) => (drop(inner) ? ' ' : m));
 // A parenthetical listing examples leaves nothing open: one opened by "e.g.", "for example" or
 // "such as" with no second clause after a semicolon, or three or more short comma-separated items.
@@ -238,7 +240,7 @@ export function lintTicket(t, { root, dir, ref } = {}) {
   }
   for (const s of secs.filter((x) => SCOPE.test(x.name))) {
     for (const l of s.lines) {
-      if (unquoted(prose(l.text)).includes('?')) add('blocking', 'open-decision', `line ${l.n} asks a question in ${s.name}: "${quote(l.text)}": answer it before the ticket is filed`);
+      if (unquoted(prose(l.text)).replace(URL_QUERY, ' ').includes('?')) add('blocking', 'open-decision', `line ${l.n} asks a question in ${s.name}: "${quote(l.text)}": answer it before the ticket is filed`);
     }
   }
 

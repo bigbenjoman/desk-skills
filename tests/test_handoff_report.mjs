@@ -626,11 +626,18 @@ for (let i = 1; i <= 5; i += 1) {
   session(WT, `wloop${i}`, [user(0), stageReq(`wloop${i}-r`, 1, 60_000), req(`wloop${i}-r2`, 2, { uncached: 1000 })]);
   stamp(`wloop${i}`, { arm: { pct: 20, window: 200_000 } });
 }
+// DS-1435: a worker whose window the hook could not read (no model at launch or in its transcript).
+// Its injection names the 200k the hook fell back to; the report shows its arm as window unknown.
+work(WT, 'wunknown', 1, [workerFire(30, 30, 200_000)]);
+stamp('wunknown', { arm: { pct: 30, window: 200_000 }, window_unknown: 'no model named at launch (DESK_CONTEXT_WINDOW, ANTHROPIC_MODEL), in SessionStart or in the transcript' });
 const r13 = (...args) => JSON.parse(spawnSync(process.execPath, [BIN, '--root', ROOT13, '--tickets', NONE, '--offline', '--json', ...args], { cwd: T, env, encoding: 'utf8' }).stdout);
 const p13 = r13();
 const s13 = (id) => p13.sessions.find((x) => x.id === id);
 t('without --all, a worker session in a worktree project folder is this repo\'s; a folder that only shares the prefix is not',
-  [!!s13('wbase1'), !!s13('decoy'), p13.sessions.length, r13('--all').sessions.length], [true, false, 19, 20]);
+  [!!s13('wbase1'), !!s13('decoy'), p13.sessions.length, r13('--all').sessions.length], [true, false, 20, 21]);
+t('DS-1435 AC4 a session whose state records its window as unknown has that arm, with why, not 200k',
+  [s13('wunknown').arm?.window, s13('wunknown').arm?.pct, s13('wunknown').arm?.unknown?.startsWith('no model named at launch'), p13.arms.some((a) => a.arm === '30%, window unknown' && a.window === null)],
+  [null, 30, true, true]);
 t('a worker\'s injection names its arm', s13('wlow1').arm, { pct: 5, window: 800_000 });
 t('a session with no injection takes the arm the hook stamped on it', s13('wbase2').arm, { pct: 45, window: 800_000 });
 t('with no stamped arm, the §2 rows the hook cached, on the window its model and peak context give; a row of 0 is no arm',
@@ -640,6 +647,7 @@ t('an arm whose threshold is below the window\'s mean resume overhead is flagged
   [r13w.startup, r13w.verdict, r13w.pct, r13w.refused.find((x) => x.arm === '5% of 800,000')?.why.startsWith('below start-up cost, so its sessions hand off in a loop: its threshold, 40,000 tokens, is under the 100,000-token mean resume overhead on this window (5 resume(s))')],
   [{ overhead: 100_000, samples: 5, below: [{ arm: '5% of 800,000', threshold_tokens: 40_000, overhead: 100_000, samples: 5 }] }, 'recommend', 45, true]);
 const t13 = spawnSync(process.execPath, [BIN, '--root', ROOT13, '--tickets', NONE, '--offline'], { cwd: T, env, encoding: 'utf8' }).stdout;
+t('DS-1435 AC4 the text shows the arm line as window unknown', t13.includes('30%, window unknown'), true);
 t('the text names the arm below start-up cost as one that loops, with both figures', t13.includes('    5% of 800,000 is below start-up cost, so its sessions hand off in a loop: its threshold, 40,000 tokens, is under the 100,000-token mean resume overhead on this window (5 resume(s)): never recommended'), true);
 t('a worker session\'s first request is its start-up, so a worker arm below it is flagged; a session with no stage line counts none',
   [rec(p13, 200_000).startup, s13('wloop1').resume_overheads, s13('wbase1').resume_overheads],
