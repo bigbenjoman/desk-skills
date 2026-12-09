@@ -434,6 +434,18 @@ printf '[{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q2" > "$
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58Z node "$B/maintenance.mjs" step 2>&1)
 check "DS-1429 AC2 a shard that failed is named as failed, and one cancelled short of the timeout is not named" \
   'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 701 on ${q2:0:12}, and it has" <<< "$out"'
+# A newer run on q3 that passed (plan-only, so not one the lane passed q3 by): the older shard is not named.
+printf '[{"databaseId":704,"headSha":"%s","conclusion":"success"},{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q3" "$q2" > "$T/macos-done.json"
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.300Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 only the lane's newest finished run names a shard: one that passed since drops the older failure" \
+  'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ] && ! grep -q "run view" "$T/ghrun.calls"'
+# main's check holds the release (nothing after the installed commit passed it), so macOS no longer does.
+echo cancelled > "$T/check.state"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.600Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC3 a pass that finds something other than macOS holding the release ends the wait on macOS" \
+  'grep -q "no commit since the installed one passed it" <<< "$out" && [ -z "$(mwait)" ] && [ "$(installed)" = "$q1" ]'
+echo success > "$T/check.state"
 lane "$q3"; echo success > "$T/macos.state"
 refetch; step 2026-10-27T10:59:59Z
 check "DS-1429 AC3 the release that installs a newer commit ends the wait on macOS" '[ "$(installed)" = "$q3" ] && [ -z "$(mwait)" ]'

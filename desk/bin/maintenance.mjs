@@ -350,11 +350,12 @@ export function macosShardFaults(jobs) {
 }
 export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`).join(', ')} in run ${f.run} on ${short(f.sha)}`;
 
-// The newest run of the macOS lane on a commit in `line` (main's commits after the installed one) that
-// ended with a shard timed out or failed: {run, sha, shards} | null | {error}. A run cancelled before any
-// shard ran (replaced while waiting) is passed over. `faults` (release.json's macos_faults) keeps each
-// read run's shards between passes, for the runs still listed. Where DESK_RELEASE_MACOS_CMD stands in
-// for the lane, DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
+// The shards the newest finished run of the macOS lane on a commit in `line` (main's commits after the
+// installed one) timed out or failed: {run, sha, shards} | null | {error}. null when that run passed, or
+// its shards ran without one timing out or failing. A run cancelled before any shard ran (replaced
+// while waiting) is passed over. `faults` (release.json's macos_faults) keeps each read run's shards
+// between passes, for the runs still listed (null for one passed over). Where DESK_RELEASE_MACOS_CMD
+// stands in for the lane, DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
 const MACOS_FAULT_RUNS = 20;
 function macosFault(dir, line, faults) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
@@ -370,16 +371,18 @@ function macosFault(dir, line, faults) {
   for (const id of Object.keys(faults)) if (!ids.has(id)) delete faults[id];
   for (const x of list) {
     const id = String(x.databaseId);
-    if (!line.has(x.headSha) || !['failure', 'cancelled', 'timed_out'].includes(x.conclusion)) continue;
-    if (!faults[id]) {
+    if (!line.has(x.headSha)) continue;
+    if (x.conclusion === 'success') return null;
+    if (!(id in faults)) {
       const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}]`;
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       let jobs = null;
       for (const text of [v.out, lastLine(v.out)]) { try { jobs ??= JSON.parse(text); } catch { /* said below */ } }
       if (!v.ok || !Array.isArray(jobs)) return { error: `the jobs of macOS run ${id} could not be read (${said(v)})` };
-      faults[id] = macosShardFaults(jobs);
+      const shards = macosShardFaults(jobs);
+      faults[id] = shards.length || jobs.some((j) => j.conclusion === 'success') ? shards : null;
     }
-    if (faults[id].length) return { run: id, sha: x.headSha, shards: faults[id] };
+    if (faults[id]) return faults[id].length ? { run: id, sha: x.headSha, shards: faults[id] } : null;
   }
   return null;
 }
@@ -517,6 +520,8 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     if (git('merge-base', '--is-ancestor', head, base).ok) return none;
     const lines = [];
     const save = () => writeRelease(dir, s);
+    // macos_wait says macOS holds the release; a pass that finds something else holding it drops it.
+    const endMacosWait = () => { if (s.macos_wait) { delete s.macos_wait; save(); } };
     // A reason is recorded, and said, once per commit.
     const blocked = (why, sha = head) => {
       if (s.blocked?.sha === sha && s.blocked.why === why) return { lines };
@@ -560,6 +565,8 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
         return { lines };
       }
       if (!p.sha) {
+        // No commit to put to the macOS lane: main's check holds the release, not macOS.
+        endMacosWait();
         if (!failed) lines.push(`${waiting}, and no commit since the installed one passed it, so the installed version stays at ${short(base)}`);
         return { lines };
       }
@@ -590,6 +597,8 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       lines.push(`${ahead}; waiting on macOS: ${failed} passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
       return { lines };
     }
+    // The lane passed a commit to install, so whatever holds it from here is not macOS.
+    endMacosWait();
     if (m.sha !== to) {
       why += `${to === head ? `; main's head ${short(head)} was not installed` : `; nor was ${short(to)}`}: the macOS lane has not passed it, and ${short(m.sha)} is the newest commit it has passed`;
       to = m.sha;
@@ -635,7 +644,6 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     if (!u.ok) return blocked(u.why, to);
     delete s.blocked;
     delete s.waiting;
-    delete s.macos_wait;
     save();
     // install.sh's record step wrote the release watch's row for this move (installed.mjs).
     // A driver install.sh restarted logs "merge driver exited 143" (its SIGTERM), which is not a crash.

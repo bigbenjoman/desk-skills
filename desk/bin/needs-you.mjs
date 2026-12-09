@@ -2386,19 +2386,14 @@ function macosWaitItems(repos, named) {
   try { w = macosWait(); } catch { return []; }
   const slug = w && leaseTrialHome(repos);
   if (!slug || (named && named.slug !== slug)) return [];
-  const r = repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
+  const r = machineRow(repos, slug);
   return [{ r, dir: deskHome(), t: { key: MACOS_WAIT }, item: { kind: MACOS_WAIT, repoLevel: true,
     need: `${macosWaitText(w)}, so merged fixes do not run on this machine. ${w.fault ? 'Fix what stops that shard' : 'Find why the lane has not passed'}, then run it again (gh workflow run ${MACOS_WORKFLOW} --ref main), and say done`,
     actions: [['done', 'the next release that installs a newer commit drops this item'], ['not-now']],
     since: timeOf(w.since) } }];
 }
-// The wait's item as this list counts it, as leaseTrialCount does. -> { slug, shown, putOff }, or null
-export function macosWaitCount(repos) {
-  const [s] = macosWaitItems(repos, null);
-  if (!s) return null;
-  const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
-  return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
-}
+// The wait's item as this list counts it (machineCount). -> { slug, shown, putOff }, or null
+export const macosWaitCount = (repos) => machineCount(macosWaitItems(repos, null)[0]);
 
 // ---- the end of the lease trial (leases.mjs trialOf): one item for the machine --------------------
 // Once a trial has run TRIAL_DAYS and a kind is still in shadow, the person decides which kinds turn
@@ -2435,8 +2430,8 @@ function leaseTrialItems(repos, named, now) {
   const a = leaseTrialAsk(now);
   const slug = a && leaseTrialHome(repos);
   if (!slug || (named && named.slug !== slug)) return [];
-  const r = repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
-  const dm = (t) => dayAndTime(t).split(' ').slice(1, 3);
+  const r = machineRow(repos, slug);
+  const dm =(t) => dayAndTime(t).split(' ').slice(1, 3);
   const [d1, m1] = dm(a.trial.start), [d2, m2] = dm(a.trial.ends);
   const span = m1 === m2 ? `${d1} to ${d2} ${m2}` : `${d1} ${m1} to ${d2} ${m2}`;
   const n = (k) => a.caught[k].length;
@@ -2467,14 +2462,16 @@ function leaseTrialItems(repos, named, now) {
     note: `Clashes caught: ${counts}. ${kept ? 'If you turn them on, any kind goes back' : 'Any kind goes back'} to trial with one command: desk-env machine set lease-kinds=${back}`,
     actions, since: a.trial.ends } }];
 }
-// The trial's item as this list counts it: the repo it is listed under, `shown` 1 while it is listed
+// A machine item's row under its home slug: the repo's own row, else its first readable batch.
+const machineRow = (repos, slug) => repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
+// A machine item as this list counts it: the repo it is listed under, `shown` 1 while it is listed
 // and `putOff` 1 while it is put off, both 0 once dropped. -> { slug, shown, putOff }, or null with no item.
-export function leaseTrialCount(repos, now = Date.now()) {
-  const [s] = leaseTrialItems(repos, null, now);
+function machineCount(s) {
   if (!s) return null;
   const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
   return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
 }
+export const leaseTrialCount = (repos, now = Date.now()) => machineCount(leaseTrialItems(repos, null, now)[0]);
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.
 function leaseTrialAnswer(verb, now, say) {
   const a = leaseTrialAsk(now);
