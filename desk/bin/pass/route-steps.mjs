@@ -11,14 +11,15 @@
 // A generator run by runSteps. Its actions, beside the shared `set` and `report`:
 //   assignee {key}                       -> {mine} whether the ticket is the person's in Jira, or {why}
 //   resolve-user {name}                  -> {id} the one Jira user named so, or {why}
-//   route {key, account, body}           -> {ok} once assigned to account and commented, or {why}
+//   route {key, account, body}           -> {ok} once assigned to account and commented, {assigned, why}
+//                                           assigned with the comment owed (posted next pass), or {why}
 //   answer {key, routed}                 -> {text, at} the routed person's answer, null with none, or {why}
 //   assign-back {key}                    -> {ok} once assigned to the person again, or {why}
 //   record-answer {key, text, at, by}    the answer in the ticket's Decisions and its briefing
 //   requeue {key}                        -> queue.mjs requeue's {ok, out}
 import { isHeld, spinePark, leftPark, planPark, needsSession } from '../batch-state.mjs';
 import { set, say } from './shared.mjs';
-import { stepOwner, routeBody, ROLES } from '../route-step.mjs';
+import { stepOwner, routeStep, settleStep, settledRoute, ROLES } from '../route-step.mjs';
 
 // A park this step may act on: the worker's own park, on a tracker ticket, that no session, gate or
 // gated write has, and no hold or batch-level park stands behind.
@@ -41,46 +42,46 @@ export function* decideRouteSteps(s) {
     const a = yield { type: 'assignee', key: t.key };
     if (a?.why) { yield say(t.key, 'clears', `${t.key}: its step is for ${who}, but its assignee could not be read (${a.why}): left parked, read again next pass`); continue; }
     if (!a?.mine) continue;
-    const couldDo = (why) => set(t.key, `park.could_do=${JSON.stringify({ to: owner.name, role: owner.role, ...(why ? { why } : {}) })}`);
-    if (s.perm !== 'yes' && s.perm !== 'ask') {
-      if (!s.dry) yield couldDo(null);
-      yield say(t.key, 'clears', `${t.key}: its step is for ${who}, and config §3 jira-route is "${s.perm}": left parked for you, naming who could take it${s.dry ? ' (dry run)' : ''}`);
-      continue;
-    }
-    const acc = yield { type: 'resolve-user', name: owner.name };
-    if (!acc?.id) {
-      const why = acc?.why ?? 'the Jira user search gave no answer';
-      if (!s.dry) yield couldDo(why);
-      yield say(t.key, 'clears', `${t.key}: its step is for ${who}, but ${why}: left parked for you, naming who could take it${s.dry ? ' (dry run)' : ''}`);
-      continue;
-    }
+    const dry = s.dry ? ' (dry run)' : '';
     const ask = String(t.park.question ?? '');
-    const body = routeBody({ key: t.key, owner, ask, person: s.me ?? 'the assignee' });
-    if (s.dry) { yield say(t.key, 'clears', `${t.key}: would ${s.perm === 'ask' ? 'recommend routing' : 'route'} it to ${who} (dry run)`); continue; }
-    const fields = { to: owner.name, role: owner.role, account: acc.id, ask };
-    if (s.perm === 'ask') {
-      yield set(t.key, `park.route=${JSON.stringify({ ...fields, body, at: s.passAt })}`);
+    const o = yield* routeStep({ key: t.key, owner, ask, perm: s.perm, me: s.me, dry: s.dry });
+    if (o.kind === 'could_do') {
+      if (!s.dry) yield set(t.key, `park.could_do=${JSON.stringify({ to: owner.name, role: owner.role, ...(o.why ? { why: o.why } : {}) })}`);
+      yield say(t.key, 'clears', o.why
+        ? `${t.key}: its step is for ${who}, but ${o.why}: left parked for you, naming who could take it${dry}`
+        : `${t.key}: its step is for ${who}, and config §3 jira-route is "${s.perm}": left parked for you, naming who could take it${dry}`);
+      continue;
+    }
+    if (o.kind === 'dry') { yield say(t.key, 'clears', `${t.key}: would ${s.perm === 'ask' ? 'recommend routing' : 'route'} it to ${who} (dry run)`); continue; }
+    const fields = { to: owner.name, role: owner.role, account: o.account, ask };
+    if (o.kind === 'ask') {
+      yield set(t.key, `park.route=${JSON.stringify({ ...fields, body: o.body, at: s.passAt })}`);
       yield say(t.key, 'clears', `${t.key}: its step is for ${who}, and config §3 jira-route is "ask": recommended once in needs-you, with the comment drafted`);
       continue;
     }
-    const r = yield { type: 'route', key: t.key, account: acc.id, body };
-    if (!r?.ok) { yield say(t.key, 'clears', `${t.key}: its step is for ${who}, but it was not routed (${r?.why ?? 'no answer'}): left parked, tried again next pass`); continue; }
-    yield set(t.key, `park.routed=${JSON.stringify({ ...fields, at: s.passAt })}`);
-    yield say(t.key, 'clears', `${t.key}: routed to ${who} in Jira, with the ask as a comment: it waits on them, not on you, until they answer on the ticket`);
+    if (o.kind === 'failed') { yield say(t.key, 'clears', `${t.key}: its step is for ${who}, but it was not routed (${o.why}): left parked, tried again next pass`); continue; }
+    // Routed, though perhaps with its comment owed: recorded either way, since it is now assigned to them.
+    yield set(t.key, `park.routed=${JSON.stringify({ ...fields, at: s.passAt, ...(o.uncommented ? { uncommented: o.uncommented, body: o.body } : {}) })}`);
+    yield say(t.key, 'clears', o.uncommented
+      ? `${t.key}: assigned to ${who} in Jira, but its comment was not posted (${o.uncommented}): the next pass posts it`
+      : `${t.key}: routed to ${who} in Jira, with the ask as a comment: it waits on them, not on you, until they answer on the ticket`);
   }
 }
 
-// A routed park: once its person has answered on the ticket, the ticket goes back to the person in Jira,
-// the answer is recorded, and a worker resumes it (a lane left for a person stays parked for one).
+// A routed park: its owed comment posted, and once its person has answered on the ticket, the ticket goes
+// back to the person in Jira, the answer is recorded, and a worker resumes it (a lane left for a person
+// stays parked for one).
 function* settleRouted(t, s) {
-  const h = t.park.routed;
+  const r = yield* settleStep({ key: t.key, routed: t.park.routed, dry: s.dry });
+  const h = r.commented ? settledRoute(t.park.routed) : t.park.routed;
+  if (r.commented) yield set(t.key, `park.routed=${JSON.stringify(h)}`);
   const label = ROLES[h.role] ?? h.role;
-  const a = yield { type: 'answer', key: t.key, routed: h };
-  if (a?.why) { yield say(t.key, 'clears', `${t.key}: routed to ${h.to}, but its comments could not be read (${a.why}): still waiting on them`); return; }
-  if (!a?.text) return;
-  if (s.dry) { yield say(t.key, 'clears', `${t.key}: ${h.to} answered: would assign it back to you and resume it (dry run)`); return; }
-  const back = yield { type: 'assign-back', key: t.key };
-  if (!back?.ok) { yield say(t.key, 'clears', `${t.key}: ${h.to} answered, but it was not assigned back to you (${back?.why ?? 'no answer'}): tried again next pass`); return; }
+  if (r.kind === 'uncommented') { yield say(t.key, 'clears', `${t.key}: assigned to ${h.to}, but its comment is still not posted (${r.why}): tried again next pass`); return; }
+  if (r.kind === 'unread') { yield say(t.key, 'clears', `${t.key}: routed to ${h.to}, but its comments could not be read (${r.why}): still waiting on them`); return; }
+  if (r.kind === 'waiting') return;
+  if (r.kind === 'dry') { yield say(t.key, 'clears', `${t.key}: ${h.to} answered: would assign it back to you and resume it (dry run)`); return; }
+  if (r.kind === 'not-back') { yield say(t.key, 'clears', `${t.key}: ${h.to} answered, but it was not assigned back to you (${r.why}): tried again next pass`); return; }
+  const a = r.answer;
   yield { type: 'record-answer', key: t.key, text: a.text, at: a.at, by: `${h.to} (${label})` };
   if (needsSession(t)) {
     yield set(t.key, `park.routed=${JSON.stringify({ ...h, answered: a.at })}`);

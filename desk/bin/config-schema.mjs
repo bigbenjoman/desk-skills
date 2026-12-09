@@ -989,9 +989,9 @@ export const ROWS = Object.freeze([
   v('sentry-token-file', '4', 'Sentry token file', 'text', '~/.config/desk/repos/<slug>/sentry-token'),
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
-  v('infra-owner', '4', 'Infra and security owner', 'text', 'you', unread),
+  v('infra-owner', '4', 'Infra and security owner', 'text', 'you'),
   v('product-owner', '4', 'Product owner', 'text', 'you'),
-  v('designer', '4', 'Designer', 'text', 'none', unread),
+  v('designer', '4', 'Designer', 'text', 'none'),
   v('qa-filers', '4', 'QA filers', 'text', 'none', unread),
   v('ticket-deleters', '4', 'Deletes tickets', 'text', 'you', unread),
   v('former-members', '4', 'No longer on the team', 'text', 'none', unread),

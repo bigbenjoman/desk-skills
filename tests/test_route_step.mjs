@@ -1,5 +1,5 @@
 // suite: route-step (a parked step only another person can take, routed to them in Jira)
-// layer: L2
+// layer: L1
 // covers: desk/bin/route-step.mjs
 // stepRole, ownerOf and routeBody on §4 People rows; answerOf on Jira comments; resolveAccount,
 // routeTicket and assignBack on a stubbed desk-jira; routeIdle on the person's own tickets the
@@ -7,7 +7,8 @@
 // needs-you's routed items. Scratch directories only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, ROUTED_FILE } from '../desk/bin/route-step.mjs';
+import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, peopleRows, ROLES, ROUTED_FILE } from '../desk/bin/route-step.mjs';
+import { CONFIG_ROWS } from '../desk/bin/desk-env.mjs';
 import { listCandidates, leftOut, OUTSIDE_WHY } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -72,8 +73,14 @@ function jira(answers) {
   t('a route already commented is not commented twice', [routeTicket('SV-1', 'acc-1', 'the ask', again.run), again.calls], [{ ok: true }, ['assign SV-1 acc-1 --route', 'comments SV-1 --json']]);
   const refused = jira({ assign: { status: 1, stderr: 'desk-jira: HTTP 403' } });
   t('an assignment Jira refused is not commented', [routeTicket('SV-1', 'acc-1', 'b', refused.run).why, refused.calls.length], ['desk-jira assign SV-1 acc-1 --route: desk-jira: HTTP 403', 1]);
-  t('AC3 assigned back to the person', assignBack('SV-1', jira({}).run), { ok: true });
+  const failed = jira({ comments: { status: 0, stdout: '[]' }, comment: { status: 1, stderr: 'desk-jira: HTTP 500' } });
+  t('an assignment whose comment failed says it is assigned, so it is recorded', routeTicket('SV-1', 'acc-1', 'b', failed.run), { assigned: true, why: 'desk-jira comment SV-1 failed: desk-jira: HTTP 500' });
+  const b = jira({});
+  t('AC3 assigned back to the person\'s account', [assignBack('SV-1', b.run, 'acc-me'), b.calls], [{ ok: true }, ['assign SV-1 acc-me']]);
+  t('AC3 an assignment back Jira refused says so', assignBack('SV-1', jira({ assign: { status: 1, stderr: 'HTTP 403' } }).run, 'acc-me'), { why: 'desk-jira assign SV-1 back: HTTP 403' });
 }
+t('AC1 every role desk routes to is a row desk-env reads', Object.keys(ROLES).filter((id) => !CONFIG_ROWS[id]), []);
+t('AC1 and peopleRows keeps each row as config gives it', peopleRows((id) => `${id} person`), { designer: 'designer person', 'product-owner': 'product-owner person', 'infra-owner': 'infra-owner person', 'code-reviewer': 'code-reviewer person' });
 
 // ---- AC6: the person's own tickets the listing leaves out ----
 {
@@ -85,6 +92,7 @@ function jira(answers) {
   t('AC6 the person\'s own left out as outside work is marked for routing, an unassigned one is not', r.left.map((l) => [l.key, !!l.own]), [['SV-10', true], ['SV-11', false]]);
   t('AC6 an answered one is outside work no longer', [leftOut(issues[0], {}), leftOut(issues[0], { answered: new Set(['SV-10']) })], [`${OUTSIDE_WHY} ("Rotate" in its summary)`, null]);
   t('AC6 a decision is the product owner\'s, access the infra owner\'s', [idleOwner({ summary: 'Pick a plan', why: `${OUTSIDE_WHY} ("decide" in its summary)` }, PEOPLE)?.role, idleOwner({ summary: 'Turn on the WAF', why: `${OUTSIDE_WHY} ("WAF" in its summary)` }, PEOPLE)?.role], ['product-owner', 'infra-owner']);
+  t('AC5 a left-out ticket that reads as the person\'s own step is not routed', idleOwner({ summary: 'Approve the pricing policy', why: `${OUTSIDE_WHY} ("policy" in its summary)` }, PEOPLE), null);
 }
 {
   const S = scratch('route-idle-');
@@ -114,6 +122,15 @@ function jira(answers) {
   t('AC4 at no it names who could take it, once', [calls, readRouted(state)['SV-10']?.could_do], [['ask SV-10'], true]);
   writeFileSync(join(state, ROUTED_FILE), '{}\n');
   t('a dry run writes nothing', [routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, dry: true, io: io() }).length, JSON.parse(readFileSync(join(state, ROUTED_FILE), 'utf8'))], [1, {}]);
+  // Assigned, but its comment failed: kept as routed with the comment owed, posted the next pass.
+  calls.length = 0;
+  routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, io: io({ route: (k, a) => { calls.push(`route ${k} ${a}`); return { assigned: true, why: 'HTTP 500' }; } }) });
+  const owed = readRouted(state)['SV-10'];
+  t('assigned with its comment failed: kept routed, the comment owed', [owed?.routed, owed?.uncommented, !!owed?.body], [true, 'HTTP 500', true]);
+  calls.length = 0;
+  routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, io: io() });
+  const posted = readRouted(state)['SV-10'];
+  t('the next pass posts the owed comment, then waits on them', [calls, posted?.uncommented, posted?.body, posted?.routed], [['route SV-10 acc-sadegh'], undefined, undefined, true]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

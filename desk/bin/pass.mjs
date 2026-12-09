@@ -763,7 +763,7 @@ import {
   outsideStepOf,
 } from './pass/parks.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
-import { answerDecision, answerOf, assignBack, peopleRows, personName, readComments, resolveAccount, routeIdle, routeTicket } from './route-step.mjs';
+import { answerDecision, assignBack, peopleRows, personName, readAnswer, resolveAccount, routeIdle, routeTicket } from './route-step.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import {
   decidePrStatus,
@@ -3360,7 +3360,7 @@ if (onJira) {
       assignee: (a) => assignedToPerson(a.key),
       'resolve-user': (a) => resolveAccount(a.name),
       route: (a) => routeTicket(a.key, a.account, a.body),
-      answer: (a) => { const c = readComments(a.key); return c.why ? { why: c.why } : answerOf(c.comments, a.routed); },
+      answer: (a) => readAnswer(a.key, a.routed),
       'assign-back': (a) => assignBack(a.key),
       'record-answer': (a) => recordAnswer(a.key, a.text, a.at, a.by),
       requeue: (a) => qRun(['requeue', a.key]),

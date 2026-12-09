@@ -64,6 +64,17 @@ const field = (as, name) => { const f = sets(as).find((x) => x.startsWith(`${nam
   const as = drive(snap(byKey(parked('SV-7', 'A design call: which layout?'))), { route: { why: 'desk-jira assign SV-7: HTTP 403' } });
   t('AC1 a route Jira refused is left parked and records nothing', j([sets(as), lines(as).length]), j([[], 1]));
 }
+{
+  // Assigned, but its comment failed: recorded routed with the comment owed, since the ticket is now theirs.
+  const as = drive(snap(byKey(parked('SV-7', 'A design call: which layout?'))), { route: { assigned: true, why: 'desk-jira comment SV-7 failed: HTTP 500' } });
+  const r = field(as, 'park.routed');
+  t('an assignment whose comment failed is recorded routed, the comment owed', j([r?.to, r?.uncommented, !!r?.body]), j(['Joni Park', 'desk-jira comment SV-7 failed: HTTP 500', true]));
+  const next = drive(snap(byKey(parked('SV-7', 'A design call: which layout?', { routed: r }))));
+  t('the next pass posts the owed comment before reading for an answer, with no assignee check', j(types(next).filter((x) => x !== 'report')), j(['route', 'answer', 'set']));
+  t('and records it posted', j([field(next, 'park.routed')?.uncommented, field(next, 'park.routed')?.body, field(next, 'park.routed')?.to]), j([undefined, undefined, 'Joni Park']));
+  const still = drive(snap(byKey(parked('SV-7', 'A design call: which layout?', { routed: r }))), { route: { assigned: true, why: 'HTTP 500' } });
+  t('a comment still failing is tried again next pass, with no answer read', j(types(still)), j(['route', 'report']));
+}
 
 // ---- AC2: a routed park waits on them, not on the person ----
 {

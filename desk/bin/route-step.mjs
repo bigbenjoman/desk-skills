@@ -12,8 +12,8 @@
 //
 // Which role a step needs: the role its worker named in the park file (`needs_role`), else a person of
 // §4 People the park text names, else the role its words read as (ROLE_WORDS). A step the person takes
-// themselves (an answer, an approval, a sign-in or a run on their machine) needs no one else (AC5 of the
-// ticket that added this), and neither does a role whose row is `none`, unset or the person.
+// themselves (an answer, an approval, a sign-in or a run on their machine) needs no one else, and neither
+// does a role whose row is `none`, unset or the person.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,7 @@ export const nameOf = (row) => String(row ?? '').split(/\s*[(,;:]|\s+@|\s+[—�
 // A row naming no one: unset, `none` or a TODO.
 const unsetRow = (v) => { const s = String(v ?? '').trim(); return !s || E.isNone(s) || /^todo\b/i.test(s); };
 // A row naming the person: `you`, or the person's own name.
-const isPerson = (row, me) => /^you\b/i.test(String(row ?? '').trim()) || (!!me && nameOf(row).toLowerCase() === String(me).trim().toLowerCase());
+export const isPerson = (row, me = null) => /^you\b/i.test(String(row ?? '').trim()) || (!!me && nameOf(row).toLowerCase() === String(me).trim().toLowerCase());
 const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // The role a parked step needs: `needsRole` (the park file's needs_role) where it names one of ROLES, or
@@ -94,10 +94,10 @@ export function stepOwner({ needsRole = null, text = '', people = {}, me = null 
 export const routeMarker = (key) => `(${key}/desk-route)`;
 const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // The routing comment: the exact ask, why the person cannot take it, what desk does once it is answered.
-export function routeBody({ key, owner, ask, person = 'the assignee', why = null }) {
+export function routeBody({ key, owner, ask, person = 'the assignee' }) {
   return [
     `${owner.name}, desk needs one step on ${key} that config gives to you as ${owner.label}: ${oneLine(ask)}`,
-    `${person} cannot take it: ${why ?? ROLE_WHY[owner.role] ?? `config §4 People gives it to the ${owner.label}`}.`,
+    `${person} cannot take it: ${ROLE_WHY[owner.role] ?? `config §4 People gives it to the ${owner.label}`}.`,
     `Answer with a comment on this ticket. Desk then records your answer in the ticket's Decisions, assigns ${key} back to ${person} and carries on with it, with no step from ${person}.`,
     routeMarker(key),
   ].join('\n\n');
@@ -150,20 +150,80 @@ export function readComments(key, run = jira) {
 }
 
 // Routes ticket `key` to `account` with comment `body`: assigned (read back by desk-jira assign), then
-// commented unless a comment already carries its marker. -> {ok: true} or {why}.
+// commented unless a comment already carries its marker. -> {ok: true}; {assigned: true, why} where it was
+// assigned but not commented, which the caller records so the next pass posts the comment; or {why}.
 export function routeTicket(key, account, body, run = jira) {
   const a = run(['assign', key, account, '--route']);
   if (a.status !== 0) return { why: `desk-jira assign ${key} ${account} --route: ${lastLine(a)}` };
   const seen = readComments(key, run);
   if (seen.comments?.some((c) => String(c.body ?? '').includes(routeMarker(key)))) return { ok: true };
   const c = run(['comment', key, body]);
-  return c.status === 0 ? { ok: true } : { why: `assigned, but desk-jira comment ${key} failed: ${lastLine(c)}` };
+  return c.status === 0 ? { ok: true } : { assigned: true, why: `desk-jira comment ${key} failed: ${lastLine(c)}` };
 }
 
-// Assigns ticket `key` back to the person (§1 Jira account id, else the signed-in user). -> {ok} or {why}.
-export function assignBack(key, run = jira) {
-  const r = run(['assign', key, E.personOf() ?? 'me']);
+// Assigns ticket `key` back to the person (`account`: §1 Jira account id, else the signed-in user).
+// -> {ok} or {why}.
+export function assignBack(key, run = jira, account = E.personOf() ?? 'me') {
+  const r = run(['assign', key, account]);
   return r.status === 0 ? { ok: true } : { why: `desk-jira assign ${key} back: ${lastLine(r)}` };
+}
+
+// The answer to routed step `routed` on ticket `key`, from its comments (`comments(key)`, readComments'
+// shape): {text, at}, null with none yet, or {why}.
+export function readAnswer(key, routed, comments = readComments) {
+  const c = comments(key);
+  return c.why ? { why: c.why } : answerOf(c.comments, routed);
+}
+
+// The needs-you recommendation for a route drafted at §3 jira-route `ask`, with the command that makes it.
+export const routeRecommendation = (key, who, body) => `Recommended: route it to ${who}, assigning it to them in Jira with this comment: ${JSON.stringify(body)}. To route it, run: node ~/.claude/desk/bin/route-step.mjs route ${key}`;
+
+// ---- one route, and its answer ------------------------------------------------------------------------
+// Shared by the parks the pass routes (pass/route-steps.mjs) and the person's tickets in no batch
+// (routeIdle). Generators: each yields the reads and writes below and returns its outcome.
+//   resolve-user {name}          -> {id} the one Jira user named so, or {why}
+//   route {key, account, body}   -> routeTicket's answer
+//   answer {key, routed}         -> readAnswer's answer
+//   assign-back {key}            -> assignBack's answer
+
+// Routing `key`'s step to `owner` with `ask` under §3 jira-route `perm`. -> {kind: 'could_do', why}
+// (why null where jira-route is neither yes nor ask), {kind: 'dry'}, {kind: 'ask', account, body},
+// {kind: 'routed', account, uncommented?, body?} or {kind: 'failed', why}.
+export function* routeStep({ key, owner, ask, perm, me = null, dry = false }) {
+  if (perm !== 'yes' && perm !== 'ask') return { kind: 'could_do', why: null };
+  const acc = yield { type: 'resolve-user', name: owner.name };
+  if (!acc?.id) return { kind: 'could_do', why: acc?.why ?? 'the Jira user search gave no answer' };
+  if (dry) return { kind: 'dry' };
+  const body = routeBody({ key, owner, ask, person: me ?? 'the assignee' });
+  if (perm === 'ask') return { kind: 'ask', account: acc.id, body };
+  const r = yield { type: 'route', key, account: acc.id, body };
+  if (r?.ok) return { kind: 'routed', account: acc.id };
+  if (r?.assigned) return { kind: 'routed', account: acc.id, uncommented: r.why, body };
+  return { kind: 'failed', why: r?.why ?? 'no answer' };
+}
+
+// A routed record once its comment is posted: without the comment it still owed.
+export const settledRoute = ({ uncommented, body, ...h }) => h;
+
+// Settling routed step `routed` on `key`: its comment posted first where the route left it owed, then
+// their answer read and the ticket assigned back. -> {kind, commented} with kind 'uncommented' (+why),
+// 'unread' (+why), 'waiting', 'dry' (+answer), 'not-back' (+why, answer) or 'back' (+answer); `commented`
+// says the owed comment was posted on this call, so the caller records settledRoute(routed).
+export function* settleStep({ key, routed: h, dry = false }) {
+  let commented = false;
+  if (h.uncommented) {
+    if (dry) return { kind: 'waiting', commented };
+    const r = yield { type: 'route', key, account: h.account, body: h.body };
+    if (!r?.ok) return { kind: 'uncommented', why: r?.why ?? 'no answer', commented };
+    commented = true;
+  }
+  const a = yield { type: 'answer', key, routed: h };
+  if (a?.why) return { kind: 'unread', why: a.why, commented };
+  if (!a?.text) return { kind: 'waiting', commented };
+  if (dry) return { kind: 'dry', answer: a, commented };
+  const back = yield { type: 'assign-back', key };
+  if (!back?.ok) return { kind: 'not-back', why: back?.why ?? 'no answer', answer: a, commented };
+  return { kind: 'back', answer: a, commented };
 }
 
 // ---- the person's own tickets in no batch ------------------------------------------------------------
@@ -186,8 +246,10 @@ export const routedAnswered = (state) => new Set(Object.entries(readRouted(state
 export const routedWaiting = (state) => Object.entries(readRouted(state)).filter(([, h]) => h?.routed && !h.answered).map(([key, h]) => ({ key, ...h }));
 
 const DECISION_WORD = /"(?:decide|decision|whether|policy|should we|adopt(?:ion)?)"/i;
-// The owner of a left-out ticket's step: its summary's role, else the kind of word that left it out.
+// The owner of a left-out ticket's step: its summary's role, else the kind of word that left it out. null
+// for a summary that reads as the person's own step.
 export function idleOwner({ summary = '', why = '' }, people = {}, { me = null } = {}) {
+  if (PERSON_STEP.test(String(summary ?? ''))) return null;
   const role = stepRole({ text: summary, people, me }) ?? (DECISION_WORD.test(why) ? 'product-owner' : 'infra-owner');
   return ownerOf(role, people, { me });
 }
@@ -207,23 +269,27 @@ const IDLE_IO = {
 // needs-you ask). -> the pass's lines.
 export function routeIdle({ state, left, perm, people, me = null, dry = false, now = Date.now(), io = {} }) {
   const x = { ...IDLE_IO, ...io };
+  const handlers = { 'resolve-user': (a) => x.resolve(a.name), route: (a) => x.route(a.key, a.account, a.body),
+    answer: (a) => readAnswer(a.key, a.routed, x.comments), 'assign-back': (a) => x.assignBack(a.key) };
   const reg = readRouted(state);
   const out = [];
   let changed = false;
+  const keep = (key, entry) => { reg[key] = entry; changed = true; };
   const at = new Date(now).toISOString();
   for (const [key, h] of Object.entries(reg)) {
     if (!h?.routed || h.answered) continue;
-    const c = x.comments(key);
-    if (c.why) { out.push(`${key}: routed to ${h.to}, but its comments could not be read (${c.why}): still waiting on them`); continue; }
-    const a = answerOf(c.comments, h);
-    if (!a) continue;
-    if (dry) { out.push(`${key}: ${h.to} answered: would assign it back to you (dry run)`); continue; }
-    const back = x.assignBack(key);
-    if (!back.ok) { out.push(`${key}: ${h.to} answered, but it was not assigned back to you (${back.why}): tried again next pass`); continue; }
-    x.record(key, a, `${h.to} (${ROLES[h.role] ?? h.role})`);
-    reg[key] = { ...h, answered: a.at };
-    changed = true;
-    out.push(`${key}: ${h.to} answered on the ticket: assigned back to you with the answer in its Decisions, and offered to admit again`);
+    const s = drive(settleStep({ key, routed: h, dry }), handlers);
+    const done = s.commented ? settledRoute(h) : h;
+    if (s.commented) keep(key, done);
+    if (s.kind === 'uncommented') out.push(`${key}: routed to ${h.to}, but its comment is still not posted (${s.why}): tried again next pass`);
+    else if (s.kind === 'unread') out.push(`${key}: routed to ${h.to}, but its comments could not be read (${s.why}): still waiting on them`);
+    else if (s.kind === 'dry') out.push(`${key}: ${h.to} answered: would assign it back to you (dry run)`);
+    else if (s.kind === 'not-back') out.push(`${key}: ${h.to} answered, but it was not assigned back to you (${s.why}): tried again next pass`);
+    else if (s.kind === 'back') {
+      x.record(key, s.answer, `${h.to} (${ROLES[h.role] ?? h.role})`);
+      keep(key, { ...done, answered: s.answer.at });
+      out.push(`${key}: ${h.to} answered on the ticket: assigned back to you with the answer in its Decisions, and offered to admit again`);
+    }
   }
   for (const l of left) {
     if (reg[l.key]) continue;
@@ -231,49 +297,52 @@ export function routeIdle({ state, left, perm, people, me = null, dry = false, n
     if (!owner) continue;
     const who = `${owner.name} (${owner.label})`;
     const ask = `the ticket "${oneLine(l.summary)}" reads as ${l.why}, which is yours to take or settle: take it, or answer here with what the work needs`;
-    const leftWith = (why) => {
+    const o = drive(routeStep({ key: l.key, owner, ask, perm, me, dry }), handlers);
+    const entry = { to: owner.name, role: owner.role, ask, at };
+    if (o.kind === 'could_do') {
+      const why = o.why ? `desk could not route it: ${o.why}` : `config §3 jira-route is "${perm}", so desk left it with you`;
+      if (dry) { out.push(`${l.key}: left out as outside work, and ${who} could take it, but ${why} (dry run)`); continue; }
       x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}: ${who} could take that step, but ${why}. Route it to them yourself, or admit it with /desk-admit ${l.key}.`, l.key);
-      reg[l.key] = { to: owner.name, role: owner.role, ask, at, could_do: true, why };
-      changed = true;
+      keep(l.key, { ...entry, could_do: true, why });
       out.push(`${l.key}: left out as outside work, and ${who} could take it, but ${why}: named once in needs-you`);
-    };
-    if (dry) { out.push(`${l.key}: left out as outside work: would route it to ${who} (dry run)`); continue; }
-    if (perm !== 'yes' && perm !== 'ask') { leftWith(`config §3 jira-route is "${perm}", so desk left it with you`); continue; }
-    const acc = x.resolve(owner.name);
-    if (!acc?.id) { leftWith(`desk could not route it: ${acc?.why ?? 'the Jira user search gave no answer'}`); continue; }
-    const body = routeBody({ key: l.key, owner, ask, person: me ?? 'the assignee' });
-    if (perm === 'ask') {
-      x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}. Recommended: route it to ${who}, assigning it to them in Jira with this comment: ${JSON.stringify(body)}. To route it, run: node ~/.claude/desk/bin/route-step.mjs route ${l.key}`, l.key);
-      reg[l.key] = { to: owner.name, role: owner.role, account: acc.id, ask, body, at };
-      changed = true;
+    } else if (o.kind === 'dry') {
+      out.push(`${l.key}: left out as outside work: would route it to ${who} (dry run)`);
+    } else if (o.kind === 'ask') {
+      x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}. ${routeRecommendation(l.key, who, o.body)}`, l.key);
+      keep(l.key, { ...entry, account: o.account, body: o.body });
       out.push(`${l.key}: left out as outside work, for ${who}, and config §3 jira-route is "ask": recommended once in needs-you, with the comment drafted`);
-      continue;
+    } else if (o.kind === 'failed') {
+      out.push(`${l.key}: left out as outside work, for ${who}, but it was not routed (${o.why}): tried again next pass`);
+    } else {
+      keep(l.key, { ...entry, account: o.account, routed: true, ...(o.uncommented ? { uncommented: o.uncommented, body: o.body } : {}) });
+      out.push(o.uncommented
+        ? `${l.key}: left out as outside work: assigned to ${who} in Jira, but its comment was not posted (${o.uncommented}): the next pass posts it`
+        : `${l.key}: left out as outside work: routed to ${who} in Jira, with the ask as a comment; it waits on them, not on you`);
     }
-    const r = x.route(l.key, acc.id, body);
-    if (!r.ok) { out.push(`${l.key}: left out as outside work, for ${who}, but it was not routed (${r.why}): tried again next pass`); continue; }
-    reg[l.key] = { to: owner.name, role: owner.role, account: acc.id, ask, at, routed: true };
-    changed = true;
-    out.push(`${l.key}: left out as outside work: routed to ${who} in Jira, with the ask as a comment; it waits on them, not on you`);
   }
   if (changed && !dry) writeRouted(state, reg);
   return out;
 }
+// Runs generator `gen` to its end, answering each action it yields with `handlers[action.type]`.
+function drive(gen, handlers) {
+  let r = gen.next();
+  while (!r.done) r = gen.next(handlers[r.value.type](r.value));
+  return r.value;
+}
 
 // ---- the command --------------------------------------------------------------------------------------
-// A ticket in no batch whose route the register holds, at `ask`: routed as recorded. -> exit code.
-function routeRegistered(key) {
-  const state = E.stateDir();
-  const reg = readRouted(state);
-  const h = reg[key];
-  if (!h?.account || !h.body || h.routed) { console.error(`${key}: neither its park nor desk's routed tickets hold a route to make: nothing routed`); return 11; }
-  const r = routeTicket(key, h.account, h.body);
-  if (r.why) { console.error(`${key}: not routed: ${r.why}`); return 11; }
-  reg[key] = { ...h, routed: true, at: new Date().toISOString() };
-  delete reg[key].body;
-  writeRouted(state, reg);
-  console.log(`${key}: routed to ${h.to} (${ROLES[h.role] ?? h.role}) with the comment shown; it waits on them, and comes back to you once they answer on the ticket`);
+// Routes `key` as `route` ({to, role, account, body}) holds it, then `record(at, uncommented)` keeps it
+// routed, returning why where it could not. -> exit code.
+function routeRecorded(key, route, record) {
+  const r = routeTicket(key, route.account, route.body);
+  if (!r.ok && !r.assigned) { console.error(`${key}: not routed: ${r.why}`); return 11; }
+  const unkept = record(new Date().toISOString(), r.assigned ? r.why : null);
+  if (unkept) { console.error(`${key}: routed to ${route.to} in Jira, but not recorded (${unkept}): the next pass finds it assigned away`); return 11; }
+  const how = r.assigned ? `, but its comment was not posted (${r.why}): the next pass posts it` : ' with the comment shown';
+  console.log(`${key}: routed to ${route.to} (${ROLES[route.role] ?? route.role})${how}; it waits on them, and comes back to you once they answer on the ticket`);
   return 0;
 }
+const owed = (uncommented, body) => (uncommented ? { uncommented, body } : {});
 
 function main(argv) {
   const [verb, key] = argv;
@@ -285,16 +354,25 @@ function main(argv) {
   const got = spawnSync('node', [queue, 'get', key], { encoding: 'utf8' });
   let t = null;
   try { t = JSON.parse(got.stdout); } catch { /* below */ }
-  const route = t?.park?.route;
-  if (got.status !== 0 || !t) return routeRegistered(key);
+  if (got.status !== 0 || !t) {
+    // A ticket in no batch: the route routeIdle recorded for it at `ask`.
+    const state = E.stateDir();
+    const reg = readRouted(state);
+    const h = reg[key];
+    if (!h?.account || !h.body || h.routed) { console.error(`${key}: neither its park nor desk's routed tickets hold a route to make: nothing routed`); return 11; }
+    return routeRecorded(key, h, (at, unc) => {
+      const { body, ...rest } = h;
+      reg[key] = { ...rest, routed: true, at, ...owed(unc, body) };
+      try { writeRouted(state, reg); return null; } catch (e) { return e.message; }
+    });
+  }
+  const route = t.park?.route;
   if (t.state !== 'parked' || !route?.account || !route.body) { console.error(`${key}: its park holds no route to make: nothing routed`); return 11; }
-  const r = routeTicket(key, route.account, route.body);
-  if (r.why) { console.error(`${key}: not routed: ${r.why}`); return 11; }
-  const routed = { to: route.to, role: route.role, account: route.account, at: new Date().toISOString(), ask: route.ask };
-  const w = spawnSync('node', [queue, 'set', key, `park.routed=${JSON.stringify(routed)}`, 'park.route=null'], { encoding: 'utf8' });
-  if (w.status !== 0) { console.error(`${key}: routed to ${route.to} in Jira, but not recorded on its park (${lastLine(w)}): the next pass finds it assigned away`); return 11; }
-  console.log(`${key}: routed to ${route.to} (${ROLES[route.role] ?? route.role}) with the comment shown; it waits on them, and comes back to you once they answer on the ticket`);
-  return 0;
+  return routeRecorded(key, route, (at, unc) => {
+    const routed = { to: route.to, role: route.role, account: route.account, at, ask: route.ask, ...owed(unc, route.body) };
+    const w = spawnSync('node', [queue, 'set', key, `park.routed=${JSON.stringify(routed)}`, 'park.route=null'], { encoding: 'utf8' });
+    return w.status === 0 ? null : lastLine(w);
+  });
 }
 
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };

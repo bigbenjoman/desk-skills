@@ -238,7 +238,7 @@ import {
   triagePark as parkedAtTriage,
   unpromotedHolds,
 } from './batch-state.mjs';
-import { ROLES as PEOPLE_ROLES, routedWaiting } from './route-step.mjs';
+import { ROLES as PEOPLE_ROLES, isPerson as rowIsPerson, nameOf, routeRecommendation, routedWaiting } from './route-step.mjs';
 import {
   batchHolding,
   copiesElsewhere,
@@ -1161,8 +1161,8 @@ function approvalCause(line) {
 function approverOf(r) {
   const row = ['code-reviewer', 'product-owner'].map((id) => repoConfigValue(r.slug, id)).find((v) => v && !isNone(v));
   if (!row) return 'approval from a person with approval rights';
-  if (/^you\b/i.test(row)) return 'your approval';
-  return `${row.split(/\s*[(,]|\s+@|\s+[—–-]\s/)[0] || row}'s approval`;
+  if (rowIsPerson(row)) return 'your approval';
+  return `${nameOf(row) || row}'s approval`;
 }
 // The approval holding an unmerged PR: { cause, names, left }, the red checks asking for it and the
 // others holding the PR beside them; null where no check's error asks for one, or a reason that is not
@@ -2712,7 +2712,7 @@ function routeNote(t) {
   const c = t.park?.could_do;
   if (c?.to) return `${c.to} (${PEOPLE_ROLES[c.role] ?? c.role}) could take this step${c.why ? `, but desk could not route it: ${one(c.why)}` : `; desk did not route it, since config §3 jira-route is not yes`}.`;
   const p = t.park?.route;
-  if (p?.to) return `Recommended: route it to ${p.to} (${PEOPLE_ROLES[p.role] ?? p.role}), assigning it to them in Jira with this comment: ${JSON.stringify(p.body)}. To route it, run: node ~/.claude/desk/bin/route-step.mjs route ${t.key}`;
+  if (p?.to) return routeRecommendation(t.key, `${p.to} (${PEOPLE_ROLES[p.role] ?? p.role})`, p.body);
   return '';
 }
 
