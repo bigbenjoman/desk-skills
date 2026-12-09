@@ -455,7 +455,7 @@ export function interactive({
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   restart = restartInstalled, goKeyWith = checkGoKey, openerCheck = openerBroken,
-  leversServe = opener === systemOpener ? serveLevers : null,
+  leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
 } = {}) {
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
@@ -485,8 +485,9 @@ export function interactive({
   if (scope != null) scope = repos[0].slug;
   // Checked once as it starts: why the system's page opener cannot run here, shown in red on Home.
   const broken = opener === systemOpener ? openerCheck() : null;
-  // The Levers pages' http origin once serveLevers listens, for the link and v; null until then, or if it cannot.
-  let leversAt = null, leversServer = null;
+  // In VS Code, the Levers pages' http origin once serveLevers listens, for the link and v (null till then:
+  // no link); elsewhere undefined, and both use the file.
+  let leversAt = leversServe ? null : undefined, leversServer = null;
   leversServe?.().then(({ server, origin }) => {
     if (done) { server?.close(); return; }
     leversServer = server;

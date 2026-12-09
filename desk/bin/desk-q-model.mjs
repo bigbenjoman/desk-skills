@@ -470,6 +470,7 @@ import {
 } from 'node:path';
 import {
   fileURLToPath,
+  pathToFileURL,
 } from 'node:url';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
@@ -3000,16 +3001,17 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
 // (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
-// page's http URL under `origin` (serveLevers) where the link's words only open the page, makes it an
-// OSC 8 hyperlink, never a file:// one, which VS Code opens as source. A terminal opens the page as it
-// stands, where v may rebuild an old page first.
+// page's URL where the link's words only open the page, makes it an OSC 8 hyperlink: its http URL
+// under `origin` while serveLevers serves it (in VS Code, which opens a file:// link as source), none
+// while `origin` is null (to be served, not yet listening), else its file URL. A terminal opens the
+// page as it stands, where v may rebuild an old page first.
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
 const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
 // With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
 // page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.
-function leversLine(p, now, width = null, { personHeld: held = false, origin = null } = {}) {
+function leversLine(p, now, width = null, { personHeld: held = false, origin } = {}) {
   const link = (text) => [BAR, [`${text}${LEVERS_ARROW}`, UNDERLINE]];
   const fig = (label, n) => [[label, GREY], [String(n), BOLD]];
   const fault = leversFault(p);
@@ -3037,8 +3039,8 @@ function leversLine(p, now, width = null, { personHeld: held = false, origin = n
     segs.push(...link('Open Levers'));
   }
   // Only "Open Levers" and "Open the last good page" promise no build.
-  const opens = p.page && origin && (fault || !p.stale);
-  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: leversUrl(origin) } : {}) };
+  const opens = p.page && origin !== null && (fault || !p.stale);
+  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: origin ? leversUrl(origin) : pathToFileURL(p.page).href } : {}) };
 }
 // The Levers line as plain text, less its arrow.
 const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
@@ -4481,7 +4483,7 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
-function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now), broken = null, leversAt = null } = {}) {
+function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now), broken = null, leversAt } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const cost = homeCost({ costs, cache });

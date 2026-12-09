@@ -66,7 +66,9 @@ export function pageState({ dir = leversDir(), now = Date.now() } = {}) {
 
 const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
 // The page files over loopback http, as VS Code opens a file:// link as source; a rebound host is refused.
+// It listens on the port it last had where free, so a tab left open works again once desk-q is back.
 export function serveLevers(dir = leversDir()) {
+  const portFile = join(dir, 'serve.port');
   const server = createServer((req, res) => {
     let host = '', name = '';
     try {
@@ -79,9 +81,16 @@ export function serveLevers(dir = leversDir()) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     res.end(body);
   });
-  return new Promise((ok, fail) => {
+  const listen = (port) => new Promise((ok, fail) => {
     server.once('error', fail);
-    server.listen(0, '127.0.0.1', () => { server.unref(); ok({ server, origin: `http://127.0.0.1:${server.address().port}/` }); });
+    server.listen(port, '127.0.0.1', () => { server.removeListener('error', fail); ok(); });
+  });
+  const was = Number(readJson(portFile)) || 0;
+  return listen(was).catch((e) => (was ? listen(0) : Promise.reject(e))).then(() => {
+    server.unref();
+    const { port } = server.address();
+    if (port !== was) try { writeTextAtomic(portFile, String(port)); } catch { /* the next run takes any port */ }
+    return { server, origin: `http://127.0.0.1:${port}/` };
   });
 }
 // The Overview page's URL under a serveLevers origin.

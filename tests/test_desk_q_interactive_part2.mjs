@@ -259,8 +259,24 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   levers654({ line: WORKING654 });
   const U = screen({ kind: 'overview', all: false }, 200, () => NOW);
   await sleep(20);
-  t('DS-1492 AC6 with the pages not served, Open Levers is no link at all, never a file:// one', U.output.buf.includes('\x1b]8;;'), false);
+  t('DS-1492 AC6 outside VS Code nothing is served, and Open Levers stays the page\'s file URL (DS-1422)',
+    U.output.buf.includes(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07`), true);
   U.ui.finish(0);
+  const P = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: () => new Promise(() => {}) });
+  await sleep(20);
+  t('DS-1492 AC6 while the pages are still to be served, Open Levers is no link at all, never a file:// one', P.output.buf.includes('\x1b]8;;'), false);
+  P.ui.finish(0);
+  const linkIn = async (term) => {
+    if (term) process.env.TERM_PROGRAM = term; else delete process.env.TERM_PROGRAM;
+    const s = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, openerCheck: () => null });
+    await sleep(100);
+    s.ui.finish(0);
+    return /\x1b\]8;;(\w+):/.exec(s.output.buf.split('\x1b[H').at(-1))?.[1] ?? 'none';
+  };
+  const was1492 = process.env.TERM_PROGRAM;
+  t('DS-1492 AC6 desk-q serves the pages itself in VS Code\'s terminal only: an http link there, a file link elsewhere',
+    `${await linkIn('vscode')} ${await linkIn('iTerm.app')} ${await linkIn(null)}`, 'http file file');
+  if (was1492 === undefined) delete process.env.TERM_PROGRAM; else process.env.TERM_PROGRAM = was1492;
   const S = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: served1492 });
   await sleep(20);
   await S.press('v');
@@ -281,7 +297,10 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   t('DS-1492 AC6 it serves a page by its forwarded name too (VS Code forwards the port to localhost)', (await get('/index.html', 'localhost:9123')).slice(0, 3), '200');
   t('DS-1492 AC6 it serves nothing but the page files: view.json, a path out of the folder, and another host are each a 404',
     [await get('/view.json'), await get('/..%2F..%2F.bashrc'), await get('/index.html', `rebound.example:${new URL(origin).port}`)].join(' '), '404 404 404');
-  server.close();
+  await new Promise((ok) => server.close(ok));
+  const again = await serveLevers(LV);
+  t('DS-1492 AC6 the next desk-q listens on the same port, so a Levers tab left open works again', again.origin, origin);
+  again.server.close();
 }
 
 // ---- DS-701: desk-q --json, the same views as data
