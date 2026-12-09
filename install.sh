@@ -1206,6 +1206,8 @@ PY
 GH_SHIM_TODO=""
 for gh_profile in "$CLAUDE_DIR" "$HOME"/.claude-logins/login-*; do
   [ -d "$gh_profile" ] || continue
+  # A login's lock, scratch or backup folder (login-N.lock, .tmp, .bak) sits beside it and is no login.
+  case "$gh_profile" in *.lock|*.tmp|*.bak) continue ;; esac
   gh_settings="$gh_profile/settings.json"
   rc=0; gh_shim_env check "$gh_settings" "$GH_SHIM_DIR" || rc=$?
   case "$rc" in
