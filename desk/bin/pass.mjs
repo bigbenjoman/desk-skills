@@ -731,7 +731,6 @@ import {
   outageText,
   tellDue,
 } from './pass/env-outage.mjs';
-import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   applyFix,
   conflictFiles,
