@@ -270,7 +270,7 @@ const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^$
 // edit this refuses only means the value is taken out and the person asked for it again, while one it
 // wrongly took would file a priority only they set that they never gave. So the edit must:
 // - be made only of clauses (split at sentence ends, commas, "then" and "and") it knows, with at least
-//   one assigning `value`: the value alone ("P0"); the priority, or the spine, set to it ("Launch
+//   one assigning `value`: the value alone ("P0"); the priority field, or the spine, set to it ("Launch
 //   Priority: P0", "the spine's priority is P0", "set the spine to P0", "make it P0"), optionally
 //   followed by where ("set Launch Priority to P1 on the spine"); and otherwise only a clause that
 //   starts the batch ("then start the batch"). Every slot is a short list of words, never a free
@@ -281,21 +281,25 @@ const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^$
 // - and `values` must be known (Jira's list, else §4 Priority's names): with none, another value the
 //   edit names cannot be seen, so nothing is approved.
 const NEGATION = /\b(?:not|no|never|none|nor|neither|nothing|nobody|nowhere|without|except|excluding|avoid|instead|rather|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't|undo|undone|revert|reverted|reverse|reversed|cancel|cancelled|canceled|roll|rollback|retract|withdraw|scrap|discard|drop|remove|delete|clear|back|off|lower|demote|ignore|skip|forget|old|previous|former|current|was|were|had|wrong|mistake|mistaken|oops|actually|wait)\b|n't\b|n['’]t\b/i;
-const DOUBT = /\?|\b(?:if|once|when|whenever|unless|until|after|before|should|could|would|might|may|maybe|perhaps|whether|later|suggest|consider)\b/i;
+const DOUBT = /\?|\b(?:if|once|when|whenever|unless|until|after|before|should|could|would|might|may|maybe|perhaps|whether|later|suggest\w*|consider\w*|propos\w*)\b/i;
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const LEAD = /^(?:(?:edit|ok|okay|yes|please|then|and|so)\b[:,]?\s*)+/i;
 const DET = '(?:(?:the|its|this)\\s+)?';
-const PLACE = '(?:spine|epic|feature|plan|draft|ticket)';
-const FIELD = '(?:[\\w-]+\\s+)?priority';
-const OBJ = `(?:it|this|${DET}${PLACE}(?:['’]s)?(?:\\s+${FIELD})?|${DET}${FIELD})`;
-const WHERE = `(?:\\s+(?:on|for|in)\\s+${DET}${PLACE})?`;
+// Only the spine (or its draft) is the target: "the epic's priority is P0" reports the parent's.
+const PLACE = '(?:spine|draft)';
 const FOLLOW = /^(?:start|run|launch|begin|kick off|go)(?:\s+(?:the|this|it))?(?:\s+(?:batch|plan|epic|work))?(?:\s+now)?$/i;
-export const asksFor = (edit, value, values = []) => {
+// `field` is the priority field's name ("Launch Priority"); the field slot is that name, "priority" or
+// "launch priority", never a free word ("rejected priority: P0").
+export const asksFor = (edit, value, values = [], field = '') => {
   const text = String(edit ?? '').trim();
   const v = String(value ?? '').trim();
   if (!v || !values.length) return false;
   if (NEGATION.test(text) || DOUBT.test(text)) return false;
   if (values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o))) return false;
+  const name = String(field ?? '').trim().split(/\s+/).filter(Boolean).map(escapeRe).join('\\s+');
+  const FIELD = `(?:${name ? `${name}|` : ''}(?:launch\\s+)?priority)`;
+  const OBJ = `(?:it|this|${DET}${PLACE}(?:['’]s)?(?:\\s+${FIELD})?|${DET}${FIELD})`;
+  const WHERE = `(?:\\s+(?:on|for|in)\\s+${DET}${PLACE})?`;
   const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
   const assign = new RegExp(`^(?:${q}|${OBJ}\\s*(?:[:=]|\\s+is)\\s*${q}|(?:set|change|move|raise|bump|update)\\s+${OBJ}\\s+(?:to|as|at)\\s+${q}|(?:make|mark)\\s+${OBJ}\\s+(?:as\\s+)?${q})${WHERE}$`, 'i');
   const clauses = text.split(/[.;!\n,]+|\s+(?=(?:then|and)\b)/i).map((c) => c.trim().replace(LEAD, '').trim()).filter(Boolean);
@@ -816,10 +820,11 @@ function editPlan({ epic, state, env, children, edit, claude }) {
     const had = old.fields.map((f) => f.split('=')).find(([id]) => id === priorityField())?.slice(1).join('=').trim() ?? null;
     // The field's values as Jira lists them, else as §4 Priority names them; with neither, none, and
     // asksFor approves nothing.
-    const listed = top ? fieldCatalog(spine.type, env).allowed[priorityField()] ?? [] : [];
+    const catalog = top ? fieldCatalog(spine.type, env) : null;
+    const listed = catalog?.allowed[priorityField()] ?? [];
     const named = () => { try { return priorityOf(E.configValues('jira-priority')).names; } catch { return []; } };
     const values = listed.length ? listed : top ? named() : [];
-    const set = top && !same(top, had) && asksFor(edit, top, values);
+    const set = top && !same(top, had) && asksFor(edit, top, values, catalog.names[priorityField()]);
     const keep = top && same(top, had) && same(plan.approved?.value, top);
     if (set) e.plan.approved = { value: top, said: String(edit) };
     else if (!keep) {
