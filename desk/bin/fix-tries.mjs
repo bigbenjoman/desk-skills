@@ -1342,13 +1342,14 @@ export const openFindings = (body, sevs) => pullbotFindings(body, sevs) ?? revie
 
 // The P0 and P1 findings among a review's inline comments ({ path, line, body }), as { sev, text, at }
 // with the text opening `at`, its `path:line`, as a body finding does. A comment's severity opens its
-// body (`**P1** …`); one with none, or a P2, is not a finding here.
+// body (`**P1** …`), or as Codex posts it, a badge image (`**<sub><sub>![P1 Badge](…)</sub></sub> …`);
+// one with none, or a P2, is not a finding here.
 export function inlineFindings(comments) {
   return (comments ?? []).flatMap((c) => {
     const [first = '', ...rest] = String(c?.body ?? '').trim().split(/\r?\n/);
-    const own = /^[#>*_\s-]*(P[0-3])\b[*_:\s—-]*/.exec(first);
+    const own = /^[#>*_\s-]*(?:<sub>\s*)*(?:!\[)?(P[0-3])\b(?:[^\]\n]*\]\([^)\n]*\))?(?:\s*<\/sub>)*[*_:\s—-]*/.exec(first);
     if (!own || (own[1] !== 'P0' && own[1] !== 'P1') || !c.path) return [];
-    const said = [first.slice(own[0].length), ...rest].map((l) => l.trim()).filter(Boolean).join(' ');
+    const said = [first.slice(own[0].length).replace(/[*_]+$/, ''), ...rest].map((l) => l.trim()).filter(Boolean).join(' ');
     const at = c.line != null ? `${c.path}:${c.line}` : c.path;
     return [{ sev: own[1], text: `${at} ${said}`.trim(), at }];
   });

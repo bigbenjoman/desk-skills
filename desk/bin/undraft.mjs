@@ -443,16 +443,17 @@ export const carryComment = (from, head, range) => `The review posted on ${short
 // The comment on a PR the pass took out of draft: why, and the verdict it read, quoted (a plain
 // review's line stating the §4 value, as a string). `carried` is the commit the verdict was posted on
 // when it was carried to this head, and `range` the base range restsOnCarries checked to carry it.
+const UNDRAFT_LEAD = 'Out of draft:';
 export function undraftComment(verdict, head, clean, carried = null, range = null) {
   const line = typeof verdict === 'string' ? verdict : Object.entries(verdict ?? {}).map(([k, x]) => `${k}=${x}`).join(' ');
   const what = typeof verdict === 'string' ? 'review' : 'desk-review verdict';
   if (carried && range) {
-    return `Out of draft: the ${what} posted on ${short(carried)} is clean under §4 Clean review verdict (\`${clean}\`), and it is ${carriedTo(head, range)}.\n\n> \`${line}\``;
+    return `${UNDRAFT_LEAD} the ${what} posted on ${short(carried)} is clean under §4 Clean review verdict (\`${clean}\`), and it is ${carriedTo(head, range)}.\n\n> \`${line}\``;
   }
   if (carried) {
-    return `Out of draft: the ${what} posted on ${short(carried)} is clean under §4 Clean review verdict (\`${clean}\`), and it holds on this head (${short(head)}): every commit since is a clean merge of the base or an empty commit.\n\n> \`${line}\``;
+    return `${UNDRAFT_LEAD} the ${what} posted on ${short(carried)} is clean under §4 Clean review verdict (\`${clean}\`), and it holds on this head (${short(head)}): every commit since is a clean merge of the base or an empty commit.\n\n> \`${line}\``;
   }
-  return `Out of draft: the ${what} posted on this head (${short(head)}) is clean under §4 Clean review verdict (\`${clean}\`).\n\n> \`${line}\``;
+  return `${UNDRAFT_LEAD} the ${what} posted on this head (${short(head)}) is clean under §4 Clean review verdict (\`${clean}\`).\n\n> \`${line}\``;
 }
 
 // A red gate whose every failing check never tested the code: failed or cancelled because the runner
@@ -844,9 +845,9 @@ export function unknownSpell(was, n, head) {
 // (gh pr view --json comments). The latest redraft is answered once a fix try records its time
 // (instructionFix `redraft_at`, on the ticket's fix or its fix_tries): its worker has had it, so it holds
 // nothing more. Unanswered, its reason is what whoever redrafted it posted after it: only that account's,
-// so none where the event names no one, and never desk's own comments (DESK_COMMENT), which the same
+// so none where the event names no one, and never desk's own comments (deskComment), which the same
 // login posts where desk runs as the person's handle. -> { at, by, why }, or null with none posted.
-const DESK_COMMENT = /^(?:Out of draft:|<!--\s*desk|Worked by desk's fix try|Addressed by desk's fix try)/;
+const deskComment = (body) => body.startsWith(UNDRAFT_LEAD) || /^<!--\s*desk/.test(body);
 export const redraftAnswered = (t, redrafts) => {
   const last = (redrafts ?? []).at(-1);
   return !!last?.at && [t?.fix, ...(t?.fix_tries ?? [])].some((x) => x?.redraft_at === last.at);
@@ -856,7 +857,7 @@ export function redraftAsk(t, redrafts, comments) {
   const at = Date.parse(last?.at ?? '');
   if (!Number.isFinite(at) || !last.by || redraftAnswered(t, redrafts)) return null;
   const said = (comments ?? []).map((c) => ({ c, body: String(c.body ?? '').trim() }))
-    .filter(({ c, body }) => c.author?.login === last.by && Date.parse(c.createdAt ?? '') > at && body && !DESK_COMMENT.test(body))
+    .filter(({ c, body }) => c.author?.login === last.by && Date.parse(c.createdAt ?? '') > at && body && !deskComment(body))
     .map(({ body }) => body);
   return said.length ? { at: last.at, by: last.by, why: said.join('\n\n') } : null;
 }

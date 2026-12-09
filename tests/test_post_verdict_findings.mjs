@@ -98,6 +98,16 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   t('AC1 its inline P1 is quoted with its file:line', c?.fix?.answer, 'codex[bot]: P1: desk/bin/queue.mjs:509 requeue refuses the done ticket');
 }
 
+// AC1: Codex opens an inline finding with a severity badge image, not the bare word; a P2 badge is not a finding.
+{
+  const badge = (sev, title) => `**<sub><sub>![${sev} Badge](https://img.shields.io/badge/${sev}-orange?style=flat)</sub></sub>  ${title}**`;
+  const posts = [{ id: 'R-badge', login: 'codex[bot]', body: '', inline: [
+    { path: 'desk/bin/queue.mjs', line: 509, body: badge('P1', 'requeue refuses the done ticket') },
+    { path: 'desk/bin/a.mjs', line: 3, body: badge('P2', 'naming') }] }];
+  const c = lateFix({ key: 'T-1' }, { pr: 2409, head: HEAD, posts });
+  t('AC1 a badge-led inline P1 is a finding and a P2 badge is not', c?.fix?.answer, 'codex[bot]: P1: desk/bin/queue.mjs:509 requeue refuses the done ticket');
+}
+
 // AC2: a redraft with its reason posted is a fix try with that reason; once its try has run it holds nothing.
 {
   const redrafts = [{ at: '2026-12-09T11:00:00Z', by: 'orchestrator' }];
