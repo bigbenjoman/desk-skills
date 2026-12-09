@@ -49,6 +49,10 @@ check "DS-193 AC2 a directory with no image runs no upload and reports nothing" 
 check "DS-193 AC3 a directory with screenshots still uploads and is reported" 'echo "$out" | grep -q "T-1 images → #2" && [ "$(field T-1 images_uploaded)" = true ]'
 check "DS-673 AC5 the pass uploads through the machine's upload queue, capped at the minute's pace" 'grep -qx "2 $T/state/images/T-1/ --max 6 --state $T/state" "$T/upload-args"'
 check "DS-673 AC5 each upload done, the queue holds no job and no result" 'node -e "const q = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); process.exit(q.jobs.length + q.results.length)" "$T/desk/upload-queue.json"'
+# A stand-in worker left running on a session the stub registry does not list is read as killed once
+# its log is two minutes old (pass/advance.mjs FRESH_LOG_MS), which this suite's speed decides: each is
+# set done once its checks are over, so compare_pass's replay (DS-763 AC4) reads the same on both trees.
+q set T-2 state=done
 
 # R-1 and R-2: finished tickets whose uploads ended in another repo's pump. R-1's was its last round's,
 # ending after its next round started; R-2's is its own round's.
@@ -113,6 +117,7 @@ check "spawned_at keeps the earliest round'\''s start, not this spawn" '[ "$(fie
 # Requeue refuses what must not get another headless worker.
 out=$(node "$B/queue.mjs" requeue T-5 2>&1)
 check "requeue refuses a running ticket"                '[ "$(field T-5 state)" = "\"running\"" ] && echo "$out" | grep -q "is running"'
+q set T-5 state=done
 q add T-6; q set T-6 state=parked lane=C 'park={"question":"lane C"}'
 out=$(node "$B/queue.mjs" requeue T-6 2>&1)
 check "requeue refuses a lane C ticket"                 '[ "$(field T-6 state)" = "\"parked\"" ] && echo "$out" | grep -q "lane C"'
@@ -133,6 +138,7 @@ node "$B/answer.mjs" T-9 "use the existing helper" >/dev/null 2>&1
 check "an answer clears a parked ticket's questions and leaves it parked" '[ "$(field T-9 open_questions)" = 0 ] && [ "$(field T-9 state)" = "\"parked\"" ]'
 out=$(node "$B/queue.mjs" requeue T-9 2>&1)
 check "a re-laned, answered ticket requeues"            '[ "$(field T-9 state)" = "\"triaged\"" ]'
+q set T-9 state=done
 
 # T-10: a worker that printed AUTOPILOT_DONE but whose session hangs on. The stand-in session is a
 # detached sleep, so its pid is reaped once killed and kill -0 can see it gone.
@@ -186,7 +192,7 @@ q set W-1 state=done
 
 # T-13: an earlier round grepped for the marker, so AUTOPILOT_DONE: sits in a tool call and its
 # result but the worker never printed it: it respawns. T-14's worker printed it: it does not.
-q set T-5 state=done; q set T-11 state=done; q set T-12 state=done
+q set T-11 state=done; q set T-12 state=done
 q add T-13; q set T-13 state=triaged lane=A branch=fix/T-13
 { say "AUTOPILOT_STAGE: 4/9 verify"
   node -e 'console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "grep -n \"AUTOPILOT_DONE:\" desk/bin/pass.mjs" } }] } }))'
@@ -199,6 +205,7 @@ say "AUTOPILOT_DONE: pr=14 jira=none" > "$T/state/logs/T-14.log"
 out=$(node "$B/pass.mjs" 2>&1)
 check "a marker only in a tool call or result does not block a respawn" '[ "$(field T-13 state)" = "\"running\"" ] && ! echo "$out" | grep -q "not respawning.*T-13"'
 check "a marker the worker printed still blocks a respawn, and says why" '[ "$(field T-14 state)" = "\"triaged\"" ] && echo "$out" | grep -q "not respawning (its worker already printed AUTOPILOT_DONE): T-14"'
+q set T-13 state=done
 
 # A stage echoed at the start of a Bash command is read (S-1); DONE echoed the same way is not
 # (S-2); a stage in a tool result is not (S-3); a stage in the worker's text still is (S-4).
