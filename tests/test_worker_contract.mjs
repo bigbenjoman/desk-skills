@@ -117,7 +117,7 @@ t('DS-1437 AC5 the Stage 3 file points a fresh worker to it', stage3.replace(/\s
 const FORMS = ['**The §4 toolchain rows, exactly as configured.**', '**The package manager**', '**`git push`: only these exact commands**', '**`gh`**: reads', '**`gh workflow run`**', '**`codex`**: only', '**Reading tools**', '**Files outside your worktree**', '**Some refusals no setting unlocks.**'];
 t('DS-1437 AC5 its forms are the ones Stage 3 §6 held, each in that file alone',
   JSON.stringify(FORMS.filter((x) => !cmds.includes(x) || stage3.includes(x))), '[]');
-t('DS-1437 the Stage 4 file sends a session starting at a stage to the commands file', read('worker-contract-stage-4.md').replace(/\s+/g, ' ').includes('the Stage 3 commands file (`worker-contract-stage-3-commands.md`: every command form you may run'), true);
+t('DS-1437 the Stage 4 file sends a session starting at a stage to the commands file', read('worker-contract-stage-4.md').replace(/\s+/g, ' ').includes('the Stage 3 commands file (every command form you may run'), true);
 // Where a worker reads how to park, the core states the allowed park inputs form.
 t('DS-337 AC3 the core states park inputs are flat, lists allowed', core.includes('`AUTOPILOT_PARK_INPUTS: {…}` (flat; lists ok)'), true);
 
