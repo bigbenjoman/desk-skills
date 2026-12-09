@@ -1,8 +1,8 @@
 // The "ticketless PRs" step of a pass, as a decision: the open PRs into the batch's base under §1's
-// handle that no queued ticket owns. The batch records them as `ticketless_prs`, and needs-you lists each
-// one until it is merged or closed. One carrying desk's body fence a desk session opened, and the merge
-// driver merges it once green and clean-reviewed at its head; one without it is recorded `fence: false`
-// and only listed. Pure: it reads only the snapshot it is given.
+// handle that no queued ticket owns. The batch records them as `ticketless_prs`. desk adopts each one,
+// with its body fence or without (`fence: false`, DS-1460): the merge driver merges it once green and
+// clean-reviewed at its head under config §3's own grant, and needs-you lists it only where that merge
+// is the person's. Pure: it reads only the snapshot it is given.
 //
 // The snapshot:
 //   prs       the open PRs as gh lists them ({ number, title, headRefName, baseRefName, body, createdAt,
@@ -96,9 +96,7 @@ export function decideTicketless(s) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });
   }
   for (const p of now.filter((x) => !was.some((w) => Number(w.pr) === x.pr))) {
-    out.push({ type: 'out', line: p.fence === false
-      ? `PR #${p.pr} (${p.branch}) into ${s.base} has no desk fence and no ticket owns it, so nothing will merge it: listed in needs-you`
-      : `PR #${p.pr} (${p.branch}) into ${s.base} was opened by a desk session and no ticket owns it: the merge driver merges it once green and clean-reviewed at its head; listed in needs-you` });
+    out.push({ type: 'out', line: `PR #${p.pr} (${p.branch}) into ${s.base} ${p.fence === false ? 'is under the handle with no desk fence' : 'was opened by a desk session'} and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)` });
   }
   return out;
 }

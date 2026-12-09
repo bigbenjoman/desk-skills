@@ -263,7 +263,8 @@ function unionMs(spans) {
 // pass, `live` as counted takes it), overlapping causes counted once: a function of (batch, created, key,
 // from) giving the hours of that batch's ticket from `from` (ms; the ticket's admission, so a ticket
 // admitted again does not carry its earlier stay's), 0 with none recorded; null where the file cannot be
-// read. A batch with no `created` (no identity) takes every interval of its name.
+// read. A batch with no `created` (no identity) takes every interval of its name. `to` (ms) ends the
+// count there, and `counts(cause)`, where given, keeps only the intervals whose cause it accepts.
 export function parkedHours(state, { now = Date.now(), live = null } = {}) {
   const all = counted(state, live);
   if (!all) return null;
@@ -272,12 +273,13 @@ export function parkedHours(state, { now = Date.now(), live = null } = {}) {
   for (const e of all) {
     const a = ms(e.start), b = Math.min(e.end == null ? now : ms(e.end), now);
     if (!(b > a)) continue;
-    add(ticketOf(e), [a, b]);
-    if (e.created) add(`${batchOf(e.batch, e.created)}\0${e.key}`, [a, b]);
+    add(ticketOf(e), [a, b, e.cause]);
+    if (e.created) add(`${batchOf(e.batch, e.created)}\0${e.key}`, [a, b, e.cause]);
   }
-  return (batch, created, key, from = -Infinity) => {
+  return (batch, created, key, from = -Infinity, { to = Infinity, counts = null } = {}) => {
     const s = (spans.get(created ? `${batchOf(batch, created)}\0${key}` : `${batch ?? ''}\0${key}`) ?? [])
-      .map(([a, b]) => [Math.max(a, from), b]).filter(([a, b]) => b > a);
+      .filter(([, , cause]) => !counts || counts(cause))
+      .map(([a, b]) => [Math.max(a, from), Math.min(b, to)]).filter(([a, b]) => b > a);
     return hours(unionMs(s));
   };
 }
