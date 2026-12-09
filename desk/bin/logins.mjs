@@ -1288,7 +1288,9 @@ const fileHead = (subs, path) => [
 const tableLines = (subs, path, head, body) => [...fileHead(subs, path), ...columns(head, body)];
 
 // checkLogins' `shared` as lines: each worker login on the interactive login's account, or that none is.
+// With no Claude worker login (only ~/.claude) there is nothing to compare, and nothing is said.
 export function sharedLines(r) {
+  if (!r.logins.some((l) => l.tool === 'claude' && l.configDir && l.rule !== 'off')) return [];
   if (r.interactive.unknown) return ["the interactive login's account (~/.claude) could not be read, so no worker login was checked against it"];
   if (!r.shared.length) return [`no worker login shares an account with the interactive login (${r.interactive.email})`];
   return r.shared.map((s) => `${s.tool} ${s.name} shares ${s.account} with the interactive login (~/.claude): work on either spends that one account's limits`);
@@ -1311,7 +1313,7 @@ export function checkLines(r, path, { fallbackAt = null } = {}) {
   const found = r.logins.filter((l) => l.source === 'found');
   if (found.length && !r.exists) notes.push(`found ${found.map((l) => `${l.tool} ${l.name}`).join(', ')}: no rule until one is set (desk-env logins set <tool> <name> unused)`);
   if (found.length && r.exists) notes.push(`found ${found.map((l) => `${l.tool} ${l.name}`).join(', ')}, not in the file: unused`);
-  if (r.interactive) notes.push(...sharedLines(r));
+  if (r.interactive && r.shared) notes.push(...sharedLines(r));
   return [
     ...tableLines(r, path, head, body),
     ...(notes.length ? ['', ...notes] : []),
