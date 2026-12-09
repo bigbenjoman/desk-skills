@@ -2,9 +2,11 @@
 // installs (for the auto-release, the maintenance window or a person) is recorded in releases.jsonl beside
 // its state by install.sh's record step (installed.mjs), and once that release's window ends (WINDOW_TICKETS
 // tickets finished on it, or WINDOW_HOURS since it went in, whichever comes first) its tickets are
-// weighed against the previous release's: fix tries per ticket, parked hours per ticket, post-merge
+// weighed against the previous release's: fix tries per ticket, the median ticket's parked hours, post-merge
 // reverts, and parks in an error class the previous release's tickets never parked in. A ticket counts
-// for the release its last worker start ran on (spawn-worker.sh records each start's desk commit).
+// for the release its last worker start ran on (spawn-worker.sh records each start's desk commit). Only
+// what a release could have caused is charged to it: a ticket's parked hours are its time parked in an
+// error class while its release was live, and its error parks only those made from the release's install on.
 //
 // The trips are the lever registry's (lever-registry.mjs): a post-merge revert of a ticket on the release
 // trips it at once, as POST_MERGE_REVERT trips a lever; fix tries and parked hours trip past their
@@ -17,8 +19,9 @@
 // release). `desk-q rollback <commit>` does the same on demand. A rollback takes the auto-release's
 // lock, so it never interleaves with an install.
 //
-// Its state is release-watch.json beside the auto-release's: each release judged, the pin, and when the
-// rows were last read.
+// Its state is release-watch.json beside the auto-release's: each release judged, with the ticket keys
+// each side's figures were taken over, the pin, each rollback's return to a release, and when the rows
+// were last read.
 //
 //   import { recordRelease, watchRelease, pinBlocks, rollBack, manualRollback } from './release-watch.mjs'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -33,8 +36,10 @@ import { tryBorrowLock } from './borrow.mjs';
 import { addAsk } from './asks.mjs';
 import { allBatches } from './batches.mjs';
 import { perTicket } from './phase0-report.mjs';
-import { withOutcomes, outcomeIn, EVIDENCE_KEEP_DAYS } from './levers-evaluate.mjs';
+import { withOutcomes, outcomeIn, stuckReader, EVIDENCE_KEEP_DAYS } from './levers-evaluate.mjs';
 import { readPostMerge } from './post-merge.mjs';
+import { quantile } from './quantile.mjs';
+import { parkOfStuck } from './park-cause.mjs';
 
 const HOUR_MS = 3_600_000;
 export const WINDOW_TICKETS = 10;
@@ -45,6 +50,13 @@ export const FIX_TRIES_MARGIN = GUARDRAILS['fix-tries-parks'].margin.max_rate_ra
 export const PARKED_HOURS_MARGIN = GUARDRAILS['parked-hours'].margin.max_rate_ratio;
 // The park classes that are errors: not a wait, a usage limit, or a park no rule could read.
 export const ERROR_CLASSES = Object.freeze(CLASSES.filter((c) => ![...WAITING_CLASSES, 'quota', 'unclassified'].includes(c)));
+// Whether a stuck interval's cause (stuck-time.mjs) is one a release can cause: a park in an error class.
+// A hold, a wait on a person, a decision or a dependency, a usage limit and a held spawn are not.
+const WAIT_KINDS = ['hold', 'capacity', 'person-step'];
+export function releaseCaused(cause) {
+  const p = parkOfStuck(cause);
+  return !!p && !WAIT_KINDS.includes(p.kind) && ERROR_CLASSES.includes(p.class);
+}
 // How often the rows are read while a release's window is open, and how far back they reach: a ticket
 // counts for the release it last started on, however long it queued, so as far back as the lever
 // evaluation reads.
@@ -72,9 +84,12 @@ const writeWatch = (dir, s) => { mkdirSync(dir, { recursive: true }); writeJsonA
 
 // The record of one install: the commit before it, the commit installed, and how many
 // merges to main it carried.
+// An install made while a release is pinned (install.sh run by hand: the auto-release and the window hold)
+// names the pinned commit as `pinned`.
 export function recordRelease(dir, { at, from, to, merges }, home = E.deskHome()) {
   mkdirSync(dir, { recursive: true });
-  appendFileSync(releasesFile(dir), `${JSON.stringify({ at: new Date(at).toISOString(), from, to, merges })}\n`);
+  const pin = readWatch(dir).pinned?.commit;
+  appendFileSync(releasesFile(dir), `${JSON.stringify({ at: new Date(at).toISOString(), from, to, merges, ...(pin ? { pinned: pin } : {}) })}\n`);
   holdOpen(dir, +new Date(at), home);
 }
 // Keeps install.sh from pruning a release a rollback may still need: the one before each release not
@@ -107,29 +122,69 @@ export function windowOf(rel, rows, now) {
   return { closed: tickets.length >= WINDOW_TICKETS || now - Date.parse(rel.at) >= WINDOW_HOURS * HOUR_MS, tickets };
 }
 
+// Every change of the live desk, oldest first, as { at (ms), to }: each recorded install (readReleases)
+// and each rollback that made a release live again (the watch state's `rollbacks`), led by the first
+// recorded install's `from`, live since before any record (install.sh records no first install).
+export function liveChanges(recs, rollbacks = []) {
+  const changes = [...recs, ...rollbacks].map((r) => ({ at: Date.parse(r?.at), to: r?.to, from: r?.from }))
+    .filter((r) => r.to && Number.isFinite(r.at)).sort((a, b) => a.at - b.at);
+  const first = changes.find((r) => r.from);
+  return [...(first ? [{ at: -Infinity, to: first.from }] : []), ...changes.map(({ at, to }) => ({ at, to }))];
+}
+// When release `commit` was live, as [from, to] spans in ms: from each change to it to the change after,
+// else still live; one unbounded span where `changes` (liveChanges) records none to it.
+export function liveSpans(changes, commit) {
+  const spans = changes.flatMap((r, i) => (r.to === commit ? [[r.at, i + 1 < changes.length ? changes[i + 1].at : Infinity]] : []));
+  return spans.length ? spans : [[-Infinity, Infinity]];
+}
+// `rows` with each one's parked_hours what its release could have caused: its time parked in an error
+// class (releaseCaused) from its admission, while the release its last start ran on was live (liveSpans
+// over `changes`), up to `now`. `stuckOf(row, from, opts)` reads the hours (levers-evaluate.mjs stuckReader).
+export function chargedRows(rows, changes, stuckOf, now = Date.now()) {
+  return rows.map((r) => {
+    const admitted = Date.parse(r.admitted_at ?? '');
+    let parked = 0;
+    for (const [lo, hi] of liveSpans(changes, lastCommit(r))) {
+      const h = stuckOf(r, Math.max(lo, Number.isFinite(admitted) ? admitted : -Infinity), { to: Math.min(hi, now), counts: releaseCaused });
+      if (h == null) return { ...r, parked_hours: null };
+      parked += h;
+    }
+    return { ...r, parked_hours: parked };
+  });
+}
+
 const mean = (rows, f) => {
   const v = rows.map(f).filter(Number.isFinite);
   return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
 };
-// One release's figures over its tickets.
-export function figures(tickets) {
+// The middle value, so one or two long-lived tickets do not move it.
+const median = (rows, f) => quantile(rows.map(f), 0.5);
+const ticketName = (r) => `${r.slug ? `${r.slug} ` : ''}${r.key}`;
+// A row's parks (park_records) as their classes, those made from `since` (ms) on; one with no time is
+// left out then.
+const parksOf = (r, since) => (r.park_records ?? [])
+  .filter((p) => since === -Infinity || Date.parse(p?.at ?? '') >= since).map((p) => p?.class);
+// One release's figures over its tickets, named in `keys`, its error parks those made from `since` (ms) on.
+export function figures(tickets, since = -Infinity) {
   const errorParks = {};
-  for (const r of tickets) for (const [c, n] of Object.entries(r.parks_by_class ?? {})) if (ERROR_CLASSES.includes(c) && n > 0) errorParks[c] = (errorParks[c] ?? 0) + n;
+  for (const r of tickets) for (const c of parksOf(r, since)) if (ERROR_CLASSES.includes(c)) errorParks[c] = (errorParks[c] ?? 0) + 1;
   return {
     tickets: tickets.length,
+    keys: tickets.map(ticketName),
     fix_tries: mean(tickets, (r) => r.fix_tries),
-    parked_hours: mean(tickets, (r) => r.parked_hours),
-    reverts: tickets.filter((r) => r.reverts > 0).map((r) => `${r.slug ? `${r.slug} ` : ''}${r.key}`),
+    parked_hours: median(tickets, (r) => r.parked_hours),
+    reverts: tickets.filter((r) => r.reverts > 0).map(ticketName),
     error_parks: errorParks,
   };
 }
-const label = (m) => `${m.tickets} ticket(s), fix tries ${m.fix_tries?.toFixed(2) ?? 'none recorded'}, parked hours ${m.parked_hours?.toFixed(1) ?? 'none recorded'}, `
+const label = (m) => `${m.tickets} ticket(s), fix tries ${m.fix_tries?.toFixed(2) ?? 'none recorded'}, median parked hours ${m.parked_hours?.toFixed(1) ?? 'none recorded'}, `
   + `${m.reverts.length} reverted, error parks ${Object.entries(m.error_parks).map(([c, n]) => `${c} ${n}`).join(', ') || 'none'}`;
 
-// Release `rel`'s figures beside the previous release's, and the trips among them.
+// Release `rel`'s figures beside the previous release's, and the trips among them. Its own error parks
+// count from its install; the previous release's tickets' every park is the baseline.
 //   -> { now: figures, before: figures, trips: [{ metric, why }], note }
 export function compare(rel, rows) {
-  const now = figures(ticketsOn(rows, rel.to));
+  const now = figures(ticketsOn(rows, rel.to), Date.parse(rel.at));
   const before = figures(ticketsOn(rows, rel.from));
   const trips = [];
   if (now.reverts.length) trips.push({ metric: POST_MERGE_REVERT.id, why: `${now.reverts.join(', ')} ${now.reverts.length > 1 ? 'were' : 'was'} reverted after merging, a hard trip whatever the sample` });
@@ -141,7 +196,7 @@ export function compare(rel, rows) {
       if (x > margin) trips.push({ metric: key.replace('_', '-'), why: `${what} per ticket rose from ${before[key].toFixed(2)} to ${now[key].toFixed(2)}, ${x.toFixed(2)}x, past the ${margin}x margin` });
     };
     ratio('fix_tries', FIX_TRIES_MARGIN, 'fix tries');
-    ratio('parked_hours', PARKED_HOURS_MARGIN, 'parked hours');
+    ratio('parked_hours', PARKED_HOURS_MARGIN, 'median parked hours');
     const fresh = Object.keys(now.error_parks).filter((c) => !before.error_parks[c]);
     if (fresh.length) trips.push({ metric: 'new-error-class-parks', why: `its tickets parked in ${fresh.map((c) => `${c} (${now.error_parks[c]})`).join(', ')}, a class the previous release's tickets never parked in` });
   }
@@ -150,14 +205,16 @@ export function compare(rel, rows) {
 }
 
 // ---- the rows -------------------------------------------------------------------------------------------
-// Every configured repo's per-ticket rows admitted since `since`, each with its parked hours, and its
-// `reverts`: post-merge.jsonl's revert records for it.
-export function machineRows({ since, now = Date.now(), configRoot = E.deskConfigRoot() } = {}) {
+// Every configured repo's per-ticket rows admitted since `since`, each with its parked hours its release
+// could have caused (chargedRows, over the live desk's `changes`, liveChanges), and its `reverts`:
+// post-merge.jsonl's revert records for it.
+export function machineRows({ since, now = Date.now(), changes = [], configRoot = E.deskConfigRoot() } = {}) {
   const out = [];
   for (const c of E.configuredRepos(configRoot)) {
     try {
       const batches = allBatches(c.slug);
-      const { rows } = withOutcomes(perTicket({ slug: c.slug, batches, since, until: now, ci: false, repo: c.ghRepo }).rows, batches, now);
+      const outcomes = withOutcomes(perTicket({ slug: c.slug, batches, since, until: now, ci: false, repo: c.ghRepo }).rows, batches, now);
+      const rows = chargedRows(outcomes.rows, changes, stuckReader(batches, now), now);
       const reverts = new Map();
       for (const b of batches) for (const x of readPostMerge(b.state)) if (x.kind === 'revert') reverts.set(`${b.name ?? ''}|${x.ticket}`, (reverts.get(`${b.name ?? ''}|${x.ticket}`) ?? 0) + 1);
       out.push(...rows.map((r) => ({ ...r, reverts: reverts.get(`${r.batch ?? ''}|${r.key}`) ?? 0 })));
@@ -255,7 +312,13 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, home =
   const s = readWatch(dir);
   // A revert PR an earlier rollback of the same release opened is still the one the pin waits for.
   const earlier = s.pinned?.tripped === tripped ? s.pinned.pr ?? null : null;
-  if (pinned) s.pinned = { commit: pinned, tripped, pr: pr.ok ? pr.pr : earlier, at: new Date(now).toISOString() };
+  if (pinned) {
+    s.pinned = { commit: pinned, tripped, pr: pr.ok ? pr.pr : earlier, at: new Date(now).toISOString() };
+    // install.sh records no move back, so the watch records when the pinned release went live again: no
+    // earlier than any change already recorded, as an install this pass made is timed after its `now`.
+    const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
+    s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: pinned }];
+  }
   writeWatch(dir, s);
   holdOpen(dir, now, home);
 
@@ -277,7 +340,8 @@ export function watchRelease({ dir, src, at = new Date(), rowsFor = machineRows,
   const now = +at;
   if (!src || !existsSync(src)) return { lines: [] };
   const s0 = readWatch(dir);
-  const open = readReleases(dir).filter((r) => !s0.judged?.[r.to] && now - Date.parse(r.at) < STALE_MS);
+  const recs = readReleases(dir);
+  const open = recs.filter((r) => !s0.judged?.[r.to] && now - Date.parse(r.at) < STALE_MS);
   if (!open.length || s0.pinned) return { lines: [] };
   if (now - Date.parse(s0.checked_at ?? '') < CHECK_EVERY_MS) return { lines: [] };
   const lock = takeReleaseLock(dir);
@@ -288,7 +352,7 @@ export function watchRelease({ dir, src, at = new Date(), rowsFor = machineRows,
     s.judged ??= {};
     writeWatch(dir, s);
     const since = now - LOOKBACK_MS;
-    const rows = rowsFor({ since, now });
+    const rows = rowsFor({ since, now, changes: liveChanges(recs, s.rollbacks) });
     const lines = [];
     for (const rel of open.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))) {
       if (!windowOf(rel, rows, now).closed) continue;
