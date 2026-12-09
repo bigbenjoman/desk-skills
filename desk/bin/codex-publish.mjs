@@ -20,7 +20,7 @@
 // file names or final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
 import { SANDBOX_WRITE } from './codex-exec.mjs';
@@ -188,10 +188,15 @@ function envValues(wt, envFiles) {
   try { root = readdirSync(wt).filter(isEnvFileName); } catch { /* none */ }
   const out = [];
   for (const rel of new Set([...root, ...envFileRels(envFiles)])) {
-    const abs = join(wt, rel);
     let text = '';
-    // A regular file only (a link followed): opening a named pipe with no writer blocks, and the pass with it.
-    try { if (!statSync(abs).isFile()) continue; text = readFileSync(abs, 'utf8'); } catch { continue; }
+    let fd = null;
+    // A regular file only (a link followed), judged on the open descriptor: a blocking open of a named pipe
+    // waits for a writer, and the pass with it, and a check before the open could be raced.
+    try {
+      fd = openSync(join(wt, rel), fsConstants.O_RDONLY | fsConstants.O_NONBLOCK);
+      if (!fstatSync(fd).isFile()) continue;
+      text = readFileSync(fd, 'utf8');
+    } catch { continue; } finally { if (fd != null) closeSync(fd); }
     for (const { name, raw } of envEntries(text, { dotted: true })) {
       const v = raw.trim().replace(/^(["'`])([\s\S]*)\1$/, '$2');
       if (v.length < 8 || !isSecret(name, v)) continue;
