@@ -40,7 +40,8 @@
 //       reached or the repo's visibility cannot be read
 //   node desk-design.mjs fetch [<FOLDER> ...]
 //       unpacks each published design (every one without a folder) into <design dir>/<FOLDER>/ of
-//       this checkout, which git ignores; exit 3 when origin cannot be reached
+//       this checkout, which git ignores, leaving one already at the ref's newest version (and its
+//       render) as it is; exit 3 when origin cannot be reached
 //   node desk-design.mjs migrate
 //       moves the design folders the repo's branches track onto design refs, then opens a PR per
 //       branch deleting those confirmed on origin (design-migrate.mjs says how); exit 3, changing
@@ -56,8 +57,13 @@
 //       this checkout or on the base, else its snapshot; what a worker reads instead of the link.
 //       Exit 1 when any has no copy
 //   node desk-design.mjs snapshots <KEY | ticket file> [--key <K>]
-//       one `<url>\t<snapshot folder, or ->` line per Claude Design artifact the Design section links,
-//       found by URL in this state's designs/ and, in a named batch, the repo state's
+//       one `<url>\t<snapshot folder, or ->\t<saved folder, or ->` line per Claude Design artifact the
+//       Design section links: the snapshot found by URL in this state's designs/ and, in a named
+//       batch, the repo state's; the folder it is saved under on the base or published to
+//   node desk-design.mjs prepare <KEY | ticket file> [--key <K>]
+//       readies a worker's worktree: unpacks each published design the ticket links and renders each
+//       copy's boards at their drawn widths (under the browser lock). Exit 5, with a `park:` line,
+//       when a linked design has no copy anywhere or a copy does not render (no browser, among others)
 //   node desk-design.mjs render <saved dir> [--widths <w,w>]
 //       renders each board once, at the width it was drawn for, and at each --widths width (labelled
 //       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
@@ -1150,6 +1156,22 @@ export function savedAt(root, dir, ref) {
     .filter((c) => c.url);
 }
 
+// Whether <ref> tracks any file under folder <path> of the repo at <root>; false where <ref> does not
+// resolve.
+export function tracksOn(root, ref, path) {
+  try { return !!execFileSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', ref, '--', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return false; }
+}
+
+// The files <ref> tracks under <folder> (repo-relative), each relative to that folder in git's / form,
+// sorted. [] where it tracks none or <ref> does not resolve.
+export function trackedIn(root, ref, folder) {
+  const rel = folder.split(sep).join('/').replace(/\/+$/, '');
+  try {
+    return execFileSync('git', ['-C', root, 'ls-tree', '-r', '-z', '--name-only', '--full-tree', ref, '--', `${rel}/`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\0').filter((p) => p.startsWith(`${rel}/`)).map((p) => p.slice(rel.length + 1)).sort();
+  } catch { return []; }
+}
+
 // The base a batch's workers branch from, as origin has it where fetched: origin/<base>, else <base>.
 export function baseRef(root) {
   const base = E.batchBase() ?? E.defaultBranch();
@@ -1227,8 +1249,10 @@ export function keptFiles(folder) {
 // The tree of <folder>'s files the keep rule keeps, written into <root>'s object store byte for
 // byte: no line-ending or attribute filter, and nothing left out for being git-ignored, as the design
 // directory is. {tree, dropped}; `tree` is null when the rule keeps nothing.
-export function treeOf(root, folder) {
-  const { files, dropped } = keptFiles(folder);
+export function treeOf(root, folder, skip = new Set()) {
+  const kept = keptFiles(folder);
+  const files = kept.files.filter((f) => !skip.has(f.split(sep).join('/')));
+  const { dropped } = kept;
   if (!files.length) return { tree: null, dropped };
   const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
   const lines = files.map((f, i) => `${statSync(join(folder, f)).mode & 0o111 ? '100755' : '100644'} ${shas[i]}\t${f.split(sep).join('/')}`);
@@ -1239,12 +1263,23 @@ export function treeOf(root, folder) {
   return { tree, dropped };
 }
 
-// Writes the tree at <rev> into <dest> byte for byte, replacing whatever was there.
-export function unpackTree(root, rev, dest) {
+// The tree at <rev> with the paths in <skip> left out (its own tree where <skip> is empty).
+function treeWithout(root, rev, skip) {
+  if (!skip.size) return gitOut(root, ['rev-parse', `${rev}^{tree}`]);
+  return withTempIndex((env) => {
+    gitRaw(root, ['read-tree', rev], { env });
+    gitRaw(root, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${[...skip].join('\0')}\0` });
+    return gitOut(root, ['write-tree'], { env });
+  });
+}
+
+// Writes the tree at <rev> into <dest> byte for byte, replacing whatever was there, but for the paths
+// in <keep> (relative to <dest>, in git's / form): each is neither written nor removed.
+export function unpackTree(root, rev, dest, keep = new Set()) {
   const entries = gitRaw(root, ['ls-tree', '-r', '-z', rev]).split('\0').filter(Boolean).map((l) => {
     const [head, path] = l.split('\t'); const [mode, type, sha] = head.split(' ');
     return { mode, type, sha, path };
-  }).filter((e) => e.type === 'blob');
+  }).filter((e) => e.type === 'blob' && !keep.has(e.path));
   // Every blob is read and checked before <dest> is touched: a blob this clone lacks and cannot fetch
   // (a --filter=blob:none clone offline) leaves whatever was there as it was.
   let out;
@@ -1264,7 +1299,8 @@ export function unpackTree(root, rev, dest) {
     files.push({ p, mode: e.mode, body: out.subarray(nl + 1, nl + 1 + size) });
     at = nl + 1 + size + 1;
   }
-  rmSync(dest, { recursive: true, force: true });
+  if (!keep.size) rmSync(dest, { recursive: true, force: true });
+  else if (existsSync(dest)) for (const f of walkFiles(dest)) if (!keep.has(f.split(sep).join('/'))) rmSync(join(dest, f), { force: true });
   mkdirSync(dest, { recursive: true });
   for (const f of files) {
     mkdirSync(dirname(f.p), { recursive: true });
@@ -1311,6 +1347,27 @@ export function designsOnRefs(root, dir, { any = false } = {}) {
 export function publishedDesigns(root, dir) {
   const f = fetchDesignRefs(root);
   return { designs: designsOnRefs(root, dir), offline: !f.ok && f.remote, error: f.ok ? null : f.error };
+}
+
+// A ticket's text as written: a Jira description is wiki markup, where desk-jira's markdown conversion
+// escapes `-` and `_` in a code span ({{…/p/1a2b\-3c4d}}); unescaped, the link and the repo path read
+// as written.
+export function plainText(text) {
+  return String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+}
+
+// The folder ticket <issue>'s design is saved under: its epic's key when it has one, else its own.
+export function designFolderOf(issue) {
+  const parent = issue.fields?.parent;
+  return parent && isEpic(parent.fields?.issuetype) ? parent.key : issue.key;
+}
+
+// publishedDesigns for a reader of ticket <text>, or null when the ticket links no claude.ai artifact or
+// the repo saves none, so a ticket with no design never reaches origin.
+export function refsFor(text, root, dir) {
+  if (!root || !dir) return null;
+  const plain = plainText(text);
+  return claudeDesignLinks(designSection(plain)).length || linkedArtifacts(plain).length ? publishedDesigns(root, dir) : null;
 }
 
 const offlineNote = (refs) => `design: could not fetch the design refs from origin (${refs.error}), so this read what this machine holds: the design refs as last fetched and the local snapshot`;
@@ -1413,26 +1470,38 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, st
 }
 
 // Unpacks a published design from this clone's refs/desk/designs/<name> into <root>/<dir>/<name>/,
-// byte for byte. A folder this branch still tracks is left alone: unpacking over it would change
-// tracked files. So is one holding files no version of the ref has (`local`), such as a save not
-// yet published: only a copy of an earlier or the current version is replaced, its renders aside (the
-// keep rule's, as publish leaves them off). The design directory goes into the clone's info/exclude,
-// shared by every worktree, so what is unpacked stays out of `git status` whatever .gitignore says.
+// byte for byte. A folder holding a design this branch tracks (its source.json tracked) is left alone:
+// unpacking over it would change tracked files. One tracking only other files (a hand-written
+// README.md) is unpacked around them: each is kept as the branch has it, the design's own copy left
+// out, and named in `kept`. A folder holding files no version of the ref has (`local`), such as a save
+// not yet published, is left alone too: only a copy of an earlier or the current version is replaced,
+// its renders aside (the keep rule's, as publish leaves them off). The design directory goes into the
+// clone's info/exclude, shared by every worktree, so what is unpacked stays out of `git status`
+// whatever .gitignore says.
 export function unpackDesign(root, dir, name) {
   if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
   const refName = `${DESIGN_REFS}${name}`;
   try { gitRaw(root, ['rev-parse', '--verify', '--quiet', `${refName}^{commit}`]); } catch { fail(`no design ${name}: ${refName} is not published, or not fetched`, 4); }
   const rel = join(dir, name);
-  if (gitOut(root, ['ls-files', '--', `${rel}/`])) return { state: 'tracked', path: `${rel}/`, ref: refName };
+  const relGit = rel.split(sep).join('/');
+  const tracked = gitRaw(root, ['ls-files', '-z', '--full-name', '--', `${rel}/`]).split('\0').filter((p) => p.startsWith(`${relGit}/`)).map((p) => p.slice(relGit.length + 1));
+  if (tracked.includes('source.json')) return { state: 'tracked', path: `${rel}/`, ref: refName };
+  const keep = new Set(tracked);
+  const kept = keep.size ? { kept: [...keep].sort() } : {};
   const dest = join(root, rel);
-  if (existsSync(dest) && walkFiles(dest).length) {
-    const versions = gitOut(root, ['log', '--format=%T', refName]).split('\n');
-    const { tree } = treeOf(root, dest);
+  const exclude = () => excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
+  if (existsSync(dest) && walkFiles(dest).some((f) => !keep.has(f.split(sep).join('/')))) {
+    // Each version's tree without the tracked files, as the folder's is read without them.
+    const versions = gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean).map((c) => treeWithout(root, c, keep));
+    const { tree } = treeOf(root, dest, keep);
     if (tree && !versions.includes(tree)) return { state: 'local', path: `${rel}/`, ref: refName };
+    // Already the ref's newest version (a render's files are not part of the tree): left as it is, so
+    // its render stays and a kept worktree is not rendered again.
+    if (tree && tree === versions[0]) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, ...kept, version: sourceAt(root, refName)?.version ?? null }; }
   }
-  excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
-  const files = unpackTree(root, refName, dest);
-  return { state: 'fetched', path: `${rel}/`, ref: refName, files, version: sourceAt(root, refName)?.version ?? null };
+  exclude();
+  const files = unpackTree(root, refName, dest, keep);
+  return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept, version: sourceAt(root, refName)?.version ?? null };
 }
 
 // Whether the Design section says ticket <key> uses no board from the artifact at <url>: "no board for
@@ -1452,14 +1521,15 @@ export function usesNoBoard(section, url, key) {
 }
 
 // What a lane D worker can build from: {ref, canvases: [{url, saved, snapshot}], artifacts, figma}. A
-// canvas is readable when it is saved under <dir> on <ref> (the batch's base) or snapshotted under
-// <state>; with no <dir> (the repo saves none) only a snapshot is. An artifact ticket <key> uses no
-// board from (usesNoBoard) is left out: nothing in it needs reading. `artifacts` is the same for each
-// claude.ai artifact the ticket links outside its Design section (linkedArtifacts).
-export function designFact(text, { root, dir, ref, state, key }) {
-  const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+// canvas is readable when it is published on a design ref (<refs>, from publishedDesigns), saved under
+// <dir> on <ref> (the batch's base) or snapshotted under <state>; with no <dir> (the repo saves none)
+// only a snapshot is. `saved` is the folder it is read from in a worktree. An artifact ticket <key>
+// uses no board from (usesNoBoard) is left out: nothing in it needs reading. `artifacts` is the same
+// for each claude.ai artifact the ticket links outside its Design section (linkedArtifacts).
+export function designFact(text, { root, dir, ref, state, key, refs }) {
+  const plain = plainText(text);
   const section = designSection(plain);
-  const saved = dir ? savedAt(root, dir, ref) : [];
+  const saved = dir ? [...(refs?.designs ?? []), ...savedAt(root, dir, ref)] : [];
   const readable = (url) => ({ url, saved: saved.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? null, snapshot: snapshotOf(state, url) });
   return {
     ref,
@@ -1474,7 +1544,7 @@ export function designFact(text, { root, dir, ref, state, key }) {
 // `ref` naming it, else the folder in this checkout, else the one committed on <ref>, else its
 // snapshot under <state>, else null (no copy: nothing a worker can read).
 export function copiesOf(text, { root, dir, ref, state, refs }) {
-  const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  const plain = plainText(text);
   let onRef = [];
   try { onRef = dir ? savedAt(root, dir, ref) : []; } catch { /* a ref that does not resolve holds none */ }
   const published = dir ? refs?.designs ?? [] : [];
@@ -1501,6 +1571,7 @@ export function readCopies(text, { root, dir, ref, state, refs, warn = (m) => co
       return { url: c.url, copy: c.fallback, ref: null };
     }
     if (u?.state === 'local') warn(`design: ${u.path} holds a save not on ${u.ref}, so this reads it as it is`);
+    if (u?.kept?.length) warn(`design: ${u.path} tracks ${u.kept.join(', ')}, so ${u.ref}'s own ${u.kept.length === 1 ? 'copy of it was' : 'copies of them were'} not unpacked over ${u.kept.length === 1 ? 'it' : 'them'}`);
     return c;
   });
 }
@@ -1515,11 +1586,8 @@ export function readCopies(text, { root, dir, ref, state, refs, warn = (m) => co
 // (usesNoBoard): then nothing needs saving, and it is advisory.
 export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs }) {
   const key = issue.key;
-  // A Jira description is wiki markup, where desk-jira's markdown conversion escapes `-` and `_` in
-  // a code span ({{…/p/1a2b\-3c4d}}); unescaped, the link and the repo path read as written.
-  const text = String(issue.text ?? issue.fields?.description ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
-  const parent = issue.fields?.parent;
-  const epic = parent && isEpic(parent.fields?.issuetype) ? parent.key : null;
+  const text = plainText(issue.text ?? issue.fields?.description);
+  const folder = designFolderOf(issue);
   const section = designSection(text);
   const findings = [];
   const links = claudeDesignLinks(section);
@@ -1533,7 +1601,7 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
   for (const url of links) {
     const saved = onBase.find((c) => canonicalUrl(c.url) === canonicalUrl(url));
     if (!saved) {
-      const message = `design: ${key}'s Design section links the Claude Design artifact ${url}, but no copy is saved under ${dir}/ on ${ref}: save it to ${join(dir, epic ?? key)}/ (desk-design save)`;
+      const message = `design: ${key}'s Design section links the Claude Design artifact ${url}, but no copy is saved under ${dir}/ on ${ref}: save it to ${join(dir, folder)}/ (desk-design save)`;
       const snap = state ? snapshotOf(state, url) : null;
       const page = snap && kindAt(snap) === 'page';
       findings.push(!snap && usesNoBoard(section, url, key) ? { severity: 'advisory', message: `design: ${key}'s Design section links the Claude Design artifact ${url} but says the ticket uses no board from it, so nothing needs saving` }
@@ -1548,11 +1616,58 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
   // session that can answer the platform's prompt to read it must read it before any worker starts.
   for (const url of others) {
     if (onBase.some((c) => canonicalUrl(c.url) === canonicalUrl(url))) continue;
-    const message = `design: ${key} links the claude.ai artifact ${url} outside its Design section, but no copy is saved under ${dir}/ on ${ref}: read it once in an interactive session and save it to ${join(dir, epic ?? key)}/ (desk-design write, then save or propose)`;
+    const message = `design: ${key} links the claude.ai artifact ${url} outside its Design section, but no copy is saved under ${dir}/ on ${ref}: read it once in an interactive session and save it to ${join(dir, folder)}/ (desk-design write, then save or propose)`;
     const snap = state ? snapshotOf(state, url) : null;
     findings.push(snap ? { severity: 'advisory', message: `${message}; it is snapshotted at ${snap}, so the worker saves it from there` } : { severity: 'blocking', message });
   }
   return findings;
+}
+
+// A local worker's worktree <root>, made ready for ticket <issue> before the worker starts: each
+// published design it links unpacked into <dir>/ (readCopies), and each design copy in the worktree
+// rendered by <renderDir>(abs folder) -> {code, out}, once per board at its drawn width, unless its
+// screens are already of that version. -> {fetched, rendered, warnings, park}: `park` is the question
+// when a linked design has no copy anywhere, or a copy cannot be rendered (no browser is renderDir's
+// exit 6), and the worker must not build from a guess. A Design-section link the ticket uses no board
+// from (usesNoBoard) needs no copy and is not rendered.
+export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
+  const key = issue.key;
+  const text = plainText(issue.text ?? issue.fields?.description);
+  const section = designSection(text);
+  const inSection = new Set(claudeDesignLinks(section).map(canonicalUrl));
+  const warnings = [];
+  const unused = (url) => inSection.has(canonicalUrl(url)) && usesNoBoard(section, url, key);
+  const copies = readCopies(text, { root, dir, ref, state, refs, warn: (m) => warnings.push(m) }).filter((c) => !unused(c.url));
+  const out = { fetched: copies.filter((c) => c.ref).map((c) => `${c.copy} from ${c.ref}`), rendered: [], warnings, park: null };
+  const missing = copies.filter((c) => !c.copy);
+  if (missing.length) {
+    const looked = `${DESIGN_REFS}${designFolderOf(issue)}`;
+    const why = [refs?.error ? `fetching the design refs failed: ${refs.error}` : null, ...warnings].filter(Boolean).join('; ') || `origin's design refs hold no copy of it (${refs ? 'fetched' : 'not read'})`;
+    out.park = `design not found, so no worker was spawned to build ${key} from a guess: it links ${missing.map((c) => c.url).join(', ')}, which is on no design ref (looked for ${looked}), in no copy tracked on ${ref} and in no snapshot on this computer; ${why}. Publish it (desk-design publish) or snapshot it (/desk-admit ${key}), then requeue ${key}`;
+    return out;
+  }
+  const seen = new Set();
+  for (const c of copies) {
+    const abs = !c.copy || isAbsolute(c.copy) ? null : join(root, c.copy);
+    if (!abs || seen.has(abs) || !['canvas', 'page'].includes(kindAt(abs))) continue;
+    seen.add(abs);
+    const version = readJson(join(abs, 'source.json'))?.version;
+    if (version != null && String(renderedScreens(abs)?.version) === String(version)) continue;
+    const r = renderDir(abs);
+    if (r.code === 0) { out.rendered.push(c.copy); continue; }
+    const said = String(r.out ?? '').trim().split('\n').filter(Boolean).pop()?.replace(/^desk-design: /, '').replace(/; until then park.*$/, '') ?? `exit ${r.code}`;
+    // Any render failure parks: the worker would otherwise start with no render of a board to build to.
+    out.park = `design not rendered, so no worker was spawned to build ${key} from a guess: ${r.code === 6 ? said : `${c.copy} did not render (${said})`}. Its Claude Design link is ${c.url}. ${r.code === 6 ? 'Once a browser is installed' : 'Once it renders (desk-design render)'}, requeue ${key}`;
+    return out;
+  }
+  return out;
+}
+
+// Renders saved design <abs> once per board at its drawn width (render with no --widths), waiting for
+// the machine's browser lock as a worker's render does: prepare's renderDir. <lock> is with-lock.sh.
+export function renderUnderLock(abs, { lock = join(dirname(fileURLToPath(import.meta.url)), 'with-lock.sh') } = {}) {
+  const r = spawnSync(lock, ['browser', process.execPath, fileURLToPath(import.meta.url), 'render', abs], { encoding: 'utf8' });
+  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
 }
 
 function loadIssue(arg, keyOpt) {
@@ -1820,7 +1935,9 @@ if (isMain) {
         const u = unpackDesign(root, dir, name);
         if (u.state === 'tracked') console.log(`skipped: ${u.path} is tracked on this branch, so it is read from there`);
         else if (u.state === 'local') console.log(`kept: ${u.path} holds files no version of ${u.ref} has, such as a save not yet published: publish it, or remove the folder to fetch`);
+        else if (u.state === 'current') console.log(`current: ${u.path} already holds version ${u.version} from ${u.ref}`);
         else console.log(`fetched: ${u.path} (${u.files} files, version ${u.version}, from ${u.ref})`);
+        if (u.kept?.length) console.log(`  left as tracked: ${u.kept.join(', ')}`);
       }
     } else if (cmd === 'status') {
       const version = opt(rest, '--version');
@@ -1839,7 +1956,27 @@ if (isMain) {
     } else if (cmd === 'snapshots') {
       if (!target) fail('usage: desk-design snapshots <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
-      for (const s of designFact(issue.text ?? issue.fields?.description, { state: E.stateDir(), key: issue.key }).canvases) console.log(`${s.url}\t${s.snapshot ?? '-'}`);
+      const text = issue.text ?? issue.fields?.description;
+      // The folder a canvas is saved or published in, where this checkout can tell; else snapshots only.
+      let fact = null;
+      try {
+        const root = toplevel(); const dir = designDir();
+        fact = designFact(text, { root, dir, ref: baseRef(root), state: E.stateDir(), key: issue.key, refs: refsFor(text, root, dir) });
+      } catch { fact = designFact(text, { state: E.stateDir(), key: issue.key }); }
+      for (const s of fact.canvases) console.log(`${s.url}\t${s.snapshot ?? '-'}\t${s.saved ?? '-'}`);
+    } else if (cmd === 'prepare') {
+      if (!target) fail('usage: desk-design prepare <KEY | ticket file> [--key <K>]');
+      const root = toplevel(); let dir = null;
+      try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
+      if (!dir) { console.log('none: this repo saves no designs'); process.exit(0); }
+      const issue = loadIssue(target, opt(rest, '--key'));
+      const refs = refsFor(issue.text ?? issue.fields?.description, root, dir);
+      const r = prepare(issue, { root, dir, ref: baseRef(root), state: E.stateDir(), refs, renderDir: (abs) => renderUnderLock(abs) });
+      for (const f of r.fetched) console.log(`fetched: ${f}`);
+      for (const p of r.rendered) console.log(`rendered: ${p}`);
+      for (const w of r.warnings) console.log(`warning: ${w}`);
+      if (r.park) { console.log(`park: ${r.park}`); process.exit(5); }
+      if (!r.fetched.length && !r.rendered.length) console.log('ready: nothing to fetch or render');
     } else if (cmd === 'copies') {
       if (!target) fail('usage: desk-design copies <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
@@ -1888,7 +2025,7 @@ if (isMain) {
       const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs')], { stdio: 'inherit' });
       process.exit(r.status ?? 2);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|migrate|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|migrate|status|check|snapshots|prepare|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);

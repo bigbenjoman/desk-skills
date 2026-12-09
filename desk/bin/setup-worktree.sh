@@ -71,7 +71,8 @@
 # `<step>:<seconds>` joined by commas, in the order run), `worktree=`, `branch=`, `database=`
 # (`database=<name>` only when that per-ticket database exists, with apps every app's joined by commas,
 # the root app's first; otherwise `database=none`), and `migrate=failed` only when migrations (or, with
-# apps, a seed) did not complete on this run, then with apps `migrate-failed=` naming those databases.
+# apps, a seed) did not complete on this run, then with apps `migrate-failed=` naming those databases,
+# and `design-park=<question>` only when the ticket's design could not be readied (prepare_design).
 set -euo pipefail
 STEPS=""; STEP_T0=$SECONDS
 step_done() { STEPS="${STEPS:+$STEPS,}$1:$((SECONDS - STEP_T0))"; STEP_T0=$SECONDS; }
@@ -569,6 +570,28 @@ lfs_files() {
   say "LFS: pulled ($why)"
 }
 
+# A worker's design, before it starts (desk-design prepare): each published design its ticket links
+# unpacked into the Design canvases directory, and each board rendered once at its drawn width. A design
+# found nowhere, or one that does not render (no browser among the reasons), is printed as
+# `design-park=<question>`, and pass.mjs parks the ticket rather than start a worker that would build
+# from a guess. prepare itself failing is a warning: the worker reads its design with desk-design
+# copies, as before.
+prepare_design() {
+  [ -n "$FOR_WORKER" ] && [ -z "$FROZEN" ] || return 0
+  local out rc=0 line
+  out="$(cd "$WT" && node "$DESK_ENV_DIR/desk-design.mjs" prepare "$TICKET" 2>&1)" || rc=$?
+  while IFS= read -r line; do
+    case "$line" in
+      park:\ *) [ "$rc" -eq 5 ] && DESIGN_PARK="${line#park: }" ;;
+      fetched:\ *|rendered:\ *|warning:\ *) say "design $line" ;;
+    esac
+  done <<< "$out"
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 5 ]; then
+    say "WARNING: the design was not prepared (desk-design prepare exited $rc: $(printf '%s\n' "$out" | tail -n 1)); the worker reads it itself"
+  fi
+  return 0
+}
+
 finish() {
   # A desk-review round's results file stays at the worktree root for the pass to keep (harvest.mjs
   # keepReviewResults), so it must not dirty the tree a worker proves clean before it pushes.
@@ -590,6 +613,7 @@ finish() {
   case "$DB_MODE" in ticket) say "database=$([ -n "$MULTI" ] && printf '%s\n' "$APPS" | cut -f2 | paste -sd , - || echo "$DB")" ;; *) say "database=none" ;; esac
   if [ -n "$MIGRATE_FAILED" ]; then say "migrate=failed"; fi
   if [ -n "$FAILED_DBS" ]; then say "migrate-failed=$FAILED_DBS"; fi
+  if [ -n "${DESIGN_PARK:-}" ]; then say "design-park=$DESIGN_PARK"; fi
 }
 
 # A branch can be checked out in only one worktree. Another worktree holding it is detached at the same
@@ -693,6 +717,7 @@ if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   step_done env
   databases; step_done databases
   remigrate_if_needed; step_done migrate
+  prepare_design; step_done design
   finish
   exit 0
 fi
@@ -762,5 +787,6 @@ if [ -z "$FROZEN" ]; then
 fi
 
 if [ "$DB_MODE" = ticket ]; then migrate_db; step_done migrate; fi
+prepare_design; step_done design
 
 finish
