@@ -35,7 +35,9 @@
 // --refuter-model); those it does not reject are the seat's false positives.
 //
 // --max-budget-usd is each claude run's cap; a run claude stops at it is reported as not run, and so is
-// one --total-budget-usd (default 20) cannot fit at its cap. A seat with any run not finished gets no
+// one --total-budget-usd (default 20) cannot fit at its cap. Only metered claude runs (Claude seats and
+// the refuter) are budgeted: an endpoint or codex seat spends none of it, so it still runs once the
+// budget is spent (a finding it raises still needs the refuter). A seat with any run not finished gets no
 // result against the pass rule. <out>/report.md and <out>/results.json hold the report, which is also
 // printed.
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -439,7 +441,8 @@ export function runFinderEval(o, log = () => {}) {
         const prompt = seatPrompt({ pr, files, bar, phase3, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions });
         let r;
         if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
-        else if (!fits()) r = { status: 'not run', why: `the $${total} whole-run budget cannot fit it at its $${budget} cap ($${spent.toFixed(2)} spent)` };
+        // Only a metered (claude) seat is budgeted: an endpoint run spends nothing, so a spent budget never stops it.
+        else if (!s.endpoint && !fits()) r ={ status: 'not run', why: `the $${total} whole-run budget cannot fit it at its $${budget} cap ($${spent.toFixed(2)} spent)` };
         else {
           log(`run ${pr.id} (${s.label})`);
           r = claudeCall({ prompt, agent: s.seat, model: s.model, effort: s.effort, endpoint: s.endpoint, agentsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'seat' });

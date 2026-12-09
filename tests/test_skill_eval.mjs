@@ -367,6 +367,15 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 and its seat gets no result, not a fail', dl.some((l) => l.startsWith('| lena-code-reviewer@opus:high | ') && l.endsWith('| **no result**: 1 of 2 runs did not finish |')), true);
   const dref = read(flog).find((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
   t('DS-1455 a decorated FINDING header is read, with its multi-line mechanism', /mechanism: first line\nsecond line\n/.test(dref?.args[dref.args.indexOf('-p') + 1] ?? ''), true);
+  // Only metered seats are budgeted: once the first Claude run spends the whole-run budget, the
+  // remaining Claude run is not run, and the zero-cost endpoint seat still runs on every PR.
+  const spentOut = join(F, 'out-spent');
+  const spent = finders(['--eval', evalFile('spent', { pass_rule: RULE, prs: [prs[1], prs[3]] }), '--seat', 'lena-code-reviewer=opus', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro',
+    '--total-budget-usd', '0.5', '--seed', 's1', '--out', spentOut]);
+  const sc = read(flog).filter((c) => c.args.includes('--agent') && c.args[c.args.indexOf('--agent') + 1] === 'lena-code-reviewer');
+  tj('DS-1455 a spent budget stops the Claude seat but not the endpoint seat', [spent.status, sc.filter((c) => !c.base).length, sc.filter((c) => c.base).length], [0, 1, 2]);
+  t('DS-1455 and the Claude run it stopped is reported as not run', readFileSync(join(spentOut, 'report.md'), 'utf8').split('\n').some((l) => /^- lena-code-reviewer@opus:high on (f2|c2): not run: the \$0\.5 whole-run budget cannot fit it/.test(l)), true);
+  t('DS-1455 and the endpoint seat has a full result', /^\| lena-code-reviewer@opencode-go\/kimi-k3\.1-pro:none \| 1\/1 /.test(readFileSync(join(spentOut, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | 1/')) ?? ''), true);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
