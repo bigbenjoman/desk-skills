@@ -53,7 +53,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, tripHeldFor, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
@@ -541,10 +541,18 @@ export function mechanismEstimate(all, lever, { seed, scope, registry = REGISTRY
 
 // The week a ticket was admitted in, counted in whole weeks since the epoch; null with no admission.
 const weekOf = (at) => { const t = Date.parse(at ?? ''); return Number.isFinite(t) ? Math.floor(t / WEEK_MS) : null; };
+// The factorial arms a row's ticket drew, but `lever`'s own: { <lever>: 1 on, 0 off }, so the cost fit
+// takes each as a term and its interaction with the arm weighed (lever-stats.mjs costRatio).
+export function factorialArms(r, lever, registry = REGISTRY) {
+  const out = {};
+  for (const [k, a] of Object.entries(r.pin?.arms ?? {})) if (k !== lever && registry[k]?.layer === 'factorial') out[k] = armOn(registry[k], a) ? 1 : 0;
+  return out;
+}
 // The cost ratio on against off over `rows`, from the Student-t fit with repo, band and admission week as
-// covariates, with its interval and each arm's mean dollars per ticket. Callers pass merged tickets only.
-export function costEstimate(rows, { seed, scope }) {
-  const fit = (rs) => costRatio(rs.map((r) => ({ cost: r.cost, on: r.on, repo: r.slug, size: bandOf(r), week: weekOf(r.admitted_at) })));
+// covariates, and each factorial arm the tickets drew beside `lever` with its interaction, with its
+// interval and each arm's mean dollars per ticket. Callers pass merged tickets only.
+export function costEstimate(rows, { seed, scope, lever = null, registry = REGISTRY }) {
+  const fit = (rs) => costRatio(rs.map((r) => ({ cost: r.cost, on: r.on, repo: r.slug, size: bandOf(r), week: weekOf(r.admitted_at), factorial: factorialArms(r, lever, registry) })));
   const draws = bootstrap(strata(rows), fit, { random: seededRandom(seedOf(seed)) });
   const iv = interval(draws);
   const mean = (xs) => (xs.length ? r4(xs.reduce((n, r) => n + r.cost, 0) / xs.length) : null);
@@ -784,8 +792,24 @@ const excludedCounts = (rows) => {
   return out;
 };
 
+// Whether a quality-risk lever on trial in repo `r` is outside its trials: its levers row (`r.trial`,
+// desk-env rowTrial) does not enrol it with `trial:<lever>`. A repo given no `trial` enrols every one.
+const unenrolled = (r, lever, s, registry) => Array.isArray(r.trial) && registry[lever]?.layer === 'quality-risk' && s.state === 'trial' && !r.trial.includes(lever);
+// A worker lever's trial open in repo `r`: on trial there, enrolled, with a ticket drawn under it.
+//   -> { lever, id } | null
+function openWorkerTrial(r, registry) {
+  for (const [lever, l] of Object.entries(registry)) {
+    if (l.model !== 'worker' || r.states[lever] !== 'auto') continue;
+    const s = r.byLever[lever];
+    if (s?.state !== 'trial' || unenrolled(r, lever, s, registry)) continue;
+    const id = trialId(r.slug, lever, s);
+    if ((r.log.events ?? []).some((e) => e.kind === 'assign' && e.trial_ids?.[lever] === id)) return { lever, id };
+  }
+  return null;
+}
+
 // Evaluates every `auto` repo in `repos` and returns what it wrote. Each repo is { slug, name, state,
-// states: { <lever>: 'pinned' | 'auto' | 'off' }, rows, batches }: its per-ticket rows (phase0-report
+// states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever] (its row's `trial:` names), rows, batches }: its per-ticket rows (phase0-report
 // perTicket) and its batches' state folders. Writes nothing for a repo already evaluated `today`.
 //   -> { day, rows: [eval row], events: [event], pooled: [pooled row] }
 export function evaluate({
@@ -816,7 +840,7 @@ export function evaluate({
     for (const lever of levers) {
       if (r.states[lever] !== 'auto') continue;
       const s = r.byLever[lever];
-      if (!EVALUATED.includes(s.state)) continue;
+      if (!EVALUATED.includes(s.state) || unenrolled(r, lever, s, registry)) continue;
       plan.push({ r, lever, s, rows: leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry, fpMap) });
     }
   }
@@ -829,7 +853,7 @@ export function evaluate({
     const pooled = (rs, sd) => ({
       n: sampleOf(rs),
       mechanism: mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'pooled', registry }),
-      cost: costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'pooled' }),
+      cost: costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'pooled', lever, registry }),
       time: timeEstimate(rs, { seed: `${sd}|time`, scope: 'pooled' }),
     });
     const reg = registry[lever];
@@ -860,7 +884,8 @@ export function evaluate({
         const st = r.byLever[lever];
         const last = r.prior.filter((x) => x.lever === lever && x.n).at(-1);
         const kept = last ? { n: last.n, mechanism: last.mechanism, cost: last.cost, ...(last.time ? { time: last.time } : {}), guardrails: last.guardrails, evidence_from: last.eval_id, evidence_file: last.evidence_file, evidence_sha256: last.evidence_sha256 } : {};
-        lines.push({ ...base, ...kept, state: st.state, decision: 'hold', reason_code: 'not_evaluated', reason: `${lever} is ${st.state} in ${r.name}${st.at ? ` since ${st.at.slice(0, 10)}` : ''}`, next: { earliest_change: null, needs: 'a change by hand' } });
+        const why = unenrolled(r, lever, st, registry) ? `${lever} is not enrolled in ${r.name}'s trials: its levers row does not name trial:${lever}` : `${lever} is ${st.state} in ${r.name}${st.at ? ` since ${st.at.slice(0, 10)}` : ''}`;
+        lines.push({ ...base, ...kept, state: st.state, decision: 'hold', reason_code: 'not_evaluated', reason: why, next: { earliest_change: null, needs: unenrolled(r, lever, st, registry) ? `trial:${lever} named in the levers row` : 'a change by hand' } });
         continue;
       }
       const { s } = p;
@@ -871,7 +896,7 @@ export function evaluate({
       // One arm against its comparison: the pooled estimates for a trial, the repo's guardrails.
       const weigh = (rs, pl, sd) => ({
         mechanism: pl ? pl.mechanism : mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'repo', registry }),
-        cost: pl ? pl.cost : costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'repo' }),
+        cost: pl ? pl.cost : costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'repo', lever, registry }),
         time: pl ? pl.time : timeEstimate(rs, { seed: `${sd}|time`, scope: 'repo' }),
         guardrails: guardrailEstimates(rs, { seed: sd, minN, names: Object.keys(reg.guardrails), lever: reg }),
         n: { ...sampleOf(rs), pooled_on: (pl?.n ?? sampleOf(rs)).on, pooled_off: (pl?.n ?? sampleOf(rs)).off, excluded: excludedCounts(p.rows) },
@@ -885,7 +910,10 @@ export function evaluate({
       const quality = reg.layer === 'quality-risk' && ['trial', 'reverted'].includes(s.state);
       const audits = quality ? auditCount(r.audits, s.state === 'trial' ? trialId(r.slug, lever, s) : p.rows[0]?.pin?.trial_ids?.[lever] ?? null) : null;
       const auditP0 = quality && s.state === 'reverted' && (r.log.events ?? []).filter((e) => e.lever === lever && e.id === s.id).some((e) => e.reason_code === 'audit_p0');
-      const decideOn = (w, probability) => decide({ state: s.state, n: w.n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, frozen, incomplete: named, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
+      // A model lever's minimum per arm pools its tickets across every repo weighing it; its guardrails are
+      // still read on this repo's tickets alone.
+      const nFor = (w) => (reg.model && s.state !== 'adopted' && w.n.pooled_on != null ? { ...w.n, on: w.n.pooled_on, off: w.n.pooled_off } : w.n);
+      const decideOn = (w, probability) => decide({ state: s.state, n: nFor(w), minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, frozen, incomplete: named, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
       // A valued lever's values are weighed at once: each clears the rule's probability shared among them.
       const others = isValued(reg) ? reg.values.filter((v) => v !== reg.baseline) : [];
       const pRequired = r4(1 - (1 - DECISION_RULE.probability) / Math.max(1, others.length));
@@ -906,6 +934,12 @@ export function evaluate({
         d = decideOn(w);
         // A valued lever keeps the value it was adopted on when it settles.
         if (isValued(reg) && s.value) d = { ...d, value: s.value };
+      }
+      // The instrument rule: a finder lever does not adopt while a worker lever's trial is open in the repo,
+      // as the adopt would move the baseline that trial's arms are weighed against.
+      const open = d.decision === 'adopt' && reg.model === 'finder' ? openWorkerTrial(r, registry) : null;
+      if (open) {
+        d = { decision: 'hold', to: null, reason_code: 'instrument_trial_open', reason: `would adopt (${d.reason}), but the ${open.lever} trial ${open.id} is open in ${r.name}, and a finder adopt would move the baseline it is weighed against`, next: { earliest_change: null, needs: `the ${open.lever} trial ${open.id} to adopt or stop` }, ...(d.value ? { value: d.value } : {}) };
       }
       // A lever desk turned off whose evidence a recount changed is not judged again: Ben decides.
       const waiting = OFF_STATES.includes(s.state) ? recountWaiting(r.log.events, lever) : null;
@@ -1026,7 +1060,7 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   const rows = r.outcomes.rows.filter((x) => ['on', 'off'].includes(x.pin?.arms?.[key]) && x.pin?.trial_ids?.[key] === pt.id && outcomeIn(x))
     .map((x) => ({ ...x, slug: x.slug ?? r.slug, on: x.pin.arms[key] === 'on', excluded: excludedWhy(x, null, null) }));
   const used = rows.filter((x) => !x.excluded);
-  const cost = costEstimate(merged(used), { seed: `${evalId}|cost`, scope: 'repo' });
+  const cost = costEstimate(merged(used), { seed: `${evalId}|cost`, scope: 'repo', registry });
   const time = timeEstimate(used, { seed: `${evalId}|time`, scope: 'repo' });
   const paired = pt.levers.map((l) => registry[l]).filter(Boolean);
   const names = [...new Set(paired.flatMap((l) => Object.keys(l.guardrails ?? GUARDRAILS)))];
@@ -1150,7 +1184,7 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
   const repos = E.configuredRepos(configRoot).map((c) => {
     let items = null;
     try { items = E.repoConfigValues(c.slug, 'levers', configRoot); } catch { /* read as off */ }
-    return { ...c, states: E.rowStates(items) };
+    return { ...c, states: E.rowStates(items), trial: E.rowTrial(items) };
   }).filter((c) => Object.values(c.states).includes('auto'));
   if (!repos.length) return { status: 'none', line: null };
   const lock = join(leversDir(root), 'evaluate.lock.d');

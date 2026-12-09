@@ -61,6 +61,10 @@ PREFLIGHT_RECORD="$STATE/workers/$TICKET.preflight.json"
 [ -f "$CONTRACT" ] || { echo "FAIL: worker contract missing at $CONTRACT" >&2; exit 1; }
 mkdir -p "$STATE/workers" "$STATE/logs" "$STATE/parks" "$STATE/answers" "$STATE/briefings" "$STATE/images" "$STATE/handoffs" "$STATE/resume"
 
+# A lever held for harm since the ticket was pinned rolls it back to the lever's baseline before this
+# start reads the pin, recorded on the pin (levers-auto.mjs rollback). One that cannot be read is said,
+# and the start goes ahead on the pin as it stands.
+node "$BIN/levers-auto.mjs" rollback "$TICKET" </dev/null >&2 || echo "WARN: $TICKET's levers pin could not be checked for a hold for harm; it starts on its pin as drawn" >&2
 # The ticket's levers pin (lever-pin.mjs) is every lever read from here on: this script's, the spawn
 # line's and the worker's own, its subagents and hooks included. A ticket with no pin reads the row.
 if PIN="$(node "$BIN/lever-pin.mjs" env "$TICKET" </dev/null)"; then

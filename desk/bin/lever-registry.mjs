@@ -12,8 +12,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
 import { ALIAS, ROWS } from './config-schema.mjs';
+import { SIZES } from './desk-q-eta.mjs';
 
-export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
+export const LAYERS = Object.freeze(['low-risk', 'quality-risk', 'factorial']);
 // The evaluation states in which a lever has been kept.
 export const KEPT_STATES = Object.freeze(['adopted', 'settled']);
 // The states in which a lever is being tested, and those in which desk has turned it off.
@@ -30,7 +31,7 @@ export const DECISION_RULE = Object.freeze({
   probability: 0.9,
   cost_ratio_max: 1.05,
   time_ratio_max: 1.05,
-  min_per_arm: Object.freeze({ 'low-risk': 30, 'quality-risk': 40 }),
+  min_per_arm: Object.freeze({ 'low-risk': 30, 'quality-risk': 40, factorial: 40 }),
   max_per_arm: 150,
   cooldown_days: 7,
   revert_min_per_arm: 10,
@@ -62,11 +63,19 @@ export const fixTriesLimit = (base) => (base == null ? null : Math.round(base * 
 // for half the tickets; the quality-risk layer is exclusive (one such lever per ticket), steps through
 // `ramp` and never reaches more than `cap` of a repo's tickets in flight while unproven. A trial steps
 // to the ramp's next share once `step_after` tickets have carried it at its current share with no hard
-// trip. After an adopt, `holdback` of tickets stay off for `holdback_weeks`.
+// trip. After an adopt, `holdback` of tickets stay off for `holdback_weeks`. The factorial layer draws
+// beside the exclusive one: a ticket carrying a quality-risk arm may carry a factorial arm too, each
+// factorial lever drawn on for `on_share` of tickets independently, while the tickets in flight carrying
+// an unproven factorial lever stay within its own `cap`.
 const RAMPS = Object.freeze({
   'low-risk': Object.freeze({ on_share: 0.5, exclusive: false, holdback: 0.1, holdback_weeks: 4 }),
   'quality-risk': Object.freeze({ ramp: Object.freeze([0.1, 0.25, 0.5]), step_after: 15, cap: 0.3, exclusive: true, holdback: 0.1, holdback_weeks: 4 }),
+  factorial: Object.freeze({ on_share: 0.5, cap: 0.3, exclusive: false, holdback: 0.1, holdback_weeks: 4 }),
 });
+// A ticket's band, as a band-scoped lever (`bands`) names it: its triage size, or `unsized`.
+export const BANDS = Object.freeze([...SIZES, 'unsized']);
+// The most a lever's fixed `share` may be: above one half its off arm would be the smaller.
+export const MAX_SHARE = 0.5;
 
 // Hard trips: a condition that reverts the lever in that repo within one pass, with no statistics.
 // `step` names the lever's own command, whose non-zero exit on an on-arm start is a trip.
@@ -104,6 +113,8 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
 // `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
 // that acts at one desk-ticket stage names it in `stage`; one at Stage 7 gets REDO_GUARDRAIL as `redo`.
+// A quality-risk or factorial lever may name the `bands` (BANDS) whose tickets alone draw it and a fixed
+// `share` (at most MAX_SHARE) it is drawn on for in place of its layer's ramp or on share (scopeOf).
 export const ENTRIES = Object.freeze({
   preflight: {
     layer: 'low-risk', trialled: true,
@@ -292,6 +303,7 @@ export const REASON_CODES = Object.freeze({
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
   held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
+  instrument_trial_open: 'a worker model lever\'s trial is open in the repo, so a finder lever does not adopt until it adopts or stops',
 });
 
 // The wording for a reason code, or null for a code not in the list.
@@ -343,6 +355,27 @@ function ownGuardrails(name, e) {
   return Object.freeze({ ...shared, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
 }
 
+// A lever's band scope and fixed share, checked: {} for a lever with neither. `bands` names the bands
+// (BANDS) whose tickets alone draw it; `share` is the share of those it is drawn on for, in place of its
+// layer's ramp or on share, never above MAX_SHARE. Only a layer with an in-flight cap (quality-risk or
+// factorial) takes either, and the cap still applies.
+function scopeOf(name, e) {
+  if (!('bands' in e) && !('share' in e)) return {};
+  const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
+  if (!Number.isFinite(RAMPS[e.layer].cap)) throw bad(`is ${e.layer} and declares a band scope or share; only a quality-risk or factorial lever takes one`);
+  const out = {};
+  if ('bands' in e) {
+    if (!Array.isArray(e.bands) || !e.bands.length || e.bands.some((b) => !BANDS.includes(b)) || new Set(e.bands).size !== e.bands.length) throw bad(`has "bands" that are not distinct bands from ${BANDS.join(', ')}`);
+    out.bands = Object.freeze([...e.bands]);
+  }
+  if ('share' in e) {
+    if (!(typeof e.share === 'number' && e.share > 0)) throw bad(`has share "${e.share}"; want a share above 0 and at most ${MAX_SHARE}`);
+    if (e.share > MAX_SHARE) throw bad(`has share ${e.share}, above ${MAX_SHARE}: its off arm would be the smaller`);
+    out.share = e.share;
+  }
+  return out;
+}
+
 // Every entry, checked and frozen, with its layer's ramp and the shared guardrails filled in. Throws
 // LeverRegistryError naming the first lever and key that is missing or malformed, and naming every
 // lever in `names` with no entry or every entry not in `names`.
@@ -356,7 +389,7 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
   for (const [name, e] of Object.entries(entries ?? {})) {
     const missing = (key) => new LeverRegistryError(`lever-registry: lever "${name}" is missing "${key}"`);
     if (!e || typeof e !== 'object') throw missing('layer');
-    if (!LAYERS.includes(e.layer)) throw e.layer == null ? missing('layer') : new LeverRegistryError(`lever-registry: lever "${name}" has layer "${e.layer}"; want ${LAYERS.join(' or ')}`);
+    if (!LAYERS.includes(e.layer)) throw e.layer == null ? missing('layer') : new LeverRegistryError(`lever-registry: lever "${name}" has layer "${e.layer}"; want ${LAYERS.slice(0, -1).join(', ')} or ${LAYERS.at(-1)}`);
     if (!e.mechanism || typeof e.mechanism !== 'object') throw missing('mechanism');
     if (!e.mechanism.metric) throw missing('mechanism.metric');
     if (!('minimum' in e.mechanism)) throw missing('mechanism.minimum');
@@ -367,10 +400,11 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if ('model' in e && !('values' in e)) throw missing('values');
     if ('rows' in e && !(typeof e.rows === 'string' && e.rows)) throw missing('rows');
     if ('stage' in e && !(Number.isInteger(e.stage) && e.stage >= 0 && e.stage <= 9)) throw new LeverRegistryError(`lever-registry: lever "${name}" has stage "${e.stage}"; want a desk-ticket stage from 0 to 9`);
+    const scope = scopeOf(name, e);
     out[name] = Object.freeze({
       name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
-      ramp: RAMPS[e.layer], preconditions: Object.freeze([...e.preconditions]),
+      ramp: RAMPS[e.layer], ...scope, preconditions: Object.freeze([...e.preconditions]),
     });
   }
   return Object.freeze(out);
@@ -385,6 +419,9 @@ export const isValued = (l) => Array.isArray(l?.values);
 // `off`, or the baseline.
 export const armOn = (l, arm) => (isValued(l) ? arm !== l.baseline && l.values.includes(arm) : arm === 'on');
 export const armOff = (l, arm) => (isValued(l) ? arm === l.baseline : arm === 'off');
+// Whether a ticket of triage size `size` (null when unsized) is in lever `l`'s bands: always, for a
+// lever with no band scope.
+export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsized');
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
 // values or trial.
 export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
