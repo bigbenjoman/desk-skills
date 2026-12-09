@@ -280,44 +280,31 @@ def pr_state(repo, number, cfg=None, login=None):
 
 
 def unset(value):
-    """True for a config value that is unset, `none` or a TODO, as ship-times.mjs shipTargets reads one."""
+    """True for a config value that is unset, `none` or a TODO."""
     v = (value or "").strip().strip("`")
     return not v or re.match(r"(none|todo)\b", v, re.I) is not None
 
 
-# A production environment's name, as ship-times.mjs NAMED.prod reads one: `Production`, `prod`, `prod-eu`.
-PROD_ENV = re.compile(r"^prod(uction)?(?![a-z0-9])", re.I)
-STAGING_ENV = re.compile(r"(^|[^a-z])staging(?![a-z])", re.I)
 SLACK = timedelta(hours=1)  # clock slack: nothing made this long before the merge can hold it
-RELEASE_PAGES = 5
+RELEASE_PAGES = 10
 
 
 def pages(path, rows_of, older):
     """Rows of a newest-first GitHub list, page by page, until a short page or one whose last row
-    `older` says is from before the merge; raises GhFailed."""
+    `older` says is from before the merge; raises GhFailed, also past RELEASE_PAGES pages."""
     out = []
     for page in range(1, RELEASE_PAGES + 1):
         rows = rows_of(json.loads(gh_call("api", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}") or "null"))
         out += rows
         if len(rows) < 100 or older(rows[-1]):
-            break
-    return out
+            return out
+    raise GhFailed(f"more than {RELEASE_PAGES} pages of {path.split('?')[0]}")
 
 
 def holds(repo, merge_sha, head):
     """Whether commit or tag `head` contains merge_sha, read from GitHub's compare; raises GhFailed."""
     data = json.loads(gh_call("api", f"repos/{repo}/compare/{merge_sha}...{quote(head, safe='')}") or "{}")
     return data.get("status") in ("ahead", "identical")
-
-
-def deployed_at(statuses):
-    """When a deployment first succeeded, from its statuses (any order), or None where it never did
-    or its latest state other than inactive is not success (ship-times.mjs outcome)."""
-    ordered = sorted(statuses, key=lambda st: st.get("created_at") or "", reverse=True)
-    ended = next((st for st in ordered if st.get("state") != "inactive"), None)
-    if not ended or ended.get("state") != "success":
-        return None
-    return min(st["created_at"] for st in ordered if st.get("state") == "success")
 
 
 def first_release(repo, number, merged_at, cfg):
@@ -344,22 +331,15 @@ def first_release(repo, number, merged_at, cfg):
                             and parse_time(r["published_at"]) >= since), key=lambda r: r["published_at"])
             found = next(((r["tag_name"], r["published_at"]) for r in cands if holds(repo, merge_sha, r["tag_name"])), None)
         elif not unset(prod):
-            source = "no successful production deployment holds it"
-            envs = pages(f"repos/{repo}/environments", lambda r: (r or {}).get("environments") or [], lambda r: False)
-            found = None
-            for name in [e["name"] for e in envs if PROD_ENV.search(e.get("name") or "") and not STAGING_ENV.search(e["name"])]:
-                rows = pages(f"repos/{repo}/deployments?environment={quote(name, safe='')}", lambda r: r or [],
-                             lambda r: parse_time(r["created_at"]) < since)
-                # Oldest first: the first success holding the merge is this environment's first release
-                # of it, and a monorepo's earliest over its production environments is the PR's.
-                for d in sorted((d for d in rows if parse_time(d["created_at"]) >= since), key=lambda d: d["created_at"]):
-                    if found and parse_time(d["created_at"]) >= parse_time(found[1]):
-                        break
-                    at = deployed_at(json.loads(gh_call("api", f"repos/{repo}/deployments/{d['id']}/statuses?per_page=100") or "[]"))
-                    if at and holds(repo, merge_sha, d["sha"]):
-                        if not found or parse_time(at) < parse_time(found[1]):
-                            found = (f"{d.get('environment') or name} deployment of {d['sha'][:7]}", at)
-                        break
+            # Read as the post-merge watch reads it (ship-times.mjs: deployment records on a
+            # production environment, a rollback is not live), so the two never disagree.
+            raw = desk_repos.run_for(cfg, "ship-times.mjs", "first", repo, str(number), merged_at, merge_sha, timeout=180)
+            got = json.loads(raw) if raw else {"state": "unread", "why": "ship-times.mjs could not run"}
+            if got.get("state") == "unread":
+                return f"release not read ({got.get('why')})"
+            source = got.get("why") or "no production deployment holds it"
+            dep = got.get("deployment") or {}
+            found = (f"{dep.get('environment') or 'production'} deployment of {str(dep.get('sha'))[:7]}", got["at"]) if got.get("state") == "live" else None
         else:
             branch = (get("default-branch") or "main").strip("`")
             source = f"no successful {workflow} run on {branch} holds it"

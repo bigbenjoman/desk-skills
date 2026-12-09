@@ -725,15 +725,22 @@ t('#1666 and a label', themed['9'], 'label: bug');
     { id: 1, sha: 'aaa1111aaaa', environment: 'Production', created_at: relAt(15, 10) },
     { id: 0, sha: 'old0000aaaa', environment: 'Production', created_at: relAt(9, 0) },
   ]);
+  const ok = (h, m) => [{ state: 'success', created_at: relAt(h, m), target_url: 'https://example.com' }];
   put('repos_acme_side_deployments_1_statuses_per_page_100', [{ state: 'failure', created_at: relAt(15, 12) }]);
-  put('repos_acme_side_deployments_2_statuses_per_page_100', [{ state: 'success', created_at: relAt(15, 35) }, { state: 'in_progress', created_at: relAt(15, 31) }]);
+  put('repos_acme_side_deployments_2_statuses_per_page_100', [...ok(15, 35), { state: 'in_progress', created_at: relAt(15, 31) }]);
+  put('repos_acme_side_deployments_3_statuses_per_page_100', ok(16, 53));
   put('repos_acme_side_compare_m40_bbb2222aaaa', { status: 'ahead' });
+  put('repos_acme_side_compare_m40_ccc3333aaaa', { status: 'ahead' });
   const prod = runFrom();
   t('DS-1507 AC1 §4 Production: the first successful deployment holding it, at its success', line(prod.stdout),
     `- acme/side#40 Side merged — merged; first release Production deployment of bbb2222 at 26 Oct ${hhmm(relAt(15, 35))}`);
+  t('DS-1507 it is read through ship-times.mjs, as the post-merge watch reads it', prod.calls.includes('compare/m40...ccc3333aaaa'), true);
   t('DS-1507 the failed deployment is not compared', prod.calls.includes('compare/m40...aaa1111aaaa'), false);
-  t('DS-1507 nor the latest deploy once an earlier one holds it', prod.calls.includes('deployments/3/'), false);
   t('DS-1507 a staging environment is not read', prod.calls.includes('environment=staging'), false);
+  // A newest production deployment without the merge is a rollback: not live, never the earlier release.
+  put('repos_acme_side_compare_m40_ccc3333aaaa', { status: 'behind' });
+  t('DS-1507 a rolled-back change is not named as released', line(runFrom().stdout),
+    '- acme/side#40 Side merged — merged; no release yet (newest successful deployment does not contain the merge)');
 
   // §4 Deploy workflow, with no release tags and Production none: its first successful run on the
   // default branch holding the merge.

@@ -36,8 +36,9 @@ GitHub collector gave** on that PR's line, and that release's time: "live since 
 the latest deploy when an earlier release carried it. A release is what the PR's repo config defines,
 read in this order (`desk-env get release-tags`, `production`, `deploy-workflow`): a published GitHub
 release whose tag matches §4 Release tags, else a successful GitHub deployment to a production
-environment where §4 Production is set, else a successful run of §4 Deploy workflow on §0 Default
-branch. What the line says, and what the draft does with it:
+environment where §4 Production is set (read as the post-merge watch reads it, `ship-times.mjs`: a
+change the newest production deployment no longer holds is rolled back, not live), else a successful
+run of §4 Deploy workflow on §0 Default branch. What the line says, and what the draft does with it:
 
 - `first release <name> at <time>`: the change is live since then. Say so with that release, never
   "from the next deploy".
