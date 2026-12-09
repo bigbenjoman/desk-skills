@@ -304,7 +304,7 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // scripts they call, none of which can be run here against a ledger: so every tracked file but the
   // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
   // ledger figure. Only the pass, which writes the lines, and the Levers view, whose Trends page renders
-  // on this computer alone (test_levers_page.mjs checks a shared render leaves its cards out), import or
+  // on this computer alone (test_levers_page.mjs checks only the local Levers writers render it), import or
   // run the usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });

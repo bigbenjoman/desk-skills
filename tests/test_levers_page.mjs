@@ -2,6 +2,7 @@
 // layer: L1
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -615,10 +616,13 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1447 AC4 a cause with no holds draws no data, never 0', card('t-hold').includes('Login usage limit</th><td colspan="3"><span class="muted">No data</span><span class="note"> · no shipped ticket held by it in the window</span>'), true);
   t('DS-1447 AC2 your minutes per park, and no data for escapes', [card('t-person').includes('Park</th><td class="n">30 min</td>'), card('t-person').includes('Escape</th><td colspan="3"><span class="muted">No data</span>')].join(' '), 'true true');
   t('DS-1447 AC3 Codex allowance per shipped ticket, OpenCode Go no data', [card('t-allow').includes('Codex</th><td class="n">6.0 points</td>'), card('t-allow').includes('OpenCode Go</th><td colspan="3"><span class="muted">No data</span>')].join(' '), 'true true');
-  const shared = P.renderPages(held, { shared: true });
-  t('DS-1447 AC5 a render meant for sharing has none of the cards', Object.values(shared).some((h) => /t-hold|t-person|t-allow|Held and your time/.test(h)), false);
-  t('DS-1447 AC5 and its Trends page still draws the trends', shared['trends.html'].includes('class="card tcard'), true);
-  t('DS-1447 no spend figure on the cards', /\$\d/.test(sec(local, 'hh')), false);
+  t('DS-1447 no spend figure on any of the cards', ['t-hold', 't-person', 't-allow'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false');
+  // AC5: the cards reach a page only through renderPages or the Trends slice, and only the local Levers
+  // writers call those, so a render meant for sharing beyond this computer has to be added here and leave them out.
+  const bin = fileURLToPath(new URL('../desk/bin/', import.meta.url));
+  const renders = readdirSync(bin, { recursive: true }).filter((f) => /\.mjs$/.test(f))
+    .filter((f) => /\b(?:renderPages|trendsSlice|writeSlices)\(/.test(readFileSync(join(bin, f), 'utf8'))).sort();
+  t('DS-1447 AC5 only the local Levers writers render the pages that carry the cards', j(renders), j(['levers-page.mjs', 'levers-refresh.mjs', 'levers-slices.mjs', 'levers-view.mjs']));
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

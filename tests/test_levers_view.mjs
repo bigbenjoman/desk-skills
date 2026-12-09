@@ -997,7 +997,6 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1447 AC1 pacing and a model-scoped limit, each its hours', j([cause('usage: pacing').hours, cause('usage: model').hours]), j([3, 1]));
   t('DS-1447 AC4 a cause with no holds draws no data, not 0', j([cause('usage: login').hours, cause('usage: login').reason]), j([null, 'no shipped ticket held by it in the window']));
   t('DS-1447 the Trends slice carries it', S.trendsSlice(v).hold_hours?.shipped, 1);
-  t('DS-1447 AC5 a slice meant for sharing leaves it out', 'hold_hours' in S.trendsSlice(v, { shared: true }), false);
   const empty = view(machine(), { holdInputs: { tickets: () => [], lines: [] } }).panels.hold_hours;
   t('DS-1447 AC4 nothing shipped: the panel is empty, each cause no data', j([empty.state, empty.causes.every((c) => c.hours == null)]), j(['empty', true]));
 }

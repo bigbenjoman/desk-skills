@@ -13,6 +13,7 @@ import { DAY_MS } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
+import { fmtHours as hrs } from './stuck-time.mjs';
 
 // An age in seconds as words, for the view model and the page alike: "3 hours ago". `short` gives
 // minutes as "min", as the page's header does. Runs in the browser too, so it uses nothing from outside
@@ -803,7 +804,6 @@ function trendsBody(s) {
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
 const NO_DATA = 'No data';
-const hrs = (h) => `${h < 10 ? h.toFixed(1) : Math.round(h)}h`;
 const mins = (m) => `${m < 10 ? m.toFixed(1) : Math.round(m)} min`;
 const pts = (p) => `${p < 10 ? p.toFixed(1) : Math.round(p)} points`;
 const noData = (why) => `<span class="muted">${NO_DATA}</span><span class="note"> · ${esc(why)}</span>`;
@@ -824,9 +824,9 @@ function holdCards(h) {
   const person = cardTable('t-person', 'Your minutes', 'From when it reached you to your answer', ['Per', 'Minutes each', 'Answered', 'Tickets'],
     [personRow('Park', p.parks), personRow('Escape', p.escapes)]);
   const a = h.allowance ?? {};
-  const allowRow = ([vendor, label]) => { const f = a[vendor]; return f?.per_ticket == null ? [esc(label), noData(f?.reason ?? NO_DATA)] : [esc(label), pts(f.per_ticket), String(f.measured), String(f.unknown)]; };
+  const allowRow = (f) => (f.per_ticket == null ? [esc(f.label), noData(f.reason ?? NO_DATA)] : [esc(f.label), pts(f.per_ticket), String(f.measured), String(f.unknown)]);
   const allowance = cardTable('t-allow', 'Allowance per shipped ticket', 'Rise in each subscription’s own 7-day reading', ['Subscription', 'Per ticket', 'Measured', 'No earlier reading'],
-    [['codex', 'Codex'], ['opencode-go', 'OpenCode Go']].map(allowRow));
+    Object.values(a).map(allowRow));
   return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
 }
 
@@ -1324,13 +1324,12 @@ ${body}
 
 // Every page for a view model, aged as of `now` (the build's own time unless given), by file name:
 // index.html, levers.html, lever-<name>.html for each lever, trends.html, changes.html and
-// changes-<n>.html for each older page. Each page is rendered from its own slice. `shared`: a render meant
-// for sharing beyond this computer, which leaves the hold-hours cards out.
-export function renderPages(view, { now = Date.parse(view.generated_at), shared = false } = {}) {
+// changes-<n>.html for each older page. Each page is rendered from its own slice.
+export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) {
   const built = Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at);
   const ov = overviewSlice(view);
   const lv = leversSlice(view);
-  const tr = trendsSlice(view, { shared });
+  const tr = trendsSlice(view);
   const ch = changesSlices(view, { now: built });
   const out = {};
   out['index.html'] = shell(view, { page: 'overview', tab: 'overview', title: 'Overview', body: overviewBody(ov, ch, view, built), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view) } });

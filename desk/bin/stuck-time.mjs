@@ -265,7 +265,7 @@ export function stuckStep(state, { batch = null, batchState = null, parked = [],
 }
 
 // The length of the union of spans [[a, b]].
-function unionMs(spans) {
+export function unionMs(spans) {
   let total = 0, end = -Infinity;
   for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
     if (b <= end) continue;

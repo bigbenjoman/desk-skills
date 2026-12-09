@@ -1,7 +1,7 @@
 // What the local Trends page shows beside cost per ticket, for the tickets that shipped (merged) in the
 // last WINDOW_DAYS: each one's hours held by a usage cause, the person's minutes per park and per
-// escape, and the Codex and OpenCode Go allowance each used. These stay on this computer: a render meant
-// for sharing beyond it leaves them out (levers-slices.mjs trendsSlice, levers-page.mjs renderPages).
+// escape, and the Codex and OpenCode Go allowance each used. These stay on this computer: only the local
+// Levers writers render them (tests/test_levers_page.mjs holds any render meant for sharing to leaving them out).
 //
 //   hold hours   each shipped ticket's stuck intervals (stuck-time.mjs) under the five usage causes the
 //                pass records (USAGE_CAUSES), from its admission to its merge, overlapping intervals of
@@ -17,7 +17,7 @@
 // A figure with nothing behind it is null with the reason, which a card draws as "No data".
 import { join } from 'node:path';
 import { GO } from './logins.mjs';
-import { USAGE_CAUSES, readCounted } from './stuck-time.mjs';
+import { USAGE_CAUSES, readCounted, unionMs } from './stuck-time.mjs';
 
 export const WINDOW_DAYS = 30;
 const HOUR_MS = 3_600_000;
@@ -40,17 +40,6 @@ export const NO_PARKS = 'no park of a shipped ticket answered by you in the wind
 export const NO_ESCAPES = 'no step of a shipped ticket handed to you and answered in the window';
 export const NO_ALLOWANCE = 'no shipped ticket used it in the window';
 export const NO_READING = 'shipped tickets used it, none with an earlier reading to measure from';
-
-// The length of the union of spans [[a, b]].
-function unionMs(spans) {
-  let total = 0, end = -Infinity;
-  for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
-    if (b <= end) continue;
-    total += b - Math.max(a, end);
-    end = b;
-  }
-  return total;
-}
 
 // The tickets of `tickets` (queue entries, batches.mjs repoTickets) that merged in [from, to], once each
 // by key, the latest merge kept.   -> [{ key, added_at, merged_at }]
@@ -142,7 +131,7 @@ export function allowanceUse(lines) {
 // no earlier reading for. `shipped` is [{ slug, key }]: a ledger line's `repo` is the repo's slug.
 export function allowanceFigures(uses, shipped) {
   const mine = new Set(shipped.map((s) => `${s.slug}\0${s.key}`));
-  return Object.fromEntries(ALLOWANCE.map(({ vendor }) => {
+  return Object.fromEntries(ALLOWANCE.map(({ vendor, label }) => {
     const per = new Map();
     for (const u of uses) {
       if (u.vendor !== vendor || !mine.has(`${u.repo}\0${u.ticket}`)) continue;
@@ -152,7 +141,7 @@ export function allowanceFigures(uses, shipped) {
     }
     const known = [...per.values()].filter((x) => !x.unknown);
     const total = known.reduce((n, x) => n + x.points, 0);
-    const base = { tickets: per.size, measured: known.length, unknown: per.size - known.length };
+    const base = { label, tickets: per.size, measured: known.length, unknown: per.size - known.length };
     if (!known.length) return [vendor, { ...base, points: null, per_ticket: null, reason: per.size ? NO_READING : NO_ALLOWANCE }];
     return [vendor, { ...base, points: round(total), per_ticket: round(total / known.length) }];
   }));
@@ -182,7 +171,7 @@ export function holdFigures({ repos, intervals, lines = [], now = Date.now() }) 
     causes: HOLD_CAUSES.map(causeRow), ...(unsplit.tickets ? { unsplit } : {}), tickets,
     person: { parks: minutesFigure(parks, shipped.length ? NO_PARKS : NO_SHIPPED), escapes: minutesFigure(escapes, shipped.length ? NO_ESCAPES : NO_SHIPPED) },
     allowance: shipped.length ? allowanceFigures(allowanceUse(lines), shipped)
-      : Object.fromEntries(ALLOWANCE.map(({ vendor }) => [vendor, { tickets: 0, measured: 0, unknown: 0, points: null, per_ticket: null, reason: NO_SHIPPED }])),
+      : Object.fromEntries(ALLOWANCE.map(({ vendor, label }) => [vendor, { label, tickets: 0, measured: 0, unknown: 0, points: null, per_ticket: null, reason: NO_SHIPPED }])),
   };
 }
 
