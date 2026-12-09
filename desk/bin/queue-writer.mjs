@@ -12,7 +12,7 @@ import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
-import { STATES, FINISHED, PARK_KINDS, blockersOf } from './queue-states.mjs';
+import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { parkKindOf, bareHold, capacityHold, CAPACITY_PREFIX } from './batch-state.mjs';
 
 export { STATES, FINISHED };
@@ -151,11 +151,12 @@ export function expediteLabel(raw) {
   return !v || /^(none|todo)\b/i.test(v) ? null : v.toLowerCase();
 }
 
-// The unfinished expedited tickets laid first, in the order they hold now; every other ticket keeps its
-// order behind them. -> whether the order changed.
+// The unfinished expedited tickets laid first, in the order they hold now, a red base's repair ahead of
+// the rest; every other ticket keeps its order behind them. -> whether the order changed.
 export function expeditedFirst(q) {
   const keys = Object.keys(q.tickets);
-  const first = keys.filter((k) => q.tickets[k].expedited && !FINISHED.includes(q.tickets[k].state));
+  const open = keys.filter((k) => q.tickets[k].expedited && !FINISHED.includes(q.tickets[k].state));
+  const first = [...open.filter((k) => isBaseRedRepair(q.tickets[k])), ...open.filter((k) => !isBaseRedRepair(q.tickets[k]))];
   const order = [...first, ...keys.filter((k) => !first.includes(k))];
   if (order.every((k, i) => k === keys[i])) return false;
   q.tickets = Object.setPrototypeOf(Object.fromEntries(order.map((k) => [k, q.tickets[k]])), Object.getPrototypeOf(q.tickets));
@@ -168,6 +169,7 @@ export function expeditedFirst(q) {
 export function toExpedited(q, key) {
   q.tickets[key].expedited = true;
   expeditedFirst(q);
+  if (isBaseRedRepair(q.tickets[key])) return `expedited as a red base's repair: position ${position(q, key)} of the spawn order, ahead of every other ticket`;
   return `expedited (config §3b Expedite label): position ${position(q, key)} of the spawn order, ahead of every ticket not expedited`;
 }
 
