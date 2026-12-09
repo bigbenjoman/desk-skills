@@ -767,7 +767,7 @@ import {
   outsideStepOf,
 } from './pass/parks.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
-import { answerDecision, assignBack, peopleRows, personName, readAnswer, readTicketText, resolveAccount, routeIdle, routeTicket } from './route-step.mjs';
+import { answerDecision, assignBack, peopleRows, personAccount, personName, readAnswer, readTicketText, resolveAccount, resolveMention, routeIdle, routeTicket } from './route-step.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import {
   decidePrStatus,
@@ -3374,6 +3374,7 @@ const routedGapsFix = (key, answer) => {
 };
 if (onJira) {
   const me = personName();
+  const meAccount = personAccount();
   const tracker = (t) => { try { const x = E.ticketKind(t.key); return x.ok && x.kind === 'tracker'; } catch { return false; } };
   runSteps({
     name: 'routed steps',
@@ -3382,7 +3383,7 @@ if (onJira) {
       const parked = Object.values(tickets).filter((t) => t.state === 'parked');
       const held = Object.values(tickets).filter((t) => t.state === 'done' && gapsOnOpenPr(t) && gapsOnOpenPr(t).route !== 'accept');
       const routedGaps = Object.values(tickets).filter((t) => t.state === 'done' && t.gap_step);
-      return { tickets, onJira, dry: DRY, passAt: PASS_AT, me, people: peopleRows(), perm: E.permission('jira-route'),
+      return { tickets, onJira, dry: DRY, passAt: PASS_AT, me, meAccount, people: peopleRows(), perm: E.permission('jira-route'),
         trackerKeys: new Set([...parked, ...held, ...routedGaps].filter(tracker).map((t) => t.key)),
         gapHeld: new Set(held.map((t) => t.key)),
         needsRole: Object.fromEntries(parked.map((t) => [t.key, parkNeedsRole(STATE, t.key, t.park?.question)])) };
@@ -3393,6 +3394,7 @@ if (onJira) {
       assignee: (a) => assignedToPerson(a.key),
       'ticket-text': (a) => readTicketText(a.key),
       'resolve-user': (a) => resolveAccount(a.name),
+      'resolve-account': (a) => resolveMention(a.account),
       route: (a) => routeTicket(a.key, a.account, a.body),
       answer: (a) => readAnswer(a.key, a.routed),
       'assign-back': (a) => assignBack(a.key),
@@ -7500,7 +7502,7 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
   // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
   // routeIdle), so none sits in no batch with nothing moving it.
-  epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), dry: DRY, now: PASS_NOW,
+  epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
     io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
   // The person's own listed there a day with nothing admitting them: one needs-you item says so.
   epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));

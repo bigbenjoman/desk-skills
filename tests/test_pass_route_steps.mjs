@@ -16,7 +16,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const parked = (key, question, park = {}, fields = {}) => ({ key, state: 'parked', lane: 'A', park: { question, since: '2026-12-08T10:00:00.000Z', ...park }, ...fields });
 const snap = (tickets, more = {}) => ({ tickets, onJira: true, trackerKeys: new Set(Object.keys(tickets)), perm: 'yes', people: PEOPLE, me: 'Avaneesh Ramasubban', needsRole: {}, passAt: PASS_AT, dry: false, ...more });
 
-const READS = { assignee: { mine: true }, 'ticket-text': { text: '' }, 'resolve-user': { id: 'acc-joni' }, route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
+const READS = { assignee: { mine: true }, 'ticket-text': { text: '' }, 'resolve-user': { id: 'acc-joni' }, 'resolve-account': (a) => ({ id: a.account }), route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
 const WRITES = ['set', 'report', 'record-answer'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -92,7 +92,7 @@ const field = (as, name) => { const f = sets(as).find((x) => x.startsWith(`${nam
 }
 {
   const as = drive(snap(byKey(parked('SV-42', 'Who signs off the refund flow?')), { needsRole: { 'SV-42': 'ticket-owner' } }), { 'ticket-text': { text: 'Owned by [~accountid:557058:abc-1]' } });
-  t('AC1 needs_role ticket-owner and a Jira mention: routed to that account with no user search', j([types(as).includes('resolve-user'), field(as, 'park.routed')?.account]), j([false, '557058:abc-1']));
+  t('AC1 needs_role ticket-owner and a Jira mention: that exact account checked, no user search, then routed to it', j([types(as).includes('resolve-user'), as.find((a) => a.type === 'resolve-account')?.account, field(as, 'park.routed')?.account]), j([false, '557058:abc-1', '557058:abc-1']));
   const none = drive(snap(byKey(parked('SV-43', 'Who signs off the refund flow?')), { needsRole: { 'SV-43': 'ticket-owner' } }));
   t('AC1 needs_role ticket-owner where the ticket names no one routes nothing', j(types(none)), j(['assignee', 'ticket-text']));
 }
@@ -103,6 +103,46 @@ const field = (as, name) => { const f = sets(as).find((x) => x.startsWith(`${nam
 {
   const as = drive(snap(byKey(parked('SV-45', 'Which wording? A product call.')), { people: { ...PEOPLE, 'product-owner': 'you' } }), { 'ticket-text': { text: 'Copy owner: Mira Chen' } });
   t('AC5 a role whose row is the person stays theirs, whoever the ticket names', j(as), '[]');
+}
+// Only an explicit owner field or a Jira account mention names an owner, and only an exact match routes.
+const COPY_PARK = 'The fix is new copy for the empty state: what should it say?';
+const byName = (a) => ({ id: `acc:${a.name}` });
+{
+  const as = drive(snap(byKey(parked('SV-47', COPY_PARK))), { 'ticket-text': { text: 'Go to Settings and change the copy, then hand the copy to Settings > Billing.' }, 'resolve-user': byName });
+  t('a free-text "Settings" instruction names no owner: the §4 People product owner takes it', j([as.filter((a) => a.type === 'resolve-user').map((a) => a.name), field(as, 'park.routed')?.to, field(as, 'park.routed')?.role]), j([['Ben Lavender'], 'Ben Lavender', 'product-owner']));
+}
+{
+  const partial = (a) => (a.name === 'Mira' ? { why: 'no Jira user is named exactly "Mira" (partial matches: Mira Chen)' } : byName(a));
+  const as = drive(snap(byKey(parked('SV-48', COPY_PARK))), { 'ticket-text': { text: 'Copy owner: Mira' }, 'resolve-user': partial });
+  t('a partial name in an owner field is never assigned: it falls back to the §4 People person', j([as.filter((a) => a.type === 'resolve-user').map((a) => a.name), field(as, 'park.routed')?.to, field(as, 'park.routed')?.account]), j([['Mira', 'Ben Lavender'], 'Ben Lavender', 'acc:Ben Lavender']));
+  const none = drive(snap(byKey(parked('SV-49', COPY_PARK)), { people: { ...PEOPLE, 'product-owner': 'none' } }), { 'ticket-text': { text: 'Copy owner: Mira' }, 'resolve-user': partial });
+  t('with no §4 People person to fall back to, it parks naming who and why', j(field(none, 'park.could_do')), j({ to: 'Mira', role: 'ticket-owner', why: 'no Jira user is named exactly "Mira" (partial matches: Mira Chen)' }));
+}
+{
+  const as = drive(snap(byKey(parked('SV-50', COPY_PARK))), { 'ticket-text': { text: 'Copy owner: [~accountid:557058:gone]' }, 'resolve-account': { why: 'no Jira user has account id 557058:gone' }, 'resolve-user': byName });
+  t('a mention that does not resolve exactly is ignored for the §4 People person', j([field(as, 'park.routed')?.to, field(as, 'park.routed')?.account]), j(['Ben Lavender', 'acc:Ben Lavender']));
+}
+{
+  const as = drive(snap(byKey(parked('SV-51', COPY_PARK)), { meAccount: 'acc-me' }), { 'ticket-text': { text: 'Copy owner: [~accountid:acc-me]' } });
+  t('AC5 a mention of the person\'s own §1 Jira account id is the person: their step, never routed', j(types(as)), j(['assignee', 'ticket-text']));
+  const other = drive(snap(byKey(parked('SV-52', COPY_PARK)), { meAccount: 'acc-me' }), { 'ticket-text': { text: 'Copy owner: [~accountid:acc-other]' } });
+  t('a mention of anyone else still routes to them', field(other, 'park.routed')?.account, 'acc-other');
+}
+{
+  // A park frozen on an owner the ticket gave who did not resolve, from before exact matching: decided again by role.
+  const frozen = { to: 'Settings', role: 'ticket-owner', why: 'no Jira user matches "Settings"' };
+  const as = drive(snap(byKey(parked('SV-53', COPY_PARK, { could_do: frozen }))), { 'resolve-user': byName });
+  t('a could_do naming no resolvable person is re-decided by role, with no ticket read', j([types(as).filter((x) => !['set', 'report'].includes(x)), field(as, 'park.routed')?.to, field(as, 'park.routed')?.role]), j([['assignee', 'resolve-user', 'route'], 'Ben Lavender', 'product-owner']));
+  const tkt = drive(snap(byKey(parked('SV-54', 'Who signs off the refund flow? A product call.', { could_do: frozen })), { needsRole: { 'SV-54': 'ticket-owner' } }), { 'resolve-user': byName });
+  t('one the worker gave to the ticket\'s owner is re-decided by its words\' role', field(tkt, 'park.routed')?.to, 'Ben Lavender');
+  const unres = drive(snap(byKey(parked('SV-55', COPY_PARK, { could_do: frozen }))), { 'resolve-user': { why: 'no Jira user matches "Ben Lavender"' } });
+  const cd = field(unres, 'park.could_do');
+  t('one whose role\'s person does not resolve either is kept by role', j(cd), j({ to: 'Ben Lavender', role: 'product-owner', why: 'no Jira user matches "Ben Lavender"', by_role: true }));
+  t('and is not decided again', j(drive(snap(byKey(parked('SV-55', COPY_PARK, { could_do: cd }))))), '[]');
+  const noRole = drive(snap(byKey(parked('SV-56', 'Which of the two fixes do you prefer?', { could_do: frozen }))));
+  t('one whose words name no role is marked so, once', j(field(noRole, 'park.could_do')), j({ ...frozen, by_role: true }));
+  const plain = { to: 'Ben Lavender', role: 'product-owner', why: 'no Jira user matches "Ben Lavender"' };
+  t('a could_do for a §4 People person is never decided again', j(drive(snap(byKey(parked('SV-57', COPY_PARK, { could_do: plain }))))), '[]');
 }
 
 // ---- AC2: a routed park waits on them, not on the person ----

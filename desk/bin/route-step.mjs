@@ -13,9 +13,12 @@
 // Which role a step needs: the role its worker named in the park file (`needs_role`), else a person of
 // §4 People the park text names, else the role its words read as (ROLE_WORDS). A step the person takes
 // themselves (an answer, an approval, a sign-in or a run on their machine) needs no one else, and neither
-// does a role whose row is the person. Who takes it: the owner the ticket's own text names for a step of
-// that kind (ticketOwner: "Copy owner: Joni Park", "the ticket gives the copy to Joni Park", a Jira
-// mention), resolved with the Jira user search, else that role's §4 People row.
+// does a role whose row is the person. Who takes it: the owner the ticket's description or comments name
+// for a step of that kind, only by an explicit owner field ("Copy owner: Joni Park") or a Jira account
+// mention ([~accountid:…]), never from running text (ticketOwner); a name resolved to the one Jira user
+// named exactly so, a mention to that exact account. One that does not resolve exactly is passed over for
+// that role's §4 People row. A step the ticket gives the person, by name or by a mention of their §1 Jira
+// account id, is theirs and never routed.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,61 +114,89 @@ const OWNER_HINTS = [
   ['infra-owner', /\b(?:infra(?:structure)?|security|access|credentials?|secrets?|keys?|stripe|clerk|aws|iam|dns|ops|template)\b/i],
   ['product-owner', /\b(?:copy|wording|words|text|product|content|pricing|catalog(?:ue)?|business)\b/i],
 ];
-const WHO = "(\\[~accountid:[A-Za-z0-9:-]+\\]|\\p{Lu}[\\p{L}'’-]*(?:[ \\t]+\\p{Lu}[\\p{L}'’-]*){0,2})";
-// "Owner: X", "Copy owner: X", "Designer: X", "Signed off by: X": a labelled line.
-const OWNER_LABEL = new RegExp(`^[\\s*_#>|-]*(?:h\\d\\.\\s*)?([\\p{L} &/'’-]{0,40}?\\b(?:owner|owners|owned by|designer|reviewer|decided by|sign-?off by|signed off by|assignee))[\\s*_]*[:=—–-][\\s*_]*${WHO}`, 'gimu');
-// "owned by X", "the ticket gives the copy to X", "assigned to X", "belongs to X": in running text.
-const OWNER_INLINE = new RegExp(`\\b(?:owned by|owner is|belongs to|(?:give|gives|given|giving|hand|hands|handed|assign|assigns|assigned|goes|go|left|leaves)\\s+(?:(?:it|this|that|them|these|those|the\\s+[\\p{L} -]{1,30}?)\\s+)?to)\\s+${WHO}`, 'giu');
+const MENTION_RE = '\\[~accountid:[A-Za-z0-9:-]+\\]';
+const WHO = `(${MENTION_RE}|\\p{Lu}[\\p{L}'’-]*(?:[ \\t]+\\p{Lu}[\\p{L}'’-]*){0,2})`;
+// "Owner: X", "Copy owner: X", "Designer: X", "Signed off by: X": an explicit owner field, on its own line.
+// Running text ("go to Settings", "the ticket gives the copy to Joni") names no owner.
+const OWNER_LABEL = new RegExp(`^[\\s*_#>|-]*(?:h\\d\\.\\s*)?([\\p{L} &/'’-]{0,40}?\\b(?:owner|owners|owned by|designer|reviewer|decided by|sign-?off by|signed off by|assignee))[\\s*_]*[:=][\\s*_]*${WHO}`, 'gimu');
+// A Jira account mention anywhere in the text.
+const MENTION_ANY = new RegExp(MENTION_RE, 'g');
 // A first word no person's name starts with.
 const NOT_A_NAME = /^(?:the|this|that|it|them|me|you|us|we|they|desk|jira|github|claude|production|staging|main|none|tbd|todo|no|n\/a)\b/i;
 const MENTION = /^\[~accountid:([A-Za-z0-9:-]+)\]$/;
 
-// Every owner ticket text `text` names: [{who, hint}], `who` a name or a Jira mention, `hint` the role
-// id the words before it read as (null where none). Text inside {code} or {noformat} is not read.
+// Every owner ticket text `text` names: [{who, hint}], `who` a name from an owner field or a Jira
+// mention, `hint` the role id the words before it read as (null where none). Text inside {code} or
+// {noformat} is not read.
 export function namedOwners(text) {
   const body = String(text ?? '').replace(/\{(code|noformat)[^}]*\}[\s\S]*?\{\1\}/g, ' ');
   const out = [];
-  const add = (who, before) => {
-    // A name is its capitalised words (the patterns match without case, so they may run on past it).
+  const seen = new Set();
+  const add = (who, before, at) => {
+    // A mention is itself alone; a name is its capitalised words (the pattern matches without case, so it
+    // may run on past it).
     const words = [];
-    for (const x of String(who).trim().split(/[ \t]+/)) { if (!/^(?:\[~|\p{Lu})/u.test(x)) break; words.push(x); }
+    for (const x of String(who).trim().split(/[ \t]+/)) { if (!/^(?:\[~|\p{Lu})/u.test(x)) break; words.push(x); if (x.startsWith('[~')) break; }
+    if (words.length > 1 && words.at(-1).startsWith('[~')) words.pop();
     const w = words.join(' ').replace(/['’-]+$/, '');
     if (!w || NOT_A_NAME.test(w)) return;
+    if (w.startsWith('[~')) seen.add(at);
     const clause = String(before).split(/[.!?;\n]\s/).pop();
     out.push({ who: w, hint: OWNER_HINTS.find(([, re]) => re.test(clause))?.[0] ?? null });
   };
-  for (const m of body.matchAll(OWNER_LABEL)) add(m[2], m[1]);
-  for (const m of body.matchAll(OWNER_INLINE)) {
-    const lineStart = body.lastIndexOf('\n', m.index) + 1;
-    add(m[1], body.slice(lineStart, m.index + m[0].length - m[1].length));
+  for (const m of body.matchAll(OWNER_LABEL)) add(m[2], m[1], m.index + m[0].length - m[2].length);
+  for (const m of body.matchAll(MENTION_ANY)) {
+    if (seen.has(m.index)) continue;
+    add(m[0], body.slice(body.lastIndexOf('\n', m.index) + 1, m.index), m.index);
   }
   return out;
 }
 
-// The owner ticket text `text` names for a step of `role`, other than the person: {role: TICKET_ROLE,
-// label, name, ticket: true, account?} (`account` where the ticket names them by a Jira mention), or null where it
-// names none, or several different people for that kind of step. One named for that kind of step is
-// taken first, else one named with no kind; a TICKET_ROLE step takes any one owner it names.
-export function ticketOwner(text, role, { me = null } = {}) {
+// Whether owner `who` (a name or a Jira mention) is the person: their name or first name, or a mention
+// of their §1 Jira account id `meAccount`.
+function ownerIsPerson(who, { me = null, meAccount = null } = {}) {
+  const acc = MENTION.exec(who)?.[1];
+  if (acc) return !!meAccount && acc === String(meAccount).trim();
   const first = String(me ?? '').trim().toLowerCase().split(/\s+/)[0];
-  const named = namedOwners(text).filter((o) => !isPerson(o.who, me) && !(first && o.who.toLowerCase() === first));
-  const pick = (xs) => [...new Map(xs.map((o) => [o.who.toLowerCase(), o])).values()];
+  return isPerson(who, me) || (!!first && who.toLowerCase() === first);
+}
+
+// What ticket text `text` says of a step of `role`: {person: true} where it gives it to the person,
+// {owner} where it names one other owner, null where it names none or several different people. One named
+// for that kind of step is taken first, else one named with no kind; a TICKET_ROLE step takes any owner.
+function ticketPick(text, role, opts = {}) {
+  const named = namedOwners(text);
   const kinds = role === TICKET_ROLE ? [named] : [named.filter((o) => o.hint === role), named.filter((o) => !o.hint)];
   for (const k of kinds) {
-    const one = pick(k);
+    if (!k.length) continue;
+    if (k.some((o) => ownerIsPerson(o.who, opts))) return { person: true };
+    const one = [...new Map(k.map((o) => [o.who.toLowerCase(), o])).values()];
     if (one.length > 1) return null;
-    if (one.length === 1) {
-      const acc = MENTION.exec(one[0].who)?.[1];
-      return { role: TICKET_ROLE, label: TICKET_LABEL, name: one[0].who, ticket: true, ...(acc ? { account: acc } : {}) };
-    }
+    const acc = MENTION.exec(one[0].who)?.[1];
+    return { owner: { role: TICKET_ROLE, label: TICKET_LABEL, name: one[0].who, ticket: true, ...(acc ? { account: acc } : {}) } };
   }
   return null;
 }
 
-// The step's owner: the one the ticket's text names (ticketOwner), else its §4 People row's (ownerOf).
-// null where it stays the person's.
-export const ownerFor = (role, ticketText, people = {}, { me = null } = {}) => (!role || rowIsPerson(role, people, { me }) ? null
-  : ticketOwner(ticketText, role, { me }) ?? ownerOf(role, people, { me }));
+// The owner ticket text `text` names for a step of `role`, other than the person: {role: TICKET_ROLE,
+// label, name, ticket: true, account?} (`account` where the ticket names them by a Jira mention), or null
+// where it names none, names the person, or names several different people for that kind of step.
+// `meAccount` is the person's §1 Jira account id.
+export const ticketOwner = (text, role, { me = null, meAccount = null } = {}) => ticketPick(text, role, { me, meAccount })?.owner ?? null;
+
+// Who takes a step of `role`: {owner, fallback}, the owner the ticket's text names (fallback: the role's
+// §4 People row's, taken where that owner does not resolve exactly), else the row's (no fallback). null
+// where it stays the person's: the row names them, or the ticket gives the step to them.
+export function ownersFor(role, ticketText, people = {}, { me = null, meAccount = null } = {}) {
+  if (!role || rowIsPerson(role, people, { me })) return null;
+  const tk = ticketPick(ticketText, role, { me, meAccount });
+  if (tk?.person) return null;
+  const row = ownerOf(role, people, { me });
+  if (tk?.owner) return { owner: tk.owner, fallback: row };
+  return row ? { owner: row, fallback: null } : null;
+}
+// The step's first owner (ownersFor), or null where it stays the person's.
+export const ownerFor = (role, ticketText, people = {}, opts = {}) => ownersFor(role, ticketText, people, opts)?.owner ?? null;
 // The label a routed step's role is said with.
 export const roleLabel = (role) => ROLES[role] ?? (role === TICKET_ROLE ? TICKET_LABEL : role);
 
@@ -207,27 +238,51 @@ export function personName(value = (id) => E.configValue(id)) {
   for (const id of ['name', 'jira-display-name']) { try { const v = value(id); if (!unsetRow(v)) return String(v).trim(); } catch { /* unset */ } }
   return null;
 }
+// The person's §1 Jira account id, or null where it is unset or config cannot be read.
+export function personAccount(read = () => E.personOf()) {
+  try { return read() ?? null; } catch { return null; }
+}
 
-const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status ?? r.signal}`;
+const lastLine =(r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status ?? r.signal}`;
 const jira = (args) => spawnSync('desk-jira', args, { encoding: 'utf8', env: process.env, timeout: 60_000, maxBuffer: 16 << 20 });
 
-// The Jira account of the person named `name`: {id} where exactly one active user matches it, else {why}.
+// The Jira account of the person named `name`: {id} where exactly one active user's display name is
+// `name` exactly, else {why}. A partial match never resolves, however few users it finds.
 export function resolveAccount(name, run = jira) {
   const r = run(['users', name]);
   if (r.status !== 0) return { why: `desk-jira users "${name}": ${lastLine(r)}` };
   const users = String(r.stdout ?? '').split('\n').filter(Boolean).map((l) => { const [id, ...n] = l.split('\t'); return { id, name: n.join('\t') }; });
-  const exact = users.filter((u) => u.name.toLowerCase() === String(name).toLowerCase());
-  const pick = exact.length ? exact : users;
-  if (pick.length === 1) return { id: pick[0].id };
-  return { why: pick.length ? `${pick.length} Jira users match "${name}" (${pick.map((u) => u.name).join(', ')})` : `no Jira user matches "${name}"` };
+  const exact = users.filter((u) => u.id && u.name.trim().toLowerCase() === String(name).trim().toLowerCase());
+  if (exact.length === 1) return { id: exact[0].id };
+  if (exact.length) return { why: `${exact.length} Jira users are named "${name}"` };
+  return { why: users.length ? `no Jira user is named exactly "${name}" (partial matches: ${users.map((u) => u.name).join(', ')})` : `no Jira user matches "${name}"` };
 }
 
-// Ticket `key`'s own text, its description as Jira keeps it (wiki markup, mentions as [~accountid:…]):
-// {text} or {why}.
+// The Jira account a mention names: {id} where `account` is exactly one active person's accountId, else
+// {why}.
+export function resolveMention(account, run = jira) {
+  const r = run(['api', `api/3/user?accountId=${encodeURIComponent(account)}`]);
+  if (r.status !== 0) return { why: `desk-jira api user ${account}: ${lastLine(r)}` };
+  let u;
+  try { u = JSON.parse(r.stdout); } catch (e) { return { why: `desk-jira api user ${account} printed no JSON (${e.message})` }; }
+  if (u?.accountId !== account) return { why: `no Jira user has account id ${account}` };
+  if (u.active === false || (u.accountType ?? 'atlassian') !== 'atlassian') return { why: `Jira account ${account} is not an active person` };
+  return { id: account };
+}
+
+// A comment desk posted itself, by its marker: its own text names no owner.
+const DESK_COMMENT = /\([A-Z][A-Z0-9_]*-\d+\/desk-[a-z-]+\)/;
+// Ticket `key`'s own text, its description then each comment not desk's own, as Jira keeps them (wiki
+// markup, mentions as [~accountid:…]): {text} or {why}.
 export function readTicketText(key, run = jira) {
   const r = run(['get', key, '--json']);
   if (r.status !== 0) return { why: `desk-jira get ${key}: ${lastLine(r)}` };
-  try { const d = JSON.parse(r.stdout)?.fields?.description; return { text: typeof d === 'string' ? d : '' }; } catch (e) { return { why: `desk-jira get ${key} --json printed no JSON (${e.message})` }; }
+  let d;
+  try { d = JSON.parse(r.stdout)?.fields?.description; } catch (e) { return { why: `desk-jira get ${key} --json printed no JSON (${e.message})` }; }
+  const c = readComments(key, run);
+  if (c.why) return { why: c.why };
+  const said = c.comments.map((x) => (typeof x?.body === 'string' ? x.body : '')).filter((b) => b && !DESK_COMMENT.test(b));
+  return { text: [typeof d === 'string' ? d : '', ...said].join('\n\n') };
 }
 
 // Ticket `key`'s Jira comments: {comments} or {why}.
@@ -269,26 +324,36 @@ export const routeRecommendation = (key, who, body) => `Recommended: route it to
 // ---- one route, and its answer ------------------------------------------------------------------------
 // Shared by the parks the pass routes (pass/route-steps.mjs) and the person's tickets in no batch
 // (routeIdle). Generators: each yields the reads and writes below and returns its outcome.
-//   resolve-user {name}          -> {id} the one Jira user named so, or {why}
+//   resolve-user {name}          -> {id} the one Jira user named exactly so, or {why}
+//   resolve-account {account}    -> {id} where a mention's account is exactly one active person, or {why}
 //   route {key, account, body}   -> routeTicket's answer
 //   answer {key, routed}         -> readAnswer's answer
 //   assign-back {key}            -> assignBack's answer
 
-// Routing `key`'s step to `owner` with `ask` under §3 jira-route `perm`. -> {kind: 'could_do', why}
-// (why null where jira-route is neither yes nor ask), {kind: 'dry'}, {kind: 'ask', account, body},
-// {kind: 'routed', account, uncommented?, body?} or {kind: 'failed', why}.
-export function* routeStep({ key, owner, ask, perm, me = null, dry = false }) {
-  if (perm !== 'yes' && perm !== 'ask') return { kind: 'could_do', why: null };
-  const acc = owner.account ? { id: owner.account } : yield { type: 'resolve-user', name: owner.name };
-  if (!acc?.id) return { kind: 'could_do', why: acc?.why ?? 'the Jira user search gave no answer' };
-  if (dry) return { kind: 'dry' };
+// Routing `key`'s step to `owner` with `ask` under §3 jira-route `perm`; where an owner the ticket names
+// does not resolve exactly, to `fallback` (its role's §4 People owner) instead. Every outcome carries the
+// `owner` it is for: {kind: 'could_do', why} (why null where jira-route is neither yes nor ask),
+// {kind: 'dry'}, {kind: 'ask', account, body}, {kind: 'routed', account, uncommented?, body?} or
+// {kind: 'failed', why}.
+export function* routeStep({ key, owner, fallback = null, ask, perm, me = null, dry = false }) {
+  if (perm !== 'yes' && perm !== 'ask') return { kind: 'could_do', why: null, owner };
+  const acc = owner.account ? yield { type: 'resolve-account', account: owner.account } : yield { type: 'resolve-user', name: owner.name };
+  if (!acc?.id) {
+    if (owner.ticket && fallback) return yield* routeStep({ key, owner: fallback, ask, perm, me, dry });
+    return { kind: 'could_do', why: acc?.why ?? 'the Jira user search gave no answer', owner };
+  }
+  if (dry) return { kind: 'dry', owner };
   const body = routeBody({ key, owner, ask, person: me ?? 'the assignee' });
-  if (perm === 'ask') return { kind: 'ask', account: acc.id, body };
+  if (perm === 'ask') return { kind: 'ask', account: acc.id, body, owner };
   const r = yield { type: 'route', key, account: acc.id, body };
-  if (r?.ok) return { kind: 'routed', account: acc.id };
-  if (r?.assigned) return { kind: 'routed', account: acc.id, uncommented: r.why, body };
-  return { kind: 'failed', why: r?.why ?? 'no answer' };
+  if (r?.ok) return { kind: 'routed', account: acc.id, owner };
+  if (r?.assigned) return { kind: 'routed', account: acc.id, uncommented: r.why, body, owner };
+  return { kind: 'failed', why: r?.why ?? 'no answer', owner };
 }
+
+// A could_do that names an owner the ticket gave who did not resolve, and so is decided again by its
+// role's §4 People row on the next pass, rather than left as it is. `ownerRole` is the role it records.
+export const redecideByRole = (cd) => !!cd && !!cd.why && cd.role === TICKET_ROLE && !cd.by_role;
 
 // A routed record once its comment is posted: without the comment it still owed.
 export const settledRoute = ({ uncommented, body, ...h }) => h;
@@ -346,23 +411,27 @@ export function idleOwner(l, people = {}, { me = null } = {}) {
   return role ? ownerOf(role, people, { me }) : null;
 }
 
+// How a left-out ticket's could_do says its owner did not resolve.
+const COULD_NOT = 'desk could not route it: ';
 // The default reads and writes routeIdle makes.
 const IDLE_IO = {
   text: (key) => readTicketText(key),
   comments: (key) => readComments(key),
   assignBack: (key) => assignBack(key),
   resolve: (name) => resolveAccount(name),
+  resolveMention: (account) => resolveMention(account),
   route: (key, account, body) => routeTicket(key, account, body),
   record: () => {},
   ask: () => {},
 };
 // One pass's routing of the left-out tickets `left` ([{key, why, summary}], candidates.mjs slotRoute), with
-// §3 jira-route `perm`, §4 People `people` and the person's name `me`; `io` makes the reads and writes
-// (IDLE_IO's shape: `record(key, answer, by)` keeps an answer in its Decisions, `ask(text, key)` raises one
-// needs-you ask). -> the pass's lines.
-export function routeIdle({ state, left, perm, people, me = null, dry = false, now = Date.now(), io = {} }) {
+// §3 jira-route `perm`, §4 People `people`, the person's name `me` and §1 Jira account id `meAccount`; `io`
+// makes the reads and writes (IDLE_IO's shape: `record(key, answer, by)` keeps an answer in its Decisions,
+// `ask(text, key)` raises one needs-you ask). -> the pass's lines. One left named for an owner its ticket
+// gave who did not resolve is decided again by its role's §4 People row (redecideByRole), once.
+export function routeIdle({ state, left, perm, people, me = null, meAccount = null, dry = false, now = Date.now(), io = {} }) {
   const x = { ...IDLE_IO, ...io };
-  const handlers = { 'resolve-user': (a) => x.resolve(a.name), route: (a) => x.route(a.key, a.account, a.body),
+  const handlers = { 'resolve-user': (a) => x.resolve(a.name), 'resolve-account': (a) => x.resolveMention(a.account), route: (a) => x.route(a.key, a.account, a.body),
     answer: (a) => readAnswer(a.key, a.routed, x.comments), 'assign-back': (a) => x.assignBack(a.key) };
   const reg = readRouted(state);
   const out = [];
@@ -385,20 +454,30 @@ export function routeIdle({ state, left, perm, people, me = null, dry = false, n
     }
   }
   for (const l of left) {
-    if (reg[l.key]) continue;
+    const had = reg[l.key];
+    const byRole = !!had && redecideByRole({ ...had, why: String(had.why ?? '').startsWith(COULD_NOT) ? had.why : null });
+    if (had && !byRole) continue;
     const role = idleRole(l, people, { me });
-    if (!role || rowIsPerson(role, people, { me })) continue;
-    // The owner the ticket's own text names for the step goes first, then the role's §4 People row.
-    const tx = x.text(l.key);
-    if (tx?.why) { out.push(`${l.key}: left out as outside work, but its text could not be read for who owns it (${tx.why}): read again next pass`); continue; }
-    const owner = ownerFor(role, tx?.text, people, { me });
-    if (!owner) continue;
-    const who = `${owner.name} (${owner.label})`;
+    if (!role || rowIsPerson(role, people, { me })) { if (byRole) keep(l.key, { ...had, by_role: true }); continue; }
+    // The owner the ticket's own text names for the step goes first, then the role's §4 People row; one
+    // decided again goes by the row alone.
+    let found;
+    if (byRole) {
+      const row = ownerOf(role, people, { me });
+      found = row ? { owner: row, fallback: null } : null;
+    } else {
+      const tx = x.text(l.key);
+      if (tx?.why) { out.push(`${l.key}: left out as outside work, but its text could not be read for who owns it (${tx.why}): read again next pass`); continue; }
+      found = ownersFor(role, tx?.text, people, { me, meAccount });
+    }
+    if (!found) { if (byRole) keep(l.key, { ...had, by_role: true }); continue; }
     const ask = `the ticket "${oneLine(l.summary)}" reads as ${l.why}, which is yours to take or settle: take it, or answer here with what the work needs`;
-    const o = drive(routeStep({ key: l.key, owner, ask, perm, me, dry }), handlers);
-    const entry = { to: owner.name, role: owner.role, ask, at };
+    const o = drive(routeStep({ key: l.key, owner: found.owner, fallback: found.fallback, ask, perm, me, dry }), handlers);
+    const owner = o.owner ?? found.owner;
+    const who = `${owner.name} (${owner.label})`;
+    const entry = { to: owner.name, role: owner.role, ask, at, ...(byRole ? { by_role: true } : {}) };
     if (o.kind === 'could_do') {
-      const why = o.why ? `desk could not route it: ${o.why}` : `config §3 jira-route is "${perm}", so desk left it with you`;
+      const why = o.why ? `${COULD_NOT}${o.why}` : `config §3 jira-route is "${perm}", so desk left it with you`;
       if (dry) { out.push(`${l.key}: left out as outside work, and ${who} could take it, but ${why} (dry run)`); continue; }
       x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}: ${who} could take that step, but ${why}. Route it to them yourself, or admit it with /desk-admit ${l.key}.`, l.key);
       keep(l.key, { ...entry, could_do: true, why });
