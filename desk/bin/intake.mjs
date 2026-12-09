@@ -85,7 +85,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { isEpic, blockersFact } from './desk-q-eta.mjs';
+import { isEpic, blockersFact, openLanded } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
 import { askCovered, coveredRefusal as coveredOn } from './covered.mjs';
@@ -93,7 +93,7 @@ import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, stepLabel } from './batch-state.mjs';
+  coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -104,6 +104,8 @@ import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { ownRow, ownPerm, rowUnset, readAssignee, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { DRAFTED_NOTE, changesClause, draftedCriteria, fillTicket, noTestableOutcome, numberedCriteria } from './ticket-fill.mjs';
+import { DEAD_ROOTS_ROW, breakOf, buildGraph, deadRootsMode, deadWords, graphOptions, loadBatches, personMoves } from './wait-graph.mjs';
+import { keysOf } from './desk-q-model.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INTAKE_EVERY_MS = 15 * 60 * 1000;
@@ -191,6 +193,84 @@ export function intakeReasons(r) {
 // Blockers not yet done, by key.
 const openBlockers = (r) => (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done').map((b) => b.key);
 
+// The blockers a placement holds a ticket on (holdsFor): in the batch, outside it, and the person's steps
+// holding its merge. One triage let it start without, or already on the base, holds nothing.
+const holdKeys = (holds) => [...holds.held, ...holds.outside, ...holds.merge];
+
+// Under config §3b wait-graph-dead-roots, a ticket whose holds (`keys`) end at a dead root of the wait graph
+// would wait on it for ever, so it is sent back with one desk-waits line naming the root and its break.
+// At shadow the line says it would have been, and the ticket is admitted as before. `q` is the queue of the
+// batch at `stateDir` it joins, null for one not started yet, which reads as empty. -> { send, line } or null.
+// An outside hold whose code is already on its batch's base, with no PR of it left open, is no wait
+// either, though Jira has it open: the pass lifts it on its next read (pass/parks.mjs outsideLanded)
+// unless the wait graph gives its next move to the person (personMoves, as pass/parks.mjs personKept
+// keeps it). So the walk drops it (outsideLift) at every edge: the joining ticket's own outside holds
+// (`outside`, holdsFor's, read against `rec` and `base`) and those of each ticket already held on the
+// way (its held_outside, its triage record and its batch's base). The graph is built with the pass's
+// options (graphOptions), so who moves a node next reads as the pass reads it. A merge hold is not
+// lifted so (pass/parks.mjs decideMergeHolds lifts it only once Done in Jira). A held ticket's landing is
+// read where its own batch's pass reads it (holderRead): in its repo's GitHub repo and checkout, on its
+// batch's base or that repo's default branch, with a promotion into that repo's default branch landing it
+// as the pass's `landed` read does (blockerTruth's `via`), so a ticket held in another repo's batch is
+// lifted or kept as that repo's pass lifts or keeps it.
+function deadWait(key, rec, { stateDir, batch, q, keys, outside = [], base }) {
+  const mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
+  if (mode === 'off' || !keys.length) return null;
+  let roots;
+  try {
+    const own = E.repoSlug();
+    const graph = buildGraph(loadBatches({ own: { repo: own, batch, stateDir, q: q ?? { tickets: {} } } }).batches, graphOptions());
+    roots = graph.deadFrom(stateDir, keys, rec.blockers, { lifts: (from, to, owner) => {
+      if (!from) return outsideLift(to, owner, outside, rec, { base, via: ownDefault(), where: null });
+      const read = holderRead(from, own);
+      const held = keysOf(from.t?.held_outside);
+      // Another repo whose checkout cannot be read: whether its pass lifts the hold is unknown, so it is
+      // no grounds to send the ticket back.
+      if (!read) return held.includes(to.key) && !personMoves(owner());
+      return outsideLift(to, owner, held, from.b?.triage?.(from.key), read);
+    } });
+  } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
+  if (!roots.length) return null;
+  const [r] = roots;
+  const more = roots.length > 1 ? ` (and ${roots.length - 1} more dead root${roots.length === 2 ? '' : 's'}: ${roots.slice(1).map((x) => x.key).join(', ')})` : '';
+  const line = `desk-waits: ${key} would wait on ${r.key}, which will not clear: it is ${deadWords(r)}${more}. Break it first: ${breakOf(r).text}; then /desk-admit ${key} again`;
+  return mode === 'on' ? { send: true, line } : { send: false, line: `${line} (shadow ${DEAD_ROOTS_ROW}: admitted as before)` };
+}
+
+// Whether the pass lifts a ticket's hold on wait-graph node `to`: one of its outside holds (`outside`),
+// open in Jira with its code on `read.base` (landedOutside, by its triage record `rec`), that the person
+// does not move next (`owner()`, the graph's { owner, outside } for it).
+const outsideLift = (to, owner, outside, rec, read) => !!rec && outside.includes(to.key) && !personMoves(owner()) && landedOutside(to.key, rec, read);
+
+// This repo's §0 Default branch, which the pass reads a promotion into as landing (pass.mjs REPO_DEFAULT).
+const ownDefault = () => E.configValue('default-branch') || 'main';
+
+// Where the pass of wait-graph node `from`'s batch reads a landing: { base, via, where }. `where` is null
+// for this repo (`own`, its slug) and { repo, root } for another configured one: its §2 Primary repo root,
+// and the GitHub repo that checkout's origin names, as its pass reads it (desk-env.mjs ghRepo), else its §0
+// GitHub repo; `base` is that batch's base, else its repo's default branch; `via` is its repo's default
+// branch (blockerTruth). Null for another repo whose checkout is unset or missing, where nothing can be read.
+function holderRead(from, own) {
+  if (!from.repo || from.repo === own) return { base: from.b?.q?.base ?? ownDefault(), via: ownDefault(), where: null };
+  const root = E.repoDirs(from.repo).root;
+  if (!root || !existsSync(root)) return null;
+  const repo = E.ownerRepoFromUrl(E.git(root, 'remote', 'get-url', 'origin'))
+    ?? E.repoConfigValue(from.repo, 'gh-repo') ?? from.repo.replace('__', '/');
+  const via = E.repoConfigValue(from.repo, 'default-branch') || 'main';
+  return { base: from.b?.q?.base ?? via, via, where: { repo, root } };
+}
+
+// Whether `key`, an outside blocker of `rec` (holdsFor), is open in Jira but has its code on `base` by git
+// with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded, both by
+// desk-q-eta.mjs openLanded). One Done is held outside only while it has not landed (holdsFor). `via` and
+// `where` are blockerTruth's: the default branch a promotion into lands it through, and the other repo's
+// GitHub repo and checkout to read it in.
+export function landedOutside(key, rec, { base, via = base, where = null }) {
+  const b = (Array.isArray(rec.blockers) ? rec.blockers : []).find((e) => e?.key === key);
+  if (!b || b.category === 'done') return false;
+  return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base, via, where));
+}
+
 // `gh pr list` on `repo` with `args`, as an array, or null when GitHub cannot be read.
 const ghPrList = (repo, args) => {
   const r = spawnSync('gh', ['pr', 'list', '--repo', repo, ...args, '--limit', '50'], { encoding: 'utf8' });
@@ -274,11 +354,12 @@ export const landedOn = (key, base, via = base) => blockerTruth(key, base, via).
 // promotes it, or, whatever its state, its head on origin/<base> (a feature base that merged the PR's
 // branch before the PR merged into main, or without it); false when none is, null when GitHub cannot be
 // read. `open` is the numbers of its open PRs whose head origin/<base> does not already hold: one whose
-// head it holds has nothing left to bring there.
-export function blockerTruth(key, base, via = base) {
+// head it holds has nothing left to bring there. `where` ({ repo, root }) reads another repo's GitHub repo
+// and checkout in place of this one's.
+export function blockerTruth(key, base, via = base, where = null) {
   const unread = { landed: null, onBase: null, open: [] };
   let repo, root;
-  try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
+  try { ({ repo, root } = where ?? { repo: E.ghRepo(), root: E.repoRoot() }); } catch { return unread; }
   const mine = prsNamingKey(repo, ['open', 'merged', 'closed'], key);
   if (!mine) return unread;
   const headOn = (p) => reaches(root, base, p.headRefOid);
@@ -376,7 +457,7 @@ export function holdsFor(rec, tickets, base, { freeOnBase = false } = {}) {
       // Done in Jira, it is held while it has not merged its current work (batch-state.mjs holdThrough).
       else if (t.state !== 'failed' && !holdThrough(tickets, b.key)) out.held.push(b.key);
     } else if (b.category === 'done') { if (landedOn(b.key, base) !== true) out.outside.push(b.key); else if (freeOnBase) out.onBase.push(b.key); }
-    else if (freeOnBase && !isEpic({ name: b.type }) && (({ onBase, open }) => onBase === true && !open.length)(blockerTruth(b.key, base))) out.onBase.push(b.key);
+    else if (freeOnBase && openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(b.key, base))) out.onBase.push(b.key);
     else {
       const hold = blockerHold(b, rec, stepLabels, inputLabels);
       const status = b.category === 'indeterminate' ? 'in progress' : 'not started';
@@ -801,6 +882,8 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
   const holds = holdsFor(rec, startNew ? {} : cur?.tickets ?? {}, base);
   const reasons = reasonsAgainst(rec, holds);
   if (reasons.length) return { reasons };
+  const dead = deadWait(key, rec, { stateDir: E.stateDir(), batch: E.batchName(), q: startNew ? null : cur, keys: holdKeys(holds), outside: holds.outside, base });
+  if (dead?.send) return { dead: dead.line };
   let batch = cur?.batch;
   if (startNew) {
     const st = startStanding(cur, now);
@@ -808,7 +891,8 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
     batch = started = st.name;
   }
   const a = admitHeld(key, holds, by);
-  return a.held ? { batch, base, held: a.held, outside: a.outside, merge: a.merge, gates: a.gates, free: a.free, runs: a.runs, started: startNew ? started : null, note: epicFinishedNote(rec), sessionRun: !startNew && (sessionRun(cur) || joinFinished) } : { admitFailed: a.why, started: startNew ? started : null };
+  const deadNote = dead?.line ?? null;
+  return a.held ? { batch, base, held: a.held, outside: a.outside, merge: a.merge, gates: a.gates, free: a.free, runs: a.runs, started: startNew ? started : null, note: epicFinishedNote(rec), sessionRun: !startNew && (sessionRun(cur) || joinFinished), deadNote } : { admitFailed: a.why, started: startNew ? started : null, deadNote };
 }
 
 async function intake({ state, query, reg, now }) {
@@ -1017,6 +1101,8 @@ function ruleSettle(key, rule, { state, reg, now, by, lines, hand }) {
 async function settle(key, rec, { state, reg, now, by, started, lines, admitted, hand }) {
   const out = (result, extra = {}) => ({ result, started, stop: false, ...extra });
   const r = placeOne(key, rec, { started, by, now });
+  if (r.dead) { hand(key, r.dead); return out('handed'); }
+  if (r.deadNote) lines.push(`intake: ${r.deadNote}`);
   if (r.unreadable) { lines.push(`intake: admits nothing more: ${r.unreadable}`); return out('retry', { stop: true }); }
   if (r.closed) { lines.push(waitFor(r.cur)); return out('closed', { stop: true }); }
   if (r.elsewhere?.unreadable) { lines.push(`intake: not admitted: ${r.elsewhere.why}; the next intake tries again`); return out('retry'); }
@@ -1128,6 +1214,10 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }
   const holds = holdsFor(t.rec, fq.tickets ?? {}, base, { freeOnBase });
   const reasons = reasonsAgainst(t.rec, holds);
   if (reasons.length) return { why: reasons.join('; ') };
+  // Held behind the spine as well, which queue.mjs adds (--hold-spine).
+  const dead = deadWait(key, t.rec, { stateDir: b.state, batch: b.name, q: fq, keys: [...new Set([...spineHolds(fq, key), ...holdKeys(holds)])], outside: holds.outside, base });
+  if (dead?.send) return { why: dead.line };
+  if (dead) say(dead.line);
   // queue.mjs adds the spine and an epic still waiting on its drafted plan (--hold-spine).
   const a = queueCmdIn(batchEnv(b), ['admit', key, '--by', by, '--hold-spine', ...holdArgs(holds)]);
   if (a.status !== 0) return { why: lastLine(a) };
@@ -1347,6 +1437,8 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       say(o.line);
     }
     let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession });
+    if (r.dead) return refuse(key, r.dead);
+    if (r.deadNote) say(r.deadNote);
     if (r.started) { started = r.started; say(`started standing batch ${started}, handed to the supervisor`); }
     // An epic started while this ticket was in triage took it into its feature batch.
     const there = inBatch(key, r.elsewhere?.held, r.elsewhere?.batch);

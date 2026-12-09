@@ -104,10 +104,12 @@ import {
   followCheckText,
   followChecks,
   parkClaim,
+  putOffItemsByState,
 } from './needs-you.mjs';
 import {
   NOT_NOW,
   clearPutOff,
+  daysSince,
   lookup,
   questionKey as notNowQuestionKey,
   readRegister,
@@ -160,6 +162,7 @@ import { userInfo } from 'node:os';
 import {
   dirname,
   join,
+  resolve,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -268,6 +271,30 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
   return [...out.values()].map((o) => ({ ...o, tickets: o.tickets.sort(), ...(o.each ? { each: o.each.sort(byTicket) } : {}) }))
     .sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
 }
+
+// Every put-off of a batch, as the page lists them: its parked tickets' put-off questions and
+// plan-first item (putOffQuestions) and needs-you's other put-offs (`items`, needs-you.mjs
+// putOffItems, less a ticket row those questions already list), less tickets in `done`, each with `held`,
+// the held tickets waiting behind it, most held first, then longest put off.
+export function putOffList(r, register = readRegister(r.state), done = new Set(), items = []) {
+  const q = readJson(r.queue, null);
+  const heldBy = (keys) => new Set(keys.flatMap((k) => [...heldBehindOf(q, k)])).size;
+  const asked = putOffQuestions(r, register);
+  const listed = new Set(asked.flatMap((p) => p.tickets));
+  const parks = asked
+    .map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) }))
+    .filter((p) => p.tickets.length).map((p) => ({ ...p, held: heldBy(p.tickets) }));
+  const others = items.filter((i) => !done.has(i.key) && !(i.row && listed.has(i.key))).map((i) => ({ question: i.need, kind: i.kind, at: i.at, by: i.by, tickets: [i.key], held: i.held ?? 0 }));
+  return [...parks, ...others].sort((a, b) => (b.held - a.held) || String(a.at ?? '').localeCompare(String(b.at ?? '')) || a.tickets[0].localeCompare(b.tickets[0]));
+}
+// How many put-offs a batch's section lists, most held first; the rest are counted on one line.
+export const PUT_OFF_SHOWN = 10;
+// How long ago `at` was at `now` (a Date), in whole days.
+export const agoText = (at, now) => {
+  const d = daysSince(at, now.getTime());
+  return !Number.isFinite(d) ? 'when is not recorded' : d < 1 ? 'today' : `${d} day${d === 1 ? '' : 's'} ago`;
+};
+const heldText = (n) => (n === 1 ? '1 ticket held behind it' : `${n} tickets held behind it`);
 
 // A key `key in (...)` can take (E.JIRA_KEY): anything else a queue holds (a work id, an issue slug) is not asked about.
 const { JIRA_KEY } = E;
@@ -497,7 +524,7 @@ const buildLeversPage = () => {
 // Paid test calls are this computer's ledger too (desk-spend.mjs): one line per repo with ledger rows
 // this month, shown on every page that has them and never counted as something to answer.
 const spendSection = (spend) => (spend.length ? ['## Spend on paid test calls', '', ...spend.map((l) => `- ${l}`), ''] : []);
-export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl() }) {
+export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl(), now = new Date() }) {
   const nq = groups.reduce((n, g) => n + g.questions.length, 0);
   const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
   const nc = groups.reduce((n, g) => n + (g.checks?.length ?? 0), 0);
@@ -626,14 +653,20 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       for (const w of g.waiting) lines.push(`- \`${w.ticket}\`: waiting on ${w.on} since ${String(w.since).slice(0, 16).replace('T', ' ')} · ${w.behind} ticket(s) held behind it`);
       lines.push('');
     }
+    // Every put-off, most held first (putOffList), each with its age and held count; past PUT_OFF_SHOWN,
+    // one line counts the rest. A needs-you item (`kind`) has no ask-again: it is back once its inputs change.
     if (g.putOff?.length) {
       lines.push('### Put off', '');
-      for (const p of g.putOff) {
+      const on = (x) => `${x.at ? `on ${String(x.at).slice(0, 10)}` : ''}${x.by ? ` by ${x.by}` : ''}${x.at ? `, ${agoText(x.at, now)}` : ''}`.trim();
+      for (const p of g.putOff.slice(0, PUT_OFF_SHOWN)) {
         const each = p.each?.length > 1 ? p.each : null;
-        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}: ${p.question}${each ? '' : ` Put off on ${p.at.slice(0, 10)}${p.by ? ` by ${p.by}` : ''};`} asked again when its inputs change.`);
+        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}${p.kind ? ` (${p.kind})` : ''}: ${p.question}${each ? '' : ` Put off ${on(p) || 'with no date recorded'};`} ${heldText(p.held ?? 0)}; asked again when its inputs change.`);
+        if (p.kind) continue;
         if (!each) lines.push(`  ask it now: \`node ${cmd} ask-again ${g.slug} ${p.tickets[0]}\``);
-        else for (const e of each) lines.push(`  \`${e.ticket}\`, put off on ${String(e.at).slice(0, 10)}${e.by ? ` by ${e.by}` : ''}; ask it now: \`node ${cmd} ask-again ${g.slug} ${e.ticket}\``);
+        else for (const e of each) lines.push(`  \`${e.ticket}\`, put off ${on(e)}; ask it now: \`node ${cmd} ask-again ${g.slug} ${e.ticket}\``);
       }
+      const more = g.putOff.length - PUT_OFF_SHOWN;
+      if (more > 0) lines.push(`- +${more} more, each holding no more tickets than those above: desk-q lists every one under Put off`);
       lines.push('');
     }
     // The first page of each week: why worker sessions stopped, this week against the week before.
@@ -669,7 +702,8 @@ export function followsOf(r, register = readRegister(r.state), checks = followCh
   return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? null }));
 }
 
-export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks } = {}) {
+// `putOffs` reads needs-you's put-off items of every batch, by resolved state folder (putOffItemsByState).
+export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks, putOffs = putOffItemsByState } = {}) {
   const slot = latestSlot(times, now);
   if (!slot) return { status: 'not_due', push: null };
   mkdirSync(dir, { recursive: true });
@@ -717,6 +751,12 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       recordOffered(r.state, p.range);
       return promotionQuestion({ slug: r.slug, p, dir, name });
     };
+    // Read once for the page, only once a batch asks; one that cannot be read lists none.
+    let offs = null;
+    const offsOf = (r) => {
+      if (!offs) { try { offs = putOffs(now.getTime()); } catch { offs = new Map(); } }
+      return offs.get(resolve(r.state)) ?? [];
+    };
     const groups = list.map((r) => {
       const { taken, checks, overrides } = readDecisions(r.state);
       const overridden = new Set(overrides.map((o) => o.override_of));
@@ -735,7 +775,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         decisions: taken.filter((d) => inWindow(d) && !overridden.has(d.id) && !d.lever),
         checks: checks.filter(inWindow),
         takenForYou: readTaken(r.state).filter(inWindow),
-        putOff: putOffQuestions(r, register).map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) })).filter((p) => p.tickets.length),
+        putOff: putOffList(r, register, done, offsOf(r)),
         promotion: promotionOf(r),
         jira,
         stalled: stalledPrs(r, now),
@@ -757,7 +797,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const page = join(dir, `${name}.md`);
     let spend;
     try { spend = spendLines(readLedger()); } catch (e) { spend = [`the spend ledger could not be read: ${e.message}`]; }
-    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers }));
+    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers, now }));
     const nq = groups.reduce((n, g) => n + g.questions.length, 0);
     const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
     const nc = groups.reduce((n, g) => n + g.checks.length, 0);

@@ -170,6 +170,97 @@ watchGh(0, 'echo "HTTP 404: Not Found" >&2; exit 1');
 r = watch();
 t('AC5 a read GitHub refused at start still ends it, as before', [r.status, /HTTP 404/.test(r.stdout)], [1, true]);
 
+// ---- DS-1394: the first refusal holds reads until the refusing counter resets -----------------------
+{
+  const head = (status, extra = []) => [`HTTP/2.0 ${status} X`, ...extra].join('\r\n');
+  t('DS-1394 AC1 a refusal is read from stderr ("already exceeded") or a 403 with none left; a secondary limit or a plain failure is none', [
+    B.refusedBy({ stderr: 'GraphQL: API rate limit already exceeded for user ID 1.' }),
+    B.refusedBy({ head: head(403, ['X-Ratelimit-Remaining: 0', `X-Ratelimit-Reset: ${R}`, 'X-Ratelimit-Resource: graphql', 'X-Github-Request-Id: AB:CD']) }),
+    B.refusedBy({ head: head(403, ['Retry-After: 60', 'X-Ratelimit-Remaining: 40']), body: '{"message":"You have exceeded a secondary rate limit"}' }),
+    B.refusedBy({ stderr: 'HTTP 404: Not Found' }),
+  ], [{ reset: null, resource: null, request_id: null }, { reset: R, resource: 'graphql', request_id: 'AB:CD' }, null, null]);
+  t('DS-1394 AC1 REST\'s refusal wording, with no "already", is one too; the search bucket\'s is not', [
+    B.refusedBy({ stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' }), B.refusedBy({ stderr: 'API rate limit exceeded for installation ID 7.' }),
+    B.refusedBy({ stderr: 'GraphQL: API rate limit exceeded for search' })], [{ reset: null, resource: null, request_id: null }, { reset: null, resource: null, request_id: null }, null]);
+  const at = Date.parse('2026-12-06T00:51:20Z');
+  const five = Date.parse('2026-12-06T01:05:00Z');
+  t('DS-1394 AC2 with a reset header the hold ends at the reset plus 0 to 60s of jitter', [
+    B.refusalUntil({ reset: at / 1000 + 600, now: at, jitter: 0 }).until, B.refusalUntil({ reset: at / 1000 + 600, now: at, jitter: 1 }).until,
+    B.refusalUntil({ reset: at / 1000 + 600, now: at, jitter: 0.5 }).from], [at + 600000, at + 660000, 'the reset header']);
+  const spread = Array.from({ length: 200 }, (_, i) => B.refusalUntil({ reset: at / 1000 + 600, now: at, jitter: i / 199 }).until - (at + 600000));
+  t('DS-1394 AC2 the jitter stays within 0 to 60 seconds', [Math.min(...spread), Math.max(...spread), spread.every((x) => x >= 0 && x <= 60000)], [0, 60000, true]);
+  t('DS-1394 AC3 with no reset header the hold ends at the next :05 past the hour plus 0 to 60s', [
+    B.refusalUntil({ now: at, jitter: 0 }).until, B.refusalUntil({ now: at, jitter: 1 }).until, B.refusalUntil({ now: at }).from,
+    B.nextFivePast(Date.parse('2026-12-06T00:03:00Z')), B.nextFivePast(Date.parse('2026-12-06T00:05:00Z'))],
+  [five, five + 60000, 'the next :05 past the hour, no reset header', Date.parse('2026-12-06T00:05:00Z'), Date.parse('2026-12-06T01:05:00Z')]);
+  t('DS-1394 AC3 a reset header already past reads as none', B.refusalUntil({ reset: at / 1000 - 5, now: at, jitter: 0 }).until, five);
+  const HR = join(T, 'hold-root');
+  const first = B.holdFromRefusal(ID, { reset: null, resource: 'graphql' }, { root: HR, now: at, jitter: 0, why: 'a background `gh pr view` was refused' });
+  t('DS-1394 AC1 the first refusal writes a hold with its resume time, and logs it', [first.wrote, B.readHolds(HR)[ID]?.until, /reads are held until 2026-12-06T01:05:00.000Z/.test(readFileSync(B.budgetLog(HR), 'utf8'))], [true, five, true]);
+  const second = B.holdFromRefusal(ID, { reset: at / 1000 + 60, resource: 'graphql' }, { root: HR, now: at + 1000, jitter: 0 });
+  t('DS-1394 a later refusal never shortens a standing hold', [second.wrote, B.readHolds(HR)[ID].until], [false, five]);
+  t('DS-1394 the hold stands until its end, for its identity only', [
+    !!B.refusalHold({ holds: B.readHolds(HR), identity: ID, now: five - 1 }), B.refusalHold({ holds: B.readHolds(HR), identity: ID, now: five }),
+    B.refusalHold({ holds: B.readHolds(HR), identity: 'app installation', now: at })], [true, null, null]);
+  t('DS-1394 heldUntil reads the refusal hold', [B.heldUntil({ root: HR, identity: ID, now: at }), B.heldUntil({ root: HR, identity: ID, now: five + 1 })], [five, null]);
+  t('DS-1394 AC4 holdWhy words it for the pass, and is null with no hold', [B.holdWhy({ root: HR, identity: ID, now: at }), B.holdWhy({ root: HR, identity: ID, now: five + 1 })],
+    ['GitHub reads are held for the budget until 2026-12-06T01:05:00.000Z (a refusal, or an empty bucket)', null]);
+}
+{
+  // The wrapper over a stub gh refusing as GitHub does: the refusal writes the hold, and the next read is held.
+  const RS = join(T, 'refusing');
+  mkdirSync(RS);
+  writeFileSync(join(RS, 'gh'), `#!/bin/sh
+case "$*" in
+  "pr view 13"*) echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; exit 1 ;;
+  *) echo "stub: $*"; exit 0 ;;
+esac
+`);
+  chmodSync(join(RS, 'gh'), 0o755);
+  const HROOT = join(T, 'refusal-mirror');
+  mkdirSync(HROOT);
+  const rg = (args, env = {}) => gh(args, { PATH: `${SHIM_DIR}:${RS}:${TOOLS}`, DESK_MIRROR_DIR: HROOT, ...env });
+  r = rg(['pr', 'view', '12'], { DESK_GH_ROLE: 'background' });
+  t('DS-1394 no hold before a refusal: the read is sent', [r.status, sent(r), B.readHolds(HROOT)], [0, true, {}]);
+  r = rg(['pr', 'view', '13', '--json', 'state'], { DESK_GH_ROLE: 'background' });
+  t('DS-1394 AC1 the refused read keeps gh\'s exit and its stderr reaches the caller', [r.status, /already exceeded/.test(r.stderr)], [1, true]);
+  const h = B.readHolds(HROOT)[ID];
+  t('DS-1394 AC1 the refusal wrote a machine-wide hold for its identity, to the next :05 plus at most 60s', [!!h, h && h.until > Date.now(), h && h.until - B.nextFivePast(Date.parse(h.at)) <= 60000, h?.resource], [true, true, true, 'graphql']);
+  t('DS-1394 AC1 the call is logged as refused', [lastLine().refused, lastLine().read], [true, true]);
+  r = rg(['pr', 'view', '12'], { DESK_GH_ROLE: 'background' });
+  t('DS-1394 AC1 a background read after it is held with the budget exit code, not sent', [r.status, sent(r), /GitHub refused a call by login octo as rate limited/.test(r.stderr)], [B.BUDGET_EXIT, false, true]);
+  r = rg(['api', 'repos/acme/widgets/pulls'], { DESK_GH_ROLE: 'worker' });
+  t('DS-1394 AC1 so is a worker\'s read from another bucket (core): the refusing counter is not the one rate_limit shows', [r.status, sent(r)], [B.BUDGET_EXIT, false]);
+  for (const [name, args, env] of [['a merge', ['pr', 'merge', '12', '--squash'], { DESK_GH_ROLE: 'background' }], ['a comment', ['pr', 'comment', '12', '--body', 'x'], { DESK_GH_ROLE: 'worker' }],
+    ['a review post', ['pr', 'review', '12', '--comment', '-b', 'x'], { DESK_GH_ROLE: 'worker' }], ['a confirming read', ['pr', 'view', '12', '--json', 'state'], { DESK_GH_ROLE: 'background', DESK_GH_CONFIRM: '1' }],
+    ['the person\'s own read', ['pr', 'view', '12'], {}]]) {
+    r = rg(args, env);
+    t(`DS-1394 AC6 under the hold ${name} is sent at once`, [r.status, sent(r)], [0, true]);
+  }
+  // A pass's health check sends `gh auth status --active` every pass: the 2026-12-06 replay found 47 sent
+  // under the hold, so it is a read the hold holds, and health.mjs reads the held exit as the limit used up.
+  r = rg(['auth', 'status', '--active'], { DESK_GH_ROLE: 'background' });
+  t('DS-1394 AC7 a background `gh auth status` under the hold is held, not sent', [isRead(['auth', 'status', '--active']), r.status, sent(r)], [true, B.BUDGET_EXIT, false]);
+  r = rg(['auth', 'status'], {});
+  t('DS-1394 the person\'s own `gh auth status` is sent', [r.status, sent(r)], [0, true]);
+  r = rg(['pr', 'view', '12'], { DESK_GH_ROLE: 'background', GH_TOKEN: 'ghp_another' });
+  t('DS-1394 another identity\'s read is not held', [r.status, sent(r)], [0, true]);
+  r = rg(['pr', 'view', '13'], {});
+  t('DS-1394 the person\'s own refused call leaves gh\'s stderr untouched', [r.status, /already exceeded/.test(r.stderr)], [1, true]);
+
+  // AC5: the merge driver's list that exits 75 waits until the hold's resume time, not 120 seconds.
+  const lib = join(ROOT, 'desk', 'bin', 'merge-driver-lib.sh');
+  const wait = (root) => spawnSync('/bin/bash', ['-c', `log(){ echo "log: $*"; }; stop_if_asked(){ :; }; pause(){ echo "pause $1"; }; . "${lib}"; if budget_wait; then echo waited; else echo none; fi`],
+    { encoding: 'utf8', env: { ...process.env, HOME: T, DESK_MIRROR_DIR: root, GH_CONFIG_DIR: GH_CONFIG, GH_TOKEN: '', GITHUB_TOKEN: '', DESK_GH_IDENTITY: '' } });
+  const w = wait(HROOT);
+  const left = Number(/pause (\d+)/.exec(w.stdout)?.[1]);
+  const want = Math.ceil((B.readHolds(HROOT)[ID].until - Date.now()) / 1000);
+  t('DS-1394 AC5 the driver waits until the hold\'s resume time before listing again', [/waited$/.test(w.stdout.trim()), Math.abs(left - want) <= 2, left > 120 || want <= 120], [true, true, true]);
+  t('DS-1394 AC5 and says why', /held for the budget \(a refusal, or an empty bucket\): listing again in \d+s/.test(w.stdout), true);
+  t('DS-1394 AC5 with no hold it does not wait, and the driver retries as before', wait(join(T, 'no-hold')).stdout.trim(), 'none');
+  // The drivers' own list loops are run in tests/test_merge_driver_reruns.sh and test_merge_driver_repo.sh.
+}
+
 // ---- AC1: the mirror's reserve ---------------------------------------------------------------------
 const T0 = Date.parse('2026-12-05T09:00:00Z'), RS = T0 / 1000 + 3600;
 const answer = (status, { resource = 'graphql', remaining = 4000, reset = RS } = {}, body = {}) => ({

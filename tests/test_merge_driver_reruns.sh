@@ -157,6 +157,16 @@ check "DS-225 AC2: the refused list is not read as empty, and the driver does no
 touch "$T/gh.broken"; loop; rm -f "$T/gh.broken"
 check "DS-225 AC2: any other gh failure is retried as before" '! echo "$out" | grep -q "signed out" && echo "$out" | grep -q "could not list PRs" && [ $rc -eq 1 ]'
 
+# ---- DS-1394 AC5: a PR list held for the GitHub budget waits until the hold ends, not 120s ------
+# The driver runs on (no one-loop) with the sleep that records its seconds and stops it after one.
+hloop(){ : > "$FAKE_SLEEPS"; out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=1 DESK_MIRROR_DIR="$T/mirror" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1 T-2 T-4 T-5" 2>&1); rc=$?; slept=$(head -n 1 "$FAKE_SLEEPS"); }
+touch "$T/gh.held"; hold_for 1800
+hloop
+check "DS-1394 AC5: a list that exits 75 under a hold waits until the hold ends before listing again" '[ "${slept:-0}" -gt 1700 ] && [ "$slept" -le 1800 ] && echo "$out" | grep -q "listing again in ${slept}s, when the hold ends" && ! echo "$out" | grep -q "could not list PRs"'
+rm -f "$T/mirror/budget-hold.json"
+hloop; rm -f "$T/gh.held"
+check "DS-1394 AC5: with no hold, a list that exits 75 is retried after 120s as before" '[ "$slept" = 120 ] && echo "$out" | grep -q "could not list PRs"'
+
 # The sections below run with Jira's tracker in the config: the fake desk-jira moves tickets.
 stub_jira_close
 
