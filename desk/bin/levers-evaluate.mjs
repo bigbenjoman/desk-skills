@@ -237,7 +237,9 @@ export function bandSignals(rows, boundary) {
     const off = rs.filter((r) => !r.on);
     const mean = (xs) => (xs.length ? xs.reduce((n, r) => n + fin(r.cost), 0) / xs.length : null);
     const offNc = off.filter(nonConverged);
-    const m = breakEven({ saving: (mean(merged(off)) ?? 0) - (mean(merged(on)) ?? 0), ncCost: mean(offNc), ncRate: offNc.length / off.length });
+    // The off arm's rate with half a ticket added, so a band with none yet still has a multiplier, and a
+    // non-converged ticket's cost, with none to cost, the off arm's mean.
+    const m = breakEven({ saving: (mean(merged(off)) ?? 0) - (mean(merged(on)) ?? 0), ncCost: mean(offNc) ?? mean(off), ncRate: (offNc.length + 0.5) / (off.length + 1) });
     const ratio = Math.max(m ?? NON_CONVERGENCE.min_ratio, NON_CONVERGENCE.min_ratio);
     const t = bandTest(rs, { value: (r) => (nonConverged(r) ? 1 : 0), ratio, boundary });
     const rate = (xs) => xs.filter(nonConverged).length / xs.length;

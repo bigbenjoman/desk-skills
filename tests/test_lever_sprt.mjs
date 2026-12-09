@@ -99,14 +99,19 @@ t('break-even: no saving has none', breakEven({ saving: -1, ncCost: 30, ncRate: 
   t('and once more at the end when the last outcome is off the lever arm', late.checks, 3);
 }
 {
-  // Once crossed, a test stays crossed at the figures it crossed on.
+  // A control of 120 tickets with none non-converged has a rate near zero; once crossed, a test stays
+  // crossed at the figures it crossed on, whatever comes after.
+  const at = (day) => new Date(START + day * DAY).toISOString();
   const rows = [
-    ...Array.from({ length: 6 }, (_, i) => ({ key: `H${i}`, on: true, merged_at: `2026-10-${String(i + 2).padStart(2, '0')}`, v: 1 })),
-    { key: 'O', on: false, merged_at: '2026-10-01', v: 0 },
-    ...Array.from({ length: 6 }, (_, i) => ({ key: `L${i}`, on: false, merged_at: `2026-11-${String(i + 2).padStart(2, '0')}`, v: 1 })),
+    ...Array.from({ length: 120 }, (_, i) => ({ key: `O${i}`, on: false, merged_at: at(i / 10), v: 0 })),
+    ...[0, 1, 0, 1, 0, 1].map((v, i) => ({ key: `H${i}`, on: true, merged_at: at(20 + i), v })),
+    ...Array.from({ length: 6 }, (_, i) => ({ key: `L${i}`, on: false, merged_at: at(30 + i), v: 1 })),
   ];
   const x = bandTest(rows, { value: (r) => r.v, ratio: 3 });
-  t('AC4 with no non-converged ticket off the lever, the lever arm holds at its second', [x.crossed, x.rule, x.at, x.statistic, x.boundary], [true, 'count', 'H1', 2, NEAR_ZERO_HOLD]);
+  t('AC4 in a band whose control rate is near zero, the lever arm holds at its second non-converged ticket', [x.crossed, x.rule, x.at, x.statistic, x.boundary], [true, 'count', 'H3', 2, NEAR_ZERO_HOLD]);
+  // A control of a handful with none yet is not near zero: two on the lever arm are not enough.
+  const few = bandTest([{ key: 'O', on: false, merged_at: at(0), v: 0 }, ...rows.filter((r) => r.on)], { value: (r) => r.v, ratio: 3 });
+  t('a control with too few tickets to read its rate as near zero is tested sequentially', [few.crossed, few.rule], [false, 'sprt']);
 }
 {
   const rows = [{ key: 'A', on: true, merged_at: '2026-10-02', k: 1, n: 1 }, { key: 'B', on: true, merged_at: '2026-10-03', k: 2, n: 3 }, { key: 'C', on: false, merged_at: '2026-10-01', k: 5, n: 5 }];
@@ -153,16 +158,15 @@ function breakEvenShare(seed, { p0, cost, ncCost, routed, identical: same = fals
   console.log(`     band XS, control rate ${p0}, ${same ? 'routed at the same rate' : `at its break-even multiplier ${m.toFixed(2)}`}: ${(held / TRIALS * 100).toFixed(1)}% of ${TRIALS} trials held by 40 routed tickets`);
   return held / TRIALS;
 }
-// The control's tickets cost 10, a non-converged one 30, at a rate of 0.1; the routed arm's cost 4. Its
-// break-even multiplier is 1 + 8 / (30 * 0.1).
-const XS = { p0: 0.1, cost: 10, ncCost: 30, routed: 4 };
+// The smallest band, XS: a control ticket costs 5, a non-converged one 15, at a near-zero rate of 0.02;
+// the routed arm's cost 2. Its break-even multiplier is 1 + 3.7 / (15 * 0.02).
+const XS = { p0: 0.02, cost: 5, ncCost: 15, routed: 2 };
 t('AC2 at the smallest band\'s break-even multiplier, at least 80% of 1,000 trials hold by 40 routed tickets', breakEvenShare(1454, XS) >= 0.8, true);
-// What the count rule costs a band whose control rate is not near zero, with identical arms: shown, as
-// the rule holds at the second non-converged ticket while the control has none yet.
-breakEvenShare(1455, { ...XS, identical: true });
+t('and with the routed arm at the control\'s rate, no more than 5% hold', breakEvenShare(1455, { ...XS, identical: true }) <= 0.05, true);
+// A band whose control rate is higher has a smaller multiplier and less power by 40 routed tickets; its
+// identical arms still hold no more than 5%.
+const MID = { p0: 0.1, cost: 10, ncCost: 30, routed: 4 };
+breakEvenShare(1456, MID);
+t('a band at a control rate of 0.1 with identical arms holds no more than 5%', breakEvenShare(1457, { ...MID, identical: true }) <= 0.05, true);
 
-breakEvenShare(1456, { p0: 0.05, cost: 5, ncCost: 15, routed: 2 });
-breakEvenShare(1457, { p0: 0.02, cost: 5, ncCost: 15, routed: 2 });
-breakEvenShare(1458, { p0: 0.02, cost: 5, ncCost: 15, routed: 2, identical: true });
-t('TEMP show the rates', 1, 0);
 process.exit(fails ? 1 : 0);
