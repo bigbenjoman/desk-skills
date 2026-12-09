@@ -460,8 +460,14 @@ import {
   untriggeredChecks,
   workflowsCache,
 } from './gate.mjs';
-import { parkJitter } from './gh-budget.mjs';
-import { ghCallPath } from './gh-calls.mjs';
+import {
+  holdWhy,
+  parkJitter,
+} from './gh-budget.mjs';
+import {
+  ghCallPath,
+  identityOf,
+} from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
@@ -7828,7 +7834,9 @@ runSteps({
     park: (a) => { q('park', a.key, a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
-      if (s) prStatusReads[a.pr] = s;
+      // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
+      if (!s) { const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
+      prStatusReads[a.pr] = s;
       return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),

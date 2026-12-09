@@ -805,11 +805,13 @@ function mergedElsewhere(r, t, reads) {
   }
   return null;
 }
+// An action unrecommended, its recommendation (or its own note) said as its note.
+const asNote = ([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]);
 // An item's actions once its PR is found merged in another repo: done first, and every other action
 // kept, its recommendation said as a note.
 const shippedFirst = (actions, e) => (!e ? actions : [
   ['done', `its PR #${e.pr} merged in ${e.repo}: done records it done here from that PR, and the tickets held behind it can start`],
-  ...actions.map(([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]))]);
+  ...actions.map(asNote)]);
 // Whether a key is a ticket in the repo's tracker, by its §4 Ticket key pattern.
 function trackerTicket(r, key) {
   const pattern = repoConfigValue(r.slug, 'ticket-pattern');
@@ -2678,9 +2680,9 @@ function cloudItems(batches) {
     const list = done.map((d) => `${d.name ?? d.key} ${d.url} on ${cloudAccountOf(d) ?? 'an account desk did not record'}${d.why ? ` (${d.why})` : ''}`).join('; ');
     return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done, fyi: true,
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
-      actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['gone', null, `already gone: ${done.length === 1 ? 'it no longer shows' : 'they no longer show'} in claude.ai/code, so gone records ${done.length === 1 ? 'it' : 'them'} archived as done does`],
-        ['not-now', 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason'],
-        ['drop', 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay']],
+      actions: [['done', null, 'once you have archived them, done records them so they are not listed again'], ['gone', null, `already gone: ${done.length === 1 ? 'it no longer shows' : 'they no longer show'} in claude.ai/code, so gone records ${done.length === 1 ? 'it' : 'them'} archived as done does`],
+        ['drop', null, 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay'],
+        ['not-now', null, 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason']],
       since: timeOf(done[done.length - 1].at) } }];
   });
 }
@@ -2879,7 +2881,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     // and the pass reads it from the PR once it is there.
     const tagged = draftHasGaps(t) ? gapLines ?? [] : personGapsIn(stuck?.why);
     if (reviewGapsHeld(t, stuck) && tagged.length && tagged.every(acceptOnly)) {
-      return { kind: 'pr', need, note, actions: [['not-now', 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK] };
+      // Only the person's own comment settles it, so no action is recommended.
+      return { kind: 'pr', need, note, actions: [...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', null, 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK,
+        ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };
     }
     if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done']);
     // Held by nothing but a person's approval: once asked for, there is nothing to do but wait for it.
@@ -2931,7 +2935,7 @@ function itemOf(r, x, reads = null, finds = reads) {
   // Held by open tickets outside the batch, held inside it or not, with its question on them open. A
   // blocker no batch holds is worked by nobody, so admitting it comes first when every such blocker is
   // the person's to queue (notAdmittable); when one is not, it is its owner's or already under way, so
-  // putting the item off comes first and admit is only offered. Answering says whether this one can
+  // nothing is recommended, admit is only offered and not-now says why. Answering says whether this one can
   // start without them.
   if (x.k === 'stuck') {
     const outside = outsideHolds(r, t), freeHolds = outside.filter((o) => !o.batch), free = freeHolds.map((o) => o.key);
@@ -2944,8 +2948,8 @@ function itemOf(r, x, reads = null, finds = reads) {
     // Put off without each blocker's Jira status, which moves in flight.
     const putOffNeed = `held by ${andList(outside.map((o) => `${o.key} (${batchWords(o)})`))}, outside this batch`;
     if (notYours.length) {
-      return shipped({ kind: 'held', need, putOffNeed, outside: outside.map((o) => o.key), actions: [['not-now', `${notYours.join('; ')}. So ${notYours.length === 1 ? 'it is' : 'they are'} not yours to queue here; not-now puts this off until a blocker moves`],
-        ['admit', null, admitWhy], ['answer', null, answerWhy]] });
+      return shipped({ kind: 'held', need, putOffNeed, outside: outside.map((o) => o.key), actions: [['admit', null, admitWhy], ['answer', null, answerWhy],
+        ['not-now', null, `${notYours.join('; ')}. So ${notYours.length === 1 ? 'it is' : 'they are'} not yours to queue here; not-now puts this off until a blocker moves`]] });
     }
     const admit = free.length ? [['admit', admitWhy]] : [];
     return shipped({ kind: 'held', need, putOffNeed, outside: outside.map((o) => o.key),
@@ -3143,7 +3147,7 @@ export function needsCount(r) {
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
   const rows = [], held = [];
   let putOff = 0;
-  const items = [], offItems = [];
+  const items = [], offItems = [], offRows = [];
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
   // counted), or listed in `into`, `listed` saying so. `dir` is the state folder it is put off in.
   const place = (s, dir, listed = () => {}, into = items) => {
@@ -3160,7 +3164,8 @@ export function needsCount(r) {
   for (const x of needsRows(r)) {
     const b = x.b ?? r;
     if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(x)) { held.push(x); continue; }
-    if (judged(b, x, register(b)).l.status === 'put_off') putOff++; else rows.push(x);
+    const j = judged(b, x, register(b));
+    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else rows.push(x);
   }
   const live = new Set(), liveNoPr = new Set();
   for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step));
@@ -3199,7 +3204,33 @@ export function needsCount(r) {
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking, fyi };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi };
+}
+
+// Every put-off needsCount counts for batch `r` but its plan-first item, which the digest reads from
+// the queue itself (digest.mjs putOffQuestions), as the digest lists them: { key, kind, need, at, by,
+// held }, `key` as desk-q's TICKET column shows it, `at` and `by` from its not-now entry, and `held`
+// the held tickets waiting behind it. Ticket rows (`offRows`) come with every kind, a parked one
+// included, marked `row`: the digest drops a row whose ticket its own put-off questions already list.
+export function putOffItems(r) {
+  const { offItems, offRows } = needsCount(r);
+  const its = (item, l, held, key) => ({ key, kind: item.kind, need: one(item.need ?? ''), at: l.entry?.at ?? null, by: l.entry?.by ?? null, held });
+  return [
+    ...offItems.filter((s) => !s.item.planFirst && !PARK_KINDS.includes(s.item.kind)).map((s) => its(s.item,
+      lookupItem(readRegister(s.dir ?? s.r.stateDir), putOffKey(s.r, s.t, s.item)), s.item.behind ?? s.behind ?? (s.r.q ? heldBehind(s.r, s.t.key) : 0), itemKey(s.t, s.item))),
+    ...offRows.map((x) => ({ ...its(x.item, x.l, heldBehind(x.r, x.t.key), x.t.key), row: true })),
+  ];
+}
+// Each batch's putOffItems, keyed by its resolved state folder, over every batch desk-q loads; a load
+// that fails lists none.
+export function putOffItemsByState(now = Date.now()) {
+  const out = new Map();
+  let repos;
+  try { repos = loadRepos(now); } catch { return out; }
+  for (const r of repos.filter((x) => !x.error && x.q)) {
+    try { out.set(resolve(r.stateDir), putOffItems(r)); } catch { /* a batch that cannot be read lists none */ }
+  }
+  return out;
 }
 
 // The batches `word` names, else every batch desk-q's home screen shows.
@@ -3347,6 +3378,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   // An ask is recorded, so its contract is what it said, and `missing` names each field it left out
   // (one recorded before the four were asked for, or by desk's own callers); any other item's is derived.
   for (const i of items) {
+    i.actions = notNowLast(i.actions);
     i.cause = causeOf(i);
     i.contract = contractOf(i);
     if (i.kind === 'ask') i.contract.missing = checkItem(i).missing ?? [];
@@ -3361,6 +3393,11 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
   return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
 }
+
+// An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
+// note, and nothing is recommended in its place.
+export const notNowLast = (actions = []) => [...actions.filter(([a]) => a !== 'not-now'),
+  ...actions.filter(([a]) => a === 'not-now').map(asNote)];
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
 const runLine = (r) => {
