@@ -133,16 +133,20 @@ export function transcriptSources(text) {
 
 // Whether `file` is committed in its git repository holding the keys `prefixes` names: a regular file
 // whose bytes now equal its blob at HEAD, and that blob holds each of those keys, so a file edited back
-// after the key was read is not taken for committed. The path is the worker's own, so git only reads:
-// `cat-file blob` runs no filter, textconv or hook a worker's repo config could set, and fsmonitor is
-// off. A file gone, a symlink, untracked, changed since its last commit or outside a repo is not.
-const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null'];
+// after the key was read is not taken for committed. The path and its repo's config are the worker's, so
+// git only reads, and runs nothing that config could name: `cat-file blob` runs no filter or textconv,
+// fsmonitor and hooks are off, and no transport may start (GIT_ALLOW_PROTOCOL, which a repo's
+// protocol.*.allow cannot widen), so a partial clone's lazy fetch of a missing blob fails rather than
+// run its remote's uploadpack or sshCommand. A file gone, a symlink, untracked, changed since its last
+// commit or outside a repo is not.
+const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never'];
+const GIT_READ_ENV = { GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
 export function committedFile(file, prefixes = []) {
   if (typeof file !== 'string' || !file.startsWith('/')) return false;
   try {
     if (!lstatSync(file).isFile()) return false;
     const head = spawnSync('git', [...GIT_READ, '-C', dirname(file), 'cat-file', 'blob', `HEAD:./${basename(file)}`],
-      { timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+      { timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
     if (head.status !== 0 || !head.stdout?.length || !head.stdout.equals(readFileSync(file))) return false;
     const held = keyPrefixesIn(head.stdout.toString('utf8'));
     return prefixes.every((p) => held.includes(p));

@@ -255,6 +255,25 @@ try { readFileSync(join(state, 'PWNED')); } catch { pwned = false; }
 t('DS-1431 committedFile runs none of a repo\'s filter, textconv or fsmonitor commands',
   [committedFile(join(evil, 'k.pem'), ['private key']), (() => { try { readFileSync(join(state, 'PWNED')); return true; } catch { return false; } })(), pwned],
   [true, false, false]);
+// Nor a partial clone's lazy fetch of a missing blob, which would run its remote's uploadpack.
+const lazy = join(state, 'lazy');
+mkdirSync(lazy, { recursive: true });
+const gl = (...a) => execFileSync('git', ['-C', lazy, ...a], { stdio: 'pipe' }).toString().trim();
+gl('init', '-q');
+writeFileSync(join(lazy, 'k.pem'), `${pem(bigBody)}\n`);
+gl('add', 'k.pem');
+gl('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'k');
+const blob = gl('rev-parse', 'HEAD:k.pem');
+execFileSync('rm', ['-f', join(lazy, '.git', 'objects', blob.slice(0, 2), blob.slice(2))]);
+gl('config', 'core.repositoryformatversion', '1');
+gl('config', 'extensions.partialClone', 'origin');
+gl('config', 'remote.origin.promisor', 'true');
+gl('config', 'remote.origin.url', `file://${join(state, 'nowhere')}`);
+gl('config', 'remote.origin.uploadpack', `touch ${join(state, 'PWNED_LAZY')}; false`);
+gl('config', 'protocol.file.allow', 'always');
+t('DS-1431 committedFile starts no lazy fetch, so a promisor remote\'s uploadpack never runs',
+  [committedFile(join(lazy, 'k.pem'), ['private key']), (() => { try { readFileSync(join(state, 'PWNED_LAZY')); return true; } catch { return false; } })()],
+  [false, false]);
 // A file committed without the key, the key read from it, then the file put back: not committed.
 writeFileSync(join(repo, 'restored.pem'), 'no key here\n');
 g('add', 'restored.pem');
