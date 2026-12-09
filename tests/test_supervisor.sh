@@ -1398,6 +1398,28 @@ config yes yes
   [ "$FAIL" -eq "$f0" ]
 ) || FAIL=$((FAIL + 1))
 
+# ---- DS-1463 AC3/AC4: a tick runs graduation's daily run, logs it, and puts each flip PR it opened in the
+# decision log, which the check-in digest lists. A fake graduation.mjs stands in for the daily run.
+rm -f "$T/bin/graduation.mjs"
+cat > "$T/bin/graduation.mjs" <<EOF
+import { existsSync, appendFileSync } from 'node:fs';
+export const dailyDone = () => existsSync('$T/grad.done');
+if (process.argv[2] === 'daily') {
+  appendFileSync('$T/grad.calls', process.argv.slice(2).join(' ') + '\\n');
+  console.log(JSON.stringify({ ran: true, day: '2026-12-08', channel: 'early', lines: ['1 new setting on here: job-tokens', 'GRADUATE job-tokens: opened https://github.com/acme/desk-skills/pull/42'],
+    opened: [{ name: 'job-tokens', url: 'https://github.com/acme/desk-skills/pull/42', since: '2026-12-01', days: 7 }] }));
+}
+EOF
+queue true '{}' '{}' g1; verdict "$NOTHING"
+out=$(tick)
+check "DS-1463 AC3: a tick runs graduation's daily run" '[ "$(cat "$T/grad.calls" 2>/dev/null)" = "daily --json" ]'
+GS="$DESK_AUTOPILOT_STATE"
+check "DS-1463 AC3: and logs its lines in the standing batch's log" 'grep -q "graduation:" "$GS/supervisor.log" && grep -q "GRADUATE job-tokens: opened https://github.com/acme/desk-skills/pull/42" "$GS/supervisor.log"'
+check "DS-1463 AC4: the flip PR it opened is a taken call in the decision log, with its PR" 'grep -q "\"pr\":\"https://github.com/acme/desk-skills/pull/42\"" "$GS/decisions.jsonl" && grep -q "\"source\":\"graduation\"" "$GS/decisions.jsonl"'
+touch "$T/grad.done"; out=$(tick)
+check "DS-1463 AC3: once the day's run has gone, a tick does not run it again" '[ "$(count "$T/grad.calls")" = 1 ]'
+rm -f "$T/bin/graduation.mjs"
+
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"
 echo "$PASS checks passed, $FAIL failed"

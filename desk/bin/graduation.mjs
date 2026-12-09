@@ -7,14 +7,21 @@
 // Each early machine records, in <desk home>/behaviour-on.json, the day each new setting first read on
 // there and the day it last did:
 //   { "host": "<hostname>", "settings": { "<setting>": { "since": "YYYY-MM-DD", "last": "YYYY-MM-DD" } } }
-// A setting read off, or a machine off the early channel, loses its entry. /desk-update runs `check` on
-// the machine, which records first.
+// A setting read off, or a machine off the early channel, loses its entry. Every configured repo's
+// supervisor tick runs `daily`, which acts once a local day per computer (whichever repo's tick comes
+// first, under a machine-wide lock): it records, and on an early machine opens the flip PR of each
+// setting due, from desk's own checkout (install.sh's source-checkout) to its origin. The tick logs each
+// PR opened in the decision log, so the check-in digest lists it. /desk-update's `check` records too.
 //
 //   node graduation.mjs record                        record what each new setting reads here today
 //   node graduation.mjs check --repo <owner/name> [--json]
 //                                                     record, then list each setting due (GRADUATE) and
 //                                                     each one on here but not yet due (HELD); exit 3
 //                                                     when the serious issues cannot be read
+//   node graduation.mjs daily [--json] [--root <checkout>] [--repo <owner/name>] [--day YYYY-MM-DD]
+//                                                     once a day per computer: record, then open each due
+//                                                     flip; --root and --repo default to desk's own
+//                                                     checkout and its origin, --day to today
 //   node graduation.mjs open <setting> --root <desk-skills checkout> --repo <owner/name> [--dry-run]
 //                                                     the flip committed on feat/graduate-<setting>, cut
 //                                                     from origin/main in a worktree of its own; then,
@@ -26,8 +33,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BEHAVIOURS, registryProblems } from './behaviours.mjs';
 import { CHANGELOG_PATH, LABEL, REGISTRY_PATH, rowsOf } from './behaviour-change.mjs';
-import { deskHome, machineBehaviour, releaseChannel } from './desk-env.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
+import { deskHome, machineBehaviour, releaseChannel, sourceCheckout } from './desk-env.mjs';
+import { tryLockFile, unlockFile, writeJsonAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
 
 export const GRADUATE_DAYS = 7;
@@ -215,12 +222,66 @@ export function recordToday({ file = onRecordFile(), day = localDay() } = {}) {
   return next;
 }
 
+// ---- the daily run
+export const dailyFile = () => join(deskHome(), 'graduation-daily.json');
+const dailyLock = () => join(deskHome(), 'graduation-daily.lock');
+// Whether this computer's daily run has gone on `day`.
+export function dailyDone(day = localDay(), file = dailyFile()) {
+  try { return JSON.parse(readFileSync(file, 'utf8'))?.day === day; } catch { return false; }
+}
+// The owner/name a checkout's origin names on GitHub, or null.
+export function originRepo(root) {
+  try { return /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(git(root, ['remote', 'get-url', 'origin']).trim())?.[1] ?? null; } catch { return null; }
+}
+
+// One day's graduation on this computer: record what each new setting reads, then, on an early machine,
+// open the flip PR of each one due. -> { day, channel, lines, opened: [{ name, url, since, days }] }
+export async function daily({ day = localDay(), root = sourceCheckout(), repo = null, file = onRecordFile(), gh = 'gh' } = {}) {
+  const record = recordToday({ file, day });
+  const channel = releaseChannel().channel;
+  const out = { day, channel, lines: [], opened: [] };
+  const say = (l) => out.lines.push(l);
+  if (channel !== 'early') { say('this computer is not on the early channel, so it records nothing and nothing graduates from it'); return out; }
+  const on = Object.keys(record.settings);
+  say(`${on.length} new setting${on.length === 1 ? '' : 's'} on here: ${on.join(', ') || 'none'}`);
+  if (!on.length) return out;
+  if (!root || !existsSync(root)) { say('no desk-skills checkout is recorded (install.sh source-checkout), so no flip PR is opened'); return out; }
+  const to = repo ?? originRepo(root);
+  if (!to) { say(`${root}'s origin is not a GitHub repo, so no flip PR is opened`); return out; }
+  const s = seriousIssues(to, gh);
+  if (s.error) { say(`the serious issues of ${to} could not be read (${s.error}), so nothing graduates today`); return out; }
+  const g = graduation(record, s.issues, { day });
+  for (const h of g.held) say(`HELD ${h.name}: ${h.why}`);
+  for (const d of g.due) {
+    try {
+      const r = await openFlip(d.name, { root, repo: to, day, record, issues: s.issues, gh });
+      for (const l of r.lines) say(`GRADUATE ${d.name}: ${l}`);
+      const url = r.code === 0 ? r.lines.find((l) => l.startsWith('opened '))?.slice('opened '.length) : null;
+      if (url) out.opened.push({ name: d.name, url, since: d.since, days: d.days });
+    } catch (e) { say(`GRADUATE ${d.name}: the flip PR could not be opened: ${String(e.stderr || e.message).trim().split('\n').at(-1)}`); }
+  }
+  return out;
+}
+
+// `daily` once a day per computer, under a machine-wide lock: -> { ran, ...daily } or { ran: false, lines }.
+export async function dailyOnce(opts = {}) {
+  const day = opts.day ?? localDay();
+  if (dailyDone(day)) return { ran: false, lines: [`graduation already ran here on ${day}`] };
+  if (tryLockFile(dailyLock()) !== true) return { ran: false, lines: ['another graduation run holds the lock'] };
+  try {
+    if (dailyDone(day)) return { ran: false, lines: [`graduation already ran here on ${day}`] };
+    const r = await daily({ ...opts, day });
+    writeJsonAtomic(dailyFile(), { day, at: new Date().toISOString() });
+    return { ran: true, ...r };
+  } finally { unlockFile(dailyLock()); }
+}
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 if (isMain) {
   const argv = process.argv.slice(2);
-  const usage = () => { console.error('usage: graduation.mjs record | check --repo <owner/name> [--json] | open <setting> --root <checkout> --repo <owner/name> [--dry-run]'); process.exit(2); };
+  const usage = () => { console.error('usage: graduation.mjs record | daily [--json] [--root <checkout>] [--repo <owner/name>] [--day YYYY-MM-DD] | check --repo <owner/name> [--json] | open <setting> --root <checkout> --repo <owner/name> [--dry-run]'); process.exit(2); };
   const flag = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] ?? null : null; };
   const day = localDay();
   const [cmd, name] = argv;
@@ -229,6 +290,13 @@ if (isMain) {
     const n = Object.keys(r.settings).length;
     console.log(releaseChannel().channel !== 'early' ? 'this computer is not on the early channel, so it records nothing for graduation'
       : `${n} new setting${n === 1 ? '' : 's'} on here: ${Object.keys(r.settings).join(', ') || 'none'}`);
+  } else if (cmd === 'daily') {
+    const at = flag('--day') ?? day;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(at)) usage();
+    try {
+      const r = await dailyOnce({ day: at, ...(flag('--root') ? { root: flag('--root') } : {}), repo: flag('--repo') });
+      console.log(argv.includes('--json') ? JSON.stringify(r) : r.lines.join('\n'));
+    } catch (e) { console.error(`graduation: ${String(e.stderr || e.message).trim()}`); process.exit(1); }
   } else if (cmd === 'check') {
     const repo = flag('--repo');
     if (!repo) usage();
