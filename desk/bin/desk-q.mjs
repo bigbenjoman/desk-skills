@@ -149,6 +149,7 @@ import {
   loadOrRefuse,
   logPath,
   loginLabel,
+  macosWaitLines,
   needsList,
   needsText,
   needsYouEnv,
@@ -671,13 +672,15 @@ export function interactive({
     });
   }
 
-  // While desk is installed at another release than this desk-q's, every screen says so under its summary
-  // lines: before the head's first blank line, else at its end. Read on every build, so within one refresh.
+  // While desk is installed at another release than this desk-q's, or has waited on macOS behind main past
+  // MACOS_WAIT_NOTICE_MS, every screen says so under its summary lines: before the head's first blank
+  // line, else at its end. Read on every build, so within one refresh.
   function withRelease(s) {
     try { newer = newerRelease(started); } catch { newer = null; }
-    if (!newer) return s;
+    const wait = macosWaitLines({ width: width() });
+    if (!newer && !wait.length) return s;
     const head = [...s.head], at = head.indexOf('');
-    head.splice(at < 0 ? head.length : at, 0, ...staleReleaseLines(newer, { width: width() }));
+    head.splice(at < 0 ? head.length : at, 0, ...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...wait);
     return { ...s, head };
   }
 
@@ -1728,8 +1731,10 @@ if (isMain && process.argv[2] === 'rollback') {
       process.on('SIGHUP', () => ui.finish(129));
     } else {
       // Plain text says the same first, while this desk-q's release is not the installed one.
-      const newer = ['--json', '--help'].some((f) => argv.includes(f)) ? null : newerRelease(startedRelease());
-      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), run(argv)].join('\n'));
+      const notes = !['--json', '--help'].some((f) => argv.includes(f));
+      const newer = notes ? newerRelease(startedRelease()) : null;
+      const wait = notes ? macosWaitLines() : [];
+      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), run(argv)].join('\n'));
     }
   } catch (e) { console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1); }
 }

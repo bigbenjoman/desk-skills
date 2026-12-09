@@ -78,9 +78,10 @@ const POST_MERGE_REVERT_HARD = Object.freeze({ ...POST_MERGE_REVERT, hard: true 
 // A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
 export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
-// The codex lever's dead seats: a desk-codex review call that timed out (exit 124) or found no Codex
-// login to take it (75). More than `rate` of the last `calls` such calls on on-arm tickets trips it.
-const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124 or 75)' });
+// The codex lever's dead seats: a desk-codex review call that timed out (exit 124), found no Codex
+// login to take it (75) or ran a model other than the one config §3b Codex review names (77). More than
+// `rate` of the last `calls` such calls on on-arm tickets trips it.
+const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75, 77]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124, 75 or 77)' });
 const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when: `a start on an on-arm ticket records ${step} exiting non-zero` });
 
 // The models each model lever tries against its baseline.
@@ -137,9 +138,17 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/failure-class.mjs')],
     preconditions: [],
   },
+  // The review's Codex calls through desk-codex, on the model config §3b Codex review names for each role.
+  // Its own guardrails watch the Codex seat itself, against the off arm's Codex seat: what it finds and
+  // confirms per run, and the share of a review's confirmed findings that only it raised. Either falling
+  // past its margin is worse.
   codex: {
     layer: 'quality-risk', trialled: true,
-    mechanism: metric('codex seats died per review', null),
+    mechanism: metric('codex seats died per review', 0.2),
+    guardrails: {
+      'codex-p0-p1': { metric: 'confirmed P0 and P1 findings per Codex run', margin: { min_rate_ratio: 0.8 } },
+      'codex-unique-share': { metric: 'the Codex seat\'s share of confirmed findings only it raised', margin: { min_rate_ratio: 0.8 } },
+    },
     trips: [POST_MERGE_REVERT, ownStepError('desk-codex'), CODEX_DEAD_SEATS, AUDIT_P0],
     code: [code('desk/bin/desk-codex.mjs')],
     preconditions: [],
@@ -209,7 +218,8 @@ export const ENTRIES = Object.freeze({
   },
   // What a worker start loads of desk's own text: `config` tells a session resumed at a stage to read
   // its stage's file and the whole Stage 3 file; `diet` its stage's file and the Stage 3 command-forms
-  // file alone. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
+  // file alone, and starts a fix or review try (AUTOPILOT_TASK) with the Stage 4 section alone of the
+  // stage sections, where `config` inlines every one. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
   'start-text': {
     layer: 'low-risk', trialled: true, values: ['config', 'diet'], baseline: 'config',
     mechanism: metric('desk text bytes loaded per start', 0.1),
@@ -275,6 +285,8 @@ export const REASON_CODES = Object.freeze({
   guardrail_post_merge: 'post-merge reverts or red main rose past their margin',
   guardrail_parked_hours: 'parked hours per ticket rose past their margin',
   guardrail_interruptions: 'interruptions per ticket rose past their margin',
+  guardrail_codex_p0_p1: 'confirmed P0 and P1 findings per Codex run fell past their margin',
+  guardrail_codex_unique_share: 'the Codex seat\'s share of findings only it raised fell past its margin',
   ben_override: 'Ben set it by hand',
   freeze: 'trials were frozen',
   thaw: 'trials were thawed',
@@ -343,7 +355,10 @@ function valuesOf(name, e) {
 }
 
 // The shared guardrails, with a lever's own beside them: each a metric and a rate-ratio margin, under a
-// key the shared ones do not use.
+// key the shared ones do not use. The margin is `max_rate_ratio` (above 0) where more is worse, or
+// `min_rate_ratio` (between 0 and 1) where less is worse, never both.
+const ratioMargin = (m) => (m && 'max_rate_ratio' in m) !== (m && 'min_rate_ratio' in m)
+  && ('max_rate_ratio' in m ? m.max_rate_ratio > 0 : m.min_rate_ratio > 0 && m.min_rate_ratio < 1);
 function ownGuardrails(name, e) {
   const shared = e.stage === 7 ? Object.freeze({ ...GUARDRAILS, redo: REDO_GUARDRAIL }) : GUARDRAILS;
   if (!('guardrails' in e)) return shared;
@@ -352,7 +367,7 @@ function ownGuardrails(name, e) {
   if (!own || typeof own !== 'object' || Array.isArray(own) || !Object.keys(own).length) throw bad('has "guardrails" that are not an object of its own guardrails');
   for (const [k, g] of Object.entries(own)) {
     if (Object.hasOwn(shared, k)) throw bad(`has guardrail "${k}", which is a shared one`);
-    if (!g?.metric || !(g.margin?.max_rate_ratio > 0)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
+    if (!g?.metric || !ratioMargin(g.margin)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
   }
   return Object.freeze({ ...shared, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
 }
