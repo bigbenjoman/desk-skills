@@ -28,7 +28,8 @@
 //
 // Each PR is checked out from --repo at its head in a worktree of its own. A Claude or endpoint seat runs
 // `claude -p` there with its Phase 3 prompt (skills/desk-review/references/phase-3-find.md), the --agents
-// file (worker-agents.mjs) passed to the session and the seat named with --agent, read-only tools and
+// file (worker-agents.mjs, each entry without its own model, so --model decides) passed to the session
+// and the seat named with --agent, read-only tools and
 // git's read commands alone. A finding matches a known one at P0 or P1 in the same file within
 // LINE_SLACK lines. Every other P0 or P1 finding goes to one refuter call (Phase 4: Ada, on
 // --refuter-model); those it does not reject are the seat's false positives.
@@ -139,7 +140,8 @@ export function loadEvalFile(file) {
     }
     if (p.slice === 'misses' && !p.known.length) throw new Error(`PR ${p.id}: a misses PR needs the finding its review missed`);
   }
-  return { rule, prs, seed: data.seed == null ? null : String(data.seed) };
+  for (const k of ['house_asks', 'learned_checks']) if (data[k] != null && typeof data[k] !== 'string') throw new Error(`eval file ${file}: ${k} must be text`);
+  return { rule, prs, seed: data.seed == null ? null : String(data.seed), asks: data.house_asks ?? null, learned: data.learned_checks ?? null };
 }
 
 // The PRs a run replays, in order: as many clean PRs as PRs with a known finding (at most `sample` of
@@ -177,16 +179,23 @@ evidence: <file:line citations from the actual code>
 suggested_fix: <specific change, or "none">`;
 
 // A seat's Phase 3 prompt for one PR (SKILL.md *Every seat's prompt*, round 1). `codex` adds the cold
-// finder's brief paragraph.
-export function seatPrompt({ pr, files, bar, phase3, codex = false }) {
-  const tracing = quoted(phase3, '**Tracing a server-set value.**');
-  const cold = codex ? quoted(phase3, '### The codex cold finder') : null;
+// finder's brief paragraph. `<TIP>` in the quoted paragraphs is the reviewed revision, HEAD in the
+// seat's worktree, as in the diff command. `asks` and `learned` are the eval file's house asks and
+// learned checks, carried verbatim after the bar as Phase 3 carries them.
+export const atTip = (text) => (text == null ? null : text.replaceAll('<TIP>', 'HEAD'));
+export function seatPrompt({ pr, files, bar, phase3, codex = false, asks = null, learned = null }) {
+  const tracing = atTip(quoted(phase3, '**Tracing a server-set value.**'));
+  const cold = codex ? atTip(quoted(phase3, '### The codex cold finder')) : null;
   return [
     'You are a finder in a desk-review of the checkout you are in. Read-only: no Edit, no Write, no git state changes; describe fixes in prose only.',
-    '', '## The review bar', '', bar.trim(), '', 'The bar\'s definitions win, and the FINDING block below is the output format. Never P3.',
+    '', '## The review bar', '', bar.trim(),
+    '', '## What review here consistently asks for', '', asks?.trim() || 'none',
+    ...(learned?.trim() ? ['', '## Learned checks', '', learned.trim()] : []),
+    '', 'The bar\'s definitions win, and the FINDING block below is the output format. Never P3.',
     '', '## The diff', '', `Run \`git diff ${pr.base}...HEAD\` yourself. Never ask for the diff to be pasted.`,
     '', '## Changed files', '', ...files.map((f) => `- ${f}`),
-    '', '## Intent', '', pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No author-written description.',
+    '', '## Intent', '', pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No title.',
+    '', pr.description?.trim() ? pr.description.trim() : 'No author-written description.',
     '', 'Round 1.', '',
     'Every behavioural claim needs a file:line in real code at HEAD; a finding about removed code cites the head line where it was. NO FINDINGS is the expected result for most changes.',
     '', FORMAT, '', 'End your answer, after the blocks or NO FINDINGS, with one line `FILES READ: <path>, <path>, …`.',
@@ -198,7 +207,8 @@ export function seatPrompt({ pr, files, bar, phase3, codex = false }) {
 export function refutePrompt(findings) {
   return ['Refute each code-review finding below by reading the code in this checkout. Read-only: change nothing.',
     'When genuinely uncertain, reject. Answer for every id with one line `VERDICT <id>: CONFIRMED | REJECTED`, then a `proof:` or `counter:` line.', '',
-    ...findings.map((f, i) => `${i + 1}. ${f.severity} ${f.file}:${f.line}: ${f.title}`)].join('\n');
+    ...findings.map((f, i) => [`${i + 1}. ${f.severity} ${f.file}:${f.line}: ${f.title}`,
+      ...(f.detail ? [`   mechanism: ${f.detail}`] : []), ...(f.evidence ? [`   evidence: ${f.evidence}`] : [])].join('\n'))].join('\n');
 }
 
 // ---- reading answers -----------------------------------------------------------------------------
@@ -211,7 +221,7 @@ export function parseFindings(reply) {
   return blocks.map((b) => {
     const field = (k) => new RegExp(`^\\s*${k}:\\s*(.*)$`, 'm').exec(b)?.[1].trim() ?? '';
     const at = /^(.+?):(\d+)/.exec(field('file').replace(/`/g, ''));
-    return { severity: field('severity').toUpperCase(), file: at ? at[1] : field('file'), line: at ? Number(at[2]) : null, title: field('title') };
+    return { severity: field('severity').toUpperCase(), file: at ? at[1] : field('file'), line: at ? Number(at[2]) : null, title: field('title'), detail: field('detail'), evidence: field('evidence') };
   });
 }
 
@@ -229,6 +239,13 @@ export function matchFindings(findings, known) {
   const hits = known.filter((k) => severe.some((f) => near(f, k))).map((k) => k.id);
   const extra = severe.filter((f) => !known.some((k) => near(f, k)));
   return { hits, extra };
+}
+
+// Whether a finding's file:line exists in the checkout at head (Phase 4's anchor check).
+export function anchored(wt, f) {
+  const path = resolve(wt, f.file ?? '');
+  if (!f.file || f.line == null || !path.startsWith(`${resolve(wt)}/`)) return false;
+  try { return readFileSync(path, 'utf8').split('\n').length >= f.line; } catch { return false; }
 }
 
 // ---- scoring -------------------------------------------------------------------------------------
@@ -331,7 +348,7 @@ export function renderReport(run) {
   }
   const notFinished = labels.flatMap((l) => Object.entries(results[l]).filter(([, r]) => r.status !== 'ok').map(([id, r]) => `- ${l} on ${id}: ${r.status}${r.why ? `: ${cell(r.why)}` : ''}`));
   out.push('## Runs not finished', '', ...(notFinished.length ? notFinished : ['None.']), '');
-  out.push(`A finding matches a known one at P0 or P1 in the same file within ${LINE_SLACK} lines. Every other P0 or P1 finding went to one refuter call; those it did not reject (confirmed or unrefuted) are false positives. Intervals are 95% Wilson intervals.`);
+  out.push(`A finding matches a known one at P0 or P1 in the same file within ${LINE_SLACK} lines. Every other P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. Those the refuter did not reject (confirmed or unrefuted) are false positives. Intervals are 95% Wilson intervals.`);
   return { text: `${out.join('\n')}\n`, verdicts, unique: uniq };
 }
 
@@ -392,7 +409,8 @@ export function runFinderEval(o, log = () => {}) {
   const gone = missing.filter((m) => need.some((n) => m.startsWith(`${n} `)));
   if (gone.length) throw new Error(`refusing to start: review agent missing: ${gone.join('; ')}`);
   const agentsFile = join(out, 'agents.json');
-  writeFileSync(agentsFile, `${JSON.stringify(Object.fromEntries(need.map((n) => [n, agents[n]])), null, 2)}\n`);
+  // Each entry without its agent file's own model, so the seat runs on the --model it is given.
+  writeFileSync(agentsFile, `${JSON.stringify(Object.fromEntries(need.map((n) => { const { model, ...a } = agents[n]; return [n, a]; })), null, 2)}\n`);
   // Every endpoint seat's provider entry and key, before any run.
   const seats = o.seats.map((s) => {
     if (s.kind !== 'endpoint') return s;
@@ -425,7 +443,7 @@ export function runFinderEval(o, log = () => {}) {
       for (const s of seats) {
         const dir = join(out, 'work', pr.id, s.label.replace(/[^A-Za-z0-9._-]/g, '-'));
         mkdirSync(dir, { recursive: true });
-        const prompt = seatPrompt({ pr, files, bar, phase3, codex: s.kind === 'codex' });
+        const prompt = seatPrompt({ pr, files, bar, phase3, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned });
         let r;
         if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
         else if (!fits()) r = { status: 'not run', why: `the $${total} whole-run budget cannot fit it at its $${budget} cap ($${spent.toFixed(2)} spent)` };
@@ -438,14 +456,17 @@ export function runFinderEval(o, log = () => {}) {
         const findings = parseFindings(r.reply);
         if (!findings) { results[s.label][pr.id] = { status: 'failed', why: 'answered with neither FINDING blocks nor NO FINDINGS', at: r.at }; continue; }
         const m = matchFindings(findings, pr.known);
-        if (m.extra.length) {
+        // Phase 4's anchor check: a finding citing no line at head reaches no refuter.
+        for (const f of m.extra) if (!anchored(wt, f)) f.verdict = 'REJECTED';
+        const toRefute = m.extra.filter((f) => !f.verdict);
+        if (toRefute.length) {
           if (!fits()) { results[s.label][pr.id] = { status: 'not run', why: `its refutation: the $${total} whole-run budget cannot fit it ($${spent.toFixed(2)} spent)`, at: r.at }; continue; }
-          log(`refute ${pr.id} (${s.label}): ${m.extra.length} finding(s)`);
-          const ref = claudeCall({ prompt: refutePrompt(m.extra), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'refute' });
+          log(`refute ${pr.id} (${s.label}): ${toRefute.length} finding(s)`);
+          const ref = claudeCall({ prompt: refutePrompt(toRefute), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'refute' });
           charge(ref);
           if (ref.status === 'not run') { results[s.label][pr.id] = { ...ref, why: `its refutation: ${ref.why}`, at: r.at }; continue; }
-          const v = ref.status === 'ok' ? parseVerdicts(ref.reply, m.extra.length) : m.extra.map(() => 'UNREFUTED');
-          m.extra.forEach((f, i) => { f.verdict = v[i]; });
+          const v = ref.status === 'ok' ? parseVerdicts(ref.reply, toRefute.length) : toRefute.map(() => 'UNREFUTED');
+          toRefute.forEach((f, i) => { f.verdict = v[i]; });
         }
         results[s.label][pr.id] = { status: 'ok', at: r.at, findings, hits: m.hits, extra: m.extra };
       }

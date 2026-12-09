@@ -206,7 +206,7 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   const base = g('rev-parse', 'HEAD');
   const head = (name) => { g('checkout', '-q', '--detach', base); writeFileSync(join(repo, `${name}.js`), `${name}\n`); g('add', '-A'); g('commit', '-q', '-m', name); return g('rev-parse', 'HEAD'); };
   const prs = [
-    { id: 'f1', title: 'flag one', base, head: head('f1'), known: [{ id: 'K1', severity: 'P1', file: 'a.js', line: 12 }] },
+    { id: 'f1', title: 'flag one', description: 'DESC-F1 the author wrote this', base, head: head('f1'), known: [{ id: 'K1', severity: 'P1', file: 'a.js', line: 12 }] },
     { id: 'f2', title: 'flag two', base, head: head('f2'), known: [{ id: 'K2', severity: 'P0', file: 'b.js', line: 5 }] },
     { id: 'c1', title: 'clean one', base, head: head('c1'), known: [] },
     { id: 'c2', title: 'clean two NADIA-OVER-BUDGET', base, head: head('c2'), known: [] },
@@ -214,7 +214,7 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   ];
   const RULE = { min_recall: 0.5, max_false_positive_share: 0.2 };
   const evalFile = (name, data) => { const f = join(F, `${name}.json`); writeFileSync(f, JSON.stringify(data)); return f; };
-  const EVAL = evalFile('replay', { pass_rule: RULE, prs });
+  const EVAL = evalFile('replay', { pass_rule: RULE, house_asks: 'ASK-1 check the money', prs });
 
   // The seats' agent files, from this repo's agents/, in a scratch HOME.
   const home = join(F, 'home');
@@ -236,9 +236,9 @@ const F = ${JSON.stringify(FIND.toString())};
 const find = eval(F);
 const title = (/^## Intent\\n\\n(.*)$/m.exec(prompt) || [])[1] || '';
 let reply = 'NO FINDINGS';
-if (agent === 'ada-devils-advocate') reply = prompt.includes('x.js') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
-else if (agent === 'lena-code-reviewer' && endpoint) reply = title.startsWith('flag one') ? find('P1', 'a.js:11', 'k1') : title.startsWith('flag two') ? find('P0', 'b.js:5', 'k2') : title.startsWith('clean one') ? find('P2', 'z.js:1', 'nit') : 'NO FINDINGS';
-else if (agent === 'lena-code-reviewer') reply = title.startsWith('flag one') ? find('P1', 'a.js:12', 'k1') : title.startsWith('clean one') ? find('P1', 'x.js:1', 'spurious') : title.startsWith('missed one') ? find('P1', 'c.js:4', 'k3') : 'NO FINDINGS';
+if (agent === 'ada-devils-advocate') reply = prompt.includes('spurious-lena') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
+else if (agent === 'lena-code-reviewer' && endpoint) reply = title.startsWith('flag one') ? find('P1', 'a.js:11', 'k1') : title.startsWith('flag two') ? find('P0', 'b.js:5', 'k2') : title.startsWith('clean one') ? find('P1', 'gone.js:3', 'not at head') : 'NO FINDINGS';
+else if (agent === 'lena-code-reviewer') reply = title.startsWith('flag one') ? find('P1', 'a.js:12', 'k1') : title.startsWith('clean one') ? find('P1', 'a.js:1', 'spurious-lena') : title.startsWith('missed one') ? find('P1', 'c.js:4', 'k3') : 'NO FINDINGS';
 else if (agent === 'nadia-security-auditor') {
   if (title.includes('NADIA-OVER-BUDGET')) { console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, result: '', total_cost_usd: 0.5 })); process.exit(1); }
   reply = title.startsWith('flag two') ? find('P0', 'b.js:6', 'k2') : 'NO FINDINGS';
@@ -254,7 +254,7 @@ const brief = fs.readFileSync(/brief in (\\S+) and/.exec(prompt)[1], 'utf8');
 fs.appendFileSync(process.env.CODEX_LOG, JSON.stringify({ args: a, brief }) + '\\n');
 const find = eval(${JSON.stringify(FIND.toString())});
 const title = (/^## Intent\\n\\n(.*)$/m.exec(brief) || [])[1] || '';
-fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1') : title.startsWith('clean two') ? find('P1', 'y.js:2', 'codex spurious') : 'NO FINDINGS');
+fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1') : title.startsWith('clean two') ? find('P1', 'c2.js:1', 'codex spurious') : 'NO FINDINGS');
 `);
   for (const b of ['claude', 'codex']) chmodSync(join(fbin, b), 0o755);
   const cfg = join(F, 'config.md');
@@ -312,6 +312,11 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 AC1 each is given the agents file and runs as its seat', seatCalls.every((c) => existsSync(c.args[c.args.indexOf('--agents') + 1]) && JSON.parse(readFileSync(c.args[c.args.indexOf('--agents') + 1], 'utf8'))[c.args[c.args.indexOf('--agent') + 1]]?.prompt), true);
   const p1 = seatCalls[0].args[seatCalls[0].args.indexOf('-p') + 1];
   tj('DS-1455 AC1 the prompt is Phase 3\'s: the diff command, the FINDING format, the server-set paragraph', [p1.includes(`git diff ${base}...HEAD`), p1.includes('severity: P0 | P1 | P2 | PREMISE'), p1.includes('Where the diff branches on a value an API or server state sets')], [true, true, true]);
+  t('DS-1455 AC1 the server-set paragraph searches the reviewed head, not a literal <TIP>', [p1.includes('<TIP>'), /field>" HEAD`/.test(p1)].join(), 'false,true');
+  const agentsJson = JSON.parse(readFileSync(seatCalls[0].args[seatCalls[0].args.indexOf('--agents') + 1], 'utf8'));
+  t('DS-1455 AC1 the agents file carries no model of its own, so --model decides', Object.values(agentsJson).some((a) => 'model' in a), false);
+  t('DS-1455 AC1 the intent carries the PR description, and the house asks follow the bar', [seatCalls.filter((c) => titleOf(c) === 'flag one').every((c) => c.args[c.args.indexOf('-p') + 1].includes('DESC-F1 the author wrote this')), p1.includes('## What review here consistently asks for\n\nASK-1 check the money')].join(), 'true,true');
+  t('DS-1455 AC1 the codex brief has no literal <TIP> either', read(clog).some((c) => c.brief.includes('<TIP>')), false);
   t('DS-1455 AC1 the seat is read-only, with git\'s read commands alone', seatCalls.every((c) => c.args[c.args.indexOf('--allowedTools') + 1] === 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)'), true);
   t('DS-1455 AC1 the worktrees are removed after the run', g('worktree', 'list').split('\n').length, 1);
   // AC2, AC4
@@ -336,8 +341,11 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 AC10 and its seat gets no result against the rule', /^\| nadia-security-auditor@sonnet:high \| .*\| \*\*no result\*\*: 1 of 4 runs did not finish \|$/.test(rl.find((l) => l.startsWith('| nadia-security-auditor@sonnet:high | 1/')) ?? ''), true);
   // AC3
   const uniq = rep.slice(rep.indexOf('## Unique finds'), rep.indexOf('## Misses slice'));
-  t('DS-1455 AC3 a confirmed finding no other seat raised is listed under its seat', /### lena-code-reviewer@opus:high\n\n- c1: P1 x\.js:1 spurious \(confirmed\)/.test(uniq), true);
-  t('DS-1455 AC3 a refuted finding is not', uniq.includes('y.js'), false);
+  t('DS-1455 AC3 a confirmed finding no other seat raised is listed under its seat', /### lena-code-reviewer@opus:high\n\n- c1: P1 a\.js:1 spurious-lena \(confirmed\)/.test(uniq), true);
+  t('DS-1455 AC3 a refuted finding is not', uniq.includes('c2.js'), false);
+  t('DS-1455 AC3 a finding citing no line at head is not', uniq.includes('gone.js'), false);
+  const refutes = calls1.filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
+  tj('DS-1455 AC2 a finding citing no line at head is rejected without a refuter call; the rest go with their mechanism', [refutes.length, refutes.every((c) => /mechanism: d\n {3}evidence: /.test(c.args[c.args.indexOf('-p') + 1]))], [2, true]);
   t('DS-1455 AC3 a known finding two seats found is no one\'s unique find', uniq.includes('K2'), false);
   // AC11
   const main = rl.find((l) => l.startsWith('PRs, in the order the seed drew them: '));
