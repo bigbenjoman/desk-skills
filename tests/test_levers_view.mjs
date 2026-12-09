@@ -983,5 +983,24 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1068 AC2 the read starts no more than a day before the first daily point', sinceOf(late, 'Europe/London') >= Date.parse('2026-10-24T00:00:00Z'), true);
 }
 
+{
+  // The hold-hours panel: the shipped tickets' usage holds by cause, read from the repo's stuck intervals,
+  // and the Trends slice carries it for this computer only.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const interval = (key, cause, from, to) => JSON.stringify({ key, batch: null, cause, start: iso(from * HOUR), end: iso(to * HOUR), recorded: iso(to * HOUR) });
+  const m = machine({ files: { [`${DS}/stuck-intervals.jsonl`]: `${[interval('DS-1', 'usage: pacing', 50, 47), interval('DS-1', 'usage: model', 47, 46), interval('DS-2', 'usage: login', 30, 29)].join('\n')}\n` } });
+  const tickets = (slug) => (slug === DS ? [{ key: 'DS-1', added_at: iso(60 * HOUR), merged_at: iso(10 * HOUR) }, { key: 'DS-2', added_at: iso(40 * HOUR) }] : []);
+  const v = view(m, { holdInputs: { tickets, lines: [] } });
+  const h = v.panels.hold_hours;
+  const cause = (c) => h.causes.find((x) => x.cause === c);
+  t('DS-1447 AC1 the panel reads the shipped tickets only', j([h.state, h.shipped]), j(['ok', 1]));
+  t('DS-1447 AC1 pacing and a model-scoped limit, each its hours', j([cause('usage: pacing').hours, cause('usage: model').hours]), j([3, 1]));
+  t('DS-1447 AC4 a cause with no holds draws no data, not 0', j([cause('usage: login').hours, cause('usage: login').reason]), j([null, 'no shipped ticket held by it in the window']));
+  t('DS-1447 the Trends slice carries it', S.trendsSlice(v).hold_hours?.shipped, 1);
+  t('DS-1447 AC5 a slice meant for sharing leaves it out', 'hold_hours' in S.trendsSlice(v, { shared: true }), false);
+  const empty = view(machine(), { holdInputs: { tickets: () => [], lines: [] } }).panels.hold_hours;
+  t('DS-1447 AC4 nothing shipped: the panel is empty, each cause no data', j([empty.state, empty.causes.every((c) => c.hours == null)]), j(['empty', true]));
+}
+
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);

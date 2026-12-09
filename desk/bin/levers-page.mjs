@@ -798,7 +798,36 @@ function trendsBody(s) {
   const head = `<div class="thead">${rangeControl(true)}<span class="note">One choice drives every chart.${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}`;
+  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.hold_hours ? holdCards(s.hold_hours) : ''}`;
+}
+
+// ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
+const NO_DATA = 'No data';
+const hrs = (h) => `${h < 10 ? h.toFixed(1) : Math.round(h)}h`;
+const mins = (m) => `${m < 10 ? m.toFixed(1) : Math.round(m)} min`;
+const pts = (p) => `${p < 10 ? p.toFixed(1) : Math.round(p)} points`;
+const noData = (why) => `<span class="muted">${NO_DATA}</span><span class="note"> · ${esc(why)}</span>`;
+const cardTable = (id, title, sub, cols, rows, foot = '') => `<section class="card tcard" aria-labelledby="${id}"><div class="ch"><h3 id="${id}">${esc(title)}</h3><span class="sub end">${esc(sub)}</span></div>`
+  + `<div class="tbox"><table class="dtable"><thead><tr>${cols.map((c, i) => `<th scope="col"${i ? ' class="n"' : ''}>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr><th scope="row">${r[0]}</th>${r.length === 2 ? `<td colspan="${cols.length - 1}">${r[1]}</td>` : r.slice(1).map((v) => `<td class="n">${v}</td>`).join('')}</tr>`).join('')}</tbody></table></div>${foot}</section>`;
+const TOP_HELD = 10;
+function holdCards(h) {
+  if (h.state === 'error') return notes(h);
+  const window = `Tickets shipped in the last ${h.window_days} days: ${h.shipped ?? 0}`;
+  const causeRows = [...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => (c.hours == null ? [esc(c.label), noData(c.reason)]
+    : [esc(c.label), hrs(c.hours), String(c.tickets), hrs(c.per_ticket)]));
+  const held = (h.tickets ?? []).slice(0, TOP_HELD);
+  const labelOf = Object.fromEntries([...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => [c.cause, c.label]));
+  const top = held.length ? `<p class="note">Held longest: ${held.map((x) => esc(`${x.key} (${x.repo}) ${hrs(x.total)}, ${Object.entries(x.hours).map(([c, v]) => `${labelOf[c] ?? c} ${hrs(v)}`).join(', ')}`)).join(' · ')}${h.tickets.length > TOP_HELD ? ` · and ${plural(h.tickets.length - TOP_HELD, 'more ticket')}` : ''}</p>` : '';
+  const holds = cardTable('t-hold', 'Hold hours by cause', window, ['Cause', 'Hours', 'Tickets', 'Per shipped ticket'], causeRows, top);
+  const p = h.person ?? {};
+  const personRow = (label, f) => (f?.per_item == null ? [esc(label), noData(f?.reason ?? NO_DATA)] : [esc(label), mins(f.per_item), String(f.n), String(f.tickets)]);
+  const person = cardTable('t-person', 'Your minutes', 'From when it reached you to your answer', ['Per', 'Minutes each', 'Answered', 'Tickets'],
+    [personRow('Park', p.parks), personRow('Escape', p.escapes)]);
+  const a = h.allowance ?? {};
+  const allowRow = ([vendor, label]) => { const f = a[vendor]; return f?.per_ticket == null ? [esc(label), noData(f?.reason ?? NO_DATA)] : [esc(label), pts(f.per_ticket), String(f.measured), String(f.unknown)]; };
+  const allowance = cardTable('t-allow', 'Allowance per shipped ticket', 'Rise in each subscription’s own 7-day reading', ['Subscription', 'Per ticket', 'Measured', 'No earlier reading'],
+    [['codex', 'Codex'], ['opencode-go', 'OpenCode Go']].map(allowRow));
+  return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
 }
 
 // ---- changes --------------------------------------------------------------------------------------------------
@@ -1295,12 +1324,13 @@ ${body}
 
 // Every page for a view model, aged as of `now` (the build's own time unless given), by file name:
 // index.html, levers.html, lever-<name>.html for each lever, trends.html, changes.html and
-// changes-<n>.html for each older page. Each page is rendered from its own slice.
-export function renderPages(view, { now = Date.parse(view.generated_at) } = {}) {
+// changes-<n>.html for each older page. Each page is rendered from its own slice. `shared`: a render meant
+// for sharing beyond this computer, which leaves the hold-hours cards out.
+export function renderPages(view, { now = Date.parse(view.generated_at), shared = false } = {}) {
   const built = Number.isNaN(Date.parse(view.generated_at)) ? now : Date.parse(view.generated_at);
   const ov = overviewSlice(view);
   const lv = leversSlice(view);
-  const tr = trendsSlice(view);
+  const tr = trendsSlice(view, { shared });
   const ch = changesSlices(view, { now: built });
   const out = {};
   out['index.html'] = shell(view, { page: 'overview', tab: 'overview', title: 'Overview', body: overviewBody(ov, ch, view, built), now, extraHead: { line: { state: view.line?.state ?? null }, moved: movedAnchors(view) } });

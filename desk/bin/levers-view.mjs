@@ -45,7 +45,12 @@ import { pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
-import { allBatches, listBatches } from './batches.mjs';
+import { allBatches, listBatches, repoTickets } from './batches.mjs';
+import { answeredAsks } from './asks.mjs';
+import { readAsks } from './ask-ledger.mjs';
+import { fold } from './ticket-ledger.mjs';
+import { readLines, readUsageLog } from './usage-ledger.mjs';
+import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
@@ -533,7 +538,8 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
 // `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null } = {}) {
+// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }.
+export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -785,9 +791,26 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
+}
+
+// The shipped tickets' hold hours by usage cause, the person's minutes per park and per escape, and the
+// Codex and OpenCode Go allowance per ticket (hold-hours.mjs), for the local Trends page only.
+function holdHoursPanel(repos, root, now, inputs) {
+  try {
+    const tickets = inputs?.tickets ?? ((slug) => repoTickets(slug));
+    const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
+    const figures = holdFigures({
+      repos: repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []),
+        asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) })),
+      intervals: repoIntervals(root), lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), now,
+    });
+    return panel(figures.shipped ? 'ok' : 'empty', figures);
+  } catch (e) {
+    return panel('error', {}, [{ file: root, line: null, message: e.message }]);
+  }
 }
 
 // Each repo's merged PR time by stage (merge-stages.mjs summary), for the repos with any recorded:
