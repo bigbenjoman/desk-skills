@@ -31,7 +31,7 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
 import { digestDir } from './digest.mjs';
-import { byPerson, triesMade } from './fix-tries.mjs';
+import { byPerson, madeTries, triesMade } from './fix-tries.mjs';
 import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
@@ -425,6 +425,10 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
       preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
       starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
+      // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a
+      // needs-you answer, an instruction, a review they sent back: fix-tries.mjs byPerson), for the release
+      // watch, which charges a release only the tries made on it and not the person's.
+      fix_try_records: madeTries(t.fix_tries).map((y) => ({ at: y.at ?? null, kind: y.kind ?? null, person: byPerson(y) })),
       // What the levers evaluation reads as non-convergence (levers-evaluate.mjs nonConverged): the fix tries
       // a model could change (conflict and the person's own left out), a stuck mark, now or ever (pass.mjs
       // was_stuck), and one naming the progress budget spent.

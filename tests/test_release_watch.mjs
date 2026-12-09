@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, s
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
+import { compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, rollbackPush, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
 import { parkedHours } from '../desk/bin/stuck-time.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { heldCommits, pruneReleases } from '../desk/bin/installed.mjs';
@@ -42,11 +42,11 @@ t('AC1 window: 72 hours closes it whatever the count', w.closed, true);
 w = windowOf(rel, [...before, ...many(12, R)], T0 + H);
 t(`AC1 window: ${WINDOW_TICKETS} tickets close it early, and only the first ${WINDOW_TICKETS} count`, [w.closed, w.tickets.length], [true, WINDOW_TICKETS]);
 t('AC1 window: a ticket still running is not finished', windowOf(rel, [...many(10, R, { state: 'running', merged_at: null })], T0 + H).closed, false);
-t('AC1 window: a ticket whose last start ran on another release is not this one\'s',
-  windowOf(rel, many(10, R, { start_records: [{ at: iso(T0), desk_commit: R }, { at: iso(T0 + H), desk_commit: 'c'.repeat(40) }] }), T0 + H).closed, false);
+t('DS-1517 AC1 window: a ticket whose worker first started on another release is not this one\'s',
+  windowOf(rel, many(10, R, { start_records: [{ at: iso(T0 - H), desk_commit: P }, { at: iso(T0 + H), desk_commit: R }] }), T0 + H).closed, false);
 
 let c = compare(rel, [...before, ...many(10, R)]);
-t('AC1 compare: each metric is measured on both releases', Object.keys(c.now), ['tickets', 'keys', 'fix_tries', 'parked_hours', 'reverts', 'error_parks']);
+t('AC1 compare: each metric is measured on both releases', Object.keys(c.now), ['tickets', 'keys', 'fix_tries', 'person_tries', 'parked_hours', 'reverts', 'error_parks']);
 t('AC1 compare: the same figures trip nothing', [c.now.fix_tries, c.before.fix_tries, c.now.parked_hours, c.trips], [1, 1, 2, []]);
 c = compare(rel, [...before, ...many(10, R, { fix_tries: 2 })]);
 t('AC1 compare: fix tries doubled trip past the fix-tries margin', c.trips.map((x) => x.metric), ['fix-tries']);
@@ -59,7 +59,7 @@ c = compare(rel, [...before, ...many(MIN_TICKETS - 1, R, { fix_tries: 5 })]);
 t(`AC1 compare: under ${MIN_TICKETS} tickets the guardrails are not weighed, and it says so`, [c.trips, /not weighed/.test(c.note)], [[], true]);
 c = compare(rel, [...before, row(R, { reverts: 1 }), ...many(2, R)]);
 t('AC1 compare: a post-merge revert is a hard trip on any sample', [c.trips.map((x) => x.metric), c.now.reverts.length], [['post-merge-revert'], 1]);
-t('AC1 figures: an empty release has no means', figures([]), { tickets: 0, keys: [], fix_tries: null, parked_hours: null, reverts: [], error_parks: {} });
+t('AC1 figures: an empty release has no means', figures([]), { tickets: 0, keys: [], fix_tries: null, person_tries: null, parked_hours: null, reverts: [], error_parks: {} });
 
 // ---- DS-1471: only what a release could have caused is charged to it ----------------------------------------
 // A scratch repo state's stuck intervals, read the way machineRows reads them (stuckReader), for the
@@ -163,6 +163,54 @@ t('AC1 hold: a judged release holds nothing', [...heldCommits(h1)], []);
 out = watchRelease({ dir: d1, src: S, home: h1, at: new Date(T0 + 5 * H), rowsFor: clean });
 t('AC1 step: a judged release is not read again', [out.lines, reads], [[], 2]);
 
+// ---- DS-1517: the 9 Dec shape ----------------------------------------------------------------------------
+// R went in at 19:55Z and was judged at 21:34Z on ten tickets a side: the "now" ten were desk-skills
+// tickets mostly started on P before 19:55 (fix tries 1.20), the "before" ten mixed desk-skills and app
+// tickets (0.80): 1.50x, past the 1.25x margin, so it rolled back and pinned P.
+const D9 = Date.parse('2026-12-09T19:55:00Z');
+const rel9 = { at: iso(D9), from: P, to: R, merges: 4 };
+const tries = (n, at, person = false) => Array.from({ length: n }, () => ({ at: iso(at), kind: person ? 'instruction' : 'checks', person }));
+const t9 = (repo, starts, over = {}) => row(starts[0][1], { slug: repo, merged_at: iso(starts.at(-1)[0] + H / 2), start_records: starts.map(([at, desk_commit]) => ({ at: iso(at), desk_commit })), ...over });
+// "before": five desk-skills and five app tickets started and finished on P; desk-skills averaged 1.0 try, app 0.6.
+const before9 = [
+  ...Array.from({ length: 5 }, () => t9('o__desk-skills', [[D9 - 30 * H, P]], { fix_tries: 1, fix_try_records: tries(1, D9 - 29 * H) })),
+  ...Array.from({ length: 5 }, (_, i) => t9('o__app', [[D9 - 30 * H, P]], { fix_tries: i < 3 ? 1 : 0, fix_try_records: tries(i < 3 ? 1 : 0, D9 - 29 * H) })),
+];
+// "now": eight desk-skills tickets started on P before 19:55 and resumed on R, each with a try on P and
+// one on R (two of them a person's resume with an instruction); two started on R with one try each.
+const now9 = [
+  ...Array.from({ length: 8 }, (_, i) => t9('o__desk-skills', [[D9 - 5 * H, P], [D9 + H / 2, R]], {
+    fix_tries: i < 2 ? 2 : (i < 4 ? 1 : 1), fix_try_records: [...tries(1, D9 - 4 * H), ...(i < 2 ? tries(1, D9 + H / 2, true) : [])] })),
+  ...Array.from({ length: 2 }, () => t9('o__desk-skills', [[D9 + H / 4, R]], { fix_tries: 1, fix_try_records: tries(1, D9 + H / 2) })),
+];
+// The old way: the last ten finished on R against the last ten on P, whatever their repo or start.
+const old9 = (side, commit) => side.filter((r) => r.start_records.at(-1).desk_commit === commit).reduce((n, r) => n + r.fix_tries, 0) / 10;
+t('DS-1517 AC5 replay: counted the old way, the 9 Dec samples are the 0.80 -> 1.20 that tripped', [old9(before9, P).toFixed(2), old9(now9, R).toFixed(2), old9(now9, R) / old9(before9, P) > 1.25], ['0.80', '1.20', true]);
+c = compare(rel9, [...before9, ...now9]);
+t('DS-1517 AC1: only the tickets whose worker started on the release are its sample', [c.now.tickets, c.now.keys.every((k) => now9.slice(8).some((r) => `${r.slug} ${r.key}` === k))], [2, true]);
+t('DS-1517 AC1+AC2: the 9 Dec shape trips nothing, and says which repo was not judged', [c.trips, /o__desk-skills \(2 started on it, 10 on the one before\)/.test(c.note), /o__app \(0 started on it, 5 on the one before\)/.test(c.note)], [[], true, true]);
+// AC1: a ticket started on the release counts only its tries from the release's install on.
+c = compare(rel9, [...many(10, P, { slug: 'o__desk-skills', fix_tries: 1 }),
+  ...many(10, R, { slug: 'o__desk-skills', start_records: [{ at: iso(D9 + H), desk_commit: R }], fix_tries: 1, fix_try_records: tries(1, D9 + 2 * H) })]);
+t('DS-1517 AC1: tries made on the release are counted from its install', [c.trips, c.now.fix_tries], [[], 1]);
+const startedOnR = (over = {}) => ({ start_records: [{ at: iso(D9 + H / 4), desk_commit: R }], merged_at: iso(D9 + 2 * H), ...over });
+// AC2: matched per repo. Each repo's own before: desk-skills 1.00 -> 1.20 (1.2x, inside the margin), but
+// the mixed before the old way read had the app's 0.40 in it.
+const ds = (n, commit, f, over = {}) => many(n, commit, { slug: 'o__desk-skills', fix_tries: f, ...over });
+const app = (n, commit, f, over = {}) => many(n, commit, { slug: 'o__app', fix_tries: f, ...over });
+const perRepo = [...app(10, P, 0.4), ...ds(10, P, 1), ...ds(8, R, 1, startedOnR()), ...ds(2, R, 2, startedOnR()), ...app(3, R, 4, startedOnR())];
+c = compare(rel9, perRepo);
+t('DS-1517 AC2: each repo is compared with its own before', [c.trips, c.repos?.['o__desk-skills']?.now.fix_tries?.toFixed(2), c.repos?.['o__desk-skills']?.before.fix_tries?.toFixed(2), c.repos?.['o__desk-skills']?.judged], [[], '1.20', '1.00', true]);
+t('DS-1517 AC2: a repo with fewer than the minimum on a side is not judged', [c.repos?.o__app?.judged, c.repos?.o__app?.now.tickets, /o__app \(3 started on it, 10 on the one before\)/.test(c.note)], [false, 3, true]);
+c = compare(rel9, [...app(10, P, 0.4), ...ds(10, P, 1), ...ds(10, R, 2, startedOnR())]);
+t('DS-1517 AC2: a repo that rose past the margin against its own before still trips, named', [c.trips.map((x) => [x.metric, x.repo ?? null]), /^o__desk-skills: fix tries per ticket rose from 1\.00 to 2\.00/.test(c.trips[0]?.why ?? '')], [[['fix-tries', 'o__desk-skills']], true]);
+// AC3: a try the person started (a needs-you answer, a resume with an instruction) is not the release's.
+const withPerson = ds(10, R, 2, startedOnR({ fix_try_records: [...tries(1, D9 + H), ...tries(1, D9 + H, true)] }));
+c = compare(rel9, [...ds(10, P, 1, { fix_try_records: tries(1, D9 - 10 * H) }), ...withPerson]);
+t('DS-1517 AC3: the person\'s fix tries are counted apart, not as the release\'s', [c.trips, c.now.fix_tries, c.now.person_tries, c.before.person_tries], [[], 1, 1, 0]);
+const fx = figures(withPerson, D9);
+t('DS-1517 AC3: the figures and the verdict line say how many the person started', [fx.fix_tries, fx.person_tries], [1, 1]);
+
 // ---- a desk-skills checkout whose main went P -> two merges -> R, and a desk home keeping both releases ----
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim();
 const ghBin = join(S, 'bin');
@@ -227,6 +275,34 @@ t('DS-1471 AC1 state: the rollback is kept as the pinned release going live agai
 t('AC2 lines: the pass says what it did', ['tripped', 'pinned the previous release', 'opened revert PR #77', 'raised a needs-you item'].filter((s) => !out.lines.some((l) => l.includes(s))), []);
 out = watchRelease({ dir: f.dir, src: f.src, at: new Date(T0 + 4 * H), rowsFor: tripRows, home: f.home, state: f.state, restart: () => [] });
 t('AC2 once: a later pass raises nothing more', [out.lines, readAsks(f.state).length], [[], 1]);
+
+const tripKeys = (side) => tripRows().filter((x) => x.start_records[0].desk_commit === side).map((x) => `${x.slug} ${x.key}`);
+t('DS-1517 AC4 needs-you: it names both samples\' tickets and the command to unpin',
+  [asks[0].text.includes(`Weighed on the tickets started on ${f.r.slice(0, 12)}: o__app T-REV`), /against those started on [0-9a-f]{12}: o__app T-\d+, o__app T-\d+/.test(asks[0].text), asks[0].text.includes('desk-q rollback --unpin'), /next release past it that passes the auto-release's check is installed and watched/.test(asks[0].text)],
+  [true, true, true, true]);
+t('DS-1517 AC4 needs-you: each side lists every ticket it was weighed on', [tripKeys(f.r).length, readWatch(f.dir).judged[f.r].now.keys.length, readWatch(f.dir).judged[f.r].before.keys.length], [10, 10, 10]);
+const pushed = rollbackPush({ dir: f.dir, pushRow: () => 'yes' });
+t('DS-1517 AC4 push: the rollback is pushed once under its own key, with the needs-you text', [pushed.length, pushed[0]?.key, pushed[0]?.text === asks[0].text], [1, `release-rollback-${f.r.slice(0, 12)}`, true]);
+t('DS-1517 AC4 push: none where the push row says no; an unset row reads as yes', [rollbackPush({ dir: f.dir, pushRow: () => 'no' }), rollbackPush({ dir: f.dir, pushRow: () => null }).length, rollbackPush({ dir: join(S, 'no-rollback'), pushRow: () => 'yes' })], [[], 1, []]);
+t('DS-1517 AC4 push: the supervisor sends it once ever', /'release-rollback-'/.test(readFileSync(join(ROOT, 'desk/bin/supervisor.mjs'), 'utf8').match(/const ONCE_EVER = .*/)?.[0] ?? ''), true);
+
+// DS-1517 AC4: the pin holds the tripped release, not the next one main moved on to.
+const g3 = fixture('ds1517-pin');
+recordRelease(g3.dir, { at: T0, from: g3.p, to: g3.r, merges: 2 }, g3.home);
+const g3Trip = () => [...many(10, g3.p), row(g3.r, { reverts: 1 }), ...many(9, g3.r)];
+watchRelease({ dir: g3.dir, src: g3.src, at: new Date(T0 + 2 * H), rowsFor: g3Trip, home: g3.home, state: g3.state, restart: () => [] });
+writeFileSync(join(g3.src, 'fix.txt'), 'fix\n');
+g3.g('add', 'fix.txt');
+g3.g('commit', '-q', '-m', 'fix: four P1s (#9)');
+const next3 = g3.g('rev-parse', 'HEAD');
+process.env.GH_VIEW = join(g3.base, 'view.json');
+writeFileSync(process.env.GH_VIEW, JSON.stringify({ state: 'OPEN', mergeCommit: null }));
+t('DS-1517 AC4 pin: it still holds the tripped release and anything older', [/until revert PR #77 merges/.test(pinBlocks({ dir: g3.dir, src: g3.src, to: g3.r }) ?? ''), /until revert PR #77 merges/.test(pinBlocks({ dir: g3.dir, src: g3.src, to: g3.p }) ?? '')], [true, true]);
+t('DS-1517 AC4 pin: a newer main that passed the gate is not held by it', pinBlocks({ dir: g3.dir, src: g3.src, to: next3 }), null);
+recordRelease(g3.dir, { at: T0 + 3 * H, from: g3.p, to: next3, merges: 1 }, g3.home);
+t('DS-1517 AC4 pin: installing it lifts the pin, and says what got past it', [readWatch(g3.dir).pinned ?? null, readWatch(g3.dir).pin_lifted?.by, readWatch(g3.dir).pin_lifted?.tripped], [null, next3, g3.r]);
+const g3Lines = watchRelease({ dir: g3.dir, src: g3.src, at: new Date(T0 + 6 * H), rowsFor: () => [...many(10, g3.p), ...many(10, next3)], home: g3.home, state: g3.state, restart: () => [] }).lines;
+t('DS-1517 AC4 pin: that release is watched and judged as any other', [readWatch(g3.dir).judged[next3]?.verdict, g3Lines.some((l) => l.includes(`${g3.p.slice(0, 12)} -> ${next3.slice(0, 12)} clean`))], ['clean', true]);
 
 // The auto-release installs C after the pass's clock was read, then the watch rolls back in the same pass:
 // the rollback is timed no earlier than that install, so the pinned release is live after it.

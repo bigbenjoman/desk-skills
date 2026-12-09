@@ -547,7 +547,7 @@ const sentThisTick = new Set();
 // <repo state>/once-pushed.json (the newest ONCE_KEEP), so it is not sent again when it drops out of a
 // pass's pushes and comes back, as main's failed release does while main moves and stays red, nor by a
 // batch that was idle when it went out.
-const ONCE_EVER = ['digest:', 'release-failed-'];
+const ONCE_EVER = ['digest:', 'release-failed-', 'release-rollback-'];
 const ONCE_PUSHED = 'once-pushed.json';
 const ONCE_KEEP = 200;
 const onceEver = (key) => ONCE_EVER.some((p) => key.startsWith(p));

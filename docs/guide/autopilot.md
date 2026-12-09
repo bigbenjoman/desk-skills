@@ -106,14 +106,21 @@ step by pointing `~/.claude/desk/current` at it; `~/.claude/desk/bin` and `templ
 three releases are kept, and `./install.sh --rollback` makes the one before the current one current.
 The release watch (`release-watch.mjs`) stands behind each release the auto-release installs. Once a
 release has 10 tickets finished on it, or 72 hours have passed since it went in (whichever comes
-first), it compares that release's tickets with the previous release's. It looks at fix tries per ticket, parked
-hours per ticket, post-merge reverts, and parks in an error class the previous release never parked in.
+first), it compares that release's tickets with the previous release's. A ticket is the sample of the
+release its worker first started on, so one begun on the release before is neither's, and only its fix
+tries, parks and reverts from the release's install on count. A fix try the person started (a needs-you
+answer, a resume with an instruction, a review sent back) is counted apart, not as the release's. It
+looks at fix tries per ticket, parked hours per ticket, post-merge reverts, and parks in an error class
+the previous release never parked in, each repo against its own tickets on the previous release.
 The trips are the lever registry's: a post-merge revert trips at once. Fix tries and parked hours
-trip past their guardrail margin, and a new error class trips too, but each of those three only once
-both releases have 10 tickets. A trip pins the previous release (install.sh keeps the release before
+trip past their guardrail margin, and a new error class trips too, but each of those three only in a
+repo with 10 tickets on both releases; a repo with fewer is not judged. A trip pins the previous release (install.sh keeps the release before
 each one not yet judged, past the newest three) and opens one revert PR for every merge between the two releases. It also raises one
-needs-you item naming the merges, the metric and the evidence. The pin holds the auto-release and the
-maintenance window's update until main carries the revert, or until the PR is closed unmerged.
+needs-you item naming the merges, the metric, the tickets each side was weighed on and `desk-q rollback --unpin`,
+pushed once unless §3b Push notification when a batch needs you is `no`. The pin holds the auto-release and the
+maintenance window's update of the tripped release until main carries the revert, or until the PR is
+closed unmerged; a newer main that passes the auto-release's check is installed past it, which lifts
+the pin, and is watched as any other release.
 `desk-q rollback <commit>` (7 or more hex digits) does the same on demand for the release installed
 at `<commit>`, and `desk-q rollback --unpin` lifts a pin.
 Each repo's queue and the other state under `~/.claude/desk` never move. It records the commit it installed in `~/.claude/desk/installed.json`, rewrites and
