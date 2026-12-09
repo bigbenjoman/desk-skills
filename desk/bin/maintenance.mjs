@@ -352,8 +352,9 @@ export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`
 
 // The shards the newest finished run of the macOS lane on a commit in `line` (main's commits after the
 // installed one) timed out or failed: {run, sha, shards} | null | {error}. null when that run passed, or
-// its shards ran without one timing out or failing. A run cancelled before any shard ran (replaced
-// while waiting) is passed over. `faults` (release.json's macos_faults) keeps each read run's shards
+// its shards ran without one timing out or failing. A run in which no shard ran is passed over, whatever
+// its conclusion: one cancelled while waiting, or a plan-only run that succeeded by skipping the suite,
+// neither clears nor masks an older run's failed shard. `faults` (release.json's macos_faults) keeps each read run's shards
 // between passes, for the runs still listed (null for one passed over). Where DESK_RELEASE_MACOS_CMD
 // stands in for the lane, DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
 const MACOS_FAULT_RUNS = 20;
@@ -372,7 +373,6 @@ function macosFault(dir, line, faults) {
   for (const x of list) {
     const id = String(x.databaseId);
     if (!line.has(x.headSha)) continue;
-    if (x.conclusion === 'success') return null;
     if (!(id in faults)) {
       const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}]`;
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });

@@ -434,12 +434,21 @@ printf '[{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q2" > "$
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58Z node "$B/maintenance.mjs" step 2>&1)
 check "DS-1429 AC2 a shard that failed is named as failed, and one cancelled short of the timeout is not named" \
   'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 701 on ${q2:0:12}, and it has" <<< "$out"'
-# A newer run on q3 that passed (plan-only, so not one the lane passed q3 by): the older shard is not named.
+# A newer run on q3 that succeeded plan-only (its shards skipped): it ran no shard, so it neither clears
+# nor masks the older run's failed shard, which is still named.
 printf '[{"databaseId":704,"headSha":"%s","conclusion":"success"},{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q3" "$q2" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success","startedAt":"2026-12-08T12:27:52Z","completedAt":"2026-12-08T12:28:02Z"},{"name":"macOS shard ${{ matrix.shard }}/${{ matrix.of }}","conclusion":"skipped","startedAt":null,"completedAt":null}]}\n' > "$T/jobs.704"
 : > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.150Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a newer plan-only success that ran no shard does not mask an older run's failed shard" \
+  'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 701 on ${q2:0:12}, and it has" <<< "$out" && [ "$(mwait)" = "$q1 701 macOS shard 1/2: failed" ] && [ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run list completed run view 704 " ]'
+# A newer run on q3 whose shards ran and passed: only the lane's newest run with shards names one, so
+# the older failure is dropped.
+printf '[{"databaseId":705,"headSha":"%s","conclusion":"success"},{"databaseId":704,"headSha":"%s","conclusion":"success"},{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q3" "$q3" "$q2" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2","conclusion":"success","startedAt":"2026-12-08T18:29:46Z","completedAt":"2026-12-08T19:01:11Z"},{"name":"macOS shard 2/2","conclusion":"success","startedAt":"2026-12-08T18:30:07Z","completedAt":"2026-12-08T19:03:03Z"}]}\n' > "$T/jobs.705"
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.300Z node "$B/maintenance.mjs" step 2>&1)
-check "DS-1429 AC2 only the lane's newest finished run names a shard: one that passed since drops the older failure" \
-  'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ] && ! grep -q "run view" "$T/ghrun.calls"'
+check "DS-1429 AC2 only the lane's newest run with shards names one: one whose shards passed since drops the older failure" \
+  'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ]'
 # main's check holds the release (nothing after the installed commit passed it), so macOS no longer does.
 echo cancelled > "$T/check.state"
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.600Z node "$B/maintenance.mjs" step 2>&1)
