@@ -247,8 +247,6 @@ codex flag, never reads stdin, and ends a call at its timeout with exit 124, a d
 You cannot answer a question, so **do not let the codex probe stop you.** If codex is unusable
 after a correctly-shaped call, fall back to the same-vendor refuter, tag every finding
 `(same-vendor)`, and say in `AUTOPILOT_DONE` which outcome you saw: a gate requiring cross-vendor
-refutation will not pass. Exit 76 waits: park (desk-review Phase 0). Exit 78 is a configured model
-the subscription will not serve: record its `config fault:` line as the results file's `codex.fault`
-and name it in `AUTOPILOT_DONE` (desk-review Phase 0). Never tag a run `(same-vendor)`
+refutation will not pass. Exit 76 waits: park (desk-review Phase 0). Never tag a run `(same-vendor)`
 that actually refuted with codex, and never claim codex on a run that fell back. Bound the probe at
 ~120s by your tool timeout.

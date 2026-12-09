@@ -82,8 +82,10 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   the refuter's; each refused one prints `desk-codex: config fault: … <role> model <model> is not
   servable on …`, and `desk-codex settings` adds ` unservable=<role>:<model>` while the row names it.
   Codex is unusable for this run (below), and the review never drops to same-vendor unsaid: record the
-  fault line, from `config fault:`, as the results file's `"codex": {"fault": "<line>"}`, so the verdict
-  says why it ran same-vendor, and tell the user (a worker, in `AUTOPILOT_DONE`) to fix the row.
+  fault line, from `config fault:`, as the results file's `"codex": {"fault": "<line>"}` (beside the
+  `codex` keys SKILL.md's results file lists), so the verdict says why it ran same-vendor, and tell the
+  user to fix the row. A worker does not park on it as on exit 76: it falls back to the same-vendor
+  refuter, records `codex.fault` the same way, and names the fault in `AUTOPILOT_DONE`.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.
 
 **If codex is unusable, or §3 says `no`, stop and ask** (a worker does not ask; it falls back and
