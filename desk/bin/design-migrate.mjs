@@ -55,11 +55,13 @@ const sourceIn = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', 
 // What migrate does with a folder, from its copies' source.json records and each ticket's state
 // (`ticket(key)` -> {state: 'finished', at} | {state: 'open' | 'unknown', why}): retire it when every
 // ticket finished more than RETIRE_DAYS before `now`, else publish it. -> {action, why}
+// Every copy counts: one with no source.json, or one listing no tickets, cannot show its design is done.
 export function classify(sources, ticket, now) {
-  const recorded = sources.filter(Boolean);
-  if (!recorded.length) return { action: 'publish', why: 'it has no source.json' };
-  const keys = [...new Set(recorded.flatMap((s) => (Array.isArray(s.tickets) ? s.tickets : []).map((t) => t?.key).filter((k) => typeof k === 'string' && k)))];
-  if (!keys.length) return { action: 'publish', why: 'its source.json lists no tickets' };
+  if (!sources.length || sources.every((s) => !s)) return { action: 'publish', why: 'it has no source.json' };
+  if (sources.some((s) => !s)) return { action: 'publish', why: 'a copy of it has no source.json' };
+  const keysOf = (s) => (Array.isArray(s.tickets) ? s.tickets : []).map((t) => t?.key).filter((k) => typeof k === 'string' && k);
+  if (sources.some((s) => !keysOf(s).length)) return { action: 'publish', why: sources.length > 1 ? 'one copy\'s source.json lists no tickets' : 'its source.json lists no tickets' };
+  const keys = [...new Set(sources.flatMap(keysOf))];
   const states = keys.map((key) => ({ key, ...ticket(key) }));
   const unread = states.filter((s) => s.state !== 'finished' && s.state !== 'open');
   if (unread.length) return { action: 'publish', why: unread.map((s) => s.why ?? `Jira could not return ${s.key}`).join('; ') };
@@ -170,6 +172,8 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const copies = [...new Map(f.copies.map((c) => [c.tree, c])).values()]
       .sort((a, b) => compareVersions(a.source, b.source) || RANK[a.kind] - RANK[b.kind]);
     let failed = null;
+    // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
+    const keptOf = new Map();
     for (const c of copies) {
       let kept;
       try {
@@ -184,7 +188,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
         });
       } catch (e) { failed = `could not read ${c.branch}'s copy (${String(e?.message ?? e).split('\n')[0]})`; break; }
       if (!kept) { failed = `the keep rule leaves no file of ${c.branch}'s copy to publish`; break; }
-      c.kept = kept;
+      keptOf.set(c.tree, kept);
       const history = tip ? git(root, ['log', '--format=%T', tip]).split('\n') : [];
       if (history.includes(kept)) continue;
       const held = tip ? sourceIn(root, tip) : null;
@@ -193,6 +197,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       if (held && c.source && compareVersions(held, c.source) > 0) continue;
       tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : ''}`]);
     }
+    for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
     if (failed) { keep(failed); continue; }
     if (tip !== start) {
       try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${tip}:${refName}`], { timeout: NET_TIMEOUT }); }
@@ -213,15 +218,34 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     f.done = `on \`${refName}\` at ${short(tip)}, which renders offline with nothing missing`;
   }
 
+  // A branch's copy is safe to delete once its folder retired, or once the confirmed ref's history
+  // holds that very copy: a copy passed over for a newer version on the ref is not on it.
+  const copyOf = (f, branch) => f.copies.find((c) => c.branch === branch);
+  const onRef = (f, c) => f.action === 'retire' || !!(f.ok && f.history && c.kept && f.history.includes(c.kept));
+  const notOn = (f, c) => (f.ok ? `${c.branch}'s copy is not on ${DESIGN_REFS}${f.name}, which holds a newer version saved since, so deleting it would lose that copy` : f.kept);
+
   // One delete PR per branch the code merges into.
   let open = null;
   const openPrs = () => (open ??= gh.openPrs() ?? []);
   for (const target of sources.filter((s) => s.kind === 'default' || s.kind === 'base')) {
-    const here = names.filter((n) => folders.get(n).copies.some((c) => c.branch === target.branch));
-    const deleted = here.filter((n) => folders.get(n).ok).map((n) => ({ name: n, why: folders.get(n).done }));
-    const kept = here.filter((n) => !folders.get(n).ok).map((n) => ({ name: n, why: folders.get(n).kept }));
-    if (!deleted.length) { if (here.length) say(`no PR: nothing ${target.branch} tracks is safe to delete yet`); continue; }
+    const here = names.map((n) => folders.get(n)).filter((f) => copyOf(f, target.branch));
+    const deleted = here.filter((f) => onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: f.done }));
+    const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: notOn(f, copyOf(f, target.branch)) }));
+    for (const k of kept) if (folders.get(k.name).ok) say(`kept: ${dir}/${k.name}/ stays tracked on ${target.branch}: ${k.why}`);
     const head = `${MIGRATE_BRANCH}${target.branch}`;
+    if (!deleted.length) {
+      if (here.length) say(`no PR: nothing ${target.branch} tracks is safe to delete yet`);
+      // A PR an earlier run opened would delete what is no longer safe to: close it.
+      const stale = openPrs().find((p) => p.headRefName === head && p.baseRefName === target.branch);
+      if (stale) {
+        try {
+          gh.close(stale.number, `desk-design migrate ran again and found nothing ${target.branch} tracks that is safe to delete yet, so this PR no longer applies. A later run opens a new one.`);
+          say(`closed: #${stale.number} (${head} into ${target.branch}): nothing on ${target.branch} is safe to delete now`);
+          out.closed.push(stale.number);
+        } catch (e) { say(`not closed: #${stale.number} (${head}): ${String(e?.message ?? e).split('\n')[0]}`); }
+      }
+      continue;
+    }
     const title = `chore(design): move ${target.branch}'s design folders to design refs`;
     const body = prBody({ target: target.branch, dir, deleted, kept, release });
     const sha = deleteCommit(root, tracking(target.branch), dir, deleted.map((d) => d.name), `${title}\n\n${deleted.map((d) => `${dir}/${d.name}/`).join('\n')}`);
@@ -241,18 +265,20 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   // the default branch with the same content.
   const onDefault = new Map(folders.size ? [...folders.values()].flatMap((f) => f.copies.filter((c) => c.kind === 'default').map((c) => [f.name, c.tree])) : []);
   // `own`: the branch's copy differs from the default branch's, so it is the branch's own design.
-  const safe = (branch) => names.filter((n) => folders.get(n).copies.some((c) => c.branch === branch)).map((n) => {
-    const f = folders.get(n); const c = f.copies.find((x) => x.branch === branch);
-    const own = onDefault.get(n) !== c.tree;
-    return { name: n, own, ok: !own || !!(f.ok && f.history && c.kept && f.history.includes(c.kept)) };
+  const safe = (branch) => names.map((n) => folders.get(n)).filter((f) => copyOf(f, branch)).map((f) => {
+    const c = copyOf(f, branch);
+    const own = onDefault.get(f.name) !== c.tree;
+    return { name: f.name, own, ok: !own || onRef(f, c) };
   });
   for (const s of sources.filter((x) => x.kind === 'docs')) {
     const pr = openPrs().find((p) => p.headRefName === s.branch);
     const on = safe(s.branch);
-    const own = on.filter((x) => x.own);
-    if (!pr || !own.length || !on.every((x) => x.ok)) continue;
-    const refs = own.map((x) => `${DESIGN_REFS}${x.name}`).join(', ');
-    try { gh.close(pr.number, `desk-design migrate published this design to ${refs} on origin, where desk reads it: \`desk-design fetch ${own.map((x) => x.name).join(' ')}\` unpacks it. Nothing on this branch is left to merge.`); }
+    // Closed once every folder on it is safe and at least one was published to a ref, its own copy or
+    // the default branch's same one.
+    const pub = on.filter((x) => folders.get(x.name).tip);
+    if (!pr || !pub.length || !on.every((x) => x.ok)) continue;
+    const refs = pub.map((x) => `${DESIGN_REFS}${x.name}`).join(', ');
+    try { gh.close(pr.number, `desk-design migrate published this design to ${refs} on origin, where desk reads it: \`desk-design fetch ${pub.map((x) => x.name).join(' ')}\` unpacks it. Nothing on this branch is left to merge.`); }
     catch (e) { say(`not closed: #${pr.number} (${s.branch}): ${String(e?.message ?? e).split('\n')[0]}`); continue; }
     say(`closed: #${pr.number} (${s.branch}): its design is on ${refs}`);
     out.closed.push(pr.number);
@@ -323,7 +349,7 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
 function firstRefsRelease(from) {
   if (!from) return null;
   for (const main of ['origin/main', 'main']) {
-    const out = tryGit(from, ['log', '--reverse', '--format=%h', main, `-S${DESIGN_REFS}`, '--', 'desk/bin/desk-design.mjs']);
+    const out = tryGit(from, ['log', '--first-parent', '--reverse', '--format=%h', main,`-S${DESIGN_REFS}`, '--', 'desk/bin/desk-design.mjs']);
     if (out) return out.split('\n')[0];
   }
   return null;

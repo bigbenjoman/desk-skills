@@ -128,7 +128,66 @@ const off = await migrate({ root: P, dir: DIR, defaultBranch: 'main', visibility
 t('AC7: origin unreachable migrates nothing and says why', `${off.state} ${has(off, 'could not reach origin')}`, 'offline true');
 
 // classify on its own.
+const fin = () => ({ state: 'finished', at: ago(30) });
 t('classify: a ticket finished exactly RETIRE_DAYS ago retires', classify([{ tickets: [{ key: 'X-1' }] }], () => ({ state: 'finished', at: ago(RETIRE_DAYS) }), NOW).action, 'retire');
+t('AC4: a copy with no source.json beside one whose tickets finished publishes', `${classify([{ tickets: [{ key: 'X-1' }] }, null], fin, NOW).action} ${classify([{ tickets: [{ key: 'X-1' }] }, null], fin, NOW).why}`, 'publish a copy of it has no source.json');
+t('AC4: a copy listing no tickets beside one whose tickets finished publishes', classify([{ tickets: [{ key: 'X-1' }] }, { tickets: [] }], fin, NOW).action, 'publish');
+
+// Copies that share a tree, a copy passed over for a newer one, a retired folder on a docs branch, a
+// docs PR with nothing of its own, and a re-run with nothing left to delete.
+const qOrigin = join(T, 'q.git');
+execFileSync('git', ['init', '-q', '--bare', '-b', 'main', qOrigin]);
+const Q = join(T, 'q');
+execFileSync('git', ['clone', '-q', qOrigin, Q], { stdio: 'ignore' });
+put(join(Q, 'README.md'), 'x\n');
+folder(Q, 'SAME', { keys: ['DS-1'] });
+folder(Q, 'AGED', { keys: ['DS-1'], version: '1' });
+git(Q, 'add', '-A'); git(Q, 'commit', '-q', '-m', 'd'); git(Q, 'push', '-q', 'origin', 'main');
+const qBranch = (name, fn, from = 'main') => { git(Q, 'checkout', '-q', '-B', name, `origin/${from}`); fn(); git(Q, 'add', '-A'); git(Q, 'commit', '-q', '--allow-empty', '-m', name); git(Q, 'push', '-q', '-f', 'origin', name); git(Q, 'checkout', '-q', 'main'); };
+// A base carrying a folder main lacks, and two docs branches off it with that same copy.
+qBranch('feat/B', () => { folder(Q, 'BONLY', { keys: ['DS-1'] }); folder(Q, 'GONE', { keys: ['DS-2'] }); });
+qBranch('docs/design-B1', () => {}, 'feat/B');
+qBranch('docs/design-B2', () => {}, 'feat/B');
+// AGED's ref already holds a newer version than main's copy.
+qBranch('docs/design-AGED', () => folder(Q, 'AGED', { keys: ['DS-1'], version: '3' }));
+const ghQ = fakeGh([{ number: 21, headRefName: 'docs/design-B1', baseRefName: 'feat/B' }, { number: 22, headRefName: 'docs/design-SAMEONLY', baseRefName: 'main' }]);
+qBranch('docs/design-SAMEONLY', () => {});
+const qrun = (o) => migrate({ root: Q, dir: DIR, defaultBranch: 'main', bases: ['feat/B'], visibility: 'private', ticket, check: () => ({ ok: true }), now: NOW, release: 'abc1234', ...o });
+const rq = await qrun({ gh: ghQ });
+t('C8: two docs branches sharing a base\'s copy of a folder main lacks both read as on the ref', rq.branches.delete.filter((b) => b.startsWith('docs/design-B')).join(' '), 'docs/design-B1 docs/design-B2');
+t('C8: the open PR of the other is closed naming the ref', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 21 && c[2].includes('refs/desk/designs/BONLY')), true);
+t('AC3: a retired folder on a docs branch does not hold the branch', rq.branches.hold.join(' '), '');
+t('AC12: a docs PR whose folders all equal the default branch\'s, published, is closed', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 22), true);
+t('C1: a base copy on the ref is deleted from that base', rq.prs.find((p) => p.base === 'feat/B')?.deleted.join(' '), 'AGED BONLY GONE SAME');
+// A ref already newer than the default branch's copy.
+const R = join(T, 'r.git');
+execFileSync('git', ['init', '-q', '--bare', '-b', 'main', R]);
+const W = join(T, 'w');
+execFileSync('git', ['clone', '-q', R, W], { stdio: 'ignore' });
+folder(W, 'NEWER', { keys: ['DS-1'], version: '5' });
+git(W, 'add', '-A'); git(W, 'commit', '-q', '-m', 'v5');
+const v5 = git(W, 'rev-parse', 'HEAD:docs/design/NEWER');
+git(W, 'push', '-q', 'origin', `${git(W, 'commit-tree', v5, '-m', 'v5')}:refs/desk/designs/NEWER`);
+git(W, 'rm', '-rq', 'docs'); folder(W, 'NEWER', { keys: ['DS-1'], version: '2' });
+git(W, 'add', '-A'); git(W, 'commit', '-q', '-m', 'v2'); git(W, 'push', '-q', 'origin', 'HEAD:main');
+const ghW = fakeGh([]);
+const rw = await migrate({ root: W, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: ghW, now: NOW });
+t('C1: a default-branch copy older than the ref\'s newest is left tracked, with the reason', `${rw.prs.length} ${has(rw, 'kept: docs/design/NEWER/ stays tracked on main: main\'s copy is not on refs/desk/designs/NEWER')}`, '0 true');
+// C4: a re-run with nothing safe to delete closes the delete PR an earlier run opened.
+const ghW2 = fakeGh([{ number: 31, headRefName: 'desk-design-migrate/main', baseRefName: 'main' }]);
+await migrate({ root: W, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: ghW2, now: NOW });
+t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why', `${ghW2.calls.map((c) => `${c[0]}:${c[1]}`).join(' ')} ${ghW2.calls[0]?.[2]?.includes('nothing main tracks that is safe to delete')}`, 'close:31 true');
+
+// C7: a deck with no index.html beside it fails the check before any browser.
+const D = join(T, 'deck');
+put(join(D, 'source.json'), src('https://claude.ai/design/p/deck', '1', ['DS-1']));
+put(join(D, 'project/deck.json'), '{}');
+const nodeck = await checkCopy(D, { chromium: { launch: () => { throw new Error('no browser expected'); } } });
+t('C7: a deck with no index.html does not pass, naming the file', `${nodeck.ok} ${nodeck.why}`, 'false missing index.html, the page that shows the deck');
+
+// C9: fetch with no folders lists a ref whose copy has no source.json.
+const fetched = execFileSync('node', [join(import.meta.dirname, '../desk/bin/desk-design.mjs'), 'fetch'], { cwd: A, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+t('C9: fetch with no folders lists a ref with no source.json', fetched.includes('docs/design/NOSRC'), true);
 
 // ticketState: the live reads, stood in for.
 const S = join(T, 's');
@@ -157,11 +216,16 @@ else {
   put(join(C, 'good/index.html'), '<link rel="stylesheet" href="app.css"><script src="https://cdn.example.com/react.js"></script><p>hi</p>');
   put(join(C, 'good/app.css'), 'p{color:red}');
   put(join(C, 'bad/source.json'), src('https://claude.ai/design/p/bad', '1', ['DS-1']));
-  put(join(C, 'bad/index.html'), '<p>hi</p><img src="img/missing.png">');
+  // Only a script asks for the file, at run time, so nothing but the browser can find it missing.
+  put(join(C, 'bad/index.html'), '<p>hi</p><script>const i = new Image(); i.src = ["img", "late.png"].join("/"); document.body.append(i);</script>');
+  put(join(C, 'blank/source.json'), src('https://claude.ai/design/p/blank', '1', ['DS-1']));
+  put(join(C, 'blank/index.html'), '<script>void 0</script>');
   const good = await checkCopy(join(C, 'good'), { chromium });
   const bad = await checkCopy(join(C, 'bad'), { chromium });
+  const blank = await checkCopy(join(C, 'blank'), { chromium });
   t('checkCopy: a page whose only failed load is a refused remote one renders', good.ok, true);
-  t('checkCopy: a missing local file fails, naming it', `${bad.ok} ${bad.why.includes('img/missing.png')}`, 'false true');
+  t('checkCopy: a local file only a script loads, missing, fails in the browser naming it', `${bad.ok} ${bad.why.includes('could not load')} ${bad.why.includes('img/late.png')}`, 'false true true');
+  t('checkCopy: a page that paints nothing fails', `${blank.ok} ${blank.why}`, 'false index.html painted nothing');
   t('checkCopy writes nothing into the folder', existsSync(join(C, 'good/screens')), false);
 }
 

@@ -859,6 +859,10 @@ function clearRenders(dir, ...records) {
   if (!readdirSync(out).length) rmSync(out, { recursive: true });
 }
 
+// Whether a loaded page shows anything: some text, or an element with a size.
+const painted = (page) => page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
+  || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
+
 // Renders each board from disk, at the width it was drawn for and at each of `widths`, all or
 // nothing: a board that fails to load a file, or paints nothing, fails the render naming the board
 // and the file, and no image is written. The images replace whatever screens/ held, beside a
@@ -889,9 +893,7 @@ export async function render(dir, { chromium, widths = [], now = new Date().toIS
       const rel = pages.get(shot.screen);
       const { page, bad } = await openAt(browser, servedAt(origin, rel), shot.width, { height, origin, artifact: source.url });
       if (bad.length) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px could not load ${[...new Set(bad)].join(', ')}`, 4);
-      const painted = await page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
-        || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
-      if (!painted) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px painted nothing`, 4);
+      if (!(await painted(page))) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px painted nothing`, 4);
       // Animations and the caret are stilled, so the same design renders the same bytes each time.
       images.push({ ...shot, png: await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' }) });
       await page.close();
@@ -930,7 +932,11 @@ export async function checkCopy(dir, { chromium, height = 900 }) {
     const boards = parseBoards(readJson(join(dir, shape.canvas)) ?? {});
     try { pages = boards.map((b) => ({ rel: boardFile(dir, shape.home, b, 'missing'), width: Number.isFinite(b.width) ? b.width : PAGE_WIDTH })); }
     catch (e) { return { ok: false, why: e.message }; }
-  } else if (shape?.deck) pages = existsSync(join(dir, 'index.html')) ? [{ rel: 'index.html', width: SLIDE_W }] : [];
+  } else if (shape?.deck) {
+    // A deck is read through the index.html save writes beside it: without one it shows nothing.
+    if (!existsSync(join(dir, 'index.html'))) return { ok: false, why: 'missing index.html, the page that shows the deck' };
+    pages = [{ rel: 'index.html', width: SLIDE_W }];
+  }
   else {
     const html = walkFiles(dir).filter((f) => /\.html?$/i.test(f));
     pages = (shape ? html.filter((f) => dirname(f) === shape.home) : html).map((rel) => ({ rel, width: PAGE_WIDTH }));
@@ -946,10 +952,9 @@ export async function checkCopy(dir, { chromium, height = 900 }) {
       catch (e) { return { ok: false, why: `${p.rel} did not load (${String(e?.message ?? e).split('\n')[0]})` }; }
       const { page, bad, blocked } = opened;
       if (bad.length) return { ok: false, why: `${p.rel} could not load ${[...new Set(bad)].join(', ')}` };
-      const painted = await page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
-        || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
+      const shows = await painted(page);
       await page.close();
-      if (!painted && !blocked.length) return { ok: false, why: `${p.rel} painted nothing` };
+      if (!shows && !blocked.length) return { ok: false, why: `${p.rel} painted nothing` };
     }
   } finally {
     await browser?.close();
