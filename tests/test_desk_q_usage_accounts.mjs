@@ -220,10 +220,12 @@ R.done();
 subscriptions(ROWS3);
 account(join(H, '.claude.json'), 'me@example.test', 'Ultra');
 
-// ---- DS-533 AC14, AC16: a folder desk could not pin is not set up, named by its folder
+// ---- DS-533 AC14, AC16: a folder desk could not pin is not set up, named by its folder. It holds a
+// sign-in that no longer works: one with none is no login at all (DS-1459).
 const L5 = join(H, '.claude-logins', 'login-5');
 mkdirSync(L5, { recursive: true });
 writeFileSync(join(L5, '.signed-out'), '');
+writeFileSync(join(L5, '.credentials.json'), '{}');
 const U = open();
 await sleep(20);
 await U.press('6');
