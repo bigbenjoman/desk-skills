@@ -879,9 +879,13 @@ function quotaCards(q) {
     ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
   const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS);
   const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';
+  // A ticket on more than one account adds points of different limits: each account's are named beside the sum.
+  const perAccount = (t, w) => (Object.keys(t.accounts).length > 1 ? ` <span class="note">(${Object.entries(t.accounts).map(([a, x]) => `${label(a)} ${p1(x[w].points)}`).join(', ')})</span>` : '');
+  const used = (t, w) => (t.total[w] ? `${range(t.total[w])}${perAccount(t, w)}` : noData(reason(t, w)));
+  const sessionNotes = (t) => [t.escalated && `${t.escalated} escalated`, t.unknown && `${t.unknown} not read, left out`, t.missing.length && `no weight for ${t.missing.join(', ')}, left out`].filter(Boolean);
   const ticketRows = tickets.map((t) => (t.state === 'incomplete' ? [esc(`${t.key} (${t.repo})`), noData('incomplete: its cloud session’s use was not captured')]
-    : [esc(`${t.key} (${t.repo})`), esc(t.band), t.total.seven_day ? range(t.total.seven_day) : noData(reason(t, 'seven_day')), t.total.five_hour ? range(t.total.five_hour) : noData(reason(t, 'five_hour')),
-      `${t.sessions}${t.escalated ? ` <span class="note">(${t.escalated} escalated)</span>` : ''}`]));
+    : [esc(`${t.key} (${t.repo})`), esc(t.band), used(t, 'seven_day'), used(t, 'five_hour'),
+      `${t.sessions}${sessionNotes(t).length ? ` <span class="note">(${esc(sessionNotes(t).join('; '))})</span>` : ''}`]));
   const ticketCard = cardTable('t-qticket', 'Limits used per shipped ticket', 'Every session counted: escalations, failed tries and cloud sessions too',
     ['Ticket', 'Size', 'Weekly points (90%)', '5-hour points (90%)', 'Sessions'], ticketRows.length ? ticketRows : [['Tickets', noData('no ticket has shipped since the usage ledger started')]]);
   const calRows = Object.entries(q.calibration ?? {}).flatMap(([a, c]) => ['headless', 'interactive'].flatMap((m) => ['seven_day', 'five_hour'].map((w) => {

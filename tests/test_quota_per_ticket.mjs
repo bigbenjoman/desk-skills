@@ -1,10 +1,16 @@
 // suite: quota per ticket (each shipped ticket's use of the usage limits at calibrated weights, the calibration by account, mode and window, the unexplained share and the band-standardised trend)
 // layer: L1
 // covers: desk/bin/quota-per-ticket.mjs
+// A scratch HOME and desk folders, set before any desk module loads: nothing reads this computer's logins.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
-import * as Q from '../desk/bin/quota-per-ticket.mjs';
+const ROOT = scratch('limits-per-ticket-');
+for (const k of ['CLAUDE_CONFIG_DIR', 'DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_CONFIG', 'DESK_QUEUE', 'DESK_AUTOPILOT_STATE']) delete process.env[k];
+Object.assign(process.env, { HOME: join(ROOT, 'home'), DESK_CONFIG_ROOT: join(ROOT, 'config'), DESK_SUBSCRIPTIONS: join(ROOT, 'subscriptions.md'),
+  DESK_USAGE_DIR: join(ROOT, 'usage'), DESK_COST_DIR: join(ROOT, 'costs'), DESK_LOCK_DIR: join(ROOT, 'locks') });
+for (const d of [join(ROOT, 'home', '.claude'), process.env.DESK_USAGE_DIR, process.env.DESK_COST_DIR, process.env.DESK_LOCK_DIR]) mkdirSync(d, { recursive: true });
+const Q = await import('../desk/bin/quota-per-ticket.mjs');
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -77,6 +83,18 @@ const noWeights = figs({ weights: {} }).tickets[0];
 t('AC1 with no calibration on record, no figure, never 0', j([noWeights.total.seven_day, noWeights.accounts[A].seven_day.reason]), j([null, Q.NO_WEIGHTS]));
 const two2 = Q.quotaFigures({ lines: [...readingLines.slice(0, 2), ...ticketLines], requests, weights: WEIGHTS, shipped, now: NOW }).tickets[0];
 t('AC1 with too few spans the ticket reads not enough data', j([two2.total.seven_day, two2.accounts[A].seven_day.reason]), j([null, Q.NOT_ENOUGH]));
+// The ledger's own shape: `models` one total per model, `model_tokens` each model's tokens by kind.
+const ledgerLine = (extra) => ({ repo: 'acme__app', ticket: 'DS-9', account: A, login: 'w1', started_at: iso(T0), ended_at: iso(T0 + HOUR), model: MODEL, tokens: out(2)[MODEL], ...extra });
+const ledgerUse = (line) => Q.quotaFigures({ lines: [...readingLines, line], requests, weights: WEIGHTS, shipped, now: NOW }).tickets[0];
+const OTHER = 'claude-haiku-test';
+t('AC1 a line on one model, its models a total: its tokens weighed', ledgerUse(ledgerLine({ models: { [MODEL]: 40_000 } })).accounts[A].seven_day.points, 2);
+t('AC1 a line on two models with their split by kind: weighed', ledgerUse(ledgerLine({ models: { [MODEL]: 40_000, [OTHER]: 10 }, model_tokens: { ...out(2), [OTHER]: { input: 0, output: 0, cache_read: 0, cache_write: 0 } } })).accounts[A].seven_day.points, 2);
+const unsplit = ledgerUse(ledgerLine({ models: { [MODEL]: 40_000, [OTHER]: 10 } }));
+t('AC1 a line on two models with no split by kind is not read, never 0', j([unsplit.unknown, unsplit.total.seven_day]), j([1, null]));
+const viaLogin = Q.quotaFigures({ lines: [...readingLines, { ...ticketLines[0], account: null }], requests, weights: WEIGHTS, shipped, now: NOW, accountOfLogin: (n) => (n === 'w1' ? A : null) }).tickets[0];
+t('a line with no account takes its login\'s', j(Object.keys(viaLogin.accounts)), j([A]));
+const noLocal = figs({ requests: [] }).days.find((d) => d.account === A && d.day === '2026-12-07');
+t('AC4 an account with no local request read gives no share, never all of the rise', j([noLocal.unexplained, noLocal.reason]), j([undefined, Q.NO_LOCAL]));
 const reading2 = figs({ pending: 3 });
 t('transcripts still being read: no fit yet', j([reading2.calibration[A].headless.seven_day.k, reading2.tickets[0].accounts[A].seven_day.reason]), j([null, Q.READING]));
 
@@ -112,6 +130,7 @@ t('a ticket with no figure is left out of the trend', Q.bandTrend([{ band: 'S', 
 
 // Accounts: a line with no account stands as its login's own, marked account unknown.
 t('a line with no account stands as its login\'s', j(Q.lineAccount({ login: 'w2' })), j({ key: 'login:w2', label: 'w2 (account unknown)' }));
+t('a line with no account takes the account its login spends', j(Q.lineAccount({ login: 'w2' }, () => 'b@example.com')), j({ key: 'b@example.com', label: 'b@example.com' }));
 t('an account takes its own login\'s fit first', Q.accountWeights({ logins: { old: { fitted_at: '2026-11-01', models: {} }, mine: { fitted_at: '2026-10-01', models: {} } } }, A, (n) => (n === 'mine' ? A : null)).login, 'mine');
 t('else the newest fit on record', Q.accountWeights({ logins: { old: { fitted_at: '2026-11-01', models: {} }, newer: { fitted_at: '2026-12-01', models: {} } } }, A).login, 'newer');
 
@@ -138,6 +157,18 @@ t('else the newest fit on record', Q.accountWeights({ logins: { old: { fitted_at
   t('an unchanged file comes from the cache', j([again.pending, again.requests.length]), j([0, got.requests.length]));
   const cold = Q.localRequests({ logins: [{ dir, account: A }], from: NOW - 2 * HOUR, cache: { files: {} }, budgetMs: -1 });
   t('past the read budget, the rest is pending', cold.pending, 4);
+}
+
+// AC8: desk-ui's usage view (desk-q-model.mjs usageViewJson) shows none of the quota figures, with the
+// weights file, the requests cache and a ledger line on a model only they name there to read.
+{
+  const CANARY = 'claude-quota-canary';
+  writeFileSync(join(process.env.DESK_USAGE_DIR, 'quota-weights.json'), j({ logins: { bench: { fitted_at: '2026-12-01', models: { [CANARY]: { output: 50 } } } } }));
+  writeFileSync(join(process.env.DESK_USAGE_DIR, 'quota-requests.json'), j({ files: { '/x.jsonl': { session: 's', caller: 'interactive', buckets: { [NOW]: { [CANARY]: out(1)[MODEL] } } } } }));
+  writeFileSync(join(process.env.DESK_COST_DIR, 'usage.jsonl'), `${j({ v: 1, run: 'r@1', ticket: 'DS-9', repo: 'acme__app', model: CANARY, tokens: out(1)[MODEL], model_tokens: { [CANARY]: out(1)[MODEL] } })}\n`);
+  const { usageViewJson } = await import('../desk/bin/desk-q-model.mjs');
+  const view = j(usageViewJson([], { now: NOW }));
+  t('AC8 desk-ui\'s usage view carries none of the quota figures', [CANARY, 'quota', 'standardised', 'calibration'].filter((s) => view.toLowerCase().includes(s)).join(' '), '');
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

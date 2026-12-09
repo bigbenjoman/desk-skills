@@ -25,7 +25,8 @@
 // A figure with nothing behind it is null with the reason, never 0.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { isSubagentFile, requestOf, sessionOfFile, transcriptCaller, transcripts } from './cache-report.mjs';
+import { SAME_WINDOW_S } from './bench-quota.mjs';
+import { addRequestTokens, isSubagentFile, requestOf, sessionOfFile, transcriptCaller, transcripts } from './cache-report.mjs';
 import { addDays, weekStart } from './day-keys.mjs';
 import { usageDir } from './usage-files.mjs';
 import { TOKEN_KINDS } from './worker-cost.mjs';
@@ -37,23 +38,25 @@ export const UNSIZED = 'unsized';
 export const MIN_SPANS = 3;
 // The 90% interval's half-width in standard errors.
 export const Z90 = 1.645;
-// Two readings of one window instance have resets this close, in seconds (bench-quota.mjs SAME_WINDOW_S).
-const SAME_WINDOW_S = 60 * 60;
 export const NOT_ENOUGH = 'not enough data';
 export const INCOMPLETE = 'incomplete';
 export const NO_WEIGHTS = 'no calibration on record: run the quota calibration runner on a login';
 export const NO_CLOUD = 'no captured cloud use in the week';
+export const NO_LOCAL = 'no local request read for this account';
 const DAY_MS = 24 * 3_600_000;
 const ms = (iso) => Date.parse(iso ?? '');
 const round = (v, dp = 2) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** dp) / 10 ** dp);
 const dayOf = (t) => new Date(t).toISOString().slice(0, 10);
 
 // ---- accounts and weights -----------------------------------------------------------------------------
-// The account a ledger line's login spends (logins.mjs loginAccount's key), or the login standing as its
-// own account where the line names none.  -> { key, label }
-export function lineAccount(l) {
+// The account a ledger line's login spends (logins.mjs loginAccount's key): the line's own, else its
+// login's (`accountOfLogin(name)`), else the login standing as its own account.  -> { key, label }
+export function lineAccount(l, accountOfLogin = () => null) {
   const e = typeof l?.account === 'string' && l.account.trim() ? l.account.trim().toLowerCase() : null;
-  return e ? { key: e, label: e } : { key: `login:${l?.login ?? 'default'}`, label: `${l?.login ?? 'default'} (account unknown)` };
+  if (e) return { key: e, label: e };
+  const name = l?.login ?? 'default';
+  const k = l?.login ? accountOfLogin(l.login) : null;
+  return { key: k ?? `login:${name}`, label: k?.includes('@') ? k : `${name} (account unknown)` };
 }
 
 // The weights an account takes from the weights file's `logins`: its own logins' newest fit, else the
@@ -83,17 +86,20 @@ export function weighted(byModel, models) {
   return { units, missing };
 }
 
-// A ledger line's tokens by model: its `models`, else its tokens under its model.
-const lineModels = (l) => (l?.models && Object.keys(l.models).length ? l.models : l?.tokens && l.model ? { [l.model]: l.tokens } : null);
+// A ledger line's tokens by model and kind: its `model_tokens`, else its `models` where they are split by
+// kind, else its tokens under its model where it ran on that one alone; null where no split was recorded.
+const byKind = (m) => (m && typeof m === 'object' && Object.keys(m).length && Object.values(m).every((t) => t && typeof t === 'object') ? m : null);
+const lineModels = (l) => byKind(l?.model_tokens) ?? byKind(l?.models)
+  ?? (l?.tokens && l.model && Object.keys(l.models ?? {}).every((m) => m === l.model) ? { [l.model]: l.tokens } : null);
 
 // ---- readings and spans -------------------------------------------------------------------------------
 // Each account's readings from ledger lines (a local session's `windows` at its start and end), in time
 // order, one per time.  -> Map(account key -> [{ at, five_hour: { used, resetsAt }, seven_day }])
-export function readingsOf(lines) {
+export function readingsOf(lines, accountOfLogin) {
   const out = new Map();
   for (const l of lines ?? []) {
     if (l?.location === 'cloud') continue;
-    const a = lineAccount(l).key;
+    const a = lineAccount(l, accountOfLogin).key;
     for (const [w, at] of [[l?.windows?.start, ms(l?.started_at)], [l?.windows?.end, ms(l?.ended_at ?? l?.at)]]) {
       if (!w || !Number.isFinite(at)) continue;
       const r = { at };
@@ -192,7 +198,7 @@ const atFit = (units, fit) => (fit?.k == null ? null : { points: units * fit.k, 
 // is its repo's slug.  -> [{ repo, key, merged_at, band, state: ok | incomplete, sessions, escalated,
 // stopped, unknown, missing, accounts: { <account>: { <window>: { points, lo, hi } | { reason } } },
 // total: { <window>: { points, lo, hi } | null } }]
-export function ticketUse({ lines, shipped, calibration, weightsOf }) {
+export function ticketUse({ lines, shipped, calibration, weightsOf, accountOfLogin }) {
   const bySlugKey = new Map();
   for (const l of lines ?? []) { const k = `${l.repo}\0${l.ticket}`; if (!bySlugKey.has(k)) bySlugKey.set(k, []); bySlugKey.get(k).push(l); }
   return shipped.map((s) => {
@@ -203,7 +209,7 @@ export function ticketUse({ lines, shipped, calibration, weightsOf }) {
     for (const l of mine) {
       const byModel = lineModels(l);
       if (!byModel) { unknown += 1; continue; }
-      const a = lineAccount(l).key;
+      const a = lineAccount(l, accountOfLogin).key;
       const w = weighted(byModel, weightsOf(a)?.models);
       for (const m of w.missing) missing.add(m);
       sums.set(a, (sums.get(a) ?? 0) + w.units);
@@ -242,6 +248,7 @@ export function unexplainedDays({ readings, requests, calibration, weightsOf }) 
   for (const [account, rs] of readings) {
     const days = new Map();
     const reqs = byAccount.get(account) ?? [];
+    const read = byAccount.has(account);
     for (const { a, b } of pairsOf(rs, 'seven_day')) {
       const d = days.get(dayOf(b.at)) ?? { movement: 0, units: { headless: 0, interactive: 0 }, missing: false };
       days.set(dayOf(b.at), d);
@@ -254,9 +261,9 @@ export function unexplainedDays({ readings, requests, calibration, weightsOf }) 
     }
     for (const [day, d] of [...days].sort(([x], [y]) => x.localeCompare(y))) {
       const ex = MODES.map((m) => (d.units[m] ? atFit(d.units[m], calibration[account]?.[m]?.seven_day) : { points: 0, lo: 0, hi: 0 }));
-      if (!weightsOf(account) || d.missing || ex.some((x) => !x)) {
+      if (!weightsOf(account) || !read || d.missing || ex.some((x) => !x)) {
         const why = MODES.map((m) => calibration[account]?.[m]?.seven_day?.reason).find((r) => r && r !== NOT_ENOUGH) ?? NOT_ENOUGH;
-        out.push({ account, day, movement: round(d.movement), reason: !weightsOf(account) ? NO_WEIGHTS : why });
+        out.push({ account, day, movement: round(d.movement), reason: !weightsOf(account) ? NO_WEIGHTS : !read ? NO_LOCAL : why });
         continue;
       }
       const explained = { points: ex.reduce((n, x) => n + x.points, 0), lo: ex.reduce((n, x) => n + x.lo, 0), hi: ex.reduce((n, x) => n + x.hi, 0) };
@@ -272,7 +279,7 @@ export function unexplainedDays({ readings, requests, calibration, weightsOf }) 
 // lines (a ledger line at location cloud) show at its headless calibration. They match when their ranges
 // over the calibration's interval meet.  -> [{ account, week, unexplained, cloud, match: true | false } |
 // { account, week, unexplained, reason }]
-export function cloudMatch({ days, lines, calibration, weightsOf }) {
+export function cloudMatch({ days, lines, calibration, weightsOf, accountOfLogin }) {
   const weeks = new Map();
   for (const d of days) {
     if (!d.unexplained) continue;
@@ -283,8 +290,9 @@ export function cloudMatch({ days, lines, calibration, weightsOf }) {
   }
   for (const l of lines ?? []) {
     if (l?.location !== 'cloud' || !lineModels(l)) continue;
-    const k = `${lineAccount(l).key}\0${weekStart(dayOf(ms(l.ended_at ?? l.at)))}`;
-    if (weeks.has(k)) weeks.get(k).cloud += weighted(lineModels(l), weightsOf(lineAccount(l).key)?.models).units;
+    const a = lineAccount(l, accountOfLogin).key;
+    const k = `${a}\0${weekStart(dayOf(ms(l.ended_at ?? l.at)))}`;
+    if (weeks.has(k)) weeks.get(k).cloud += weighted(lineModels(l), weightsOf(a)?.models).units;
   }
   return [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week) || a.account.localeCompare(b.account)).map((w) => {
     const unexplained = { points: round(w.points), lo: round(w.lo), hi: round(w.hi) };
@@ -339,8 +347,7 @@ function readTranscript(file, worktrees) {
   for (const r of seen.values()) {
     const m = Math.floor(r.at / MINUTE_MS) * MINUTE_MS;
     buckets[m] ??= {};
-    const t = (buckets[m][r.model] ??= Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])));
-    t.input += r.uncached; t.output += r.output; t.cache_read += r.read; t.cache_write += r.w1h + r.w5m;
+    addRequestTokens(buckets[m][r.model] ??= Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])), r);
   }
   return { session: sessionOfFile(file), caller: isSubagentFile(file) ? null : transcriptCaller(lines, worktrees), buckets };
 }
@@ -393,20 +400,20 @@ export const CALIBRATION_DAYS = 14;
 export const READING = 'transcripts still being read: the figures follow once every one is';
 export function quotaFigures({ lines, requests, weights, shipped, accountOfLogin = () => null, now = Date.now(), days = CALIBRATION_DAYS, pending = 0 }) {
   const from = now - days * DAY_MS;
-  const all = readingsOf(lines);
+  const all = readingsOf(lines, accountOfLogin);
   const recent = new Map([...all].map(([a, rs]) => [a, rs.filter((r) => r.at >= from && r.at <= now)]));
-  const labels = new Map((lines ?? []).map((l) => [lineAccount(l).key, lineAccount(l).label]));
+  const labels = new Map((lines ?? []).map((l) => { const a = lineAccount(l, accountOfLogin); return [a.key, a.label]; }));
   const cache = new Map();
   const weightsOf = (a) => { if (!cache.has(a)) cache.set(a, accountWeights(weights, a, accountOfLogin)); return cache.get(a); };
   const calibration = calibrate({ readings: recent, requests, weightsOf, labels });
   if (pending) for (const c of Object.values(calibration)) for (const m of MODES) for (const w of QUOTA_WINDOWS) c[m][w] = { ...c[m][w], k: null, lo: null, hi: null, reason: READING };
-  const tickets = ticketUse({ lines, shipped, calibration, weightsOf });
+  const tickets = ticketUse({ lines, shipped, calibration, weightsOf, accountOfLogin });
   const daysOut = unexplainedDays({ readings: recent, requests, calibration, weightsOf });
   const lastDay = dayOf(now), firstDay = addDays(lastDay, -(days - 1));
   return {
     window_days: days, from: new Date(from).toISOString(), to: new Date(now).toISOString(), weights: !!Object.keys(weights?.logins ?? {}).length,
     calibration, tickets, trend: bandTrend(tickets),
-    days: daysOut.filter((d) => d.day >= firstDay), weeks: cloudMatch({ days: daysOut, lines, calibration, weightsOf }),
+    days: daysOut.filter((d) => d.day >= firstDay), weeks: cloudMatch({ days: daysOut, lines, calibration, weightsOf, accountOfLogin }),
     labels: Object.fromEntries(labels),
   };
 }

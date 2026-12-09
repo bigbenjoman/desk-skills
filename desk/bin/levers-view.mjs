@@ -847,8 +847,7 @@ function quotaPanel(repos, configRoot, now, inputs) {
       ({ requests, pending } = got);
       read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
     }
-    const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => read(() => Object.entries(everyTicket(readQueue(b.queue))), [])
-      .map(([key, t]) => ({ ...t, key: t?.key ?? key, band: sizeOf(b.state, t?.key ?? key) }))));
+    const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
     const shipped = repos.flatMap((r) => read(() => shippedOf(r.slug), []).filter((t) => t.merged_at && Number.isFinite(Date.parse(t.merged_at)))
       .map((t) => ({ slug: r.slug, repo: r.name, key: t.key, merged_at: t.merged_at, band: BANDS.includes(t.band) ? t.band : undefined, cloud: ranInCloud(t) })));
     const figures = quotaFigures({ lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), requests, weights: inputs?.weights ?? readJsonOr(weightsPath(), {}), shipped, accountOfLogin, now, pending });
