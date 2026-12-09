@@ -15,6 +15,10 @@
 // listed for deletion, or as holding an unpublished design. A folder that is not confirmed stays
 // tracked, with the reason printed. Nothing at all happens when the repo's visibility cannot be read.
 // Every rendered screenshot the keep rule leaves off a ref is printed, then their total size.
+// With a Jira tracker, each folder confirmed on its ref, and each design ref origin already held for a
+// design no branch tracks, then has its hand-off put on every unfinished ticket its source.json lists
+// (design-backfill.mjs), through this checkout's desk-jira and under its config §3 jira-edit and
+// jira-others; each ticket it could not write is printed with its reason, and filed as one needs-you item.
 // Exit 0 once migrated, 3 when the visibility could not be read or origin could not be reached.
 //   node design-migrate.mjs --all
 // Migrates every repo desk is configured for on this machine (each config under
@@ -22,17 +26,22 @@
 // the repo it started in, so each reads its own design directory and Jira site. First it checks a
 // browser can render, and stops naming the install command, touching no repo, when none can (exit 6).
 // Prints each repo's migrate, then one summary line per repo: the folders published, left tracked
-// (each with its reason, a delete PR that could not be opened among them) and deleted; nothing to
+// (each with its reason, a delete PR that could not be opened among them), deleted and the tickets its
+// hand-off wrote and could not write; nothing to
 // migrate; or why it was not migrated (an unreadable config, no repo root, a missing one, a root holding
 // another repo's checkout, or its migrate failing, which leaves the other repos migrated). Exit 0 when
 // every repo migrated or had nothing to, 3 when any was not migrated or left a delete PR unopened.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { addAsk } from './asks.mjs';
+import { backfill } from './design-backfill.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
+import { checkItem } from './needs-you-contract.mjs';
+import { lastLine } from './ticket-fill.mjs';
 
 export const RETIRE_DAYS = 14;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
@@ -63,7 +72,7 @@ export function foldersOn(root, rev, dir) {
   }).filter((f) => f.name && !f.name.includes('/'));
 }
 
-const sourceIn = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
+const sourceIn = (root, rev) => gitJson(root, `${rev}:source.json`);
 
 // What migrate does with a folder, from its copies' source.json records and each ticket's state
 // (`ticket(key)` -> {state: 'finished', at} | {state: 'open' | 'unknown', why}): retire it when every
@@ -124,8 +133,11 @@ function prBody({ target, dir, deleted, kept, release }) {
 // Migrates <root>'s design folders. `ticket(key)` gives a ticket's state (classify), `check(dir)` renders
 // a published copy (checkCopy's {ok, why}), `gh` is {openPrs(), create({base, head, title, body}),
 // edit(n, {title, body}), close(n, comment)}, `release` names the first desk release that reads design
-// refs (or null). -> {state: 'done' | 'visibility' | 'offline', lines, ...}
-export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, now = Date.now() }) {
+// refs (or null). `backfill(designs, say)`, where given, puts each design's hand-off on its tickets
+// (design-backfill.mjs) for every folder confirmed on its ref and every design ref origin holds that no
+// branch tracks, and its result is `backfill`; nothing it finds changes what is deleted.
+// -> {state: 'done' | 'visibility' | 'offline', lines, ...}
+export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, now = Date.now() }) {
   const lines = [];
   const say = (l) => lines.push(l);
   // `held`: a folder published or retired that a branch keeps tracked all the same, {name, branch, why}.
@@ -343,7 +355,18 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     else { out.branches.delete.push(s.branch); say(`branch: ${s.branch} can be deleted: every design on it is on a ref or on ${defaultBranch}`); }
   }
 
-  say(`migrated: ${out.published.length} published, ${out.retired.length} retired, ${out.kept.length} left tracked, ${out.prs.length} delete PR(s)`);
+  // Each design's hand-off on its tickets: the folders confirmed on their refs, then the refs origin
+  // already held for designs no branch tracks (a repo migrated before), which the fetch above brought in.
+  if (backfill) {
+    const designs = [
+      ...names.map((n) => folders.get(n)).filter((f) => f.tip).map((f) => ({ name: f.name, ref: `${DESIGN_REFS}${f.name}`, tip: f.tip, copies: f.copies.map((c) => ({ branch: c.branch, tree: c.tree })) })),
+      ...[...onRemote.keys()].filter((n) => !folders.has(n) && safeId(n)).sort().map((n) => ({ name: n, ref: `${DESIGN_REFS}${n}`, tip: onRemote.get(n), copies: [] })),
+    ];
+    try { out.backfill = await backfill(designs, say); }
+    catch (e) { say(`hand-off: not written (${String(e?.message ?? e).split('\n')[0]})`); out.backfill = { written: [], skipped: [], failed: [], error: String(e?.message ?? e) }; }
+  }
+
+  say(`migrated: ${out.published.length} published, ${out.retired.length} retired, ${out.kept.length} left tracked, ${out.prs.length} delete PR(s)${out.backfill ? `, ${handoffs(out.backfill)}` : ''}`);
   say('clone: with the designs off the branches, new clones and CI can skip old file versions: git clone --filter=blob:none <repo> downloads a file\'s content only when it is checked out');
   return { ...out, state: 'done' };
 }
@@ -374,11 +397,19 @@ export const childRun = (script = fileURLToPath(import.meta.url), env = process.
 
 const listOr = (xs) => (xs.length ? xs.join('; ') : 'none');
 
+// The tickets a run's hand-off wrote and could not write (design-backfill.mjs's result), in words.
+export function handoffs(b) {
+  const written = b.written?.length ?? 0;
+  const failed = [...new Set((b.failed ?? []).map((f) => f.key))];
+  return `hand-offs: ${written} ticket(s) written${failed.length ? `, not written to ${failed.join(', ')}` : ''}${b.error ? `, stopped (${b.error.split('\n')[0]})` : ''}`;
+}
+
 // One repo's summary line, from its migrate result. -> {ok, line}
 export function summaryOf(name, r) {
   if (r.state === 'nodir') return { ok: true, line: `${name}: nothing to migrate: ${r.why}` };
   if (r.state !== 'done') return { ok: false, line: `${name}: failed: ${r.lines?.at(-1) ?? `migrate ended ${r.state}`}` };
-  if (!r.folders) return { ok: true, line: `${name}: nothing to migrate: no branch on origin tracks a design folder under ${r.dir}/, so nothing was pushed or opened` };
+  const hand = r.backfill ? `; ${handoffs(r.backfill)}` : '';
+  if (!r.folders) return { ok: true, line: `${name}: nothing to migrate: no branch on origin tracks a design folder under ${r.dir}/, so nothing was pushed or opened${hand}` };
   const unopened = r.unopened ?? [];
   const tracked = [...r.kept.map((k) => `${k.name} (${k.why})`), ...r.held.map((k) => `${k.name} on ${k.branch} (${k.why})`),
     ...unopened.map((u) => `${u.deleted.join(', ')} on ${u.base} (its delete PR was not opened: ${u.why})`)];
@@ -387,7 +418,7 @@ export function summaryOf(name, r) {
   // left tracked, its reason saying so, and not counted as published.
   const failed = new Set(r.kept.map((k) => k.name));
   const published = r.published.filter((n) => !failed.has(n));
-  return { ok: !unopened.length, line: `${name}: published: ${published.join(', ') || 'none'}; left tracked: ${listOr(tracked)}; deleted: ${listOr(deleted)}` };
+  return { ok: !unopened.length, line: `${name}: published: ${published.join(', ') || 'none'}; left tracked: ${listOr(tracked)}; deleted: ${listOr(deleted)}${hand}` };
 }
 
 // Migrates each repo in turn with `run(repo)` (childRun's {code, out, err}), once `browser()` (a
@@ -512,6 +543,40 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
   };
 }
 
+
+// The §4 Jira project keys a hand-off may write to ([] where the row is unset).
+export const jiraProjects = (values) => [].concat(values ?? []).map((p) => /^[`"]?([A-Z][A-Z0-9_]*)\b/.exec(String(p).trim())?.[1]).filter(Boolean);
+
+// The backfill migrate runs, writing through desk-jira in this checkout, so to this repo's own Jira site
+// (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit and
+// jira-others. Null where the repo's tracker is not Jira: there is no ticket to hand a design to.
+function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
+  if (String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() !== 'jira') return null;
+  const perm = (key) => { try { return E.permission(key); } catch { return null; } };
+  const desk = (args) => spawnSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+  const jira = {
+    read: jiraFields,
+    edit: (key, text) => withTemp('desk-design-handoff-', (tmp) => {
+      const file = join(tmp, `${key}.wiki`);
+      writeFileSync(file, text.endsWith('\n') ? text : `${text}\n`);
+      const r = desk(['edit', key, `description=@${file}`]);
+      if (r.status !== 0) throw new Error(`desk-jira edit failed (${lastLine(r)})`);
+    }),
+    attach: (key, files) => { const r = desk(['attach', key, ...files]); if (r.status !== 0) throw new Error(`desk-jira attach failed (${lastLine(r)})`); },
+  };
+  const fileAsk = (a) => {
+    const c = checkItem({ blocked: a.blocked, why_you: a.why, recommendation: a.recommendation, if_silent: a.ifSilent });
+    if (!c.ok) throw new Error(c.line);
+    const { id, added } = addAsk(E.batchPaths(slug).state, a.text, Date.now(), { contract: c.contract });
+    return `needs-you: ask:${id} ${added ? 'recorded' : 'already recorded'}: ${a.text}`;
+  };
+  return (designs, say) => backfill({
+    root, repo, designs, ticket, jira, say, fileAsk,
+    perms: { edit: perm('jira-edit'), others: perm('jira-others') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
+    renderDir: (at) => render(at, { chromium }),
+  });
+}
+
 // The first commit on the desk checkout's main branch that reads design refs, or null when none does.
 function firstRefsRelease(from) {
   if (!from) return null;
@@ -612,10 +677,11 @@ if (isMain) {
       if (!found.entry) { const e = new Error(`playwright not found (tried: ${found.tried.join(', ')}): re-run desk-skills' ./install.sh`); e.code = 6; throw e; }
       return (await importPlaywright(found)).chromium.launch(...a);
     } };
+    const ticket = ticketState({ root, repo, defaultBranch, jira, prs, promoted });
     const r = await migrate({
-      root, dir, defaultBranch, bases, visibility,
-      ticket: ticketState({ root, repo, defaultBranch, jira, prs, promoted }),
+      root, dir, defaultBranch, bases, visibility, ticket,
       check: (at) => checkCopy(at, { chromium }), gh, release: firstRefsRelease(installed?.from),
+      backfill: handoffWriter({ E, root, repo, slug, ticket, chromium }),
     });
     await writeOut(json ? `${JSON.stringify(r)}\n` : r.lines.map((l) => `${l}\n`).join(''));
     process.exit(r.state === 'done' ? 0 : 3);
