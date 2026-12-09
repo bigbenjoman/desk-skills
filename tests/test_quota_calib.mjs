@@ -1,5 +1,5 @@
 // suite: quota calibration (the fit, the refusals, the guard stops and the idle-drift abort)
-// layer: L2
+// layer: L1
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
