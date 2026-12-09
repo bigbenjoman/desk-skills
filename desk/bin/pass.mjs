@@ -631,7 +631,6 @@ import { childRenames } from './migration-renames.mjs';
 import {
   DEGRADED_ENV as MIRROR_DEGRADED_ENV,
   prRead as mirrorPrRead,
-  readMode as mirrorReadMode,
 } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
@@ -2660,7 +2659,7 @@ const ADVANCE_HANDLERS = {
     try { return prOwner(a.pr); } catch { return null; }
   },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
-  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr, { finished: true }), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
+  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr, { finished: finishedAt(a.key) }), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
   done: (a, s) => (PR_TICK.delete(Number(a.pr)), recordDone(CTX, s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets })),
   'then-stage': (a, s) => thenStage(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, stage: a.stage, line: a.line }),
   'settle-links': (a, s) => settleLinks(s.t, s.log.path),
@@ -4581,7 +4580,7 @@ runSteps({
     const n = ownPr(t);
     // Confirmed as the Stage 7 DONE's conflict read is ('pr-conflict'), or the two disagree and a parked
     // ticket is requeued to a Stage 7 that parks it again.
-    const s = n == null ? null : confirmedStatus(readPrStatus(n, { finished: true }), t.pr_status);
+    const s = n == null ? null : confirmedStatus(readPrStatus(n, { finished: finishedAt(t.key) }), t.pr_status);
     if (!s) continue;
     const since = t.last_round?.at ?? t.prev_park?.since ?? null;
     const briefPath = join(STATE, 'briefings', `${t.key}.md`);
@@ -7569,22 +7568,27 @@ const prStates = {};
 const prUnread = new Set();
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
-// answered from it with no GitHub read. One read `finished`, just after its worker finished, is read
-// live, since its worker may have pushed since the tick and since the mirror's copy, and it is dropped
-// from the tick's read for the rest of the pass. Any other is read from the GitHub mirror's copy with
-// mirror reads on (mirror/reads.mjs), one too old to decide on unread this pass (null, as a failed read
-// is) while a fresh one is asked of the mirror; else live. A live read with the mirror down runs under
-// DESK_GH_MIRROR=degraded. Only this pass's own read keys the PR's kept
+// answered from it with no GitHub read. One read `finished` (the ms its worker finished), just after its
+// worker finished, is not: it may have pushed since the tick, so the PR is dropped from the tick's read
+// for the rest of the pass. Any other is read from the GitHub mirror's copy with mirror reads on
+// (mirror/reads.mjs), one too old to decide on unread this pass (null, as a failed read is) while a
+// fresh one is asked of the mirror, and so is a `finished` read's copy fetched before its worker
+// finished, which may predate its push; else live, under DESK_GH_MIRROR=degraded with the mirror down. Only this pass's own read keys the PR's kept
 // review threads (PR_FINGERPRINTS): the tick's may predate a reply, which a thread read from its
 // fingerprint would miss, then resolve the thread.
-function readPrStatus(n, { finished = false } = {}) {
+// When ticket `key`'s worker finished, for a `finished` read: its log's last write, else 0 (unknown:
+// any copy fresh enough is taken, as before).
+function finishedAt(key) {
+  try { return statSync(join(STATE, 'logs', `${key}.log`)).mtimeMs; } catch { return 0; }
+}
+function readPrStatus(n, { finished = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
-  if (finished) PR_TICK.delete(Number(n));
+  if (finished != null) PR_TICK.delete(Number(n));
   let v = PR_TICK.get(Number(n));
   const fromTick = !!v;
   let live = false;
   if (!v) {
-    const m = finished ? { source: 'live', mode: mirrorReadMode().mode } : mirrorPrRead(GH_REPO, n);
+    const m = mirrorPrRead(GH_REPO, n, { since: finished });
     if (m.source === 'unread') return null;
     if (m.source === 'mirror') v = m.view;
     else {

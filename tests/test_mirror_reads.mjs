@@ -103,6 +103,11 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('a merged PR\'s copy reads however old it is', RD.prRead('acme/widgets', 4, { root, now: NOW, mode: ON }).source, 'mirror');
   t('a copy holding only the first of its checks reads live', RD.prRead('acme/widgets', 5, { root, now: NOW, mode: ON }), { source: 'live', mode: 'degraded', why: 'the mirror holds only the first of its checks' });
   t('but a read of its review threads alone takes that copy', RD.threadsRead('acme/widgets', 5, { root, now: NOW, mode: ON }).source, 'mirror');
+  // A read just after a worker finished: a copy fetched before then may predate its push.
+  t('AC5 a fresh copy fetched before `since` is unread, and a copy fetched after it is asked of the mirror',
+    [RD.prRead('acme/widgets', 1, { root, now: NOW, mode: ON, since: NOW - 30000 }), !!S.readRequest(SLUG, 1, root)],
+    [{ source: 'unread', why: `its copy fetched at ${iso(NOW - 60000)}, not after ${iso(NOW - 30000)}` }, true]);
+  t('a fresh copy fetched after `since` reads from the mirror', RD.prRead('acme/widgets', 1, { root, now: NOW, mode: ON, since: NOW - 90000 }).source, 'mirror');
   t('AC9 with the row off, every read is live', RD.prRead('acme/widgets', 1, { root, now: NOW, mode: { mode: 'off', why: 'x' } }).source, 'live');
 }
 

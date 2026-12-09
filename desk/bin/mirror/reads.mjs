@@ -65,17 +65,21 @@ function ask(slug, n, now, root, why) {
 // why } (a refresh asked) | { source: 'live', mode, why }. A copy holding only the first of a PR's checks
 // (more than the mirror keeps) reads live, as no refresh would give it the rest: the mirror is degraded
 // for that PR, so the read is marked so. `checks` false (a read of its review threads alone) takes such a
-// copy as it is.
-export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode = null, checks = true } = {}) {
+// copy as it is. `since` (ms) makes a copy fetched at or before it unread too, as one too old is: a read
+// just after a worker finished passes when it finished, since a copy from before may predate its push.
+export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode = null, checks = true, since = null } = {}) {
   const md = mode ?? readMode({ root, now });
   if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
   const slug = S.slugOf(repo);
   const r = S.readPr(slug, n, { root, now });
-  const old = r?.value && r.value.state !== 'MERGED' && !(now - Date.parse(r.fetched_at) <= FRESH_MS);
+  const open = r?.value && r.value.state !== 'MERGED';
+  const old = open && !(now - Date.parse(r.fetched_at) <= FRESH_MS);
+  const early = open && since != null && !(Date.parse(r.fetched_at) > since);
   const why = !r ? 'no copy of it in the mirror'
     : r.value == null ? r.why
       : r.stale ? r.why
-        : old ? `its copy fetched ${r.age_s}s ago, over ${FRESH_MS / 1000}s` : null;
+        : old ? `its copy fetched ${r.age_s}s ago, over ${FRESH_MS / 1000}s`
+          : early ? `its copy fetched at ${r.fetched_at}, not after ${iso(since)}` : null;
   if (why) { ask(slug, n, now, root, why); return { source: 'unread', why }; }
   if (checks && r.value.checks?.complete === false) return { source: 'live', mode: 'degraded', why: 'the mirror holds only the first of its checks' };
   return { source: 'mirror', value: r.value, view: viewOf(r.value), fingerprint: r.fingerprint, fetched_at: r.fetched_at };
