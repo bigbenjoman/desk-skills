@@ -95,6 +95,7 @@ import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
   coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
+import { KEYWORD as CLOSING } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
@@ -309,11 +310,22 @@ const prsNamingKey = (repo, states, key) => {
   const names = new RegExp(keyPattern(key));
   return prsIn(repo, states)?.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)) ?? null;
 };
+// A task-list item ("- [ ] KEY", "* [x] KEY"), after any quote markers: a line an epic roll-up lists a
+// ticket it delivers on. A plain bullet is not one: a list of tickets a PR cites reads the same.
+const TASK_ITEM = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s/;
+// A closing keyword (close, fix, resolve, any form) and the run of ticket keys or issue references
+// right after it, joined as GitHub reads a list of them ("Closes A-1, A-2 and #3").
+const REF_RUN = new RegExp(String.raw`(?<![\w/#-])${CLOSING}(?::\s*|\s+)((?:[A-Za-z][\w]*-\d+|(?:[\w.-]+/[\w.-]+)?#\d+)(?:(?:\s*[,&]\s*|\s+and\s+|\s+)(?:[A-Za-z][\w]*-\d+|(?:[\w.-]+/[\w.-]+)?#\d+))*)`, 'gi');
+// Whether PR body `body` lists the ticket `names` matches as one it delivers: on a task-list line, or
+// right after a closing keyword. A key it only cites in prose, or in a plain list, is not.
+export const bodyDelivers = (body, names) => String(body ?? '').split(/\r?\n/).some((line) =>
+  names.test(line) && (TASK_ITEM.test(line) || [...line.matchAll(REF_RUN)].some((m) => names.test(m[1]))));
 // The PRs naming ticket `key` that an account other than desk's opened (`logins`, the §1 GitHub handle
 // and its review account, comma-joined), open or merged: one naming it in its title or head branch, or
-// an open one naming it in its body (an epic roll-up listing it). [{ number, author, state }], or null
-// when GitHub cannot be read. With desk's account unset no PR can be told apart from its own: none is
-// read. A merged PR that only mentions it in its body is not taken as its work.
+// an open one listing it in its body as one it delivers (an epic roll-up: bodyDelivers). [{ number,
+// author, state }], or null when GitHub cannot be read. With desk's account unset no PR can be told
+// apart from its own: none is read. A PR that only mentions it in its body, citing it, is not taken as
+// its work (DS-1433).
 function othersPrs(key) {
   const logins = E.verdictLogins();
   if (!String(logins ?? '').trim()) return [];
@@ -321,7 +333,7 @@ function othersPrs(key) {
   const prs = prsIn(E.ghRepo(), ['open', 'merged']);
   if (!prs) return null;
   return prs.filter((p) => p.author?.login && !loginIn(p.author.login, logins))
-    .filter((p) => names.test(`${p.title ?? ''} ${p.headRefName ?? ''}`) || (p.state === 'OPEN' && names.test(p.body ?? '')))
+    .filter((p) => names.test(`${p.title ?? ''} ${p.headRefName ?? ''}`) || (p.state === 'OPEN' && bodyDelivers(p.body, names)))
     .map((p) => ({ number: p.number, author: p.author.login, state: p.state }));
 }
 // How admit says ticket `key` is another person's, from othersPrs: { refuse } while one is open, { done }

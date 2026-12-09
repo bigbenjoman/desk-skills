@@ -563,15 +563,20 @@ node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"
 # Another person's PR for a ticket: an open one refuses it, naming the PR and its author; one only merged
 # reads as done. desk's own PRs, and a merged PR that only mentions it in its body, do not count.
 pr_json(){ printf '{"number":%s,"state":"%s","title":"%s","headRefName":"%s","body":"%s","author":{"login":"%s"},"baseRefName":"main"}' "$@"; }
-printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E "Children: O-2, O-9" alice)" \
+printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E 'Children:\n- [ ] O-2\n- [x] O-9' alice)" \
   "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" \
-  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(JSON.parse(process.argv[1])); console.log(JSON.stringify(a))' \
-    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" > "$T/prs.json"
-rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
+  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(...process.argv.slice(1).map((x) => JSON.parse(x))); console.log(JSON.stringify(a))' \
+    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" "$(pr_json 48 OPEN "feat: lint rule" feat/lint 'Motivated by bugs:\n- O-10 crash\n- O-11 leak, as O-10 showed' carol)" \
+    "$(pr_json 49 OPEN "Epic two" epic/E2 'Closes O-11, O-12' alice)" > "$T/prs.json"
+rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; rec O-10 A; rec O-12 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
 out=$(DESK_GITHUB_HANDLE=me admit O-1 O-2); rc=$?
 check "admit: a ticket another person has an open PR for is refused, naming the PR and its author" '[ $rc -eq 11 ] && grep -qx "not admitted O-1: already in progress by alice in #41" <<< "$out"'
-check "admit: so is one an open PR of theirs names in its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
+check "admit: so is one an open PR of theirs lists on a checklist line of its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
 check "admit: neither is triaged or queued" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$(qget tickets.O-1)" = undefined ] && [ "$(qget tickets.O-2)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-12); rc=$?
+check "DS-1433 AC3: one an open roll-up of theirs names after a closing keyword in its body is refused too" '[ $rc -eq 11 ] && grep -qx "not admitted O-12: already in progress by alice in #49" <<< "$out" && [ "$(qget tickets.O-12)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-10); rc=$?
+check "DS-1433 AC1: one an open PR of theirs only cites in its body, not in its title or branch, is admitted" '[ $rc -eq 0 ] && ! grep -q "already in progress" <<< "$out" && [ "$(qget tickets.O-10.state)" = triaged ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-3); rc=$?
 check "admit: one another person's merged PR names reads as done, not admitted" '[ $rc -eq 0 ] && grep -qx "O-3 is already done by bob in #43 (merged): nothing triaged or admitted" <<< "$out" && [ "$(qget tickets.O-3)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)
