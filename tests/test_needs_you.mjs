@@ -2240,7 +2240,8 @@ put('nc', { port: 5410, beat: 1, supervised: true, tickets: { 'R-4': parked('A',
 spawnSync('git', ['-C', join(T, 'repos', 'nc'), 'remote', 'set-url', 'origin', naOrigin]);
 const nc = (copies = NY.READS.copies) => N.collect({ word: 'nc', reads: { ...STUB, copies } });
 const ncQueued = () => N.queuedText({ word: 'nc', repos: loadRepos(Date.now(), 'nc') });
-t('DS-1291 the artifacts item is on the session-end queued list before it is put off', ncQueued().includes(ART1), true);
+t('DS-1291 AC1 the artifacts item is on the session-end queued list before it is put off, its published design not worded as unread',
+  `${ncQueued().includes(ART1)} ${ncQueued().includes(ART3)} ${ncQueued().includes('R-4 has a copy of each artifact now')}`, 'true false true');
 const ncOff = N.record({ word: 'nc', ticket: 'artifacts', action: 'not-now' });
 t('DS-1291 a not-now on the artifacts item with a published copy holds on the next listing, with copies read or not',
   `${ncOff.ok} ${nc().items.some((i) => i.kind === 'artifacts')} ${nc().putOff} ${nc(null).items.some((i) => i.kind === 'artifacts')} ${ncQueued().includes(ART1)}`, 'true false 1 false false');

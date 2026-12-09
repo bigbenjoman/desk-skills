@@ -4250,7 +4250,8 @@ export function leftText({ word = null, now = Date.now(), repos = loadRepos(now,
 // '' with none. A park a session claimed is that session's, so collect lists it nowhere, and one put off
 // with not-now waits for its inputs to change.
 export function queuedText({ word = null, now = Date.now(), repos = loadRepos(now, word) } = {}) {
-  const left = collect({ word, now, repos, reads: null, ciRed: null }).items.filter((i) => i.queued);
+  // The copies are read, so a design published or saved since its park is worded as copied, as list words it.
+  const left = collect({ word, now, repos, reads: null, ciRed: null, copies: READS.copies }).items.filter((i) => i.queued);
   if (!left.length) return '';
   const n = left.length;
   return [`desk: ${n === 1 ? '1 item' : `${n} items`} queued for an interactive session ${n === 1 ? 'was' : 'were'} not taken in this one, so ${n === 1 ? 'it waits' : 'they wait'} for the next; /desk-needs-you lists ${n === 1 ? 'it' : 'them'}:`,
