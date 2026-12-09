@@ -82,19 +82,35 @@ t('the threads read asks for the PR author and its comments', /author\{login\}/.
   t('AC1 and puts nothing to the person', as.filter((a) => a.type === 'report').length + report.failed.length, 0);
 }
 
-// AC1: the merge driver holds a PR whose instruction fix is open (merge-driver.sh instruction_held reads its kind).
+// AC1: the merge driver holds a PR while an instruction fix is open (merge-driver.sh instruction_held, proven in
+// tests/test_merge_driver_holds.sh): every route here sends that kind.
+t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redraft', 'handback'].map((from) => instructionFix({}, { pr: 1, head: HEAD, answer: 'x', from }).kind)), j(['instruction', 'instruction', 'instruction']));
+
+// AC1: a late review naming its P1 only on a code line (an inline comment) counts; a resolved thread does not.
 {
-  const driver = readFileSync(fileURLToPath(new URL('../desk/bin/merge-driver.sh', import.meta.url)), 'utf8');
-  t('AC1 the merge waits while that fix is open', /instruction_held\(\)[\s\S]{0,400}\[ "\$open" = instruction \]/.test(driver) && instructionFix({}, { pr: 1, head: HEAD, answer: 'x', from: 'review' }).kind === 'instruction', true);
+  const p = payload({ reviews: [{ id: 'R-codex', author: { login: 'codex[bot]' }, body: '', state: 'COMMENTED', submittedAt: '2026-12-09T11:00:00Z', commit: { oid: HEAD } }] });
+  p.data.repository.pullRequest.reviewThreads.nodes = [
+    { id: 'T1', isResolved: false, path: 'desk/bin/queue.mjs', line: 509, comments: { nodes: [{ author: { login: 'codex[bot]' }, body: '**P1** requeue refuses the done ticket', pullRequestReview: { id: 'R-codex' } }] } },
+    { id: 'T2', isResolved: true, path: 'desk/bin/a.mjs', line: 3, comments: { nodes: [{ author: { login: 'codex[bot]' }, body: '**P0** fixed already', pullRequestReview: { id: 'R-codex' } }] } }];
+  const late = readThreads(p, { handle: 'desk-bot', clean: ALL_ZERO }).late;
+  t('AC1 a late review with an empty body and an inline P1 is late', j(late.map((x) => [x.id, x.inline.length])), j([['R-codex', 1]]));
+  const c = lateFix({ key: 'T-1' }, { pr: 2409, head: HEAD, posts: late });
+  t('AC1 its inline P1 is quoted with its file:line', c?.fix?.answer, 'codex[bot]: P1: desk/bin/queue.mjs:509 requeue refuses the done ticket');
 }
 
 // AC2: a redraft with its reason posted is a fix try with that reason; once its try has run it holds nothing.
 {
   const redrafts = [{ at: '2026-12-09T11:00:00Z', by: 'orchestrator' }];
-  const comments = [comment('C1', 'orchestrator', '2026-12-09T10:55:00Z', 'Codex found a P1 at desk/bin/queue.mjs:509: requeue refuses the done ticket'),
+  const comments = [comment('C1', 'orchestrator', '2026-12-09T11:02:00Z', 'Codex found a P1 at desk/bin/queue.mjs:509: requeue refuses the done ticket'),
     comment('C2', 'someone-else', '2026-12-09T11:01:00Z', 'drive-by'), comment('C3', 'orchestrator', '2026-12-09T09:00:00Z', 'an old note')];
   const a = redraftAsk({}, redrafts, comments);
-  t('AC2 the redrafter\'s reason, posted around the redraft, is read', j(a), j({ at: redrafts[0].at, by: 'orchestrator', why: comments[0].body }));
+  t('AC2 the redrafter\'s reason, posted after the redraft, is read', j(a), j({ at: redrafts[0].at, by: 'orchestrator', why: comments[0].body }));
+  // desk's own comment from the same login (its undraft comment) is never a reason, nor one before the redraft,
+  // nor any comment where the event names no one: a silent redraft stays the person's hold.
+  const own = [comment('D1', 'orchestrator', '2026-12-09T11:03:00Z', 'Out of draft: the desk-review verdict posted on this head is clean'),
+    comment('D2', 'orchestrator', '2026-12-09T10:59:00Z', 'a note just before the redraft')];
+  t('AC2 desk\'s own comment, or one before the redraft, is no reason', redraftAsk({}, redrafts, own), null);
+  t('AC2 a redraft naming no one reads no reason', redraftAsk({}, [{ at: redrafts[0].at, by: '' }], comments), null);
   t('AC2 a redraft with no reason posted asks nothing (it stays the person\'s hold)', redraftAsk({}, redrafts, [comments[1], comments[2]]), null);
   t('AC2 a redraft whose fix try recorded it is answered', redraftAnswered({ fix_tries: [{ kind: 'instruction', redraft_at: redrafts[0].at }] }, redrafts), true);
   t('AC2 and asks nothing more', redraftAsk({ fix: { redraft_at: redrafts[0].at } }, redrafts, comments), null);

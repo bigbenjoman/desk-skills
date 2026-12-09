@@ -596,7 +596,7 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
   // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
-  // with each finding quoted, which holds the merge until it is done and its new head reviewed (DS-1490).
+  // with each finding quoted, which holds the merge until it is done and its new head reviewed.
   const late = lateFix(t, { pr: n, head: p.head, posts: fb.late });
   if (late) return late;
   if (fb.review) {

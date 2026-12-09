@@ -127,7 +127,7 @@ export function readThreads(payload, { handle, clean, shadow = null }) {
 }
 
 // The reviews and conversation comments posted on the PR after desk's clean verdict at its head, which
-// that verdict never read (DS-1490): each { id, login, at, body }, oldest first. Not the PR's author's,
+// that verdict never read: each { id, login, at, body, inline } (inline: a review's open threads), oldest first. Not the PR's author's,
 // nor desk's own (`own`, the handle's): only another reviewer's, a person, PullBot or a Codex check
 // alike. `since` is the verdict's submittedAt; none read, none is late. pass/fix-tries.mjs sends the
 // P0s and P1s they name to a fix try (fix-tries.mjs lateFix).
@@ -135,10 +135,19 @@ export function latePosts(pr, since, own = () => false) {
   const from = Date.parse(since ?? '');
   if (!Number.isFinite(from)) return [];
   const author = pr?.author?.login ?? null;
+  // A review's inline comments open its threads: each still open goes with that review as { path, line,
+  // body } (fix-tries.mjs inlineFindings reads them), so a review naming its finding on a code line counts.
+  const inline = new Map();
+  for (const t of pr?.reviewThreads?.nodes ?? []) {
+    const c = t.comments?.nodes?.[0];
+    const id = c?.pullRequestReview?.id;
+    if (t.isResolved || !id) continue;
+    inline.set(id, [...(inline.get(id) ?? []), { path: t.path ?? null, line: t.line ?? t.originalLine ?? null, body: c.body ?? '' }]);
+  }
   // A review someone dismissed is no finding left; a PENDING one has no submittedAt, so it is never late.
-  const posts = [...(pr?.reviews?.nodes ?? []).filter((r) => r.state !== 'DISMISSED').map((r) => ({ id: r.id, login: r.author?.login ?? null, at: r.submittedAt, body: r.body })),
+  const posts = [...(pr?.reviews?.nodes ?? []).filter((r) => r.state !== 'DISMISSED').map((r) => ({ id: r.id, login: r.author?.login ?? null, at: r.submittedAt, body: r.body, inline: inline.get(r.id) ?? [] })),
     ...(pr?.comments?.nodes ?? []).map((c) => ({ id: c.id, login: c.author?.login ?? null, at: c.createdAt, body: c.body }))];
-  return posts.filter((x) => x.id && x.login && x.login !== author && !own(x.login) && Date.parse(x.at ?? '') > from && String(x.body ?? '').trim())
+  return posts.filter((x) => x.id && x.login && x.login !== author && !own(x.login) && Date.parse(x.at ?? '') > from && (String(x.body ?? '').trim() || x.inline?.length))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 

@@ -672,7 +672,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
 // requeue are skipped: the person's step was the one a worker could not take.
 function handback(q, key, note) {
   const t = ticket(q, key);
-  // A done ticket on an open PR is sent back for a fix try on that PR, with the note as its reason (DS-1490).
+  // A done ticket on an open PR is sent back for a fix try on that PR, with the note as its reason.
   if (doneOnOpenPr(t) != null) return handbackPr(q, key, t, doneOnOpenPr(t), note);
   if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t)) throw new Error(`${key} is not parked on a step of its own (state ${t.state}), so there is nothing to hand back`);
   if (!needsSession(t)) throw new Error(`${key}'s park is not one only a session takes (${t.park?.question ?? '?'}): requeue it instead`);

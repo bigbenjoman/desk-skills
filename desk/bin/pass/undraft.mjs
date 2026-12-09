@@ -220,7 +220,7 @@ export function* decideUndraft(snap) {
     const gateFix = ['checks', 'person'].includes(c.call) && s.head === head ? draftGateTry(t, s, { ...snap.gates, stateChecks: cfg.stateChecks }) : null;
     // A hold the record gives is read against the events too: a redraft whose reason was posted asks for a
     // fix try with that reason, not a hold only the person releases, and one a fix try has had holds no
-    // more (DS-1490).
+    // more.
     let hold = personHold(t, n);
     let asked = null;
     if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {

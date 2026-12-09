@@ -1885,7 +1885,7 @@ export const pushNothing = (excepted) => (excepted ? `${PUSH_NOTHING} ${PUSH_NOT
 // gaps call, not one of the pass's tries; numbered as the last of the tries made, for the views that
 // show a try's number. `ready` is a PR out of draft, which its worker leaves out of draft and the merge
 // driver holds (merge-driver.sh instruction_held) until this fix is finished.
-// `from` says who sent it back, where it was not the person through needs-you (DS-1490): 'review', the
+// `from` says who sent it back, where it was not the person through needs-you: 'review', the
 // P0s and P1s another reviewer posted after desk's clean verdict (lateFix, `by` their logins, `sources`
 // the ids of the posts quoted); 'redraft', the reason posted by whoever put the PR back to draft
 // (`by`, and `redraft_at`, that redraft's time); 'handback', a session's (queue.mjs handback). Each holds
@@ -1898,7 +1898,8 @@ export function instructionFix(t, { pr, head, ready, answer, from = null, by = n
   return { try: n, of: n, kind: 'instruction', pr, head: head ?? null, ready: ready === true, what, answer,
     ...(from ? { from } : {}), ...(by ? { by } : {}), ...(sources?.length ? { sources } : {}), ...(redraft_at ? { redraft_at } : {}) };
 }
-// The posts (review-threads.mjs latePosts) whose P0s and P1s, each with its file:line (openFindings), a
+// The posts (review-threads.mjs latePosts) whose P0s and P1s, each with its file:line (openFindings, and a
+// review's inline comments by inlineFindings), a
 // fix try has already been sent for are left out: the rest, if any name one, go to a fix try on the PR
 // with each finding quoted, as an instruction fix (from 'review'), so the merge is held until it is done
 // and its new head reviewed. Not a try the pass counts against its caps, nor one put to the person.
@@ -1906,7 +1907,7 @@ export function instructionFix(t, { pr, head, ready, answer, from = null, by = n
 const sentSources = (t) => new Set([t.fix, ...(t.fix_tries ?? [])].flatMap((x) => x?.sources ?? []));
 export function lateFix(t, { pr, head, ready = true, posts }) {
   const sent = sentSources(t);
-  const found = (posts ?? []).filter((x) => !sent.has(x.id)).map((x) => ({ ...x, findings: openFindings(x.body, ['P0', 'P1']) })).filter((x) => x.findings.length);
+  const found = (posts ?? []).filter((x) => !sent.has(x.id)).map((x) => ({ ...x, findings: [...openFindings(x.body, ['P0', 'P1']), ...inlineFindings(x.inline)] })).filter((x) => x.findings.length);
   if (!found.length || !head) return null;
   const by = [...new Set(found.map((x) => x.login))].join(', ');
   const answer = found.flatMap((x) => x.findings.map((f) => {
