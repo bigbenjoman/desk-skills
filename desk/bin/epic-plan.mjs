@@ -269,20 +269,29 @@ const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^$
 // is their approval of it. It fails closed: a wording it does not recognise approves nothing, since an
 // edit this refuses only means the value is taken out and the person asked for it again, while one it
 // wrongly took would file a priority only they set that they never gave. So the edit must:
-// - assign `value` outright: the whole edit is the value, or the value follows "to", "=" or ":"
-//   ("set the spine to P0", "Launch Priority: P0"), so "from P0 to P2" or "keep P0 off" approve nothing;
-// - name no other of the field's `values` ("P1 or P0") and hold no negation ("do not set it to P0");
+// - hold a clause (split at sentence ends, commas, "then" and "and") that is, whole, an assignment of
+//   `value` in a form it knows: the value alone ("P0"), a priority field set to it ("Launch Priority:
+//   P0", "priority = P0"), or a setting verb ending "to/as/at <value>" ("set the spine to P0"). It is
+//   a list of forms that assign, not of words that refuse, so a refusal in words it does not know
+//   ("cancel the change to P0", "undo the move to P0", "from P0 to P2") matches no form;
+// - name no other of the field's `values` ("P1 or P0") and hold no negation or reversal anywhere
+//   ("do not set it to P0", "set it to P0, then undo that");
 // - and `values` must be known (Jira's list, else §4 Priority's names): with none, another value the
 //   edit names cannot be seen, so nothing is approved.
-const NEGATION = /\b(?:not|no|never|none|nor|neither|without|except|excluding|avoid|instead|rather|unless|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't)\b|n't\b|n['’]t\b/i;
+const NEGATION = /\b(?:not|no|never|none|nor|neither|without|except|excluding|avoid|instead|rather|unless|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't|undo|undone|revert|reverted|reverse|reversed|cancel|cancelled|canceled|roll|rollback|retract|withdraw|scrap|discard|wrong|mistake|mistaken|oops|actually|wait)\b|n't\b|n['’]t\b/i;
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const SET_VERB = '(?:set|make|change|move|raise|bump|put|mark|give|file|use|update)';
+const LEAD = /^(?:(?:edit|ok|okay|yes|please|then|and|so)\b[:,]?\s*)+/i;
 export const asksFor = (edit, value, values = []) => {
   const text = String(edit ?? '').trim();
   const v = String(value ?? '').trim();
   if (!v || !values.length) return false;
-  const assigns = new RegExp(`^["'“‘]?${escapeRe(v)}["'”’]?[.!]?$|(?:\\bto|=|:)\\s*["'“‘]?${escapeRe(v)}(?![\\w-])`, 'i').test(text);
-  return assigns && !NEGATION.test(text)
-    && !values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o));
+  if (NEGATION.test(text) || values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o))) return false;
+  const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
+  const forms = new RegExp(`^(?:${q}|(?:[\\w-]+\\s+){0,3}priority\\s*[:=]\\s*${q}|${SET_VERB}\\s+(?:[\\w'’-]+\\s+){0,4}(?:to|as|at)\\s+${q})$`, 'i');
+  return text.split(/[.;!?\n,]+|\s+(?=(?:then|and)\b)/i)
+    .map((c) => c.trim().replace(LEAD, '').trim())
+    .some((c) => forms.test(c));
 };
 
 // One required field, for a person or a drafter to read. The drafter is never offered a value of §4
