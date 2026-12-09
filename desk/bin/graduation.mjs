@@ -33,7 +33,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BEHAVIOURS, registryProblems } from './behaviours.mjs';
 import { CHANGELOG_PATH, LABEL, REGISTRY_PATH, rowsOf } from './behaviour-change.mjs';
-import { deskHome, machineBehaviour, releaseChannel, sourceCheckout } from './desk-env.mjs';
+import { deskHome, machineBehaviour, ownerRepoFromUrl, releaseChannel, sourceCheckout } from './desk-env.mjs';
+import { DESK_PR_FENCE } from './pass/ticketless-prs.mjs';
 import { tryLockFile, unlockFile, writeJsonAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
 
@@ -108,8 +109,11 @@ export function addChangelog(text, line) {
 
 export const branchFor = (name) => `feat/graduate-${name}`;
 export const prTitle = (name) => `feat(behaviours): ${name} on by default`;
+// The body opens and closes with desk-pr's fence, so the pass reads the PR as a desk PR no ticket owns
+// and the merge driver merges it once green and clean-reviewed, as any other (pass/ticketless-prs.mjs).
 export function prBody(c, { host, repo, day }) {
   return [
+    DESK_PR_FENCE,
     `Graduates \`${c.name}\` from opt-in to on by default: ${c.row.what}.`,
     '',
     '## Evidence',
@@ -122,6 +126,7 @@ export function prBody(c, { host, repo, day }) {
     `- \`${REGISTRY_PATH}\`: \`${c.name}\` reads \`default: 'on'\` and \`isNew: false\`.`,
     `- \`${CHANGELOG_PATH}\`: one line for it.`,
     '- A machine or repo that set it where it lives keeps that value, so one that pinned it off stays off. A stable machine that left it unset reads on from its next update.',
+    '<!-- desk-pr: end -->',
   ].join('\n');
 }
 
@@ -229,9 +234,9 @@ const dailyLock = () => join(deskHome(), 'graduation-daily.lock');
 export function dailyDone(day = localDay(), file = dailyFile()) {
   try { return JSON.parse(readFileSync(file, 'utf8'))?.day === day; } catch { return false; }
 }
-// The owner/name a checkout's origin names on GitHub, or null.
+// The owner/name a checkout's origin names, or null.
 export function originRepo(root) {
-  try { return /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/.exec(git(root, ['remote', 'get-url', 'origin']).trim())?.[1] ?? null; } catch { return null; }
+  try { return ownerRepoFromUrl(git(root, ['remote', 'get-url', 'origin'])); } catch { return null; }
 }
 
 // One day's graduation on this computer: record what each new setting reads, then, on an early machine,
@@ -247,7 +252,7 @@ export async function daily({ day = localDay(), root = sourceCheckout(), repo = 
   if (!on.length) return out;
   if (!root || !existsSync(root)) { say('no desk-skills checkout is recorded (install.sh source-checkout), so no flip PR is opened'); return out; }
   const to = repo ?? originRepo(root);
-  if (!to) { say(`${root}'s origin is not a GitHub repo, so no flip PR is opened`); return out; }
+  if (!to) { say(`${root}'s origin names no owner/name, so no flip PR is opened`); return out; }
   const s = seriousIssues(to, gh);
   if (s.error) { say(`the serious issues of ${to} could not be read (${s.error}), so nothing graduates today`); return out; }
   const g = graduation(record, s.issues, { day });

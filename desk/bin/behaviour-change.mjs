@@ -13,6 +13,7 @@ import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registryProblems } from './behaviours.mjs';
+import { isRealDay } from './machine.mjs';
 
 export const LABEL = 'behaviour-change';
 export const REGISTRY_PATH = 'desk/bin/behaviours.mjs';
@@ -45,11 +46,6 @@ export function optInProblems(rows, text) {
   const reasons = optInReasons(text);
   return rows.filter((r) => r?.default === 'off' && r?.isNew === false && !reasons.has(r.name))
     .map((r) => `behaviour \`${r.name}\`: ships off and is not new, so no computer trials it and it never graduates: mark it \`isNew: true\`, ship it on as a fix, or put \`// opt-in: YYYY-MM-DD <who>: <why>\` on the line above it`);
-}
-function isRealDay(s) {
-  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
-  const at = d && new Date(Date.UTC(Number(d[1]), Number(d[2]) - 1, Number(d[3])));
-  return !!at && at.getUTCMonth() === Number(d[2]) - 1 && at.getUTCDate() === Number(d[3]);
 }
 
 // The rows added, changed or removed between two registries, matched by name: -> [{ name, how }].

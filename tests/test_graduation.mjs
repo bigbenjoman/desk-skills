@@ -244,6 +244,8 @@ t('DS-1463 AC4 on the eighth day the flip PR is opened', clean.out[7].res.opened
 const flag = (args, f) => args[args.indexOf(f) + 1];
 t('DS-1463 AC4 labelled behaviour-change, from its own branch into main', clean.created && [flag(clean.created, '--label'), flag(clean.created, '--head'), flag(clean.created, '--base'), flag(clean.created, '--title')],
   [LABEL, 'feat/graduate-job-tokens', 'main', 'feat(behaviours): job-tokens on by default']);
+const body = clean.created ? clean.created.slice(clean.created.indexOf('--body') + 1).join('\n') : '';
+t('DS-1463 AC4 its body carries desk-pr\'s fence, so the merge driver merges it like any other desk PR', [body.startsWith('<!-- desk-pr: body -->\n'), body.trimEnd().endsWith('<!-- desk-pr: end -->')], [true, true]);
 const pushed = git(clean.eroot, 'show', 'origin/feat/graduate-job-tokens:CHANGELOG.md');
 t('DS-1463 AC4 the pushed branch carries its CHANGELOG line and the flipped row', [pushed.includes('- 2026-12-08 `job-tokens`: now on by default'), (await rowsOf(git(clean.eroot, 'show', 'origin/feat/graduate-job-tokens:desk/bin/behaviours.mjs'))).find((r) => r.name === 'job-tokens').default],
   [true, 'on']);
