@@ -250,14 +250,15 @@ export function useRepoPicks(get, shown = true) {
 
 const elapsed = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 
-// The Add subscription sheet: Desk opens Terminal on the next folder's sign-in, then checks every 5 s
-// until it is signed in (added as unused), the wait runs out, or the sign-in fails.
-export function AddSheet({ get, onClose, now = () => Date.now() }) {
+// A Claude subscription being added: Desk opens Terminal on the next folder's sign-in once, when `start`
+// is first true, then checks every 5 s while `start` holds, until it is signed in (added as unused), the
+// wait runs out, or the sign-in fails. The Add subscription sheet and the Subscriptions tab's dialog both
+// use it.   -> { add, state, open, check, waited, waitMin }
+export function useClaudeAdd(get, now = () => Date.now(), start = true) {
   const [add, setAdd] = useState(null); // the server's { name, folder, command, then, opened, wait_ms }
   const [state, setState] = useState({ state: 'opening' });
   const [, setTick] = useState(0); // redraws the elapsed time with each check
   const started = useRef(now());
-  const box = useRef(null);
   const checking = useRef(false);
   const open = async () => {
     setState({ state: 'opening' });
@@ -275,34 +276,57 @@ export function AddSheet({ get, onClose, now = () => Date.now() }) {
     if (r.body?.state) setState(r.body);
     else setState({ state: 'failed', why: 'check', stderr: r.message });
   };
-  // Once per sheet, StrictMode's second run of the effect included: each add opens a Terminal.
+  // Once per mount, StrictMode's second run of the effect included: each add opens a Terminal.
   const once = useRef(false);
-  useEffect(() => { box.current?.focus(); if (once.current) return; once.current = true; open(); }, []);
+  useEffect(() => { if (!start || once.current) return; once.current = true; open(); }, [start]);
   useEffect(() => {
-    if (state.state !== 'waiting') return undefined;
+    if (!start || state.state !== 'waiting') return undefined;
     const t = setInterval(() => { setTick((n) => n + 1); check(); }, CHECK_EVERY_MS);
     return () => clearInterval(t);
-  }, [state.state, add]);
+  }, [start, state.state, add]);
   const waitMin = Math.round((add?.wait_ms ?? 600000) / 60000);
+  return { add, state, open, check, waited: now() - started.current, waitMin };
+}
+
+// useClaudeAdd's command to run and where the sign-in has got to.
+export function ClaudeAddBody({ c }) {
+  return (
+    <>
+      {c.add && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium">{`Run this in Terminal, then type ${c.add.then ?? '/login'} in Claude Code`}</span>
+          <Command text={c.add.command} />
+          <span className="text-[12.5px] text-muted-fg">{c.add.opened ? 'Signing in happens in Terminal. Desk opens it for you.'
+            : "Signing in happens in Terminal. Desk couldn't open it, so copy the command into Terminal yourself."}</span>
+        </div>
+      )}
+      <AddState state={c.state} add={c.add} waited={c.waited} waitMin={c.waitMin} />
+    </>
+  );
+}
+
+// useClaudeAdd's buttons: Check now while it waits, Start again once it failed.
+export function ClaudeAddActions({ c }) {
+  if (c.state.state === 'waiting') return <WriteButton variant="primary" onClick={c.check}>Check now</WriteButton>;
+  if (c.state.state === 'failed') return <WriteButton variant="primary" onClick={c.open}>Start again</WriteButton>;
+  return null;
+}
+
+// The Add subscription sheet: a Claude subscription signed in from Terminal (useClaudeAdd).
+export function AddSheet({ get, onClose, now = () => Date.now() }) {
+  const c = useClaudeAdd(get, now);
+  const box = useRef(null);
+  useEffect(() => { box.current?.focus(); }, []);
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay" onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onClose(); }}
       onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-sub-title" data-add-sheet={state.state}
+      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-sub-title" data-add-sheet={c.state.state}
         className="flex w-[560px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg outline-none">
         <h2 id="add-sub-title" className="text-[17px] font-semibold tracking-tight">Add a subscription</h2>
-        {add && (
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium">{`Run this in Terminal, then type ${add.then ?? '/login'} in Claude Code`}</span>
-            <Command text={add.command} />
-            <span className="text-[12.5px] text-muted-fg">{add.opened ? 'Signing in happens in Terminal. Desk opens it for you.'
-              : "Signing in happens in Terminal. Desk couldn't open it, so copy the command into Terminal yourself."}</span>
-          </div>
-        )}
-        <AddState state={state} add={add} waited={now() - started.current} waitMin={waitMin} />
+        <ClaudeAddBody c={c} />
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>Close</Button>
-          {state.state === 'waiting' && <WriteButton variant="primary" onClick={check}>Check now</WriteButton>}
-          {state.state === 'failed' && <WriteButton variant="primary" onClick={open}>Start again</WriteButton>}
+          <ClaudeAddActions c={c} />
         </div>
       </div>
     </div>

@@ -349,7 +349,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
           ))}
         </nav>
       </div>
-      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} onAdd={onAdd} />
+      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} />
         : tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (

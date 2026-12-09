@@ -377,11 +377,47 @@ const apiRepos = () => [
 ];
 const jsonOf = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 // A server for the tab: its rows and repos as given, writes recorded in `calls`, and PUT /api/repos/<slug>/<role> applied.
-function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit: 0, stdout: '', stderr: '', was: null }), down = false } = {}) {
+// GET …/<n>/models answers `models`; PUT …/<n>/model applies the model to the row; POST /api/subscriptions
+// answers `add` and, once it took, lists the new row last; GET /api/subscriptions/<n> is the row with
+// `key()` as its key check.
+const MODELS = () => [
+  { model: 'opencode-go/kimi-k3.1-pro', benched: true, current: true },
+  { model: 'opencode-go/kimi-k3.2', benched: true, current: false },
+  { model: 'opencode-go/glm-5', benched: false, current: false },
+];
+const KEY_FILE = '~/.config/desk/opencode-logins/work-kimi.key';
+function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit: 0, stdout: '', stderr: '', was: null }), down = false,
+  models = () => jsonOf({ subscription: 6, models: MODELS() }), model = () => ({ exit: 0, stdout: '', stderr: '' }),
+  add = () => ({ exit: 0, stdout: '#8 opencode-go work-kimi: added.\n', stderr: '', n: 8, key_file: KEY_FILE }),
+  key = () => ({ state: 'missing', label: 'waiting for key', why: `the key file ${KEY_FILE} does not exist: write the provider's key into it, then chmod 600 ${KEY_FILE}` }) } = {}) {
   const calls = [];
   const get = vi.fn(async (url, init) => {
     if (down) throw new TypeError('fetch failed');
+    if (url === '/api/subscriptions' && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'POST', url, body });
+      const out = add(body);
+      if (out.exit === 0) rows.push(row(out.n, 'opencode-go', body.name, { account: null }));
+      return jsonOf(out, out.exit === 0 ? 200 : 409);
+    }
     if (url === '/api/subscriptions') return jsonOf({ file: '~/.config/desk/subscriptions.md', exists: true, errors: [], subscriptions: rows, repos });
+    if (/^\/api\/subscriptions\/\d+\/models$/.test(url)) return models(url);
+    const one = /^\/api\/subscriptions\/(\d+)$/.exec(url);
+    if (one) {
+      const r = rows.find((x) => x.n === Number(one[1]));
+      return r ? jsonOf({ ...r, key: key(), key_file: KEY_FILE }) : jsonOf({ error: { code: 'subscription', message: `There is no subscription #${one[1]}.` } }, 404);
+    }
+    const mp = /^\/api\/subscriptions\/(\d+)\/model$/.exec(url);
+    if (mp && init?.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'PUT', url, body });
+      const out = model(body);
+      if (out.exit === 0) {
+        const r = rows.find((x) => x.n === Number(mp[1]));
+        Object.assign(r, { model: body.model, model_label: body.model.replace('opencode-go/', '') });
+      }
+      return jsonOf(out, out.exit === 0 ? 200 : 409);
+    }
     const m = /^\/api\/repos\/([^/]+)\/(coding|reviews)$/.exec(url);
     if (m && init?.method === 'PUT') {
       const body = JSON.parse(init.body);
@@ -576,5 +612,162 @@ describe('the Subscriptions tab', () => {
     await subsTab(serveSubs({ down: true }));
     expect((await screen.findByRole('alert')).textContent).toContain("Desk can't reach its local server");
     expect(document.querySelector('[data-sub-row]')).toBe(null);
+  });
+});
+
+// ---- a Go row's Model select (DS-1286, board E4) ----
+const openModels = async (n = 6, tag = '#6 Go Plus') => {
+  fireEvent.click(within(rowOf(n)).getByRole('button', { name: `${tag} model` }));
+  return screen.findByRole('menu', { name: `${tag} model` });
+};
+
+describe("a Go subscription's model", () => {
+  it("AC1 the Model select lists OpenCode's models, benched ones choosable and the rest off and badged, then Bench a model…", async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(within(rowOf(1)).queryByRole('button', { name: /model$/ })).toBe(null);
+    expect(text(rowOf(1).querySelector('[data-model]'))).toBe('n/a');
+    const menu = await openModels();
+    expect(s.get).toHaveBeenCalledWith('/api/subscriptions/6/models');
+    await within(menu).findByRole('menuitem', { name: /kimi-k3\.2/ });
+    const items = within(menu).getAllByRole('menuitem');
+    expect(items.map((i) => i.firstChild.textContent)).toEqual(['kimi-k3.1-pro', 'kimi-k3.2', 'glm-5', 'Bench a model…']);
+    expect(items.slice(0, 3).map((i) => within(i).getByText(/benched$/i).textContent)).toEqual(['Benched', 'Benched', 'Not benched']);
+    expect(items.map((i) => !!within(i).queryByLabelText('current'))).toEqual([true, false, false, false]);
+    expect(items.map((i) => i.disabled)).toEqual([false, false, true, false]);
+    expect(items[2].getAttribute('title')).toBe("Not benched, so desk won't run it on tickets.");
+    fireEvent.click(items[3]);
+    expect((await screen.findByText(/^To bench a model, run node ~\/\.claude\/desk\/bin\/bench\.mjs/)).textContent).toContain('Once it passes, choose it here.');
+  });
+
+  it('AC2 a benched model picked shows in the row, and the toast says running workers finish on the old one', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const menu = await openModels();
+    fireEvent.click(await within(menu).findByRole('menuitem', { name: /kimi-k3\.2/ }));
+    await vi.waitFor(() => expect(text(rowOf(6).querySelector('[data-model-select]'))).toBe('kimi-k3.2'));
+    expect(s.calls).toEqual([{ method: 'PUT', url: '/api/subscriptions/6/model', body: { model: 'opencode-go/kimi-k3.2', kind: 'opencode-go', name: 'opencode-go' } }]);
+    expect(screen.getByText('#6 Go Plus now codes with kimi-k3.2. Running workers finish on kimi-k3.1-pro; new workers use kimi-k3.2.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+    await vi.waitFor(() => expect(s.calls[1]).toEqual({ method: 'PUT', url: '/api/subscriptions/6/model', body: { model: 'opencode-go/kimi-k3.1-pro', kind: 'opencode-go', name: 'opencode-go' } }));
+  });
+
+  it("a model desk refuses shows its text, and an unreadable list says why", async () => {
+    const s = serveSubs({ model: () => ({ exit: 1, stdout: '', stderr: 'opencode-go/kimi-k3.2 has not been benched\n' }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(await within(await openModels()).findByRole('menuitem', { name: /kimi-k3\.2/ }));
+    expect((await screen.findByText(/Couldn't change #6 Go Plus's model/)).textContent).toContain('has not been benched');
+    expect(text(rowOf(6).querySelector('[data-model-select]'))).toBe('kimi-k3.1-pro');
+    cleanup();
+    await subsTab(serveSubs({ models: () => jsonOf({ error: { code: 'subscription', message: "OpenCode's model list could not be read" } }, 409) }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const menu = await openModels();
+    expect((await within(menu).findByRole('alert')).textContent).toBe("desk couldn't read OpenCode's models: OpenCode's model list could not be read");
+    expect(within(menu).getByRole('menuitem', { name: 'Bench a model…' })).toBeTruthy();
+  });
+});
+
+// ---- Add subscription (DS-1286, board E6) ----
+const addDialog = async (s) => {
+  await subsTab(s);
+  await screen.findByRole('heading', { name: 'Subscriptions' });
+  fireEvent.click(screen.getByRole('button', { name: '+ Add subscription' }));
+  return screen.getByRole('dialog', { name: 'Add a subscription' });
+};
+const addGo = async (s, name = 'work-kimi') => {
+  const d = await addDialog(s);
+  fireEvent.click(within(d).getByRole('radio', { name: /OpenCode Go/ }));
+  fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: name } });
+  fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+  await within(d).findByText(KEY_FILE);
+  return d;
+};
+
+describe('Add subscription', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('AC3 OpenCode Go named work-kimi shows its key path with Copy path, checking every 10 seconds', async () => {
+    const s = serveSubs();
+    const d = await addGo(s);
+    expect(s.calls).toEqual([{ method: 'POST', url: '/api/subscriptions', body: { kind: 'opencode-go', name: 'work-kimi' } }]);
+    expect(within(d).getByRole('button', { name: 'Copy path' })).toBeTruthy();
+    await vi.waitFor(() => expect(text(d.querySelector('[data-key-check]'))).toMatch(/^Checking for the key every 10 seconds · last checked \d\d:\d\d:\d\d: no file yet$/));
+    expect(s.get).toHaveBeenCalledWith('/api/subscriptions/8');
+    expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(true);
+  });
+
+  it('AC4 once OpenCode accepts the key, the next check enables Add work-kimi', async () => {
+    // The check's 10 s interval, run by hand: every other timer is the real one.
+    const ticks = [];
+    const real = globalThis.setInterval;
+    const spy = vi.spyOn(globalThis, 'setInterval').mockImplementation((fn, ms, ...rest) => (ms === 10_000 ? (ticks.push(fn), ticks.length) : real(fn, ms, ...rest)));
+    let state = 'missing';
+    const s = serveSubs({ key: () => (state === 'missing' ? { state, label: 'waiting for key', why: 'the key file x does not exist' } : { state, label: 'ready', why: null }) });
+    const d = await addGo(s);
+    await vi.waitFor(() => expect(d.querySelector('[data-key-check]').textContent).toContain('no file yet'));
+    expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(true);
+    expect(ticks.length).toBe(1);
+    spy.mockRestore();
+    state = 'accepted';
+    await act(async () => { ticks[0](); });
+    await vi.waitFor(() => expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(false));
+    expect(within(d).getByText(/^OpenCode accepted the key/)).toBeTruthy();
+  });
+
+  it('AC5 Add work-kimi closes the dialog and the new subscription is last in the table, unused', async () => {
+    const s = serveSubs({ key: () => ({ state: 'accepted', label: 'ready', why: null }) });
+    const d = await addGo(s);
+    const add = within(d).getByRole('button', { name: 'Add work-kimi' });
+    await vi.waitFor(() => expect(add.disabled).toBe(false));
+    fireEvent.click(add);
+    expect(screen.queryByRole('dialog')).toBe(null);
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-sub-row]').length).toBe(8));
+    const last = [...document.querySelectorAll('[data-sub-row]')].at(-1);
+    expect(last.getAttribute('data-sub-row')).toBe('8');
+    expect(cells(last)).toContain('work-kimi Go not set — —');
+    expect(screen.getByText('work-kimi is added, unused for coding and reviews.')).toBeTruthy();
+  });
+
+  it("AC6 a key OpenCode refuses says desk won't use it, and the dialog stays open", async () => {
+    const s = serveSubs({ key: () => ({ state: 'refused', label: 'key refused', why: 'OpenCode answered 401: the key is not valid' }) });
+    const d = await addGo(s);
+    const alert = await within(d).findByRole('alert');
+    expect(alert.textContent).toContain("OpenCode refused this key: desk won't use it");
+    expect(alert.textContent).toContain('OpenCode answered 401: the key is not valid');
+    expect(within(d).getByRole('button', { name: 'Add work-kimi' }).disabled).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'Add a subscription' })).toBe(d);
+  });
+
+  it('a name desk refuses shows its text, and nothing is checked', async () => {
+    const s = serveSubs({ add: () => ({ exit: 1, stdout: '', stderr: 'subscription: work-kimi is already a subscription\n' }) });
+    const d = await addDialog(s);
+    fireEvent.click(within(d).getByRole('radio', { name: /OpenCode Go/ }));
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work kimi' } });
+    expect(within(d).getByRole('button', { name: 'Continue' }).disabled).toBe(true);
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work-kimi' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    expect((await within(d).findByRole('alert')).textContent).toContain('work-kimi is already a subscription');
+    expect(s.get).not.toHaveBeenCalledWith('/api/subscriptions/8');
+  });
+
+  it('AC7 Claude shows the sign-in command to paste in place of the key steps; Codex shows the command that adds it', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    s.get.mockImplementation(async (url, init) => (url === '/api/logins'
+      ? jsonOf({ name: 'login-6', folder: '~/.claude-logins/login-6', command: 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-6 claude', then: '/login', opened: true, wait_ms: 600000 })
+      : take(url, init)));
+    const d = await addDialog(s);
+    fireEvent.click(within(d).getByRole('radio', { name: /Claude/ }));
+    expect(await within(d).findByText('CLAUDE_CONFIG_DIR=~/.claude-logins/login-6 claude')).toBeTruthy();
+    expect(within(d).getByText('Run this in Terminal, then type /login in Claude Code')).toBeTruthy();
+    expect(within(d).queryByText(/Save it on its own/)).toBe(null);
+    expect(within(d).queryByRole('textbox', { name: 'Name' })).toBe(null);
+    fireEvent.click(within(d).getByRole('radio', { name: /Codex/ }));
+    expect(within(d).getByText('desk-q')).toBeTruthy();
+    expect(within(d).getByText('Run this in Terminal, open Usage (6), press a, then 2 for Codex')).toBeTruthy();
+    expect(within(d).queryByText(/Save it on its own/)).toBe(null);
   });
 });

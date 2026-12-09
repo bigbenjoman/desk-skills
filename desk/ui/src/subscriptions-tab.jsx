@@ -1,10 +1,12 @@
 // Usage & costs' Subscriptions tab (/usage/subscriptions): every subscription in one table numbered as
 // desk-q numbers it, with a row menu that makes one the coding or reviews default (a toast says what
 // moved, with Undo for 10 s), a repo table whose menus pin either role, and a banner while the coding
-// default is at a limit. It reads GET /api/subscriptions and writes through
-// POST /api/subscriptions/<n>/role and PUT /api/repos/<slug>/coding|reviews, which run desk-env. Which
+// default is at a limit; a Go row's Model select, and the Add subscription dialog (add-subscription.jsx).
+// It reads GET /api/subscriptions and writes through POST /api/subscriptions/<n>/role,
+// PUT /api/subscriptions/<n>/model and PUT /api/repos/<slug>/coding|reviews, which run desk-env. Which
 // repos wait on a limit comes from the snapshot's `subscriptions` (desk-q-model subscriptionsJson).
 import { useEffect, useRef, useState } from 'react';
+import { AddSubscription } from './add-subscription.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { postJson } from './subscription-writes.jsx';
@@ -51,7 +53,8 @@ function LimitCell({ s, k, now }) {
 
 // A menu laid under its button, or over it where there is more room above: fixed to the window, so a
 // table's own scroll box never cuts it off. Escape, a click elsewhere, a scroll or a resize closes it.
-function Menu({ label, button, children, align = 'left' }) {
+// `onOpen` runs each time it opens.
+function Menu({ label, button, children, align = 'left', onOpen }) {
   const [at, setAt] = useState(null);
   const box = useRef(null);
   useEffect(() => {
@@ -71,6 +74,7 @@ function Menu({ label, button, children, align = 'left' }) {
     if (at) { setAt(null); return; }
     const r = e.currentTarget.getBoundingClientRect();
     const up = r.top > window.innerHeight - r.bottom;
+    onOpen?.();
     setAt({
       ...(align === 'right' ? { right: window.innerWidth - r.right } : { left: r.left }),
       ...(up ? { bottom: window.innerHeight - r.top + 4, maxHeight: r.top - 12 } : { top: r.bottom + 4, maxHeight: window.innerHeight - r.bottom - 12 }),
@@ -121,13 +125,60 @@ function RowMenu({ s, rows, use }) {
 
 const roleLine = (rows, role) => rows.find((x) => x[role] === 'default');
 
-function SubRow({ s, rows, now, use }) {
+const GO = 'opencode-go';
+const shortModel = (m) => String(m).replace(/^opencode-go\//, '');
+// The bench run Bench a model… gives, as desk-q's does (desk-q-model.mjs benchCommand).
+const BENCH_COMMAND = 'node ~/.claude/desk/bin/bench.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json --arm opus --arm go=opencode-go/<model> --max-budget-usd <usd>';
+
+// A Go row's Model cell (board E4): a select of the models OpenCode offers its account, read from
+// GET /api/subscriptions/<n>/models each time it opens. A benched one can be chosen; one not benched is
+// listed, off, as desk runs only a benched model on tickets. Bench a model… says how to bench one.
+function ModelMenu({ s, get, choose, bench }) {
+  const [read, setRead] = useState(null); // null while reading, then { models } or { why }
+  const asked = useRef(0);
+  const open = async () => {
+    const id = ++asked.current;
+    setRead(null);
+    let got;
+    try {
+      const r = await get(`/api/subscriptions/${s.n}/models`);
+      let body = null;
+      try { body = await r.json(); } catch { /* not JSON */ }
+      got = r.ok && Array.isArray(body?.models) ? { models: body.models } : { why: body?.error?.message ?? `Desk's server answered ${r.status}.` };
+    } catch { got = { why: "Desk couldn't reach its server." }; }
+    if (id === asked.current) setRead(got);
+  };
+  return (
+    <Menu label={`${tagOf(s)} model`} onOpen={open}
+      button={(
+        <span className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2" data-model-select="">
+          <span>{s.model_label}</span>
+          <Icon name="chevron-down" size={12} />
+        </span>
+      )}>
+      <div className="px-3 py-1.5 text-xs text-muted-fg">{`${tagOf(s)} codes with`}</div>
+      {!read && <div className="px-3 py-1.5 text-muted-fg" role="status">Reading OpenCode's models…</div>}
+      {read?.why && <div className="px-3 py-1.5 text-fail" role="alert">{`desk couldn't read OpenCode's models: ${read.why}`}</div>}
+      {read?.models?.map((o) => (
+        <Item key={o.model} disabled={!o.benched} checked={o.model === s.model} title={o.benched ? undefined : "Not benched, so desk won't run it on tickets."}
+          hint={<Badge tone={o.benched ? 'done' : 'muted'}>{o.benched ? 'Benched' : 'Not benched'}</Badge>}
+          onClick={() => { if (o.model !== s.model) choose(s, o.model); }}>
+          {shortModel(o.model)}
+        </Item>
+      ))}
+      <div className="my-1 border-t border-border" />
+      <Item onClick={bench}>Bench a model…</Item>
+    </Menu>
+  );
+}
+
+function SubRow({ s, rows, now, use, get, choose, bench }) {
   return (
     <tr className="h-11 border-t border-border" data-sub-row={s.n}>
       <td className="px-3 text-muted-fg tabular-nums">{s.n}</td>
       <td className="px-3 font-medium">{nameOf(s)}</td>
       <td className="px-3">{s.plan_label}</td>
-      <td className="px-3 text-muted-fg" data-model="">{s.model_label}</td>
+      <td className="px-3 text-muted-fg" data-model="">{s.kind === GO ? <ModelMenu s={s} get={get} choose={choose} bench={bench} /> : s.model_label}</td>
       <td className="px-3"><RoleCell s={s} role="coding" /></td>
       <td className="px-3"><RoleCell s={s} role="reviews" /></td>
       {s.unusable ? (
@@ -214,7 +265,7 @@ function LimitBanner({ rows, subs, now, use, onPin }) {
 // A refused read keeps desk's text; no answer at all is the server down.
 const failed = (message) => (message === null ? { down: true } : { why: message || 'See the server log.' });
 
-export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
+export function SubscriptionsTab({ get, snapshot, now }) {
   const subs = snapshot?.subscriptions ?? null;
   // Read again when the server's usage reading moves, and on the screen's 30 s tick, once the read before
   // has answered: a read slower than those would otherwise be replaced each time and never shown.
@@ -224,6 +275,7 @@ export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
     if (answer !== asked.over && (asked.subs !== subs || asked.now !== now)) setAsked({ subs, now, over: answer });
   }, [answer, asked, subs, now]);
   const [toast, setToast] = useState(null);
+  const [adding, setAdding] = useState(false);
   const said = useRef(0);
   const say = (t) => setToast({ ...t, id: ++said.current });
   const read = Array.isArray(answer?.subscriptions) ? answer : null;
@@ -259,6 +311,22 @@ export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
     if (r.phase !== 'done') { say({ failed: true, text: `Couldn't pin ${nameOfRepo(repo)}: ${r.message}` }); return; }
     say({ text: `${nameOfRepo(repo)} ${role === 'coding' ? 'codes' : 'is reviewed'} on ${to === 'default' ? 'the default again' : tagOf(to)}.` });
   };
+  // Go subscription `s` codes with `model` from new work on: workers running finish on the one they began
+  // with. Undo puts the model before back.
+  const choose = async (s, model, undoing = false) => {
+    const r = await postJson(get, `/api/subscriptions/${s.n}/model`, { model, ...who(s) }, 'PUT');
+    reload();
+    if (r.phase !== 'done') { say({ failed: true, text: `Couldn't change ${tagOf(s)}'s model: ${r.message}` }); return; }
+    if (undoing) { say({ text: `${tagOf(s)} codes with ${shortModel(model)} again.` }); return; }
+    const was = s.model;
+    say({
+      text: `${tagOf(s)} now codes with ${shortModel(model)}. ${was ? `Running workers finish on ${shortModel(was)}; new workers use ${shortModel(model)}.` : `New workers use ${shortModel(model)}.`}`,
+      onUndo: was && (() => { setToast(null); choose(s, was, true); }),
+    });
+  };
+  const bench = () => say({ text: `To bench a model, run ${BENCH_COMMAND}. Once it passes, choose it here.` });
+  const closeAdd = () => { setAdding(false); reload(); };
+  const added = (name) => { closeAdd(); say({ text: `${name} is added, unused for coding and reviews.` }); };
 
   if (answer?.down) {
     return (
@@ -297,7 +365,7 @@ export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
               {`Coding uses ${coding ? tagOf(coding) : 'none'} · Reviews use ${reviews ? tagOf(reviews) : 'none'}`}
               {workers ? ` · ${plural(workers, 'worker')} running` : ''}
             </span>
-            <Button variant="outline" className="ml-auto" onClick={onAdd}>+ Add subscription</Button>
+            <Button variant="outline" className="ml-auto" onClick={() => setAdding(true)}>+ Add subscription</Button>
           </div>
           <div className="overflow-x-auto rounded-lg border border-border">
             <table className="w-full text-[13px]">
@@ -307,9 +375,12 @@ export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
                   <th className="w-10"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
-              <tbody>{rows.map((s) => <SubRow key={s.n} s={s} rows={rows} now={now} use={use} />)}</tbody>
+              <tbody>{rows.map((s) => <SubRow key={s.n} s={s} rows={rows} now={now} use={use} get={get} choose={choose} bench={bench} />)}</tbody>
             </table>
           </div>
+          {rows.some((s) => s.kind === GO) && (
+            <p className="text-[12.5px] text-muted-fg">Go and Go Plus can run any model OpenCode Go offers; the list comes from OpenCode for this account. desk runs a model on tickets only once it has passed the bench, so the others are listed but can't be chosen. Running workers finish on the model they started with.</p>
+          )}
         </section>
         <section aria-labelledby="repos-pins" className="flex flex-col gap-3">
           <div className="flex items-baseline gap-3">
@@ -354,6 +425,7 @@ export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
           <p className="text-[12.5px] text-muted-fg">New workers start on a pin from the next pass; running ones finish where they are.</p>
         </section>
       </div>
+      {adding && <AddSubscription get={get} onClose={closeAdd} onAdded={added} />}
       {toast && <Toast key={toast.id} text={toast.text} failed={toast.failed} onUndo={toast.onUndo} ms={UNDO_MS} onDismiss={() => setToast(null)} />}
     </>
   );
