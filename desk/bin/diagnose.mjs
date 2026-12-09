@@ -7,8 +7,7 @@
 // on the try (`diagnosis`: { text } or { why }), where fixBrief quotes it. A red-check try carrying its
 // failing jobs' error lines (`lines`, fix-tries.mjs withFailLines: what each job's failed log, gh run view
 // --log-failed, names) asks Codex to quote one of them verbatim, and a diagnosis quoting none is set
-// aside as a why (grounded), so the try's brief never passes on a cause the failing step does not show
-// (DS-1479).
+// aside as a why (grounded), so the try's brief never passes on a cause the failing step does not show.
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';

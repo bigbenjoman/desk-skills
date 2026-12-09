@@ -302,10 +302,13 @@ const withLines = (mine, checks) => {
   return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
 };
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
-// run is asked about them and must quote one (diagnose.mjs grounded, DS-1479).
+// run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
+// (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones.
+const failLogLines = (c) => (c?.log_errors?.length ? c.log_errors : checkLines(c)).filter((l) => !approvalFiles(l));
 const withFailLines = (c, mine, checks) => {
   if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks' || c.fix.lines?.length) return c;
-  const lines = withLines(mine, checks).flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
+  const latest = latestPerCheck(checks ?? []);
+  const lines = mine.flatMap((f) => failLogLines(latest.find((x) => x.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
   return lines.length ? { ...c, fix: { ...c.fix, lines } } : c;
 };
 const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';

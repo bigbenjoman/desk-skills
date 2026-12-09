@@ -7687,9 +7687,10 @@ function withHistory(s, was) {
 // An open PR's failed checks each keep the errors their job gave (`errors`, the first as `error`), for
 // needs-you, which makes no network call, and the gate tries: read once per job, and left unset where its
 // annotations could not be read, so the next pass reads them again. `error_notes` keeps each failure's
-// path and title beside its line, for a §4 Known flaky checks test item. A job with no annotated error keeps
-// what its failed log names as `log_errors` instead, read the same way: only a test reporter that
-// annotates puts a failing test's line in `errors`. Every failed job also keeps each path its failed log
+// path and title beside its line, for a §4 Known flaky checks test item. Every failed job also keeps
+// what its failed log names as `log_errors`, read the same way: only a test reporter that annotates puts
+// a failing test's line in `errors`, so a job with none is read by those, and a Fable try's diagnosis is
+// grounded in them (fix-tries.mjs withFailLines). Every failed job also keeps each path its failed log
 // names (`log_paths`) and those on its error lines (`log_fail_paths`), for the rerun a failure naming none
 // of the PR's files gets: the error lines are only the first few, and a runner's headings can fill them.
 function withErrors(s, was) {
@@ -7717,7 +7718,7 @@ function withErrors(s, was) {
     if (errors === undefined) return c;
     // The files its failure annotations point at, for the rerun a failure naming none of the PR's files gets.
     const paths = notes ? [...new Set(notes.filter((x) => x?.annotation_level === 'failure' && x.path).map((x) => String(x.path)))] : old?.error_paths ?? [];
-    return { ...c, error: old ? old.error : errors[0] ?? null, errors, ...(old ? (old.error_notes ? { error_notes: old.error_notes } : {}) : { error_notes: failureNotes(notes) }), ...(paths.length ? { error_paths: paths } : {}), ...logReads(c, found, !errors.length) };
+    return { ...c, error: old ? old.error : errors[0] ?? null, errors, ...(old ? (old.error_notes ? { error_notes: old.error_notes } : {}) : { error_notes: failureNotes(notes) }), ...(paths.length ? { error_paths: paths } : {}), ...logReads(c, found, true) };
   });
   return { ...s, checks };
 }

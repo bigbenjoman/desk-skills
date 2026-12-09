@@ -1981,6 +1981,10 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1479 AC2 and asks for one quoted verbatim', gPrompt.includes('quote at least one of them verbatim'), true);
   const gDraft = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), { pr: 702, head: HEAD, failing: [red('tests', '901')], checks: [{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }] }, { repo: 'acme/widgets', operator });
   t('DS-1479 AC1 so does a draft\'s Fable red-check try', gDraft?.fix.lines?.[0]?.line, BIN);
+  const annotated = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: ['Process completed with exit code 1.'], log_errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 a job that annotated its errors still gives its failed log\'s lines', JSON.stringify(annotated?.fix.lines), JSON.stringify([{ name: 'tests', line: BIN }]));
+  const unread = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 and one whose failed log was not read gives its annotated lines', unread?.fix.lines?.[0]?.line, BIN);
   const said = (out) => diagnose(gCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
   const okText = `The log says \`${BIN}\`: .gitattributes marks png as text.`;
   t('DS-1479 AC4 a diagnosis quoting a failing error line is accepted', said(okText).text, okText);
