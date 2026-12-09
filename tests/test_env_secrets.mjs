@@ -76,7 +76,8 @@ t('DS-1144 AC1 a cloud profile in an env file is left out of a worktree copy', s
   const { keyPrefixesIn } = await import('../desk/bin/env-secrets.mjs');
   const body = ['A', 'b3', 'C4', 'd5', 'E6', 'f7', 'G8', 'h9', 'J0', 'k1', 'L2', 'm3'].join('');
   t('DS-1144 AC6 keyPrefixesIn names each key prefix once, a private key and a service account by kind',
-    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n-----BEGIN RSA PRIVATE KEY-----\n{"type": "service_account"}`), ['private key', 'service account', 'sk-', 'ghp_']);
+    // A private key with key material in it (DS-1431: a BEGIN line alone, as a placeholder has, is none).
+    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n-----BEGIN RSA PRIVATE KEY-----\n${body.repeat(4)}\n-----END RSA PRIVATE KEY-----\n{"type": "service_account"}`), ['private key', 'service account', 'sk-', 'ghp_']);
   t('DS-1144 AC6 prose naming a prefix, a short setting or sk-learn holds none', keyPrefixesIn('use sk- keys, sk_test_1, hf_transfer, sk-learn-inference'), []);
 }
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
