@@ -1,0 +1,96 @@
+// suite: pass fix tries effects: what the fix tries step does once pass/fix-tries.mjs has decided, against a fake context
+// layer: L1
+import { fixClass } from '../desk/bin/failure-class.mjs';
+import {
+  applyFix,
+  scopeOutside,
+  triageTitle,
+} from '../desk/bin/pass/fix-tries-run.mjs';
+import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { scratch } from './scratch.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const T = scratch('desk-pass-fix-tries-run-');
+const AT = '2026-12-08T12:00:00.000Z';
+const HEAD = 'b'.repeat(40);
+
+// The context pass.mjs builds, as far as applyFix reads it: queue writes, requeues, gh calls and wait
+// lines go to lists the test reads; the base is green, the disk has room and the failure-class lever is off.
+const fakeCtx = ({ dry = false, requeue = { ok: true, out: '' }, update = { ok: true, out: '' } } = {}) => {
+  const log = { q: [], run: [], sh: [], waits: [] };
+  const ctx = {
+    state: T, dry, GH_REPO: 'o/r', DEFAULT_BRANCH: 'main', PASS_AT: AT, BASE_RED: null,
+    out: [], report: { recovered: [] }, baseRedHeld: [], stuckWaits: [], frozen: { prs: [], why: null }, outageHeld: null,
+    E: { adoptedTicketless: () => false },
+    q: (...args) => { log.q.push(args); return ''; },
+    qRun: (args) => { log.run.push(args); return requeue; },
+    shOut: (cmd, args) => { log.sh.push([cmd, ...args]); return update; },
+    previewSlot: () => ({}), keepSlot: () => {}, freeSlot: () => {},
+    sayWait: (cause, line) => { log.waits.push([cause, line]); },
+    lastLine: (s) => String(s ?? '').trim().split('\n').pop(),
+    hostFullNow: () => null, leverFor: () => false, addWaiverLabel: () => false,
+  };
+  return { ctx, log };
+};
+const ticket = (fields = {}) => ({ key: 'K-2', state: 'done', branch: 'task/K-2', result: { pr: 702 }, ...fields });
+const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
+
+// A fix call carried out: the try written first, the ticket requeued, then the try appended to fix_tries
+// with its class and the stuck record dropped, as the merge-base's applyFix wrote them.
+{
+  const { ctx, log } = fakeCtx();
+  const r = applyFix(ctx, ticket(), 702, HEAD, { call: 'requeue', fix });
+  const fc = fixClass(fix, ticket());
+  const f = { ...fix, class: fc.class, class_rule: fc.class_rule };
+  t('the try is requeued', r, 'requeued');
+  t('the try is written first, with its class', j(log.q[0]), j(['set', 'K-2', `fix=${JSON.stringify({ ...f, at: AT })}`]));
+  t('then the ticket is requeued', j(log.run), j([['requeue', 'K-2']]));
+  const tries = JSON.parse(log.q[1][2].slice('fix_tries='.length));
+  t('then the try joins fix_tries and the stuck record is dropped', j([log.q[1][1], tries.map((x) => [x.try, x.head, x.class, x.at]), log.q[1][3]]), j(['K-2', [[1, HEAD, fc.class, AT]], 'stuck=null']));
+  t('and the report says so', ctx.out[0], `${tryLabel(f)}: K-2 requeued for PR #702 — red on tests`);
+}
+
+// A refused requeue puts the try back and says the PR is stuck; a dry run writes nothing.
+{
+  const { ctx, log } = fakeCtx({ requeue: { ok: false, out: 'the queue is locked' } });
+  const r = applyFix(ctx, ticket(), 702, HEAD, { call: 'requeue', fix });
+  t('a refused requeue writes the try back to none', j([r, log.q[1]]), j([undefined, ['set', 'K-2', 'fix=null']]));
+  t('and is a STUCK wait line', log.waits[0][1], 'K-2: STUCK — PR #702 red on tests, and its fix try could not be requeued (the queue is locked)');
+  const dry = fakeCtx({ dry: true });
+  applyFix(dry.ctx, ticket(), 702, HEAD, { call: 'requeue', fix });
+  t('a dry run writes and requeues nothing', j([dry.log.q, dry.log.run]), j([[], []]));
+}
+
+// A stuck call is recorded at its head and said; a refresh call updates the branch from the base and
+// records it at the head.
+{
+  const { ctx, log } = fakeCtx();
+  applyFix(ctx, ticket(), 702, HEAD, { call: 'stuck', why: 'two fix tries spent' });
+  const stuck = JSON.parse(log.q[0][2].slice('stuck='.length));
+  t('a stuck call is recorded at its head', j([stuck.why, stuck.pr, stuck.head, stuck.at]), j(['two fix tries spent', 702, HEAD, AT]));
+  t('and said as a STUCK wait', log.waits[0][1], 'K-2: STUCK — PR #702: two fix tries spent');
+  const rf = fakeCtx();
+  const tk = ticket();
+  applyFix(rf.ctx, tk, 702, HEAD, { call: 'refresh', why: 'main is green since', checks: ['tests'] });
+  t('a refresh is gh pr update-branch', j(rf.log.sh), j([['gh', 'pr', 'update-branch', '702', '--repo', 'o/r']]));
+  t('recorded at the head', j(tk.base_refresh), j({ head: HEAD, at: AT, ok: true, checks: ['tests'] }));
+}
+
+// The widening reads: the PR's files outside its triaged scope, and the ticket's title, from its triage record.
+{
+  mkdirSync(join(T, 'triage'), { recursive: true });
+  writeFileSync(join(T, 'triage', 'K-2.json'), JSON.stringify({ summary: 'the title', files_in_scope: ['desk/bin/a.mjs'] }));
+  const { ctx } = fakeCtx();
+  ctx.prFiles = () => ['desk/bin/a.mjs', 'desk/bin/b.mjs'];
+  ctx.incidental = [];
+  t('the title is the triage record\'s summary', triageTitle(ctx, 'K-2'), 'the title');
+  t('the files outside the scope are named', j(scopeOutside(ctx, 702, HEAD, 'K-2')), j(['desk/bin/b.mjs']));
+  t('a ticket with no triage record has no title', triageTitle(ctx, 'K-9'), null);
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');
