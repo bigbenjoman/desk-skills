@@ -229,7 +229,8 @@ t('the baseline is called for by a base that moved and met by its record (batch-
   matches('baseline-checks', 'base sync: merged 3 commit(s) from main into feat/x', 'trigger'),
   matches('baseline-checks', 'base sync: feat/x already has everything in main', 'trigger'),
   matches('baseline-checks', 'baseline: recorded feat/x at abc123456789: 2 typecheck, 0 lint'),
-  matches('baseline-checks', 'baseline: not recorded for feat/x at abc: dirty — workers run the full Typecheck and Lint')], [true, false, true, true]);
+  // A "not recorded" is a wait (report.mjs), printed indented under "waiting, nothing for you to do:".
+  matches('baseline-checks', '  baseline: not recorded for feat/x at abc: dirty — workers run the full Typecheck and Lint')], [true, false, true, true]);
 t('the resume is called for by a kill and met by the resumed spawn (advance.mjs, start-local.mjs)', [
   matches('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume', 'trigger'),
   matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
@@ -240,7 +241,35 @@ t('an upload crash promising a retry calls for it and is not itself the retry (l
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which puts them to the person; its whole output is saved in /l'),
-  matches('upload-retry', 'advanced: DS-1 images → #12')], [true, false, true, true]);
+  matches('upload-retry', 'advanced: DS-1 images → #12'),
+  matches('upload-retry', 'advanced: DS-1 images → #12, 2 cell(s) left for the undraft step (tags saved in /s)'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 wait: the shared browser profile is in use, so the next pass tries again without counting a try'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 (dry run): would join the machine\'s upload queue'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 wait in the machine\'s upload queue: x'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 wait: GitHub\'s rate limit throttled the upload, so it is tried again by the next pass without counting a try')],
+  [true, false, true, true, true, false, false, false, false]);
+t('AC1 the Done move, blocker release and fix try flows have rows',
+  ['tracker-done', 'blocker-release', 'fix-try'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('the Done move is called for by a merge and met by the driver or the pass, not by a failure (merge-driver.sh close_merged, tracker-done.mjs)', [
+  matches('tracker-done', '10:00:00 #12 DS-1 merged at 2026-12-09T10:00:00Z', 'trigger'),
+  matches('tracker-done', '10:00:01 #12 DS-1 moved to Done (read back; §3 jira-close-own-merged)'),
+  matches('tracker-done', '10:00:01 #12 DS-1 left as it is: #13 still open on the key'),
+  matches('tracker-done', '10:00:01 #12 DS-1 not moved to Done: it merged into feat/x, so it is Done once the promotion PR takes it to the default branch'),
+  matches('tracker-done', 'advanced: DS-1 PR #12 merged → tracker: moved it from In Review to Done (§3 jira-close-own-merged)'),
+  matches('tracker-done', '10:00:01 #12 DS-1 not moved to Done: open PRs could not be listed (x)'),
+  matches('tracker-done', '10:00:01 #12 DS-1 transition sent but it reads In Review, not Done — check it by hand')], [true, true, true, true, true, false, false]);
+t('the blocker release is called for by a due release and met by the driver or the pass (merge-driver.sh release_chain, pass.mjs)', [
+  matches('blocker-release', 'release due: DS-2 (every blocker merged; the merge driver releases it on its next loop)', 'trigger'),
+  matches('blocker-release', '10:00:00 merged: DS-1#12 -> RELEASED DS-2 moved to the front'),
+  matches('blocker-release', 'released: DS-2, every blocker merged (DS-1) and no merge driver is running; DS-2 moved to the front'),
+  matches('blocker-release', 'release due (dry run): DS-2 would be released, every blocker merged (DS-1)')], [true, true, true, false]);
+t('the fix try is called for by the pass sending it and met by its spawn, local or cloud (pass.mjs, start-cloud.mjs)', [
+  matches('fix-try', 'advanced: fix try 2 of 6: DS-1 sent for PR #12 — the red check "tests"', 'trigger'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 2 of 6 on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 3 of 6 (rebuild from the base) on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 in a cloud session on x (fix try 2 of 6 on PR #12, from its pushed branch)'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (review try 1 of 2 on PR #12); ok')], [true, true, true, true, false, false]);
 // The ledger restore over scratch files: a log newer than every queue is one no pass rebuilt from.
 const Q = join(S, 'queue');
 mkdirSync(join(Q, 'ledger'), { recursive: true });

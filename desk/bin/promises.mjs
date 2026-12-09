@@ -176,8 +176,9 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ (has outstanding review feedback|resolved desk-review thread|could not resolve desk-review thread)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: ': CHANGES REQUESTED — PR #\\d+ is out of draft and green' },
     when: { ...SUPERVISED, perm: 'merge-feedback-first', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  // "recorded" goes out unindented; "not recorded" is a wait, printed indented under "waiting, ...".
   { id: 'baseline-checks', what: 'a batch with a base records the base\'s Typecheck and Lint errors before it spawns', source: 'skills/desk-autopilot/SKILL.md:104',
-    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^baseline: (recorded|not recorded) ' },
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^\\s*baseline: (recorded|not recorded) ' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|.* recreated at )' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
   { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md:93',
@@ -187,15 +188,31 @@ export const FLOWS = Object.freeze([
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md:164',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
-  // The crash line that promises a retry is not itself the retry: any later upload line for a PR is.
+  // The crash line that promises a retry is not itself the retry: a later upload line for a PR is,
+  // bounded as pr-images bounds it so a dry run or a wait (busy profile, throttle, queue) is not one.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md:164',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'images → #\\d+|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))' },
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'images → #\\d+(?=$| \\||, \\d+ cell)|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'image upload to PR #\\d+ crashed [^|]*the next pass tries it again' },
     when: { ...SUPERVISED, perm: 'pr-images' } },
   // Logged first, then queue.json: a log newer than every queue is one a pass has not yet rebuilt from.
   { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md:72',
     window: '1h', evidence: { kind: 'file', path: ['<queue>/queue.json', '<queue>/batches/*/queue.json'] },
     trigger: { kind: 'file', path: '<queue>/ledger/events.jsonl' }, when: { ...PASSING, lever: 'ledger-record' } },
+  // The driver moves a ticket it merged (close_merged), or leaves it with why, or holds the move for the
+  // pass (hold_done), which then makes it (pass/tracker-done.mjs). A failure to move is not the flow.
+  { id: 'tracker-done', what: 'a ticket whose last open PR merged is moved to §4 Done state, by the merge driver or else by the pass', source: 'skills/desk-autopilot/SKILL.md:172',
+    window: '1d', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS],
+      pattern: '#\\d+ \\S+ (moved to .+ \\(read back; §3 jira-close-own-merged\\)|already |left as it is: |not moved to .*, so it is Done once )|PR #\\d+ merged( → tracker: moved it from |, already |, left in |, its Done move left to the Done when step)' },
+    trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['tracker', 'jira']], perm: 'jira-close-own-merged' } },
+  // A live driver releases a held ticket on its next loop (release_chain); with none, the pass does.
+  { id: 'blocker-release', what: 'a ticket held behind its blocker is let go once the blocker\'s PR merges', source: 'docs/guide/autopilot.md:27',
+    window: '1h', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS], pattern: 'merged:.* -> RELEASED |^released: \\S+, every blocker merged' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^release due: \\S+ \\(every blocker merged' }, when: SUPERVISED },
+  // Sent: the pass's line naming the try. Then its spawn, locally or in a cloud session.
+  { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md:97',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+[^:]*: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
