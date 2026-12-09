@@ -752,8 +752,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const LOCAL = { 'worker-location': 'local' };
   const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
   const only = (slug, ...levers) => { for (const l of QUALITY) if (!levers.includes(l)) byHand(slug, l, 'off', daysAgo(2)); };
-  const admit = (slug, n, { prefix, size = 'S', inFlight = IDLE, registry = REGISTRY, random = seededRandom(54), merged = [] }) =>
-    Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size, random, now: NOW, inFlight, merged, values: LOCAL, registry }).pin);
+  const admit = (slug, n, { prefix, size = 'S', inFlight = IDLE, registry = REGISTRY, random = seededRandom(54), merged = [], frozen = null }) =>
+    Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size, random, now: NOW, inFlight, merged, values: LOCAL, registry, frozen }).pin);
   const keys = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
 
   // AC1: the instrument rule. With finder-model and worker-model both on trial, no ticket carries an arm
@@ -835,6 +835,22 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('a quality-risk lever adopted in its holdback draws its adopted arm before a hold', admit('h8q', 60, { prefix: 'QB' }).some((p) => p.arms.codex === 'adopted'), true);
   hold('h8q', 'codex', read('h8q').events.filter((e) => e.kind === 'override' && e.lever === 'codex').at(-1).id);
   t('held for harm in its holdback: no quality-risk ticket after the hold carries it', admit('h8q', 60, { prefix: 'QA' }).every((p) => p.arms.codex === 'holdback' && !p.set.includes('codex')), true);
+  // Past its holdback, a kept lever is carried with no arm: one held for harm is carried by none.
+  byHand('h8p', LOW, 'adopted', daysAgo(40));
+  t('a lever adopted past its holdback is carried by every ticket before a hold', admit('h8p', 20, { prefix: 'PB' }).every((p) => p.set.includes(LOW) && p.arms[LOW] == null), true);
+  hold('h8p', LOW, read('h8p').events.find((e) => e.kind === 'override' && e.lever === LOW).id);
+  t('held for harm past its holdback: no ticket after the hold carries it', admit('h8p', 20, { prefix: 'PA' }).some((p) => p.set.includes(LOW)), false);
+  t('and under a freeze neither', admit('h8p', 10, { prefix: 'PF', frozen: true }).some((p) => p.set.includes(LOW)), false);
+  only('h8k', 'codex');
+  byHand('h8k', 'codex', 'adopted', daysAgo(40));
+  t('a quality-risk lever kept past its holdback is carried before a hold', admit('h8k', 20, { prefix: 'KB' }).every((p) => p.set.includes('codex')), true);
+  hold('h8k', 'codex', read('h8k').events.filter((e) => e.kind === 'override' && e.lever === 'codex').at(-1).id);
+  t('held for harm past its holdback: no quality-risk ticket after the hold carries it', admit('h8k', 20, { prefix: 'KA' }).some((p) => p.set.includes('codex')), false);
+  only('h8two', 'codex', 'review-reuse');
+  byHand('h8two', 'codex', 'adopted', daysAgo(1));
+  byHand('h8two', 'review-reuse', 'adopted', daysAgo(1));
+  hold('h8two', 'review-reuse', read('h8two').events.filter((e) => e.kind === 'override' && e.lever === 'review-reuse').at(-1).id);
+  t('two kept in holdback, the second held for harm: no ticket carries it', admit('h8two', 60, { prefix: 'TW' }).some((p) => p.set.includes('review-reuse')), false);
   t('a factorial lever held for harm is drawn off for every ticket', admit('h8f', 60, { prefix: 'HF', registry: facH }).every((p) => p.arms.memory === 'off'), true);
 
   // AC10: a row reading `auto` alone enrols no quality-risk lever; naming trial:<lever> enrols it.

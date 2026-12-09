@@ -406,7 +406,8 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
   const running = frozen ? [] : qualityTrials({ slug, events, states, values, registry, trial });
   const codexTrial = running.find((t) => t.key === REVIEW_LEVER);
   const trials = running.filter((t) => {
-    if (!inBand(registry[t.key], size) || harmHeld(events, t, byLever)) return false;
+    // A pair holding a lever held for harm on its own is not drawn either: its on arm carries that lever.
+    if (!inBand(registry[t.key], size) || harmHeld(events, t, byLever) || (isPairKey(t.key) && t.levers.some((n) => harmHeld(events, { key: n }, byLever)))) return false;
     if (codexTrial && registry[t.key]?.model === 'worker') { out.barred[t.key] = codexTrial.id; return false; }
     return true;
   });
@@ -455,8 +456,11 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
   }
   if (picked && !refusedPick) { out.set.push(...picked.levers); return out; }
   const kept = q.kept.filter((n) => !keptRefused(n));
+  // A kept lever held for harm (harmHeld) is carried by no ticket admitted after the hold, past its
+  // holdback as within it; within it, as `held` below, it still records its holdback arm.
+  const carried = kept.filter((n) => !harmHeld(events, { key: n }, byLever));
   // Not drawn on for a trial: the kept set, exclusive unless its pair is proven.
-  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => kept.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random); return out; }
+  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random); return out; }
   const pick = (names) => (names.length === 1 ? names[0] : names[Math.min(names.length - 1, Math.floor(random() * names.length))]);
   // A lever adopted lately draws its holdback arm: `adopted` carries it, `holdback` what the repo kept
   // before it, the other kept levers (one, at random).
@@ -465,10 +469,10 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
     // One held for harm (harmHeld) draws its holdback arm, so no ticket admitted after the hold carries it.
     out.arms[held] = harmHeld(events, { key: held }, byLever) || random() < registry[held].ramp.holdback ? 'holdback' : 'adopted';
     out.trialIds[held] = trialId(slug, held, byLever[held]);
-    const before = kept.filter((n) => n !== held);
+    const before = carried.filter((n) => n !== held);
     if (out.arms[held] === 'adopted') out.set.push(held);
     else if (before.length) out.set.push(pick(before));
-  } else if (kept.length) out.set.push(pick(kept));
+  } else if (carried.length) out.set.push(pick(carried));
   instrumentRule(out, registry, random);
   return out;
 }
@@ -522,7 +526,8 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
     // The quality-risk layer is drawn as one, below.
     if (l.layer === 'quality-risk') continue;
     if (frozen) {
-      if (KEPT_STATES.includes(s.state)) set.push(name);
+      if (KEPT_STATES.includes(s.state) && !harmHeld(events, { key: name }, byLever)) set.push(name);
+      else if (KEPT_STATES.includes(s.state) && isValued(l)) leverValues[name] = l.baseline;
       continue;
     }
     if (s.state === 'trial' && l.layer === 'factorial') {
@@ -551,7 +556,9 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
       if (isValued(l) && arms[name] === 'holdback') leverValues[name] = l.baseline;
       if (arms[name] === 'adopted') set.push(name);
     } else if (KEPT_STATES.includes(s.state)) {
-      set.push(name);
+      // Kept past its holdback but held for harm: off, on its baseline, until Ben answers the hold.
+      if (!harmHeld(events, { key: name }, byLever)) set.push(name);
+      else if (isValued(l)) leverValues[name] = l.baseline;
     }
   }
   // The block is the low-risk layer's: a quality-risk arm is drawn by its exposure, not in blocks.
