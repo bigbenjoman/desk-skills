@@ -12,8 +12,8 @@ without it and name it in `AUTOPILOT_DONE` and the PR's Testing.
 
 **A lane D ticket builds from its saved canvas, and does not stop for agreement.** `plan-batch` runs
 lane D only when every Claude Design canvas the ticket's Design section links is published, tracked
-on your base, or snapshotted in `$DESK_STATE/designs/` (a snapshot: save and publish it, never commit
-it; `desk-ticket`'s `design-canvas.md`). Follow `desk-ticket-routing.md` Lane D as a repo
+on your base, or snapshotted in `$DESK_STATE/designs/` (a snapshot: `save` it, never commit
+or `publish` it; `desk-ticket`'s `design-canvas.md`). Follow `desk-ticket-routing.md` Lane D as a repo
 with no design-build agent does: build it in this session from the saved boards, with the design
 skills above, and leave out its "D still stops for agreement first". The agreement moves to the PR
 review: for each board the ticket names, the PR body holds the board's render and the built screen

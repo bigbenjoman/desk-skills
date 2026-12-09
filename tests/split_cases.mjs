@@ -112,6 +112,7 @@ export const SPLITS = [
       ['DS-1292', 'ticket\'s branch, once per artifact.', 1],
       ['DS-1292', 'only when its canvas is not saved on the base or snapshotted)', 1],
       ['DS-1292', 'or D without its canvas saved on the base, is worked', 1],
+      ['DS-1292', 'A lane D ticket whose canvas is saved under §2 Design canvases directory on the base', 1],
     ],
   },
   {

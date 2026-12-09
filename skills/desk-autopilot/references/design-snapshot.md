@@ -40,7 +40,8 @@ snapshot (desk-ticket `design-canvas.md`, "A Claude Design canvas is saved and p
 design ref"). `canvas.json` names each board and its width; each board holds
 the exact copy, colours and sizes. For a ticket whose canvas is already saved (`check` prints `ok`
 or an `advisory`), read the artifact's current version (`Artifact action:list`) and run
-`desk-design.mjs status <URL> --version <v>`. Exit 3 means it has moved on: re-saving is a Stage 3
+`desk-design.mjs status <URL> --version <v>`, after `desk-design.mjs fetch <FOLDER>` where this
+checkout has no copy yet (`status` reads only the folder on disk). Exit 3 means it has moved on: re-saving is a Stage 3
 question, and on a yes you snapshot it as above.
 **A claude.ai artifact a ticket links outside its Design section** (a spec or notes page) is found
 by the same `check` and snapshotted the same way, as a page. One made outside the user's

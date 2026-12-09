@@ -105,8 +105,10 @@ node ~/.claude/desk/bin/desk-design.mjs publish <saved folder>
 It pushes the folder to `refs/desk/designs/<FOLDER>` on origin, one commit per save, leaving the
 renders out (each printed as `dropped:`). **Never commit the folder**: desk's PR gate and the merge
 driver refuse a PR that adds a file under the design directory (`desk-pr`, "no design files"). Where
-`git status` still lists it, `desk-design.mjs fetch <FOLDER>` adds the design directory to the
-clone's exclude file. What `publish` prints:
+`git status` still lists it, add `/<§2 Design canvases directory>/` to the file
+`git rev-parse --git-path info/exclude` names, as `fetch` does when it unpacks a published design;
+`fetch` itself stops before that step when the folder has no ref (a public repo's `kept local:`) or
+holds a newer save than its ref. What `publish` prints:
 
 - `published:` or `unchanged:`: the ref holds this version.
 - `kept local:`: the repo is public, and anyone can fetch a public repo's refs, so the design stays on
@@ -114,14 +116,18 @@ clone's exclude file. What `publish` prints:
 - `refused:` (exit 3): the ref holds a newer version. Re-save the newer one; `--force` makes this
   version the newest, and only on the user's confirmation.
 - Any other exit 3: the push failed, or origin or the repo's visibility could not be read. The design
-  is kept in `$DESK_STATE/designs/<FOLDER>`; an autopilot worker parks naming the error rather than
-  finishing with the design only in its worktree.
+  is kept in `$DESK_STATE/designs/<FOLDER>`; say so, naming the error.
+
+An autopilot worker saves and never publishes: `publish` is refused to it, and the orchestrator
+publishes a snapshot at admission (`/desk-admit` step 1a).
 
 Then make the ticket's Design section carry both the artifact URL and the design folder (the
 `design:` line `save` prints), via `desk-jira edit` under §3 `jira-edit`.
 
 **The groom states the PR's upload count and time.** Once a canvas is saved, either here or already
-(`check` prints `ok`, or an `advisory` naming the path), estimate what the PR's images will cost:
+(`check` prints `ok`, or an `advisory` naming the path), estimate what the PR's images will cost,
+after `desk-design.mjs fetch <FOLDER>` where this checkout has no copy yet (`estimate` reads only the
+folder on disk):
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs estimate <saved folder> --key <TICKET>

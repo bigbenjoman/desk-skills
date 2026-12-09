@@ -55,7 +55,9 @@ node ~/.claude/desk/bin/desk-design.mjs check <TICKET>
 ```
 
 - `ok: no unsaved Claude Design canvas`: every artifact the ticket links is published on a design ref
-  or tracked on the base (or it links none). Step 4 if the user asked whether it is current.
+  or tracked on the base (or it links none). Step 4 if the user asked whether it is current, after
+  `fetch <FOLDER>` where this checkout has no copy yet: `status`, `render` and `estimate` read only
+  the folder on disk, and report a published design not yet fetched as unsaved.
 - `advisory … it is snapshotted at <path>`: a snapshot exists but is not published yet: step 2's
   `save` or `publish` from that path, with no Artifact read. A single page snapshotted this way does
   not block a build.
