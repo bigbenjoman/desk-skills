@@ -3287,17 +3287,27 @@ const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? sh
 const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email);
 // Claude rows' holds reported under their account: two logins signed in to one account share its
 // limits, so a hold on either is the account's, and a row with no hold of its own takes the first
-// among its account's logins.  -> `rows`, `out` filled
-function holdsByAccount(rows) {
-  for (const g of groupByAccount(rows, rowAccount)) {
+// among its account's logins. `unshown` are rows of logins the view has none for, whose holds still
+// count for their account.  -> `rows`, `out` filled
+function holdsByAccount(rows, unshown = []) {
+  for (const g of groupByAccount([...rows, ...unshown], rowAccount)) {
     const held = g.items.find((x) => x.out);
     if (held) for (const x of g.items) x.out ??= held.out;
   }
   return rows;
 }
+// ~/.claude as an unshown row for holdsByAccount, where Claude logins `listed` leave it out (claudeLogins
+// does with accounts pinned): a hold the pass records with no login_dir is on the login it runs on, by
+// default ~/.claude, and holds each worker login signed in to that account.  -> [{ login, out }]
+const unlistedDefault = (repos, listed, now) => {
+  const d = defaultLogin('claude');
+  return listed.some((l) => l.dir === d.dir) ? [] : [{ login: d, out: holdOut(repos, d, now) }];
+};
 // Claude login `l`'s hold as holdsByAccount reads it: its own, else one on a login on its account.
-const accountHoldOut = (repos, l, now) =>
-  holdsByAccount([l, ...claudeLogins().filter((o) => o.dir !== l.dir)].map((o) => ({ login: o, out: holdOut(repos, o, now) })))[0].out;
+const accountHoldOut = (repos, l, now) => {
+  const others = claudeLogins().filter((o) => o.dir !== l.dir);
+  return holdsByAccount([l, ...others].map((o) => ({ login: o, out: holdOut(repos, o, now) })), unlistedDefault(repos, [l, ...others], now))[0].out;
+};
 
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
@@ -3325,7 +3335,7 @@ function usageTable(repos, now, checked = null) {
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
-  holdsByAccount(claude);
+  holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   for (const x of claude) x.limit = limitOf(x, now);
   const follows = followsDefault(uses);
   const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];

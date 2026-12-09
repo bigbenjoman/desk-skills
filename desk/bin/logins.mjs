@@ -581,6 +581,9 @@ export function loginAccount(l, email = folderEmail(l)) {
   const e = emailKey(email) ?? (l.tool === 'claude' ? emailKey(l.account) : null);
   return e ? { key: e, email: e, unknown: false, label: e } : { key: `${l.tool}:${l.dir}`, email: null, unknown: true, label: `${l.name} (${ACCOUNT_UNKNOWN})` };
 }
+// Whether logins `a` and `b` spend one account's limits: one folder, or two loginAccount reads as one
+// account (a login whose account cannot be read shares it with no other folder).
+export const sameAccount = (a, b) => !!a && !!b && (a.dir === b.dir || loginAccount(a).key === loginAccount(b).key);
 // `items` grouped by the account each spends, in the order each account is first met: `accountOfItem`
 // gives an item's loginAccount.  -> [{ key, email, unknown, label, items }]
 export function groupByAccount(items, accountOfItem) {

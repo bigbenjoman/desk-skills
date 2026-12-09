@@ -621,6 +621,7 @@ import {
   loginEnv,
   readSubscriptions,
   repoSubscription,
+  sameAccount,
   signInCommand,
   subTitle,
   untrustedRepos,
@@ -1769,6 +1770,9 @@ const checkLogin = (login) => noteSignIn(login, checkLoginNow(login));
 // the limit refused (the queue's usage_hold).
 const usageHolds = [];
 const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(usageDir(), login)], login, recent });
+// The login stored usage hold `h` is on (its login_dir; none: the pass's own), read as login `on` where
+// the two are signed in to one account, as they share its limits.
+const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.login_dir === undefined ? OWN_LOGIN : loginOf(h.login_dir));
 
 // A repo following the default whose computer names a Claude fallback login starts new sessions there
 // while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
@@ -1785,7 +1789,7 @@ const FALLBACK = (() => {
   const record = queue().login_fallback ?? null;
   if (!FALLBACK_LOGIN) return fallbackCall({ fallback: null, record });
   const stored = queue().usage_hold ?? null;
-  const storedLogin = stored ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
+  const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
     ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
@@ -2854,7 +2858,7 @@ runSteps({
   name: 'usage limit',
   snapshot: () => {
     const { tickets, usage_hold: stored = null } = queue();
-    const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
+    const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
     return { tickets, holds: [...usageHolds], waiting, moves: FALLBACK_LOGIN ? ON_FALLBACK : pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), canFallBack: mayFallBack(), fallbackLogin: mayFallBack() ? FALLBACK_LOGIN : null, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
