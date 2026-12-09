@@ -17,10 +17,14 @@
 //   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
 //                                    the desk plugin, so cloud sessions self-review; --pr opens a PR that
 //                                    enables it, on a branch of its own, never pushing the default branch
-//   cloud-env.mjs smoke [--timeout <minutes>]
+//   cloud-env.mjs smoke [--timeout <minutes>] [--model <model>] [--effort <level>]
 //                                    the cloud smoke, also `node ~/.claude/desk/bin/cloud-smoke.mjs`: a
 //                                    smoke session under that login, its results read from a scratch
-//                                    branch that is then deleted; exit 0 only when every check passed
+//                                    branch that is then deleted; exit 0 only when every check passed.
+//                                    It also reports whether the session took --model and --effort, and
+//                                    its probe: variable names, ~/.claude, usage windows, and whether a
+//                                    refs/desk-usage/ push started any automation. The result is kept as
+//                                    JSON in the repo's state folder
 //
 // The script is repo-agnostic: `claude --cloud` cannot name a hosted environment, so each login saves the
 // environment as its default with /remote-env (default-env checks it), and one environment may still
@@ -416,18 +420,129 @@ export function smokeChecks(rows, toolchain = []) {
   return out;
 }
 
-// The smoke session's whole brief: it reads nothing from this computer.
-export function smokePrompt({ repo, base, branch, checks }) {
+// The ref the smoke's probe pushes, to see whether a push there starts any of the repo's automation.
+export const USAGE_REF_PREFIX = 'refs/desk-usage/';
+
+// The probe the session runs before its checks, as the prompt asks for it: `ref` is the one ref it may
+// push besides the results branch.
+export function probeSteps({ base, ref }) {
+  return [
+    'Before the checks, run this probe, and record what it finds under "probe" in the results. Never write a variable\'s value anywhere.',
+    `- \`ref\`: make a commit that is on no branch, with \`git commit-tree "origin/${base}^{tree}" -p "origin/${base}" -m "desk usage ref probe"\`, and push it with \`git push origin <that commit>:${ref}\`. Record {"sha": "<the commit>", "pushed": true | false, "detail": "<the push's error in a line, if it failed>"}. Do not delete the ref.`,
+    '- `env`: the names of every environment variable set in this session, as a sorted list of names only.',
+    '- `claude_home`: {"exists": true | false, "settings": [<the name of each file directly in $HOME/.claude whose name starts with `settings`>]}.',
+    '- `usage_windows`: run `claude -p "Reply with: ok" --model haiku --output-format stream-json --verbose` and list every key of `rate_limit_info.unifiedWindows`, and every `rate_limit_info.rateLimitType`, in its `rate_limit_event` lines. With none, record an empty list and "usage_detail": "<why, in a line>".',
+  ];
+}
+
+// The smoke session's whole brief: it reads nothing from this computer. `ref` adds the probe.
+export function smokePrompt({ repo, base, branch, checks, ref = null }) {
   return [
     `Smoke-test this cloud environment for ${repo}. Change no code and open no pull request. Nobody reads this session.`,
     '',
+    ...(ref ? [...probeSteps({ base, ref }), ''] : []),
     'Run each check below in order, going on after one fails. For each, record a status: `pass` if it worked, otherwise `fail` with the error in a line.',
     '',
     ...checks.map((c, i) => `${i + 1}. \`${c.name}\`: ${c.how}`),
     '',
-    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"mode": "<permission mode>", "checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"]. "mode" is the permission mode this session runs in, as your instructions or claude.ai/code show it: \`auto\`, \`acceptEdits\`, \`plan\` or \`default\`, or \`unknown\` if you cannot tell.`,
-    `Commit only that file on a new branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin. Push nothing else.`,
+    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"mode": "<permission mode>", "model": "<model id>",${ref ? ' "probe": {"ref": {…}, "env": […], "claude_home": {…}, "usage_windows": […]},' : ''} "checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"]. "mode" is the permission mode this session runs in, as your instructions or claude.ai/code show it: \`auto\`, \`acceptEdits\`, \`plan\` or \`default\`, or \`unknown\` if you cannot tell. "model" is the model id this session runs on, as your instructions name it, or \`unknown\`.`,
+    `Commit only that file on a new branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin. Push nothing else${ref ? ` but the probe's ${ref}` : ''}.`,
   ].join('\n');
+}
+
+// What the session wrote that the smoke reports besides its checks, read defensively: only names are
+// kept (an env entry written as NAME=value keeps NAME), so no value reaches the result.
+//   -> { model, env: [name], claude_home: { exists, settings: [file] }, usage_windows: [key], usage_detail, ref: { sha, pushed, detail } }
+const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const WORD = /^[\w.-]+$/;
+export function readProbe(text) {
+  let got = null;
+  try { got = JSON.parse(text); } catch { /* reported by smokeVerdict */ }
+  const p = got?.probe && typeof got.probe === 'object' ? got.probe : {};
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const names = (v, re, f = (x) => x) => [...new Set(list(v).map((x) => f(String(x)).trim()).filter((x) => re.test(x)))].sort();
+  const line = (v) => (v == null || v === '' ? null : String(v).split('\n')[0]);
+  const model = typeof got?.model === 'string' && got.model.trim() && got.model.trim() !== 'unknown' ? got.model.trim() : null;
+  const r = p.ref && typeof p.ref === 'object' ? p.ref : {};
+  return {
+    model,
+    env: names(p.env, NAME, (x) => x.split('=')[0]),
+    claude_home: { exists: p.claude_home?.exists === true, settings: names(p.claude_home?.settings, WORD) },
+    usage_windows: names(p.usage_windows, WORD),
+    usage_detail: line(p.usage_detail),
+    ref: { sha: /^[0-9a-f]{40}$/.test(String(r.sha ?? '')) ? r.sha : null, pushed: r.pushed === true, detail: line(r.detail) },
+  };
+}
+
+// Each flag asked of the start, accepted or refused with the CLI's message, from startCloud's result.
+//   asked: [[flag, value]] -> [{ flag, value, accepted, message }]
+export function flagResults(asked, got) {
+  return asked.filter(([, v]) => v).map(([flag, value]) => {
+    const no = (got?.refused ?? []).find((x) => x.flag === flag);
+    return { flag, value: String(value), accepted: !no && !got?.error, message: no?.message ?? (got?.error ? got.error : null) };
+  });
+}
+
+// The probe ref on origin after the session pushed it: the workflow runs and deployments its commit
+// has (the commit is on no branch, so any it has came from that push), then the ref deleted from
+// origin. Only `ref`, the name the smoke chose, is ever deleted. `sha` is the session's word for the
+// commit, used where origin no longer has the ref.
+//   -> { name, sha, on_origin, runs: [{ workflow, event, url }], deployments: [{ environment, url }],
+//        started: true | false | null (unread), read_error, deleted: true | false | null (nothing to delete), delete_error, delete_with }
+export function usageRefCheck({ repo, ref, sha = null, cwd, env = process.env }) {
+  const run = (cmd, a) => spawnSync(cmd, a, { cwd, env, encoding: 'utf8' });
+  const onOrigin = () => { const r = run('git', ['ls-remote', 'origin', ref]); return r.status === 0 ? r.stdout.trim().split(/\s+/)[0] || null : undefined; };
+  const at = onOrigin();
+  const head = at || sha;
+  const out = { name: ref, sha: head ?? null, on_origin: !!at, runs: [], deployments: [], started: null, read_error: null, deleted: null, delete_error: null, delete_with: `git push origin --delete ${ref}` };
+  if (head) {
+    const json = (r, what) => { if (r.status !== 0) throw new Error(`${what}: ${(r.stderr || r.stdout || '').trim().split('\n')[0]}`); return JSON.parse(r.stdout || '[]'); };
+    try {
+      out.runs = json(run('gh', ['run', 'list', '--repo', repo, '--commit', head, '--limit', '100', '--json', 'workflowName,event,url']), 'gh run list')
+        .map((x) => ({ workflow: x.workflowName ?? null, event: x.event ?? null, url: x.url ?? null }));
+      out.deployments = json(run('gh', ['api', `repos/${repo}/deployments?sha=${head}`]), 'gh api deployments')
+        .map((x) => ({ environment: x.environment ?? null, url: x.url ?? null }));
+      out.started = out.runs.length + out.deployments.length > 0;
+    } catch (e) { out.read_error = e.message; }
+  }
+  if (at) {
+    const del = run('git', ['push', '--quiet', 'origin', '--delete', ref]);
+    out.deleted = onOrigin() === null;
+    if (!out.deleted) out.delete_error = (del.stderr || del.stdout || '').trim().split('\n').filter(Boolean).at(-1) ?? 'the ref is still on origin';
+  } else if (at === undefined) {
+    out.deleted = false;
+    out.delete_error = 'could not read origin to see whether the ref is there';
+  }
+  return out;
+}
+
+// The smoke's lines on the flags, the model, the probe and the ref, from flagResults, readProbe and
+// usageRefCheck (null where the session pushed nothing). `probe` is null where the session wrote no
+// results, and then only the flags and the ref are reported. None of them fails the smoke.
+export function probeLines({ flags = [], probe = null, ref = null }) {
+  const out = [];
+  const model = probe?.model ?? 'unknown (it did not say)';
+  for (const f of flags) {
+    out.push(f.accepted ? `ok   ${f.flag} ${f.value}: claude --cloud accepted it${f.flag === '--model' && probe ? `; the session reports running on ${model}` : ''}`
+      : `NOTE ${f.flag} ${f.value}: claude --cloud refused it, so the session started without it: ${f.message}`);
+  }
+  if (probe) {
+    if (!flags.some((f) => f.flag === '--model' && f.accepted)) out.push(`NOTE model: the session reports running on ${model}`);
+    out.push(`PROBE env: ${probe.env.length} variable names: ${probe.env.join(' ') || '(none reported)'}`);
+    out.push(`PROBE ~/.claude: ${probe.claude_home.exists ? `present, settings files: ${probe.claude_home.settings.join(' ') || '(none)'}` : 'absent'}`);
+    out.push(`PROBE usage windows: ${probe.usage_windows.length ? probe.usage_windows.join(' ') : `none reported${probe.usage_detail ? ` (${probe.usage_detail})` : ''}`}`);
+  }
+  if (!ref) {
+    if (probe) out.push(`NOTE ${USAGE_REF_PREFIX}: the session pushed no probe ref${probe.ref.detail ? ` (${probe.ref.detail})` : ''}`);
+    return out;
+  }
+  const started = ref.started === null ? `could not read its workflow runs or deployments (${ref.read_error ?? 'origin has no commit for it'})`
+    : ref.started ? `it started ${ref.runs.length} workflow run(s) and ${ref.deployments.length} deployment(s): ${[...ref.runs, ...ref.deployments].map((x) => x.url).filter(Boolean).join(' ')}`
+      : 'it started no workflow run or deployment';
+  out.push(`${ref.started === false ? 'ok  ' : 'NOTE'} ${ref.name}: ${started}`);
+  if (ref.deleted === false) out.push(`NOTE ${ref.name} could not be deleted (${ref.delete_error}): delete it with \`${ref.delete_with}\``);
+  else if (ref.deleted) out.push(`ok   ${ref.name} deleted from origin`);
+  return out;
 }
 
 // The `environment` check with no "desk setup:" line in its `setup` list or its detail: the setup script
@@ -560,7 +675,7 @@ async function main(cmd, args) {
   }
   if (cmd === 'review') return runReview(args);
   if (cmd === 'smoke') return runSmoke(args);
-  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>]');
+  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>] [--model <model>] [--effort <level>]');
   return 2;
 }
 
@@ -571,10 +686,13 @@ export async function runSmoke(args = []) {
   const { E, ghRepo, root } = await repoContext();
   const { env, who } = await loginEnv(E);
   const W = await import('./cloud-worker.mjs');
-  const at = args.indexOf('--timeout');
-  const minutes = at >= 0 ? Number(args[at + 1]) : 45;
+  const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] ?? null : null; };
+  const minutes = opt('--timeout') != null ? Number(opt('--timeout')) : 45;
+  const asked = [['--model', opt('--model')], ['--effort', opt('--effort')]];
   const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
-  const branch = `desk/cloud-smoke-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+  const branch = `desk/cloud-smoke-${stamp}`;
+  const ref = `${USAGE_REF_PREFIX}smoke-${stamp}`;
   const d = detect(root);
   const checks = smokeChecks({
     services: rowValues(E, 'local-services'), migrate: rowValues(E, 'db-migrate-cmd'), seed: rowValues(E, 'seed-cmd'),
@@ -582,14 +700,27 @@ export async function runSmoke(args = []) {
   }, [...d.toolchain, ...d.other]);
   // Always started in Auto, whatever §3b "Cloud sessions start in Auto" says, so the smoke shows whether
   // claude --cloud honours the flag before the row is relied on.
-  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE });
+  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks, ref }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE, flags: asked });
   if (got.error) { console.log(`FAIL the smoke session did not start: ${got.error}`); return 1; }
   if (got.modeRefused) console.log(`NOTE permission-mode: claude --cloud refused --permission-mode ${W.CLOUD_AUTO_MODE}, so the session started without it: ${MODE_DROPDOWN}`);
+  const flags = flagResults(asked, got);
   console.log(`smoke session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   const until = Date.now() + minutes * 60_000;
+  const keep = (result) => {
+    const file = smokeResultPath(E, stamp);
+    try { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`); console.log(`result ${file}`); } catch (e) { console.log(`NOTE could not write the result file ${file}: ${e.message}`); }
+  };
+  const record = { at: new Date().toISOString(), repo: ghRepo, session: got.url, branch, flags };
   while (!git('ls-remote', '--heads', 'origin', branch).stdout.trim()) {
-    if (Date.now() > until) { console.log(`FAIL no ${branch} on origin after ${minutes} min: see ${got.url}`); return 1; }
+    if (Date.now() > until) {
+      console.log(`FAIL no ${branch} on origin after ${minutes} min: see ${got.url}`);
+      // The probe ref may be there even with no results: it is checked and deleted all the same.
+      const refCheck = usageRefCheck({ repo: ghRepo, ref, cwd: root });
+      for (const l of probeLines({ flags, ref: refCheck.on_origin ? refCheck : null })) console.log(l);
+      keep({ ...record, ok: false, checks: [`FAIL no ${branch} on origin after ${minutes} min`], ref: refCheck });
+      return 1;
+    }
     spawnSync('sleep', ['20']);
   }
   const fetched = git('fetch', '--quiet', 'origin', branch);
@@ -597,11 +728,19 @@ export async function runSmoke(args = []) {
   const del = git('push', '--quiet', 'origin', '--delete', branch);
   if (del.status !== 0) console.log(`could not delete ${branch} on origin: ${del.stderr.trim()}`);
   const v = smokeVerdict(text || 'null', checks.map((c) => c.name));
+  const probe = readProbe(text || 'null');
+  const refCheck = usageRefCheck({ repo: ghRepo, ref, sha: probe.ref.sha, cwd: root });
+  const pushed = refCheck.on_origin || probe.ref.pushed ? refCheck : null;
   for (const l of v.lines) console.log(l);
   console.log(v.modeLine);
+  for (const l of probeLines({ flags, probe, ref: pushed })) console.log(l);
+  keep({ ...record, ok: v.ok, mode: v.mode, checks: v.lines, model: probe.model, probe: { env: probe.env, claude_home: probe.claude_home, usage_windows: probe.usage_windows, usage_detail: probe.usage_detail, push: probe.ref }, ref: refCheck });
   console.log(v.ok ? 'cloud smoke passed' : `cloud smoke failed: see ${got.url}`);
   return v.ok ? 0 : 1;
 }
+
+// Where a smoke's result is kept: one JSON file a run, in the repo's state folder.
+export const smokeResultPath = (E, stamp) => join(E.repoStateOf(E.stateDir()), 'cloud-smoke', `${stamp}.json`);
 
 // The branch `review --pr` commits the settings on.
 export const REVIEW_BRANCH = 'desk/enable-cloud-self-review';
