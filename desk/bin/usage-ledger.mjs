@@ -320,19 +320,23 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         out.push({ id: lineId(t.key, run, line), ...line });
       }
     }
-    if (out.length) {
-      mkdirSync(join(path, '..'), { recursive: true });
-      withDirLock(lockOf(path), () => {
-        // Another writer may have written the same reading since: each id once.
-        const ids = new Set(readUsageLog(path).map((l) => l.id));
-        const fresh = out.filter((l) => !ids.has(l.id));
-        if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
-      }, { waitMs });
-    }
+    appendOnce(path, out, waitMs);
     return [];
   } catch (e) {
     return [`usage ledger: this batch's session lines could not be written (${String(e?.message ?? e).split('\n')[0]})`];
   }
+}
+
+// Appends ledger `lines` to the file `path` under its lock. Another writer may have written the same
+// reading since: each id once.
+function appendOnce(path, lines, waitMs) {
+  if (!lines.length) return;
+  mkdirSync(join(path, '..'), { recursive: true });
+  withDirLock(lockOf(path), () => {
+    const ids = new Set(readUsageLog(path).map((l) => l.id));
+    const fresh = lines.filter((l) => !ids.has(l.id));
+    if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  }, { waitMs });
 }
 
 // Collects this batch's cloud sessions' usage refs (cloud-worker.mjs collectCloudUsage) from the checkout
@@ -342,14 +346,7 @@ export function recordCloudUsage(stateDir, { queue, cwd, path = usageLogPath(), 
   try {
     const { repoDir, batch } = ledgerTarget(queue);
     const tickets = Object.fromEntries(batchTickets(readQueue(queue)).map((t) => [t.key, t]));
-    const append = (lines) => {
-      mkdirSync(join(path, '..'), { recursive: true });
-      withDirLock(lockOf(path), () => {
-        const ids = new Set(readUsageLog(path).map((l) => l.id));
-        const fresh = lines.filter((l) => !ids.has(l.id));
-        if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
-      }, { waitMs });
-    };
+    const append = (lines) => appendOnce(path, lines, waitMs);
     return collectCloudUsage({ cwd, stateDir, repo: basename(repoDir), batch: batch === STANDING ? null : batch, tickets, append, ...opts });
   } catch (e) {
     return [`cloud usage: this batch's usage refs could not be collected (${String(e?.message ?? e).split('\n')[0]})`];

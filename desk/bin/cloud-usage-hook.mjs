@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The cloud usage hook (DS-1445): a user-level Stop hook the cloud environment's setup script installs
+// The cloud usage hook: a user-level Stop hook the cloud environment's setup script installs
 // (cloud-env.mjs usageBlock) at HOOK_PATH, with each installer's public key under KEYS_DIR. When a desk
 // cloud session stops, it totals the session's transcript and its subagents' and pushes the total,
 // encrypted to the installer's key, to refs/desk-usage/<installer>/<branch>/<stamp>, where the pass

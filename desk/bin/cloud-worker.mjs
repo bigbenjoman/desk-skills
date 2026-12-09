@@ -14,7 +14,7 @@
 // session an effort config names, no ticket runs in the cloud (CLOUD_NO_EFFORT).
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
@@ -1072,7 +1072,7 @@ export function cloudPushedAfter(rec, heads) {
   return now && now !== (rec.head ?? null) ? now : null;
 }
 
-// ---- cloud usage, from the usage hook's refs (DS-1445) -----------------------------------------------
+// ---- cloud usage, from the usage hook's refs ----------------------------------------------------------
 // The installer's key, one per person across repos, beside the repos' configs, chmod 600: { installer,
 // public, private } (cloud-usage-hook.mjs newKey). cloud-env.mjs script makes it and puts its public half
 // in the environment's setup script; the pass names its installer in each brief and decrypts with it.
@@ -1088,8 +1088,7 @@ export function ensureUsageKey(path = usageKeyPath()) {
   if (had) return had;
   const k = newKey();
   mkdirSync(dirname(path), { recursive: true });
-  writeJsonAtomic(path, k);
-  chmodSync(path, 0o600);
+  writeJsonAtomic(path, k, { mode: 0o600 });
   return k;
 }
 
@@ -1120,21 +1119,30 @@ export function cloudLedgerLine({ repo, batch, e, t = null, p, usage }) {
 const gitRun = (cwd) => (args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 60_000 });
 const gitWhy = (r) => String(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').filter(Boolean).at(-1) ?? `exit ${r.status}`;
 
+// How far a usage ref's stamp (the session's clock) may run past the pass's record of its end.
+export const USAGE_STAMP_SKEW_MS = 5 * 60_000;
+const stampMs = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14), +s.slice(14, 17));
+
 // Collects this installer's usage refs on origin (cloud-usage-hook.mjs) into the ended records of
-// `stateDir` and the usage ledger, then deletes them. Per branch, the newest ref is the session's total
-// (each stop pushes the whole session so far): it fills the newest ended record on that branch, its
-// ledger line goes to `append` (usage-ledger.mjs recordCloudUsage's, which writes each id once), and only
-// then is every ref of the branch deleted. A branch with no ended record is a session still running,
-// left for a later pass. A record of a session given up on (via `abandoned`, pass.mjs lateCloudPush) is
-// a watch, not an end: its branch's refs are its new writer's too, so it takes none, and its own usage
-// stays missing. A ref that does not decrypt with this installer's key, or names another branch, is left
-// in place and records nothing, as is every ref under another installer, which is never listed. Nothing
-// is read with no key, or with no session ended in the last CLOUD_END_WATCH_MS still missing its usage.
+// `stateDir` and the usage ledger, then deletes them. Each stop pushes the whole session so far, so a
+// session's newest ref is its total. Sessions on one branch follow each other, so a ref is the session's
+// whose end it is stamped by: after the end before it, and no later than its own (USAGE_STAMP_SKEW_MS
+// either side). Of an ended record still missing its usage, the newest ref in its span fills it: its
+// ledger line goes to `append` (usage-ledger.mjs recordCloudUsage's, which writes each id once), then the
+// record takes it, then that span's refs are deleted; a step that fails leaves the record missing, and
+// the next pass repeats it. Refs in the span of a record already filled are left over from a delete that
+// failed, and are deleted. A ref stamped after a branch's last end is a session still running: left for
+// a later pass. A record of a session given up on (via `abandoned`, pass.mjs lateCloudPush) is a watch,
+// not an end, so it spans nothing, and its own usage stays missing. A ref that does not decrypt with this
+// installer's key, or names another branch, is left in place and records nothing, as is every ref under
+// another installer, which is never listed. Nothing is read with no key, or with no session ended in the
+// last CLOUD_END_WATCH_MS still missing its usage.
 //   -> report lines: what was collected, and what could not be
 export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets = {}, append, key = readUsageKey(), git = gitRun(cwd), now = Date.now() }) {
   if (!key) return [];
-  const ended = [...readEnded(stateDir).values()].filter((e) => e.branch && e.via !== 'abandoned');
-  if (!ended.some((e) => e.usage?.input == null && now - (Date.parse(e.at) || 0) <= CLOUD_END_WATCH_MS)) return [];
+  const ended = [...readEnded(stateDir).values()].filter((e) => e.branch && e.via !== 'abandoned' && Number.isFinite(Date.parse(e.at ?? '')));
+  const missing = (e) => e.usage?.input == null;
+  if (!ended.some((e) => missing(e) && now - Date.parse(e.at) <= CLOUD_END_WATCH_MS)) return [];
   const prefix = `${USAGE_REF_ROOT}${key.installer}/`;
   const ls = git(['ls-remote', 'origin', `${prefix}*`]);
   if (ls.status !== 0) return [`cloud usage: origin's usage refs could not be read (${gitWhy(ls)}); the next pass tries again`];
@@ -1144,28 +1152,38 @@ export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets =
     const u = parseUsageRef(ref);
     if (!u || u.installer !== key.installer || !/^[0-9a-f]{40}$/.test(sha ?? '')) continue;
     if (!byBranch.has(u.branch)) byBranch.set(u.branch, []);
-    byBranch.get(u.branch).push({ sha, ref, stamp: u.stamp });
+    byBranch.get(u.branch).push({ sha, ref, stamp: u.stamp, ms: stampMs(u.stamp) });
   }
   const out = [];
-  for (const [branch, refs] of byBranch) {
-    const e = ended.filter((x) => x.branch === branch).sort((a, b) => String(a.at ?? '').localeCompare(String(b.at ?? ''))).at(-1);
-    if (!e) continue;
-    refs.sort((a, b) => a.stamp.localeCompare(b.stamp));
-    const newest = refs.at(-1);
-    const f = git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', newest.ref]);
-    const blob = f.status === 0 ? git(['cat-file', 'blob', `${newest.sha}:${PAYLOAD_FILE}`]) : f;
-    if (blob.status !== 0) { out.push(`cloud usage: ${e.key}'s ${newest.ref} could not be fetched (${gitWhy(blob)}); the next pass tries again`); continue; }
-    let p = null;
-    try { p = JSON.parse(open(blob.stdout, key.private)); } catch { /* another key's, or not a payload */ }
-    const usage = p?.branch === branch ? payloadUsage(p) : null;
-    if (!usage) { out.push(`cloud usage: ${e.key}'s ${newest.ref} does not open with this installer's key as a payload for ${branch}: left in place, nothing recorded`); continue; }
-    try {
-      recordEnded(stateDir, [{ ...e, usage, usage_ref: newest.ref }]);
-      append([cloudLedgerLine({ repo, batch, e, t: tickets[e.key] ?? null, p, usage })]);
-    } catch (err) { out.push(`cloud usage: ${e.key}'s usage could not be recorded (${String(err?.message ?? err).split('\n')[0]}); the next pass tries again`); continue; }
-    const del = git(['push', '--quiet', '--no-verify', 'origin', '--delete', ...refs.map((r) => r.ref)]);
-    out.push(del.status === 0 ? `cloud usage: ${e.key}'s session ${e.url ?? e.session} used ${usage.input + usage.output + usage.cache_read + usage.cache_write} tokens; its ${refs.length} usage ref(s) deleted`
-      : `cloud usage: ${e.key}'s usage is recorded, but its usage refs could not be deleted (${gitWhy(del)}): the next pass tries again`);
+  const del = (refs) => git(['push', '--quiet', '--no-verify', 'origin', '--delete', ...refs.map((r) => r.ref)]);
+  for (const [branch, all] of byBranch) {
+    const ends = ended.filter((x) => x.branch === branch).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    for (const [i, e] of ends.entries()) {
+      const from = i ? Date.parse(ends[i - 1].at) + USAGE_STAMP_SKEW_MS : -Infinity;
+      const to = Date.parse(e.at) + USAGE_STAMP_SKEW_MS;
+      const refs = all.filter((r) => r.ms > from && r.ms <= to).sort((a, b) => a.stamp.localeCompare(b.stamp));
+      if (!refs.length) continue;
+      if (!missing(e)) {
+        const d = del(refs);
+        if (d.status !== 0) out.push(`cloud usage: ${e.key}'s usage is recorded, but ${refs.length} leftover usage ref(s) could not be deleted (${gitWhy(d)}); the next pass tries again`);
+        continue;
+      }
+      const newest = refs.at(-1);
+      const f = git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', newest.ref]);
+      const blob = f.status === 0 ? git(['cat-file', 'blob', `${newest.sha}:${PAYLOAD_FILE}`]) : f;
+      if (blob.status !== 0) { out.push(`cloud usage: ${e.key}'s ${newest.ref} could not be fetched (${gitWhy(blob)}); the next pass tries again`); continue; }
+      let p = null;
+      try { p = JSON.parse(open(blob.stdout, key.private)); } catch { /* another key's, or not a payload */ }
+      const usage = p?.branch === branch ? payloadUsage(p) : null;
+      if (!usage) { out.push(`cloud usage: ${e.key}'s ${newest.ref} does not open with this installer's key as a payload for ${branch}: left in place, nothing recorded`); continue; }
+      try {
+        append([cloudLedgerLine({ repo, batch, e, t: tickets[e.key] ?? null, p, usage })]);
+        recordEnded(stateDir, [{ ...e, usage, usage_ref: newest.ref }], now);
+      } catch (err) { out.push(`cloud usage: ${e.key}'s usage could not be recorded (${String(err?.message ?? err).split('\n')[0]}); the next pass tries again`); continue; }
+      const d = del(refs);
+      out.push(d.status === 0 ? `cloud usage: ${e.key}'s session ${e.url ?? e.session} used ${usage.input + usage.output + usage.cache_read + usage.cache_write} tokens; its ${refs.length} usage ref(s) deleted`
+        : `cloud usage: ${e.key}'s usage is recorded, but its usage refs could not be deleted (${gitWhy(d)}): the next pass tries again`);
+    }
   }
   return out;
 }

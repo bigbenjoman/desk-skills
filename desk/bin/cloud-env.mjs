@@ -266,7 +266,7 @@ export function reviewBlock(commit = null) {
   ].join('\n');
 }
 
-// The block that installs the cloud usage hook (cloud-usage-hook.mjs, DS-1445): the hook's own source at
+// The block that installs the cloud usage hook (cloud-usage-hook.mjs): the hook's own source at
 // HOOK_PATH, installer `installer`'s public key `pub` under KEYS_DIR, and a user-level Stop hook in
 // $HOME/.claude/settings.json that runs it, added once. Under its installer's own guards, so the blocks of
 // several people sharing one environment sit side by side: each session's brief names whose key its
