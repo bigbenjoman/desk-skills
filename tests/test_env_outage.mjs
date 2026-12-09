@@ -10,6 +10,11 @@ import {
   tellDue,
 } from '../desk/bin/pass/env-outage.mjs';
 import { preflight } from '../desk/bin/pass/start-login.mjs';
+import { startFailure } from '../desk/bin/harvest.mjs';
+import { probeNow } from '../desk/bin/usage-probe.mjs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -98,6 +103,31 @@ const keep = heldPass(h2, down);
 t('AC1 a probe start that still fails keeps the hold', keep.lift, false);
 t('AC1 and says why, naming the error', keep.line.includes(ERR) && keep.line.includes('nothing spawns this pass'), true);
 t('AC1 a probe refused at the limit keeps the hold too', heldPass(h2, { ok: false, limit: { type: 'five_hour' }, why: 'rejected at the usage limit' }).lift, false);
+
+// DS-1483: a start failure printing an error line and then its stack frames is read by its first line,
+// as the probe start's is, so the probe comparison holds it as an outage, not the ticket's failure.
+{
+  const ERROR = 'Error: managed-settings.json: Settings file could not be read: EIO';
+  const STACK = [ERROR, '    at loadSettings (/opt/claude/cli.js:1:2)', '    at main (/opt/claude/cli.js:3:4)'];
+  const dir = mkdtempSync(join(tmpdir(), 'ds1483-'));
+  const stub = (name, lines) => {
+    const path = join(dir, name);
+    writeFileSync(path, `#!/bin/sh\n${lines.map((l) => `echo '${l}' >&2`).join('\n')}\nexit 1\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  try {
+    const multi = probeNow({ dir: join(dir, 'usage'), claude: stub('claude-multi', STACK), env: { PATH: process.env.PATH } });
+    t('DS-1483 AC1 a probe start printing a multi-line error names its first line', multi.why.endsWith(`with no answer: ${ERROR}`), true);
+    const said = startFailure(`${JSON.stringify({ type: 'desk_spawn' })}\n${STACK.join('\n')}\n`);
+    t('DS-1483 AC1 a start failure printing a multi-line error is its first error line', said, ERROR);
+    t('DS-1483 AC1 and the probe comparison holds it as an outage, not the ticket\'s failure', outageOf({ said, probe: () => multi }), ERROR);
+    const one = probeNow({ dir: join(dir, 'usage'), claude: stub('claude-one', [ERROR]), env: { PATH: process.env.PATH } });
+    t('DS-1483 AC2 a probe start printing one line names it as before', one.why.endsWith(`with no answer: ${ERROR}`), true);
+    t('DS-1483 AC2 a one-line start failure is unchanged', startFailure(`${JSON.stringify({ type: 'desk_spawn' })}\n${ERROR}\n`), ERROR);
+    t('DS-1483 AC2 a start failure with a session event is still no refusal', startFailure(`${JSON.stringify({ type: 'assistant' })}\n${STACK.join('\n')}\n`), null);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
