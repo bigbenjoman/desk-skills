@@ -1,5 +1,6 @@
 // suite: levers pages (the offline Levers pages rendered from view.json, DS-1069)
 // layer: L1
+// covers: desk/bin/levers-page.mjs desk/bin/levers-view.mjs desk/bin/levers-slices.mjs desk/bin/quota-per-ticket.mjs
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
