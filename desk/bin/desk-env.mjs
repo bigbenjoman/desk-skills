@@ -1142,11 +1142,12 @@ export const workerLocation = () => parseWorkerLocation(resolve({ id: 'worker-lo
 // §3b "Cloud environment" (config-schema.mjs parseCloudEnv): null where unset or `none`.
 export const cloudEnvironment = () => parseCloudEnv(resolve({ id: 'cloud-env', fallback: rowDefault('cloud-env') }));
 // The other configured repos at Worker location `cloud` whose §3b "Cloud environment" names environment
-// `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out. A repo
-// whose rows do not parse is left out too.
+// `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out case aside,
+// as GitHub names are (slugOf). A repo whose rows do not parse is left out too.
 export function cloudEnvSharers(id, { self, root = deskConfigRoot() } = {}) {
   if (!id) return [];
-  return configuredRepos(root).filter((r) => r.ghRepo !== self).flatMap((r) => {
+  const me = String(self ?? '').toLowerCase();
+  return configuredRepos(root).filter((r) => String(r.ghRepo).toLowerCase() !== me).flatMap((r) => {
     try {
       if (parseWorkerLocation(repoConfigValue(r.slug, 'worker-location', root) ?? 'local') !== 'cloud') return [];
       return parseCloudEnv(repoConfigValue(r.slug, 'cloud-env', root))?.id === id ? [r.ghRepo] : [];

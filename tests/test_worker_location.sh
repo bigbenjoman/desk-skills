@@ -105,6 +105,12 @@ printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/api` |\n
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
 check "DS-1480 AC3 a repo at local naming the same id does not"               '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: cloud"'
 rm -rf "$T/home/.config/desk/repos/acme__api"
+# This repo's own config, its GitHub repo spelled in another case, is this repo, not a second one sharing the id.
+mkdir -p "$T/home/.config/desk/repos/acme__widgets"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `Acme/Widgets` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `cloud` |\n| Cloud environment | `none` | `widgets (env_01Widgets)` |\n' > "$T/home/.config/desk/repos/acme__widgets/config.md"
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC3 this repo's own config in another case is not read as a second repo naming its id" '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: cloud"'
+rm -rf "$T/home/.config/desk/repos/acme__widgets"
 
 # DS-450: with the effort lever on, the ticket that would run in the cloud stays local, and the queue agrees.
 config cloud
