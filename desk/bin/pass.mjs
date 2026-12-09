@@ -4,10 +4,16 @@
 // This is deliberately a script rather than model instructions: the orchestrator's
 // context must stay flat whether the batch has 2 tickets or 20, so the per-ticket
 // detail lives here and only a summary reaches the conversation.
-import { gapParts } from './accept-gaps.mjs';
+import {
+  agentRuling,
+  agentSettles,
+  gapName,
+  gapParts,
+} from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
+  NO_CAPABILITY,
   effectiveMode,
   gateOf,
   limitsOf,
@@ -297,6 +303,7 @@ import { settledCriteria } from './decisions-change.mjs';
 import {
   appendDecisions,
   appendNotes,
+  askCategoryIn,
   decisionEntry,
   noteLine,
   parseDecision,
@@ -405,6 +412,7 @@ import {
   ciReviewOwed,
   confirmMergeable,
   diffHunks,
+  draftHasGaps,
   failedSteps,
   feedbackReply,
   fixStartStage,
@@ -417,6 +425,7 @@ import {
   landingRefusal,
   landingRetries,
   parseOperatorChecks,
+  personGapsIn,
   prInConflict,
   rebuildPush,
   redraftable,
@@ -721,6 +730,14 @@ import {
   toHandoff,
   toResume,
 } from './pass/eligibility.mjs';
+import {
+  heldPass,
+  holdWith,
+  outageOf,
+  outagePush,
+  outageText,
+  tellDue,
+} from './pass/env-outage.mjs';
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideBaseRelease,
@@ -782,6 +799,7 @@ import {
   anyRule,
   decideReconcile,
   putOffCleared,
+  raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
 import {
@@ -1060,6 +1078,13 @@ import {
   refreshReadRepos,
 } from './read-repos.mjs';
 import {
+  MODE_ROW as RECORDED_ROW,
+  appliedCategory,
+  applyMode,
+  matchRecorded,
+  shadowOnce,
+} from './recorded-answers.mjs';
+import {
   RECOMMENDS_MARK,
   mergedNaming,
   ownOpenNaming,
@@ -1222,6 +1247,7 @@ import {
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
+import { recordSessions } from './usage-ledger.mjs';
 import { limitModel } from './usage-limit.mjs';
 import {
   newestReading,
@@ -1825,6 +1851,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   set usageHold(v) { USAGE_HOLD = v; },
   get usageStop() { return usageStop; },
   set usageStop(v) { usageStop = v; },
+  get envOutage() { return envOutage; },
 }));
 // What pass/start-local.mjs reads off the context by its name here, each read at the call, as this pass
 // declares some later.
@@ -2268,6 +2295,9 @@ function shadowAskGate(t, question, log, recommended) {
     gate: afterLastPark(log, 'AUTOPILOT_PARK_GATE'),
     recommended,
   });
+  // The capability the worker names is kept on the park at every mode, so no recorded answer is applied
+  // to it (recorded-answers.mjs neverApplies), an ac-change included.
+  if (fields.capability && fields.capability !== NO_CAPABILITY && !DRY) q('set', t.key, `park.capability=${fields.capability}`);
   // The limits and the month's spend come from desk-spend.mjs, the same rows and ledger `desk-spend
   // reserve` grants against.
   let ledger = [];
@@ -2685,7 +2715,28 @@ const ADVANCE_HANDLERS = {
     try { return uncommitted(s.t.worktree).length; } catch { return null; }
   },
   fail: (a) => markFailed(a.key, a.why, { tail: a.tail, subtype: a.subtype }),
+  outage: (a) => envOutage(a.key, { said: a.said, stage: a.stage }),
 };
+// ---- environment outage (pass/env-outage.mjs) ------------------------------
+// The queue's env_hold: claude could not start on this computer at all. While it stands no
+// start is made, and each pass probes one start, spawning again once it succeeds. `envStop` is set when
+// it holds this pass.
+let ENV_HOLD = queue().env_hold ?? null;
+let envStop = false;
+// Ticket `key`'s start failed: with `pre`, its preflight, where every check failed at once; without, a
+// start that failed outright with `said` (a cloud start's error, or the line a local session's claude
+// printed as it refused to start, pass/advance.mjs). It is an environment outage, not the
+// ticket's failure, where a probe start fails with the same error (pass/env-outage.mjs outageOf): the ticket is left as it stands (queued, or handed off at `stage`), the
+// hold recorded, and nothing more spawns this pass.  -> whether it was one
+function envOutage(key, { pre = null, said = null, stage = null } = {}) {
+  const error = outageOf({ pre, said, probe: () => probeOnce() });
+  if (!error) return false;
+  ENV_HOLD = holdWith(ENV_HOLD, { key, stage, error, at: new Date().toISOString() });
+  envStop = true;
+  if (!DRY) q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+  report.stalled.push(`${key}: its claude start failed, and a probe start failed the same way (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
+  return true;
+}
 // A running ticket's log as the decision reads it: null where it has none yet, or runs in the cloud.
 function advanceLog(t) {
   if (runsInCloud(t) && t.cloud) return null;
@@ -2759,6 +2810,7 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
+
 runSteps({
   name: 'usage limit',
   snapshot: () => {
@@ -3385,7 +3437,7 @@ const RECONCILE_VERBS = {
   release: (a) => {
     const { set, front } = releaseSteps(a.key, ['held_outside=null', 'outside_read=null']);
     if (!set.ok) return set.out;
-    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
+    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)}) — Recommended: move it to the front (${E.releaseCommand(a.key).split(', then ')[1]}); it is released, so it runs in turn meanwhile`);
     return null;
   },
   set: (a) => { const r = qTry(['set', a.key, ...a.fields]); return r.ok ? null : r.out; },
@@ -3427,7 +3479,7 @@ const RECONCILE_VERBS = {
   },
   'drop-worktree': (a) => {
     const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
-    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)})`);
+    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)}) — Recommended: check it holds no commit off origin (git -C ${MAIN} log ${a.branch} --not --remotes=origin prints nothing), then delete it by hand (git -C ${MAIN} branch -D ${a.branch}); only the head read before, ${a.head}, was checked to be on origin`);
     return r.refused;
   },
 };
@@ -3515,7 +3567,13 @@ if (anyRule(RECONCILE_MODES)) {
           return false;
         }
         const why = RECONCILE_VERBS[a.verb](a);
-        if (why) { report.failed.push(`${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`); return false; }
+        if (why) {
+          const item = raisedItem(a.rule, a, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
+          // A refusal always reaches the person: one whose rule gives no recommendation says so rather than going unseen.
+          report.failed.push(item.ok ? item.line : `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)}), with no recommendation: ${item.why}`);
+          if (!item.ok) reconcileLog(a, item.why);
+          return false;
+        }
         reconcileLog(a, a.did);
         // A quiet settle tells the person nothing: it is in reconcile.jsonl only.
         if (a.quiet) return true;
@@ -3551,40 +3609,68 @@ if (anyRule(RECONCILE_MODES)) {
 // the PR, whoever runs the batch, to post the review's verdict again with it accepted (fix-tries.mjs
 // acceptedFix). A read that fails leaves it for the next pass. Where config §3 accept-review-gaps is yes,
 // the pass posts that acceptance itself as the handle (fix-tries.mjs grantedPost), then reads the PR
-// again, so only what GitHub shows from the handle requeues it.
-const acceptGrant = E.permission('accept-review-gaps') === 'yes';
+// again, so only what GitHub shows from the handle requeues it. Where the row is unset (DS-1460), it
+// does the same for a gap desk may settle on the review's own recommendation (accept-gaps.mjs
+// agentSettles: no ask category, access or product call named), logs the call for the check-in digest
+// and keeps it as a dated entry in the ticket's Decisions, so it never reaches needs-you. `no` or `ask`
+// leaves every such gap to the person, as before.
+const acceptRow = E.permissionOrUnset('accept-review-gaps');
+const acceptGrant = acceptRow === 'yes';
+const acceptAgent = acceptRow == null;
+// The call desk took on a gap it settled with no grant: in the decision log (the digest's "Decisions
+// taken") and the ticket's Decisions (ruling-decisions.mjs recordRuling: its ticket file, and the
+// tracker's copy where §3 lets desk edit it). A write that fails is said, and the acceptance stands.
+function logAgentAccept(t, n, post) {
+  const named = post.gaps.map(gapName).join(', ');
+  const chose = `accept ${named} as built, as the review recommends`;
+  appendDecisions([decisionEntry({ decision: { question: `PR #${n} review gap${post.gaps.length === 1 ? '' : 's'} recommended for acceptance: ${post.gaps.map((g) => g.replace(/\s+/g, ' ')).join(' | ')}`, options: [chose, 'leave the gap to the person'], chose, category: 'review' }, ticket: t.key, run: null, repo: GH_REPO, pr: n, source: 'pass' })], STATE);
+  let row = null;
+  try { row = trackerRow(E.ticketKind(t.key).kind ?? null, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  let r = null;
+  try { r = recordRuling({ ticket: t.key, state: STATE, text: agentRuling(post.gaps, n), stamp: PASS_AT, who: 'desk', row, perm: (id) => E.permission(id), repo: GH_REPO }); } catch (e) { r = { file: 'failed', fileWhy: e.message }; }
+  if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
+}
 const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,isDraft,headRefOid,body,comments,reviews']));
-for (const t of Object.values(queue().tickets)) {
-  if (t.state === 'running' || t.state === 'queued' || !awaitsAcceptance(t)) continue;
+// One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
+// The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
+// (DS-1460), so the gap is settled in that pass and never waits on the person.
+function settleAcceptance(t) {
   const n = t.result.pr;
   let v;
   try { v = readAccepting(n); } catch (e) {
     sayWait('step', `${t.key}: PR #${n} waits on the person accepting review gaps, and whether they have could not be read (${e.message}): the next pass reads it again`);
-    continue;
+    return false;
   }
   let c = acceptedFix(t, v, { logins: conflictHandle });
-  const post = !c && acceptGrant ? grantedPost(t, v, { logins: conflictHandle }) : null;
+  const post = !c && (acceptGrant || acceptAgent) ? grantedPost(t, v, { logins: conflictHandle, agent: acceptAgent }) : null;
   if (post) {
     const named = post.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
-    if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} under config §3 accept-review-gaps, then requeue it`); continue; }
+    const under = post.agent ? "on the review's own recommendation (config §3 accept-review-gaps unset; nothing only the person has is named)" : 'under config §3 accept-review-gaps';
+    if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} ${under}, then requeue it`); return false; }
     const r = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', post.body]);
-    if (!r.ok) { sayWait('rerun', `${t.key}: config §3 accept-review-gaps is yes, but posting the acceptance of ${named} on PR #${n} was refused (${lastLine(r.out)}): the next pass tries again`); continue; }
+    if (!r.ok) { sayWait('rerun', `${t.key}: posting the acceptance of ${named} on PR #${n} ${under} was refused (${lastLine(r.out)}): the next pass tries again`); return false; }
     try { v = readAccepting(n); } catch (e) {
-      sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} under config §3 accept-review-gaps, but the PR could not be read again (${e.message}): the next pass requeues it`);
-      continue;
+      sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR could not be read again (${e.message}): the next pass requeues it`);
+      return false;
     }
     c = acceptedFix(t, v, { logins: conflictHandle });
-    if (!c) { sayWait('step', `${t.key}: accepted ${named} on PR #${n} under config §3 accept-review-gaps, but the PR does not show it from ${conflictHandle.split(',')[0]}: check which account gh is signed in as`); continue; }
+    if (!c) { sayWait('step', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR does not show it from ${conflictHandle.split(',')[0]}: check which account gh is signed in as`); return false; }
+    if (post.agent) logAgentAccept(t, n, post);
   }
-  if (!c) continue;
+  if (!c) return false;
   const named = c.acceptance.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
   const said = `${c.acceptance.by} accepted ${named} on PR #${n}${c.acceptance.url ? ` (${c.acceptance.url})` : ''}`;
-  if (DRY) { report.recovered.push(`${t.key} (dry run): ${said}; would requeue it for a worker on the PR to record it`); continue; }
+  if (DRY) { report.recovered.push(`${t.key} (dry run): ${said}; would requeue it for a worker on the PR to record it`); return false; }
   const fc = fixClass(c.fix, t);
   q('set', t.key, `fix=${JSON.stringify({ ...c.fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`);
   const rq = qRun(['requeue', t.key]);
-  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); continue; }
+  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); return false; }
   report.recovered.push(`${t.key}: ${said}: requeued for a worker on the PR to post the review's verdict again with it accepted`);
+  return true;
+}
+for (const t of Object.values(queue().tickets)) {
+  if (t.state === 'running' || t.state === 'queued' || !awaitsAcceptance(t)) continue;
+  settleAcceptance(t);
 }
 
 // ---- routine recoveries (recoveries.mjs) ------------------------------------------
@@ -3824,6 +3910,39 @@ function settleDecisionsAsk(t) {
   return true;
 }
 
+// A park asking what the person already answered for the same ticket, cause class and subject, on the
+// same evidence (recorded-answers.mjs): their answer is applied (answer.mjs --apply), the ticket
+// requeued, and the call listed under Taken for you. Config §3b apply-recorded-answers: at shadow the
+// pass says once what it would apply and changes nothing.
+const RECORDED_MODE = applyMode(E.configValue(RECORDED_ROW));
+function applyRecordedAnswer(t) {
+  if (RECORDED_MODE === 'off') return false;
+  if (t.park.since && answered(STATE, { ticket: t.key, at: t.park.since })) return false;
+  const m = matchRecorded(STATE, t);
+  if (m?.verdict !== 'apply') return false;
+  const what = `your answer of ${String(m.entry.at).slice(0, 10)} ("${m.entry.answer}") to the same ticket, cause and subject, its evidence unchanged`;
+  if (RECORDED_MODE !== 'on') {
+    try {
+      if (shadowOnce(STATE, m.id, m.evidence, PASS_AT)) report.clears.push(`recorded answers (shadow): ${t.key}: would apply ${what}`);
+    } catch (e) { report.clears.push(`recorded answers (shadow): ${t.key}: not said (${lastLine(e.message)})`); }
+    return false;
+  }
+  flushQueue();
+  const ans = shOut('node', [join(BIN, 'answer.mjs'), '--apply', t.key]);
+  if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)}) — Recommended: answer it yourself; the next pass tries the recorded answer again only if nothing was saved`); return false; }
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    const rec = `Recommended: requeue it (queue.mjs requeue ${t.key}): the answer is in its briefing`;
+    q('set', t.key, `park.recovery=${JSON.stringify(`its recorded answer was applied, but the requeue was refused (${lastLine(rq.out)}). ${rec}`)}`);
+    report.recovered.push(`${t.key}: applied ${what}, but the requeue was refused (${lastLine(rq.out)}): left parked. ${rec}`);
+    return true;
+  }
+  const decision = { question: t.park.question, options: [m.entry.answer, 'ask you again'], chose: m.entry.answer, category: appliedCategory(t.park) };
+  appendDecisions([{ ...decisionEntry({ decision, ticket: t.key, run: `recorded-answer:${PASS_AT}`, repo: GH_REPO, pr: null, at: PASS_AT, source: 'recorded-answer' }), rule: RECORDED_ROW }], STATE);
+  report.recovered.push(`${t.key}: applied ${what}, and requeued; listed under Taken for you`);
+  return true;
+}
+
 // A take call parked with a recommended option: answer it with that option, requeue, log the call. One
 // the pass may not take applies by default at the first check-in pass after a digest listed it, where
 // the ticket's question-handling arm says so (question-arms.mjs defaultsAtCheckin): logged so the
@@ -3901,6 +4020,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (settleDecisionsAsk(t)) continue;
   if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
+  if (applyRecordedAnswer(t)) continue;
   takeRecommended(t);
 }
 // A ticket left `queued` beside its triage record for a pass interval or more was added and never
@@ -5247,7 +5367,7 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !HEALTH.budgetHold
+const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !ENV_HOLD && !HEALTH.budgetHold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
@@ -6326,12 +6446,28 @@ const stateRow = parseStateChecks(E.configValues('state-checks'));
 // §4 Known flaky checks, for the fix tries and the draft path (waivedAt).
 const flakyRow = parseFlaky(E.configValues('flaky-checks'));
 const spawnedBefore = localSpawned();
+// A stored environment outage holds every start until a probe start succeeds: then the hold and its
+// needs-you ask go, and the tickets it held start again as they stand, a handoff from its stage.
+if (ENV_HOLD) {
+  const h = heldPass(ENV_HOLD, probeOnce());
+  if (h.lift) {
+    if (h.ask && !DRY) {
+      try { removeAsk(E.repoStateOf(STATE), h.ask); } catch (e) { report.recovered.push(`environment: the outage's needs-you ask ${h.ask} could not be taken off (${lastLine(e.message)})`); }
+    }
+    if (!DRY) q('set-batch', 'env_hold=null');
+    report.recovered.push(h.line);
+    ENV_HOLD = null;
+  } else {
+    envStop = true;
+    report.stalled.push(h.line);
+  }
+}
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
-if (baseFix) await spawnBaseFix(CTX, baseFix);
+if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
-if (baseFixResume) await resumeBaseFix(CTX, baseFixResume);
+if (baseFixResume && !envStop) await resumeBaseFix(CTX, baseFixResume);
 
 // Why a ticket's worktree must not get a worker now, or null. A worktree another process works in (a
 // session fixing the branch by hand) would have the worker reset or push over its work, and the pass
@@ -6830,7 +6966,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
-    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
+    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
@@ -6859,13 +6995,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.how === 'resume') {
     // eslint-disable-next-line no-await-in-loop
     await resumeKilled(CTX, t);
-    if (usageStop) break;
+    if (usageStop || envStop) break;
     continue;
   }
   if (verdict.how === 'handoff') {
     // eslint-disable-next-line no-await-in-loop
     await spawnHandoff(CTX, t, verdict.pick);
-    if (usageStop) break;
+    if (usageStop || envStop) break;
     continue;
   }
   if (verdict.how === 'send') {
@@ -6874,6 +7010,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict.how === 'cloud') {
     spawnCloud(CTX, t, verdict.pick);
+    if (envStop) break;
     continue;
   }
   // A handoff in a new cloud session from its pushed branch.
@@ -6944,6 +7081,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
+    if (envOutage(t.key, { pre })) break;
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
     markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
     continue;
@@ -7010,7 +7148,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // Codex build's exit and stop rows.
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
-      ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()) } : {}),
+      // AUTOPILOT_ESCALATE: the escalation step it is, recorded on the start for the usage ledger.
+      ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()), ...(t.fix.escalate ? { AUTOPILOT_ESCALATE: t.fix.escalate } : {}) } : {}),
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
@@ -7112,6 +7251,17 @@ function saveUsage() {
   if (queue().benched != null) q('set-batch', 'benched=null');
 }
 saveUsage();
+// An outage held past OUTAGE_TELL_MS is one needs-you ask and one push, each naming its error and start.
+let ENV_PUSH = null;
+if (ENV_HOLD && tellDue(ENV_HOLD, Date.now())) {
+  ENV_PUSH = outagePush(E.repoSlug(), ENV_HOLD);
+  if (!ENV_HOLD.ask && !DRY) {
+    try {
+      ENV_HOLD.ask = addAsk(E.repoStateOf(STATE), outageText(E.repoSlug(), ENV_HOLD)).id;
+      q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+    } catch (e) { report.stalled.push(`environment: the outage could not be put on needs-you (${lastLine(e.message)})`); }
+  }
+}
 const borrowLine = borrowedLine(ticketPlan, { share: concurrency, running: ticketWorkers, spawned: localSpawned(), lockHeld: lockQueueHeld.length });
 
 // ---- epics ---------------------------------------------------------------
@@ -8367,6 +8517,21 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
+// accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
+// taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
+// where any of its gaps names what only the person has, and then the line stands.
+if (acceptAgent && !DRY) {
+  for (const t of Object.values(queue().tickets)) {
+    if (t.state === 'running' || t.state === 'queued' || t.undraft?.at !== PASS_AT || !draftHasGaps(t) || !awaitsAcceptance(t)) continue;
+    if (!settleAcceptance(t)) continue;
+    const mine = (line) => String(line).startsWith(`${t.key}: DRAFT — PR #${t.result.pr} `);
+    // In place: other steps hold these lists.
+    const drop = (list, at) => { for (let i = list.length - 1; i >= 0; i--) if (mine(at(list[i]))) list.splice(i, 1); };
+    for (const list of ['waiting', 'waits']) if (Array.isArray(report[list])) drop(report[list], (l) => l);
+    if (Array.isArray(report.causes)) drop(report.causes, (c) => c.line);
+  }
+}
 function saveUndraft(t, rec) {
   const w = undraftWrite(t, rec, { dry: DRY, at: PASS_AT });
   if (w) q('set', w.key, ...w.fields);
@@ -8988,10 +9153,17 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
   }
   if (c.call === 'stuck') {
     if (c.waiver?.length && addWaiverLabel(t, n, head, c.waiver)) return;
-    sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    // Stuck only on gaps desk settles itself (§3 accept-review-gaps unset, accept-gaps.mjs agentSettles):
+    // settled now, so it is never a wait on the person (DS-1460 AC1).
+    const gaps = personGapsIn(c.why);
+    if (!DRY && acceptAgent && gaps.length && gaps.every((g) => agentSettles(g, askCategoryIn))) {
+      const now = queue().tickets[t.key];
+      if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && settleAcceptance(now)) return;
+    }
+    sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
@@ -9152,6 +9324,7 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
+  if (pre.failure && envOutage(key, { pre })) { logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }
   if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
@@ -9193,7 +9366,7 @@ function auditMergeCommit(item) {
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
   : HEALTH.budgetHold ? HEALTH.budgetHold.text
-  : lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
+  : lowMemory || usageStop || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= reviewSlots() ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
@@ -9656,6 +9829,7 @@ async function promotionChecksStep(qx) {
 // Starts a try on a PR of the base's in the base worktree, after the spawn summary is printed, so it says
 // its own.
 async function startBaseTry(fix) {
+  if (envStop) { out.push('base fix: no try starts, since claude cannot start on this computer (an environment outage)'); return; }
   const [s0, f0, l0] = [report.spawned.length, report.failed.length, portLeaseLines.size];
   await spawnBaseFix(CTX, { wt: baseWt, fix });
   // The report's port lines were printed before this try picked its port.
@@ -9816,6 +9990,7 @@ const logRestart = (entry) => { try { appendFileSync(STALL_RESTART_LOG, `${JSON.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
     : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
+    : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 // GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
@@ -10108,6 +10283,7 @@ if (CHECKIN.ok && !DRY) {
 lines.push(...askLines);
 push.push(...HEALTH.push, ...claimPush, ...uploadPush(qEnd.tickets, GH_REPO));
 push.push(...(MAINT.push ?? []));
+if (ENV_PUSH) push.push(ENV_PUSH);
 // The status table, filled in once this pass's last queue write has been made.
 let tableAt = -1;
 runPhase({
@@ -10189,6 +10365,9 @@ if (!DRY && ledgerOn()) {
   // What each ask's steps cost in tokens, each step once its figures can be read (ask-ledger.mjs measure).
   lines.push(...measureAsks(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
 }
+// Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
+// (usage-ledger.mjs recordSessions).
+if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);
