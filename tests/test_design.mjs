@@ -132,12 +132,14 @@ t('DS-382 AC5 matchStories: a board no story matches', `${matched[3].story} ${ma
 // DS-1478: a per-width board's name ends in its width; the name without it finds the story.
 t('DS-1478 widthSuffix: a separator then a number', ['Hero 390', 'Hero-1440', 'Hero_768', 'Hero @ 1024px', 'Hero 2 390'].map((n) => { const w = widthSuffix(n); return `${w.base}:${w.width}`; }).join(' '), 'Hero:390 Hero:1440 Hero:768 Hero:1024 Hero 2:390');
 t('DS-1478 widthSuffix: none without a separator, a number or a name before it', ['Hero1440', 'Hero', '390', '- 390'].map((n) => String(widthSuffix(n))).join(' '), 'null null null null');
-const perWidth = matchStories(['Order summary 390', 'Order summary-768', 'Order summary @ 1024px', 'Order summary_1440', 'Order summary', 'Footer 390'].map((name) => ({ name })), STORIES);
-t('DS-1478 AC1 matchStories: each per-width board finds its story', perWidth.slice(0, 4).map((m) => `${m.story?.id}@${m.width}`).join(' '),
-  'checkout-ordersummary--default@390 checkout-ordersummary--default@768 checkout-ordersummary--default@1024 checkout-ordersummary--default@1440');
-t('DS-1478 AC4 matchStories: an unsuffixed board matches as before, with no width', `${perWidth[4].story.id} ${perWidth[4].by} ${perWidth[4].width}`, 'checkout-ordersummary--default title null');
-t('DS-1478 matchStories: a suffixed board with no story under either name', `${perWidth[5].story} ${perWidth[5].width}`, 'null null');
-t('DS-1478 matchStories: the full name wins over the name without its width', matchStories([{ name: 'Step 2' }], storyEntries({ entries: { 'step-2--default': { id: 'step-2--default', title: 'Step 2', name: 'Default' }, 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } }))[0].story.id, 'step-2--default');
+const perWidth = matchStories([['Order summary 390', 390], ['Order summary-768', 768], ['Order summary @ 1024px', 1024], ['Order summary_1440', 1440], ['Order summary', 390], ['Footer 390', 390]].map(([name, width]) => ({ name, width })), STORIES);
+t('DS-1478 AC1 matchStories: each per-width board finds its story', perWidth.slice(0, 4).map((m) => m.story?.id).join(' '),
+  'checkout-ordersummary--default checkout-ordersummary--default checkout-ordersummary--default checkout-ordersummary--default');
+t('DS-1478 AC4 matchStories: an unsuffixed board matches as before', `${perWidth[4].story.id} ${perWidth[4].by}`, 'checkout-ordersummary--default title');
+t('DS-1478 matchStories: a suffixed board with no story under either name', `${perWidth[5].story} ${perWidth[5].by}`, 'null null');
+const STEP = storyEntries({ entries: { 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } });
+t('DS-1478 matchStories: a trailing number that is not the board\'s width is part of its name', matchStories([{ name: 'Step 2', width: 390 }, { name: 'Card 0', width: 390 }, { name: 'Step 390', width: 390 }], STEP).map((m) => String(m.story?.id ?? null)).join(' '), 'null null step--default');
+t('DS-1478 matchStories: the full name wins over the name without its width', matchStories([{ name: 'Step 2', width: 390 }], storyEntries({ entries: { 'step-2--default': { id: 'step-2--default', title: 'Step 2', name: 'Default' }, 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } }))[0].story.id, 'step-2--default');
 t('v3 save: README lists every board', read(join(rv3, DIR, 'PM-2/README.md')).includes('| Landscape | 390px | project/Landscape.dc.html |'), true);
 // Nothing loads from another host, so the boards render offline.
 t('DS-658 AC3 save: README says a canvas loading nothing remote renders offline', read(join(rv3, DIR, 'PM-2/README.md')).includes('Open any board\'s HTML from `project/`: it renders offline with the files saved beside it.'), true);

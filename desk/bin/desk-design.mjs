@@ -53,7 +53,7 @@
 //       shoots each board beside the story whose id or title matches its name, at config §5
 //       Breakpoints (as render) and the board's own width, into <out> as canvas-<board>-<w>.png and
 //       built-<board>-<w>.png; a board whose name matches no story is looked up again without a
-//       trailing width (`Hero 390`), and shot at that width too; a board with no story is listed as
+//       trailing width that is its own (`Hero 390` drawn at 390); a board with no story is listed as
 //       not compared. Exit 3 when there
 //       is no Storybook index there, 4 (nothing written) when a board or story fails, 6 as render
 //   node desk-design.mjs estimate <saved dir> [--key <K>]
@@ -871,8 +871,8 @@ export function widthSuffix(name) {
 // spaces and punctuation are dropped, else a story whose title does (its last segment counts, so
 // `Checkout/OrderSummary` is the board `Order summary`), taking the one named Default where there is
 // one, else the first. A board whose full name matches no story is looked up again by its name
-// without a trailing width (widthSuffix), and is then compared at that width too.
-// [{board, story | null, by: 'story' | 'title' | null, width: number | null}]
+// without a trailing width (widthSuffix), where that width is the one the board was drawn at, so
+// `Step 2` is never read as a 2px board. [{board, story | null, by: 'story' | 'title' | null}]
 export function matchStories(boards, stories) {
   const last = (t) => t.split('/').at(-1);
   const lookup = (name) => {
@@ -886,10 +886,10 @@ export function matchStories(boards, stories) {
   };
   return boards.map((board) => {
     const full = lookup(board.name);
-    if (full.story) return { board, ...full, width: null };
+    if (full.story) return { board, ...full };
     const suffix = widthSuffix(board.name);
-    const bare = suffix ? lookup(suffix.base) : null;
-    return bare?.story ? { board, ...bare, width: suffix.width } : { board, ...full, width: null };
+    const bare = suffix && suffix.width === board.width ? lookup(suffix.base) : null;
+    return { board, ...(bare?.story ? bare : full) };
   });
 }
 
@@ -924,11 +924,11 @@ export async function compare(dir, { chromium, storybook, out, widths = breakpoi
   try {
     served = await serve(dir);
     browser = await chromium.launch();
-    for (const { board: b, story, by, width: named } of matches) {
+    for (const { board: b, story, by } of matches) {
       if (!story) continue;
       const rel = boardFile(dir, home, b, 'not compared');
       const shots = [];
-      for (const width of [...new Set([...widths, b.width, named])].filter(Number.isFinite).sort((x, y) => x - y)) {
+      for (const width of [...new Set([...widths, b.width])].filter(Number.isFinite).sort((x, y) => x - y)) {
         const c = await openAt(browser, servedAt(served.origin, rel), width, { height, origin: served.origin, artifact: source.url });
         if (c.bad.length) fail(`not compared: board "${b.name}" (${rel}) at ${width}px could not load ${[...new Set(c.bad)].join(', ')}`, 4);
         const canvasPng = await c.page.screenshot({ fullPage: true });
