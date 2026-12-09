@@ -29,7 +29,7 @@ import { quarantined } from './base-quarantine.mjs';
 export const git = (cwd, args, { hookless = false, env } = {}) => {
   const a = ['-C', cwd, ...(hookless ? ['-c', 'core.hooksPath=/dev/null'] : []), ...args];
   try { return { ok: true, out: execGit('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) }).trim() }; }
-  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
+  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.stopped ? { stopped: true } : {}) }; }
 };
 const firstLine = (s) => String(s).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 
@@ -78,7 +78,9 @@ export function ensureBaseWorktree({ main, worktrees, base, state = null }) {
   const stop = quarantined(state);
   if (stop) return { ok: false, path: baseWorktreePath(worktrees, base), why: stop, stopped: true };
   const r = baseWorktree({ main, worktrees, base });
-  return r.ok ? { ...r, env: seedEnvFiles({ main, path: r.path }) } : r;
+  if (r.ok) return { ...r, env: seedEnvFiles({ main, path: r.path }) };
+  // A stop set after the check above reaches the git calls it makes as execGit's refusal: still `stopped`.
+  return r.stopped || quarantined(state) ? { ...r, stopped: true } : r;
 }
 // A reused base worktree's `.git` is to be the pointer file `git worktree add` wrote: naming a gitdir in
 // this repository's `<common>/worktrees/`, whose `commondir` names that common directory. A format or
@@ -103,7 +105,7 @@ function ownPointer(main, path, real) {
 function baseWorktree({ main, worktrees, base }) {
   const path = baseWorktreePath(worktrees, base);
   const list = git(main, ['worktree', 'list', '--porcelain']);
-  if (!list.ok) return { ok: false, path, why: `could not list worktrees: ${firstLine(list.out)}` };
+  if (!list.ok) return { ok: false, path, why: `could not list worktrees: ${firstLine(list.out)}`, stopped: list.stopped };
   // git lists the real path (/private/var on macOS for a /var path), so compare real paths.
   const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
   const mine = list.out.split('\n\n').map((b) => ({
@@ -118,9 +120,9 @@ function baseWorktree({ main, worktrees, base }) {
   if (mine) return { ok: false, path, why: `${path} has ${mine.branch ?? 'another branch'} checked out, not ${base}: move it aside so the base worktree can be made` };
   if (existsSync(path)) return { ok: false, path, why: `${path} exists but is not a worktree of ${main}: move it aside so the base worktree can be made` };
   const fetched = git(main, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`]);
-  if (!fetched.ok) return { ok: false, path, why: `could not fetch ${base} from origin: ${firstLine(fetched.out)}` };
+  if (!fetched.ok) return { ok: false, path, why: `could not fetch ${base} from origin: ${firstLine(fetched.out)}`, stopped: fetched.stopped };
   const add = git(main, ['worktree', 'add', '-q', '--detach', path, `origin/${base}`]);
-  if (!add.ok) return { ok: false, path, why: `git worktree add for ${base} failed: ${firstLine(add.out)}` };
+  if (!add.ok) return { ok: false, path, why: `git worktree add for ${base} failed: ${firstLine(add.out)}`, stopped: add.stopped };
   return { ok: true, path, made: true };
 }
 

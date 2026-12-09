@@ -636,6 +636,15 @@ if (process.platform === 'darwin') {
   writeQuarantine(state, { at: '2026-12-08T00:00:00Z', why: 'a hook was left' });
   const full = stoppedOutcome(state, 'x');
   t('E3: a full stop ends the pass on its record', full.outcome === 'gitstop' && full.rec?.why === 'a hook was left' && !full.rec.live, true);
+  // A stop set after ensureBaseWorktree's own check reaches its git calls as execGit's refusal: it is
+  // still `stopped`, so the pass reads the stop rather than recording an error as the spell's try.
+  const f = fixture();
+  const clean = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  let mid;
+  setGitStop('desk stopped git in this repository: test');
+  try { mid = ensureBaseWorktree({ main: f.path, worktrees: mkdtempSync(join(tmpdir(), 'bf-wts-')), base: 'batch/x', state: clean }); }
+  finally { setGitStop(null); }
+  t('E3: a stop its git calls meet is still stopped', mid.ok === false && mid.stopped === true && /git not run/.test(mid.why), true);
 }
 {
   // N1: a config lock left in a directory the command made read-only: the directory is opened before the
