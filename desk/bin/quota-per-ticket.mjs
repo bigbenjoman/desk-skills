@@ -42,6 +42,7 @@ export const NOT_ENOUGH = 'not enough data';
 export const INCOMPLETE = 'incomplete';
 export const NO_WEIGHTS = 'no calibration on record: run the quota calibration runner on a login';
 export const NO_CLOUD = 'no captured cloud use in the week';
+export const CLOUD_UNWEIGHED = 'captured cloud use not weighed: a cloud session ran on more than one model and records only each one\'s total, or ran on a model with no weight';
 export const NO_LOCAL = 'no local request read for this account';
 const DAY_MS = 24 * 3_600_000;
 const ms = (iso) => Date.parse(iso ?? '');
@@ -277,25 +278,32 @@ export function unexplainedDays({ readings, requests, calibration, weightsOf }) 
 
 // Each account's weeks: the unexplained rise in its weekly reading against the use its captured cloud
 // lines (a ledger line at location cloud) show at its headless calibration. They match when their ranges
-// over the calibration's interval meet.  -> [{ account, week, unexplained, cloud, match: true | false } |
+// over the calibration's interval meet. A week with a captured cloud line it cannot weigh whole (a cloud
+// session's `models` are one total per model, so one on several models has no split by kind) gives a
+// reason, never a match on part of its use.  -> [{ account, week, unexplained, cloud, match: true | false } |
 // { account, week, unexplained, reason }]
 export function cloudMatch({ days, lines, calibration, weightsOf, accountOfLogin }) {
   const weeks = new Map();
   for (const d of days) {
     if (!d.unexplained) continue;
     const k = `${d.account}\0${weekStart(d.day)}`;
-    const w = weeks.get(k) ?? { account: d.account, week: weekStart(d.day), points: 0, lo: 0, hi: 0, cloud: 0 };
+    const w = weeks.get(k) ?? { account: d.account, week: weekStart(d.day), points: 0, lo: 0, hi: 0, cloud: 0, unweighed: 0 };
     weeks.set(k, w);
     for (const f of ['points', 'lo', 'hi']) w[f] += d.unexplained[f];
   }
   for (const l of lines ?? []) {
-    if (l?.location !== 'cloud' || !lineModels(l)) continue;
+    if (l?.location !== 'cloud') continue;
     const a = lineAccount(l, accountOfLogin).key;
-    const k = `${a}\0${weekStart(dayOf(ms(l.ended_at ?? l.at)))}`;
-    if (weeks.has(k)) weeks.get(k).cloud += weighted(lineModels(l), weightsOf(a)?.models).units;
+    const w = weeks.get(`${a}\0${weekStart(dayOf(ms(l.ended_at ?? l.at)))}`);
+    if (!w) continue;
+    const byModel = lineModels(l);
+    const u = byModel ? weighted(byModel, weightsOf(a)?.models) : null;
+    if (!u || u.missing.length) w.unweighed += 1;
+    else w.cloud += u.units;
   }
   return [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week) || a.account.localeCompare(b.account)).map((w) => {
     const unexplained = { points: round(w.points), lo: round(w.lo), hi: round(w.hi) };
+    if (w.unweighed) return { account: w.account, week: w.week, unexplained, reason: CLOUD_UNWEIGHED };
     if (!w.cloud) return { account: w.account, week: w.week, unexplained, reason: NO_CLOUD };
     const c = atFit(w.cloud, calibration[w.account]?.headless?.seven_day);
     if (!c) return { account: w.account, week: w.week, unexplained, reason: NOT_ENOUGH };
