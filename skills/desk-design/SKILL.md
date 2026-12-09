@@ -5,7 +5,8 @@ description: >-
   into the repo, checked or compared on its own, outside a /desk-ticket or /desk-admit run: "save
   this design", "snapshot the canvas for ABC-123", "is the saved design still current?", "the
   designer updated the canvas", "render the boards", "screens of the design", "compare the build
-  with the design", a design's self-contained HTML export to import, or `/desk-design <TICKET>`. Not
+  with the design", a design's self-contained HTML export to import, "migrate my repos' designs to
+  refs", or `/desk-design <TICKET>`. Not
   for implementing the design (muriel-design-engineer) or designing one.
 ---
 
@@ -42,6 +43,7 @@ or the ticket itself (`check` names the folder). With no ticket named, ask for o
 | screenshots of every board (at the width it was drawn for), on the ticket too | `render`, then `attach` | step 5 |
 | the built UI set beside each board | `compare` | step 6 |
 | how many uploads the ticket's PR needs, and how long | `estimate` | step 7 |
+| the design folders their repos track moved onto design refs ("migrate my repos") | `migrate --all` | step 8 |
 
 The script is `node ~/.claude/desk/bin/desk-design.mjs <command> …`; its header lists every flag.
 
@@ -187,6 +189,30 @@ It prints the ticket's boards × §5 Themes (`desk-env list themes`) as an uploa
 those uploads take at desk's upload pace, as `desk-ticket/references/design-canvas.md` "The groom
 states the PR's upload count and time" describes. A `flag:` line means that time is over an hour:
 suggest splitting the ticket by board, and never split it yourself.
+
+## 8. Migrate the repos' design folders to refs
+
+When the user asks to migrate their repos' designs (or a repo's), migrate every repo desk is
+configured for on this machine, whichever checkout you are in:
+
+```bash
+~/.claude/desk/bin/with-lock.sh browser node ~/.claude/desk/bin/desk-design.mjs migrate --all
+```
+
+Each repo runs in its own §2 Primary repo root with its own config, so its design directory and Jira
+site are its own. Each folder a repo's branches track is published to its design ref (the keep rule
+leaves off rendered screenshots, each printed as `dropped:` with their total) or retired, rendered
+offline from the ref, and a draft PR per branch deletes the confirmed ones.
+
+Report the `summary:` block as printed: per repo, the folders published, those left tracked with each
+reason, and those deleted with their PR, or `nothing to migrate`, or why it was not migrated. Then:
+
+- **Exit 6**: no browser can render, and no repo was touched: give the install command it names.
+- **Exit 3**: a repo was not migrated (an unreadable config, no repo root, a missing one, a root
+  holding another repo's checkout, or its migrate failed), or left a delete PR unopened: name each
+  with its reason. The others were migrated.
+- **Never merge a delete PR yourself.** Each says which desk release must be on every machine whose
+  desk runs on the repo, through `/desk-update`, before it merges.
 
 ## Red flags — stop
 

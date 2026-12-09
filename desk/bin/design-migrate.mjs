@@ -14,13 +14,25 @@
 // all on refs is closed naming them, and each docs/design-* or desk-shots/* branch with no open PR is
 // listed for deletion, or as holding an unpublished design. A folder that is not confirmed stays
 // tracked, with the reason printed. Nothing at all happens when the repo's visibility cannot be read.
+// Every rendered screenshot the keep rule leaves off a ref is printed, then their total size.
 // Exit 0 once migrated, 3 when the visibility could not be read or origin could not be reached.
+//   node design-migrate.mjs --all
+// Migrates every repo desk is configured for on this machine (each config under
+// ~/.config/desk/repos/), each in a child process in its config's §2 Primary repo root with nothing of
+// the repo it started in, so each reads its own design directory and Jira site. First it checks a
+// browser can render, and stops naming the install command, touching no repo, when none can (exit 6).
+// Prints each repo's migrate, then one summary line per repo: the folders published, left tracked
+// (each with its reason, a delete PR that could not be opened among them) and deleted; nothing to
+// migrate; or why it was not migrated (an unreadable config, no repo root, a missing one, a root holding
+// another repo's checkout, or its migrate failing, which leaves the other repos migrated). Exit 0 when
+// every repo migrated or had nothing to, 3 when any was not migrated or left a delete PR unopened.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
 
 export const RETIRE_DAYS = 14;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
@@ -31,6 +43,7 @@ const DAY = 86_400_000;
 
 const tryGit = (root, args, o) => { try { return git(root, args, o); } catch { return null; } };
 const short = (sha) => String(sha ?? '').slice(0, 7);
+export const sizeOf = (bytes) => (bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes >= 1e3 ? `${(bytes / 1e3).toFixed(1)} kB` : `${bytes} B`);
 const withTemp = (prefix, fn) => {
   const tmp = mkdtempSync(join(tmpdir(), prefix));
   try { return fn(tmp); } finally { rmSync(tmp, { recursive: true, force: true }); }
@@ -115,7 +128,9 @@ function prBody({ target, dir, deleted, kept, release }) {
 export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, now = Date.now() }) {
   const lines = [];
   const say = (l) => lines.push(l);
-  const out = { lines, published: [], retired: [], kept: [], prs: [], closed: [], branches: { delete: [], hold: [] } };
+  // `held`: a folder published or retired that a branch keeps tracked all the same, {name, branch, why}.
+  // `unopened`: a delete PR that could not be pushed or opened, {base, deleted, why}.
+  const out = { lines, dir, folders: 0, published: [], retired: [], kept: [], held: [], unopened: [], prs: [], closed: [], branches: { delete: [], hold: [] }, dropped: { files: [], bytes: 0 } };
   if (!['private', 'internal', 'public'].includes(visibility)) {
     say('not migrated: could not read whether the repo is public or private (gh signed out, or the read failed), so nothing was published, deleted or opened, and every design folder stays tracked');
     return { ...out, state: 'visibility' };
@@ -154,6 +169,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   }
   if (!folders.size) say(`none: no branch on ${remote} tracks a design folder under ${dir}/`);
   const names = [...folders.keys()].sort();
+  out.folders = names.length;
   for (const name of names) {
     const f = folders.get(name);
     Object.assign(f, classify(f.copies.map((c) => c.source), ticket, now));
@@ -189,7 +205,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
           unpackTree(root, c.tree, at);
           for (const d of keptFiles(at).dropped) {
             const p = `${dir}/${name}/${d}`;
-            if (!dropped.has(p)) { dropped.add(p); say(`dropped: ${p} (from ${c.branch}: a rendered screenshot or its record, which the ref does not keep)`); }
+            if (dropped.has(p)) continue;
+            dropped.add(p);
+            out.dropped.bytes += statSync(join(at, d)).size;
+            say(`dropped: ${p} (from ${c.branch}: a rendered screenshot or its record, which the ref does not keep)`);
           }
           return treeOf(root, at).tree;
         });
@@ -234,6 +253,8 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     f.ok = true; f.tip = tip; f.history = git(root, ['log', '--format=%T', tip]).split('\n');
     f.done = `on \`${refName}\` at ${short(tip)}, which renders offline with nothing missing`;
   }
+  out.dropped.files = [...dropped];
+  if (dropped.size) say(`dropped in total: ${dropped.size} file(s), ${sizeOf(out.dropped.bytes)}, rendered screenshots and their records that desk-design render draws on demand`);
 
   // A branch's copy is safe to delete once its folder retired, or once the confirmed ref's history
   // holds that very copy: a copy passed over for a newer version on the ref is not on it.
@@ -248,7 +269,11 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const here = names.map((n) => folders.get(n)).filter((f) => copyOf(f, target.branch));
     const deleted = here.filter((f) => onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: f.done }));
     const kept = here.filter((f) => !onRef(f, copyOf(f, target.branch))).map((f) => ({ name: f.name, why: notOn(f, copyOf(f, target.branch)) }));
-    for (const k of kept) if (folders.get(k.name).ok) say(`kept: ${dir}/${k.name}/ stays tracked on ${target.branch}: ${k.why}`);
+    for (const k of kept) {
+      if (!folders.get(k.name).ok) continue;
+      say(`kept: ${dir}/${k.name}/ stays tracked on ${target.branch}: ${k.why}`);
+      out.held.push({ name: k.name, branch: target.branch, why: k.why });
+    }
     const head = `${MIGRATE_BRANCH}${target.branch}`;
     if (!deleted.length) {
       if (here.length) say(`no PR: nothing ${target.branch} tracks is safe to delete yet`);
@@ -267,14 +292,24 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const body = prBody({ target: target.branch, dir, deleted, kept, release });
     const sha = deleteCommit(root, tracking(target.branch), dir, deleted.map((d) => d.name), `${title}\n\n${deleted.map((d) => `${dir}/${d.name}/`).join('\n')}`);
     try { gitRaw(root, ['push', '-q', '--no-verify', '--force', remote, `${sha}:refs/heads/${head}`], { timeout: NET_TIMEOUT }); }
-    catch (e) { say(`no PR: could not push ${head} to ${remote} (${gitErr(e)}), so ${target.branch} keeps every folder`); continue; }
+    catch (e) {
+      const why = `could not push ${head} to ${remote} (${gitErr(e)})`;
+      say(`no PR: ${why}, so ${target.branch} keeps every folder`);
+      out.unopened.push({ base: target.branch, deleted: deleted.map((d) => d.name), why });
+      continue;
+    }
     const pr = openPrs().find((p) => p.headRefName === head && p.baseRefName === target.branch);
     try {
       if (pr) { gh.edit(pr.number, { title, body }); say(`updated: #${pr.number} (${head} into ${target.branch}) now deletes ${deleted.length} folder(s)`); }
       const number = pr ? pr.number : gh.create({ base: target.branch, head, title, body });
       if (!pr) say(`opened: ${number ? `#${number}` : 'a PR'} (${head} into ${target.branch}) deleting ${deleted.length} folder(s)`);
       out.prs.push({ number, base: target.branch, updated: !!pr, deleted: deleted.map((d) => d.name) });
-    } catch (e) { say(`no PR: ${String(e?.message ?? e).split('\n')[0]}; ${head} is pushed, so a re-run opens or updates it`); continue; }
+    } catch (e) {
+      const why = String(e?.message ?? e).split('\n')[0];
+      say(`no PR: ${why}; ${head} is pushed, so a re-run opens or updates it`);
+      out.unopened.push({ base: target.branch, deleted: deleted.map((d) => d.name), why });
+      continue;
+    }
     for (const d of deleted) say(`  delete: ${dir}/${d.name}/`);
   }
 
@@ -313,12 +348,107 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   return { ...out, state: 'done' };
 }
 
+// ---- --all: every repo desk is configured for on this machine --------------------------------------
+
+// The environment a child migrating the repo at <root> runs with: every pin to the repo the command
+// started in left out (its dir, config, Jira, git directory, state paths and design directory), so the
+// child's own checkout decides its config, design directory and Jira site.
+export const repoEnv = (root, env = process.env) => childRepoEnv(root, { env, drop: ['DESK_DESIGN_DIR'] });
+
+// The repos desk is configured for here: [{name, root, why?}], root each config's §2 Primary repo root,
+// or null where it names none, or where the config cannot be read (`why` says so).
+export function configuredRoots(list = configuredRepos(undefined, { tolerant: true })) {
+  return list.map((r) => {
+    let root = null, why;
+    try { if (r.unreadable) throw new Error(r.unreadable); root = configFileRoot(r.config); }
+    catch (e) { why = `its config ${r.config} could not be read (${String(e?.message ?? e).split('\n')[0]})`; }
+    return { name: r.ghRepo ?? r.slug, root: root ? root.replace(/\/+$/, '') : null, ...(why ? { why } : {}) };
+  });
+}
+
+// Runs `node <script> --json --expect <repo.name>` in <repo.root> with repoEnv. -> {code, out, err}
+export const childRun = (script = fileURLToPath(import.meta.url), env = process.env) => (repo) => {
+  const r = spawnSync(process.execPath, [script, '--json', '--expect', repo.name], { cwd: repo.root, env: repoEnv(repo.root, env), encoding: 'utf8', maxBuffer: 256 << 20 });
+  return { code: r.status, out: r.stdout ?? '', err: `${r.stderr ?? ''}${r.error ? `\n${r.error.message}` : ''}` };
+};
+
+const listOr = (xs) => (xs.length ? xs.join('; ') : 'none');
+
+// One repo's summary line, from its migrate result. -> {ok, line}
+export function summaryOf(name, r) {
+  if (r.state === 'nodir') return { ok: true, line: `${name}: nothing to migrate: ${r.why}` };
+  if (r.state !== 'done') return { ok: false, line: `${name}: failed: ${r.lines?.at(-1) ?? `migrate ended ${r.state}`}` };
+  if (!r.folders) return { ok: true, line: `${name}: nothing to migrate: no branch on origin tracks a design folder under ${r.dir}/, so nothing was pushed or opened` };
+  const unopened = r.unopened ?? [];
+  const tracked = [...r.kept.map((k) => `${k.name} (${k.why})`), ...r.held.map((k) => `${k.name} on ${k.branch} (${k.why})`),
+    ...unopened.map((u) => `${u.deleted.join(', ')} on ${u.base} (its delete PR was not opened: ${u.why})`)];
+  const deleted = r.prs.map((p) => `${p.deleted.join(', ')} in ${p.number ? `#${p.number}` : 'a PR'} into ${p.base}`);
+  // A folder pushed but not confirmed (its copy does not render, or origin shows another commit) is
+  // left tracked, its reason saying so, and not counted as published.
+  const failed = new Set(r.kept.map((k) => k.name));
+  const published = r.published.filter((n) => !failed.has(n));
+  return { ok: !unopened.length, line: `${name}: published: ${published.join(', ') || 'none'}; left tracked: ${listOr(tracked)}; deleted: ${listOr(deleted)}` };
+}
+
+// Migrates each repo in turn with `run(repo)` (childRun's {code, out, err}), once `browser()` (a
+// reason no browser can render, or null) finds one. A repo with no root, or a missing one, is not run,
+// and one whose migrate fails leaves the rest to run. `say` prints. -> {state: 'done' | 'failed' |
+// 'browser' | 'none', results: [{name, ok, line}]}
+export async function migrateAll({ repos, browser, run, install, say = console.log }) {
+  if (!repos.length) { say('none: desk is configured for no repo on this machine, so there is nothing to migrate'); return { state: 'none', results: [] }; }
+  const missing = await browser();
+  if (missing) {
+    say(`not migrated: no browser to render the published designs with (${missing}). Install it with ${install}, then run desk-design migrate --all again. No repo was touched: nothing was published, deleted or opened`);
+    return { state: 'browser', results: [] };
+  }
+  const results = [];
+  for (const repo of repos) {
+    const { name } = repo;
+    if (repo.why) { results.push({ name, ok: false, line: `${name}: not migrated: ${repo.why}` }); continue; }
+    if (!repo.root) { results.push({ name, ok: false, line: `${name}: not migrated: its config names no repo root (§2 Primary repo root): run /desk-setup in its checkout` }); continue; }
+    if (!existsSync(repo.root)) { results.push({ name, ok: false, line: `${name}: not migrated: its repo root ${repo.root} is missing (§2 Primary repo root)` }); continue; }
+    say(`== ${name} (${repo.root})`);
+    let r = null, err = null;
+    try {
+      const c = await run(repo);
+      try { r = JSON.parse(c.out); } catch { r = null; }
+      if (!r || typeof r !== 'object') err = String(c.err ?? '').split('\n').map((l) => l.trim()).filter(Boolean).at(-1) ?? `its migrate exited ${c.code} with no result`;
+    } catch (e) { err = String(e?.message ?? e).split('\n')[0]; }
+    for (const l of r?.lines ?? []) say(`  ${l}`);
+    if (!r) { say(`  failed: ${err}`); results.push({ name, ok: false, line: `${name}: failed: ${err}` }); continue; }
+    results.push({ name, ...summaryOf(name, r) });
+  }
+  say('summary:');
+  for (const x of results) say(`  ${x.line}`);
+  return { state: results.every((x) => x.ok) ? 'done' : 'failed', results };
+}
+
+// Why no browser can render here, or null once Chromium launched and closed.
+async function browserMissing() {
+  const { findPlaywright, importPlaywright } = await import('./find-playwright.mjs');
+  const found = findPlaywright();
+  if (!found.entry) return `playwright not found (tried: ${found.tried.join(', ')})`;
+  try {
+    const b = await (await importPlaywright(found)).chromium.launch();
+    await b.close();
+    return null;
+  } catch (e) { return String(e?.message ?? e).split('\n').find((l) => l.trim())?.trim() ?? 'Chromium would not start'; }
+}
+
 // ---- the live reads the CLI gives migrate ------------------------------------------------------------
 
 const ghJson = (args) => {
   const r = spawnSync('gh', args, { encoding: 'utf8' });
   if (r.status !== 0) return null;
   try { return JSON.parse(r.stdout); } catch { return null; }
+};
+
+// A ticket's Jira fields, or null. desk-jira runs in this process's checkout, so it reads that repo's
+// Jira site: --all runs each repo's migrate in its own root for this.
+export const jiraFields = (key) => {
+  const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8' });
+  if (r.status !== 0) return null;
+  try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
 };
 
 // The repo's merged PRs are listed once, by state rather than a GitHub search (whose limit is far
@@ -397,18 +527,48 @@ const isMain = (() => {
   catch { return false; }
 })();
 
+// Writes to stdout, resolving once written: a pipe's write is asynchronous, and process.exit before it
+// drains cuts the output short (the --json result --all parses, at 64 KB).
+export const writeOut = (text) => new Promise((res) => process.stdout.write(text, res));
+
 if (isMain) {
+  const args = process.argv.slice(2);
+  // --expect <owner/name>: the repo --all means to migrate here, refused when the checkout is another.
+  const at = args.indexOf('--expect');
+  const expect = at >= 0 ? args.splice(at, 2)[1] : null;
+  const unknown = args.filter((a) => !['--all', '--json'].includes(a));
+  if (unknown.length || (at >= 0 && !expect)) { console.error(`desk-design: usage: desk-design migrate [--all] (unknown: ${unknown.join(' ') || '--expect'})`); process.exit(2); }
+  const json = args.includes('--json');
   try {
     const E = await import('./desk-env.mjs');
+    let installed = null;
+    try { installed = JSON.parse(readFileSync(join(E.deskHome(), 'installed.json'), 'utf8')); } catch { /* no install recorded */ }
+    if (args.includes('--all')) {
+      const install = installed?.from ? `\`cd ${installed.from} && ./install.sh\`` : 'desk-skills\' `./install.sh`';
+      let written = Promise.resolve();
+      const say = (l) => { written = writeOut(`${l}\n`); };
+      const r = await migrateAll({ repos: configuredRoots(), browser: browserMissing, run: childRun(), install, say });
+      await written;
+      process.exit(r.state === 'browser' ? 6 : r.state === 'failed' ? 3 : 0);
+    }
     const { listBatches, allBatches } = await import('./batches.mjs');
     const { readQueue, promotedAt, promotionPr } = await import('./batch-state.mjs');
     const { everyTicket } = await import('./queue-store.mjs');
     let root;
     try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
     catch { console.error('desk-design: not inside a git checkout: run migrate from a checkout of the repo'); process.exit(2); }
-    const dir = designDir();
     const repo = E.ghRepo();
     const slug = E.repoSlug();
+    if (expect && String(repo ?? '').toLowerCase() !== expect.toLowerCase() && slug !== expect) {
+      console.error(`desk-design: ${root} is a checkout of ${repo ?? slug}, not ${expect}: its config's §2 Primary repo root names another repo's checkout, so nothing was migrated`);
+      process.exit(2);
+    }
+    let dir;
+    try { dir = designDir(); } catch (e) {
+      // A repo that saves no design canvases has none to migrate.
+      if (json && /is none/.test(e.message)) { await writeOut(`${JSON.stringify({ state: 'nodir', why: e.message })}\n`); process.exit(0); }
+      throw e;
+    }
     let settings = null;
     try { settings = E.ghRepoSettings(repo); } catch { /* unreadable: migrate changes nothing */ }
     const visibility = settings?.visibility ? String(settings.visibility).toLowerCase() : settings?.private === true ? 'private' : settings?.private === false ? 'public' : null;
@@ -427,11 +587,7 @@ if (isMain) {
       }
       return null;
     };
-    const jira = (key) => {
-      const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8' });
-      if (r.status !== 0) return null;
-      try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
-    };
+    const jira = jiraFields;
     const { ghMergedList } = await import('./desk-q-eta.mjs');
     const prs = mergedReader((limit) => ghMergedList(repo, { limit, fields: 'number,mergedAt,baseRefName,headRefName,title' }));
     const gh = {
@@ -450,8 +606,6 @@ if (isMain) {
         if (r.status !== 0) throw new Error(`gh pr close ${n} failed: ${String(r.stderr).trim()}`);
       },
     };
-    let installed = null;
-    try { installed = JSON.parse(readFileSync(join(E.deskHome(), 'installed.json'), 'utf8')); } catch { /* no install recorded */ }
     const { findPlaywright, importPlaywright } = await import('./find-playwright.mjs');
     const chromium = { launch: async (...a) => {
       const found = findPlaywright();
@@ -463,7 +617,7 @@ if (isMain) {
       ticket: ticketState({ root, repo, defaultBranch, jira, prs, promoted }),
       check: (at) => checkCopy(at, { chromium }), gh, release: firstRefsRelease(installed?.from),
     });
-    for (const l of r.lines) console.log(l);
+    await writeOut(json ? `${JSON.stringify(r)}\n` : r.lines.map((l) => `${l}\n`).join(''));
     process.exit(r.state === 'done' ? 0 : 3);
   } catch (e) {
     console.error(`desk-design: ${e.message}`);

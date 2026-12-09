@@ -46,6 +46,10 @@
 //       moves the design folders the repo's branches track onto design refs, then opens a PR per
 //       branch deleting those confirmed on origin (design-migrate.mjs says how); exit 3, changing
 //       nothing, when the repo's visibility cannot be read or origin cannot be reached
+//   node desk-design.mjs migrate --all
+//       migrates every repo desk is configured for on this machine, each in its own repo root with its
+//       own config, then prints one summary line per repo; exit 6, touching no repo, when no browser
+//       can render, and 3 when any repo was not migrated (design-migrate.mjs says how)
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -2022,7 +2026,8 @@ if (isMain) {
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
     } else if (cmd === 'migrate') {
       // Its own process: design-migrate.mjs imports this module, which is still evaluating here.
-      const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs')], { stdio: 'inherit' });
+      if ([target, ...rest].some((a) => a !== undefined && a !== '--all')) fail('usage: desk-design migrate [--all]');
+      const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs'), ...(target ? [target] : [])], { stdio: 'inherit' });
       process.exit(r.status ?? 2);
     } else {
       fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|migrate|status|check|snapshots|prepare|copies|render|attach|compare|estimate ... (see the top of the file)');
