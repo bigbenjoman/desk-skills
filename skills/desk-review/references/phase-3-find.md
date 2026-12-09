@@ -111,8 +111,11 @@ nothing ran: do not re-run it either; the seat is `"status": "died"` with the re
 another model than the finder's (`codex ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
 not re-run it or count its findings; the seat is `"status": "died", "reason": "ran <x>, not <y>"`.
 Every call on Codex prints `desk-codex: ran <model> at <effort>` (or that codex reported none): record
-that model as the results file's `codex.ran.finder` (the core's *The verdict*), which verdict.mjs
-refuses on a seat that `ran` where it is not the finder's model. Each call also prints
+that model as the results file's `codex.ran.finder` (the core's *The verdict*), or `null` where it
+printed `ran a model codex did not report`. `codex.ran` is `{"finder": "<model>", "refuter":
+"<model>"}`, required for a finder seat that ran on Codex and a refuter that refuted a finding there
+(Phase 4): verdict.mjs refuses the file without it, and on a seat that `ran` where it is not the
+finder's model. Each call also prints
 `desk-codex: allowance <reading>`, the login's weekly allowance after it, which desk-codex logs on this
 computer with the call (`codex-review-calls.jsonl` in the state directory): it goes nowhere in the
 review's text.

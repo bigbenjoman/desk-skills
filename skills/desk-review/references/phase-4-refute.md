@@ -57,7 +57,8 @@ node <desk bin>/codex-exec.mjs review 'Refute this code-review finding by readin
   login could take, and exit 77 one that ran another model than the refuter's (it says
   `codex ran <x>, not <y>`): each way that finding is `UNREFUTED`, not retried, whatever stdout holds.
   Each call also prints `desk-codex: ran <model> at <effort>`: record that model as the results file's
-  `codex.ran.refuter` (the core's *The verdict*).
+  `codex.ran.refuter` (the core's *The verdict*), or `null` where it printed `ran a model codex did
+  not report` (Phase 3 gives the field's shape).
 - **Never offer a benign alternative** ("or is this deliberate?"). Codex rejects when uncertain, so
   the clause flips real findings to REJECTED with no change in the code.
 - **An empty, denied or useless reply is `UNREFUTED`**, never REJECTED and never a pass. Retry it

@@ -60,7 +60,8 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   login on stderr (`desk-codex: on Codex login <name>`). Where its calls printed that line, add `"login": "<name>"` to the results file's
   `codex`, or every name the run's calls printed, comma-separated (`"default, login-2"`). Each call also prints
   `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,
-  so the verdict names the subscription that reviewed it. Exit 75 means no Codex login can take the call (the
+  so the verdict names the subscription that reviewed it: where a codex seat ran it is required, and
+  verdict.mjs refuses the file without it. Exit 75 means no Codex login can take the call (the
   subscription is off, a pin names none, or its kind cannot review yet): codex is unusable for this run (below).
 - **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
   every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
