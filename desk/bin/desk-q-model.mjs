@@ -1416,7 +1416,8 @@ const unfinished = (r) => r.rows.length > 0 || r.prs.length > 0;
 // `supervised`), else a session. A standing batch is always marked handed over, so in a repo whose
 // "Batches run by" row is not `supervisor` a handed-over batch is the supervisor's only where the
 // supervisor ran its last pass or is loaded now: it runs every handed-over queue whatever the row says
-// (an epic's plan hands one over, `supervisor on` loads it). `set` is that row, `unset` that it has none.
+// (an epic's plan hands one over, `supervisor on` loads it). `set` is that row as written (unset reads
+// `session`, so no ▲ hand-over shows for it), `unset` that it has none.
 // `agent` is 'loaded' or 'off' for a handed-over batch not yet finished, read with one launchctl
 // print (or systemctl call) per refresh, and `exit` the loaded agent's failed last run, when it cannot
 // start. With no launchd, and no systemd user manager that answers, there is no supervisor, so every
@@ -1425,12 +1426,12 @@ function whoRuns(r) {
   if (!canSupervise()) return { by: 'session', set: 'session', unset: false, agent: null, exit: null };
   let raw = null;
   try { raw = repoConfigValue(r.slug, 'batches-run-by'); } catch { /* a row that cannot be read is unset */ }
-  const set = runBySetting(raw).value;
+  const { value: set, unset } = runBySetting(raw);
   const handed = r.q.supervised === true;
   const a = handed && unfinished(r) ? supervisorAgent(r.slug) : null;
   const by = handed && (set === 'supervisor' || r.q.pass?.by === 'supervisor' || a?.loaded) ? 'supervisor' : 'session';
   const agent = by === 'supervisor' && a ? a : null;
-  return { by, set, unset: !String(raw ?? '').trim(), agent: agent ? (agent.loaded ? 'loaded' : 'off') : null, exit: agent?.exit ?? null };
+  return { by, set, unset, agent: agent ? (agent.loaded ? 'loaded' : 'off') : null, exit: agent?.exit ?? null };
 }
 
 // ---- a batch that has stopped moving -------------------------------------------------------------
@@ -3287,17 +3288,27 @@ const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? sh
 const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email);
 // Claude rows' holds reported under their account: two logins signed in to one account share its
 // limits, so a hold on either is the account's, and a row with no hold of its own takes the first
-// among its account's logins.  -> `rows`, `out` filled
-function holdsByAccount(rows) {
-  for (const g of groupByAccount(rows, rowAccount)) {
+// among its account's logins. `unshown` are rows of logins the view has none for, whose holds still
+// count for their account.  -> `rows`, `out` filled
+function holdsByAccount(rows, unshown = []) {
+  for (const g of groupByAccount([...rows, ...unshown], rowAccount)) {
     const held = g.items.find((x) => x.out);
     if (held) for (const x of g.items) x.out ??= held.out;
   }
   return rows;
 }
+// ~/.claude as an unshown row for holdsByAccount, where Claude logins `listed` leave it out (claudeLogins
+// does with accounts pinned): a hold the pass records with no login_dir is on the login it runs on, by
+// default ~/.claude, and holds each worker login signed in to that account.  -> [{ login, out }]
+const unlistedDefault = (repos, listed, now) => {
+  const d = defaultLogin('claude');
+  return listed.some((l) => l.dir === d.dir) ? [] : [{ login: d, out: holdOut(repos, d, now) }];
+};
 // Claude login `l`'s hold as holdsByAccount reads it: its own, else one on a login on its account.
-const accountHoldOut = (repos, l, now) =>
-  holdsByAccount([l, ...claudeLogins().filter((o) => o.dir !== l.dir)].map((o) => ({ login: o, out: holdOut(repos, o, now) })))[0].out;
+const accountHoldOut = (repos, l, now) => {
+  const others = claudeLogins().filter((o) => o.dir !== l.dir);
+  return holdsByAccount([l, ...others].map((o) => ({ login: o, out: holdOut(repos, o, now) })), unlistedDefault(repos, [l, ...others], now))[0].out;
+};
 
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
@@ -3326,7 +3337,7 @@ function usageTable(repos, now, checked = null, keep = []) {
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
-  holdsByAccount(claude);
+  holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   for (const x of claude) x.limit = limitOf(x, now);
   const follows = followsDefault(uses);
   const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
@@ -3479,17 +3490,27 @@ function windowRead(x, k, now) {
     return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000,
       status: !passed && w.status && w.status !== 'ok' ? w.status : null, limited: !passed && !!w.limited };
   }
+  return claudeRead(w, now);
+}
+const claudeRead = (w, now) => {
   const { reset, pct } = windowUse(w ?? { utilization: 0, resetsAt: 0 }, now);
   return { pct, at: reset || !w ? null : w.resetsAt * 1000 };
+};
+// A window's use then its reset, "41% Mon 06:00", the use green and amber at 100%; grey for a login set off.
+function useCells(u, off, now) {
+  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
-// A window's cell: its use then its reset, "41% Mon 06:00", the use green and amber at 100%; n/a for a
-// window the subscription lacks, no data with no reading of it. A login set off reads grey.
+// A window's cell: n/a for a window the subscription lacks, no data with no reading of it.
 function windowCell(x, k, now) {
   if (!hasWindow(x, k)) return [['n/a', GREY]];
   const u = windowRead(x, k, now);
-  if (!u) return [['no data', GREY]];
-  const off = x.login.rule === 'off';
-  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
+  return u ? useCells(u, x.login.rule === 'off', now) : [['no data', GREY]];
+}
+// Every other window a Claude reading keeps (a model's, the overage one, one desk has no name for): a
+// line each under its row, from the SUBSCRIPTION column, so a narrow terminal still shows it.
+function otherLines(x, now) {
+  if (x.reading?.at == null || x.refused || unusable(x)) return [];
+  return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
@@ -3817,12 +3838,13 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
-  const subRows = t.all.map((x) => loginRow(refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x, now, cols));
+  const subs = t.all.map((x) => (refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x));
+  const subRows = subs.map((x) => loginRow(x, now, cols));
   // A Go row whose model menu is open has it under its row.
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
-  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => (i === goAt ? [r, ...modelMenuRows(m, cols)] : [r])), ...waitingRow] : [];
+  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
   const defaults = { coding: subRows.find((r) => r.sub.codes)?.sub ?? null, reviews: subRows.find((r) => r.sub.reviews)?.sub ?? null };
   // The repos sit under the subscriptions they run on, so ↓ from the last subscription selects the first
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
@@ -4534,7 +4556,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   if (you && needsYouSkill()) notes.push({ tag: '◆ needs you', sgr: YOU, text: [['/desk-needs-you', BOLD], [`, in a Claude session, asks you about ${you === 1 ? 'the 1 ticket' : `all ${you}`}.`, null]] });
   const unset = new Set(repos.filter((r) => r.run?.unset).map((r) => r.slug)).size;
   if (unset) {
-    notes.push({ tag: '  setup', sgr: GREY, text: [[`${unset} repo${unset === 1 ? ' has' : 's have'} no "Batches run by" setting, so ${unset === 1 ? 'it runs' : 'they run'} in a session. `, GREY],
+    notes.push({ tag: '  setup', sgr: GREY, text: [[`${unset} repo${unset === 1 ? ' has' : 's have'} no "Batches run by" setting, so /desk-autopilot hands ${unset === 1 ? 'its batches' : 'their batches'} to the supervisor. `, GREY],
       ['/desk-setup', BOLD], [' sets it.', GREY]] });
   }
   if (badge) notes.push({ tag: '  dates', sgr: GREY, text: [[badge, null]] });
@@ -6532,5 +6554,5 @@ export const forgetLogins = () => { lastLogins = null; };
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
-  usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
+  usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };

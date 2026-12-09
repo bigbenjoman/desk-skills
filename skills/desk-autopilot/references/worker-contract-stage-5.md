@@ -69,7 +69,7 @@ the finding, saying the merge is left to the person. Record no ask yourself: the
 keeping the fix.
 
 **Every push goes through `push-retry.mjs`**, whatever command a skill or prompt names, in the same
-shape the Stage 3 file's §6 allows, with your Bash timeout at its 600000 maximum:
+shape the Stage 3 commands file's §6 allows, with your Bash timeout at its 600000 maximum:
 
 ```bash
 node ~/.claude/desk/bin/push-retry.mjs origin <branch>   # or -u, --set-upstream, or your lease flag before origin

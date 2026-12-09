@@ -275,7 +275,7 @@ import {
   repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
-  usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLogTail, workerModels, worktreesDir,
+  usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLocalShare, workerLogTail, workerModels, worktreesDir,
   writeHarmRecord, writeWithBackup, wslOrNot, wslconfigPath,
 } from './desk-env.mjs';
 
@@ -418,6 +418,17 @@ try {
       const f = leversFrozen();
       if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
       if (l.unknown.length) console.log(`unknown: ${l.unknown.join(' ')} (${row} names levers desk does not know; each is read as off; ${known})`);
+      // At a Worker location with a local share, the levers needing local workers are eligible for the
+      // tickets that run here alone (lever-registry.mjs preconditions).
+      let share = 0;
+      try { share = workerLocalShare(); } catch { /* a row that does not parse is said where it is read */ }
+      if (share) {
+        import('./lever-registry.mjs').then(({ REGISTRY, preconditions, repoValues }) => {
+          const values = repoValues();
+          const only = Object.keys(REGISTRY).filter((n) => preconditions(n, values).notes.length);
+          if (only.length) console.log(`eligible, local share only: ${only.join(' ')} (config §3b "Worker location" keeps ${share}% of cloud-able tickets on this computer; only those, and the tickets placement keeps here, draw them)`);
+        }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
+      }
       // With `auto`, one line of each managed lever's state in this repo, from its lever log.
       if (Object.values(s.states).includes('auto')) {
         Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {

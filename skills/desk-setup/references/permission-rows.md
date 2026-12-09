@@ -123,6 +123,7 @@ a row changes, say which of these applies.
 | `desk-findings.mjs` (from the pass and the supervisor's idle tick) | `desk-file-findings` (unset reads as `no`: findings are logged, nothing is filed) |
 | `triage.sh` | `autopilot-workers` (`yes` or `ask`: triage is read-only and foreground) |
 | `spawn-worker.sh` | `autopilot-workers`, `codex-review` |
+| `worker-endpoint.mjs` (a worker or a review on OpenCode Go), `bench.mjs` (an OpenCode Go arm, by each task's repo) | `opencode-go` (a model the row does not name is refused before anything is sent; unset or `no` refuses every one) |
 | `upload-images.mjs` | `pr-images` |
 | `desk-ci.mjs protection` | `ci-protection` (unset is `ask`; `no` refuses every `--apply`) |
 | `desk-env sentry api` | `sentry-read` (`yes`, or `ask` with `--approved` outside an autopilot worker; unset reads as `no`) |
@@ -154,6 +155,7 @@ rows).
 | `read-vercel` | yes | preview build state, why a deploy failed, runtime logs | build and runtime logs, which can include request data | ask · no | `Bash(vercel inspect *)` `Bash(vercel logs *)` `Bash(vercel list *)` `mcp__plugin_vercel_vercel__list_deployments` `mcp__plugin_vercel_vercel__get_deployment` `mcp__plugin_vercel_vercel__get_deployment_build_logs` `mcp__plugin_vercel_vercel__get_runtime_logs` |
 | `read-confluence` | ask | background from team pages | whatever the page holds | yes · no | `<atlassian>getConfluencePage` `<atlassian>searchConfluenceUsingCql` |
 | `codex-review` | yes | cross-vendor refutation: a second model tries to break each finding | diff excerpts go to OpenAI under your codex seat | ask · no (refutation is then same-vendor, and says so) | `Bash(codex exec --sandbox read-only *)` `Bash(desk-codex:*)` (the codex lever's one command; it passes its own fixed flags) · `ask:` `Bash(codex exec *--dangerously*)` `Bash(codex exec *--full-auto*)` `Bash(codex exec *--approve*)` `Bash(codex exec *danger-full-access*)` `Bash(codex exec *workspace-write*)` `Bash(codex exec *--config*)` `Bash(codex exec * -c*)` `Bash(codex exec *--enable*)` `Bash(codex exec *--disable*)` `Bash(codex exec *--profile*)` `Bash(codex exec * -p*)` `Bash(codex exec *--output*)` `Bash(codex exec * -o*)` (attached forms such as `-cfoo=1` and `-p=x` included; codex does not abbreviate long options) |
+| `opencode-go` | no | OpenCode Go workers, reviews and bench arms, on the models named: one span each as `<model> <region> zero-retention`, the region `eu` or `us`, e.g. `kimi-k3.1-pro eu zero-retention` | repo content goes to OpenCode Go, to the named models only; desk does not check the provider's retention terms, so the region and the mark are your word for them | the models to name (a span in another region, or without `zero-retention`, is refused) | — (read by `worker-endpoint.mjs` and `bench.mjs` at each start) |
 
 ## Round 3 — Jira, routine
 

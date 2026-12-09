@@ -32,7 +32,7 @@ for (const h of ['## 0. ', '## 3. ', '## 4. ', '## 5. ', '## 6. ', '### Self-rev
 
 // AC5: every stage section the core names exists, spawn-worker knows the same set, and a missing one parks.
 const named = [...core.matchAll(/^\| [^|]+ \| `(worker-contract-[\w-]+\.md)` \|/gm)].map((m) => m[1]);
-t('the core names four stage sections', named.length, 4);
+t('the core names five stage sections, the Stage 3 command forms one of them', named.length, 5);
 t('the stage sections on disk are the ones the core names', JSON.stringify(stages), JSON.stringify([...named].sort()));
 for (const f of sections) t(`${f} exists beside the core`, existsSync(join(refs, f)), true);
 t('the core says where the stage sections are, for spawn-worker to fill in', core.includes('`{{STAGE_DIR}}`'), true);
@@ -53,7 +53,8 @@ t('lane D: the Stage 3 section builds from the saved canvas and does not stop fo
 t('lane D: the PR holds each board beside the build, with every difference accepted', /board's render and the built screen\nat that board's width, with every difference you accepted/.test(stage3), true);
 t('lane D: the core parks only a demotion to D with no saved canvas', core.includes('**A lane demotion to C, or to D with no saved canvas.**'), true);
 // DS-374: a refusal no setting unlocks parks for an interactive session, never for a grant.
-const n3 = stage3.replace(/\s+/g, ' ');
+const commands = read('worker-contract-stage-3-commands.md');
+const n3 = commands.replace(/\s+/g, ' ');
 const fixed = n3.split('**Some refusals no setting unlocks.**')[1]?.split(' ## ')[0] ?? '';
 for (const [what, text] of [['a .claude/ write', 'a write under your worktree\'s `.claude/`'], ['a Write(...)-only grant', 'a write granted only by a `Write(...)` rule'], ['the user\'s settings', '`--setting-sources ""`'], ['gh api', '`gh api`, in any form']]) {
   t(`DS-374 AC3 the fixed refusals list ${what}`, fixed.includes(text), true);
@@ -99,13 +100,24 @@ const early = core.split(/read early when:\s*\n/)[1].split('\n\n')[0].split(/\n(
 const formFiles = stages.filter((f) => /^## \d+\. Command forms/m.test(read(f)));
 t('DS-338 some stage file holds the command forms', formFiles.length > 0, true);
 for (const f of formFiles) {
-  const name = `the Stage ${f.match(/stage-(\w+)\.md$/)[1]} file`;
+  const m = f.match(/stage-(\w+)(?:-(\w+))?\.md$/);
+  const name = `the Stage ${m[1]}${m[2] ? ` ${m[2]}` : ''} file`;
   const to = early.filter((b) => b.includes(`read ${name} first`));
   t(`DS-338 AC3 the core routes to ${f} early`, to.length > 0, true);
   t(`DS-338 AC3 ${f} is read early at any stage, not only before it`, to.some((b) => b.includes('at any stage') && !/before Stage/.test(b)), true);
 }
 t('DS-338 AC1 the command forms hold the dev server\'s allowed form', formFiles.some((f) => /`nolock` for everything else \(build, codegen, dev server\)/.test(read(f).replace(/\s+/g, ' ')) && read(f).includes('pass the port as an argument')), true);
 t('DS-338 AC1 the core\'s table says the Stage 3 file holds the dev server\'s form', core.includes('§6 the command forms you may run, a dev server\'s too'), true);
+// DS-1437 AC5: the Stage 3 command forms are their own file, which the Stage 3 file points a fresh worker to,
+// holding the forms Stage 3 §6 held (the split check below proves each paragraph moved word for word).
+const cmds = read('worker-contract-stage-3-commands.md');
+t('DS-1437 AC5 the command forms are in their own file, and no longer in the Stage 3 file',
+  `${/^## 6\. Command forms/m.test(cmds)} ${/^## 6\. Command forms/m.test(stage3)}`, 'true false');
+t('DS-1437 AC5 the Stage 3 file points a fresh worker to it', stage3.replace(/\s+/g, ' ').includes('**The command forms you may run, §6, are in their own file**, `worker-contract-stage-3-commands.md` beside this one'), true);
+const FORMS = ['**The §4 toolchain rows, exactly as configured.**', '**The package manager**', '**`git push`: only these exact commands**', '**`gh`**: reads', '**`gh workflow run`**', '**`codex`**: only', '**Reading tools**', '**Files outside your worktree**', '**Some refusals no setting unlocks.**'];
+t('DS-1437 AC5 its forms are the ones Stage 3 §6 held, each in that file alone',
+  JSON.stringify(FORMS.filter((x) => !cmds.includes(x) || stage3.includes(x))), '[]');
+t('DS-1437 the Stage 4 file sends a session starting at a stage to the commands file', read('worker-contract-stage-4.md').replace(/\s+/g, ' ').includes('the Stage 3 commands file (every command form you may run'), true);
 // Where a worker reads how to park, the core states the allowed park inputs form.
 t('DS-337 AC3 the core states park inputs are flat, lists allowed', core.includes('`AUTOPILOT_PARK_INPUTS: {…}` (flat; lists ok)'), true);
 
@@ -133,7 +145,7 @@ t('DS-356 AC1 a started run chooses among the listed entries, and its why goes i
 t('DS-356 AC1 the Stage 5 file sends a Stage 7 session asking for a run to the Stage 4 rule',
   stage5.replace(/\s+/g, ' ').includes('a session that started at Stage 7 has not read it, so read it before you write that park.'), true);
 t('DS-356 AC1 the Stage 3 workflow-dispatch rule points at the Stage 4 rule',
-  stage3.replace(/\s+/g, ' ').includes('follow the Stage 4 file\'s "A CI or end-to-end run you ask for is the narrowest one that covers your change": read it first.'), true);
+  n3.includes('follow the Stage 4 file\'s "A CI or end-to-end run you ask for is the narrowest one that covers your change": read it first.'), true);
 
 // A run the busy test lock has not started in 20 minutes is skipped and logged, never parked.
 const lockRule = stage4.split('**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.**')[1]?.split(' The typecheck takes the same lock')[0] ?? '';
