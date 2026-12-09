@@ -37,6 +37,7 @@ export const ALLOWANCE = Object.freeze([{ vendor: 'codex', label: 'Codex' }, { v
 export const NO_SHIPPED = 'no ticket shipped in the window';
 export const NO_HOLDS = 'no shipped ticket held by it in the window';
 export const NO_PARKS = 'no park of a shipped ticket answered by you in the window';
+export const NO_LEDGER = 'the ledger lever is off, so no park’s answer is recorded';
 export const NO_ESCAPES = 'no step of a shipped ticket handed to you and answered in the window';
 export const NO_ALLOWANCE = 'no shipped ticket used it in the window';
 export const NO_READING = 'shipped tickets used it, none with an earlier reading to measure from';
@@ -147,8 +148,8 @@ export function allowanceFigures(uses, shipped) {
   }));
 }
 
-// The figures for `repos` ([{ slug, name, tickets, asks, answered }]: each repo's queue tickets, its ask
-// ledger's asks and its asks.json answered asks) with the stuck intervals `intervals(slug)` and the usage
+// The figures for `repos` ([{ slug, name, tickets, asks, answered, ledger }]: each repo's queue tickets, its ask
+// ledger's asks, its asks.json answered asks and whether its ledger lever, which records the asks, is on) with the stuck intervals `intervals(slug)` and the usage
 // ledger's `lines`, over the WINDOW_DAYS before `now`. Every ticket key is its repo's.
 export function holdFigures({ repos, intervals, lines = [], now = Date.now() }) {
   const from = now - WINDOW_DAYS * DAY_MS;
@@ -169,7 +170,7 @@ export function holdFigures({ repos, intervals, lines = [], now = Date.now() }) 
   return {
     window_days: WINDOW_DAYS, from: new Date(from).toISOString(), to: new Date(now).toISOString(), shipped: shipped.length,
     causes: HOLD_CAUSES.map(causeRow), ...(unsplit.tickets ? { unsplit } : {}), tickets,
-    person: { parks: minutesFigure(parks, shipped.length ? NO_PARKS : NO_SHIPPED), escapes: minutesFigure(escapes, shipped.length ? NO_ESCAPES : NO_SHIPPED) },
+    person: { parks: minutesFigure(parks, !shipped.length ? NO_SHIPPED : repos.some((r) => r.ledger !== false) ? NO_PARKS : NO_LEDGER), escapes: minutesFigure(escapes, shipped.length ? NO_ESCAPES : NO_SHIPPED) },
     allowance: shipped.length ? allowanceFigures(allowanceUse(lines), shipped)
       : Object.fromEntries(ALLOWANCE.map(({ vendor, label }) => [vendor, { label, tickets: 0, measured: 0, unknown: 0, points: null, per_ticket: null, reason: NO_SHIPPED }])),
   };

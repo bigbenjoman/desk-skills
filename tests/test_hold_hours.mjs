@@ -86,6 +86,8 @@ t('AC2 parks over tickets', p.parks.tickets, 2);
 t('AC2 an escape: from its asking to its answer, once per ticket it names', j([p.escapes.n, p.escapes.minutes, p.escapes.per_item, p.escapes.tickets]), j([2, 30, 15, 2]));
 const noAns = H.holdFigures({ repos: [{ ...repo, asks: [], answered: [] }], intervals: () => [], now: NOW }).person;
 t('AC2 none answered: no data, with why', j([noAns.parks.per_item, noAns.parks.reason, noAns.escapes.reason]), j([null, H.NO_PARKS, H.NO_ESCAPES]));
+const offLedger = H.holdFigures({ repos: [{ ...repo, asks: [], answered: [], ledger: false }], intervals: () => [], now: NOW }).person;
+t('AC2 the ledger lever off: parks say their answers are not recorded', offLedger.parks.reason, H.NO_LEDGER);
 
 // AC3: each subscription's own 7-day reading, its rise since its previous line, counted to the ticket.
 const line = (ticket, endedHoursAgo, allowance) => ({ repo: 'acme__web', ticket, ended_at: at(endedHoursAgo), allowance });

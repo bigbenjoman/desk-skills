@@ -30,7 +30,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
@@ -803,7 +803,7 @@ function holdHoursPanel(repos, root, now, inputs) {
     const tickets = inputs?.tickets ?? ((slug) => repoTickets(slug));
     const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
     const figures = holdFigures({
-      repos: repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []),
+      repos: repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
         asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) })),
       intervals: repoIntervals(root), lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), now,
     });
