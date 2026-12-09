@@ -1691,7 +1691,7 @@ if (isMain && process.argv[2] === 'rollback') {
 } else if (isMain) {
   const argv = process.argv.slice(2);
   try {
-    // A repo stopped with nobody told is pushed from here too (repo-stall.mjs, DS-1462), once for the
+    // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
     // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
     if (!argv.includes('--help')) {
       try {

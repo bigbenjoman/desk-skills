@@ -797,12 +797,8 @@ if (mode === 'triage') {
   try { ROOT = E.repoRoot(); } catch { /* §2 Primary repo root unset */ }
   const { files: stack, byEnv: stackByEnv } = E.composeStack(ROOT);
   const composeFile = stack ? stack.join(' -f ') : null;
-  const services = [];
-  for (const raw of cfgList('local-services')) {
-    const item = E.parseServicePort(raw);
-    if (!item.error) services.push(item.value.service);
-    else if (E.permission('worker-local-services') === 'yes') warns.push(`§4 Local services item ${item.error} — not allow-listed`);
-  }
+  const { services, errors: serviceErrors } = E.localServiceNames(cfgList('local-services'));
+  if (E.permission('worker-local-services') === 'yes') for (const error of serviceErrors) warns.push(`§4 Local services item ${error} — not allow-listed`);
   const ups = !composeFile ? [] : services.flatMap((s) => [...exact('docker', ` compose -f ${composeFile} up -d --no-recreate --no-deps ${s}`),
     ...exact('docker-compose', ` -f ${composeFile} up -d --no-recreate --no-deps ${s}`)]);
   if (grant('worker-local-services', ups, [...bash('docker', ' compose up', ' compose -f'), ...bash('docker-compose', ' up', ' -f')])) {

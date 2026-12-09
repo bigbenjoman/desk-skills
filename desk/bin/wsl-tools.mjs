@@ -1,4 +1,4 @@
-// Windows tools desk runs through WSL interop, found where WSL puts them (DS-1462): on PATH, else under
+// Windows tools desk runs through WSL interop, found where WSL puts them: on PATH, else under
 // the drive the automount root mounts C: at, as a process's PATH can still name /mnt/c after
 // /etc/wsl.conf's [automount] root has moved. Imports nothing of desk's, so desk-env.mjs can use it.
 //   automountRoot(env) -> the root, ending in a slash: [automount] root in wsl.conf, else /mnt/

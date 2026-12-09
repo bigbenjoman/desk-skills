@@ -828,13 +828,9 @@ async function startEngine(env, timeoutMs, retryMs, why) {
 }
 // The §4 Local services, started in the main checkout's compose project, as a worker may start them
 // (worker-settings.mjs): -> null where the row names none, else { ok, tried }.
-export function localServices() {
-  let raw = [];
-  try { raw = [].concat(E.configValues('local-services') ?? []); } catch { return []; }
-  return raw.filter((v) => v && !E.isNone(v)).map((v) => E.parseServicePort(v)).filter((x) => !x.error).map((x) => x.value.service);
-}
 async function startServices(env, timeoutMs) {
-  const services = localServices();
+  let services = [];
+  try { services = E.localServiceNames(E.configValues('local-services')).services; } catch { /* row unreadable: none to start */ }
   if (!services.length) return null;
   let root = null;
   try { root = E.repoRoot(); } catch { /* §2 Primary repo root unset */ }
@@ -868,7 +864,7 @@ const label = (id) => {
   return `${byId[id].name}${cmd ? ` (${cmd.join(' ')})` : ''}`;
 };
 
-// What desk tried for a failing check (its remedy, DS-1462), in one sentence, or ''.
+// What desk tried for a failing check (its remedy), in one sentence, or ''.
 export const triedOf = (r) => (Array.isArray(r?.tried) && r.tried.length ? `Desk tried: ${r.tried.join('; ')}.` : '');
 const stallOf = (id, r) => `health: ${label(id)} failed: ${r.why} — ${triedOf(r) ? `${triedOf(r)} ` : ''}fix: ${fixOf(id, r)}; no new worker starts until it passes`;
 const pushOf = (slug, id, r) => ({ key: `health:${slug}:${id}`, text: `desk ${slug}: the ${byId[id].name} check is failing (${r.why}), so no new worker starts.${triedOf(r) ? ` ${triedOf(r)}` : ''} Fix: ${fixOf(id, r)}` });

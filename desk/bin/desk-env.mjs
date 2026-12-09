@@ -1993,6 +1993,17 @@ export function composeStack(root) {
   const override = base && inRoot(['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml']);
   return { files: !byEnv && base ? [base, override].filter(Boolean) : null, byEnv };
 }
+// The service names of §4 Local services items (each `<service> [:<port>]`), and the error of each
+// item that does not read: -> { services, errors } (worker-settings.mjs and health.mjs).
+export function localServiceNames(items) {
+  const services = [], errors = [];
+  for (const raw of [].concat(items ?? [])) {
+    if (!raw || isNone(raw)) continue;
+    const item = parseServicePort(raw);
+    if (item.error) errors.push(item.error); else services.push(item.value.service);
+  }
+  return { services, errors };
+}
 export function wslOrNot() { try { return isWSL(); } catch { return false; /* no config here: not known to be WSL */ } }
 
 // Heavy processes (suites, typecheck, dev servers) counted by argv[0]/argv[1], never `pgrep -f`:

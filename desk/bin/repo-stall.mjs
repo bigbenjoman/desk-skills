@@ -1,4 +1,4 @@
-// A batch that has stopped moving with nobody told (DS-1462): one item, the same in needs-you and in the
+// A batch that has stopped moving with nobody told: one item, the same in needs-you and in the
 // push, naming why, what desk tried and the one step that fixes it. Read from the batch's files alone,
 // so any repo's supervisor tick, and desk-q, finds it for every repo (findStalls) and pushes it once
 // for the machine (pushStalls): one stalled repo is never silent while another runs.

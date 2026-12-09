@@ -19,7 +19,7 @@ export function isWsl(env = process.env) {
   if (env.DESK_WSL != null && env.DESK_WSL !== '') return env.DESK_WSL === '1';
   return E.wslOrNot();
 }
-export { automountRoot, WINDOWS_TOOLS } from './wsl-tools.mjs';
+export { automountRoot } from './wsl-tools.mjs';
 // A Windows tool's path under WSL (wsl-tools.mjs windowsPath). Off WSL, null.
 export function windowsTool(name, { env = process.env, has = onPath, exists = existsSync } = {}) {
   return isWsl(env) ? windowsPath(name, { env, has, exists }) : null;

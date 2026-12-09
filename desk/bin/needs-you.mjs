@@ -2725,7 +2725,7 @@ const stalledItems = (batches, now = Date.now()) => batches
     actions: [['done', 'once a pass runs again this item leaves the list; done records nothing'], ['not-now']],
     since: b.last } }));
 
-// ---- a batch stopped with nobody told (repo-stall.mjs, DS-1462): one item a cause -------------------
+// ---- a batch stopped with nobody told (repo-stall.mjs): one item a cause -----------------------------
 // A health check holding every spawn for 10 minutes, a supervisor-run batch not ticked for 15 though its
 // timer is loaded, one its supervisor ticks and is kept from running a pass for 15 (a refused config row,
 // a held lock, a pass that fails), or passes that started nothing for an hour with tickets ready and a
