@@ -6500,9 +6500,13 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
 let EXPEDITE_TOOK = false;
 let EXPEDITE_WHY = null;
+// The slots the base sync's fix try took before the spawn loop (set where it starts).
+let BASE_TOOK = 0;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
-const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0);
+// A red base's repair also gets back any slot a base worker started before the loop took from it.
+const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0)
+  + (isBaseRedRepair(t) ? BASE_TOOK : 0);
 // A red base's repair is held by neither the person-use floor nor a shadow review's kept slot.
 const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : Math.min(ticketsFor(t), localSlots));
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
@@ -6787,11 +6791,14 @@ if (ENV_HOLD) {
   }
 }
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
+const attemptsBeforeBase = attempts;
 if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
 if (baseFixResume && !envStop) await resumeBaseFix(CTX, baseFixResume);
+// The slots those took, which a red base's repair is given back (ticketsFor).
+BASE_TOOK = attempts - attemptsBeforeBase;
 
 // Why a ticket's worktree must not get a worker now, or null. A worktree another process works in (a
 // session fixing the branch by hand) would have the worker reset or push over its work, and the pass
