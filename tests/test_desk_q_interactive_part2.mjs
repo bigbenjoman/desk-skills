@@ -9,6 +9,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { get as httpGet } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import {
   BIN,
@@ -69,10 +70,13 @@ function levers654({ line = null, age = 5, page = true, pageAge = null, failed =
 const TODAY654 = { state: 'today', on_auto: 0, repos: 4, pinned: [{ lever: 'preflight', repo: 'desk-skills' }], needs_you: 0 };
 const WORKING654 = { state: 'working', on_auto: 1, repos: 4, pinned: [], cheaper_pct: 4.1, kept: 3, testing: 2, needs_you: 0 };
 const at654 = (m) => new Date(NOW - m * 60000).toTimeString().slice(0, 5);
-// Home's Levers line, drawn: as plain text, and as written with its SGR codes.
+// The origin a stubbed serveLevers gives, as desk-q's does once it listens (DS-1492 AC6).
+const AT1492 = 'http://127.0.0.1:4567/';
+const served1492 = async () => ({ server: null, origin: AT1492 });
+// Home's Levers line, drawn with the pages served: as plain text, and as written with its SGR codes.
 async function leversLine654(opts) {
   levers654(opts);
-  const s = screen({ kind: 'overview', all: false }, 200, () => NOW);
+  const s = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: served1492 });
   await sleep(20);
   s.ui.finish(0);
   const raw = lastFrame(s).find((l) => /^[○●▼▲] Levers /.test(l.replace(ANSI, ''))) ?? '';
@@ -87,10 +91,11 @@ L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4.1% cheaper per ticket\x1b[39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
 t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
-// DS-1422 AC1: Open Levers is an OSC 8 hyperlink to the built page's file URL, so a terminal that does
-// not pass a click through (VS Code's) opens it on ctrl+click or cmd+click.
-t('DS-1422 AC1 Open Levers is an OSC 8 link to the page\'s file URL, around the underlined run only',
-  `${L654.raw.endsWith(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
+// DS-1422 AC1: Open Levers is an OSC 8 hyperlink, so a terminal that does not pass a click through
+// (VS Code's) opens it on ctrl+click or cmd+click. DS-1492 AC6: to the page's http URL, which VS Code
+// hands to the browser, not its file URL, which VS Code opens as source.
+t('DS-1492 AC6 Open Levers is an OSC 8 link to the served page\'s http URL, around the underlined run only',
+  `${L654.raw.endsWith(`\x1b]8;;${AT1492}index.html\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
 L654 = await leversLine654({ line: { ...WORKING654, state: 'needs_you', needs_you: 1 } });
 t('DS-654 AC8 one lever needs you, in the needs-you magenta', `${L654.text} | ${L654.raw.includes('\x1b[1;38;5;176m1 needs you\x1b[22;39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you │ Open Levers ↗ | true');
@@ -114,7 +119,7 @@ L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);
 t('DS-1422 AC1 the last good page is a hyperlink to it, though v tries the build again first',
-  L654.raw.includes(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07`), true);
+  L654.raw.includes(`\x1b]8;;${AT1492}index.html\x07`), true);
 L654 = await leversLine654({ line: { ...WORKING654, cheaper_pct: -2.3 } });
 t('DS-654 AC19 dearer than the baseline, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 2.3% dearer per ticket\x1b[39m')}`,
   '▲ Levers 2.3% dearer per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
@@ -123,7 +128,7 @@ t('DS-654 no page built yet', L654.text, '○ Levers page not built yet │ Buil
 // A page just past the 10-minute rebuild, waiting for the next supervisor tick, is no fault.
 L654 = await leversLine654({ line: WORKING654, age: 15 });
 t('DS-654 a page 15 minutes old reads as current, not as a stopped supervisor', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
-t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes('\x1b]8;;file:'), true);
+t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes(`\x1b]8;;${AT1492}`), true);
 // Home at 60, 80 and 120 columns keeps the Levers line whole where it fits, and cuts a
 // longer one after a whole field with " …", never inside one or after a separator.
 {
@@ -249,6 +254,34 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   t('DS-1492 AC5 o on a ticket with no opener says the Jira page could not open, with its address', O.frame().find((l) => l.startsWith('Could not open')),
     `Could not open https://acme.atlassian.net/browse/VPL-3: ${NO_XDG}`);
   O.ui.finish(0);
+
+  // AC6: from VS Code's terminal, the link and v open the page over http, never as a file:// link.
+  levers654({ line: WORKING654 });
+  const U = screen({ kind: 'overview', all: false }, 200, () => NOW);
+  await sleep(20);
+  t('DS-1492 AC6 with the pages not served, Open Levers is no link at all, never a file:// one', U.output.buf.includes('\x1b]8;;'), false);
+  U.ui.finish(0);
+  const S = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: served1492 });
+  await sleep(20);
+  await S.press('v');
+  t('DS-1492 AC6 v opens the served page at its http URL', S.opened.join(' '), `${AT1492}index.html`);
+  S.ui.finish(0);
+  const { serveLevers } = await import(pathToFileURL(join(dirname(BIN), 'levers-refresh.mjs')).href);
+  const { server, origin } = await serveLevers(LV);
+  writeFileSync(join(LV, 'index.html'), '<!doctype html><title>Levers</title>');
+  const get = (path, host) => new Promise((ok, fail) => {
+    httpGet({ host: '127.0.0.1', port: new URL(origin).port, path, headers: host ? { host } : {} }, (r) => {
+      let b = '';
+      r.on('data', (c) => { b += c; });
+      r.on('end', () => ok(`${r.statusCode}${r.statusCode === 200 ? ` ${r.headers['content-type']} ${b}` : ''}`));
+    }).on('error', fail);
+  });
+  t('DS-1492 AC6 serveLevers listens on a loopback port', /^http:\/\/127\.0\.0\.1:\d+\/$/.test(origin), true);
+  t('DS-1492 AC6 it serves the page as html', await get('/index.html'), '200 text/html; charset=utf-8 <!doctype html><title>Levers</title>');
+  t('DS-1492 AC6 it serves a page by its forwarded name too (VS Code forwards the port to localhost)', (await get('/index.html', 'localhost:9123')).slice(0, 3), '200');
+  t('DS-1492 AC6 it serves nothing but the page files: view.json, a path out of the folder, and another host are each a 404',
+    [await get('/view.json'), await get('/..%2F..%2F.bashrc'), await get('/index.html', `rebound.example:${new URL(origin).port}`)].join(' '), '404 404 404');
+  server.close();
 }
 
 // ---- DS-701: desk-q --json, the same views as data

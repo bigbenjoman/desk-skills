@@ -11,9 +11,10 @@
 //                                                   its <ms> limit, started at ISO time <started>
 //   node levers-refresh.mjs --stopped error <why> [<started>]   records a build that died with no result
 //
-//   import { refresh, recordStopped, pageState, whereOf } from './levers-refresh.mjs'
+//   import { refresh, recordStopped, pageState, serveLevers, leversUrl, whereOf } from './levers-refresh.mjs'
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync, mkdirSync, utimesSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deskConfigRoot } from './desk-env.mjs';
@@ -62,6 +63,29 @@ export function pageState({ dir = leversDir(), now = Date.now() } = {}) {
   const age = builtAt == null ? Infinity : now - builtAt;
   return { file: f.page, page, view, failed: readJson(f.build)?.failed ?? null, builtAt, old: age > REBUILD_MS, stale: age > STALE_MS };
 }
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost']);
+// The page files over loopback http, as VS Code opens a file:// link as source; a rebound host is refused.
+export function serveLevers(dir = leversDir()) {
+  const server = createServer((req, res) => {
+    let host = '', name = '';
+    try {
+      host = new URL(`http://${req.headers.host}`).hostname;
+      name = decodeURIComponent(new URL(req.url, 'http://x').pathname.slice(1));
+    } catch { /* refused below */ }
+    let body = null;
+    if (LOOPBACK.has(host) && isPageFile(name)) try { body = readFileSync(join(dir, name)); } catch { /* a 404 */ }
+    if (!body) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(body);
+  });
+  return new Promise((ok, fail) => {
+    server.once('error', fail);
+    server.listen(0, '127.0.0.1', () => { server.unref(); ok({ server, origin: `http://127.0.0.1:${server.address().port}/` }); });
+  });
+}
+// The Overview page's URL under a serveLevers origin.
+export const leversUrl = (origin) => new URL('index.html', origin).href;
 
 // Records a failed build under the lock already held: build.json keeps the last good build's record
 // and adds `failed_at`, `last_good_at` (the kept page's build time, null with no page or one drawn

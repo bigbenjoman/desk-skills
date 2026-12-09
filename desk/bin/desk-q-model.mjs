@@ -281,6 +281,7 @@ import {
 } from './leases.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import {
+  leversUrl,
   pageState,
   refresh as refreshLevers,
   whereOf,
@@ -469,7 +470,6 @@ import {
 } from 'node:path';
 import {
   fileURLToPath,
-  pathToFileURL,
 } from 'node:url';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
@@ -3000,15 +3000,16 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
 // (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
-// page's file URL where the link's words only open the page, makes it an OSC 8 hyperlink. A terminal
-// opens the file as it stands, where v may rebuild an old page first.
+// page's http URL under `origin` (serveLevers) where the link's words only open the page, makes it an
+// OSC 8 hyperlink, never a file:// one, which VS Code opens as source. A terminal opens the page as it
+// stands, where v may rebuild an old page first.
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
 const leversFault = (p) => p.failed?.where ?? (p.view?.line?.state === 'broken' ? whereOf(p.view.line.error, p.view.repos) : null);
 // With `personHeld` (a shown repo's passes run but the person using this computer holds them), a stale
 // page says nothing of the supervisor: the passes show it running, and the repo's note says what holds it.
-function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
+function leversLine(p, now, width = null, { personHeld: held = false, origin = null } = {}) {
   const link = (text) => [BAR, [`${text}${LEVERS_ARROW}`, UNDERLINE]];
   const fig = (label, n) => [[label, GREY], [String(n), BOLD]];
   const fault = leversFault(p);
@@ -3036,22 +3037,24 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
     segs.push(...link('Open Levers'));
   }
   // Only "Open Levers" and "Open the last good page" promise no build.
-  const opens = p.page && (fault || !p.stale);
-  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: pathToFileURL(p.page).href } : {}) };
+  const opens = p.page && origin && (fault || !p.stale);
+  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: leversUrl(origin) } : {}) };
 }
 // The Levers line as plain text, less its arrow.
 const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
 
 // What opening the page says, once any rebuild has ended: `p` as it is now, `before` the page's build
-// time before the rebuild (undefined when none ran). Opens the page where there is one.
-function openLeversPage(p, opener, before) {
+// time before the rebuild (undefined when none ran). Opens the page where there is one, at its http URL
+// under `origin` while serveLevers serves it, else its file.
+function openLeversPage(p, opener, before, origin = null) {
   const fault = leversFault(p);
   if (fault && !p.page) {
     const line = p.failed?.error?.line ?? p.view?.line?.error?.line;
     return `Couldn't build Levers: ${fault}. There's no earlier page to open. Fix that${line ? ' line' : ''}, then press v again.`;
   }
   if (!p.page) return "Levers isn't built yet: another build is still running. Press v again in a moment.";
-  try { opener(p.page); } catch (e) { return couldNotOpen(p.page, e); }
+  const at = origin ? leversUrl(origin) : p.page;
+  try { opener(at); } catch (e) { return couldNotOpen(at, e); }
   if (fault) return `Couldn't update Levers: ${fault}. Opened the last good page, built ${hhmm(p.builtAt)}.`;
   return `Opened Levers in your browser. Built ${before !== undefined && p.builtAt !== before ? 'just now' : hhmm(p.builtAt)}.`;
 }
@@ -4478,7 +4481,7 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
-function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now), broken = null } = {}) {
+function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now), broken = null, leversAt = null } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
   const cost = homeCost({ costs, cache });
@@ -4492,7 +4495,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // RUNS ON's cell, empty while the column is not shown.
   const runs = (r) => (!lay.runsW ? ['', null] : ((t) => [pad(t, lay.runsW), t === '—' ? GREY : null])(runsOn(r.slug)));
   const head = [
-    ...overviewHead(repos, shown, { now, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld) }), count: needOf }),
+    ...overviewHead(repos, shown, { now, solid: interactive && !process.env.NO_COLOR, avail, cap, gate, perWorker, pinUsage, levers: leversLine(pageState({ now }), now, width, { personHeld: shown.some(personHeld), origin: leversAt }), count: needOf }),
     '',
     bold(cutLine([`  ${pad('REPO', w)}`, lay.runsW ? pad('RUNS ON', lay.runsW) : '', pad('LAST PASS', lay.lastW), ...lay.cols.map(([h, , cw]) => rpad(h, cw)), `  ${pad('ALL DONE BY', lay.qdW)}`, '  WORKERS'], width)),
   ];

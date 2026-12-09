@@ -207,7 +207,7 @@ import {
   currentRelease,
   readInstalled,
 } from './installed.mjs';
-import { pageState } from './levers-refresh.mjs';
+import { pageState, serveLevers } from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
@@ -455,6 +455,7 @@ export function interactive({
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   restart = restartInstalled, goKeyWith = checkGoKey, openerCheck = openerBroken,
+  leversServe = opener === systemOpener ? serveLevers : null,
 } = {}) {
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
@@ -484,6 +485,14 @@ export function interactive({
   if (scope != null) scope = repos[0].slug;
   // Checked once as it starts: why the system's page opener cannot run here, shown in red on Home.
   const broken = opener === systemOpener ? openerCheck() : null;
+  // The Levers pages' http origin once serveLevers listens, for the link and v; null until then, or if it cannot.
+  let leversAt = null, leversServer = null;
+  leversServe?.().then(({ server, origin }) => {
+    if (done) { server?.close(); return; }
+    leversServer = server;
+    leversAt = origin;
+    draw();
+  }, () => {});
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
   function widen(always = false) {
     if (scope == null || (!always && inScope())) return;
@@ -623,7 +632,7 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details, broken }), ...claude(shownRepos(repos, view.all)),
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details, broken, leversAt }), ...claude(shownRepos(repos, view.all)),
         keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
@@ -1433,6 +1442,7 @@ export function interactive({
     clearInterval(probeTimer);
     clearInterval(addTimer);
     clearTimeout(flush);
+    leversServer?.close();
     input.removeListener('data', onData);
     keys.removeListener('keypress', onKey);
     output.removeListener?.('resize', draw);
@@ -1446,14 +1456,14 @@ export function interactive({
   // message says what happened. desk-q stays open.
   function openLevers() {
     const p = pageState({ now: clock() });
-    if (!leversDue(p)) { msg = openLeversPage(p, opener); return; }
+    if (!leversDue(p)) { msg = openLeversPage(p, opener, undefined, leversAt); return; }
     if (leversBusy) { msg = 'Still updating Levers…'; return; }
     leversBusy = true;
     msg = 'Updating Levers…';
     leversWith(() => {
       leversBusy = false;
       if (done) return;
-      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt);
+      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt, leversAt);
       draw();
     });
   }
