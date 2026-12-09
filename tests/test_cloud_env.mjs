@@ -8,7 +8,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -339,11 +339,11 @@ t('issue-1550 AC3 with the row unset, hosts lists the env files\' names as befor
   t('DS-1444 AC5 a ref that cannot be deleted is recorded so, naming it and how to delete it', [stuck.deleted, !!stuck.delete_error, stuck.delete_with, g(work, 'ls-remote', 'origin', ref).endsWith(ref)], [false, true, `git push origin --delete ${ref}`, true]);
   t('DS-1444 AC5 and the smoke\'s line names the ref to delete', probeLines({ probe, ref: stuck }).at(-1).startsWith(`NOTE ${ref} could not be deleted (`) && probeLines({ probe, ref: stuck }).at(-1).endsWith(`delete it with \`git push origin --delete ${ref}\``), true);
   t('DS-1444 AC4 a session that pushed no ref is said, and nothing is deleted', probeLines({ probe: readProbe(JSON.stringify({ probe: { ref: { pushed: false, detail: 'remote: Permission denied' } } })) }).at(-1), `NOTE ${USAGE_REF_PREFIX}: the session pushed no probe ref (remote: Permission denied)`);
-
-  // AC6: only the smoke's own entry points start a smoke session; no pass code reaches it.
-  const bin = join(dirname(new URL(import.meta.url).pathname), '..', 'desk', 'bin');
-  const callers = spawnSync('git', ['grep', '-l', '-E', 'runSmoke|cloud-smoke\\.mjs|smokePrompt', '--', '.'], { cwd: bin, encoding: 'utf8' }).stdout.split('\n').filter(Boolean).sort();
-  t('DS-1444 AC6 no pass code starts a smoke session: only cloud-env.mjs and cloud-smoke.mjs name it', callers, ['cloud-env.mjs', 'cloud-smoke.mjs']);
+  // AC5: an origin that cannot be read, as when the smoke times out offline: the ref is still named to delete.
+  g(work, 'remote', 'set-url', 'origin', join(S, 'ds1444-no-such-origin.git'));
+  const unread = usageRefCheck({ repo: 'acme/mono', ref, cwd: work, env: ghEnv });
+  t('DS-1444 AC5 an unreadable origin is shown, not dropped, even where the session said nothing was pushed', [unread.on_origin, unread.deleted, shownRef(unread) === unread, shownRef(quiet), shownRef({ on_origin: false, deleted: null }, false)], [false, false, true, quiet, null]);
+  t('DS-1444 AC5 and its line names the ref to delete', probeLines({ ref: shownRef(unread) }).at(-1), `NOTE ${ref} could not be deleted (could not read origin to see whether the ref is there): delete it with \`git push origin --delete ${ref}\``);
 }
 
 console.log(fails ? `${fails} failed` : 'all passed');

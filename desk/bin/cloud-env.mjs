@@ -516,6 +516,9 @@ export function usageRefCheck({ repo, ref, sha = null, cwd, env = process.env })
   return out;
 }
 
+// The ref check the smoke prints: one on origin, one the session says it pushed, or one it could not delete.
+export const shownRef = (check, pushed = false) => (check.on_origin || pushed || check.deleted === false ? check : null);
+
 // The smoke's lines on the flags, the model, the probe and the ref, from flagResults, readProbe and
 // usageRefCheck (null where the session pushed nothing). `probe` is null where the session wrote no
 // results, and then only the flags and the ref are reported. None of them fails the smoke.
@@ -717,7 +720,7 @@ export async function runSmoke(args = []) {
       console.log(`FAIL no ${branch} on origin after ${minutes} min: see ${got.url}`);
       // The probe ref may be there even with no results: it is checked and deleted all the same.
       const refCheck = usageRefCheck({ repo: ghRepo, ref, cwd: root });
-      for (const l of probeLines({ flags, ref: refCheck.on_origin ? refCheck : null })) console.log(l);
+      for (const l of probeLines({ flags, ref: shownRef(refCheck) })) console.log(l);
       keep({ ...record, ok: false, checks: [`FAIL no ${branch} on origin after ${minutes} min`], ref: refCheck });
       return 1;
     }
@@ -730,10 +733,9 @@ export async function runSmoke(args = []) {
   const v = smokeVerdict(text || 'null', checks.map((c) => c.name));
   const probe = readProbe(text || 'null');
   const refCheck = usageRefCheck({ repo: ghRepo, ref, sha: probe.ref.sha, cwd: root });
-  const pushed = refCheck.on_origin || probe.ref.pushed ? refCheck : null;
   for (const l of v.lines) console.log(l);
   console.log(v.modeLine);
-  for (const l of probeLines({ flags, probe, ref: pushed })) console.log(l);
+  for (const l of probeLines({ flags, probe, ref: shownRef(refCheck, probe.ref.pushed) })) console.log(l);
   keep({ ...record, ok: v.ok, mode: v.mode, checks: v.lines, model: probe.model, probe: { env: probe.env, claude_home: probe.claude_home, usage_windows: probe.usage_windows, usage_detail: probe.usage_detail, push: probe.ref }, ref: refCheck });
   console.log(v.ok ? 'cloud smoke passed' : `cloud smoke failed: see ${got.url}`);
   return v.ok ? 0 : 1;
