@@ -319,16 +319,15 @@ const ghJson = (args) => {
 // The repo's merged PRs are listed once, by state rather than a GitHub search (whose limit is far
 // tighter), and matched to each key locally. Migrate runs by hand, so it reads the whole history up to
 // `limit`: a key the list does not name reads as no PR, and Jira alone would then finish the ticket
-// with no promotion or revert check. So a key missing from a list that reached `limit`, which may be
-// cut short, is null (unknown) and its folder is kept. `read(limit)` throws when GitHub cannot list them.
+// with no promotion or revert check. A list that reached `limit` may be cut short, and gh orders it by
+// creation, so it can hold a key's old merge and miss a later one: every key is then null (unknown) and
+// its folder is kept. `read(limit)` throws when GitHub cannot list them.
 export const MERGED_LIMIT = 20000;
 export function mergedReader(read, names, limit = MERGED_LIMIT) {
   let list;
   return (key) => {
     if (list === undefined) { try { list = read(limit); } catch { list = null; } }
-    if (!Array.isArray(list)) return null;
-    const own = list.filter(names(key));
-    return own.length || list.length < limit ? own : null;
+    return Array.isArray(list) && list.length < limit ? list.filter(names(key)) : null;
   };
 }
 

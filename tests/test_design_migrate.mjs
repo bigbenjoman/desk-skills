@@ -220,7 +220,7 @@ t('ticketState: a ticket Jira cannot return is unknown', st('DS-404'), 'unknown'
   t('mergedReader: a key a list under its limit does not name has no PR', under('DS-9').length, 0);
   t('mergedReader: the list is read once for every key', reads, 1);
   const full = mergedReader(() => list, names, 2);
-  t('mergedReader: a key a list at its limit names returns its PRs', full('DS-7').map((p) => p.number).join(), '2');
+  t('mergedReader: even a key a list at its limit names is unknown, as a later merge may be cut off', full('DS-7'), null);
   t('mergedReader: a key a list at its limit does not name is unknown, as the list may be cut short', full('DS-9'), null);
   t('mergedReader: a list GitHub could not read is unknown', mergedReader(() => { throw new Error('gh'); }, names)('DS-6'), null);
   t('mergedReader: the default limit reads the whole history, not the background window', MERGED_LIMIT > 1000, true);
