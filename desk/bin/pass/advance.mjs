@@ -60,12 +60,13 @@
 //   handoff {key, said, imgs, stopped}   queue the handed-off stage for a fresh session
 //   lifted {key, limit}            -> whether the limit on the worker's login has lifted
 //   exit-code {key}                -> the exit code spawn-worker.sh recorded, or null
+//   outage {key, said, stage}      -> whether a start failing with `said` is an environment outage (pass.mjs envOutage), held if so
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
 import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
 import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
-import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
+import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype, startFailure } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
 import { wroteSince, heartbeatOnly, waitOnly } from '../worker-cost.mjs';
@@ -521,6 +522,20 @@ export function* decideAdvance(s) {
       yield { type: 'park', key: t.key, question: why };
       yield say(t.key, 'parked', `${t.key}: ${why}`);
       return;
+    }
+    // A fresh or handoff session (never resumed) whose round wrote no session event, only a line, and
+    // whose process exited non-zero: claude refused to start, as on a preflight skipped on a fingerprint
+    // match. Where a probe start fails the same way it is an environment outage: the ticket goes back to
+    // where it stood before the start (a handoff to its handoff_stage), not resumed and not failed.
+    const refused = !wedged && t.session_id && !t.resumes && t.log_bytes != null
+      ? startFailure(Buffer.from(log.raw ?? log.text ?? '').subarray(t.log_bytes).toString()) : null;
+    if (refused) {
+      const code = yield { type: 'exit-code', key: t.key };
+      const handoffAt = t.handoff_stage != null ? String(t.handoff_stage) : null;
+      if (code != null && code !== 0 && (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt })) {
+        yield set(t.key, 'state=triaged', 'session_id=null', 'port=null', ...(handoffAt ? ['handoff=pending'] : []));
+        return;
+      }
     }
     // Killed mid-run, PR open or not: resumed in its own session by the spawn, ahead of new
     // tickets, unless config §3b refuses another resume.

@@ -2650,7 +2650,28 @@ const ADVANCE_HANDLERS = {
     try { return uncommitted(s.t.worktree).length; } catch { return null; }
   },
   fail: (a) => markFailed(a.key, a.why, { tail: a.tail, subtype: a.subtype }),
+  outage: (a) => envOutage(a.key, { said: a.said, stage: a.stage }),
 };
+// ---- environment outage (pass/env-outage.mjs) ------------------------------
+// The queue's env_hold: claude could not start on this computer at all. While it stands no
+// start is made, and each pass probes one start, spawning again once it succeeds. `envStop` is set when
+// it holds this pass.
+let ENV_HOLD = queue().env_hold ?? null;
+let envStop = false;
+// Ticket `key`'s start failed: with `pre`, its preflight, where every check failed at once; without, a
+// start that failed outright with `said` (a cloud start's error, or the line a local session's claude
+// printed as it refused to start, pass/advance.mjs). It is an environment outage, not the
+// ticket's failure, where a probe start fails with the same error (pass/env-outage.mjs outageOf): the ticket is left as it stands (queued, or handed off at `stage`), the
+// hold recorded, and nothing more spawns this pass.  -> whether it was one
+function envOutage(key, { pre = null, said = null, stage = null } = {}) {
+  const error = outageOf({ pre, said, probe: () => probeOnce() });
+  if (!error) return false;
+  ENV_HOLD = holdWith(ENV_HOLD, { key, stage, error, at: new Date().toISOString() });
+  envStop = true;
+  if (!DRY) q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+  report.stalled.push(`${key}: its claude start failed, and a probe start failed the same way (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
+  return true;
+}
 // A running ticket's log as the decision reads it: null where it has none yet, or runs in the cloud.
 function advanceLog(t) {
   if (runsInCloud(t) && t.cloud) return null;
@@ -2725,25 +2746,6 @@ let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
 
-// ---- environment outage (pass/env-outage.mjs) ------------------------------
-// The queue's env_hold: claude could not start on this computer at all. While it stands no
-// start is made, and each pass probes one start, spawning again once it succeeds. `envStop` is set when
-// it holds this pass.
-let ENV_HOLD = queue().env_hold ?? null;
-let envStop = false;
-// Ticket `key`'s start failed: with `pre`, its preflight, where every check failed at once; without, a
-// start that failed outright with `said` (a cloud start's error). It is an environment outage, not the
-// ticket's failure, where a probe start fails with the same error (pass/env-outage.mjs outageOf): the ticket is left as it stands (queued, or handed off at `stage`), the
-// hold recorded, and nothing more spawns this pass.  -> whether it was one
-function envOutage(key, { pre = null, said = null, stage = null } = {}) {
-  const error = outageOf({ pre, said, probe: () => probeOnce() });
-  if (!error) return false;
-  ENV_HOLD = holdWith(ENV_HOLD, { key, stage, error, at: new Date().toISOString() });
-  envStop = true;
-  if (!DRY) q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
-  report.stalled.push(`${key}: its claude start failed, and a probe start failed the same way (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
-  return true;
-}
 runSteps({
   name: 'usage limit',
   snapshot: () => {
