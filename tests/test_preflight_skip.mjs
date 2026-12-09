@@ -403,6 +403,19 @@ esac
   t('DS-1474 AC1 AC2 a model not in catalog names each role refused', [r.status, /finder model m-find is not servable/.test(r.out), /refuter model m-ref is not servable/.test(r.out)], [1, true, true]);
   r = probed('limit');
   t('DS-1474 a probe failing for any other reason is the review\'s to meet: the spawn goes ahead, saying so', [r.status, r.passed, /CODEXM skipped +\(desk-codex probe exited 1/.test(r.out)], [0, true, true]);
+  // With the preflight lever on, a pass stands only for the Codex review row it probed.
+  const CROSS_ON = join(T, 'cross-on.md');
+  writeFileSync(CROSS_ON, readFileSync(CROSS, 'utf8').replace('| `none` | `codex` |', '| `none` | `preflight` `codex` |'));
+  rmSync(record, { force: true });
+  say('codex-mode', 'ok');
+  const onLever = (cfg) => preflight({ DESK_CONFIG: cfg, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') });
+  r = onLever(CROSS_ON);
+  t('DS-1474 AC1 preflight lever on: the first preflight probes the models and passes', [r.status, r.passed, r.skipped], [0, true, false]);
+  t('DS-1474 the same row again: skipped on its fingerprint', onLever(CROSS_ON).skipped, true);
+  const CROSS_ON2 = join(T, 'cross-on2.md');
+  writeFileSync(CROSS_ON2, readFileSync(CROSS_ON, 'utf8').replace('finder=m-find:medium', 'finder=m-other:medium'));
+  r = onLever(CROSS_ON2);
+  t('DS-1474 AC1 a changed Codex review row is not skipped: the preflight runs and probes it', [r.status, r.skipped, /CODEXM probe +ok/.test(r.out)], [0, false, true]);
   say('reply', result(GOOD));
   rmSync(join(T, 'stub', 'codex'));
 }

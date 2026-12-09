@@ -177,14 +177,25 @@ function withDiff(prompt, cd, base) {
 // a seat that ran out of usage is not reused, and a pass on one login says nothing about another.
 const recordPath = () => { try { return join(E.stateDir(), 'codex-probe.json'); } catch { return null; } };
 const readRecord = () => { try { return JSON.parse(readFileSync(recordPath(), 'utf8')); } catch { return null; } };
-// `models` is the pair the probe proved, so a pass stands only for the row it ran on; `refused` lists
-// each { role, model } codex would not serve, for settings to show.
+// `models` is the pair a probe proved, so a pass stands only for the row it ran on; `refused` lists
+// each { role, model } codex would not serve, for settings to show. A finder or refuter call proves
+// its own model alone: it keeps the pair only where a probe of this row recorded it, and keeps every
+// refusal of another role, so one role's answer never clears the other's fault.
 const modelsKey = () => `finder=${runAt(cfg.finder).model} refuter=${runAt(cfg.refuter).model}`;
+let callRole = null;
 const writeRecord = (ok, refused = []) => {
   const p = recordPath();
   if (!p) return;
   const login = onLogin();
-  try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}), models: modelsKey(), ...(refused.length ? { refused } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
+  let models = modelsKey();
+  if (callRole !== 'probe') {
+    const prev = readRecord();
+    const same = prev && (prev.login ?? null) === (login ?? null) && prev.models === models;
+    if (!same) models = undefined;
+    else refused = [...(prev.refused ?? []).filter((x) => x?.role !== callRole && !refused.some((y) => y.role === x?.role)), ...refused];
+    if (refused.length) ok = false;
+  }
+  try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}), ...(models ? { models } : {}), ...(refused.length ? { refused } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
 };
 
 // A codex call that answered that its model is not servable on this subscription.
@@ -200,6 +211,7 @@ function faultExit(refused) {
 }
 
 function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], base = null, refusedBefore = []) {
+  callRole = role;
   const { model, effort } = runAt(at);
   if (onLogin() && pick.runner === 'codex') say(`on Codex login ${onLogin()}`);
   if (pick.label) say(`on subscription ${pick.label}`);

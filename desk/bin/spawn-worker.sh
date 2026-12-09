@@ -325,6 +325,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
       --part "tools=${TOOL_ARGS[*]-}" --part "model=$MODEL" --part "finder=${AUTOPILOT_FINDER_MODEL:-}" --part "finder-drawn=${AUTOPILOT_FINDER_DRAWN:-}" --part "text=${AUTOPILOT_TEXT_MODEL:-}" \
       --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" \
       --part "gates=$TRACKER $CODEX_PERM jira:$HAVE_JIRA codex:$HAVE_CODEX ${AUTOPILOT_ALLOW_NO_CODEX:-}" \
+      --part "codex-models=$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true) $(node "$DESK_ENV_CLI" get codex-models 2>/dev/null </dev/null || true)" \
       "${MASK_ARGS[@]}" </dev/null)" || FINGERPRINT=""
     [ -n "$FINGERPRINT" ] && PASSED="{\"fingerprint\":\"$FINGERPRINT\"}"
     SKIP_WHY=""; CROSS=""
