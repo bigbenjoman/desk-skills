@@ -4536,8 +4536,8 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));
-  // The page opener that cannot run here (openerBroken), in red and first.
-  if (broken) notes.unshift({ tag: '✕ keys', sgr: FAIL, text: [[openerBrokenText(broken), FAIL]] });
+  // Each outside program a key runs that cannot run here (keysBroken), in red and first.
+  notes.unshift(...(broken ?? []).map((text) => ({ tag: '✕ keys', sgr: FAIL, text: [[text, FAIL]] })));
   const seen = new Set();
   // Ports are claimed per repo, so each repo is checked once, as its standing batch.
   const standing = repos.filter((r) => !r.batch);
@@ -6417,7 +6417,7 @@ export const VIEWS = [['queue', 'Queue'], ['timeline', 'Timeline'], ['days', 'By
 // the registry's session ids, null when it cannot be read. `ownBatch` holds only the batch whose id is
 // the place's against its pass's line, as a pass auditing itself does.
 export const AUDIT_WIDTH = 175;
-export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false, opener = null } = {}) {
+export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH, liveSids = null, homeChecks = true, ownBatch = false, keys = [] } = {}) {
   const renders = [], lines = [];
   const fail = (view, e) => { renders.push({ view, error: String(e?.message ?? e).split('\n')[0] }); return null; };
   const add = (view, ls) => { for (const l of ls) if (l != null) lines.push({ view, text: textOf(l) }); };
@@ -6514,8 +6514,8 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     passCap: place.passLine?.cap ?? null, configCap: place.cap,
     // Home is every repo's, so one audit of several places checks it once.
     homeNeeds: home && homeChecks ? homeNeedsOf({ head: home.head.map(textOf), rows: home.rows.map(textOf), foot: home.foot.map(textOf) }) : null,
-    // The machine's, so checked with home's checks: why the page opener cannot run (openerBroken).
-    tools: homeChecks && opener ? [openerBrokenText(opener)] : [],
+    // The machine's, so checked with home's checks: each outside program a key runs that cannot run (keysBroken).
+    tools: homeChecks ? keys : [],
   };
 }
 
@@ -6532,10 +6532,10 @@ export function auditCommand(argv, now) {
   // The same read the screens counted their running workers by (workerGone).
   const reg = registryRead();
   const liveSids = liveSessions();
-  const opener = openerBroken();
+  const keys = keysBroken();
   const out = [], notes = [];
   for (const [i, place] of places.entries()) {
-    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch, opener });
+    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch, keys });
     const breaks = auditViews(input);
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
     notes.push(...olderPasses(input.passRunning));
@@ -6587,20 +6587,39 @@ export function systemOpener(target, { run = spawnSync, ...deps } = {}) {
   throw new OpenFailed(failed.join('; '), shown);
 }
 
-// Text onto the clipboard: pbcopy on macOS, else wl-copy or xclip, else the terminal's own clipboard
-// through an OSC 52 sequence written to `out` when it is a terminal. Throws a Refusal when none can.
-export function systemCopier(text, out = null, { plat = process.platform, run = execFileSync } = {}) {
-  const tries = plat === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
-  for (const [bin, args] of tries) { try { run(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
-  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
-  throw new Refusal(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
+// The clipboard commands to try here, in turn: pbcopy on macOS; else clip.exe under WSL (on PATH or
+// under the automount root), then wl-copy and xclip. `none` says why none of them is here to run.
+export function copyPlan({ plat = process.platform, env = process.env, wsl = plat === 'linux' && isWsl(env), has = onPath,
+  winTool = (name) => windowsPath(name, { env, has }) } = {}) {
+  if (plat === 'darwin') return { tries: [['pbcopy', []]], none: null };
+  const clip = wsl ? winTool('clip.exe') : null;
+  const tries = [...(clip ? [[clip, []]] : []), ['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+  const none = clip || has('wl-copy') || has('xclip') ? null
+    : `neither wl-copy nor xclip is on PATH${wsl ? `, nor clip.exe on PATH or under ${automountRoot(env)}c/` : ''}`;
+  return { tries, none };
 }
 
-// Why the page opener v, o and g run cannot run here, or null when it can. It is the one outside program
-// desk-q's keys need: the clipboard falls back to the terminal's own (OSC 52), and the title is an
-// escape sequence, not a program.
+// Text onto the clipboard by copyPlan's commands, else the terminal's own clipboard through an OSC 52
+// sequence written to `out` when it is a terminal. Throws a Refusal when none can.
+export function systemCopier(text, out = null, { run = execFileSync, ...deps } = {}) {
+  const { tries } = copyPlan(deps);
+  for (const [bin, args] of tries) { try { run(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
+  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
+  throw new Refusal(`no clipboard command (${tries.map(([b]) => basename(b)).join(', ')}) worked`);
+}
+
+// Why the page opener v, o and g run cannot run here, or null when it can.
 export const openerBroken = (deps = {}) => openPlan('https://example.invalid/', deps).none ?? null;
-const openerBrokenText = (why) => `v, o and g open nothing here: the page opener cannot run (${why}).`;
+// Why no clipboard command y runs can run here, or null when one can: y then copies only through the
+// terminal (OSC 52), which may not pass it on.
+export const copierBroken = (deps = {}) => copyPlan(deps).none;
+// What each outside program desk-q's keys run cannot do here, a line per program that cannot run, for
+// Home's red lines and the audit. The terminal title is an escape sequence, not a program.
+export function keysBroken(deps = {}) {
+  const opener = openerBroken(deps), copier = copierBroken(deps);
+  return [...(opener ? [`v, o and g open nothing here: the page opener cannot run (${opener}).`] : []),
+    ...(copier ? [`y may copy nothing here: no clipboard command can run (${copier}), so it relies on the terminal taking OSC 52.`] : [])];
+}
 
 // Log text can carry a worker's own escape codes; only printable text reaches the screen.
 export const printable = (s) => s.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\t/g, '  ').replace(/[\x00-\x1f\x7f]/g, '');

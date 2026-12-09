@@ -72,7 +72,7 @@ function open(opts = {}) {
   const copied = [], at = { noCopy: false };
   const missing = () => { throw Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' }); };
   const ui = Q.interactive({ input, output, start: { kind: 'overview', all: false }, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000,
-    probeWith: async () => ({ ran: true }), copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', run: missing }) : copied.push(s)), addCheckMs: 50, ...opts });
+    probeWith: async () => ({ ran: true }), copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', wsl: false, run: missing }) : copied.push(s)), addCheckMs: 50, ...opts });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   // Each key on its own read, as a terminal sends them.
   const press = async (...ks) => { for (const k of ks) { input.write(k); await sleep(60); } };

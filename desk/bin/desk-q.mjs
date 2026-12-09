@@ -146,6 +146,7 @@ import {
   isCommand,
   isWrite,
   itemFor,
+  keysBroken,
   leversDue,
   loadOrRefuse,
   logPath,
@@ -157,7 +158,6 @@ import {
   noSupervisor,
   numberOf,
   openLeversPage,
-  openerBroken,
   overviewParts,
   parkedBadge,
   pickKeys,
@@ -454,7 +454,7 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
-  restart = restartInstalled, goKeyWith = checkGoKey, openerCheck = openerBroken,
+  restart = restartInstalled, goKeyWith = checkGoKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
 } = {}) {
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
@@ -483,8 +483,8 @@ export function interactive({
   };
   let repos = reload();
   if (scope != null) scope = repos[0].slug;
-  // Checked once as it starts: why the system's page opener cannot run here, shown in red on Home.
-  const broken = opener === systemOpener ? openerCheck() : null;
+  // Checked once as it starts: each outside program a key runs that cannot run here, shown in red on Home.
+  const broken = opener === systemOpener ? keysCheck() : null;
   // In VS Code, the Levers pages' http origin once serveLevers listens, for the link and v (null till then:
   // no link); elsewhere undefined, and both use the file.
   let leversAt = leversServe ? null : undefined, leversServer = null;

@@ -28,8 +28,8 @@
 //               "asks you about N" agree; the key line is skipped where home does not show it
 //   width       no line of any view is wider than the terminal the audit renders at
 //   render      every view renders, as text and as JSON
-//   tools       the page opener desk-q's v, o and g run can run on this machine (desk-q-model.mjs
-//               openerBroken); a break names those keys
+//   tools       the outside programs desk-q's keys run (the page opener for v, o and g, a clipboard
+//               command for y) can run on this machine (desk-q-model.mjs keysBroken); a break names the keys
 //
 // auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
 // a pass does with them, and the one write here.

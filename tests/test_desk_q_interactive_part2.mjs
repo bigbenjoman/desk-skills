@@ -227,17 +227,30 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   t('DS-1492 AC4 xdg-open on PATH, cmd.exe under the automount root, or macOS: nothing to say',
     JSON.stringify([Q.openerBroken({ ...linux, has: (n) => n === 'xdg-open' }), Q.openerBroken(wsl1492), Q.openerBroken({ plat: 'darwin' })]), '[null,null,null]');
   t('DS-1492 AC4 on WSL with neither wslview nor cmd.exe it says so', Q.openerBroken({ ...wsl1492, winTool: () => null }), 'neither wslview nor cmd.exe is on PATH or under /mnt/c/');
-  const raw1492 = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200, broken: NO_XDG });
-  t('DS-1492 AC4 Home shows it on a line naming the keys it breaks', lines(raw1492).find((l) => l.includes('✕ keys'))?.replace(/^note +/, '').replace(/\s+/g, ' '),
-    `✕ keys v, o and g open nothing here: the page opener cannot run (${NO_XDG}).`);
-  // As desk-q starts with the system's opener: the check runs once, and Home's line is red, tag and text.
+  // The clipboard writer y runs: clip.exe first on WSL, and why none can run.
+  const NO_COPY = 'neither wl-copy nor xclip is on PATH';
+  const CLIP = '/mnt/c/Windows/System32/clip.exe';
+  const wslClip = { ...wsl1492, winTool: (n) => (n === 'clip.exe' ? CLIP : null) };
+  t('DS-1492 AC4 on WSL y tries clip.exe first, then wl-copy and xclip', JSON.stringify(Q.copyPlan(wslClip).tries.map(([c]) => c)), JSON.stringify([CLIP, 'wl-copy', 'xclip']));
+  const ran1492 = [];
+  Q.systemCopier('claude', null, { ...wslClip, run: (bin, args, o) => ran1492.push(`${bin} ${o.input}`) });
+  t('DS-1492 AC4 on WSL y copies through clip.exe', ran1492.join(' | '), `${CLIP} claude`);
+  t('DS-1492 AC4 with no clipboard command the check says why', Q.copierBroken(linux), NO_COPY);
+  t('DS-1492 AC4 on WSL with no clip.exe either it says so', Q.copierBroken({ ...wsl1492, winTool: () => null }), `${NO_COPY}, nor clip.exe on PATH or under /mnt/c/`);
+  t('DS-1492 AC4 xclip on PATH, clip.exe under the automount root, or macOS: nothing to say',
+    JSON.stringify([Q.copierBroken({ ...linux, has: (n) => n === 'xclip' }), Q.copierBroken(wslClip), Q.copierBroken({ plat: 'darwin' })]), '[null,null,null]');
+  const raw1492 = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200, broken: Q.keysBroken(linux) });
+  t('DS-1492 AC4 Home shows each program that cannot run on a line naming the keys it breaks',
+    lines(raw1492).filter((l) => l.includes('✕ keys')).map((l) => l.replace(/^note +/, '').replace(/\s+/g, ' ').trim()).join(' / '),
+    `✕ keys v, o and g open nothing here: the page opener cannot run (${NO_XDG}). / ✕ keys y may copy nothing here: no clipboard command can run (${NO_COPY}), so it relies on the terminal taking OSC 52.`);
+  // As desk-q starts with the system's opener: the check runs once, and Home's lines are red, tag and text.
   let checks1492 = 0;
-  const H = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, openerCheck: () => { checks1492++; return NO_XDG; } });
+  const H = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, keysCheck: () => { checks1492++; return Q.keysBroken(linux); } });
   await sleep(20);
   const h1492 = H.output.buf.split('\x1b[H').at(-1);
   H.ui.finish(0);
-  t('DS-1492 AC4 desk-q checks the opener as it starts, and Home shows it in red, tag and text',
-    `${checks1492} ${h1492.includes('\x1b[38;5;210m✕ keys') && h1492.includes('\x1b[38;5;210mv, o and g open nothing')}`, '1 true');
+  t('DS-1492 AC4 desk-q checks the keys\' programs as it starts, and Home shows each in red, tag and text',
+    `${checks1492} ${h1492.split('\x1b[38;5;210m✕ keys').length - 1} ${h1492.includes('\x1b[38;5;210mv, o and g open nothing') && h1492.includes('\x1b[38;5;210my may copy nothing')}`, '1 2 true');
   t('DS-1492 AC4 with the opener working, Home has no such line', lines(Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200 })).some((l) => l.includes('✕ keys')), false);
 
   // AC5: each key that opens a page, with no opener installed, says it could not open and gives the path.
@@ -268,7 +281,7 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   P.ui.finish(0);
   const linkIn = async (term) => {
     if (term) process.env.TERM_PROGRAM = term; else delete process.env.TERM_PROGRAM;
-    const s = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, openerCheck: () => null });
+    const s = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, keysCheck: () => [] });
     await sleep(100);
     s.ui.finish(0);
     return /\x1b\]8;;(\w+):/.exec(s.output.buf.split('\x1b[H').at(-1))?.[1] ?? 'none';

@@ -128,7 +128,7 @@ function open(start = { kind: 'overview', all: false }, columns = 126, color = f
   const copied = [], at = { noCopy: false };
   const missing = () => { throw Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' }); };
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }),
-    copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', run: missing }) : copied.push(s)) });
+    copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', wsl: false, run: missing }) : copied.push(s)) });
   const raw = () => output.buf.split('\x1b[H').at(-1).split('\r\n');
   const frame = () => raw().map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   const press = async (k) => { input.write(k); await sleep(20); };

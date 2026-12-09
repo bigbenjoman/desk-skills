@@ -33,6 +33,8 @@ function world({ tickets, line = null, agents = [], next = null, machine = '5 / 
   mkdirSync(join(env.HOME, '.claude'), { recursive: true });
   writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd=${0%/*}\n[ -f "$d/agents.json" ] || exit 1\nwhile IFS= read -r x || [ -n "$x" ]; do printf \'%s\\n\' "$x"; done < "$d/agents.json"\n', { mode: 0o755 });
   if (agents) writeFileSync(join(T, 'bin', 'agents.json'), JSON.stringify(agents));
+  // A page opener and a clipboard command on PATH, so the tools invariant holds on any runner.
+  for (const tool of ['xdg-open', 'xclip']) writeFileSync(join(T, 'bin', tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`${machine}\` | x |\n`);
   const slug = 'acme__shop';
   mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
