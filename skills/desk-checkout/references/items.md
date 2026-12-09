@@ -57,7 +57,7 @@ by which ticket it belongs to or how many PRs it took:
 6. A milestone in a plan.
 
 An item ranks by the highest signal it has, so anything security, production or launch-blocking
-leads whatever else is merged that day; items with the same highest signal rank by how many signals
+comes before whatever else is merged that day, after only the day's biggest session work (below); items with the same highest signal rank by how many signals
 they have, then by the size of their work (below), then keep the order the sources gave them. Read
 each signal from its source, never from a session's narration:
 
@@ -75,8 +75,10 @@ for the sessions behind it: `work:` (its own tool calls, and the subagents and w
 ran) and `outputs:` (artifact links, tickets created, PRs opened). The item with the most work, then
 the most outputs, comes first among the substantive work, ahead of the signal order above, unless a
 larger merged change outranks it: a merged item whose own work is bigger (its sessions' `work:`, or
-more PRs where no session shows), or one with the security, production or launch-blocking signal.
-The collector lists sessions largest work first, so its order is the size order.
+more PRs where no session shows). Every other item follows it in the signal order above, a security,
+production or launch-blocking one included. A session's work size is the sum of its `work:` line: tool calls, plus subagents, plus workflow
+agents. The collector orders sessions by size only within a scope (this repo, then side repos, then
+others), so compare those sums across every scope, never the order the sessions are printed in.
 
 The line is between items, which changed something, and everything else: ticket housekeeping rolls
 up into one line below it, and a batch's own sessions are never items (step 3). Every item above the
@@ -121,8 +123,10 @@ with `- **Left out**: spend figures.` under the post, not "the model-routing inv
 
 ## The biggest sessions are in, or said
 
-Before handing over, take the sessions the Claude collector printed with a `work:` line, in its
-order (largest work first), and look at the top third of them, rounded up. Each one that no item in
+Before handing over, take every session the Claude collector printed with a `work:` line for this
+check-out or a side project, rank them together by work size (above), and look at the top third,
+rounded up. Sessions marked **Other desk repo** or **NOT work for this check-out** are already listed
+under the draft (step 3), so they are not counted here. Each one that no item in
 the post draws on goes under **Check before posting**, naming the session (its project and first
 prompt, or its 8-character id) and why it was left out: a batch's own session, housekeeping,
 sensitive work (say only that), no change in any source, or another reason in a few words. The user

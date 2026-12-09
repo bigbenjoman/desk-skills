@@ -185,8 +185,8 @@ Then sort:
 2. **Substantive work**: every item that changed something, biggest first, ranked and detailed
    as `references/items.md` says.
 3. **Asks**: approvals, decisions, budget caps. Each as `@Name`, what, and why now.
-4. **Ticket housekeeping**: roll up into one line, e.g. "Raised 20 tickets from the
-   production-readiness audit and triaged them". Don't list twenty keys.
+4. **Ticket housekeeping**: one line, e.g. "Triaged 20 tickets". Tickets a session created are its
+   output, under 2 (`references/items.md`).
 5. **Side projects**: a short paragraph at the end, only if there was real progress.
 
 **Leave out:**
