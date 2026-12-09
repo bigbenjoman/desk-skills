@@ -173,4 +173,19 @@ beat(-8, -5); // next-pass recorded a 3-minute interval after that check, and it
 o = hook('PostToolUse');
 t('AC2 the cached check is dropped: lost at twice the 3-minute interval, not 15 minutes after the pass', /loop lost its next tick/.test(ctx(o)), true);
 
+// ---- DS-1440 AC7, AC8: a self-paced loop backs off while nothing changes, under the prompt cache's 5 minutes
+const LT = await import('../desk/bin/loop-tick.mjs');
+t('DS-1440 the bound stays under the 5-minute prompt cache', LT.PACE_MAX_S < 300, true);
+t('DS-1440 AC7 no change: the interval doubles from its start', [60, 120, 240].map((s) => LT.nextPace(s, false)).join(), '120,240,270');
+t('DS-1440 AC7 and never passes the bound', LT.nextPace(270, false), 270);
+t('DS-1440 AC8 a change: back to the start, whatever it was', [60, 240, 270].map((s) => LT.nextPace(s, true)).join(), '60,60,60');
+t('DS-1440 the first tick, with no interval yet, starts at the start', LT.nextPace(undefined, false), 60);
+const pace = () => { const p = run('loop-tick.mjs', 'pace'); try { return JSON.parse(p.stdout); } catch { return { err: p.stderr }; } };
+queue({ 'L-1': { state: 'running', lane: 'A' } });
+const seen = [pace(), pace(), pace(), pace(), pace()].map((p) => `${p.seconds}/${p.changed}`).join(' ');
+t('DS-1440 AC7 pace on an unchanged batch: 60, then doubling to the bound and holding', seen, '60/true 120/false 240/false 270/false 270/false');
+queue({ 'L-1': { state: 'parked', lane: 'A', park: { question: 'Which one?', since: iso(-1) } } });
+t('DS-1440 AC8 pace once the batch changed: back to 60', JSON.stringify(pace()), JSON.stringify({ seconds: 60, changed: true }));
+t('DS-1440 AC7 and from there it backs off again', pace().seconds, 120);
+
 process.exit(fails ? 1 : 0);

@@ -21,8 +21,9 @@ const SLOTS = ['primary', 'secondary'];
 const ROLLOUT = /(^|\/)rollout-[^/]*\.jsonl(\.zst)?$/;
 
 // The Codex logins whose folders exist: the default ~/.codex, the subscriptions file's Codex rows,
-// then the folders under ~/.codex-logins it does not list, each once by folder.  -> [login]
-export const codexLogins = () => toolLogins('codex', readSubscriptions(subscriptionsPath())).filter((l) => isDir(l.dir));
+// then the folders under ~/.codex-logins it does not list that are logins (logins.mjs notALogin) or
+// that `keep` names, each once by folder.  -> [login]
+export const codexLogins = ({ keep = [] } = {}) => toolLogins('codex', readSubscriptions(subscriptionsPath()), [], { keep }).filter((l) => isDir(l.dir));
 
 // One rate_limits record as a reading: each window by length as { used, resetsAt, limited }, `none`
 // the windows it lacks (its plan has no such window), `plan` its plan_type as logged. A window is at

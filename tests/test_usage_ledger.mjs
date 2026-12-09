@@ -101,6 +101,11 @@ t('AC2: the finder agents it ran, the model and effort that ran, and its login a
 t('AC2: its tokens by type, fresh input apart from the cache', j(a.tokens), j({ input: 100, output: 200, cache_read: 3000, cache_write: 700 }));
 t('AC2: the usage windows at its start and its end', j([a.windows.start.five_hour.utilization, a.windows.start.seven_day.utilization, a.windows.end.five_hour.utilization, a.windows.end.seven_day.utilization]), j([0.1, 0.4, 0.2, 0.42]));
 t('AC2: a session with no finders and no reading says so as null', j([l1[1].finders, l1[1].windows.start, l1[1].effort, l1[1].start_stage]), j([null, null, 'medium', '5']));
+// DS-1448: windowEvents also keeps an event of other windows alone (the overage window); it is no
+// 5-hour or 7-day reading, so it never stands as a run's start or end window.
+const overageEv = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day_overage_included: { utilization: 0.5, resetsAt: 1795500000 } } } };
+const ends = U.runFacts(jsonl([overageEv, rateEv(0.1, 0.4), rateEv(0.2, 0.42), overageEv])).windows;
+t('DS-1448: an event of other windows alone is not a run\'s start or end reading', j([ends.start?.five_hour?.utilization, ends.end?.seven_day?.utilization]), j([0.1, 0.42]));
 t('the lines are kept in the ledger file beside the use cache, not in the ticket ledger', j([existsSync(b1.usage), existsSync(ledgerPaths(b1.ledger).events)]), j([true, false]));
 
 // ---- AC7: the writer run again adds nothing --------------------------------------------------------

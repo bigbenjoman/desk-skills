@@ -126,8 +126,11 @@ t('AC1 a log written last with an older reading does not win', `${read(A).seven_
 rmSync(other);
 rmSync(stale);
 
-// ---- AC7: login B reads only its own folder's logs, though login A's are newer.
-log(B, '09-00-00-b', rollout([{ primary: win(9, 10080, 100), plan: 'prolite' }]), 60);
+// ---- AC7: login B reads only its own folder's logs, though login A's are newer. Signed in: a folder
+// under ~/.codex-logins with no auth.json is no login (DS-1459).
+mkdirSync(B, { recursive: true });
+writeFileSync(join(B, 'auth.json'), '{}');
+log(B,'09-00-00-b', rollout([{ primary: win(9, 10080, 100), plan: 'prolite' }]), 60);
 const b = read(B);
 t('AC7 login B is found under ~/.codex-logins', login(B)?.name, 'b');
 t('AC7 login B\'s reading is its own', `${b.seven_day?.used} ${b.plan} ${b.none.join()}`, '9 prolite five_hour');
@@ -136,6 +139,7 @@ t('AC7 and login A\'s is unchanged by it', read(A).seven_day?.used, 33);
 // ---- AC8: a login with no session logs.
 const N = join(H, '.codex-logins', 'n');
 mkdirSync(N, { recursive: true });
+writeFileSync(join(N, 'auth.json'), '{}');
 const n = read(N);
 t('AC8 a login with no session logs has no reading', `${n.at} ${n.five_hour} ${n.seven_day} ${n.plan}`, 'null null null null');
 t('AC8 and lacks no window', n.none.join(), '');
