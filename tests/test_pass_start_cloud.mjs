@@ -136,8 +136,11 @@ calls();
   const started = JSON.parse(rec.running[0][1][2].slice('cloud='.length)).started;
   const prompt = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'task/K-1-x', text: '# K-1\n\nAC1: it works\n', tests: ['bash tests/run.sh'], rules: RULES,
     review: null, env: null, needs: null, setup: null, shots: shotsRef('task/K-1-x', started), handoff: null });
-  t('AC2 one session request: the ticket\'s prompt, named, in Auto, and no follow-up sent', j(calls()),
+  const started1 = calls();
+  t('AC2 one session request: the ticket\'s prompt, named, in Auto, and no follow-up sent', j(started1),
     j([['--cloud', prompt, '--name', 'widgets-ticket-K-1', '--permission-mode', 'auto']]));
+  t('DS-1444 AC6 a pass at Worker location cloud starts no smoke session: no smoke prompt, probe ref, --model or --effort',
+    started1.flat().some((a) => a.includes('Smoke-test this cloud environment') || a.includes('refs/desk-usage/') || a === '--model' || a === '--effort'), false);
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`K-1 in a cloud session on ada@example.com (login main): ${URL}`]));
   t('AC2 it counts as a cloud session started, running in the cloud', `${ctx.cloudSpawned} ${ctx.runningKeys.has('K-1')} ${ctx.cloudKeys.has('K-1')} ${rec.acted}`, '1 true true K-1');
 }
