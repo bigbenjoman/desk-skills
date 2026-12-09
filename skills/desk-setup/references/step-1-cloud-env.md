@@ -79,3 +79,11 @@ held (`local` for a new config), and you say so.
    while §3b "Cloud sessions start in Auto" is `on`, its default. A `NOTE` naming another mode means
    `claude --cloud` ignores the flag: say so, and that the only way into Auto is then the mode
    dropdown on each session's claude.ai/code page.
+   The smoke also probes the session, and none of this passes or fails it either. `--model <model>`
+   and `--effort <level>` are passed to `claude --cloud`; a flag it refuses is named in a `NOTE` with
+   the CLI's message and the session starts without it. The `PROBE` lines name the session's
+   variables (names only), whether `~/.claude` exists and its settings files, and the usage window
+   keys it reports. The session pushes one commit to a `refs/desk-usage/` ref, and the smoke says
+   whether that started any workflow run or deployment, then deletes the ref; one it cannot delete
+   is named with the command to delete it. Every run's result is kept as JSON at the `result` path
+   it prints.

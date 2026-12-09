@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: the merge lease around the ledger check, the merge and its record (offline, fake gh)
 # layer: L3
+# budget: 340 DS-1418 (283 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh, one loop at a time, set up by merge_driver_setup.sh, against a temporary
 # lease directory, a fixture ticket ledger with its lever on and off, and the fake gh: the driver takes
 # the merge lease for the repo and base (merge-lease.mjs) around one ledger check, merge and record.

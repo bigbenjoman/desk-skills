@@ -38,6 +38,7 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
+import { windowsPath } from './wsl-tools.mjs';
 import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
@@ -700,9 +701,9 @@ function earlyValue(row) {
 }
 // A registry row's value as set, and where: -> { set, from }. A machine row is set in the machine
 // profile; a repo row in the repo config, else in the machine profile's row of the same name. A repo
-// row reads the profile alone with no repo config.
-const behaviourSet = (row) => {
-  const own = row.where === 'repo' ? repoValueIn(parseConfig(), row.name) : null;
+// row reads the profile alone with no repo config. `parsed` is the repo's config, this repo's unless given.
+const behaviourSet = (row, parsed = parseConfig()) => {
+  const own = row.where === 'repo' ? repoValueIn(parsed, row.name) : null;
   return own != null ? { set: own, from: 'repo' } : { set: profileSet(row.name), from: 'machine' };
 };
 const registryRow = (name) => {
@@ -711,11 +712,15 @@ const registryRow = (name) => {
   return row;
 };
 // A behaviour's value on this machine and repo, and where it came from: -> { name, value, default,
-// source }, source as behaviours.mjs resolveBehaviour names it.
-export function behaviourValue(name) {
+// source }, source as behaviours.mjs resolveBehaviour names it. `parsed` reads another repo's config.
+export function behaviourValue(name, parsed = parseConfig()) {
   const row = registryRow(name);
-  return { name, default: row.default, ...B.resolveBehaviour(row, { ...behaviourSet(row), channel: releaseChannel().channel }) };
+  return { name, default: row.default, ...B.resolveBehaviour(row, { ...behaviourSet(row, parsed), channel: releaseChannel().channel }) };
 }
+// A behaviour's value in each configured repo, as `desk-env diff` run there reads it:
+// -> [{ slug, ghRepo, name, value, default, source }]
+export const repoBehaviours = (name, repos = configuredRepos()) =>
+  repos.map((r) => ({ slug: r.slug, ghRepo: r.ghRepo, ...behaviourValue(name, parseConfigFile(r.config)) }));
 // A behaviour's value from this machine alone, whatever repo the cwd is: its machine profile row, else
 // the release channel, else its default. A repo whose config sets a repo row reads that value instead.
 export function machineBehaviour(name) {
@@ -1975,10 +1980,35 @@ export const vmmemNow = () => ({ ...vmmemOf(linuxMeminfo()), rssGiB: rssGiB() })
 // %USERPROFILE% read through cmd.exe and turned into a WSL path; null where either cannot be read.
 export function wslconfigPath() {
   if (process.env.DESK_WSLCONFIG) return expandHome(process.env.DESK_WSLCONFIG);
-  const win = outOrNull(spawnSync('cmd.exe', ['/c', 'echo %USERPROFILE%'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, cwd: '/' }))?.replace(/\r/g, '');
+  const win = outOrNull(spawnSync(windowsPath('cmd.exe') ?? 'cmd.exe', ['/c', 'echo %USERPROFILE%'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, cwd: '/' }))?.replace(/\r/g, '');
   if (!win || win.includes('%')) return null;
   const dir = outOrNull(spawnSync('wslpath', ['-u', win], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000 }));
   return dir ? join(dir, '.wslconfig') : null;
+}
+// The main checkout's compose stack, in compose's own lookup order, for `docker compose -f`: a `-f`
+// turns off the override file compose merges in by itself, so that goes in as a second file; a stack
+// the checkout's .env picks with COMPOSE_FILE cannot be named, so it gets none.
+// -> { files: [base, override?] | null, byEnv } (worker-settings.mjs and health.mjs start §4 Local services with it).
+export function composeStack(root) {
+  if (!root) return { files: null, byEnv: false };
+  const inRoot = (names) => names.map((f) => `${root}/${f}`).find((f) => existsSync(f));
+  let dotEnv = '';
+  try { dotEnv = readFileSync(`${root}/.env`, 'utf8'); } catch { /* no .env */ }
+  const byEnv = /^\s*(export\s+)?COMPOSE_FILE\s*=/m.test(dotEnv);
+  const base = inRoot(['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']);
+  const override = base && inRoot(['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml']);
+  return { files: !byEnv && base ? [base, override].filter(Boolean) : null, byEnv };
+}
+// The service names of §4 Local services items (each `<service> [:<port>]`), and the error of each
+// item that does not read: -> { services, errors } (worker-settings.mjs and health.mjs).
+export function localServiceNames(items) {
+  const services = [], errors = [];
+  for (const raw of [].concat(items ?? [])) {
+    if (!raw || isNone(raw)) continue;
+    const item = parseServicePort(raw);
+    if (item.error) errors.push(item.error); else services.push(item.value.service);
+  }
+  return { services, errors };
 }
 export function wslOrNot() { try { return isWSL(); } catch { return false; /* no config here: not known to be WSL */ } }
 

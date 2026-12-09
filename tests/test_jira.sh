@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: desk-jira against a local stub
 # layer: L2
-# budget: 215 DS-943 (about 200 desk-jira runs, each bash, node and curl against a stub server; 160-208 s on CI before DS-943's cut)
+# budget: 295 DS-1418 (about 200 desk-jira runs, each bash, node and curl against a stub server; 245 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # Tests for bin/desk-jira against a local stub. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -772,6 +772,10 @@ acline 'Given one shared server check, "is billing live?", when the account page
 check "lint: a question mark only inside a quoted phrase is not an open question" '[ $rc -eq 0 ]'
 acline 'Given one shared server check, "is billing live", when the account page loads, then should it read that answer?'
 check "lint: a criterion ending in an unquoted question mark is still an open question" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* asks a question in Acceptance criteria"'
+acline 'Given an invite link ending ?reschedule=1, when the invitee opens it, then the reschedule form shows.'
+check "DS-1434 AC1 lint: a question mark that only starts a URL query is not an open question" '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -q "asks a question"'
+acline 'Given an invite link https://example.com/invite?reschedule=1, when the invitee opens it, should the reschedule form show?'
+check "DS-1434 AC2 lint: a clause ending in a question mark beside a URL query is still an open question" '[ $rc -eq 1 ] && printf "%s\n" "$out" | grep -q "^blocking: line [0-9]* asks a question in Acceptance criteria"'
 acline 'Given a lapsed subscriber, when the billing page renders, then it shows the upgrade banner. On production before B07 this is what every subscriber sees.'
 check "lint: a sentence saying what production shows is not a production run" '[ $rc -eq 0 ]'
 acline 'Given the release, when it ships, then p95 latency in production is under 300 ms.'

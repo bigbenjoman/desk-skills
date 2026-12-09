@@ -91,6 +91,23 @@ listed or the person's session between its answers (approximate; an answer from 
 and the next round to its first stage marker, cache reads and writes apart. A step that cannot be read
 whole, a killed worker's, is marked incomplete, never 0.
 
+**Worker main chains write to the 1-hour prompt cache; review seats write to the 5-minute one.**
+`spawn-worker.sh` unsets `FORCE_PROMPT_CACHING_5M` for the worker and its preflight. Triage's two
+passes (`triage.sh`), the decider (`decider.mjs`) and the usage probe (`usage-probe.mjs probeEnv`)
+each set it to `1`. Moving either one costs more. A worker often goes more than 5 minutes between
+requests (a test run, a CI wait, a review round). On the 5-minute cache it would write its whole prefix
+again after each such gap, where the 1-hour cache writes it once and then reads it. A review seat ends
+within minutes, so the 1-hour cache would charge its higher write price (Opus list: $8/M against $5/M,
+`worker-cost.mjs MODEL_PRICES`) for writes nothing reads after five minutes. Both weigh the same
+against the usage limits, so cost alone decides. This rests on the cache report
+(`desk/bin/cache-report.mjs`), which splits each caller's cache writes into 1-hour and 5-minute ones
+and prices them. Its before/after mode (`--before <from>..<to> --after <from>..<to>`) compares each
+caller's write dollars per request and per session across a TTL change: read across DS-649, which
+moved the review seats to the 5-minute cache, for DS-650's keep-or-revert check. That closed the
+cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` holds the worker's
+unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
+hold the review seats' `1`.
+
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
 (`~/.desk-autopilot/spend/ledger.jsonl`) covers every check and the write, so no race or multi-call

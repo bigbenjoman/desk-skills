@@ -1,5 +1,6 @@
 // suite: levers auto (each admitted ticket's trial arms, by blocked randomisation, recorded on its pin)
 // layer: L2
+// budget: 55 DS-1418 (45 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/levers-auto.mjs desk/bin/lever-log.mjs desk/bin/lever-registry.mjs desk/bin/lever-pin.mjs desk/bin/queue.mjs desk/bin/seeded-random.mjs
 // covers: desk/bin/bench-gate.mjs
 // assignPin draws against a repo's lever log in a scratch HOME with a seeded random source; queue.mjs

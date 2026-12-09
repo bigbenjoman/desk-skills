@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: loops, releases and its log (offline, fake gh)
 # layer: L3
+# budget: 590 DS-1418 (490 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: which PR
 # merges in a loop, the held tickets a merge releases (the driver's and pass.mjs's), a feature spine, a
 # stop in the pause, and --log with its rotation.
