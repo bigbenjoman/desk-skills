@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: batch end to end (triage records to done, offline, scripted workers)
 # layer: L3
+# budget: 365 DS-1418 (302 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # One autopilot batch driven through the real queue.mjs admit, pass.mjs, setup-worktree.sh,
 # spawn-worker.sh (preflight included), harvest.mjs and answer.mjs. Only `claude` and `gh` are
 # replaced, by scripts on PATH: the fake claude answers the preflight checks and

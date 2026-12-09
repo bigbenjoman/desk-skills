@@ -16,7 +16,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callerOf, requestOf, requestUsd, span, table, textOf, tokens, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
+import { isSubagentFile, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 
 export const UNATTRIBUTED = 'unattributed';
@@ -84,10 +84,6 @@ const add = (row, sid, r) => {
 };
 const bump = (map, key, sid, r) => { if (!map.has(key)) map.set(key, emptyRow()); add(map.get(key), sid, r); };
 
-// The session a transcript line belongs to: its sessionId, else the session folder a subagent's file
-// sits in (<session>/subagents/agent-<id>.jsonl), else the file's own name.
-const sessionOfFile = (file) => (basename(dirname(file)) === 'subagents' ? basename(dirname(dirname(file))) : basename(file, '.jsonl'));
-
 // The subagent a sidechain line ran in, and the parent tool use id a line names, where it names them.
 const agentOf = (d) => d?.agentId ?? d?.data?.agentId ?? d?.toolUseResult?.agentId ?? null;
 const parentCallOf = (d) => d?.parentToolUseID ?? d?.parent_tool_use_id ?? null;
@@ -109,7 +105,8 @@ export function interactiveUsage({ dirs = projectsDirs(), window, worktrees = wo
       let d;
       try { d = JSON.parse(l); } catch { skipped += 1; continue; }
       if (!d || typeof d !== 'object') continue;
-      if (basename(dirname(file)) === 'subagents') d.isSidechain = true;
+      if (isSubagentFile(file)) d.isSidechain = true;
+      // A line's session is its sessionId, else its transcript's (cache-report.mjs sessionOfFile).
       const sid = d.sessionId ?? sessionOfFile(file);
       if (!bySession.has(sid)) bySession.set(sid, { file, lines: [] });
       const s = bySession.get(sid);
@@ -122,10 +119,8 @@ export function interactiveUsage({ dirs = projectsDirs(), window, worktrees = wo
   const seen = new Map();
   const sessions = [];
   for (const [sid, { file, lines }] of bySession) {
+    if (transcriptCaller(lines, worktrees) !== 'interactive') continue;
     const mainLines = lines.filter((d) => !d.isSidechain);
-    const first = mainLines.find((d) => d.type === 'user' && textOf(d.message?.content));
-    const caller = callerOf({ prompt: textOf(first?.message?.content), cwd: mainLines.find((d) => d.cwd)?.cwd ?? '', entrypoint: mainLines.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
-    if (caller !== 'interactive') continue;
 
     const s = { loops: new Set(), monitors: new Set() };
     const monitorCalls = new Set();

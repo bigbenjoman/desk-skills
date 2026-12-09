@@ -133,7 +133,7 @@ t('AC3 a clears-when that is not a time is left as it is', withGhJitter({ kind: 
 
 // ---- the machine row ---------------------------------------------------------------------------------
 const row = behaviourOf('github-budget-hold');
-t('the hold is a machine row, off unless set on, and not turned on by the early channel', [row?.where, row?.default, row?.isNew], ['machine', 'off', false]);
+t('the hold is a machine row, off unless set on, and new, so the early channel trials it (DS-1463)', [row?.where, row?.default, row?.isNew], ['machine', 'off', true]);
 t('the registry still reads', registryProblems(BEHAVIOURS), []);
 profile({ 'github-budget-hold': 'maybe' });
 t('a row that does not read is off', H.budgetHoldOn(), false);

@@ -12,7 +12,7 @@
 //       merge log at all, writes a `merged` line from GitHub's merged_by: `hand` where that login is
 //       §1 GitHub handle, else `other`, dated when GitHub merged it. A PR with any line already gets
 //       no second one.
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
@@ -21,6 +21,7 @@ import { allBatches } from './batches.mjs';
 import { weekStart } from './day-keys.mjs';
 import { ghMergedList } from './desk-q-eta.mjs';
 import { withDirLock } from './dir-lock.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
 import { logPath, readLog, record } from './merge-log.mjs';
 
 // The classes a stop row carries (stop-row.mjs), in the order the review lists them.
@@ -34,10 +35,8 @@ export function readStopRows(state) {
   let names;
   try { names = readdirSync(dir).filter((n) => n.endsWith('.stops.jsonl')); } catch { return []; }
   return names.flatMap((n) => {
-    let text;
-    try { text = readFileSync(join(dir, n), 'utf8'); } catch { return []; }
     const key = n.slice(0, -'.stops.jsonl'.length);
-    return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [{ ...v, key }] : []; } catch { return []; } });
+    return jsonlRows(join(dir, n)).map((v) => ({ ...v, key }));
   });
 }
 

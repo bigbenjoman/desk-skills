@@ -96,6 +96,10 @@ cleared put-offs").
   leaves it theirs. Under §3 `jira-route` the pass then routes the ticket
   to that person in Jira with the question as the ask (`route-step.mjs`), so it waits on them, not on
   the user, and comes back with their answer recorded. Write the question as the ask itself.
+- **The pass may answer a park with the person's earlier answer** to the same question on the same
+  inputs (§3b "Apply recorded answers"), but never one naming a capability with
+  `AUTOPILOT_PARK_CAPABILITY` (below), `ac-change` included, so the person rules on each change to the
+  criteria themselves: name it whenever the park has one.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.
@@ -361,8 +365,10 @@ running passes for every other ticket, and put the question where an answer come
   Never post it as them, and never ask for it as an option to default. The one exception is config §3
   `accept-review-gaps` at `yes`: then the pass posts it as their handle itself, once per gap, naming
   the criterion and quoting only what the PR already holds (`fix-tries.mjs` `grantedPost`), and
-  requeues the ticket. You still post nothing: a gap the pass has posted for once and a later review
-  still lists is theirs.
+  requeues the ticket. With the row unset, the pass does the same for a gap whose settling names
+  nothing only the person has (`accept-gaps.mjs` `agentSettles`: no ask category, access or product
+  call), and logs it as a decision taken. You still post nothing: a gap the pass has posted for once
+  and a later review still lists is theirs.
 
 **A wait on the person lives only as a needs-you item, never as a line in your `/loop` prompt.**
 Your loop prompt, a pending note, a handoff or a summary is read by no one but you. A wait kept there

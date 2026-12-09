@@ -1,6 +1,6 @@
 // suite: preflight skip (with the lever on, a preflight is skipped on a passed fingerprint and otherwise runs at low effort)
 // layer: L2
-// budget: 80 DS-943 (about 50 whole spawn-worker.sh preflights, each a dozen node starts; 50-81 s on CI before DS-943's cuts)
+// budget: 200 DS-1418 (about 50 whole spawn-worker.sh preflights, each a dozen node starts; 167 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/preflight-fingerprint.mjs desk/bin/spawn-worker.sh desk/bin/preflight-record.mjs desk/bin/model-list.mjs
 // A stub claude on PATH answers the version and account reads from files, and each -p call as the
 // $T/reply file says, recording its argv. A scratch desk home links the real desk/bin beside its own
