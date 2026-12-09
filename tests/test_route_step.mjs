@@ -7,7 +7,7 @@
 // needs-you's routed items. Scratch directories only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, peopleRows, ROLES, ROUTED_FILE } from '../desk/bin/route-step.mjs';
+import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, peopleRows, ROLES, ROUTED_FILE, namedOwners, ticketOwner, ownerFor, readTicketText, TICKET_ROLE } from '../desk/bin/route-step.mjs';
 import { CONFIG_ROWS } from '../desk/bin/desk-env.mjs';
 import { listCandidates, leftOut, OUTSIDE_WHY } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
@@ -100,7 +100,7 @@ t('AC1 and peopleRows keeps each row as config gives it', peopleRows((id) => `${
   mkdirSync(state, { recursive: true });
   const left = [{ key: 'SV-10', why: `${OUTSIDE_WHY} ("keys" in its summary)`, summary: 'Rotate the Stripe keys' }];
   const calls = [];
-  const io = (more = {}) => ({ resolve: (n) => { calls.push(`resolve ${n}`); return { id: 'acc-sadegh' }; }, route: (k, a) => { calls.push(`route ${k} ${a}`); return { ok: true }; },
+  const io = (more = {}) => ({ text: () => ({ text: '' }), resolve: (n) => { calls.push(`resolve ${n}`); return { id: 'acc-sadegh' }; }, route: (k, a) => { calls.push(`route ${k} ${a}`); return { ok: true }; },
     comments: () => ({ comments: [] }), assignBack: (k) => { calls.push(`back ${k}`); return { ok: true }; }, record: (k, a, by) => calls.push(`record ${k} ${by}`), ask: (text, k) => calls.push(`ask ${k}`), ...more });
   const now = Date.parse('2026-12-09T03:00:00Z');
   const lines = routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, io: io() });
@@ -131,6 +131,42 @@ t('AC1 and peopleRows keeps each row as config gives it', peopleRows((id) => `${
   routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, io: io() });
   const posted = readRouted(state)['SV-10'];
   t('the next pass posts the owed comment, then waits on them', [calls, posted?.uncommented, posted?.body, posted?.routed], [['route SV-10 acc-sadegh'], undefined, undefined, true]);
+  // AC1 by way of AC6: the owner the ticket's text names for the step takes it.
+  writeFileSync(join(state, ROUTED_FILE), '{}\n');
+  calls.length = 0;
+  const named = routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, io: io({ text: () => ({ text: 'Key rotation is owned by Priya Natarajan.' }) }) });
+  t('AC6 a left-out ticket whose text names an owner goes to them', [calls[0], readRouted(state)['SV-10']?.to, readRouted(state)['SV-10']?.role, named[0]], ['resolve Priya Natarajan', 'Priya Natarajan', 'ticket-owner',
+    'SV-10: left out as outside work: routed to Priya Natarajan (owner the ticket names) in Jira, with the ask as a comment; it waits on them, not on you']);
+  writeFileSync(join(state, ROUTED_FILE), '{}\n');
+  calls.length = 0;
+  const unread = routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, io: io({ text: () => ({ why: 'HTTP 502' }) }) });
+  t('a ticket text not read routes nothing, recorded nowhere', [calls, unread, readRouted(state)], [[], ['SV-10: left out as outside work, but its text could not be read for who owns it (HTTP 502): read again next pass'], {}]);
+}
+
+// ---- AC1: the owner the ticket's own text names ----
+{
+  const desc = [
+    'h2. Problem', 'The empty state is blank, and the layout breaks on mobile.', '',
+    '*Copy owner:* Mira Chen', 'Designer: Joni Park', 'Owner: Sadegh Ops',
+    'Key rotation belongs to Priya Natarajan.', 'The ticket gives the new wording to Mira Chen.',
+    '{code}Owner: Not Real{code}', 'Assigned to the team.', `Reviewer: ${ME}`,
+  ].join('\n');
+  t('namedOwners reads labelled lines and running text, with the kind of step each is for', namedOwners(desc), [
+    { who: 'Mira Chen', hint: 'product-owner' }, { who: 'Joni Park', hint: 'designer' }, { who: 'Sadegh Ops', hint: null }, { who: ME, hint: 'code-reviewer' },
+    { who: 'Priya Natarajan', hint: 'infra-owner' }, { who: 'Mira Chen', hint: 'product-owner' }]);
+  t('AC1 a copy step: the copy owner', ticketOwner(desc, 'product-owner', { me: ME }), { role: TICKET_ROLE, label: 'owner the ticket names', name: 'Mira Chen', ticket: true });
+  t('AC1 a design step: the designer the ticket names', ticketOwner(desc, 'designer', { me: ME })?.name, 'Joni Park');
+  t('AC1 a review step named only for the person falls to the plain owner line', ticketOwner(desc, 'code-reviewer', { me: ME })?.name, 'Sadegh Ops');
+  t('AC1 two different owners for one kind of step name no one', ticketOwner('Copy owner: Mira Chen\nWording owner: Ben Lavender', 'product-owner', { me: ME }), null);
+  t('AC1 a Jira mention carries its account', ticketOwner('Design sign-off by: [~accountid:557058:x-1]', 'designer', { me: ME }), { role: TICKET_ROLE, label: 'owner the ticket names', name: '[~accountid:557058:x-1]', ticket: true, account: '557058:x-1' });
+  t('AC5 the person, named by first name, is never the owner', ticketOwner('Owner: Avaneesh', 'designer', { me: ME }), null);
+  t('ticket-owner is a role needs_role may name', stepRole({ needsRole: 'ticket-owner', text: 'x', people: PEOPLE, me: ME }), TICKET_ROLE);
+  t('ownerFor: the ticket\'s owner, else the §4 People row, never past a row naming the person', [ownerFor('product-owner', 'Copy owner: Mira Chen', PEOPLE, { me: ME })?.name, ownerFor('product-owner', '', PEOPLE, { me: ME })?.name,
+    ownerFor('product-owner', 'Copy owner: Mira Chen', { 'product-owner': 'you' }, { me: ME }), ownerFor(TICKET_ROLE, '', PEOPLE, { me: ME })], ['Mira Chen', 'Ben Lavender', null, null]);
+  t('the ticket\'s text is its description', readTicketText('SV-1', jira({ get: { status: 0, stdout: JSON.stringify({ fields: { description: 'Owner: Mira Chen' } }) } }).run), { text: 'Owner: Mira Chen' });
+  t('and a read Jira refused says why', readTicketText('SV-1', jira({ get: { status: 1, stderr: 'HTTP 404' } }).run), { why: 'desk-jira get SV-1: HTTP 404' });
+  t('the comment to a ticket-named owner', routeBody({ key: 'SV-1', owner: ticketOwner('Owner: Mira Chen', 'designer'), ask: 'Which layout?', person: ME }).split('\n\n').slice(0, 2),
+    ['Mira Chen, desk needs one step on SV-1 that the ticket gives to you: Which layout?', `${ME} cannot take it: the ticket names Mira Chen as the owner of this step.`]);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

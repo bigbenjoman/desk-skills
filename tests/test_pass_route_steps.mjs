@@ -16,7 +16,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const parked = (key, question, park = {}, fields = {}) => ({ key, state: 'parked', lane: 'A', park: { question, since: '2026-12-08T10:00:00.000Z', ...park }, ...fields });
 const snap = (tickets, more = {}) => ({ tickets, onJira: true, trackerKeys: new Set(Object.keys(tickets)), perm: 'yes', people: PEOPLE, me: 'Avaneesh Ramasubban', needsRole: {}, passAt: PASS_AT, dry: false, ...more });
 
-const READS = { assignee: { mine: true }, 'resolve-user': { id: 'acc-joni' }, route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
+const READS = { assignee: { mine: true }, 'ticket-text': { text: '' }, 'resolve-user': { id: 'acc-joni' }, route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
 const WRITES = ['set', 'report', 'record-answer'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -33,7 +33,7 @@ const field = (as, name) => { const f = sets(as).find((x) => x.startsWith(`${nam
 // ---- AC1: a step another role takes is routed to that role's person ----
 {
   const as = drive(snap(byKey(parked('SV-1', 'Which layout should the pricing card use? This is a design call.'))));
-  t('AC1 a design step is routed: assignee read, user resolved, then routed', j(types(as).filter((x) => !['set', 'report'].includes(x))), j(['assignee', 'resolve-user', 'route']));
+  t('AC1 a design step is routed: assignee read, ticket text read, user resolved, then routed', j(types(as).filter((x) => !['set', 'report'].includes(x))), j(['assignee', 'ticket-text', 'resolve-user', 'route']));
   const route = as.find((a) => a.type === 'route');
   t('AC1 to the Designer\'s Jira account', route.account, 'acc-joni');
   t('AC1 its comment holds the exact ask', route.body.includes('Which layout should the pricing card use? This is a design call.'), true);
@@ -75,6 +75,34 @@ const field = (as, name) => { const f = sets(as).find((x) => x.startsWith(`${nam
   t('and records it posted', j([field(next, 'park.routed')?.uncommented, field(next, 'park.routed')?.body, field(next, 'park.routed')?.to]), j([undefined, undefined, 'Joni Park']));
   const still = drive(snap(byKey(parked('SV-7', 'A design call: which layout?', { routed: r }))), { route: { assigned: true, why: 'HTTP 500' } });
   t('a comment still failing is tried again next pass, with no answer read', j(types(still)), j(['route', 'report']));
+}
+
+// ---- AC1: a named owner in the ticket text takes the step ----
+{
+  const desc = 'h2. Problem\nThe empty state says nothing.\n\nCopy owner: Mira Chen\nDesigner: Joni Park';
+  const as = drive(snap(byKey(parked('SV-40', 'The fix is new copy for the empty state: what should it say?'))), { 'ticket-text': { text: desc }, 'resolve-user': (a) => ({ id: `acc:${a.name}` }) });
+  const r = field(as, 'park.routed');
+  t('AC1 the owner the ticket names for a copy step takes it, not the §4 People product owner', j([r?.to, r?.role, r?.account]), j(['Mira Chen', 'ticket-owner', 'acc:Mira Chen']));
+  const route = as.find((a) => a.type === 'route');
+  t('AC1 its comment says the ticket gives it to them', [route.body.startsWith('Mira Chen, desk needs one step on SV-40 that the ticket gives to you:'), route.body.includes('the ticket names Mira Chen as the owner of this step')].join(), 'true,true');
+}
+{
+  const as = drive(snap(byKey(parked('SV-41', 'Which layout should the card use? A design call.'))), { 'ticket-text': { text: 'The fix is new copy, which the ticket gives to Mira Chen.' } });
+  t('AC1 an owner named for another kind of step leaves the role\'s §4 People person', field(as, 'park.routed')?.to, 'Joni Park');
+}
+{
+  const as = drive(snap(byKey(parked('SV-42', 'Who signs off the refund flow?')), { needsRole: { 'SV-42': 'ticket-owner' } }), { 'ticket-text': { text: 'Owned by [~accountid:557058:abc-1]' } });
+  t('AC1 needs_role ticket-owner and a Jira mention: routed to that account with no user search', j([types(as).includes('resolve-user'), field(as, 'park.routed')?.account]), j([false, '557058:abc-1']));
+  const none = drive(snap(byKey(parked('SV-43', 'Who signs off the refund flow?')), { needsRole: { 'SV-43': 'ticket-owner' } }));
+  t('AC1 needs_role ticket-owner where the ticket names no one routes nothing', j(types(none)), j(['assignee', 'ticket-text']));
+}
+{
+  const as = drive(snap(byKey(parked('SV-44', 'A design call: which layout?'))), { 'ticket-text': { why: 'desk-jira get SV-44: HTTP 502' } });
+  t('AC1 ticket text not read routes nothing, and says so', j([types(as).includes('route'), lines(as)]), j([false, ['SV-44: its step is for Joni Park (Designer), but its text could not be read for an owner it names (desk-jira get SV-44: HTTP 502): left parked, read again next pass']]));
+}
+{
+  const as = drive(snap(byKey(parked('SV-45', 'Which wording? A product call.')), { people: { ...PEOPLE, 'product-owner': 'you' } }), { 'ticket-text': { text: 'Copy owner: Mira Chen' } });
+  t('AC5 a role whose row is the person stays theirs, whoever the ticket names', j(as), '[]');
 }
 
 // ---- AC2: a routed park waits on them, not on the person ----
@@ -153,7 +181,7 @@ const onPr = (key, fields = {}) => ({ key, state: 'done', lane: 'A', result: { p
 const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]), ...more });
 {
   const as = drive(gapSnap(onPr('SV-20')), { gaps: { gaps: [DESIGN_GAP] } });
-  t('AC1 a review gap that is a design call: gaps read, assignee read, user resolved, then routed', j(types(as).filter((x) => !['set', 'report'].includes(x))), j(['gaps', 'assignee', 'resolve-user', 'route']));
+  t('AC1 a review gap that is a design call: gaps read, assignee read, ticket text read, user resolved, then routed', j(types(as).filter((x) => !['set', 'report'].includes(x))), j(['gaps', 'assignee', 'ticket-text', 'resolve-user', 'route']));
   const route = as.find((a) => a.type === 'route');
   t('AC1 its comment quotes the gap and names the PR', [route.body.includes(DESIGN_GAP), route.body.includes('PR #77')].join(), 'true,true');
   const g = field(as, 'gap_step');
@@ -173,6 +201,10 @@ const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]),
 {
   const as = drive(gapSnap(onPr('SV-25'), { perm: 'no' }), { gaps: { gaps: [COPY_GAP] }, 'resolve-user': (a) => ({ id: `acc:${a.name}` }) });
   t('AC4 at no the PR\'s gaps stay the person\'s, naming who could take them', j(field(as, 'gap_step')), j({ pr: 77, could_do: { to: 'Ben Lavender', role: 'product-owner' } }));
+}
+{
+  const as = drive(gapSnap(onPr('SV-46')), { gaps: { gaps: [COPY_GAP] }, 'ticket-text': { text: 'Wording owner: Mira Chen' }, 'resolve-user': (a) => ({ id: `acc:${a.name}` }) });
+  t('AC1 a review gap goes to the owner the ticket names too', field(as, 'gap_step')?.routed?.to, 'Mira Chen');
 }
 {
   const ROUTED_GAP = { to: 'Joni Park', role: 'designer', account: 'acc-joni', at: PASS_AT, ask: DESIGN_GAP };

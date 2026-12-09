@@ -16,6 +16,8 @@
 //
 // A generator run by runSteps. Its actions, beside the shared `set` and `report`:
 //   assignee {key}                       -> {mine} whether the ticket is the person's in Jira, or {why}
+//   ticket-text {key}                    -> {text} the ticket's description, read for an owner it names
+//                                           for the step (route-step.mjs ticketOwner), or {why}
 //   resolve-user {name}                  -> {id} the one Jira user named so, or {why}
 //   route {key, account, body}           -> {ok} once assigned to account and commented, {assigned, why}
 //                                           assigned with the comment owed (posted next pass), or {why}
@@ -27,7 +29,7 @@
 //   gaps-fix {key, answer}               -> {ok, out} once the gaps call is set as its fix and requeued
 import { isHeld, spinePark, leftPark, planPark, needsSession } from '../batch-state.mjs';
 import { set, say } from './shared.mjs';
-import { stepOwner, routeStep, settleStep, settledRoute, ROLES } from '../route-step.mjs';
+import { stepRole, ownerOf, ownerFor, rowIsPerson, routeStep, settleStep, settledRoute, roleLabel } from '../route-step.mjs';
 
 // A park this step may act on: the worker's own park, on a tracker ticket, that no session, gate or
 // gated write has, and no hold or batch-level park stands behind.
@@ -53,8 +55,8 @@ export function* decideRouteSteps(s) {
       if (t.park.routed) { if (!t.park.routed.answered) yield* settleRouted(t, s, 'park', t.park.routed); continue; }
       // Asked once, or named once: never again for the same park.
       if (t.park.route || t.park.could_do) continue;
-      const owner = stepOwner({ needsRole: s.needsRole?.[t.key], text: t.park.question, people: s.people, me: s.me });
-      if (owner) yield* routeOne(t, s, 'park', owner, String(t.park.question ?? ''));
+      const role = stepRole({ needsRole: s.needsRole?.[t.key], text: t.park.question, people: s.people, me: s.me });
+      if (role && !rowIsPerson(role, s.people, { me: s.me })) yield* routeOne(t, s, 'park', role, String(t.park.question ?? ''));
       continue;
     }
     if (!gapRoutable(t, s)) continue;
@@ -66,20 +68,28 @@ export function* decideRouteSteps(s) {
     if (r?.why) { yield say(t.key, 'clears', `${t.key}: PR #${t.result.pr} is held on review gaps, but they could not be read (${r.why}): read again next pass`); continue; }
     const gaps = r?.gaps ?? [];
     // Each gap's owner: a gap the person settles, or two roles between them, leaves them all the person's.
-    const owners = gaps.map((text) => stepOwner({ text, people: s.people, me: s.me }));
-    if (!owners.length || owners.some((o) => !o) || new Set(owners.map((o) => o.role)).size !== 1) continue;
+    const roles = gaps.map((text) => stepRole({ text, people: s.people, me: s.me }));
+    if (!roles.length || roles.some((r) => !r || rowIsPerson(r, s.people, { me: s.me })) || new Set(roles).size !== 1) continue;
     const ask = `PR #${t.result.pr}'s review leaves ${gaps.length === 1 ? 'a requirement gap' : `${gaps.length} requirement gaps`} only a person's call settles: ${gaps.join('; ')}`;
-    yield* routeOne(t, s, 'gaps', owners[0], ask);
+    yield* routeOne(t, s, 'gaps', roles[0], ask);
   }
 }
 
-// Routing one park's or PR's step to `owner` with `ask`, as §3 jira-route allows.
-function* routeOne(t, s, kind, owner, ask) {
-  const who = `${owner.name} (${owner.label})`;
+// Routing one park's or PR's step of `role` with `ask`, as §3 jira-route allows: to the owner the
+// ticket's own text names for it, else to the role's §4 People person.
+function* routeOne(t, s, kind, role, ask) {
+  const row = ownerOf(role, s.people, { me: s.me });
+  const rowWho = row ? `${row.name} (${row.label})` : `someone other than you (${roleLabel(role)})`;
   const what = kind === 'park' ? 'its step' : `its review gaps on PR #${t.result.pr}`;
+  const stay = kind === 'park' ? 'parked' : 'with you';
   const a = yield { type: 'assignee', key: t.key };
-  if (a?.why) { yield say(t.key, 'clears', `${t.key}: ${what} ${kind === 'park' ? 'is' : 'are'} for ${who}, but its assignee could not be read (${a.why}): left ${kind === 'park' ? 'parked' : 'with you'}, read again next pass`); return; }
+  if (a?.why) { yield say(t.key, 'clears', `${t.key}: ${what} ${kind === 'park' ? 'is' : 'are'} for ${rowWho}, but its assignee could not be read (${a.why}): left ${stay}, read again next pass`); return; }
   if (!a?.mine) return;
+  const tx = yield { type: 'ticket-text', key: t.key };
+  if (tx?.why) { yield say(t.key, 'clears', `${t.key}: ${what} ${kind === 'park' ? 'is' : 'are'} for ${rowWho}, but its text could not be read for an owner it names (${tx.why}): left ${stay}, read again next pass`); return; }
+  const owner = ownerFor(role, tx?.text, s.people, { me: s.me });
+  if (!owner) return;
+  const who = `${owner.name} (${owner.label})`;
   const dry = s.dry ? ' (dry run)' : '';
   const left = kind === 'park' ? 'left parked for you' : 'left with you';
   const o = yield* routeStep({ key: t.key, owner, ask, perm: s.perm, me: s.me, dry: s.dry });
@@ -113,7 +123,7 @@ function* settleRouted(t, s, kind, routed) {
   const r = yield* settleStep({ key: t.key, routed, dry: s.dry });
   const h = r.commented ? settledRoute(routed) : routed;
   if (r.commented) yield keep(t, kind, 'routed', h);
-  const label = ROLES[h.role] ?? h.role;
+  const label = roleLabel(h.role);
   if (r.kind === 'uncommented') { yield say(t.key, 'clears', `${t.key}: assigned to ${h.to}, but its comment is still not posted (${r.why}): tried again next pass`); return; }
   if (r.kind === 'unread') { yield say(t.key, 'clears', `${t.key}: routed to ${h.to}, but its comments could not be read (${r.why}): still waiting on them`); return; }
   if (r.kind === 'waiting') return;

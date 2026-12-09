@@ -85,8 +85,11 @@ cleared put-offs").
   `code-reviewer`), as `{"question": "<the exact ask>", "needs_role": "designer"}`, or `you` for a
   step the person takes themselves (an answer, an approval, a run on their machine). New copy is the
   product owner's, a design call the designer's, live access or credentials the infra and security
-  owner's, a review account's run the code reviewer's. With none, the pass reads the role from the
-  question's words or a §4 People name in it. Under §3 `jira-route` the pass then routes the ticket
+  owner's, a review account's run the code reviewer's; `ticket-owner` for a step the ticket's own
+  text gives to a named person. With none, the pass reads the role from the question's words or a §4
+  People name in it. Where the ticket's text names an owner for that kind of step ("Copy owner: Joni
+  Park", "the ticket gives the copy to Joni Park", a Jira mention), that person takes it, found with
+  the Jira user search; else the role's §4 People person. Under §3 `jira-route` the pass then routes the ticket
   to that person in Jira with the question as the ask (`route-step.mjs`), so it waits on them, not on
   the user, and comes back with their answer recorded. Write the question as the ask itself.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored

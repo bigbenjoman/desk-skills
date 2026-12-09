@@ -767,7 +767,7 @@ import {
   outsideStepOf,
 } from './pass/parks.mjs';
 import { decideRouteSteps } from './pass/route-steps.mjs';
-import { answerDecision, assignBack, peopleRows, personName, readAnswer, resolveAccount, routeIdle, routeTicket } from './route-step.mjs';
+import { answerDecision, assignBack, peopleRows, personName, readAnswer, readTicketText, resolveAccount, routeIdle, routeTicket } from './route-step.mjs';
 import { assignedToPerson } from './own-ticket.mjs';
 import {
   decidePrStatus,
@@ -3391,6 +3391,7 @@ if (onJira) {
     handlers: {
       ...PHASE_HANDLERS,
       assignee: (a) => assignedToPerson(a.key),
+      'ticket-text': (a) => readTicketText(a.key),
       'resolve-user': (a) => resolveAccount(a.name),
       route: (a) => routeTicket(a.key, a.account, a.body),
       answer: (a) => readAnswer(a.key, a.routed),

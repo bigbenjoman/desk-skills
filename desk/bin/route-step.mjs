@@ -13,7 +13,9 @@
 // Which role a step needs: the role its worker named in the park file (`needs_role`), else a person of
 // §4 People the park text names, else the role its words read as (ROLE_WORDS). A step the person takes
 // themselves (an answer, an approval, a sign-in or a run on their machine) needs no one else, and neither
-// does a role whose row is `none`, unset or the person.
+// does a role whose row is the person. Who takes it: the owner the ticket's own text names for a step of
+// that kind (ticketOwner: "Copy owner: Joni Park", "the ticket gives the copy to Joni Park", a Jira
+// mention), resolved with the Jira user search, else that role's §4 People row.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +38,9 @@ const ROLE_WHY = Object.freeze({
 });
 // The worker's word for a step the person takes themselves.
 export const PERSON_ROLE = 'you';
+// The worker's word for a step the owner the ticket's own text names takes, whatever kind it is.
+export const TICKET_ROLE = 'ticket-owner';
+const TICKET_LABEL = 'owner the ticket names';
 
 // A step the person takes themselves: their answer, approval or sign-off, a sign-in, or a run on their own
 // machine. Never routed, whatever else its words name.
@@ -63,7 +68,7 @@ const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function stepRole({ needsRole = null, text = '', people = {}, me = null } = {}) {
   const n = String(needsRole ?? '').trim().toLowerCase();
   if (n === PERSON_ROLE) return null;
-  if (Object.hasOwn(ROLES, n)) return n;
+  if (Object.hasOwn(ROLES, n) || n === TICKET_ROLE) return n;
   const q = String(text ?? '');
   if (PERSON_STEP.test(q)) return null;
   for (const id of Object.keys(ROLES)) {
@@ -84,11 +89,85 @@ export function ownerOf(role, people = {}, { me = null } = {}) {
   return { role: id, label: ROLES[id], name: nameOf(row) || String(row).trim() };
 }
 
-// The step's owner, or null where it stays the person's: stepRole, then ownerOf.
+// The step's owner by §4 People alone, or null where it stays the person's: stepRole, then ownerOf.
 export function stepOwner({ needsRole = null, text = '', people = {}, me = null } = {}) {
   const role = stepRole({ needsRole, text, people, me });
   return role ? ownerOf(role, people, { me }) : null;
 }
+
+// A step of `role` the person takes themselves because its §4 People row names them: never routed, even
+// where the ticket names someone else.
+export function rowIsPerson(role, people = {}, { me = null } = {}) {
+  if (!Object.hasOwn(ROLES, role)) return false;
+  const id = role === 'designer' && unsetRow(people.designer) ? 'product-owner' : role;
+  return isPerson(people[id], me);
+}
+
+// ---- the owner the ticket's own text names ------------------------------------------------------------
+// The kind of step a phrase naming an owner is about, by the words before it on its line or sentence.
+const OWNER_HINTS = [
+  ['code-reviewer', /\b(?:code review(?:er)?|reviewer|review account)\b/i],
+  ['designer', /\b(?:design(?:er|s)?|visual|figma|mock-?ups?|layout|ux|ui)\b/i],
+  ['infra-owner', /\b(?:infra(?:structure)?|security|access|credentials?|secrets?|keys?|stripe|clerk|aws|iam|dns|ops|template)\b/i],
+  ['product-owner', /\b(?:copy|wording|words|text|product|content|pricing|catalog(?:ue)?|business)\b/i],
+];
+const WHO = "(\\[~accountid:[A-Za-z0-9:-]+\\]|\\p{Lu}[\\p{L}'’-]*(?:[ \\t]+\\p{Lu}[\\p{L}'’-]*){0,2})";
+// "Owner: X", "Copy owner: X", "Designer: X", "Signed off by: X": a labelled line.
+const OWNER_LABEL = new RegExp(`^[\\s*_#>|-]*(?:h\\d\\.\\s*)?([\\p{L} &/'’-]{0,40}?\\b(?:owner|owners|owned by|designer|reviewer|decided by|sign-?off by|signed off by|assignee))[\\s*_]*[:=—–-][\\s*_]*${WHO}`, 'gimu');
+// "owned by X", "the ticket gives the copy to X", "assigned to X", "belongs to X": in running text.
+const OWNER_INLINE = new RegExp(`\\b(?:owned by|owner is|belongs to|(?:give|gives|given|giving|hand|hands|handed|assign|assigns|assigned|goes|go|left|leaves)\\s+(?:(?:it|this|that|them|these|those|the\\s+[\\p{L} -]{1,30}?)\\s+)?to)\\s+${WHO}`, 'giu');
+// A first word no person's name starts with.
+const NOT_A_NAME = /^(?:the|this|that|it|them|me|you|us|we|they|desk|jira|github|claude|production|staging|main|none|tbd|todo|no|n\/a)\b/i;
+const MENTION = /^\[~accountid:([A-Za-z0-9:-]+)\]$/;
+
+// Every owner ticket text `text` names: [{who, hint}], `who` a name or a Jira mention, `hint` the role
+// id the words before it read as (null where none). Text inside {code} or {noformat} is not read.
+export function namedOwners(text) {
+  const body = String(text ?? '').replace(/\{(code|noformat)[^}]*\}[\s\S]*?\{\1\}/g, ' ');
+  const out = [];
+  const add = (who, before) => {
+    // A name is its capitalised words (the patterns match without case, so they may run on past it).
+    const words = [];
+    for (const x of String(who).trim().split(/[ \t]+/)) { if (!/^(?:\[~|\p{Lu})/u.test(x)) break; words.push(x); }
+    const w = words.join(' ').replace(/['’-]+$/, '');
+    if (!w || NOT_A_NAME.test(w)) return;
+    const clause = String(before).split(/[.!?;\n]\s/).pop();
+    out.push({ who: w, hint: OWNER_HINTS.find(([, re]) => re.test(clause))?.[0] ?? null });
+  };
+  for (const m of body.matchAll(OWNER_LABEL)) add(m[2], m[1]);
+  for (const m of body.matchAll(OWNER_INLINE)) {
+    const lineStart = body.lastIndexOf('\n', m.index) + 1;
+    add(m[1], body.slice(lineStart, m.index + m[0].length - m[1].length));
+  }
+  return out;
+}
+
+// The owner ticket text `text` names for a step of `role`, other than the person: {role: TICKET_ROLE,
+// label, name, ticket: true, account?} (`account` where the ticket names them by a Jira mention), or null where it
+// names none, or several different people for that kind of step. One named for that kind of step is
+// taken first, else one named with no kind; a TICKET_ROLE step takes any one owner it names.
+export function ticketOwner(text, role, { me = null } = {}) {
+  const first = String(me ?? '').trim().toLowerCase().split(/\s+/)[0];
+  const named = namedOwners(text).filter((o) => !isPerson(o.who, me) && !(first && o.who.toLowerCase() === first));
+  const pick = (xs) => [...new Map(xs.map((o) => [o.who.toLowerCase(), o])).values()];
+  const kinds = role === TICKET_ROLE ? [named] : [named.filter((o) => o.hint === role), named.filter((o) => !o.hint)];
+  for (const k of kinds) {
+    const one = pick(k);
+    if (one.length > 1) return null;
+    if (one.length === 1) {
+      const acc = MENTION.exec(one[0].who)?.[1];
+      return { role: TICKET_ROLE, label: TICKET_LABEL, name: one[0].who, ticket: true, ...(acc ? { account: acc } : {}) };
+    }
+  }
+  return null;
+}
+
+// The step's owner: the one the ticket's text names (ticketOwner), else its §4 People row's (ownerOf).
+// null where it stays the person's.
+export const ownerFor = (role, ticketText, people = {}, { me = null } = {}) => (!role || rowIsPerson(role, people, { me }) ? null
+  : ticketOwner(ticketText, role, { me }) ?? ownerOf(role, people, { me }));
+// The label a routed step's role is said with.
+export const roleLabel = (role) => ROLES[role] ?? (role === TICKET_ROLE ? TICKET_LABEL : role);
 
 // The marker a routing comment ends with, so a second pass never posts it twice.
 export const routeMarker = (key) => `(${key}/desk-route)`;
@@ -96,8 +175,9 @@ const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // The routing comment: the exact ask, why the person cannot take it, what desk does once it is answered.
 export function routeBody({ key, owner, ask, person = 'the assignee' }) {
   return [
-    `${owner.name}, desk needs one step on ${key} that config gives to you as ${owner.label}: ${oneLine(ask)}`,
-    `${person} cannot take it: ${ROLE_WHY[owner.role] ?? `config §4 People gives it to the ${owner.label}`}.`,
+    owner.ticket ? `${owner.name}, desk needs one step on ${key} that the ticket gives to you: ${oneLine(ask)}`
+      : `${owner.name}, desk needs one step on ${key} that config gives to you as ${owner.label}: ${oneLine(ask)}`,
+    `${person} cannot take it: ${owner.ticket ? `the ticket names ${owner.name} as the owner of this step` : ROLE_WHY[owner.role] ?? `config §4 People gives it to the ${owner.label}`}.`,
     `Answer with a comment on this ticket. Desk then records your answer in the ticket's Decisions, assigns ${key} back to ${person} and carries on with it, with no step from ${person}.`,
     routeMarker(key),
   ].join('\n\n');
@@ -140,6 +220,14 @@ export function resolveAccount(name, run = jira) {
   const pick = exact.length ? exact : users;
   if (pick.length === 1) return { id: pick[0].id };
   return { why: pick.length ? `${pick.length} Jira users match "${name}" (${pick.map((u) => u.name).join(', ')})` : `no Jira user matches "${name}"` };
+}
+
+// Ticket `key`'s own text, its description as Jira keeps it (wiki markup, mentions as [~accountid:…]):
+// {text} or {why}.
+export function readTicketText(key, run = jira) {
+  const r = run(['get', key, '--json']);
+  if (r.status !== 0) return { why: `desk-jira get ${key}: ${lastLine(r)}` };
+  try { const d = JSON.parse(r.stdout)?.fields?.description; return { text: typeof d === 'string' ? d : '' }; } catch (e) { return { why: `desk-jira get ${key} --json printed no JSON (${e.message})` }; }
 }
 
 // Ticket `key`'s Jira comments: {comments} or {why}.
@@ -191,7 +279,7 @@ export const routeRecommendation = (key, who, body) => `Recommended: route it to
 // {kind: 'routed', account, uncommented?, body?} or {kind: 'failed', why}.
 export function* routeStep({ key, owner, ask, perm, me = null, dry = false }) {
   if (perm !== 'yes' && perm !== 'ask') return { kind: 'could_do', why: null };
-  const acc = yield { type: 'resolve-user', name: owner.name };
+  const acc = owner.account ? { id: owner.account } : yield { type: 'resolve-user', name: owner.name };
   if (!acc?.id) return { kind: 'could_do', why: acc?.why ?? 'the Jira user search gave no answer' };
   if (dry) return { kind: 'dry' };
   const body = routeBody({ key, owner, ask, person: me ?? 'the assignee' });
@@ -248,14 +336,19 @@ export const routedWaiting = (state) => Object.entries(readRouted(state)).filter
 const DECISION_WORD = /"(?:decide|decision|whether|policy|should we|adopt(?:ion)?)"/i;
 // The owner of a left-out ticket's step: its summary's role, else the kind of word that left it out. null
 // for a summary that reads as the person's own step.
-export function idleOwner({ summary = '', why = '' }, people = {}, { me = null } = {}) {
+export function idleRole({ summary = '', why = '' }, people = {}, { me = null } = {}) {
   if (PERSON_STEP.test(String(summary ?? ''))) return null;
-  const role = stepRole({ text: summary, people, me }) ?? (DECISION_WORD.test(why) ? 'product-owner' : 'infra-owner');
-  return ownerOf(role, people, { me });
+  return stepRole({ text: summary, people, me }) ?? (DECISION_WORD.test(why) ? 'product-owner' : 'infra-owner');
+}
+// Its owner by §4 People alone (idleRole, then ownerOf).
+export function idleOwner(l, people = {}, { me = null } = {}) {
+  const role = idleRole(l, people, { me });
+  return role ? ownerOf(role, people, { me }) : null;
 }
 
 // The default reads and writes routeIdle makes.
 const IDLE_IO = {
+  text: (key) => readTicketText(key),
   comments: (key) => readComments(key),
   assignBack: (key) => assignBack(key),
   resolve: (name) => resolveAccount(name),
@@ -286,14 +379,19 @@ export function routeIdle({ state, left, perm, people, me = null, dry = false, n
     else if (s.kind === 'dry') out.push(`${key}: ${h.to} answered: would assign it back to you (dry run)`);
     else if (s.kind === 'not-back') out.push(`${key}: ${h.to} answered, but it was not assigned back to you (${s.why}): tried again next pass`);
     else if (s.kind === 'back') {
-      x.record(key, s.answer, `${h.to} (${ROLES[h.role] ?? h.role})`);
+      x.record(key, s.answer, `${h.to} (${roleLabel(h.role)})`);
       keep(key, { ...done, answered: s.answer.at });
       out.push(`${key}: ${h.to} answered on the ticket: assigned back to you with the answer in its Decisions, and offered to admit again`);
     }
   }
   for (const l of left) {
     if (reg[l.key]) continue;
-    const owner = idleOwner(l, people, { me });
+    const role = idleRole(l, people, { me });
+    if (!role || rowIsPerson(role, people, { me })) continue;
+    // The owner the ticket's own text names for the step goes first, then the role's §4 People row.
+    const tx = x.text(l.key);
+    if (tx?.why) { out.push(`${l.key}: left out as outside work, but its text could not be read for who owns it (${tx.why}): read again next pass`); continue; }
+    const owner = ownerFor(role, tx?.text, people, { me });
     if (!owner) continue;
     const who = `${owner.name} (${owner.label})`;
     const ask = `the ticket "${oneLine(l.summary)}" reads as ${l.why}, which is yours to take or settle: take it, or answer here with what the work needs`;
@@ -339,7 +437,7 @@ function routeRecorded(key, route, record) {
   const unkept = record(new Date().toISOString(), r.assigned ? r.why : null);
   if (unkept) { console.error(`${key}: routed to ${route.to} in Jira, but not recorded (${unkept}): the next pass finds it assigned away`); return 11; }
   const how = r.assigned ? `, but its comment was not posted (${r.why}): the next pass posts it` : ' with the comment shown';
-  console.log(`${key}: routed to ${route.to} (${ROLES[route.role] ?? route.role})${how}; it waits on them, and comes back to you once they answer on the ticket`);
+  console.log(`${key}: routed to ${route.to} (${roleLabel(route.role)})${how}; it waits on them, and comes back to you once they answer on the ticket`);
   return 0;
 }
 const owed = (uncommented, body) => (uncommented ? { uncommented, body } : {});

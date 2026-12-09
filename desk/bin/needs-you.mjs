@@ -238,7 +238,7 @@ import {
   triagePark as parkedAtTriage,
   unpromotedHolds,
 } from './batch-state.mjs';
-import { ROLES as PEOPLE_ROLES, isPerson as rowIsPerson, nameOf, routeRecommendation, routedWaiting } from './route-step.mjs';
+import { roleLabel, isPerson as rowIsPerson, nameOf, routeRecommendation, routedWaiting } from './route-step.mjs';
 import {
   batchHolding,
   copiesElsewhere,
@@ -2699,7 +2699,7 @@ const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap(
   ...Object.values(r.q.tickets ?? {}).filter(routedOpen).map((t) => ({ key: t.key, h: routedOpen(t) })),
   ...(r.batch == null ? routedWaiting(r.stateDir).filter((x) => !r.q.tickets?.[x.key]).map((x) => ({ key: x.key, h: x })) : []),
 ].map(({ key, h }) => {
-  const role = PEOPLE_ROLES[h.role] ?? h.role ?? 'another person';
+  const role = h.role ? roleLabel(h.role) : 'another person';
   return { r, dir: r.stateDir, t: { key: `${ROUTED}${key}` }, item: { kind: 'routed', repoLevel: true, ticket: key, fyi: true,
     need: `${key} waits on ${h.to} (${role}) since ${Number.isNaN(Date.parse(h.at)) ? 'an unrecorded time' : utc(h.at)}: desk routed it to them in Jira with the ask "${one(h.ask)}". It comes back to you, with their answer recorded, once they answer on the ticket`,
     actions: [['done', 'once they have answered, the next pass brings it back; done records nothing'], ['not-now']],
@@ -2713,9 +2713,9 @@ function routeNote(t) {
   const g = t.state === 'done' && t.gap_step && t.result?.pr != null && Number(t.gap_step.pr) === Number(t.result.pr) ? t.gap_step : null;
   const at = t.state === 'done' ? g : t.park;
   const c = at?.could_do;
-  if (c?.to) return `${c.to} (${PEOPLE_ROLES[c.role] ?? c.role}) could take this step${c.why ? `, but desk could not route it: ${one(c.why)}` : `; desk did not route it, since config §3 jira-route is not yes`}.`;
+  if (c?.to) return `${c.to} (${roleLabel(c.role)}) could take this step${c.why ? `, but desk could not route it: ${one(c.why)}` : `; desk did not route it, since config §3 jira-route is not yes`}.`;
   const p = at?.route;
-  if (p?.to) return routeRecommendation(t.key, `${p.to} (${PEOPLE_ROLES[p.role] ?? p.role})`, p.body);
+  if (p?.to) return routeRecommendation(t.key, `${p.to} (${roleLabel(p.role)})`, p.body);
   return '';
 }
 
