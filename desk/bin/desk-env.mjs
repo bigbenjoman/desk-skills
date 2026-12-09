@@ -47,7 +47,7 @@ import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STAN
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
@@ -1268,6 +1268,25 @@ export function codexReview() {
 // §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
 export function codexRiskyPaths() {
   try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
+}
+
+// §3 opencode-go in a parsed config (this repo's by default), read by parseOpencodeGo (config-schema.mjs):
+// the OpenCode Go models that may be sent repo content. No config at all reads as the row unset.
+//   -> [{ model, region }], [] unset or `no`; throws DeskConfigError on a span it refuses
+function opencodeGoModels(parsed) {
+  const items = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS['opencode-go'])]?.items;
+  return parseOpencodeGo(!items || unset(items[0]) ? [] : items);
+}
+// Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
+// opencode-go row of `parsed`, or null where the row names it.
+export function goModelWhy(model, parsed = parseConfig()) {
+  const name = String(model).replace(/^opencode-go\//, '');
+  let allowed;
+  try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
+  const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;
+  if (!allowed.length) return `${where} names no OpenCode Go model, so no repo content may be sent to OpenCode Go`;
+  if (allowed.some((a) => a.model === name)) return null;
+  return `${where} does not name ${name} (it names ${allowed.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
@@ -2716,8 +2735,8 @@ export function invalidRows(parsed) {
   for (const e of ROWS) {
     let items;
     if (e.kind === 'perm') {
-      const raw = parsed.sections['3']?.byKey[norm(e.label)]?.value;
-      items = unset(raw) ? null : [raw];
+      const row = parsed.sections['3']?.byKey[norm(e.label)];
+      items = unset(row?.value) ? null : readsAsList(e) ? row.items : [row.value];
     } else if (e.kind === 'table') {
       items = tableItemsIn(parsed, e.id);
     } else {
