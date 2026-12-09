@@ -111,7 +111,7 @@ t('only the interactive sessions are listed', rep.sessions.map((x) => x.id).sort
 t('AC1 each request under the skill active when it was made', keys(S.S1.skills), { [UNATTRIBUTED]: 3, 'desk-ticket': 1, 'desk-review': 1 });
 
 // ---- AC2
-t('AC2 each request under its trigger', keys(S.S2.triggers), { 'prompt or command': 2, 'loop: check the queue': 1, monitor: 1, 'background task': 1, 'peer message': 1, compaction: 3 });
+t('AC2 each request under its trigger', keys(S.S2.triggers), { 'prompt or command': 2, monitor: 1, 'background task': 1, 'loop: check the queue': 1, 'peer message': 1, compaction: 3 });
 t('AC2 a typed command is a prompt or command', reqs(S.S1.triggers, 'prompt or command'), 4);
 
 // ---- AC3
