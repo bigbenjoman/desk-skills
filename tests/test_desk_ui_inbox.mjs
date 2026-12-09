@@ -43,10 +43,12 @@ repo('acme__desk-skills', 3800, { 'DS-1': parked('DS-1', 'Use the cached embeddi
 
 // Every file under desk's state, with its last write.
 const STATE = [process.env.DESK_HOME, join(HOME, '.desk-autopilot')];
+// The GitHub budget's own log of a missing figure (gh-budget.mjs, at most once a minute) is telemetry,
+// not a queue, park or answer file.
 const files = () => STATE.flatMap(function walk(d) {
   let es; try { es = readdirSync(d, { withFileTypes: true }); } catch { return []; }
   return es.flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [[join(d, e.name), statSync(join(d, e.name)).mtimeMs]]));
-}).sort();
+}).filter(([f]) => !/[\\/]github[\\/]budget[^\\/]*$/.test(f)).sort();
 
 let probes = 0;
 let gh = { ok: true };
