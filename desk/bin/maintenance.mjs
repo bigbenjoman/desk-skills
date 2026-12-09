@@ -348,24 +348,32 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
 // A shard job cancelled at its timeout-minutes in nightly-macos.yml timed out; tests/test_ci_shards.mjs
 // holds this to the workflow's.
 export const MACOS_SHARD_TIMEOUT_MIN = 40;
-// The shard jobs of a finished macOS run that timed out or failed: [{name, why}]. A job's
-// {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
+// A shard job's name ends ` on <sha>`, the commit it tested (as macosCheck reads it); a run from before
+// the lane picked its commit has none, and tested its head. testedSha: the first such commit, else null.
+const TESTED_SHA = / on ([0-9a-f]{7,40})$/;
+const testedSha = (jobs) => (Array.isArray(jobs) ? jobs : []).map((j) => TESTED_SHA.exec(String(j?.name ?? ''))?.[1]).find(Boolean) ?? null;
+// The shard jobs of a finished macOS run that timed out or failed: [{name, why}], each name without
+// its ` on <sha>`. A job's {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
 export function macosShardFaults(jobs) {
   return (Array.isArray(jobs) ? jobs : []).filter((j) => String(j?.name ?? '').startsWith(MACOS_SHARD)).flatMap((j) => {
     const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
-    if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name: j.name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
-    return j.conclusion === 'failure' ? [{ name: j.name, why: 'failed' }] : [];
+    const name = String(j.name).replace(TESTED_SHA, '');
+    if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
+    return j.conclusion === 'failure' ? [{ name, why: 'failed' }] : [];
   });
 }
 export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`).join(', ')} in run ${f.run} on ${short(f.sha)}`;
 
-// The shards the newest finished run of the macOS lane on a commit in `line` (main's commits after the
-// installed one) timed out or failed: {run, sha, shards} | null | {error}. null when that run passed, or
-// its shards ran without one timing out or failing. A run in which no shard ran is passed over, whatever
-// its conclusion: one cancelled while waiting, or a plan-only run that succeeded by skipping the suite,
-// neither clears nor masks an older run's failed shard. `faults` (release.json's macos_faults) keeps each read run's shards
-// between passes, for the runs still listed (null for one passed over). Where DESK_RELEASE_MACOS_CMD
-// stands in for the lane, DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
+// The shards the newest finished run of the macOS lane that tested a commit in `line` (main's commits
+// after the installed one) timed out or failed: {run, sha, shards} | null | {error}, `sha` the commit
+// its shards tested (their names' ` on <sha>`, else the run's head). null when that run passed, or its
+// shards ran without one timing out or failing. A run that tested the installed commit or an older one
+// is passed over, whatever its head: its failure is not what holds main's newer commits. So is a run in
+// which no shard ran, whatever its conclusion: one cancelled while waiting, or a plan-only run that
+// succeeded by skipping the suite, neither clears nor masks an older run's failed shard. `faults`
+// (release.json's macos_faults) keeps each read run's {sha, shards} between passes, for the runs still
+// listed (null for one passed over). Where DESK_RELEASE_MACOS_CMD stands in for the lane,
+// DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
 const MACOS_FAULT_RUNS = 20;
 function macosFault(dir, line, faults) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
@@ -389,9 +397,14 @@ function macosFault(dir, line, faults) {
       for (const text of [v.out, lastLine(v.out)]) { try { jobs ??= JSON.parse(text); } catch { /* said below */ } }
       if (!v.ok || !Array.isArray(jobs)) return { error: `the jobs of macOS run ${id} could not be read (${said(v)})` };
       const shards = macosShardFaults(jobs);
-      faults[id] = shards.length || jobs.some((j) => j.conclusion === 'success') ? shards : null;
+      faults[id] = shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null;
     }
-    if (faults[id]) return faults[id].length ? { run: id, sha: x.headSha, shards: faults[id] } : null;
+    // A run kept as a bare list of shards is from before the lane picked its commit: it tested its head.
+    const f = Array.isArray(faults[id]) ? { sha: x.headSha, shards: faults[id] } : faults[id];
+    if (!f) continue;
+    const sha = line.has(f.sha) ? f.sha : [...line].find((c) => c.startsWith(f.sha));
+    if (!sha) continue;
+    return f.shards.length ? { run: id, sha, shards: f.shards } : null;
   }
   return null;
 }

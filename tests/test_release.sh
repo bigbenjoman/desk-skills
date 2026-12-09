@@ -451,6 +451,20 @@ printf '{"jobs":[{"name":"macOS shard 1/2","conclusion":"success","startedAt":"2
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.300Z node "$B/maintenance.mjs" step 2>&1)
 check "DS-1429 AC2 only the lane's newest run with shards names one: one whose shards passed since drops the older failure" \
   'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ]'
+# Since DS-1494 a run tests the commit its shard jobs' names end with, not always its head. A newer run
+# on q3 whose shards tested the installed q1 and failed: that failure is not what holds q2 and q3, so it
+# is passed over and the run whose shards passed still stands.
+printf '[{"databaseId":706,"headSha":"%s","conclusion":"failure"},{"databaseId":705,"headSha":"%s","conclusion":"success"}]\n' "$q3" "$q3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","conclusion":"failure","startedAt":"2026-12-09T00:29:46Z","completedAt":"2026-12-09T00:39:11Z"},{"name":"macOS shard 2/2 on %s","conclusion":"success","startedAt":"2026-12-09T00:30:07Z","completedAt":"2026-12-09T01:03:03Z"}]}\n' "$q1" "$q1" > "$T/jobs.706"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.400Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a newer run whose shards tested the installed commit names no shard, whatever its head" \
+  'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ]'
+# One on q3 whose shards tested q2 and failed is named with q2, the commit it tested, not its head.
+printf '[{"databaseId":707,"headSha":"%s","conclusion":"failure"},{"databaseId":706,"headSha":"%s","conclusion":"failure"},{"databaseId":705,"headSha":"%s","conclusion":"success"}]\n' "$q3" "$q3" "$q3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","conclusion":"failure","startedAt":"2026-12-09T06:29:46Z","completedAt":"2026-12-09T06:39:11Z"},{"name":"macOS shard 2/2 on %s","conclusion":"success","startedAt":"2026-12-09T06:30:07Z","completedAt":"2026-12-09T07:03:03Z"}]}\n' "$q2" "$q2" > "$T/jobs.707"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.500Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a shard is named with the commit it tested, not the run's head" \
+  'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 707 on ${q2:0:12}, and it has" <<< "$out" && [ "$(mwait)" = "$q1 707 macOS shard 1/2: failed" ]'
 # main's check holds the release (nothing after the installed commit passed it), so macOS no longer does.
 echo cancelled > "$T/check.state"
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.600Z node "$B/maintenance.mjs" step 2>&1)
