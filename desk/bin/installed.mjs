@@ -286,8 +286,7 @@ function runningDrivers(root) {
 // for the supervisor's driver. An inherited DESK_DEFAULT_BRANCH would have it watch another base. Like the
 // supervisor's, it runs gh through desk's gh wrapper, with the background role (gh-calls.mjs).
 export function driverEnv(env = process.env) {
-  const out = E.otherRepoEnv(env);
-  for (const k of E.PER_REPO_ENV) delete out[k];
+  const out = E.childRepoEnv(null, { env });
   out.PATH = ghCallPath(out.PATH);
   out.DESK_GH_ROLE = 'background';
   return out;
