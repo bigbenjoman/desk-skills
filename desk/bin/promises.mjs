@@ -10,11 +10,12 @@
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
 //   pr        the newest PR in `repo` matching the GitHub search `search`
-//   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion` if given
+//   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
+//             and from `event` where each is given
 //   needs-you the time of the last item in `path` (JSON lines) whose text matches `pattern`
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
-// checkout. A `repo` is `owner/name`,
+// checkout, `<home>` the user's home folder. A `repo` is `owner/name`,
 // `<gh-repo>` (this repo, the default) or `<home-repo>` (desk's home repo, the origin of the checkout
 // desk installs from).
 //
@@ -52,6 +53,12 @@ const PASSING = { ...SUPERVISED, last: [NOT_IDLE] };
 const SUPERVISOR_LOG = '<state>/supervisor.log';
 // Every batch's pass log: the standing batch's, and each named batch's under batches/.
 const BATCH_LOGS = [SUPERVISOR_LOG, '<state>/batches/*/supervisor.log'];
+// Every repo's pass logs on this machine: a step that runs in whichever repo's pass comes first.
+const MACHINE_LOGS = ['<autopilot>/*/supervisor.log', '<autopilot>/*/batches/*/supervisor.log'];
+// An install: install.sh's record step writes this before it restarts what runs.
+const INSTALLED = { kind: 'file', path: '<desk>/installed.json' };
+// A session's loop record, the standing batch's and each named batch's (loop-tick.mjs TICK_FILE).
+const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'];
 
 export const FLOWS = Object.freeze([
   { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
@@ -122,6 +129,37 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
   { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md:38',
     window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
+  // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
+  { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md:120',
+    window: '1h', evidence: { kind: 'file', path: ['<home>/.config/systemd/user/com.desk-skills.supervisor.*.service', '<home>/Library/LaunchAgents/com.desk-skills.supervisor.*.plist'] },
+    trigger: INSTALLED, when: SUPERVISED },
+  // A driver install.sh left mid-loop, or one an install could not restart, is the tick's to move.
+  { id: 'driver-old-code', what: 'a merge driver still on old code after an install is restarted on the new code once it waits between loops', source: 'docs/guide/autopilot.md:123',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^merge driver for .+: restarted on the new code' },
+    trigger: INSTALLED, when: { ...SUPERVISED, last: [['<state>/supervisor.json', 'code.driver.old_code', 'true']] } },
+  // merge-driver.log lines carry only a time of day, so both read as the log's last write: this catches
+  // a driver that met red PRs and never weighed a rerun, the way rerun.sh logs each weighing.
+  { id: 'ci-rerun', what: 'the merge driver reruns a red PR\'s completed runs', source: 'skills/desk-autopilot/SKILL.md:131',
+    window: '1d', evidence: { kind: 'log', path: '<state>/merge-driver.log',
+      pattern: '#\\d+ (red \\+ completed -> rerun|red, cooling down|red, but \\d+ check\\(s\\) still running|".+" still red after \\d+ reruns|red with nothing a rerun could fix|rerun of .* refused|red at \\S+ on .*(no rerun|rerun as usual)|at \\S+ (waits on an approval|reran its state check))' },
+    trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ red at \\S+: ' },
+    when: { ...SUPERVISED, perm: 'ci-rerun', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  { id: 'epic-close-out', what: 'once an epic\'s last child merges, the epic\'s own criteria are checked', source: 'docs/guide/autopilot.md:28',
+    window: '1h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^close-out: ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
+  { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md:48',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED },
+  // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
+  { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md:43',
+    window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
+    trigger: { kind: 'log', path: LOOP_TICKS, pattern: '"told_at":"(?<at>[^"]+)"' } },
+  // The record job fails the run when it cannot record, so a green main push run is one whose job recorded.
+  { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md:162',
+    window: '2d', evidence: { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push', conclusion: 'success' } },
+  { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md:113',
+    window: '1h', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: raised a needs-you item: ' },
+    trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -169,7 +207,7 @@ export function rowErrors(f) {
 function expand(path, dirs) {
   if (Array.isArray(path)) return path.map((p) => expand(p, dirs));
   const fill = (s, key) => s.replace(`<${key}>`, dirs[key] ?? '\0');
-  return ['state', 'desk', 'autopilot', 'checkout'].reduce(fill, path);
+  return ['state', 'desk', 'autopilot', 'checkout', 'home'].reduce(fill, path);
 }
 
 // The files a path names: itself, or with a `*` in any of its parts, each match of that part in its
@@ -251,7 +289,8 @@ function evidenceTime(f, ctx) {
       return { at: prs[0] ? Date.parse(prs[0].createdAt) : null };
     }
     case 'workflow': {
-      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
+      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
+      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
       if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
       const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
       return { at: run ? Date.parse(run.createdAt) : null };
@@ -322,7 +361,7 @@ const broken = (r) => r.state === 'late' || r.state === 'never';
 function evidenceWords(f) {
   const ev = f.evidence;
   if (ev.kind === 'pr') return `a PR matching "${ev.search}"${ev.repo ? ` in ${ev.repo}` : ''}`;
-  if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}run of ${ev.workflow}${ev.repo ? ` in ${ev.repo}` : ''}`;
+  if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
   const paths = [ev.path].flat().join(' or ');
   if (ev.kind === 'file') return paths;
   return `${paths} /${ev.pattern}/`;
@@ -369,7 +408,7 @@ export function liveContext(E) {
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
   const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
   return {
-    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null },
+    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
     row: (id) => quiet(() => E.rowValue(id).value, null),

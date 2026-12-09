@@ -145,12 +145,15 @@ where a supervisor can run (launchd, or a systemd user manager that answers).
 
 Tests prove a code path works, not that it runs on a live computer. The flow registry,
 `FLOWS` in `desk/bin/promises.mjs`, lists each flow these pages and the skills promise happens on
-its own: the supervisor's tick and pass, the merge driver keeping running and merging on green,
-the code record in supervisor.json, notifications, the check-in digest, the release check,
-auto-release and release watch, the maintenance window, graduation, the update notice, the handoff
-file, findings filing, the desk-q audit, the ledger compare, the base sync, a finished batch's
-archive, the requeue after a worker's workflow run, image uploads, undrafting, the WSL reclaim and
-desk-skills' scheduled workflows. Each row names the line that promises it, the evidence it leaves
+its own: the supervisor's tick and pass, the merge driver keeping running, rerunning red runs and
+merging on green, the code record in supervisor.json and a tick moving an old-code driver onto the
+new code, notifications, the check-in digest, the release check, auto-release and an install
+reloading the supervisor agents, the release watch and its rollback on a trip, the maintenance
+window, graduation, the update notice, the handoff file, a fresh worker after a worker's handoff, a
+lost `/loop` re-armed, findings filing, the desk-q audit, the ledger compare, the base sync, an
+epic's close-out, a finished batch's archive, the requeue after a worker's workflow run, image
+uploads, undrafting, the WSL reclaim and desk-skills' scheduled workflows and main's record job.
+Each row names the line that promises it, the evidence it leaves
 (a file, a log line, a PR, a workflow run or a needs-you item) and how often that evidence must
 appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
 upload once a worker captured screenshots) also names that call, and is owed only once it has

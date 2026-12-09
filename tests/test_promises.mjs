@@ -172,4 +172,40 @@ t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
 t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
   'desk promises "t-late" (docs/guide/autopilot.md), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
 
+// AC1 (fix try 2): the eight more flows the review found in the guide and the skill have rows.
+t('AC1 the install reload, old-code driver, rerun, epic close-out, handoff spawn, loop re-arm, record job and release trip flows have rows',
+  ['install-reload', 'driver-old-code', 'ci-rerun', 'epic-close-out', 'handoff-spawn', 'loop-rearm', 'ci-record', 'release-trip'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+const flow = (id) => FLOWS.find((f) => f.id === id);
+const matches = (id, line, part = 'evidence') => new RegExp(flow(id)[part].pattern).test(line);
+// Each pattern matches the line its code writes (the files named), and not a line that is not it.
+t('the old-code restart reads installed.mjs restartDriver\'s line', matches('driver-old-code', 'merge driver for o__r batch EP-1: restarted on the new code (pid 1 -> 2) for DS-1'), true);
+t('the rerun reads rerun.sh\'s weighing lines', ['#12 red + completed -> rerun --failed on run 99', '#12 "tests" still red after 2 reruns at abc — not rerunning again', '#12 red, cooling down (4m left)'].map((l) => matches('ci-rerun', `10:00:00Z ${l}`)), [true, true, true]);
+t('the rerun is called for by merge-driver.sh\'s red line, not its update line', [matches('ci-rerun', '10:00:00Z #12 red at abc123456: tests failed', 'trigger'), matches('ci-rerun', '10:00:00Z #12 red at abc123456 on tests, red on main too', 'trigger')], [true, false]);
+t('the close-out is called for by the last slice\'s gate passing', [matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 2: 3 of 3 children, the last): every acceptance spec', 'trigger'), matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 1: 2 of 3 children): every', 'trigger')], [true, false]);
+t('the handoff spawn reads the pass\'s spawned and advanced lines', [matches('handoff-spawn', 'spawned: DS-1 fresh session from Stage 4b (handed off) port=3101'), matches('handoff-spawn', 'spawned: DS-2 port=3100 | DS-1 fresh session from Stage 7 (handed off) port=3101'), matches('handoff-spawn', 'advanced: DS-1 → 7/9 | DS-1 handed off at the end of Stage 6: queued for a fresh session from Stage 7', 'trigger')], [true, true, true]);
+t('the release trip reads the watch\'s own lines', [matches('release-trip', 'release watch: desk abc -> def tripped: 10 ticket(s)', 'trigger'), matches('release-trip', 'release watch: desk abc -> def clean: 0 ticket(s)', 'trigger'), matches('release-trip', 'release watch: raised a needs-you item: desk release def rolled back')], [true, false, true]);
+t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
+check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
+t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+
+// The loop re-arm and the install reload over scratch evidence.
+const L = join(dirs.state, 'loop-tick.json');
+const loopFlow = [{ ...flow('loop-rearm'), when: undefined }];
+writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z"}');
+t('a lost loop told 3h ago and never re-armed is broken', check(loopFlow, ctx)[0].state, 'never');
+writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z","rearmed_at":"2026-12-09T09:20:00.000Z"}');
+t('a re-armed loop is working, timed by its re-arm', [check(loopFlow, ctx)[0].state, check(loopFlow, ctx)[0].last], ['ok', '2026-12-09T09:20:00.000Z']);
+writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z","why":"no /loop in this session"}');
+utimesSync(L, ...at('2026-12-09T09:30:00Z'));
+t('a session that recorded why it could not re-arm is working', check(loopFlow, ctx)[0].state, 'ok');
+const H = join(S, 'home', '.config', 'systemd', 'user');
+mkdirSync(H, { recursive: true });
+writeFileSync(join(dirs.desk, 'installed.json'), '{}'); utimesSync(join(dirs.desk, 'installed.json'), ...at('2026-12-09T10:00:00Z'));
+writeFileSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ''); utimesSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ...at('2026-12-08T10:00:00Z'));
+const reloadFlow = [{ ...flow('install-reload'), when: undefined }];
+const hctx = { ...ctx, dirs: { ...dirs, home: join(S, 'home') } };
+t('an agent unit older than the last install is broken', [check(reloadFlow, hctx)[0].state, /^called for 2h ago/.test(check(reloadFlow, hctx)[0].why)], ['late', true]);
+utimesSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ...at('2026-12-09T10:00:05Z'));
+t('one rewritten after it is working', check(reloadFlow, hctx)[0].state, 'ok');
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
