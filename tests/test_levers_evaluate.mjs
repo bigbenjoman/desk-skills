@@ -56,11 +56,12 @@ const better = { on: (i) => ({ denials: i % 5 < 2 ? 1 : 0 }), off: () => ({ deni
 
 // A repo's state folder with a findings file for every merged row (bar `noFindings`) and a scanned
 // post-merge.jsonl, as evaluate() is handed it.
-function repo(slug, rows, { noFindings = [], postMerge = true } = {}) {
+// `codex`: the codex seat's figures each round records (findings.mjs `codex`), for a trial the codex lever is in.
+function repo(slug, rows, { noFindings = [], postMerge = true, codex = null } = {}) {
   const state = stateOf(slug);
   mkdirSync(join(state, 'workers'), { recursive: true });
   for (const r of rows) {
-    if (r.merged_at && !noFindings.includes(r.key)) writeFileSync(join(state, 'workers', `${r.key}.findings.jsonl`), `${JSON.stringify({ ticket: r.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0 })}\n`);
+    if (r.merged_at && !noFindings.includes(r.key)) writeFileSync(join(state, 'workers', `${r.key}.findings.jsonl`), `${JSON.stringify({ ticket: r.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0, ...(codex ? { codex } : {}) })}\n`);
   }
   if (postMerge) writeFileSync(join(state, 'post-merge.jsonl'), `${JSON.stringify({ kind: 'scan', at: at(-1), complete: true })}\n`);
   return { slug, name: slug.split('__')[1], state, states: AUTO, rows, batches: [{ name: null, state }] };
@@ -902,7 +903,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10, 'review-reuse', 'settled', at(-40));
   const pt = pairTrial({ slug: Q10, events: read(Q10).events, states: AUTO, values: null, registry: QR, now: NOW });
   t('AC10 the repo runs a pair trial of the two', [pt?.key, pt?.state], ['codex+review-reuse', 'trial']);
-  const r10 = repo(Q10, qarms(Q10, pt.key, pt.id, 40));
+  // codex guards its seat's findings (DS-1451), so the pair's rounds record its seat's figures, alike on both arms.
+  const seat = { codex: { runs: 1, p0_p1: 1, unique: 1, confirmed: 2 } };
+  const r10 = repo(Q10, qarms(Q10, pt.key, pt.id, 40), seat);
   evalQ([r10]);
   const q10a = rowOf(Q10, pt.key);
   t('AC10 no audit of the pair yet: it holds', [q10a.decision, q10a.reason_code, eventsOf(Q10, 'pair').length], ['hold', 'audit_missing', 0]);
@@ -910,7 +913,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10b, 'codex', 'adopted', at(-60));
   byHand(Q10b, 'review-reuse', 'settled', at(-40));
   const ptb = pairTrial({ slug: Q10b, events: read(Q10b).events, states: AUTO, values: null, registry: QR, now: NOW });
-  const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40));
+  const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40), seat);
   audit(Q10b, ptb.id);
   evalQ([r10b]);
   const q10 = rowOf(Q10b, ptb.key);
