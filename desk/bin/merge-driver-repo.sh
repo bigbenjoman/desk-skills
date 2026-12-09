@@ -108,7 +108,7 @@ import { pathToFileURL } from 'node:url';
 const [bin] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const E = await at('desk-env.mjs');
-const { runBatches, batchPinned } = await at('batches.mjs');
+const { runBatches, batchPinned, sweptByTickets } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
 const home = E.defaultBranch();
 const live = new Set([home]);
@@ -124,7 +124,7 @@ for (const b of runBatches()) {
   if (keys.length && !archived) live.add(typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home);
   const grant = E.mergeGrant(q);
   if (q.supervised !== true) out(b, 'not handed over (queue.mjs set-batch supervised=true)');
-  else if (!keys.length && b.name) out(b, 'no tickets');
+  else if (!sweptByTickets(b.name, q)) out(b, 'no tickets');
   else if (archived) out(b, 'left to be archived');
   else if (!grant.by) out(b, `no merge grant: ${grant.why}`);
   else console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
