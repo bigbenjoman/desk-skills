@@ -117,6 +117,32 @@ check "#1363 with the decision log unwritable, the line says the digest does not
   '[ "$(field SG-4 state)" = "\"running\"" ] && echo "$out" | grep -q "SG-4: desk set config §4 \"Test sign-in\" = omar.dev@acme.test .*the decision log could not be written (.*), so the check-in digest does not list it" && ! echo "$out" | grep -q "SG-4: .*; in the check-in digest$"'
 export DESK_CONFIG="$T/config.md"
 
+# ---- DS-1441: a preflight whose checks fell back from Haiku to the worker's model says so, and the
+# start records it on the ticket; a preflight with no fallback records none.
+export DESK_QUEUE="$T/queue-hf.json" DESK_AUTOPILOT_STATE="$T/state-hf"
+mkdir -p "$T/state-hf/logs"
+q init hf; q set-batch concurrency=3
+q add HF-1; q set HF-1 state=triaged branch=fix/HF-1
+q add HF-2; q set HF-2 state=triaged branch=fix/HF-2
+cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.saved"
+cat > "$T/desk/bin/spawn-worker.sh" <<'SPAWN'
+if [ "$3" != preflight ]; then echo "[spawn] ticket=$1"; exit 0; fi
+echo "[preflight] $1"
+echo "[preflight] cost=0.2 turns=6"
+if [ "$1" = HF-1 ]; then echo "[preflight] haiku-fallback: the session on haiku answered no check (the model was refused); the checks ran again on opus"
+else echo "[preflight] checks on haiku, the start check on opus"; fi
+echo "  MODEL  opus     ok"
+echo "[preflight] pass"
+SPAWN
+out=$(node "$B/pass.mjs" 2>&1)
+cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"
+check "DS-1441 AC3 a preflight whose checks fell back from haiku records the fallback on the ticket, and the ticket starts" \
+  '[ "$(field HF-1 state)" = "\"running\"" ] && [ "$(field HF-1 preflight_fallback)" = "\"haiku\"" ]'
+check "DS-1441 AC3 the spawn line says why its checks fell back" \
+  'echo "$out" | grep -qF "(its preflight checks fell back from haiku: the session on haiku answered no check (the model was refused); the checks ran again on opus)"'
+check "DS-1441 AC1 a preflight whose checks ran on haiku and whose start check passed records no fallback" \
+  '[ "$(field HF-2 state)" = "\"running\"" ] && [ "$(field HF-2 preflight_fallback)" = null ] && ! echo "$out" | grep -q "HF-2 .*fell back from haiku"'
+
 # ---- pass.mjs --batch X-1, with no queue or state exported, works X-1's queue, and the
 # worktree setup and the worker it starts resolve X-1's queue and state too (spawns_x1_batch,
 # tests/pass_spawns_setup.sh, which the later parts run to rebuild this batch).

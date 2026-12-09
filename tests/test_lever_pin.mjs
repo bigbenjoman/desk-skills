@@ -188,7 +188,10 @@ t('values: a pin with none prints an empty line', pinValues({ [KEY]: { key: KEY,
 t('values: no pin exits 3', pinValues({ [KEY]: { key: KEY } })[0], 3);
 t('values: a value DESK_LEVER_VALUES cannot carry exits 1', pinValues({ [KEY]: { key: KEY, levers: { set: [], values: { memory: 'a b' } } } })[0], 1);
 t('values: a blind audit carries none', pinValues({}, `audit.${KEY}`), [0, '']);
-t('desk-env levers <lever> is on or off for a lever DESK_LEVER_VALUES does not carry', deskEnv(['preflight'], { DESK_LEVERS: 'preflight', DESK_LEVER_VALUES: 'memory=batched' }), 'on');
+t('desk-env levers <lever> is on or off for a lever DESK_LEVER_VALUES does not carry', deskEnv(['wrappers'], { DESK_LEVERS: 'wrappers', DESK_LEVER_VALUES: 'memory=batched' }), 'on');
+t('DS-1441 a valued lever on with no value of its own (a pin from when it had two arms) prints its row_value', deskEnv(['preflight'], { DESK_LEVERS: 'preflight', DESK_LEVER_VALUES: 'memory=batched' }), 'fingerprint');
+t('DS-1441 a valued lever\'s own value wins over its row_value', deskEnv(['preflight'], { DESK_LEVERS: 'preflight', DESK_LEVER_VALUES: 'preflight=haiku' }), 'haiku');
+t('DS-1441 a valued lever off with no value prints off', deskEnv(['preflight'], { DESK_LEVERS: 'none', DESK_LEVER_VALUES: '' }), 'off');
 
 // AC3: an empty pin runs the preflight as with the lever off, though the row has it on.
 pinned([]);

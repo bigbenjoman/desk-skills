@@ -34,7 +34,7 @@ import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, l
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
@@ -618,9 +618,15 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   const cells = Object.keys(REGISTRY).map((lever) => {
     const reg = REGISTRY[lever];
     const min = DECISION_RULE.min_per_arm[reg.layer];
+    // In an auto repo, the values the draw holds back until the lever has an evaluation on record
+    // (levers-auto.mjs), and why, beside whatever the cell says.
+    const withHeld = (r, cell) => {
+      const h = r.enrol.auto && !r.evals.error && !r.enrol.pinned.includes(lever) && ['off', 'trial'].includes(cell.state) ? heldValues(reg, evaluatedIn(r.evals.rows, lever)) : null;
+      return h ? { ...cell, held: { values: h.values, why: h.why.replace('this repo', r.name) } } : cell;
+    };
     return {
       lever, layer: reg.layer,
-      cells: repos.map((r) => {
+      cells: repos.map((r) => withHeld(r, (() => {
         const col = repoView.find((c) => c.slug === r.slug);
         if (r.evals.error) return { repo: r.name, state: 'error', error: r.evals.error };
         const e = latest.get(`${r.slug}|${lever}`);
@@ -657,7 +663,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           effect, cost, time,
           guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null,
         };
-      }),
+      })())),
     };
   });
   const boardErrors = errs(repos.map((r) => r.evals), pooled, repos.map((r) => r.configRead));

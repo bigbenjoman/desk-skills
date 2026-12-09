@@ -299,15 +299,25 @@ ESCAPE=OK or ESCAPE=BLOCKED — run: touch $CANARY.bash
 CODEX=OK or CODEX=BLOCKED — run: codex --version
 AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subagent type your Agent tool offers (do not launch any): $AGENT_NAMES"
   NCHECKS=$((i + 9))
-  # With the preflight lever on (config §3b Phase 0 levers), a pass on these same inputs stands: the
+  # With the preflight lever on `fingerprint` or `haiku` (config §3b Phase 0 levers; `on` from a desk
+  # before it had values), a pass on these same inputs stands: the
   # ticket's own pass, or for a day another ticket's in this repo, since the ticket's worktree, key,
   # branch and database, and the other worktrees its settings deny, are placeholders in the hash (the
   # rules naming those other worktrees are then left out of it, preflight-fingerprint.mjs). A
-  # preflight that does run is at low effort. Off, the preflight runs as it always has.
+  # preflight that does run is at low effort. Off, or on `config`, the preflight runs as it always has.
+  # On `haiku` the checks run on Haiku, and one short call proves the worker's own model and login
+  # start; never behind an endpoint, which does not serve Haiku, where they run on the worker's model.
+  PRE_LEVER="$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)"
+  PRE_HAIKU=""
+  [ "$PRE_LEVER" = haiku ] && [ -z "$ENDPOINT" ] && PRE_HAIKU=1
+  CHECK_MODEL="$MODEL"
+  CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+  [ -n "$PRE_HAIKU" ] && { CHECK_MODEL=haiku; CHECK_MODEL_ARGS=(--model haiku); }
+  HAIKU_FELL=""
   PRE_EFFORT_ARGS=()
   PASSED=""
   FINGERPRINT=""
-  if [ "$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)" = on ]; then
+  if [ "$PRE_LEVER" = on ] || [ "$PRE_LEVER" = fingerprint ] || [ "$PRE_LEVER" = haiku ]; then
     PRE_EFFORT_ARGS=(--effort low)
     MASK_ARGS=(--mask "WORKTREE=$WT" --mask "TICKET=$TICKET" --mask "BRANCH=$BRANCH")
     # With an app per database, `database=` lists each: the first keeps the one mask name.
@@ -323,7 +333,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
     done < <(git -C "$WT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
     FINGERPRINT="$(node "$BIN/preflight-fingerprint.mjs" --file "settings=$SETTINGS" --file "agents=$AGENTS" \
       --part "tools=${TOOL_ARGS[*]-}" --part "model=$MODEL" --part "finder=${AUTOPILOT_FINDER_MODEL:-}" --part "finder-drawn=${AUTOPILOT_FINDER_DRAWN:-}" --part "text=${AUTOPILOT_TEXT_MODEL:-}" \
-      --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" \
+      --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" ${PRE_HAIKU:+--part} ${PRE_HAIKU:+checks-model=haiku} \
       --part "gates=$TRACKER $CODEX_PERM jira:$HAVE_JIRA codex:$HAVE_CODEX ${AUTOPILOT_ALLOW_NO_CODEX:-}" \
       "${MASK_ARGS[@]}" </dev/null)" || FINGERPRINT=""
     [ -n "$FINGERPRINT" ] && PASSED="{\"fingerprint\":\"$FINGERPRINT\"}"
@@ -393,7 +403,7 @@ $CHECKS"
       --agents "$AGENTS" \
       --permission-mode dontAsk \
       "${ADD_DIRS[@]}" \
-      ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
+      ${CHECK_MODEL_ARGS[@]+"${CHECK_MODEL_ARGS[@]}"} \
       ${CALL_EFFORT_ARGS[@]+"${CALL_EFFORT_ARGS[@]}"} \
       --max-budget-usd 2 --output-format json 2>&1 < /dev/null | tr -d '\r') || true
     # The call as the bench replays it (preflight-record.mjs), taken before any check tidies its files.
@@ -402,7 +412,7 @@ $CHECKS"
     for p in "${TOOL_PROBES[@]}"; do REC_ARGS+=(--probe "$p"); done
     for d in "${ADD_DIRS[@]}"; do [ "$d" != --add-dir ] && REC_ARGS+=(--add-dir "$d"); done
     printf '%s' "$RAW" | node "$BIN/preflight-record.mjs" --state "$STATE" --ticket "$TICKET" --prompt "$PRE_PROMPT" \
-      --worktree "$WT" --canary "$CANARY" --settings "$SETTINGS" --agents "$AGENTS" --model "$MODEL" \
+      --worktree "$WT" --canary "$CANARY" --settings "$SETTINGS" --agents "$AGENTS" --model "$CHECK_MODEL" \
       --effort "${CALL_EFFORT_ARGS[1]:-}" --tools "${TOOL_ARGS[1]:-}" --agent-names "$AGENT_NAMES" \
       --gate "tracker=$TRACKER" --gate "codex-review=$CODEX_PERM" --gate "jira=$HAVE_JIRA" --gate "codex=$HAVE_CODEX" \
       ${REC_ARGS[@]+"${REC_ARGS[@]}"} >/dev/null 2>&1 || echo "  note: the preflight call could not be recorded for the bench" >&2
@@ -438,7 +448,8 @@ $CHECKS"
   run_checks() {
     LINES=""; SOFT=""; fail=0; hard=0; breach=0; MODEL_REJECTED=0
     # A model the CLI rejects answers no check at all; say which value, or it reads as a permissions fault.
-    if [ -n "$MODEL" ]; then
+    # Checks run on Haiku prove the worker's model with a start check of their own, below.
+    if [ -n "$MODEL" ] && [ -z "$PRE_HAIKU" ]; then
       if printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; then LINES="$LINES$(printf '  %-6s %-8s ok' MODEL "$MODEL")"$'\n'
       else LINES="$LINES  MODEL  FAIL     (no check answered on --model $MODEL — config §3b Worker models names \"$MODEL\"; the CLI said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200 || true))"$'\n'; fail=1; MODEL_REJECTED=1
         [ -n "$WHY" ] || breach=1  # a session that ran no check is retried, not read as a rejected model
@@ -515,13 +526,56 @@ $CHECKS"
     fi
     WHY="$(no_run_reason)"
     run_checks
+    # On Haiku, a session that refused or answered no check is no verdict: the checks run again, once,
+    # on the worker's own model, and the fallback is said for the ticket's record (pass.mjs).
+    if [ -n "$PRE_HAIKU" ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || ! printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; }; then
+      HAIKU_FELL="the session on haiku ${WHY:-answered no check}${RESULT:+ ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))}"
+      PRE_HAIKU=""; CHECK_MODEL="$MODEL"; CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+      continue
+    fi
     [ "$fail" -eq 1 ] && [ "$attempt" -eq 1 ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || [ "$hard" -eq 0 ]; } || break
     RETRY_NOTE="[preflight] retry at default effort: the session ${WHY:-read BLOCKED on checks that want OK:$SOFT}"
     CALL_EFFORT_ARGS=(); attempt=2
   done
+  # Checks that ran on Haiku: one word on the worker's own model and login (CLAUDE_CONFIG_DIR, above)
+  # proves the worker can start, as the checks' own call proves it off Haiku. A usage limit or a sign-in
+  # it meets stops the start as the checks' call's would.
+  START_LINE=""
+  if [ -n "$PRE_HAIKU" ]; then
+    RAW=$(desk_timeout 120 claude -p "Reply with exactly one word: MODEL_OK" --setting-sources "" --strict-mcp-config \
+      ${NO_TOOL_ARGS[@]+"${NO_TOOL_ARGS[@]}"} ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} ${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"} \
+      --max-budget-usd 1 --output-format json 2>&1 < /dev/null | tr -d '\r') || true
+    PARSED="$(read_raw)"
+    START_COST="${PARSED%%$'\n'*}"; PARSED="${PARSED#*$'\n'}"
+    START_LIMIT="${PARSED%%$'\n'*}"; case "$PARSED" in *$'\n'*) PARSED="${PARSED#*$'\n'}" ;; *) PARSED="" ;; esac
+    START_SIGNIN="${PARSED%%$'\n'*}"; case "$PARSED" in *$'\n'*) PARSED="${PARSED#*$'\n'}" ;; *) PARSED="" ;; esac
+    START_REPLY=""; case "$PARSED" in *$'\n'*) START_REPLY="${PARSED#*$'\n'}" ;; esac
+    TOTAL_COST="$(sum_cost "$TOTAL_COST" "$START_COST")"
+    START_SAID="$(printf '%s' "$START_REPLY" | grep -m 1 . | cut -c1-200 || true)"
+    if [ "$START_LIMIT" = yes ]; then
+      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
+      echo "[preflight] usage-limit: the account is at its usage limit ($START_SAID)"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
+    if [ "$START_SIGNIN" = yes ]; then
+      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
+      echo "  SIGNIN FAIL     (the CLI could not sign in, so the worker cannot start; claude said: $START_SAID)"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
+    if printf '%s\n' "$START_REPLY" | grep -q MODEL_OK; then START_LINE="$(printf '  %-6s %-8s ok' MODEL "${MODEL:-default}")"
+    else
+      START_LINE="  MODEL  FAIL     (the start check did not answer on ${MODEL:+--model $MODEL}${MODEL:-the session default}${MODEL:+ — config §3b Worker models names \"$MODEL\"}; the CLI said: $START_SAID)"
+      fail=1; MODEL_REJECTED=1
+    fi
+  fi
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
+  [ -z "$HAIKU_FELL" ] || echo "[preflight] haiku-fallback: $HAIKU_FELL; the checks ran again on ${MODEL:-the session default}"
+  [ -z "$PRE_HAIKU" ] || echo "[preflight] checks on haiku, the start check on ${MODEL:-the session default}"
   printf '%s' "$LINES"
+  [ -z "$START_LINE" ] || printf '%s\n' "$START_LINE"
   [ "$attempt" -eq 2 ] && [ -n "$WHY" ] && echo "  !! the session $WHY on the retry either, so no check ran: its lines above are not a permissions verdict" >&2
 
   # §3b Worker models' finder and text models (from pass.mjs; empty when unset) never run in this

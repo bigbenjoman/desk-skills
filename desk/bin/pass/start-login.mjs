@@ -204,6 +204,7 @@ export function refusedOf(ctx, login) { return refusedIn(ctx.health, login, ctx.
 // made no call because a pass on the same fingerprint stands.
 // `drawnFinder`, the finder-model lever's drawn alias, is proved on its own line beside the row's.
 // `drawnOnly`: every failure was a model a lever drew (spawn-worker.sh's drawn-only line).
+// `haikuFallback`: why checks the preflight lever ran on Haiku ran again on the worker's model, or null.
 export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   const { models } = ctx;
   const pre = ctx.shOut('bash', [join(ctx.bin, 'spawn-worker.sh'), key, wt, 'preflight'], {
@@ -219,7 +220,8 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   // A Codex subscription the preflight found signed out (codex-worker.mjs): the ticket waits for it.
   const signedOutLine = failure ? /^\[preflight\] signed-out: (.*)$/m.exec(pre) : null;
   return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null,
-    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre) };
+    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre),
+    haikuFallback: /^\[preflight\] haiku-fallback: (.*)$/m.exec(pre)?.[1].trim() ?? null };
 }
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
