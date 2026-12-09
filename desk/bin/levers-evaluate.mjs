@@ -13,7 +13,7 @@
 // ratio's (each arm's median hours from first start to merge) 90% upper bound under 1.05, every repo guardrail
 // within its margin and complete outcome files, on at least the layer's minimum tickets per arm in the
 // repo. The stop rule is a sequential likelihood-ratio test per signal (lever-sprt.mjs), checked after
-// every ticket on the lever's arm: one that crosses its boundary holds the lever for harm in that repo,
+// every ticket whose outcome is in: one that crosses its boundary holds the lever for harm in that repo,
 // at any sample, and asks Ben once. A finder lever's signal is its shadow sample's missed findings, its
 // review P0/P1 guardrail not applying; a worker model lever's are each band's non-converged tickets; a
 // Stage 7 lever's include its redos. At the maximum sample a lever that cannot adopt

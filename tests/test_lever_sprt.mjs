@@ -94,9 +94,11 @@ t('break-even: no saving has none', breakEven({ saving: -1, ncCost: 30, ncRate: 
 {
   const rows = [{ key: 'A', on: true, merged_at: '2026-10-02', v: 3 }, { key: 'B', on: false, merged_at: '2026-10-01', v: 0 }, { key: 'C', on: true, merged_at: '2026-10-03', v: 4 }];
   const x = sequentialTest(rows, { value: (r) => r.v, ratio: 1.25 });
-  t('a test is checked after each lever-arm ticket, in outcome order', [x.checks, x.n], [2, { on: 2, off: 1 }]);
-  const late = sequentialTest([...rows, { key: 'D', on: false, merged_at: '2026-10-04', v: 9 }], { value: (r) => r.v, ratio: 1.25 });
-  t('and once more at the end when the last outcome is off the lever arm', late.checks, 3);
+  t('a test is checked after every ticket, in outcome order', [x.checks, x.n], [3, { on: 2, off: 1 }]);
+  // An off-arm ticket with no count raises the statistic, so a crossing on it is seen there.
+  const quiet = [{ key: 'A', on: true, merged_at: '2026-10-01', v: 20 }, ...Array.from({ length: 12 }, (_, i) => ({ key: `O${i}`, on: false, merged_at: `2026-10-${String(i + 2).padStart(2, '0')}`, v: 0 }))];
+  const q = sequentialTest(quiet, { value: (r) => r.v, ratio: 1.25, overdispersion: false });
+  t('an off-arm ticket can cross the boundary, and the test names it', [q.crossed, q.at?.startsWith('O')], [true, true]);
 }
 {
   // A control of 120 tickets with none non-converged has a rate near zero; once crossed, a test stays
@@ -112,6 +114,12 @@ t('break-even: no saving has none', breakEven({ saving: -1, ncCost: 30, ncRate: 
   // A control of a handful with none yet is not near zero: two on the lever arm are not enough.
   const few = bandTest([{ key: 'O', on: false, merged_at: at(0), v: 0 }, ...rows.filter((r) => r.on)], { value: (r) => r.v, ratio: 3 });
   t('a control with too few tickets to read its rate as near zero is tested sequentially', [few.crossed, few.rule], [false, 'sprt']);
+  // At the quality-risk ramp's 0.25 share, two lever-arm non-converged tickets before the control's first
+  // happen 0.25 x 0.25 = 6.25% of the time on identical arms, over ALPHA: a control of three times the
+  // arm is not near zero against it, and the band stays on the sequential test.
+  const ramp = bandTest([...Array.from({ length: 60 }, (_, i) => ({ key: `R${i}`, on: false, merged_at: at(i / 3), v: 0 })),
+    ...Array.from({ length: 20 }, (_, i) => ({ key: `Q${i}`, on: true, merged_at: at(i + 0.5), v: i === 9 || i === 19 ? 1 : 0 }))], { value: (r) => r.v, ratio: 3 });
+  t('AC4 at a 0.25 share, two lever-arm non-converged tickets against none are not yet a hold', [ramp.rule, ramp.crossed], ['sprt', false]);
 }
 {
   const rows = [{ key: 'A', on: true, merged_at: '2026-10-02', k: 1, n: 1 }, { key: 'B', on: true, merged_at: '2026-10-03', k: 2, n: 3 }, { key: 'C', on: false, merged_at: '2026-10-01', k: 5, n: 5 }];

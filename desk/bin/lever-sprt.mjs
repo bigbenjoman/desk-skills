@@ -1,10 +1,11 @@
 // The levers evaluation's stop rule: a sequential likelihood-ratio test per signal, checked after every
-// ticket on the lever's arm whose outcome is in, in the order the outcomes came in. A signal's statistic is
-// the log likelihood ratio of its alternative (the lever's arm worse by the signal's margin) against no
+// ticket whose outcome is in, in the order the outcomes came in. A signal's statistic is the log
+// likelihood ratio of its alternative (the lever's arm worse by the signal's margin) against no
 // difference, and the lever holds for harm once it reaches its boundary, log(k / ALPHA) for a family of k
-// signals: Ville's inequality bounds the chance any of the family ever reaches it, on a trial whose arms
-// are identical, by ALPHA, however often it is checked. A trial weighed on two families (the shared
-// guardrails and a lever's own signals, levers-evaluate.mjs stopBoundary) is bounded by ALPHA for each.
+// signals, ALPHA for each family (the shared guardrails and a lever's own signals, levers-evaluate.mjs
+// stopBoundary). The boundary is Ville's for a likelihood-ratio martingale; the conditional split below is
+// re-based on the arms' ticket counts at each check, so the identical-arms hold rate is measured by the
+// seeded simulations in tests/test_lever_sprt.mjs rather than proved.
 //
 // A count per ticket is tested on its total split between the arms by their ticket counts (conditional
 // binomial), the statistic divided by the counts' Pearson dispersion about each arm's mean where that
@@ -49,7 +50,7 @@ const timeOf = (r) => {
 };
 
 // Walks the rows `value(row)` gives a figure for (null skips one) in outcome order, adding each to the
-// per-arm sums and checking after each lever-arm row and once at the end: `check(sums)` ->
+// per-arm sums and checking after each: `check(sums)` ->
 // { statistic, boundary, rule? }. The first check that reaches its boundary crosses, and the test keeps
 // that check's figures; otherwise it reads the last check's.
 //   -> { statistic, boundary, crossed, at, rule, checks, dispersion, n } (statistic null with no rows)
@@ -60,9 +61,8 @@ function walk(rows, value, check) {
   let last = null;
   let crossed = null;
   let checks = 0;
-  xs.forEach((x, j) => {
+  xs.forEach((x) => {
     if (x.r.on) { s.kOn += x.v; s.nOn += 1; s.qOn += x.v * x.v; } else { s.kOff += x.v; s.nOff += 1; s.qOff += x.v * x.v; }
-    if (!x.r.on && j < xs.length - 1) return;
     checks += 1;
     last = { rule: 'sprt', ...check(s, x.r), dispersion: dispersion(s) };
     if (!crossed && last.statistic != null && last.statistic >= last.boundary) crossed = { ...last, at: x.r.key ?? null };
