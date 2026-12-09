@@ -295,6 +295,25 @@ export function valueReport(rows, value, baseline, decided = {}) {
 }
 
 // ---- outcome files -----------------------------------------------------------------------------------
+// A reader of a row's hours stuck (stuck-time.mjs parkedHours, its options passed on) from `from` (ms),
+// read from the repo's stuck-intervals.jsonl, its batch named as the pass named it, an archived one's
+// interval still open closed at its last pass: (row, from, opts) -> hours, null where its batch is not
+// among `batches` or that file cannot be read.
+export function stuckReader(batches, now = Date.now()) {
+  const batchOf = new Map(batches.map((b) => [b.name ?? null, b]));
+  const stuck = new Map();
+  const live = liveOf(batches);
+  return (r, from = -Infinity, opts = {}) => {
+    const b = batchOf.get(r.batch ?? null);
+    if (!b?.state) return null;
+    const repoState = b.repoState ?? E.repoStateOf(b.state);
+    if (!stuck.has(repoState)) stuck.set(repoState, parkedHours(repoState, { now, live }));
+    // The batch as its passes recorded it (its identity), or by its name where it has none.
+    const id = b.archived ? { name: b.archived, created: b.created ?? null } : batchIdentity(b.state) ?? { name: b.name ?? null, created: null };
+    return stuck.get(repoState)?.(id.name, id.created, r.key, from, opts) ?? null;
+  };
+}
+
 // Each row with its review P0 and P1 count (from its findings file) and its post-merge records (from
 // its batch's post-merge.jsonl). A merged ticket whose file is missing, or whose post-merge file's
 // latest scan did not complete, gets null, and the file is named in its `outcome_missing`. Its
@@ -304,22 +323,15 @@ export function valueReport(rows, value, baseline, decided = {}) {
 //   -> { rows, newest: { findings, post_merge } }, the newest as ms
 export function withOutcomes(rows, batches, now = Date.now()) {
   const stateOf = new Map(batches.map((b) => [b.name ?? null, b.state]));
-  const batchOf = new Map(batches.map((b) => [b.name ?? null, b]));
   const postMerge = new Map();
-  const stuck = new Map();
-  const live = liveOf(batches);
+  const stuckOf = stuckReader(batches, now);
   let newestFindings = null;
   let newestScan = null;
   const out = rows.map((r) => {
     const state = stateOf.get(r.batch ?? null);
     if (!state) return { ...r, review_p0_p1: null, post_merge: null, parked_hours: null };
-    const b = batchOf.get(r.batch ?? null);
-    const repoState = b.repoState ?? E.repoStateOf(state);
-    if (!stuck.has(repoState)) stuck.set(repoState, parkedHours(repoState, { now, live }));
     const from = Date.parse(r.admitted_at ?? '');
-    // The batch as its passes recorded it (its identity), or by its name where it has none.
-    const id = b.archived ? { name: b.archived, created: b.created ?? null } : batchIdentity(state) ?? { name: b.name ?? null, created: null };
-    const parked = stuck.get(repoState)?.(id.name, id.created, r.key, Number.isFinite(from) ? from : -Infinity) ?? null;
+    const parked = stuckOf(r, Number.isFinite(from) ? from : -Infinity);
     const missing = [];
     let review = 0;
     // The codex seat's figures summed over the rounds that printed them (findings.mjs `codex`); null where

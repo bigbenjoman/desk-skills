@@ -21,8 +21,9 @@ const t = (name, got, want) => {
 };
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 delete process.env.DESK_AUTOPILOT_WORKER;
-const registry = readFileSync(join(BIN, 'behaviours.mjs'), 'utf8');
-// The shipped registry with borrow-idle (a repo row) and job-tokens (a machine row) marked new.
+// The shipped registry with every row not new, then borrow-idle (a repo row) and job-tokens (a machine
+// row) marked new.
+const registry = readFileSync(join(BIN, 'behaviours.mjs'), 'utf8').replace(/isNew: true,/g, 'isNew: false,');
 const marked = registry
   .replace("{ name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: false,", "{ name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: true,")
   .replace("{ name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,", "{ name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: true,");
@@ -197,6 +198,60 @@ writeFileSync(join(T, 'gh-down'), '');
 const down = run(['check', '--repo', 'acme/desk-skills'], both);
 t('check: issues that cannot be read list nothing as due, exit 3', [down.code, down.out, down.err], [3, '', 'the serious issues of acme/desk-skills could not be read (gh: not signed in), so nothing is listed as due']);
 t('a bad use exits 2', run(['check'], both).code, 2);
+
+// ---- DS-1463 AC3-AC5 the daily run, end to end: a fixture registry with one new row (job-tokens), eight
+// days on an early computer with no serious issue, through `graduation.mjs daily` as the supervisor runs
+// it, against a scratch desk-skills checkout with an origin and a fake gh that records each PR it opens.
+const one = registry.replace("{ name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,", "{ name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: true,");
+t('DS-1463 AC5 the fixture registry has one new row', (await rowsOf(one)).filter((r) => r.isNew).map((r) => r.name), ['job-tokens']);
+const e2e = (serious) => {
+  const E2 = join(T, `e2e-${serious ? 'serious' : 'clean'}`);
+  const ebin = join(E2, 'bin'), epath = join(E2, 'path'), eorigin = join(E2, 'origin.git'), eroot = join(E2, 'desk-skills');
+  mkdirSync(ebin, { recursive: true }); mkdirSync(epath);
+  for (const f of readdirSync(BIN)) if (f !== 'behaviours.mjs') symlinkSync(join(BIN, f), join(ebin, f));
+  writeFileSync(join(ebin, 'behaviours.mjs'), one);
+  git(E2, 'init', '-q', '--bare', '-b', 'main', eorigin);
+  git(E2, 'clone', '-q', eorigin, eroot);
+  git(eroot, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+  mkdirSync(join(eroot, 'desk', 'bin'), { recursive: true });
+  writeFileSync(join(eroot, 'desk', 'bin', 'behaviours.mjs'), one);
+  writeFileSync(join(eroot, 'CHANGELOG.md'), '# Changelog\n\n- 2026-11-30 first\n');
+  git(eroot, 'add', '-A'); git(eroot, 'commit', '-q', '-m', 'base'); git(eroot, 'push', '-q', '-u', 'origin', 'main');
+  writeFileSync(join(E2, 'issues.json'), JSON.stringify(serious ? [{ number: 7, body: 'a stall with job-tokens on', labels: [{ name: 'serious' }] }] : []));
+  // gh: issue list reads the fixture; pr list finds none; pr create records its arguments and gives a URL.
+  writeFileSync(join(epath, 'gh'), `#!/bin/sh\ncase "$1 $2" in\n'issue list') cat "${E2}/issues.json" ;;\n'pr list') echo '[]' ;;\n'pr create') printf '%s\\n' "$@" > "${E2}/pr-create"; echo https://github.com/acme/desk-skills/pull/42 ;;\n*) exit 1 ;;\nesac\n`, { mode: 0o755 });
+  const m = join(E2, 'machine.md');
+  writeFileSync(m, '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `release-channel` | `early` | x |\n');
+  const out = [];
+  for (let i = 0; i < 8; i += 1) {
+    const day = new Date(Date.UTC(2026, 11, 1 + i)).toISOString().slice(0, 10);
+    const r = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(ebin, 'graduation.mjs'), 'daily', '--json', '--root', eroot, '--repo', 'acme/desk-skills', '--day', day],
+      { encoding: 'utf8', cwd: E2, env: { ...process.env, HOME: E2, DESK_HOME: join(E2, 'deskhome'), DESK_MACHINE: m, DESK_CONFIG: join(E2, 'none.md'), PATH: `${epath}:${process.env.PATH}` } });
+    out.push({ day, code: r.status, res: JSON.parse(r.stdout.trim() || 'null'), err: r.stderr.trim() });
+  }
+  const again = spawnSync(process.execPath, ['--preserve-symlinks', '--preserve-symlinks-main', join(ebin, 'graduation.mjs'), 'daily', '--json', '--root', eroot, '--repo', 'acme/desk-skills', '--day', out.at(-1).day],
+    { encoding: 'utf8', cwd: E2, env: { ...process.env, HOME: E2, DESK_HOME: join(E2, 'deskhome'), DESK_MACHINE: m, DESK_CONFIG: join(E2, 'none.md'), PATH: `${epath}:${process.env.PATH}` } });
+  let created = null;
+  try { created = readFileSync(join(E2, 'pr-create'), 'utf8').split('\n'); } catch { /* none opened */ }
+  return { out, again: JSON.parse(again.stdout.trim()), created, eroot };
+};
+const clean = e2e(false);
+t('DS-1463 AC3 each day records the new setting, with no person running /desk-update', clean.out.map((o) => [o.code, o.res.ran, o.res.lines[0]]),
+  clean.out.map(() => [0, true, '1 new setting on here: job-tokens']));
+t('DS-1463 AC3 days one to seven hold it, counting up', clean.out.slice(0, 7).map((o) => o.res.lines[1]), [0, 1, 2, 3, 4, 5, 6].map((n) => `HELD job-tokens: on for ${n} of 7 days, since 2026-12-01`));
+t('DS-1463 AC5 no PR is opened before the eighth day', clean.out.slice(0, 7).every((o) => o.res.opened.length === 0), true);
+t('DS-1463 AC4 on the eighth day the flip PR is opened', clean.out[7].res.opened, [{ name: 'job-tokens', url: 'https://github.com/acme/desk-skills/pull/42', since: '2026-12-01', days: 7 }]);
+const flag = (args, f) => args[args.indexOf(f) + 1];
+t('DS-1463 AC4 labelled behaviour-change, from its own branch into main', clean.created && [flag(clean.created, '--label'), flag(clean.created, '--head'), flag(clean.created, '--base'), flag(clean.created, '--title')],
+  [LABEL, 'feat/graduate-job-tokens', 'main', 'feat(behaviours): job-tokens on by default']);
+const body = clean.created ? clean.created.slice(clean.created.indexOf('--body') + 1).join('\n') : '';
+t('DS-1463 AC4 its body carries desk-pr\'s fence, so the merge driver merges it like any other desk PR', [body.startsWith('<!-- desk-pr: body -->\n'), body.trimEnd().endsWith('<!-- desk-pr: end -->')], [true, true]);
+const pushed = git(clean.eroot, 'show', 'origin/feat/graduate-job-tokens:CHANGELOG.md');
+t('DS-1463 AC4 the pushed branch carries its CHANGELOG line and the flipped row', [pushed.includes('- 2026-12-08 `job-tokens`: now on by default'), (await rowsOf(git(clean.eroot, 'show', 'origin/feat/graduate-job-tokens:desk/bin/behaviours.mjs'))).find((r) => r.name === 'job-tokens').default],
+  [true, 'on']);
+t('DS-1463 AC3 a second run the same day does nothing', [clean.again.ran, clean.again.lines], [false, ['graduation already ran here on 2026-12-08']]);
+const held = e2e(true);
+t('DS-1463 AC5 with a serious issue naming the row, no flip PR is opened on the eighth day', [held.out[7].res.opened, held.out[7].res.lines[1], held.created], [[], 'HELD job-tokens: serious issue #7 names it', null]);
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
