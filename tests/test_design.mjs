@@ -1073,7 +1073,9 @@ if (!pw.entry) {
   t('render: a render replaces the screens an earlier one wrote', existsSync(join(good, 'screens/test-960@1280.png')), false);
   put(join(good, 'screens/own.png'), 'PNG');
   await render(good, { chromium });
-  t('render: an image of the design\'s own in screens/ survives a render and stays tracked', `${existsSync(join(good, 'screens/own.png'))} ${spawnSync('git', ['check-ignore', '-q', 'screens/own.png'], { cwd: good }).status}`, 'true 1');
+  // save keeps the whole design directory in info/exclude (designs live on refs/desk/designs), so git
+  // ignores own.png whatever render writes: what render must not do is list it in its own .gitignore.
+  t('render: an image of the design\'s own in screens/ survives a render and its .gitignore leaves it out', `${existsSync(join(good, 'screens/own.png'))} ${read(join(good, 'screens/.gitignore')).split('\n').includes('/own.png')}`, 'true false');
   rmSync(join(good, 'screens/own.png'));
 
   // A missing asset fails the render naming board and file, and writes nothing: the earlier
