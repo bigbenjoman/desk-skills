@@ -7,8 +7,11 @@ desk/bin/pass/base-gate.mjs
 desk/bin/pass/causes.mjs
 desk/bin/pass/deadlines.mjs
 desk/bin/pass/eligibility.mjs
+desk/bin/pass/fix-tries.mjs
+desk/bin/pass/parks.mjs
 desk/bin/pass/pr-status.mjs
 desk/bin/pass/promotion-pr.mjs
+desk/bin/pass/reconcile.mjs
 desk/bin/pass/report.mjs
 desk/bin/pass/settle.mjs
 desk/bin/pass/shared.mjs

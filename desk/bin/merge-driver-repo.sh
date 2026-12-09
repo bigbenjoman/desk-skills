@@ -21,7 +21,7 @@
 #   - then, where no one batch is named and §3's own grant stands, runs a light loop
 #     (merge-driver.sh --base <base>) for each base of those PRs that no live batch owns, §0 Default
 #     branch and a production branch aside: under the standing batch's state, whose lock it points for
-#     it, it merges the desk-fenced PRs no ticket owns into that base when green and lists the rest.
+#     it, it merges the author's PRs no ticket owns into that base when green and clean-reviewed (DS-1460).
 #     With no batch to cover, the PRs are still read for these, and the bases are kept in
 #     <state>/merge-driver/light-bases, from which the supervisor starts this driver after a reboot.
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting, backing off to 600s

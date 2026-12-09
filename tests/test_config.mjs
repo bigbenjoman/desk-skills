@@ -1,12 +1,13 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
+// budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType } from '../desk/bin/config-schema.mjs';
+import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -1066,9 +1067,11 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-semantic-checker|4|Triage semantic checker', // DS-1175
     'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
     'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
+    'settle-base-format|3b|Settle: format and codegen on a red base', 'format-cmd|4|Format', 'fix-checks|4|Checks a format or codegen run fixes', // DS-1117
     'wait-graph-dead-roots|3b|Wait graph: dead roots', // DS-1140
     'reconcile-keyed-waits|3b|Reconcile: waits on landed work', // DS-1109
     'settle-adopt-pr|3b|Settle: adopt the containing PR', // DS-1119
+    'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
   ];
@@ -1129,6 +1132,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
+    ['fix-check', 'Codegen drift: codegen', 'Format: lint', false], // DS-1117
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
     ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
   ];
@@ -1156,6 +1160,17 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   t('DS-868 AC3 the service-port error names the form <service> [:<port>]', svc.error?.includes('`<service> [:<port>]`'), true);
   t('DS-868 AC3 the decision: a service with no port parses', JSON.stringify(TYPES['service-port'].parse('mailpit').value), '{"service":"mailpit","port":null}');
   t('DS-868 AC4 Worker location "remote" is a fatal error, as its reader throws on it', TYPES['worker-location'].parse('remote').fatal, true);
+  // DS-1456: `cloud local=<n>%` reads as cloud with a local share of n.
+  const loc = (raw) => { try { return `${parseWorkerLocation(raw)} ${parseLocalShare(raw)}`; } catch (e) { return e.message; } };
+  t('DS-1456 AC1 `cloud local=25%` reads as cloud with a local share of 25', loc('cloud local=25%'), 'cloud 25');
+  t('DS-1456 AC1 the row type takes it', TYPES['worker-location'].parse('cloud local=25%').value, 'cloud');
+  t('DS-1456 AC3 `cloud` and `local` carry no share', [loc('cloud'), loc('local')].join(), 'cloud 0,local 0');
+  for (const bad of ['cloud local=0%', 'cloud local=100%', 'cloud local=x', 'local local=25%', 'cloud local=25']) {
+    const m = loc(bad);
+    t(`DS-1456 AC2 \`${bad}\` is refused, naming the row and the accepted forms`,
+      m.includes('config §3b "Worker location"') && m.includes('`local`, `cloud`, or `cloud local=<1 to 99>%`'), true);
+    t(`DS-1456 AC2 \`${bad}\` is a fatal row error`, TYPES['worker-location'].parse(bad).fatal, true);
+  }
   t('DS-868 AC4 the service-port error is not fatal, as its reader warns', svc.fatal, false);
   const list = ROWS.find((e) => e.id === 'evidence-workflow');
   t('DS-868 none beside another item in a list row is fatal, as configValues refuses it', parseRow(list, ['none', 'pr-evidence.yml']).fatal, true);

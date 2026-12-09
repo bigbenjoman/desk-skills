@@ -11,6 +11,11 @@
 //   default  'on' or 'off': what it reads as wherever it is unset, on the stable channel
 //   isNew    true for a new behaviour, which reads as on on an early machine unless set where it lives
 //
+// A row that ships off with isNew false stays opt-in on every channel and never graduates, so it says
+// why on the line just above it, dated as a Decisions entry is:
+//   // opt-in: YYYY-MM-DD <who>: <why no channel turns it on>
+// The behaviour-change check fails a default-off row that is neither new nor carries that line.
+//
 // This file imports nothing, so behaviour-change.mjs can load any commit's copy of it on its own.
 export const CHANNEL_KEY = 'release-channel';
 export const CHANNELS = Object.freeze(['stable', 'early']);
@@ -21,49 +26,52 @@ export const WHERE = Object.freeze(['repo', 'machine']);
 export const EARLY_VALUE = 'on';
 
 export const BEHAVIOURS = Object.freeze([
-  { name: 'baseline-checks', where: 'repo', shipped: '2026-10-20', default: 'off', isNew: false,
+  { name: 'baseline-checks', where: 'repo', shipped: '2026-10-20', default: 'off', isNew: true,
     what: 'workers fail only on typecheck and lint errors the base does not already have, for a repo whose base is not clean' },
-  { name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: false,
+  { name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: true,
     what: 'a batch borrows worker slots other live batches are not using, so one busy batch finishes sooner' },
-  { name: 'slot-candidates', where: 'repo', shipped: '2026-11-25', default: 'off', isNew: false,
+  { name: 'slot-candidates', where: 'repo', shipped: '2026-11-25', default: 'off', isNew: true,
     what: 'a pass lists what could be admitted while the standing batch has a slot free and nothing ready, so the slot is not left idle unnoticed' },
+  // opt-in: 2026-12-09 desk (DS-1463): it admits tickets into the batch without the person, which is each repo's own call on who decides what runs, so no channel turns it on
   { name: 'admit-candidates', where: 'repo', shipped: '2026-11-28', default: 'off', isNew: false,
     what: 'with slot-candidates on, a pass admits one checked candidate itself, so a free slot fills without a person' },
-  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: false,
+  { name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: true,
     what: 'a handoff whose next session has not started 15 minutes after it is requeued once, so a lost session does not strand its ticket' },
+  // opt-in: 2026-12-09 desk (DS-1463): it starts cloud sessions, which spend the person's cloud usage, so each repo turns it on itself
   { name: 'pushed-cloud', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
     what: 'with no local slot free and a cloud session free, a handoff or fix try of a ticket whose branch is pushed with nothing unpushed runs in a new cloud session from that branch' },
   { name: 'shadow-review', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'every cloud PR is also reviewed locally with the codex cross-check before it merges, and held until that review is logged' },
   { name: 'cloud-auto-mode', where: 'repo', shipped: '2026-12-01', default: 'on', isNew: false,
     what: 'a cloud session starts with --permission-mode auto, so it runs in Auto rather than Accept edits; turn it off to start them in the default mode' },
+  // opt-in: 2026-12-09 desk (DS-1463): its go runs the repo's production promotion, which each repo opts into itself, so no channel turns it on
   { name: 'promotion-standing-item', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: false,
     what: 'one standing production promotion item per repo while main is ahead and green, whose go runs §4 Promotion command for exactly the SHA it showed' },
-  { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: false,
+  { name: 'light-express-lane', where: 'machine', shipped: '2026-11-23', default: 'off', isNew: true,
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
-  { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,
+  { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: true,
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
-  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: false,
+  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: true,
     what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
-  { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: false,
+  { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: true,
     what: 'while the person uses this computer the local worker cap drops to its floor, so desk keeps out of their way' },
-  { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
+  { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
-  { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
+  { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
     what: 'the local worker cap rises or falls by one from measured memory, swap, lock waits and usage' },
-  { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'off', isNew: false,
+  { name: 'paused-login-move', where: 'machine', shipped: '2026-11-29', default: 'off', isNew: true,
     what: 'a worker paused at a usage limit on a login other than its repo\'s is ended and started again on the repo\'s login, so it need not wait for that login\'s reset' },
-  { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: false,
+  { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: true,
     what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
-  { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'off', isNew: false,
+  { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'off', isNew: true,
     what: 'every gh a desk-started process runs is logged by desk\'s gh wrapper, with its caller, role and token identity, to the machine\'s GitHub call log (desk-gh calls); off still runs gh through the wrapper, unlogged' },
-  { name: 'github-mirror', where: 'machine', shipped: '2026-12-03', default: 'off', isNew: false,
+  { name: 'github-mirror', where: 'machine', shipped: '2026-12-03', default: 'off', isNew: true,
     what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
-  { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: false,
+  { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: true,
     what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
-  { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
+  { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
     what: 'the gate, the pass and the merge driver read PRs from the GitHub mirror instead of GitHub, reuse a verdict while a PR is unchanged, and merge only after one live read of its head; turn it on once the mirror shadow report shows its copies agree' },
-  { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
+  { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
     what: 'a pass starts no worker on this computer while the GitHub core or GraphQL budget is below the reserve (used up, with github-reserve off) and resets over 10 minutes from now, and tickets parked on the limit wait its reset plus up to 2 minutes' },
 ].map((r) => Object.freeze(r)));
 

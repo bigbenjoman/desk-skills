@@ -20,7 +20,7 @@
 # With the machine profile's job-tokens row on, each suite holds one job token from the machine's
 # budget of test-lock-slots x test-cap while it runs, waiting in order for one (desk/bin/job-token.mjs).
 # A suite that fails is run once more: passing then, the run passes and names it under `flaked:`;
-# failing again, the run fails and prints both runs. test_compare_pass.sh is never retried.
+# failing again, the run fails and prints both runs. test_compare_pass*.sh is never retried.
 # Each report gives the suite's user plus system CPU seconds, and a run that finishes appends one line
 # to ~/.desk-autopilot/test-runs.jsonl ($TEST_RUNS_LOG): its date, suites, job count, wall and CPU
 # seconds, the one-minute load average at its start, its scope (full or changed) and why, the worktree
@@ -127,6 +127,9 @@ unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not
 # a DESK_* name: suites see no DESK_* variable but the ones suite_env.sh keeps (test_run_env.sh).
 export REPO_TPL_ROOT="$OUT/tpl"
+# Every node process the run's suites start shares one V8 compile cache, so each of desk's modules
+# compiles once per run rather than once per process. A suite or script that sets its own keeps it.
+export NODE_COMPILE_CACHE="$OUT/node-compile-cache"
 pids=""
 # A stopped run stops its suites first: each job passes the TERM on to its suite and waits for it, and
 # this waits for every job, so a lock held around run.sh is not released while a suite still runs.
@@ -176,7 +179,7 @@ strays() { local left p
 # Runs suite $1 into its own output file, then writes "<exit> <seconds> <CPU ms> <runs> <first exit>
 # <last run's CPU ms>" to its done file, last, so a done file means the output is complete. A suite that
 # fails runs once more, its first output kept as $1.out1, so one flake costs a suite's time rather than a
-# CI rerun; test_compare_pass.sh never does, as it is there to find nondeterminism. The suite replaces
+# CI rerun; test_compare_pass*.sh never does, as it is there to find nondeterminism. The suite replaces
 # its subshell (exec), so with -j above 1 the pid this job waits on and passes a TERM to is the suite's
 # own. The CPU is both runs'. With job tokens on, the job takes its suite's token first, owned by the
 # job's own process (the pid of the sh it execs, whose parent it is), and gives it back once the suite
@@ -201,7 +204,7 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     else (suite "$1") >"$OUT/$1.out" 2>&1 & c=$!; wait "$c"; rc=$?; c=
     fi
     strays "$1" || break
-    [ $runs -eq 1 ] && [ "${name[$1]}" != test_compare_pass.sh ] || break
+    case "${name[$1]}" in test_compare_pass*.sh) break ;; esac; [ $runs -eq 1 ] || break
     why_failed "$OUT/$1.out" "$rc"; [ -n "$why" ] || break
     mv "$OUT/$1.out" "$OUT/$1.out1"; rc1=$rc; cpu_now "$1"; cpu1=$((cpu - cpu0))
   done

@@ -30,11 +30,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
@@ -45,7 +45,12 @@ import { pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
-import { allBatches, listBatches } from './batches.mjs';
+import { allBatches, listBatches, repoTickets } from './batches.mjs';
+import { answeredAsks } from './asks.mjs';
+import { readAsks } from './ask-ledger.mjs';
+import { fold } from './ticket-ledger.mjs';
+import { readLines, readUsageLog } from './usage-ledger.mjs';
+import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
@@ -128,8 +133,12 @@ export function timeView(t, minN) {
 
 // A guardrail's status from its probability of being worse than its margin: breached may show before
 // the minimum sample, because the revert rule fires early; ok and watching may not. One with no
-// estimate but a probability, or recorded too early, has no figure yet: too early, never breached.
+// estimate but a probability, or recorded too early, has no figure yet: too early, never breached. One
+// whose sequential test crossed its boundary is breached; one that does not apply to the lever, or a
+// signal read by its sequential test alone (levers-evaluate.mjs), keeps the status it was written with.
 export function guardrailStatus(g, n, minN) {
+  if (g?.sprt?.crossed) return 'breached';
+  if (g?.status === 'not_applicable' || g?.kind === 'sequential') return g.status ?? 'no_data';
   if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
   if (!g || (g.p_worse == null && g.est == null)) return 'no_data';
   if (g.p_worse != null && g.p_worse >= DECISION_RULE.probability) return 'breached';
@@ -488,10 +497,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
   // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
-  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
+  // breach held for want of a bound, or a hold for harm, is asked while its trial runs, which `levers decide`
+  // refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: ['revert_held_no_bound', 'held_for_harm'].includes(e.reason_code) ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
@@ -533,7 +543,8 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
 // `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null } = {}) {
+// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }.
+export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -635,9 +646,11 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           const status = pre.failed.map((p) => p.status ?? p.why).join('; ');
           return { repo: r.name, state: 'ineligible', status, why, note: `not tested in ${r.name}: ${why}`, stale: col.column === 'stale' };
         }
+        // Eligible only for the tickets a local share keeps on this computer.
+        const shareOnly = !r.configRead.error && r.values && preconditions(lever, r.values).notes.length ? { share_only: LOCAL_SHARE_ONLY } : {};
         if (!e) {
           if (r.enrol.pinned.includes(lever)) return { repo: r.name, state: 'pinned', note: 'pinned by hand: before/after only, not a trial', stale: col.column === 'stale' };
-          return { repo: r.name, state: r.enrol.auto ? 'off' : 'not_enrolled', stale: col.column === 'stale' };
+          return { repo: r.name, state: r.enrol.auto ? 'off' : 'not_enrolled', stale: col.column === 'stale', ...shareOnly };
         }
         const minN = e.min_n ?? min;
         const n = smallerArm(e.n);
@@ -655,7 +668,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,
-          guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null,
+          guardrails, guardrail_chip: chip, decision: e.decision ?? null, reason_code: e.reason_code ?? null, reason: reasonWording(e.reason_code), next: e.next ?? null, ...shareOnly,
         };
       }),
     };
@@ -785,9 +798,26 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
+}
+
+// The shipped tickets' hold hours by usage cause, the person's minutes per park and per escape, and the
+// Codex and OpenCode Go allowance per ticket (hold-hours.mjs), for the local Trends page only.
+function holdHoursPanel(repos, root, now, inputs) {
+  try {
+    const tickets = inputs?.tickets ?? ((slug) => repoTickets(slug));
+    const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
+    const figures = holdFigures({
+      repos: repos.map((r) => ({ slug: r.slug, name: r.name, tickets: read(() => tickets(r.slug), []), ledger: read(() => parseLevers(r.items).on.includes('ledger'), false),
+        asks: read(() => readAsks(fold(join(root, r.slug))), []), answered: answeredAsks(join(root, r.slug)) })),
+      intervals: repoIntervals(root), lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), now,
+    });
+    return panel(figures.shipped ? 'ok' : 'empty', figures);
+  } catch (e) {
+    return panel('error', {}, [{ file: root, line: null, message: e.message }]);
+  }
 }
 
 // Each repo's merged PR time by stage (merge-stages.mjs summary), for the repos with any recorded:
