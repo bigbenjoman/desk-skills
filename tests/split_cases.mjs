@@ -25,6 +25,8 @@ export const SPLITS = [
     rewritten: [
       ['DS-460', 'the path with `/` turned into `-`', 1], // the folder name maps every non-alphanumeric character
       ['DS-875', 'Then **Read the `CONFIG` file**.', 1], // read by section through desk-env show, never whole
+      ['DS-1294', 'Only two steps change anything on disk: the sweep (the tracker) and worktrees.', 1], // finished design refs on origin are a third (3b)
+      ['DS-1294', 'CLEANUP PLAN — awaiting approval', 1], // the plan gained a design refs row
     ],
   },
   {

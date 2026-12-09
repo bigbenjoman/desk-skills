@@ -1163,7 +1163,7 @@ export function keptFiles(folder) {
 // The tree of <folder>'s files the keep rule keeps, written into <root>'s object store byte for
 // byte: no line-ending or attribute filter, and nothing left out for being git-ignored, as the design
 // directory is. {tree, dropped}; `tree` is null when the rule keeps nothing.
-function treeOf(root, folder) {
+export function treeOf(root, folder) {
   const { files, dropped } = keptFiles(folder);
   if (!files.length) return { tree: null, dropped };
   const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
@@ -1222,14 +1222,16 @@ export function fetchDesignRefs(root, { remote = 'origin' } = {}) {
   catch (e) { return { ok: false, remote: true, error: gitErr(e) }; }
 }
 
-// The designs this clone holds on refs/desk/designs/*: [{name, ref, path, url, version}], `path`
-// where it unpacks under <dir>.
+// The designs this clone holds on refs/desk/designs/*: [{name, ref, sha, path, url, version, tickets}],
+// `path` where it unpacks under <dir>, `sha` the ref's commit and `tickets` the keys its source.json lists.
 export function designsOnRefs(root, dir) {
   let refs = [];
-  try { refs = gitOut(root, ['for-each-ref', '--format=%(refname)', DESIGN_REFS]).split('\n').filter(Boolean); } catch { return []; }
-  return refs.map((ref) => {
-    const name = ref.slice(DESIGN_REFS.length); const s = sourceAt(root, ref);
-    return { name, ref, path: `${join(dir, name)}/`, url: s?.url, version: s?.version };
+  try { refs = gitOut(root, ['for-each-ref', '--format=%(refname) %(objectname)', DESIGN_REFS]).split('\n').filter(Boolean); } catch { return []; }
+  return refs.map((l) => {
+    const [ref, sha] = l.split(' ');
+    const name = ref.slice(DESIGN_REFS.length); const s = sourceAt(root, sha);
+    const tickets = [...new Set((Array.isArray(s?.tickets) ? s.tickets : []).map((t) => (typeof t === 'string' ? t : t?.key)).filter(Boolean))];
+    return { name, ref, sha, path: `${join(dir, name)}/`, url: s?.url, version: s?.version, tickets };
   }).filter((d) => d.url && safeId(d.name));
 }
 
