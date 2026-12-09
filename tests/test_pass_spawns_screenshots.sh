@@ -103,7 +103,7 @@ check "DS-492 an upload that matched no cell is partial, never re-uploaded, and 
   '[ "$(field S-5 images_uploaded)" = "\"partial\"" ] && echo "$out" | grep -q "S-5: image upload to PR #765 placed no image: none of its files matches a cell in the body — .*nothing is re-uploaded, and any cell left goes to the undraft step$" && ! echo "$out" | grep -q "INCOMPLETE"'
 # S-5 stays running with a session the registry does not list, left running only while its log is
 # under two minutes old (advance.mjs FRESH_LOG_MS), so it is resumed or parked at whichever run the
-# machine's speed takes it past that age, and the same-tree replay (DS-763 AC4) differs on it. Its
+# machine's speed takes it past that age, and compare_pass.sh's same-tree replay differs on it. Its
 # check is done: it leaves the queue.
 q drop S-5
 # S-9: every before/after pair is byte for byte the same, so the body has no table: nothing to upload,
