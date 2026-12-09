@@ -257,7 +257,13 @@ t('the Done move is called for by a merge and met by the driver or the pass, not
   matches('tracker-done', '10:00:01 #12 DS-1 not moved to Done: it merged into feat/x, so it is Done once the promotion PR takes it to the default branch'),
   matches('tracker-done', 'advanced: DS-1 PR #12 merged → tracker: moved it from In Review to Done (§3 jira-close-own-merged)'),
   matches('tracker-done', '10:00:01 #12 DS-1 not moved to Done: open PRs could not be listed (x)'),
-  matches('tracker-done', '10:00:01 #12 DS-1 transition sent but it reads In Review, not Done — check it by hand')], [true, true, true, true, true, false, false]);
+  matches('tracker-done', '10:00:01 #12 DS-1 transition sent but it reads In Review, not Done — check it by hand'),
+  matches('tracker-done', '10:00:01Z #12 DS-1 already Done'),
+  // hold_done's failure: its parenthesised why holds ", so it is Done once".
+  matches('tracker-done', '10:00:01Z #12 DS-1 not moved to Done (it merged into feat/x, so it is Done once the promotion PR takes it to the default branch), and the hold could not be recorded on the queue — move it by hand once it ships'),
+  // The refused claim: the driver did not merge.
+  matches('tracker-done', '10:00:01Z #12 NOT merged: o/r#12 is already claimed by someone (2026-12-09T10:00:00Z, at abc123456789): not merging — backing off 10m')],
+  [true, true, true, true, true, false, false, true, false, false]);
 t('the blocker release is called for by a due release and met by the driver or the pass (merge-driver.sh release_chain, pass.mjs)', [
   matches('blocker-release', 'release due: DS-2 (every blocker merged; the merge driver releases it on its next loop)', 'trigger'),
   matches('blocker-release', '10:00:00 merged: DS-1#12 -> RELEASED DS-2 moved to the front'),
@@ -266,10 +272,18 @@ t('the blocker release is called for by a due release and met by the driver or t
 t('the fix try is called for by the pass sending it and met by its spawn, local or cloud (pass.mjs, start-cloud.mjs)', [
   matches('fix-try', 'advanced: fix try 2 of 6: DS-1 sent for PR #12 — the red check "tests"', 'trigger'),
   matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 2 of 6 on PR #12); ok'),
-  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 3 of 6 (rebuild from the base) on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 3 of 6 (escalated: clean rebuild from the ticket) on PR #12); ok'),
   matches('fix-try', 'spawned: DS-1 in a cloud session on x (fix try 2 of 6 on PR #12, from its pushed branch)'),
   matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
-  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (review try 1 of 2 on PR #12); ok')], [true, true, true, true, false, false]);
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (review try 1 of 2 on PR #12); ok'),
+  // An escalated try (fix-tries.mjs ESCALATIONS), on both sides.
+  matches('fix-try', 'advanced: fix try 2 of 3 (escalated: rebuild on the base): DS-1 requeued for PR #12 — the red check "tests"', 'trigger'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 2 of 3 (escalated: rebuild on the base) on PR #12); ok'),
+  // Sent to the ticket's live cloud session (start-cloud.mjs sendCloudFix), alone or joined; not its dry run.
+  matches('fix-try', 'spawned: DS-1: fix try 2 of 6 on PR #12 sent to its cloud session https://x'),
+  matches('fix-try', 'spawned: DS-2 port=3101 | DS-1: fix try 2 of 3 (escalated: rebuild on the base) on PR #12 sent to its cloud session s'),
+  matches('fix-try', 'spawned: DS-1 (dry run: its fix try 2 of 6 on PR #12 not sent to cloud session s)')],
+  [true, true, true, true, false, false, true, true, true, true, false]);
 // The ledger restore over scratch files: a log newer than every queue is one no pass rebuilt from.
 const Q = join(S, 'queue');
 mkdirSync(join(Q, 'ledger'), { recursive: true });

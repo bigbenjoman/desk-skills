@@ -60,6 +60,9 @@ const MACHINE_LOGS = ['<autopilot>/*/supervisor.log', '<autopilot>/*/batches/*/s
 const INSTALLED = { kind: 'file', path: '<desk>/installed.json' };
 // A session's loop record, the standing batch's and each named batch's (loop-tick.mjs TICK_FILE).
 const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'];
+// The uploader's line for images it placed in a PR, bounded so a dry run or a wait (busy profile,
+// throttle, upload queue) is not read as an upload: pr-images and upload-retry both read it.
+const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
 
 export const FLOWS = Object.freeze([
   { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
@@ -120,7 +123,7 @@ export const FLOWS = Object.freeze([
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
   { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md:135',
-    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'images → #\\d+(?=$| \\||, \\d+ cell)' },
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: IMAGES_PLACED },
     trigger: { kind: 'file', path: '<state>/images/*/*' }, when: { ...SUPERVISED, perm: 'pr-images' } },
   { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md:137',
     window: '3d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' },
@@ -188,10 +191,9 @@ export const FLOWS = Object.freeze([
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md:164',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
-  // The crash line that promises a retry is not itself the retry: a later upload line for a PR is,
-  // bounded as pr-images bounds it so a dry run or a wait (busy profile, throttle, queue) is not one.
+  // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md:164',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'images → #\\d+(?=$| \\||, \\d+ cell)|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))' },
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'image upload to PR #\\d+ crashed [^|]*the next pass tries it again' },
     when: { ...SUPERVISED, perm: 'pr-images' } },
   // Logged first, then queue.json: a log newer than every queue is one a pass has not yet rebuilt from.
@@ -199,20 +201,24 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'file', path: ['<queue>/queue.json', '<queue>/batches/*/queue.json'] },
     trigger: { kind: 'file', path: '<queue>/ledger/events.jsonl' }, when: { ...PASSING, lever: 'ledger-record' } },
   // The driver moves a ticket it merged (close_merged), or leaves it with why, or holds the move for the
-  // pass (hold_done), which then makes it (pass/tracker-done.mjs). A failure to move is not the flow.
+  // pass (hold_done), which then makes it (pass/tracker-done.mjs). A failure to move is not the flow:
+  // the driver's lines are anchored at the start log() writes, so "NOT merged: … is already claimed" and
+  // hold_done's "not moved to X (…), and the hold could not be recorded" are not read as one.
   { id: 'tracker-done', what: 'a ticket whose last open PR merged is moved to §4 Done state, by the merge driver or else by the pass', source: 'skills/desk-autopilot/SKILL.md:172',
     window: '1d', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS],
-      pattern: '#\\d+ \\S+ (moved to .+ \\(read back; §3 jira-close-own-merged\\)|already |left as it is: |not moved to .*, so it is Done once )|PR #\\d+ merged( → tracker: moved it from |, already |, left in |, its Done move left to the Done when step)' },
+      pattern: '^(\\S+ )?#\\d+ \\S+ (moved to .+ \\(read back; §3 jira-close-own-merged\\)|already [^:(]+$|left as it is: |not moved to [^(]*: [^(]*, so it is Done once )|PR #\\d+ merged( → tracker: moved it from |, already |, left in |, its Done move left to the Done when step)' },
     trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['tracker', 'jira']], perm: 'jira-close-own-merged' } },
   // A live driver releases a held ticket on its next loop (release_chain); with none, the pass does.
   { id: 'blocker-release', what: 'a ticket held behind its blocker is let go once the blocker\'s PR merges', source: 'docs/guide/autopilot.md:27',
     window: '1h', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS], pattern: 'merged:.* -> RELEASED |^released: \\S+, every blocker merged' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^release due: \\S+ \\(every blocker merged' }, when: SUPERVISED },
-  // Sent: the pass's line naming the try. Then its spawn, locally or in a cloud session.
+  // Sent: the pass's line naming the try, its label carrying any escalation (fix-tries.mjs tryLabel). Then
+  // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md:97',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+[^:]*: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
+      pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
