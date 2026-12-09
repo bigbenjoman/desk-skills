@@ -135,8 +135,10 @@ TRIAGE_START="$(node -e 'process.stdout.write(new Date().toISOString())')"
 # The hash of what this triage reads, taken before it reads any of it (the answers below included), so
 # a change while the pass runs reads as a change next time. A ticket that cannot be read has none, and
 # is triaged as before.
-INPUTS_HASH="$(node "$DESK_RUN_BIN/triage-inputs.mjs" hash "$TICKET" --state "$STATE" 2>/dev/null || true)"
-RECORDED="$(node "$DESK_RUN_BIN/triage-inputs.mjs" recorded "$TICKET" --state "$STATE" 2>/dev/null || true)"
+# One process reads both (the hash first), as each costs mostly its imports.
+INPUTS_BOTH="$(node "$DESK_RUN_BIN/triage-inputs.mjs" both "$TICKET" --state "$STATE" 2>/dev/null || true)"
+INPUTS_HASH="${INPUTS_BOTH%%$'\n'*}"
+case "$INPUTS_BOTH" in *$'\n'*) RECORDED="${INPUTS_BOTH#*$'\n'}" ;; *) RECORDED="" ;; esac
 EARLIER="$STATE/triage/$TICKET.earlier.json"
 
 # With every canvas snapshotted or saved on the base, an unknown or a lane (park) reason asking for

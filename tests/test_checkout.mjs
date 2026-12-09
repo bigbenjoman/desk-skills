@@ -1,5 +1,6 @@
 // suite: desk-checkout collectors (window, repo scopes, Claude, GitHub, Jira and work-log activity)
 // layer: L2
+// budget: 45 DS-1418 (33 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // Runs the check-out scripts under skills/desk-checkout/scripts/ (window.py, desk_repos.py,
 // claude_activity.py, github_activity.py, jira_activity.py, worklog_activity.py) against a throwaway HOME, a scratch desk
 // config root and fake `gh` and `desk-jira` on PATH: no real GitHub, Jira or ~/.claude.

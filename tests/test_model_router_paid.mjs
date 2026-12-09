@@ -1,5 +1,6 @@
 // suite: model router paid sandbox attempts (approval, account and exposure gates, the gating proxy, containment probes, the trial ledger)
 // layer: L2
+// budget: 45 DS-1418 (37 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/model-router-paid.mjs desk/bin/trial-proxy.mjs desk/bin/trial-probe.mjs
 // Synthetic provider, worker and scoring fixtures only: a local provider process that answers each
 // request as its body's metadata says and logs what reached it, a worker that sends the requests its

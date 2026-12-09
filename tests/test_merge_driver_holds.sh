@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: merge holds and the person's steps (offline, fake gh)
 # layer: L3
+# budget: 470 DS-1418 (391 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: §4 Merge
 # holds (code owners and hold checks too), a green PR held on the person's step or instruction, and
 # a green feature merged with no GitHub approval.
@@ -10,6 +11,10 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=merge_driver_setup.sh
 . "$S/merge_driver_setup.sh"
+# confirmed <pr> [<dir>]: the PR already seen green at its head on an earlier loop (merge-driver.sh's
+# green-<n> record, dated 0, in <dir>, by default $SD), so one loop does what a confirming loop and then
+# the merging one did: each merge-driver.sh loop is several CPU seconds.
+confirmed(){ local d="${2:-$SD}"; mkdir -p "$d"; printf '%s 0\n' "$(jq -r --arg n "$1" '.[$n].sha' "$T/prs.json")" > "$d/green-$1"; }
 
 # ---- DS-377: a §4 Merge holds path holds a PR into the default branch, never one into a feature base --
 sed -e 's/| Merge holds | `none` |/| Merge holds | `infra\/**: deploys the infrastructure on merge` |/' "$T/config.md" > "$T/config-holds.md"
@@ -25,13 +30,13 @@ hloop(){ out=$(DESK_CONFIG="$T/config-holds.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DR
 q init merge-holds-feature; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
 q add T-51 Bug A; q set T-51 branch=fix/T-51 state=done result.pr=151
 : > "$T/merges.log"
-hloop T-51; hloop T-51
+confirmed 151; hloop T-51
 check "DS-377 AC1: a held path into a feature base merges, pinned to its head" '[ "$(merged)" = 151 ] && grep -qx "151 feat/epics $SHA51" "$T/merges.log"'
 check "DS-377 AC1: the log says the hold falls on the base'\''s own PR, and nothing is left for the person" 'echo "$out" | grep -q "#151 touches §4 Merge holds (deploys the infrastructure on merge — infra/\*\*, 1 file(s), e.g. infra/main.tf), but its base feat/epics is not main, so merging it deploys nothing" && [ "$(qf T-51 .merge_blocked)" = null ]'
 check "DS-377 the hold it merged past goes with the ticket, for the base'\''s own PR into main" '[ "$(qf T-51 .promotion_hold)" = "deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf" ] && echo "$out" | grep -q "#151 §4 Merge holds recorded for feat/epics'\''s own PR"'
 q init merge-holds-main
 q add T-52 Bug A; q set T-52 branch=fix/T-52 state=done result.pr=152
-hloop T-52; hloop T-52
+confirmed 152; hloop T-52
 check "DS-377 AC2: a held path into the default branch is still held for a person" '[ "$(merged)" = 151 ] && echo "$out" | grep -q "#152 HELD by §4 Merge holds — a person merges it"'
 check "DS-377 AC2: the record leads with the hold'\''s reason from the row" '[ "$(qf T-52 .merge_blocked)" = "merge hold: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf" ]'
 # A merge hold stops only the merge: a held PR that is red still has its red check rerun, under §3
@@ -101,7 +106,7 @@ check "DS-1307 AC1: with the extra check queued after the draft'\''s skip, the d
   '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "#155 not green yet (pending): merge extra check \"mac\" is queued"'
 jq '.["155"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9550], ["mac", "SUCCESS", 9551]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 : > "$T/gh.log"
-xloop; xloop
+confirmed 155; xloop
 check "DS-1307 AC3: once the extra check passed, the driver merges it as today, pinned to its head" \
   '[ "$(merged)" = 155 ] && grep -qx "155 main $SHA55" "$T/merges.log" && ! grep -q "disable-auto" "$T/gh.log"'
 
@@ -119,7 +124,7 @@ coloop(){ out=$(DESK_CONFIG="$T/config-co.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIV
 q init merge-holds-codeowners
 q add T-72 Bug A; q set T-72 branch=fix/T-72 state=done result.pr=172
 : > "$T/merges.log"
-coloop T-72; coloop T-72
+confirmed 172; coloop T-72
 check "DS-413 AC2: a code-owner hold another person owns stays held" '[ -z "$(merged)" ] && echo "$out" | grep -q "#172 HELD by §4 Merge holds — a person merges it"'
 check "DS-413 AC2: the record names that owner'\''s approval" '[ "$(qf T-72 .merge_blocked)" = "merge hold: CODEOWNERS path, needs your code-owner approval (code-owner approval from @alice) — frontend/**, 1 file(s), e.g. frontend/b/x.ts" ]'
 q add T-71 Bug A; q set T-71 branch=fix/T-71 state=done result.pr=171 "merge_blocked=merge hold: CODEOWNERS path, needs your code-owner approval — frontend/**, 2 file(s), e.g. frontend/a.ts"
@@ -136,7 +141,7 @@ EOF
 q init merge-holds-codeowners-feature; jq '.base = "feat/epics"' "$DESK_QUEUE" > "$T/q.tmp" && mv "$T/q.tmp" "$DESK_QUEUE"
 q add T-73 Bug A; q set T-73 branch=fix/T-73 state=done result.pr=173
 : > "$T/gh.log"
-coloop T-73; coloop T-73
+confirmed 173; coloop T-73
 check "DS-413 a code-owner hold into a batch base is carried whole for the base'\''s own PR, never met against the batch base" '[ "$(qf T-73 .promotion_hold)" = "CODEOWNERS path, needs your code-owner approval — frontend/**, 1 file(s), e.g. frontend/a.ts" ] && ! grep -q "contents/.github/CODEOWNERS" "$T/gh.log"'
 
 # ---- DS-1157: a hold that names a hold check desk ships is run by the driver, then merged pinned to the head --
@@ -183,7 +188,7 @@ rloop config-routine.md T-93; rloop config-routine.md T-93
 check "DS-1157: a PR that also touches a hold with no check is the person'\''s, and no check runs" '! grep -q " 193 " "$T/check.ran" && [ "$(merged)" = 191 ] && echo "$out" | grep -q "#193 HELD by §4 Merge holds — a person merges it, after its step: apply the migration"'
 check "DS-1157: its record still leads with the check hold'\''s step, and names the hold with no check" '[ "$(qf T-93 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/up.sql; check \`plan-read\` not run: it also touches a hold no check clears: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf" ]'
 check "DS-1157 AC4: and, green, its head is recorded once for the push" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ]'
-rloop config-routine.md T-95; rloop config-routine.md T-95
+confirmed 195; rloop config-routine.md T-95
 check "DS-1157 AC2: a hold carrying command text runs nothing and holds the PR for a person" '[ ! -e "$T/command.ran" ] && [ "$(merged)" = 191 ] && echo "$out" | grep -q "#195 HELD by §4 Merge holds — a person merges it, after its step: run it first — ops/\*\*"'
 # A held PR that goes red at the same head keeps its record, so green there again is no second push.
 at93=$(qf T-93 .hold_green.at)
@@ -211,7 +216,7 @@ RKEY=base-red-main-20261201120000; SHA96=d96666666666666666666666666666666666666
 # #194, held above only by the revoked row, would merge first under config-routine.md and take this loop's merge.
 jq --arg s "$SHA96" '."194".state = "closed" | . + { "196": { head: "fix/base-red-main-20261201120000", base: "main", sha: $s, state: "open", draft: false, files: ["db/fix.sql"], checks: [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add "$RKEY" Bug A; q set "$RKEY" "branch=fix/$RKEY" state=done result.pr=196
-rloop config-routine.md "$RKEY"; rloop config-routine.md "$RKEY"
+confirmed 196; rloop config-routine.md "$RKEY"
 check "DS-1157 AC5: a red-main repair PR under a check hold has its check run, and merges on its pass" 'grep -q "acme/widgets 196 $SHA96" "$T/check.ran" && grep -qx "196 main $SHA96" "$T/merges.log"'
 
 # ---- DS-407: the person's step in no batch holds a green PR's merge, and lifting it lets it merge --
@@ -223,15 +228,15 @@ q init merge-after-step
 q add T-61 Story A; q set T-61 branch=fix/T-61 state=done result.pr=161 merge_after=KAN-729
 : > "$T/merges.log"
 sloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-61 2>&1); rc=$?; }
-sloop; sloop
+confirmed 161; sloop
 check "DS-407 AC2: a clean, green PR whose ticket waits on the person's step is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until the person.s step KAN-729 is Done in Jira"'
 check "DS-407 AC2: and it is not left for a person to merge by hand"     '[ "$(qf T-61 .merge_blocked)" = null ]'
 # DS-1221 AC1: a merge_after key that is a ticket of the batch still holds the merge, worded as merge order.
 q add T-60 Story A; q set T-61 merge_after=T-60
-sloop; sloop
+confirmed 161; sloop
 check "DS-1221 AC1: a green PR merging after a ticket of its batch is held as merge order, not the person's step" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#161 green at f11111111, HELD until T-60 is done (merge order: another ticket'"'"'s code)" && ! echo "$out" | grep -q "person.s step T-60"'
 q set T-61 merge_after=null
-sloop; sloop
+confirmed 161; sloop
 check "DS-407 AC3: once the step is lifted, it merges with no other answer, pinned to its head" '[ "$(merged)" = 161 ] && grep -qx "161 main $SHA61" "$T/merges.log"'
 
 # ---- DS-1031 AC2: a merge-order hold on another ticket's unmerged PR holds a green PR's merge -------
@@ -242,10 +247,10 @@ EOF
 q init merge-order
 q add T-61 Story A; q set T-61 branch=fix/T-61 state=done result.pr=161 merge_order=T-60
 : > "$T/merges.log"
-sloop; sloop
+confirmed 161; sloop
 check "DS-1031 AC2: a green PR merge-ordered behind another ticket's unmerged PR is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#161 green at f11111111, HELD until the PR of T-60 merges (merge order)"'
 q set T-61 merge_order=null
-sloop; sloop
+confirmed 161; sloop
 check "DS-1031 AC2: once the pass lifts the hold, it merges" '[ "$(merged)" = 161 ] && grep -qx "161 main $SHA61" "$T/merges.log"'
 
 # ---- The person's instruction on a ready PR holds its merge until a worker has carried it out --------
@@ -267,14 +272,14 @@ q set T-62 state=parked
 iloop T-62; iloop T-62
 check "a worker that parked on it has not carried it out, so the PR is still held" '[ -z "$(merged)" ] && echo "$out" | grep -q "#162 HELD: a worker"'
 q set T-62 state=done fix.finished=2026-11-07T00:00:00Z
-iloop T-62; iloop T-62
+confirmed 162; iloop T-62
 check "once its fix is finished, it merges pinned to its head" '[ "$(merged)" = 162 ] && grep -qx "162 main $SHA62" "$T/merges.log"'
 
 green_pr 163 $SHA63
 q init merge-instruction-other-fix
 q add T-63 Story A; q set T-63 branch=fix/T-63 state=done result.pr=163 'fix={"try":1,"of":3,"kind":"conflict","pr":163,"what":"a conflict"}'
 : > "$T/merges.log"
-iloop T-63; iloop T-63
+confirmed 163; iloop T-63
 check "another kind of unfinished fix is not held by this" '[ "$(merged)" = 163 ] && ! echo "$out" | grep -q "HELD: a worker"'
 
 green_pr 166 $SHA62
@@ -284,7 +289,7 @@ q add T-66 Story A; q set T-66 branch=fix/T-66 state=queued result.pr=166 'fix={
 iloop T-66; iloop T-66
 check "a green PR is not merged while its migration rename worker runs" '[ -z "$(merged)" ] && echo "$out" | grep -q "#166 HELD: a worker has still to update the migrations"'
 q set T-66 state=done fix.finished=2026-11-07T00:00:00Z
-iloop T-66; iloop T-66
+confirmed 166; iloop T-66
 check "once the rename try is finished, it merges" '[ "$(merged)" = 166 ]'
 
 green_pr 164 $SHA64
@@ -405,16 +410,16 @@ runner_rec(){ printf '{"at":"%s","ok":%s,"checked":"%s","why":"job \\"test\\" ha
   "$(date -u +%Y-%m-%dT%H:%M:%S.000Z)" "$1" "$(node -e 'console.log(new Date(Date.now() - process.argv[1] * 60000).toISOString())' "$2")" > "$T/state/runner.json"; }
 runner_rec false 2
 rloop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-81 2>&1); }
-rloop; rloop
+confirmed 181; rloop
 check "DS-1129 AC1: a green PR does not merge while the health check records a missing runner" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "merges paused: job \"test\" has waited 40 min for a self-hosted runner labelled self-hosted, linux, and none is online: ci-1 (offline)"'
 runner_rec true 0
-rloop; rloop
+confirmed 181; rloop
 check "DS-1129 AC2: once a check finds the runner online, merges resume" '[ "$(merged)" = 181 ] && ! echo "$out" | grep -q "merges paused"'
 SHA82=e822222222222222222222222222222222222222
 jq --arg s "$SHA82" '. + { "182": { "head": "fix/T-82", "base": "main", "sha": $s, "state": "open", "draft": false, "files": ["src/b.ts"], "checks": [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add T-82 Bug B; q set T-82 branch=fix/T-82 state=done result.pr=182
 : > "$T/merges.log"; runner_rec false 31
-out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
+confirmed 182
 out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-82 2>&1)
 check "DS-1129 a missing runner whose last good read is 31 minutes old no longer pauses merges" '[ "$(merged)" = 182 ] && ! echo "$out" | grep -q "merges paused"'
 rm -f "$T/state/runner.json"
@@ -425,7 +430,7 @@ jq --arg s "$SHA83" '. + { "183": { "head": "fix/T-83", "base": "main", "sha": $
 q add T-83 Bug C; q set T-83 branch=fix/T-83 state=done result.pr=183
 NESTED="$T/batches/team/run-1"; mkdir -p "$NESTED"
 : > "$T/merges.log"; runner_rec false 2; mv "$T/state/runner.json" "$NESTED/runner.json"
-out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
+confirmed 183 "$NESTED/merge-driver"
 out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
 check "DS-1129 a state folder under a batches directory reads the runner.json health writes there" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -q "merges paused"'
 rm -f "$NESTED/runner.json"
