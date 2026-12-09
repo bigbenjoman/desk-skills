@@ -139,8 +139,11 @@ screen (turning it off asks first; running workers finish).
 
 Who runs a repo's batches is config §3b "Batches run by": `supervisor`, the default `/desk-setup`
 offers on macOS (it installs the agent, and Stage 4 hands each batch over and ends the session), or
-`session` (the batch runs in the interactive session through `/loop`; unset reads as this).
-`run-by.mjs stage4` makes Stage 4's call, installing a supervisor that is missing or unloaded.
+`session` (the batch runs in the interactive session through `/loop`). Unset, Stage 4 hands the
+batch to the supervisor where one can run, and runs it in the session elsewhere, saying why.
+`run-by.mjs stage4` makes Stage 4's call, installing a supervisor that is missing or unloaded. A
+session loop paces itself with `loop-tick.mjs pace` (60 seconds after a change, doubling while
+nothing changes, at most 270), and `desk-q delta <repo>` prints only what changed since its last call.
 desk-q reads the same row: a repo at `session` is shown as run by its session, with a red band naming
 that session once its loop stops with work left, and desk-q offers `supervisor on` only on a computer
 where a supervisor can run (launchd, or a systemd user manager that answers).

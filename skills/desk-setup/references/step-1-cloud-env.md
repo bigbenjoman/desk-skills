@@ -1,6 +1,6 @@
 # desk-setup step 1: the cloud environment
 
-Read when §3b Worker location is `cloud`, or the person's answer is switching it to `cloud`. The step
+Read when §3b Worker location is `cloud` (with or without a `local=<n>%` share), or the person's answer is switching it to `cloud`. The step
 table in `../SKILL.md` names this file for it. `$CE` is `node ~/.claude/desk/bin/cloud-env.mjs`, run
 in the repo.
 
@@ -67,7 +67,10 @@ held (`local` for a new config), and you say so.
    saved. It starts a smoke session under the same login that checks the environment, toolchain,
    services, migrate and seed, the dev server, one unit test and one signed-in browser test, as this
    config's §4 rows name them, and reads its results from a scratch branch it then deletes. Show
-   every line it prints. Exit 0: write Worker location `cloud`. Otherwise: keep the row, name each
+   every line it prints. Exit 0: write Worker location `cloud`, or `cloud local=<n>%` where the person
+   wants a share of the cloud-able tickets (n from 1 to 99) kept on this computer, so the levers that
+   need local workers can trial on them (ask: all in the cloud, or a share here, and how much).
+   Otherwise: keep the row, name each
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
    the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
    means the session ran without the script: go back to 1a.
@@ -76,3 +79,11 @@ held (`local` for a new config), and you say so.
    while §3b "Cloud sessions start in Auto" is `on`, its default. A `NOTE` naming another mode means
    `claude --cloud` ignores the flag: say so, and that the only way into Auto is then the mode
    dropdown on each session's claude.ai/code page.
+   The smoke also probes the session, and none of this passes or fails it either. `--model <model>`
+   and `--effort <level>` are passed to `claude --cloud`; a flag it refuses is named in a `NOTE` with
+   the CLI's message and the session starts without it. The `PROBE` lines name the session's
+   variables (names only), whether `~/.claude` exists and its settings files, and the usage window
+   keys it reports. The session pushes one commit to a `refs/desk-usage/` ref, and the smoke says
+   whether that started any workflow run or deployment, then deletes the ref; one it cannot delete
+   is named with the command to delete it. Every run's result is kept as JSON at the `result` path
+   it prints.

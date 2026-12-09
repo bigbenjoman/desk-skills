@@ -2,8 +2,8 @@
 # suite: merge driver: desk PRs no ticket owns (offline, fake gh)
 # layer: L3
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR the
-# pass recorded on the queue's ticketless_prs merges when it carries desk's fence and is green and
-# clean-reviewed at its head, outside §4 Merge holds; one with no fence is only listed; red or with open
+# pass recorded on the queue's ticketless_prs, with desk's fence or without it (DS-1460), merges when it is green and
+# clean-reviewed at its head, outside §4 Merge holds; red or with open
 # review findings, or with no review command to read one, it is not merged; and into main where §4 Main deploys production is yes, or unset, it
 # is held with one needs-you item.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
@@ -43,7 +43,9 @@ tl_prs ac1 "301|$SHA301|yes|false|SUCCESS" "302|$SHA302|no|false|SUCCESS"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
 check "DS-1121 AC1: a fenced desk PR no ticket owns, green and clean-reviewed, merges pinned to its head" 'grep -qx "301 main $SHA301" "$T/merges.log"'
 check "DS-1121 AC1: its merge is logged as a PR no ticket owns, and no ticket is recorded" 'echo "$out" | grep -q "#301 MERGED (a desk PR no ticket owns)"'
-check "DS-1121 AC2: one without the desk fence is listed only, never merged" '! grep -q "^302 " "$T/merges.log" && echo "$out" | grep -q "#302 listed only: no ticket owns it and it has no desk fence, so desk does not merge it"'
+# One merge a loop: the fence-less one is the next loop's.
+rvloop
+check "DS-1460 AC2: one without the desk fence, green and clean-reviewed, is adopted and merges pinned to its head too" 'grep -qx "302 main $SHA302" "$T/merges.log" && echo "$out" | grep -q "#302 MERGED (a desk PR no ticket owns)"'
 
 tl_prs draft "301|$SHA301|yes|true|SUCCESS"
 rvloop; rvloop
@@ -58,6 +60,14 @@ tl_prs findings "301|$SHA301|yes|false|SUCCESS"
 rvloop; rvloop
 check "DS-1121 AC4: open review findings at its head keep it from merging" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green at e30111111, HELD with no clean review at its head: .* no ticket owns it, so it waits for a clean review a person runs"'
 vp 301 "$SHA301" "$CLEAN"
+vp 302 "$SHA302" 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
+tl_prs bare_findings "302|$SHA302|no|false|SUCCESS"
+rvloop; rvloop
+check "DS-1460 AC2: an adopted one with no fence is held the same way while its review at its head is not clean" '[ -z "$(merged)" ] && echo "$out" | grep -q "#302 green at e30222222, HELD with no clean review at its head"'
+tl_prs bare_red "302|$SHA302|no|false|FAILURE"
+rvloop; rvloop
+check "DS-1460 AC2: nor while a required check is red" '[ -z "$(merged)" ] && echo "$out" | grep -q "#302 red at e30222222"'
+vp 302 "$SHA302" "$CLEAN"
 
 tl_prs threads "301|$SHA301|yes|false|SUCCESS|NONE 1"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop

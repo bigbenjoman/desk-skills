@@ -45,7 +45,7 @@ import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
 import { normaliseLine, readError, pathsIn } from './evidence.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
-import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
+import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
@@ -300,6 +300,16 @@ const readClears = (f, note) => `${READ_STATE} ("${f.line.slice(0, LINE_CHARS)}"
 const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
   return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
+};
+// A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
+// run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
+// (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones.
+const failLogLines = (c) => (c?.log_errors?.length ? c.log_errors : checkLines(c)).filter((l) => !approvalFiles(l));
+const withFailLines = (c, mine, checks) => {
+  if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks' || c.fix.lines?.length) return c;
+  const latest = latestPerCheck(checks ?? []);
+  const lines = mine.flatMap((f) => failLogLines(latest.find((x) => x.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
+  return lines.length ? { ...c, fix: { ...c.fix, lines } } : c;
 };
 const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
 // Tries spent on red checks whose logs name a cause: once per PR, one more worker with those lines in
@@ -965,7 +975,7 @@ export function fixCall(t, s, ctx) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
   }
-  return withBuilds(withRecord(budget ? budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }) : nextTry(done, s.pr, s.head, fix), split.record));
+  return withBuilds(withRecord(budget ? withFailLines(budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }), split.mine, s.checks) : nextTry(done, s.pr, s.head, fix), split.record));
 }
 // A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
 // after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
@@ -1723,7 +1733,7 @@ export function regressionsBrief(v) {
   const torun = v.run ?? [];
   return [
     `Saved checks: ${v.closed.length} closed (no model review), ${v.failing.length} still failing (open, CONFIRMED by their check), ${torun.length} for you to run, ${v.semantic.length} semantic.`,
-    ...(torun.length ? ['Run each of these yourself, in a form your settings allow (a §4 row under its lock, as the contract\'s Stage 3 file says). Exit 0 closes it; a non-zero exit from a check that ran leaves it still failing; one your settings refuse, or that cannot start, is semantic:', ...torun.map((f) => `- ${f.sev}: ${f.text} — \`${f.check.test ?? f.check.command}\``)] : []),
+    ...(torun.length ? ['Run each of these yourself, in a form your settings allow (a §4 row under its lock, as the contract\'s Stage 3 commands file says). Exit 0 closes it; a non-zero exit from a check that ran leaves it still failing; one your settings refuse, or that cannot start, is semantic:', ...torun.map((f) => `- ${f.sev}: ${f.text} — \`${f.check.test ?? f.check.command}\``)] : []),
     range ? `Model review reads the range ${range} for regressions, and nothing before it, unless desk-review's fix-range rules say the range does not hold (a partial verdict before it, a rebase, a base merge): then the whole branch.` : 'Model review reads the whole branch for regressions: try 1\'s head is not recorded.',
     ...(v.semantic.length ? ['Semantic findings still open, the only ones a model judges again:', ...v.semantic.map((f) => `- ${f.sev}: ${f.text}`)] : ['No semantic finding is open: the model reads the range for regressions only.']),
     ...(v.failing.length ? ['Still failing their saved check, so listed CONFIRMED with "checked": true and no model call:', ...v.failing.map((f) => `- ${f.sev}: ${f.text}`)] : []),
@@ -1827,6 +1837,19 @@ export function gapsOnOpenPr(t) {
   const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
   return tagged.length && tagged.every(acceptOnly) ? { route: 'accept', gaps: tagged } : { route: 'answer', draft: draftHasGaps(t) };
 }
+// The review gaps a ticket done on an open PR holds for a person's call alone, one each, so the step they
+// need can go to whoever config §4 People gives it (pass/route-steps.mjs): a draft's, from its review at
+// its head (`reviewBody`), where every gap it lists is tagged the person's call (an untagged one still
+// gets a try); a ready PR's, from a stuck record at its head naming no finding beside them. [] for none,
+// and for any gap only the person's own comment accepts, which is theirs to post.
+export function routableGaps(t, reviewBody = null) {
+  const held = gapsOnOpenPr(t);
+  if (!held || held.route === 'accept') return [];
+  const why = stuckAtHead({ ...t, pr_status: statusOf(t) })?.why;
+  if (!held.draft && stuckFindings(why).length) return [];
+  const gaps = held.draft ? reviewGaps(reviewBody ?? '') : personGapsIn(why);
+  return gaps.length && gaps.every(personsCall) && !gaps.some(acceptOnly) ? gaps : [];
+}
 // The gaps fix the person's acceptance on the PR sends it to (gapsFix), so its worker posts the round's
 // verdict again with those gaps accepted. `v`: the PR as `gh pr view --json
 // state,isDraft,headRefOid,comments,reviews` gives it; `logins`: desk's verdict logins, the §1 GitHub
@@ -1852,15 +1875,24 @@ export function acceptedFix(t, v, { logins }) {
 // for under the grant from any account (GRANTED), so a later review that still lists it, or a gh signed
 // in as someone else, puts it to the person rather than posting again. So is a gap with neither a label
 // nor a quoted criterion, which no comment can name, so nothing could show it was posted for.
-export function grantedPost(t, v, { logins }) {
+// With `agent` (config §3 accept-review-gaps unset, DS-1460), only the gaps desk may settle on the
+// review's own recommendation are posted (accept-gaps.mjs agentSettles): one naming an ask category,
+// access or a product call stays the person's. Where any tagged gap is not one desk may settle (it names
+// what only the person has, recommends anything but acceptance, or cannot be named), none is posted, so
+// the PR goes to the person whole, as today. The comment then ends AGENT_SETTLED, and `agent` is true.
+export function grantedPost(t, v, { logins, agent = false }) {
   const handle = String(logins ?? '').split(',')[0].trim();
   if (!handle || v?.state !== 'OPEN' || !v.headRefOid || (t.fix && !t.fix.finished)) return null;
   const review = verdictReviewAt(v.reviews, logins, v.headRefOid);
-  const items = [...(v.comments ?? []), ...(v.reviews ?? [])].map((x) => (String(x?.body ?? '').includes(GRANTED) ? { ...x, author: { login: handle } } : x));
-  const open = review ? reviewGaps(review.body).filter(acceptOnly).filter(nameable) : [];
+  const items = [...(v.comments ?? []), ...(v.reviews ?? [])].map((x) => (deskAccepted(x?.body) ? { ...x, author: { login: handle } } : x));
+  const tagged = review ? reviewGaps(review.body).filter(personsCall) : [];
+  // The veto reads every tagged gap on the review, before the accept-only filter, so a gap recommending
+  // anything but acceptance, or one no comment can name, keeps the whole set the person's.
+  if (agent && !tagged.every((g) => nameable(g) && agentSettles(g, askCategoryIn))) return null;
+  const open = tagged.filter(acceptOnly).filter(nameable);
   const spoken = spokenFor(open, items, { handle });
   const gaps = open.filter((g) => !spoken.includes(g));
-  return gaps.length ? { gaps, body: grantComment(gaps, evidenceIn(v.body, gaps)) } : null;
+  return gaps.length ? { gaps, agent, body: grantComment(gaps, evidenceIn(v.body, gaps), agent ? AGENT_SETTLED : GRANTED) } : null;
 }
 
 // The rule a reviewed fix worker's task states for a push of nothing, and its one exception, which only
@@ -2496,7 +2528,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
     const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
     const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why, { pr, head, draft: true })
-      : withRecord(budgetTry(nextTry(done, pr, head, fix), done, failingNow, { findings: null, failing: failingNow }), base?.record);
+      : withRecord(withFailLines(budgetTry(nextTry(done, pr, head, fix), done, failingNow, { findings: null, failing: failingNow }), base?.mine ?? mine, checks), base?.record);
     return unstated(classed ? withRerunNote(b, classed.note) : b);
   }
   const c = spent(done, fixedAt(done, head)) ? spentOnRed(done, { pr, head, draft: true }, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base) : withRecord(nextTry(done, pr, head, fix), base?.record);

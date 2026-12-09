@@ -21,11 +21,12 @@ const envLogin = (dir) => login({ tool: 'claude', name: basename(dir), folder: d
 // The Claude logins the subscriptions file lists, then the folders under ~/.claude-logins it does not
 // (on standby with a file, no rule without one), each once by folder. The default folder comes first
 // and is always read, as is the caller's own CLAUDE_CONFIG_DIR, so a session or worker started under
-// a folder the file does not name is never missed. Only folders that exist.
+// a folder the file does not name is never missed. Only folders that exist, and of those under
+// ~/.claude-logins only the ones that are logins (logins.mjs notALogin) or that `keep` names.
 //   -> [login]
-export function claudeLogins(env = process.env) {
+export function claudeLogins(env = process.env, { keep = [] } = {}) {
   const extra = env.CLAUDE_CONFIG_DIR ? [envLogin(resolve(env.CLAUDE_CONFIG_DIR))] : [];
-  return toolLogins('claude', readSubscriptions(subscriptionsPath()), extra).filter((l) => !l.configDir || isDir(l.dir));
+  return toolLogins('claude', readSubscriptions(subscriptionsPath()), extra, { keep }).filter((l) => !l.configDir || isDir(l.dir));
 }
 
 // The logins work may be running on: every login above, then each removed one whose folder exists, as

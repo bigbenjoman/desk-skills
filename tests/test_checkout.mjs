@@ -1,5 +1,6 @@
 // suite: desk-checkout collectors (window, repo scopes, Claude, GitHub, Jira and work-log activity)
 // layer: L2
+// budget: 45 DS-1418 (33 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // Runs the check-out scripts under skills/desk-checkout/scripts/ (window.py, desk_repos.py,
 // claude_activity.py, github_activity.py, jira_activity.py, worklog_activity.py) against a throwaway HOME, a scratch desk
 // config root and fake `gh` and `desk-jira` on PATH: no real GitHub, Jira or ~/.claude.
@@ -376,6 +377,92 @@ has('#1536 a challenge pass too', triaged, '- APP-312: triage (1 session)');
 lacks('#1536 so the checkout\'s branch ticket gets none of them', triaged, '- APP-342');
 lacks('#1536 nor an issue-<n> branch', triaged, '- issue-1500');
 
+// DS-1488: a session's work counts its subagents and workflow agents, its outputs are listed, its prompts
+// are picked by the work that followed them, and sessions in a scope are ordered by their work.
+const agentFile = (file, lines) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, lines.join('\n')); };
+const big = session('oooo1414-orch', APP, [
+  user(at(6), 'PROMPT-ONE start the orchestration for APP-500 please'),
+  said(at(6, 1), 'Starting.', [{ name: 'Agent', id: 'tA', input: {} }]),
+  ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => user(at(6, n * 5), `PROMPT-${['', '', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN'][n]} small question number ${n}`)),
+  said(at(6, 52), 'Publishing.', [
+    { name: 'Artifact', id: 'tArt', input: { file_path: 'r.html' } },
+    { name: 'Artifact', id: 'tRead', input: { action: 'read', url: 'https://claude.ai/artifact/zzz' } },
+    { name: 'Bash', id: 'tJira', input: { command: 'desk-jira create Story "Totals" body.md' } },
+    { name: 'mcp__atlassian__createJiraIssue', id: 'tMcp', input: {} },
+    { name: 'Bash', id: 'tPr', input: { command: 'gh pr create --draft --title x' } },
+    { name: 'Bash', id: 'tApi', input: { command: 'gh api repos/acme/app/pulls -f title=y -f head=b -f base=main' } },
+    { name: 'Bash', id: 'tFail', input: { command: 'gh pr create --title z' } },
+    { name: 'Bash', id: 'tView', input: { command: 'gh pr view 777' } },
+    { name: 'Bash', id: 'tBack', input: { command: 'desk-jira create Bug "Rounding" body.md' } },
+    { name: 'Bash', id: 'tCheck', input: { command: 'desk-jira create Task "Follow-up to APP-12" body.md --check' } },
+    { name: 'mcp__github__create_pull_request_review', id: 'tRev', input: {} },
+    { name: 'mcp__studio__publish_artifact', id: 'tMcpArt', input: {} },
+    { name: 'mcp__studio__list_artifacts', id: 'tMcpList', input: {} },
+    { name: 'Bash', id: 'tDeploy', input: { command: 'node publish-report.mjs' } },
+    { name: 'Artifact', id: 'tArtList', input: { action: 'list' } },
+  ]),
+  { type: 'user', timestamp: at(6, 53), message: { content: [
+    { type: 'tool_result', tool_use_id: 'tArt', content: [{ type: 'text', text: 'Published: https://claude.ai/code/artifact/abc-123 (private)' }] },
+    { type: 'tool_result', tool_use_id: 'tRead', content: 'https://claude.ai/artifact/zzz READ-ONLY' },
+    { type: 'tool_result', tool_use_id: 'tJira', content: 'created APP-501  https://acme.atlassian.net/browse/APP-501' },
+    { type: 'tool_result', tool_use_id: 'tMcp', content: '{"id":"1","key":"APP-502","self":"x"}' },
+    { type: 'tool_result', tool_use_id: 'tPr', content: 'https://github.com/acme/app/pull/601' },
+    { type: 'tool_result', tool_use_id: 'tApi', content: '{"url":"https://api.github.com/repos/acme/app/pulls/602","html_url":"https://github.com/acme/app/pull/602","number":602}' },
+    { type: 'tool_result', tool_use_id: 'tFail', content: 'https://github.com/acme/app/pull/603 already exists', is_error: true },
+    { type: 'tool_result', tool_use_id: 'tView', content: 'https://github.com/acme/app/pull/777' },
+    { type: 'tool_result', tool_use_id: 'tCheck', content: 'ok: Task "Follow-up to APP-12" passes every check (nothing sent)' },
+    { type: 'tool_result', tool_use_id: 'tMcpArt', content: '{"url":"https://claude.ai/artifact/mcp-777"}' },
+    { type: 'tool_result', tool_use_id: 'tMcpList', content: 'https://claude.ai/artifact/listed-1 https://claude.ai/artifact/listed-2' },
+    { type: 'tool_result', tool_use_id: 'tDeploy', content: 'report live at https://claude.ai/code/artifact/bash-555' },
+    { type: 'tool_result', tool_use_id: 'tArtList', content: 'https://claude.ai/artifact/listed-3 Report' },
+    { type: 'tool_result', tool_use_id: 'tRev', content: '{"html_url":"https://github.com/acme/app/pull/42#pullrequestreview-1"}' },
+    { type: 'tool_result', tool_use_id: 'tBack', content: 'created APP-503  https://acme.atlassian.net/browse/APP-503\nassignee came back empty, see APP-1', is_error: true },
+  ] } },
+  user(at(7), 'PROMPT-LAST wrap it up please and report back'),
+  said(at(7, 5), 'All done, usage was fine.\nTotal cost: $4.21, 1.2M tokens'),
+]);
+const folder = big.slice(0, -6);
+agentFile(join(folder, 'subagents', 'agent-a1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(6, 2) })]);
+agentFile(join(folder, 'subagents', 'agent-a2.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(6, 3) }), JSON.stringify({ timestamp: at(6, 4) }),
+  JSON.stringify({ type: 'assistant', isSidechain: true, timestamp: at(6, 4), message: { content: [{ type: 'tool_use', id: 'sJira', name: 'Bash', input: { command: 'desk-jira create Story "Sub" b.md' } }] } }),
+  JSON.stringify({ type: 'user', isSidechain: true, timestamp: at(6, 4), message: { content: [{ type: 'tool_result', tool_use_id: 'sJira', content: 'created APP-504  https://acme.atlassian.net/browse/APP-504' }] } })]);
+agentFile(join(folder, 'subagents', 'agent-old.jsonl'), [JSON.stringify({ type: 'user', timestamp: before })]);
+agentFile(join(folder, 'subagents', 'agent-bad.jsonl'), ['{not json', 'nor this']);
+for (const a of ['w1', 'w2', 'w3']) agentFile(join(folder, 'subagents', 'workflows', 'run-1', `agent-${a}.jsonl`), [JSON.stringify({ timestamp: at(6, 11) })]);
+agentFile(join(folder, 'subagents', 'workflows', 'run-1', 'journal.jsonl'), [JSON.stringify({ timestamp: at(6, 11), event: 'start' })]);
+agentFile(join(folder, 'subagents', 'workflows', 'run-2', 'journal.jsonl'), ['garbage']);
+const ds = script('claude_activity.py', '--day', DAY);
+t('DS-1488 claude: exits 0', ds.status, 0);
+const d1 = ds.stdout;
+const blockOf = (text, id) => { const i = text.indexOf(`session ${id}]`); const head = text.lastIndexOf('## ', i); const next = text.indexOf('\n## ', i); return text.slice(head, next < 0 ? undefined : next); };
+const ob = blockOf(d1, 'oooo1414');
+has('DS-1488 AC1 the work line counts subagents and workflow agents beside its own tool calls', ob, 'work: 16 tool calls, 2 subagents, 3 workflow agents in 1 workflow run (2 agent files skipped: not parseable)');
+has('DS-1488 AC2 the outputs line names each artifact, ticket and PR', ob, 'outputs: artifact https://claude.ai/code/artifact/abc-123, ticket APP-501, ticket APP-502, PR #601, PR #602, artifact https://claude.ai/artifact/mcp-777, artifact https://claude.ai/code/artifact/bash-555, ticket APP-503, ticket APP-504');
+lacks('DS-1488 AC2 an artifact read is not an output', ob, 'zzz');
+lacks('DS-1488 AC2 an artifact list, by an Artifact tool action or an MCP tool name, is not an output', ob, 'listed-');
+lacks('DS-1488 AC2 a failed PR create is not an output', ob, '#603');
+lacks('DS-1488 AC2 a PR viewed is not an output', ob, 'PR #777');
+lacks('DS-1488 AC2 a create that failed after making its ticket names only what it made', ob, 'ticket APP-1');
+lacks('DS-1488 AC2 a desk-jira create --check dry run creates nothing', ob, 'ticket APP-12');
+lacks('DS-1488 AC2 a PR review is not a PR opened', ob, 'PR #42');
+has('DS-1488 AC7 a usage or cost line in the reply is dropped, the rest kept', ob, 'ended with: All done, usage was fine.\n');
+has('DS-1488 AC3 a line says the prompts were picked by the work that followed', ob, '  (11 prompts; 8 shown in time order, picked by the work that followed: the 7 followed by the most tool calls and agents before the next prompt, and the last)');
+has('DS-1488 AC3 the prompt followed by agents is shown first', ob, 'asked:\n  (11 prompts');
+const shown = ob.split('\n').filter((l) => l.startsWith('  - ')).map((l) => l.split(' ')[3]);
+t('DS-1488 AC3 the most-work prompts and the last, in time order', JSON.stringify(shown), JSON.stringify(['PROMPT-ONE', 'PROMPT-TWO', 'PROMPT-THREE', 'PROMPT-FOUR', 'PROMPT-FIVE', 'PROMPT-SIX', 'PROMPT-TEN', 'PROMPT-LAST']));
+const heads = d1.split('\n').filter((l) => l.startsWith('## ') && !l.includes('NOT work') && !l.includes('Headless')).map((l) => l.match(/session (\w+)\]/)?.[1]);
+t('DS-1488 AC4 the largest session in the scope comes first', heads[0], 'oooo1414');
+has('DS-1488 AC5 a session with no agent files counts its own tool calls only', blockOf(d1, 'aaaa1111'), 'work: 2 tool calls\ntool calls: 2 (file edits 1, bash 1)');
+has('DS-1488 AC6 the session is still listed when agent files cannot be parsed', d1, 'session oooo1414]');
+t('DS-1488 AC7 no token, cost or usage-limit figure', /token|cost|\$\d|usage limit|% of/i.test(ob.replace('usage was fine', '')), false);
+session('pppp1515-limit', APP, [user(at(5), 'Refactor the APP-520 importer please'), said(at(5, 5), 'Started.', [{ name: 'Edit', input: {} }]), said(at(5, 9), "You've hit your limit · resets 3pm (Europe/London)")]);
+const lim = blockOf(script('claude_activity.py', '--day', DAY).stdout, 'pppp1515');
+t('DS-1488 AC7 a session that stopped on its usage limit ends on its last real reply', lim.includes('ended with: Started.') && !/limit|resets/.test(lim), true);
+const pick = probe(`import claude_activity as c
+s = {'prompts': list('abcde'), 'prompt_work': [0, 5, 1, 5, 9]}
+print(json.dumps([c.picked_prompts(s, 3), c.picked_prompts(s, 8), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api -X GET repos/a/b/pulls -f state=open'}}), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api repos/a/b/pulls/3/comments -f body=x'}}), [c.output_kind({'name': n}) for n in ('mcp__github__create_pull_request', 'mcp__atlassian__createJiraIssue', 'mcp__atlassian__jira_create_issue_link', 'mcp__github__create_issue_comment', 'mcp__linear__create_issue')]]))`);
+t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing or a comment is not a PR opened (its result counts only for an artifact link)', JSON.stringify(pick), JSON.stringify([[1, 3, 4], [0, 1, 2, 3, 4], 'url', 'url', ['pr', 'ticket', 'url', 'url', 'ticket']]));
+
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
 const pr = (repo, number, title, extra = {}) => ({ repository_url: `https://api.github.com/repos/${repo}`, number, title, state: 'open', created_at: before, user: { login: 'me' }, pull_request: {}, ...extra });
 put('mine', { items: [
@@ -705,10 +792,30 @@ has('#1647 only MERGED is shipped', items, 'is a PR whose state is `MERGED`');
 has('#1647 a PR closed unmerged is not shipped', items, 'A PR `CLOSED` without merging (the collector\'s\n  `closed unmerged`) is not shipped');
 has('#1647 equal treatment above the line', items, 'Every item above the\nline gets the same treatment, whatever its source or ticket');
 has('#1647 the line is defined', items, 'The line is between items, which changed something, and everything else');
-has('#1647 the highest signal ranks first, so security leads', items, 'An item ranks by the highest signal it has, so anything security, production or launch-blocking\nleads whatever else is merged that day');
+has('#1647 the highest signal ranks first, so security leads', items, 'An item ranks by the highest signal it has, so anything security, production or launch-blocking\ncomes before whatever else is merged that day, after only the day\'s biggest session work (below)');
+has('DS-1489 AC4 only a larger merged change outranks the biggest session work', items, 'Every other item follows it in the signal order above, a security,\nproduction or launch-blocking one included.');
+lacks('DS-1489 AC4 a signal alone no longer outranks the biggest session work', items, 'or one with the security, production or launch-blocking signal');
 lacks('#1647 a count of signals never outranks a higher signal', items, 'An item with more signals goes higher');
 has('#1647 never every PR in a large group', items, 'Never list every PR in a large group');
 has('#1647 the quiet-day rule moved here', items, 'a quiet day is five\nlines, and that\'s fine');
+has('DS-1489 AC1 a sensitive detail drops only the detail', skill, 'A\n  sensitive detail in reportable work (a figure, a credential, a person\'s data) drops only that\n  detail, never the item: `references/items.md`.');
+has('DS-1489 AC1 the item is told without the detail', items, 'Never drop the item because a transcript, ticket or thread behind\nit holds such a detail.');
+has('DS-1489 AC1 Left out names only the detail', items, '**Left out** then names only the detail ("spend figures"), never the item,\nwhich is in the post.');
+has('DS-1489 AC1 Left out lists each detail cut', skill, 'and each detail cut\n  from an item, naming only the detail.');
+has('DS-1489 AC2 work that is itself sensitive is still left out', skill, '- Work that is itself sensitive, from any source (meeting notes, DMs, private channels,\n  transcripts): HR, pay, probation, investor terms, individual performance, personal matters.');
+lacks('DS-1489 AC1 a credential or personal data no longer drops the whole item', skill, 'personal data, credentials. A team channel');
+has('DS-1489 AC3 a session with outputs is substantive work', items, '**A session that produced something is substantive work, merged PR or not.**');
+has('DS-1489 AC3 never housekeeping for want of a merge', items, 'Never fold it into ticket housekeeping\nor Claude Code housekeeping for having no merged PR');
+has('DS-1489 AC3 tickets a session created are substantive work, not housekeeping', skill, 'Tickets a session created are its\n   output, under 2 (`references/items.md`).');
+lacks('DS-1489 AC3 the housekeeping example is no longer an audit session\'s output', skill, 'Raised 20 tickets from the');
+has('DS-1489 AC4 the biggest session work leads', items, '**The day\'s biggest session work leads.**');
+has('DS-1489 AC4 unless a larger merged change outranks it', items, 'unless a\nlarger merged change outranks it');
+has('DS-1489 AC4 size breaks ties between signals', items, 'then by the size of their work (below)');
+has('DS-1489 AC5 Check before posting points at the top-third check', skill, 'Then each top-third session left out (`references/items.md`).');
+has('DS-1489 AC4 size is compared across scopes, not by print order', items, 'so compare those sums across every scope, never the order the sessions are printed in.');
+lacks('DS-1489 AC4 the collector order is not the size order', items, 'so its order is the size order');
+has('DS-1489 AC5 the top third ranks this check-out and side projects together by size', items, 'for this\ncheck-out or a side project, rank them together by work size (above), and look at the top third');
+has('DS-1489 AC5 each top-third session left out is named with why', items, 'Each one that no item in\nthe post draws on goes under **Check before posting**, naming the session');
 has('#1647 style: the worked example splits an umbrella ticket', style, 'Three separate things moved under the launch-readiness ticket ABC-1700:');
 has('#1647 style: a ticketless setting is its own item', style, 'Branch protection on the payments paths now needs two, in effect since 15:00.');
 const current = readFileSync(join(REPO, 'skills/desk-checkout/references/current-state.md'), 'utf8');

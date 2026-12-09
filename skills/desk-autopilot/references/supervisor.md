@@ -112,12 +112,12 @@ rather than a loop. A pass you run by hand while the supervisor's holds the lock
 #### Handing a batch to the supervisor
 
 Config §3b "Batches run by" says who runs a batch once Stage 3 has asked. `run-by.mjs stage4` reads
-it: `session` (or unset, said once as a `note`) runs the batch in this session through `/loop`,
-whether or not a supervisor is installed. `supervisor` hands the batch over, first installing the
-supervisor without asking when `supervisor.mjs status` does not exit 0; an install that fails exits
-11 and runs the batch in the session, and the report gives its `error` and `retry` command. On a
-computer with neither launchd nor a systemd user manager that answers (`systemctl --user`), the row
-reads as `session`.
+it: `session` runs the batch in this session through `/loop`, whether or not a supervisor is
+installed. `supervisor`, or an unset row (said once as a `note`), hands the batch over, first
+installing the supervisor without asking when `supervisor.mjs status` does not exit 0; an install
+that fails exits 11 and runs the batch in the session, and the report gives its `error` and `retry`
+command. On a computer with neither launchd nor a systemd user manager that answers (`systemctl
+--user`), the row reads as `session`, and the `note` says why the supervisor cannot run.
 
 Once the batch is handed over, the session does not stay open to watch it:
 
@@ -134,7 +134,11 @@ For an epic's batch the handoff also says that every command for it takes `--bat
 A session opened from that handoff shows the batch from `supervisor.mjs status` and `queue.mjs
 render` (`queue.mjs render --batch <EPIC>` for an epic's batch), then deals only with what waits on the person: parks, answers (Stage 5), gates to relay
 (Stage 6c), the items the decider handed on (`<state>/handed.json`) and the close-out. It runs no
-pass of its own, and starts no loop or driver, while the batch stays handed over.
+pass of its own, and starts no loop or driver, while the batch stays handed over. It arms no
+monitor either: no status watch, no PR watch and no memory watch (*Commands*), each a wake-up that
+costs a model turn while the supervisor already runs the batch. It
+says once that the supervisor is running the batch, and when asked what moved, runs `desk-q delta
+<repo>`, which prints only what changed since its last call.
 
 **Standing intake** keeps the supervisor fed between sessions. Where config §3b "Intake query" names
 a Jira query and §3 `autopilot-workers` is `yes`, each tick runs `intake.mjs` first, which searches
@@ -158,12 +162,31 @@ spine and owner-table approval.
 Sentry anomaly rule are set: at most every 5 minutes, `sentry-watch.mjs` lists the issues in §4
 Sentry projects and environment matching the rule's query and records each once, by Sentry id, in
 `<state>/sentry.json`. One under the rule's events or users is checked again each poll for 24 hours.
-One at or over both starts an investigator (`investigator.mjs <issue id>`, its log in <!-- prose-ok: DS-212 builds investigator.mjs; until then the watcher hands the issue to the digest -->
+For one at or over both, the watcher itself starts `investigator.mjs` (its log in
 `<state>/investigators/`), one at a time per repo: while one runs, the next waits for a later tick.
 Short of §3 `investigator-run` `yes`, at §3b Investigations per day, or with no investigator
 installed, it goes to the check-in digest with its Sentry link instead;
 `sentry-watch.mjs clear <issue id>` takes it off. A failed Sentry call records nothing, the tick's
 report says why, and the next tick polls again.
+
+**The investigator** reads the issue and its latest event from Sentry. Where an open ticket in §4
+Jira project already names the issue's short id, it files nothing and adds the latest event count to
+that ticket as a comment. Otherwise a fresh, low-effort headless session reads an export of origin's
+default branch at one commit, with Read, Grep and Glob alone. It is given what the event says with
+personal data taken out (no request, user, breadcrumbs or local variables), and answers `bug` or
+`none`. For a bug, the investigator lints and creates one Bug in desk-jira's template Bug layout. The
+Bug carries §3b Investigator labels and Expedite label, a size, and the §4 Priority asked for. Where
+that is one of §4 Priorities only you set (or, with that row unset, one of the top two §4 Priority
+names), it gets the highest one left, and its case goes to the digest. Then the investigator pushes it (`intake.mjs push`). For `none`, it files nothing, and its
+reason goes to the digest with the Sentry link. It writes only
+`<state>/investigators/<issue id>.result.json`. Each tick, whatever §3 `sentry-read` says now, the
+watcher records that result on the issue in `sentry.json` (`result`, `ticket`, `reason`). It adds
+the session's cost to `<state>/investigator.jsonl` and the batch notes, as the decider's is
+recorded. A session still running after 10 minutes is stopped by the investigator, which files
+nothing and records `timed out`. An investigator still running after 20 minutes is stopped by the
+tick, its process group with it (killed outright on the next tick if it lingers, after which its pid
+is forgotten), and recorded `timed out`. No Jira write starts after 12 minutes, which leaves the
+create and the push their whole time before 20, so a stopped one has pushed nothing.
 
 **By hand**, `/desk-admit <TICKET>...` makes the same checks now on the tickets the person names and
 admits each that passes into the supervisor's batch (`intake.mjs admit`), with no query needed;

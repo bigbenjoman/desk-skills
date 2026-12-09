@@ -38,6 +38,7 @@ import {
   prStatusOf,
   promotionWords,
   readJsonOrRefuse,
+  routedOpen,
   sessionClaim,
   slotHeldBy,
   spinePark,
@@ -297,6 +298,8 @@ import {
   defaultOf,
   fallbackOf,
   goModelCommand,
+  groupByAccount,
+  loginAccount,
   loginLabelOf,
   migrateLogins,
   multiAccount,
@@ -550,7 +553,7 @@ function stateOf(q, t, ctx, seen) {
   const ph = parkHold(q, t, ctx, seen);
   if (ph) return ph.k;
   if (worktreeBusy(t)) return 'needs';
-  if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t, ctx)) return 'waiting';
+  if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t, ctx) || routedOpen(t)) return 'waiting';
   // A park a live session claimed is that session's, in any lane; plan-first work that has not waited
   // unclaimed past its wait yet needs nobody either.
   // A park a batch session claimed (needs-you.mjs claim) is being handled by it.
@@ -598,6 +601,8 @@ const clearsText = (t) => (restating(t.park.clears_when)
   ? `waiting on the decider to restate its clears-when "${t.park.clears_when.text}": it reaches you if the decider records none, or after an hour with no restate`
   : `waiting on ${describeCond(t.park.clears_when)}: a pass requeues it then`);
 const answeredText = (q) => `answered: waiting for ${q?.batch ? `session ${q.batch}` : 'the batch session'} to requeue it`;
+// A park routed to another person (pass/route-steps.mjs): who it waits on, and since when.
+export const routedText = (h) => `waiting on ${h.to}${h.role ? ` (${String(h.role).replace(/-/g, ' ')})` : ''} since ${String(h.at ?? '?').slice(0, 16).replace('T', ' ')}Z, routed to them in Jira`;
 // A triaged ticket the last pass would not spawn because its worktree is in use (pass.mjs busyWorktree,
 // recorded as `worktree_busy`): uncommitted changes, unpushed commits or another process working in it.
 // No pass clears that, so it needs the person until a pass finds the worktree clean and drops the record.
@@ -888,6 +893,9 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
   // check once, naming every PR it holds, so the PR itself is not a second item.
   if (gateHeldAt(t)) return merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]);
+  // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
+  // waits on them, not on the person, and needs-you lists it for information only.
+  if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
@@ -1414,7 +1422,8 @@ const unfinished = (r) => r.rows.length > 0 || r.prs.length > 0;
 // `supervised`), else a session. A standing batch is always marked handed over, so in a repo whose
 // "Batches run by" row is not `supervisor` a handed-over batch is the supervisor's only where the
 // supervisor ran its last pass or is loaded now: it runs every handed-over queue whatever the row says
-// (an epic's plan hands one over, `supervisor on` loads it). `set` is that row, `unset` that it has none.
+// (an epic's plan hands one over, `supervisor on` loads it). `set` is that row as written (unset reads
+// `session`, so no ▲ hand-over shows for it), `unset` that it has none.
 // `agent` is 'loaded' or 'off' for a handed-over batch not yet finished, read with one launchctl
 // print (or systemctl call) per refresh, and `exit` the loaded agent's failed last run, when it cannot
 // start. With no launchd, and no systemd user manager that answers, there is no supervisor, so every
@@ -1423,12 +1432,12 @@ function whoRuns(r) {
   if (!canSupervise()) return { by: 'session', set: 'session', unset: false, agent: null, exit: null };
   let raw = null;
   try { raw = repoConfigValue(r.slug, 'batches-run-by'); } catch { /* a row that cannot be read is unset */ }
-  const set = runBySetting(raw).value;
+  const { value: set, unset } = runBySetting(raw);
   const handed = r.q.supervised === true;
   const a = handed && unfinished(r) ? supervisorAgent(r.slug) : null;
   const by = handed && (set === 'supervisor' || r.q.pass?.by === 'supervisor' || a?.loaded) ? 'supervisor' : 'session';
   const agent = by === 'supervisor' && a ? a : null;
-  return { by, set, unset: !String(raw ?? '').trim(), agent: agent ? (agent.loaded ? 'loaded' : 'off') : null, exit: agent?.exit ?? null };
+  return { by, set, unset, agent: agent ? (agent.loaded ? 'loaded' : 'off') : null, exit: agent?.exit ?? null };
 }
 
 // ---- a batch that has stopped moving -------------------------------------------------------------
@@ -3095,7 +3104,7 @@ function claudeSide(repos, now, subs) {
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows, fallbackAt: fallback ? switchShares(repos, follows) : [],
-    limit: limitOf({ out: holdOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
+    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
@@ -3281,13 +3290,40 @@ const holdOut = (repos, l, now) => ((h) => (h ? { at: h.resets_at ?? null, type:
 // A configured repo's name as desk-q shows it: its queue's name, else its slug's repo part.
 const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? shortName(String(slug));
 
+// A login row's account (logins.mjs loginAccount, from accountOf's cached read).
+const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email);
+// Claude rows' holds reported under their account: two logins signed in to one account share its
+// limits, so a hold on either is the account's, and a row with no hold of its own takes the first
+// among its account's logins. `unshown` are rows of logins the view has none for, whose holds still
+// count for their account.  -> `rows`, `out` filled
+function holdsByAccount(rows, unshown = []) {
+  for (const g of groupByAccount([...rows, ...unshown], rowAccount)) {
+    const held = g.items.find((x) => x.out);
+    if (held) for (const x of g.items) x.out ??= held.out;
+  }
+  return rows;
+}
+// ~/.claude as an unshown row for holdsByAccount, where Claude logins `listed` leave it out (claudeLogins
+// does with accounts pinned): a hold the pass records with no login_dir is on the login it runs on, by
+// default ~/.claude, and holds each worker login signed in to that account.  -> [{ login, out }]
+const unlistedDefault = (repos, listed, now) => {
+  const d = defaultLogin('claude');
+  return listed.some((l) => l.dir === d.dir) ? [] : [{ login: d, out: holdOut(repos, d, now) }];
+};
+// Claude login `l`'s hold as holdsByAccount reads it: its own, else one on a login on its account.
+const accountHoldOut = (repos, l, now) => {
+  const others = claudeLogins().filter((o) => o.dir !== l.dir);
+  return holdsByAccount([l, ...others].map((o) => ({ login: o, out: holdOut(repos, o, now) })), unlistedDefault(repos, [l, ...others], now))[0].out;
+};
+
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
 // one); `workers` is null for Codex, whose calls desk does not count per login; `check` is the account
 // check's entry, null with none; `use` is { def, pinned: [repo name] }, `def` the tool's default login.
 // A Claude row's `multi` is true while the file pins accounts: a found folder the check left out is then
-// not set up, never just signed out.
-function usageTable(repos, now, checked = null) {
+// not set up, never just signed out. `keep` names the folders desk-q's add flow is waiting on a sign-in
+// for, listed though they hold none yet (logins.mjs notALogin).
+function usageTable(repos, now, checked = null, keep = []) {
   const dirs = stateDirs({ self: usageDir() });
   const multi = pinnedFile();
   const missing = (l) => (l.source !== 'found' ? null : multi && l.tool === 'claude' ? { state: 'not set up', why: 'signed out' } : { state: 'signed out' });
@@ -3298,15 +3334,16 @@ function usageTable(repos, now, checked = null) {
     pinned: l.tool === 'claude' ? pinnedTo(uses, l).map((s) => repoName(repos, s.slug)) : [] });
   // With accounts pinned every account has a row, its folder there or not: a pinned account whose folder
   // is gone shows as not signed in, with the command that signs it in (and makes the folder).
-  const listed = claudeLogins();
+  const listed = claudeLogins(process.env, { keep });
   const gone = multi ? readSubscriptions(subscriptionsPath()).logins.filter((l) => l.tool === 'claude' && l.account && !listed.some((o) => o.dir === l.dir)) : [];
   const claude = [...listed, ...gone].map((l) => ({ tool: 'claude', login: l, plan: accountOf(l).plan, reading: readUsage({ dirs, login: l, now }), out: holdOut(repos, l, now),
     workers: runningOn(repos, l, { split: true }), check: checkOf(l), use: useOf(l), multi }));
-  const codex = codexLogins().map((l) => codexReading(l, now)).map((x) => ({ tool: 'codex', login: x.login, plan: accountOf(x.login).plan, reading: x.claude,
+  const codex = codexLogins({ keep }).map((l) => codexReading(l, now)).map((x) => ({ tool: 'codex', login: x.login, plan: accountOf(x.login).plan, reading: x.claude,
     out: x.until != null ? { at: x.until, type: x.reading.five_hour?.limited ? 'five_hour' : 'seven_day' } : null,
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
+  holdsByAccount(claude, unlistedDefault(repos, claude.map((x) => x.login), now));
   for (const x of claude) x.limit = limitOf(x, now);
   const follows = followsDefault(uses);
   const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
@@ -3459,17 +3496,27 @@ function windowRead(x, k, now) {
     return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000,
       status: !passed && w.status && w.status !== 'ok' ? w.status : null, limited: !passed && !!w.limited };
   }
+  return claudeRead(w, now);
+}
+const claudeRead = (w, now) => {
   const { reset, pct } = windowUse(w ?? { utilization: 0, resetsAt: 0 }, now);
   return { pct, at: reset || !w ? null : w.resetsAt * 1000 };
+};
+// A window's use then its reset, "41% Mon 06:00", the use green and amber at 100%; grey for a login set off.
+function useCells(u, off, now) {
+  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
-// A window's cell: its use then its reset, "41% Mon 06:00", the use green and amber at 100%; n/a for a
-// window the subscription lacks, no data with no reading of it. A login set off reads grey.
+// A window's cell: n/a for a window the subscription lacks, no data with no reading of it.
 function windowCell(x, k, now) {
   if (!hasWindow(x, k)) return [['n/a', GREY]];
   const u = windowRead(x, k, now);
-  if (!u) return [['no data', GREY]];
-  const off = x.login.rule === 'off';
-  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
+  return u ? useCells(u, x.login.rule === 'off', now) : [['no data', GREY]];
+}
+// Every other window a Claude reading keeps (a model's, the overage one, one desk has no name for): a
+// line each under its row, from the SUBSCRIPTION column, so a narrow terminal still shows it.
+function otherLines(x, now) {
+  if (x.reading?.at == null || x.refused || unusable(x)) return [];
+  return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
@@ -3793,16 +3840,17 @@ function addPanel(a, w) {
 // (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
 // r could not use a row, which that row shows.
 function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
-  const u = usageTable(repos, now, checked);
+  const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
-  const subRows = t.all.map((x) => loginRow(refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x, now, cols));
+  const subs = t.all.map((x) => (refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x));
+  const subRows = subs.map((x) => loginRow(x, now, cols));
   // A Go row whose model menu is open has it under its row.
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
-  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => (i === goAt ? [r, ...modelMenuRows(m, cols)] : [r])), ...waitingRow] : [];
+  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
   const defaults = { coding: subRows.find((r) => r.sub.codes)?.sub ?? null, reviews: subRows.find((r) => r.sub.reviews)?.sub ?? null };
   // The repos sit under the subscriptions they run on, so ↓ from the last subscription selects the first
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
@@ -3844,24 +3892,40 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
 
 // ---- What's new ------------------------------------------------------------------------------
 // The behaviour settings shipped since the view was last opened (whats-new.mjs), as a table of SETTING,
-// WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
-// day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
-// never cut.
+// WHAT IT DOES, SHIPPED and HERE: a machine setting's value on this computer, a repo setting's in each
+// configured repo, each with where it comes from. `list` is withValues' rows, `since` the
+// day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES and
+// HERE are never cut.
 // SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
-const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
+const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4, W_WHAT = 14;
+const hereText = (r) => r.here ?? r.value;
 const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
-const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - nameW(list) - W_SHIPPED - W_HERE));
+const hereW = (list, width) => {
+  const want = Math.max(W_HERE, ...list.map((r) => hereText(r).length));
+  return width == null ? want : Math.max(W_HERE, Math.min(want, width - 2 - nameW(list) - W_SHIPPED - W_WHAT));
+};
+const whatW = (list, width) => (width == null ? Math.max(W_WHAT, ...list.map((r) => r.what.length + 2)) : Math.max(W_WHAT, width - 2 - nameW(list) - W_SHIPPED - hereW(list, width)));
+// How to turn one on, here and in one repo: each listed repo setting with its row in a repo's config.
+function whatsNewHow(list) {
+  const rows = list.filter((r) => r.configRow);
+  const w = Math.max(0, ...rows.map((r) => r.name.length)) + 2;
+  return ['', dim('  o (or desk-q whats-new on <setting>) turns a setting on for this computer, in its machine profile.'),
+    ...(rows.length ? [dim('  A repo setting set in a repo\'s desk config keeps that value there. To set one in one repo, edit its row'),
+      dim('  in that repo\'s config (desk-env where prints the path):'), ...rows.map((r) => dim(`    ${pad(r.name, w)}${r.configRow}`))] : [])];
+}
 export function whatsNewParts(list, { width = null, since = null } = {}) {
   const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
   if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
   const ww = whatW(list, width);
   const nw = nameW(list);
+  const hw = hereW(list, width);
   const row = (r) => {
     const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
-      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
+      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[cut(hereText(r), hw), r.value === 'on' ? GOOD : r.value === 'mixed' ? null : GREY]], hw)];
     return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
   };
-  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
+  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has, and its value here.', null]]), ''];
+  foot.push(...whatsNewHow(list));
   return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
 }
 
@@ -4498,7 +4562,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   if (you && needsYouSkill()) notes.push({ tag: '◆ needs you', sgr: YOU, text: [['/desk-needs-you', BOLD], [`, in a Claude session, asks you about ${you === 1 ? 'the 1 ticket' : `all ${you}`}.`, null]] });
   const unset = new Set(repos.filter((r) => r.run?.unset).map((r) => r.slug)).size;
   if (unset) {
-    notes.push({ tag: '  setup', sgr: GREY, text: [[`${unset} repo${unset === 1 ? ' has' : 's have'} no "Batches run by" setting, so ${unset === 1 ? 'it runs' : 'they run'} in a session. `, GREY],
+    notes.push({ tag: '  setup', sgr: GREY, text: [[`${unset} repo${unset === 1 ? ' has' : 's have'} no "Batches run by" setting, so /desk-autopilot hands ${unset === 1 ? 'its batches' : 'their batches'} to the supervisor. `, GREY],
       ['/desk-setup', BOLD], [' sets it.', GREY]] });
   }
   if (badge) notes.push({ tag: '  dates', sgr: GREY, text: [[badge, null]] });
@@ -5013,6 +5077,7 @@ function needSegs(r, x, now = Date.now()) {
   const rw = t.state === 'parked' ? reviewWaitOf(t.park) : null;
   if (rw) return reviewWaitSegs(rw, t.fix?.pr ?? t.result?.pr ?? null);
   if (clearsPark(t, r.ctx)) return [[clearsText(t), null]];
+  if (routedOpen(t)) return [[routedText(routedOpen(t)), null]];
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'waiting' && r.ctx?.priorityFor?.(t)) return [[priorityWaitWords(r.ctx.priorityFor(t)), null]];
   if (k === 'ready') return [[readyWhy(r, t), null]];
@@ -5511,6 +5576,7 @@ function moveOf(r, row, k, t, h, now) {
     return { text: `Moves without you: a pass runs ${what} on this computer, then requeues it with what it printed.` };
   }
   if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
+  if (routedOpen(t)) return { text: `Not yours: ${capital(routedText(routedOpen(t)))}, with the ask "${q}". Once they answer on the ticket, a pass records the answer, assigns it back to you and resumes it.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };
   if (planFirstClaim(t)) {
@@ -6495,6 +6561,6 @@ export const forgetLogins = () => { lastLogins = null; };
 // What the screen draws with, beside what is exported where it is defined.
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
-  usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
+  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
+  usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };

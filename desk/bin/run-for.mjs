@@ -20,8 +20,20 @@ function cli(argv) {
     console.error('usage: run-for.mjs <ms> -- <command...>');
     return 2;
   }
-  const c = spawn(ws[0], ws.slice(1), { stdio: 'inherit', detached: true });
+  // DESK_RUN_FOR_REAP=1 (baseline.mjs runItem `reap`): once the command ends, whatever it left running in
+  // its group is stopped too, and this exits only once the group is gone, so nothing it started writes
+  // after its caller has moved on.
+  const reap = process.env.DESK_RUN_FOR_REAP === '1';
+  const { DESK_RUN_FOR_REAP: _reap, ...env } = process.env;
+  const c = spawn(ws[0], ws.slice(1), { stdio: 'inherit', detached: true, env });
   const stop = (sig) => { try { process.kill(-c.pid, sig); } catch { /* the group is gone */ } };
+  const alive = () => { try { process.kill(-c.pid, 0); return true; } catch { return false; } };
+  // Resolves once no process is left in the group, or after `ms` with one still there.
+  const gone = (ms = 15_000) => new Promise((done) => {
+    const until = Date.now() + ms;
+    const tick = () => (!alive() || Date.now() > until ? done() : setTimeout(tick, 50));
+    tick();
+  });
   let late = false;
   const timer = setTimeout(() => {
     late = true;
@@ -31,10 +43,12 @@ function cli(argv) {
   for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(s, () => { stop(s); setTimeout(() => stop('SIGKILL'), 10_000).unref(); });
   return new Promise((resolve) => {
     c.on('error', (e) => { clearTimeout(timer); console.error(`run-for.mjs: ${e.message}`); resolve(127); });
-    c.on('exit', (code, sig) => {
+    c.on('exit', async (code, sig) => {
       clearTimeout(timer);
-      if (!late) return resolve(code ?? 128 + (constants.signals[sig] ?? 0));
+      if (!late && !reap) return resolve(code ?? 128 + (constants.signals[sig] ?? 0));
       stop('SIGKILL');
+      if (reap) await gone();
+      if (!late) return resolve(code ?? 128 + (constants.signals[sig] ?? 0));
       console.error(stoppedLine(ms));
       resolve(RUN_FOR_STOPPED);
     });

@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -15,7 +15,7 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
-t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling wrappers');
+t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
 t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
@@ -28,6 +28,12 @@ const ht = REGISTRY['handoff-threshold'];
 t('DS-1037 handoff-threshold is a low-risk lever of four values on trial, config the baseline', `${ht.layer} ${isValued(ht)} ${ht.values.join(',')} ${ht.baseline} ${ht.trialled}`, 'low-risk true config,20,30,45 config true');
 t('DS-1037 it is weighed on dollars per ticket, and covers the handoff hook and handoff.mjs', `${ht.mechanism.metric} | ${ht.code.map((c) => c.path).join(' ')}`, 'dollars per ticket | hooks/desk-handoff.py desk/bin/handoff.mjs');
 t('DS-1037 it needs local workers', `${preconditions('handoff-threshold', { 'worker-location': 'local' }).eligible} ${preconditions('handoff-threshold', { 'worker-location': 'cloud' }).eligible}`, 'true false');
+// DS-1437 AC1: the start-text lever.
+const st = REGISTRY['start-text'];
+t('DS-1437 AC1 start-text is a low-risk lever on trial, valued config and diet, config the baseline', `${st.layer} ${st.trialled} ${isValued(st)} ${st.values.join(',')} ${st.baseline}`, 'low-risk true true config,diet config');
+t('DS-1437 AC1 it is weighed on desk text bytes loaded per start, with a set minimum', `${st.mechanism.metric} | ${st.mechanism.direction} | ${st.mechanism.minimum_set} ${st.mechanism.minimum > 0}`, 'desk text bytes loaded per start | down | true true');
+t('DS-1437 AC1 its trip is the post-merge revert', st.trips.map((x) => x.id).join(' '), 'post-merge-revert');
+t('DS-1437 AC1 its code is the start-text part of spawn-worker.sh', st.code.map((c) => `${c.path}:${c.part}`).join(' '), 'desk/bin/spawn-worker.sh:start text');
 t('AC1 the loaded registry is frozen', Object.isFrozen(REGISTRY) && Object.isFrozen(REGISTRY.preflight) && Object.isFrozen(REGISTRY.preflight.code), true);
 
 // AC2: a name in a repo's levers row that the registry does not declare is refused, by name.
@@ -59,6 +65,20 @@ t('AC4 and the reason names the row', /worker-location" is cloud, want local/.te
 t('AC4 effort with a local worker location is eligible', preconditions('effort', { 'worker-location': 'local' }).eligible, true);
 t('AC4 a lever with no precondition is eligible with a cloud worker location', preconditions('memory', { 'worker-location': 'cloud' }).eligible, true);
 t('AC4 an undeclared lever is never eligible', preconditions('turbo', { 'worker-location': 'local' }).eligible, false);
+
+// DS-1456: at `cloud local=<n>%` the levers needing local workers are eligible, for the local share only.
+const SHARED = { 'worker-location': 'cloud', 'local-share': 25, 'worker-model': 'opus' };
+for (const n of ['effort', 'worker-model', 'handoff-threshold']) {
+  const p = preconditions(n, SHARED);
+  t(`DS-1456 AC12 ${n} reads eligible at a local share, with the note "local share only"`, `${p.eligible} ${p.notes.join()}`, 'true local share only');
+  const plain = preconditions(n, { ...SHARED, 'local-share': 0 });
+  t(`DS-1456 AC11 ${n} at plain cloud stays ineligible with today's reason`, `${plain.eligible} ${/worker-location" is cloud, want local/.test(plain.reasons[0])} ${plain.notes.length}`, 'false true 0');
+}
+t('DS-1456 AC12 a lever needing nothing local has no note', preconditions('memory', SHARED).notes.length, 0);
+t('DS-1456 at local, no note', preconditions('effort', { 'worker-location': 'local' }).notes.length, 0);
+t('DS-1456 the share does not lift another precondition', preconditions('worker-model', { ...SHARED, 'worker-model': 'sonnet' }).eligible, false);
+t('DS-1456 nor notes local share only on a lever another precondition keeps ineligible', preconditions('worker-model', { ...SHARED, 'worker-model': 'sonnet' }).notes.length, 0);
+t('DS-1456 AC12 the note is exported as LOCAL_SHARE_ONLY', LOCAL_SHARE_ONLY, 'local share only');
 
 // The finder-model lever: its models against the row's finders, and its precondition on §3b Worker
 // models' finder=.
@@ -96,7 +116,7 @@ t('AC5 memory', min('memory'), 'start bytes down 0.2');
 t('AC5 the other four name a metric with the minimum not yet set', ['failure-class', 'codex', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
 t('AC5 the three set minimums are marked set', ['preflight', 'wrappers', 'memory'].every((n) => lever(n).mechanism.minimum_set === true), true);
 t('AC5 every lever carries the guardrails', Object.values(REGISTRY).every((l) => Object.keys(GUARDRAILS).every((k) => l.guardrails[k] === GUARDRAILS[k])), true);
-t('AC5 and only question handling has one of its own', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => l.name).join(' '), 'question-handling');
+t('AC5 and only question handling has one of its own, and review-reuse, at Stage 7, the redo guardrail', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => `${l.name}:${Object.keys(l.guardrails).filter((k) => !Object.hasOwn(GUARDRAILS, k))}`).join(' '), 'review-reuse:redo question-handling:interruptions');
 t('AC5 acceptance within 5 points', GUARDRAILS.acceptance.margin.max_drop_points, 5);
 t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio, 1.25);
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');
@@ -105,7 +125,7 @@ t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_
 
 // The rest of each entry: trips and ramps.
 t('every lever reverts on a post-merge revert', Object.values(REGISTRY).every((l) => l.trips.some((x) => x.id === 'post-merge-revert')), true);
-t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => l.name !== 'worker-model').every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
+t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => !['worker-model', 'start-text'].includes(l.name)).every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
 t('preflight trips on a skipped preflight failing', lever('preflight').trips.some((x) => x.id === 'skipped-preflight-failure'), true);
 t('failure-class trips after 48 hours waiting', lever('failure-class').trips.find((x) => x.id === 'stale-wait')?.hours, 48);
 t('low-risk ramp: a factorial at one half', `${lever('memory').ramp.on_share} ${lever('memory').ramp.exclusive}`, '0.5 false');
@@ -192,8 +212,8 @@ t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missin
 const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
 t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
 t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
-t('DS-1065 AC3 the parts declared: the preflight block, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
-  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.

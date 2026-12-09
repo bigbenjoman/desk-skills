@@ -1,5 +1,5 @@
 // The levers evaluation's statistics, with no dependency: a robust (Student-t) linear fit of log cost
-// on the arm with repo and size as covariates, and a seeded bootstrap of per-ticket rows that every
+// on the arm with repo, size and week as covariates, and a seeded bootstrap of per-ticket rows that every
 // interval and probability is read from.
 //
 //   import { tFit, costRatio, bootstrap, interval, rateRatio, meanDiff } from './lever-stats.mjs'
@@ -70,15 +70,15 @@ export function tFit(y, X, { df = T_DF, iterations = 50, tolerance = 1e-9 } = {}
 }
 
 // The cost ratio of the on arm to the off arm: exp of the arm's coefficient in the Student-t fit of log
-// cost on the arm, the repo and the size, each covariate's levels as indicators against its first
-// level present. Rows are { cost, on: bool, repo, size }. -> ratio, or null when either arm is empty or
-// the fit is singular.
+// cost on the arm, the repo, the size (the ticket's band) and the week, each covariate's levels as
+// indicators against its first level present, so a shift in ticket mix or in the week's work is not read
+// as the lever's. Rows are { cost, on: bool, repo, size, week }. -> ratio, or null when either arm is
+// empty or the fit is singular.
 export function costRatio(rows) {
   if (!rows.some((r) => r.on) || !rows.some((r) => !r.on)) return null;
   const levels = (key) => [...new Set(rows.map((r) => String(r[key] ?? '')))].sort().slice(1);
-  const repos = levels('repo');
-  const sizes = levels('size');
-  const X = rows.map((r) => [1, r.on ? 1 : 0, ...repos.map((l) => (String(r.repo ?? '') === l ? 1 : 0)), ...sizes.map((l) => (String(r.size ?? '') === l ? 1 : 0))]);
+  const covariates = ['repo', 'size', 'week'].map((key) => [key, levels(key)]);
+  const X = rows.map((r) => [1, r.on ? 1 : 0, ...covariates.flatMap(([key, ls]) => ls.map((l) => (String(r[key] ?? '') === l ? 1 : 0)))]);
   const y = rows.map((r) => Math.log(Math.max(r.cost, COST_FLOOR_USD)));
   const beta = tFit(y, X);
   return beta ? Math.exp(beta[1]) : null;

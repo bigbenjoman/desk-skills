@@ -40,6 +40,7 @@ import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX
 import { clearsKeys, typedKey } from './reconcile-modes.mjs';
 import { revertFirstMode } from './revert-first.mjs';
 import { compareLine } from './stop-review.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
@@ -47,6 +48,7 @@ import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
+import { appendRows, costText } from './session-cost.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -348,15 +350,9 @@ export function judgementSort(items, mode, c = {}) {
 // 'unclassified', ticket, item, text}), and at shadow per item a code step would have settled
 // ({kind: 'would-skip', ticket, item, rule}). Every row has its `at`.
 export const deciderLogPath = (state) => join(state, 'decider.jsonl');
-export function readDeciderLog(state) {
-  let text = '';
-  try { text = readFileSync(deciderLogPath(state), 'utf8'); } catch { return []; }
-  return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
-}
+export const readDeciderLog = (state) => jsonlRows(deciderLogPath(state));
 export function logDecider(state, rows) {
-  if (!rows.length) return;
-  mkdirSync(state, { recursive: true });
-  appendFileSync(deciderLogPath(state), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  appendRows(deciderLogPath(state), rows);
 }
 
 // The repeat parks among `items` not logged yet, as rows: each park once, by its ticket and when it parked.
@@ -764,6 +760,20 @@ export function startDecider({ state, slug, bin, report, items, rules, webRead =
 // login }, or { wait }, starting nothing, when no login can take it now or the pass's last health check
 // found the API refusing its login (health.mjs refusedLogin).
 export function startHeadless({ state, kind, id, settings, prompt, addDirs, effort, cwd, env: callerEnv = process.env, claude = 'claude', now = new Date() }) {
+  const call = headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv, now });
+  if (call.wait) return call;
+  const fd = openSync(call.out, 'w');
+  const child = spawn(claude, call.args, { cwd, env: call.env, detached: true, stdio: ['ignore', fd, fd] });
+  closeSync(fd);
+  child.on('error', () => {});
+  child.unref();
+  return { id, pid: child.pid ?? null, started: now.toISOString(), out: call.out, login: call.login };
+}
+
+// What one short headless session runs with, its settings and prompt written to <state>/<kind>/<id>.*:
+// { args (claude's), env, out (where its `--output-format json` result goes), login }, or { wait } as
+// startHeadless gives it. The caller starts it, detached or not.
+export function headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv = process.env, now = new Date() }) {
   const { login, env, wait } = callLogin({ env: callerEnv, now: now.getTime() });
   if (wait) return { wait };
   const refused = refusedLogin(state, login, login ? loginOf(callerEnv.CLAUDE_CONFIG_DIR) : null);
@@ -773,17 +783,10 @@ export function startHeadless({ state, kind, id, settings, prompt, addDirs, effo
   const file = join(dir, `${id}.settings.json`);
   writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
   writeFileSync(join(dir, `${id}.prompt.md`), prompt);
-  const out = join(dir, `${id}.json`);
-  const fd = openSync(out, 'w');
-  const child = spawn(claude, ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
-    '--permission-mode', 'dontAsk', '--settings', file, ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort], {
-    // One short session: the 5-minute prompt cache costs less to write than the 1-hour one.
-    cwd, env: { ...env, FORCE_PROMPT_CACHING_5M: '1' }, detached: true, stdio: ['ignore', fd, fd],
-  });
-  closeSync(fd);
-  child.on('error', () => {});
-  child.unref();
-  return { id, pid: child.pid ?? null, started: now.toISOString(), out, login: login?.name ?? null };
+  const args = ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
+    '--permission-mode', 'dontAsk', '--settings', file, ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort];
+  // One short session: the 5-minute prompt cache costs less to write than the 1-hour one.
+  return { args, env: { ...env, FORCE_PROMPT_CACHING_5M: '1' }, out: join(dir, `${id}.json`), login: login?.name ?? null };
 }
 
 // The payload on the last `mark` line of a headless session's `--output-format json` text:
@@ -850,8 +853,6 @@ export function outcome(rec, result, q = {}, { state = null } = {}) {
   return { settled, handed, cost: result.cost ?? null };
 }
 
-// The cost as the report gives it: unknown when the session left no result, never zero.
-const costText = (cost) => (cost == null ? 'cost unknown' : `$${cost.toFixed(2)}`);
 
 // One line for the batch report: the session's cost and what it settled or handed on.
 export function reportLine(rec, o) {
