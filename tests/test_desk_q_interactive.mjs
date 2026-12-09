@@ -36,15 +36,12 @@ import {
 } from './desk_q_setup.mjs';
 import {
   ANSI,
-  DAY,
   FIXED,
   HOUR,
   I,
   Q,
   W,
-  ago194,
   banned1049,
-  build,
   cellOf,
   dated,
   dense,
@@ -259,6 +256,7 @@ t('DS-116 AC12 a batch with more ready than free slots says so', rowOf(room, 'pr
 t('DS-116 AC12 a batch whose ready tickets fit says nothing extra', rowOf(room, 'voicepa')?.endsWith('0 of 5 · cap 5'), true);
 
 // ---- DS-163: the Timeline and By day views, on a fixed clock: Mon 19 Oct 2026 18:51, local time.
+const DAY = 24 * HOUR;
 dated('tidy', 3700, { hours: [4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8], tickets: {
   'T-1': { state: 'running', stage: '4/9' }, 'T-2': ready, 'T-3': ready, 'T-4': { state: 'parked', park: { question: 'which copy?' } },
   'T-5': { state: 'parked', held_by: 'T-4', park: { question: 'held by orchestrator: blocked by T-4' }, open_questions: 1, outside_blockers: [{ key: 'EXT-5', category: 'new' }] }, 'T-6': ready, 'T-7': ready } });
@@ -1082,6 +1080,7 @@ t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction is wh
 Hs.ui.finish(0);
 
 // ---- DS-194: a done ticket whose PR is still in CI shows as landing, from the pass's pr_status.
+const ago194 = (m) => new Date(NOW - m * 60000).toISOString();
 const ubuntu = { name: 'tests (ubuntu-latest)', status: 'completed', conclusion: 'success', started: ago194(30), completed: new Date(NOW - 30 * 60000 + 455000).toISOString(), runner: true };
 const macos = { name: 'tests (macos-latest)', status: 'queued', conclusion: null, started: ago194(14), completed: null, runner: false };
 const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/acme/land/pull/164', checks, at: ago194(1) });
@@ -1113,6 +1112,7 @@ async function landingRaw(checks, key = 'LD-1', opts) {
   s.ui.finish(0);
   return { l, head };
 }
+const build = { name: 'build', status: 'completed', conclusion: 'success', started: ago194(20), completed: ago194(12), runner: true };
 const raw194 = await landingRaw([ubuntu, macos]);
 t('DS-194 AC3 the state is cyan, and AC4 a check queued 10 minutes with no runner is yellow', coloured(raw194.l).filter((c) => /merging|#164|runner/.test(c)).join(), '38;5;73:▸ merging,38;5;73:#164,38;5;180:macOS: no runner, 14m');
 const e2eRunning = { name: 'e2e', status: 'in_progress', conclusion: null, started: ago194(5), runner: true };

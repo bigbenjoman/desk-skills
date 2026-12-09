@@ -5,7 +5,7 @@
 // worlds and points this process's env at the screen's; a helper only one part reads stays in that part.
 import { writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { BIN, NOW, minsAgo, put, world } from './desk_q_setup.mjs';
+import { BIN, minsAgo, put, world } from './desk_q_setup.mjs';
 
 let fails = 0;
 export const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -75,7 +75,7 @@ export const lastFrame = (s) => s.output.buf.split('\x1b[H').at(-1).split('\r\n'
 // ---- Fixtures both parts read.
 // DS-163's fixed clock: Mon 19 Oct 2026 18:51, local time.
 export const FIXED = new Date(2026, 9, 19, 18, 51).getTime();
-export const HOUR = 3_600_000, DAY = 24 * HOUR;
+export const HOUR = 3_600_000;
 // A repo with a ship history: `hours` per merged size M ticket, each merged an hour before the last.
 // Its pass was a minute before the real clock, so it is live at FIXED too: a quiet batch is paused.
 export function dated(name, port, { workers = 2, tickets, hours, at = FIXED, perms = null, supervised = false }) {
@@ -87,9 +87,6 @@ export function dated(name, port, { workers = 2, tickets, hours, at = FIXED, per
   }).join(''));
 }
 export const ready = { state: 'triaged', open_questions: 0 };
-// Times before NOW, and a passed check, as the pass records them.
-export const ago194 = (m) => new Date(NOW - m * 60000).toISOString();
-export const build = { name: 'build', status: 'completed', conclusion: 'success', started: ago194(20), completed: ago194(12), runner: true };
 // A repo Queue's row by its TICKET cell.
 export const fxRow = (ls, key) => ls.find((l) => new RegExp(`^ +(-|\\*?\\d+) {2}${key} `).test(l)) ?? '';
 // One cell of a repo Queue row, trimmed, cut where the header puts its column: WAITING is there only
