@@ -2,7 +2,7 @@
 // layer: L2
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
 import { ensureBaseWorktree, syncBase } from '../desk/bin/base-sync.mjs';
-import { holdPending, quarantinePath, quarantined, readQuarantine, releasePending, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
+import { holdPending, quarantinePath, quarantined, readQuarantine, releasePending, stoppedOutcome, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
 import { execGit, setGitStop } from '../desk/bin/remote-git.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -619,6 +619,23 @@ if (process.platform === 'darwin') {
   t('N1: past its time, a pending stop is a stop', !stale?.live && /never ended/.test(quarantined(state) ?? '') && /base-quarantine\.mjs clear/.test(quarantined(state) ?? ''), true);
   writeQuarantine(state, { at: '2026-12-08T00:00:00Z', why: 'a hook was left' });
   t('N1: a stop is not taken off as pending', releasePending(state) === false && readQuarantine(state)?.why === 'a hook was left', true);
+}
+{
+  // E3: a stop another batch takes after this pass's start reaches the format run at ensureBaseWorktree
+  // (`stopped`). A live pending one holds the run, unrecorded; a full one ends the pass; neither is an
+  // `error`, which would be recorded as the red spell's one try.
+  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  const wts = mkdtempSync(join(tmpdir(), 'bf-wts-'));
+  t('E3: no stop, the outcome is held (taken off in between)', stoppedOutcome(state, 'was held').outcome, 'held');
+  const until = new Date(Date.now() + 3600_000).toISOString();
+  writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/y', until, pending: true, token: 'another' });
+  const wt = ensureBaseWorktree({ main: wts, worktrees: wts, base: 'batch/x', state });
+  t('E3: a live pending stop reaches ensureBaseWorktree as stopped', wt.ok === false && wt.stopped === true, true);
+  const live = stoppedOutcome(state, wt.why);
+  t('E3: a live pending stop holds the run, not an error', live.outcome === 'held' && /is running/.test(live.why), true);
+  writeQuarantine(state, { at: '2026-12-08T00:00:00Z', why: 'a hook was left' });
+  const full = stoppedOutcome(state, 'x');
+  t('E3: a full stop ends the pass on its record', full.outcome === 'gitstop' && full.rec?.why === 'a hook was left' && !full.rec.live, true);
 }
 {
   // N1: a config lock left in a directory the command made read-only: the directory is opened before the

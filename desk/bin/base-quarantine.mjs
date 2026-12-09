@@ -107,6 +107,17 @@ export function writeQuarantine(state, rec) {
   unflag(p);
   try { writeJsonAtomic(p, rec); } finally { putMode(dir); }
 }
+// What a format or codegen run does on finding the stop set where it starts (ensureBaseWorktree's
+// `stopped`, or holdPending's EEXIST), taken after the pass's own read at its start: another batch's
+// live pending stop, or none any more, is `held` (nothing ran, nothing is recorded, the next pass reads it
+// again); a full stop is `gitstop`, which ends the pass on it (pass.mjs endOnGitStop) before anything is
+// recorded, so it never spends the red spell's one try.
+// -> { outcome: 'held', why } | { outcome: 'gitstop', rec, why }
+export function stoppedOutcome(state, why = null) {
+  const rec = readQuarantine(state);
+  if (!rec) return { outcome: 'held', why: why ?? 'the repository\'s git stop was taken off while this run started' };
+  return rec.live ? { outcome: 'held', why: rec.why } : { outcome: 'gitstop', rec, why: rec.why };
+}
 // The line a refused git call or pass says, or null where no stop is set.
 export function quarantineLine(rec, state) {
   if (!rec) return null;

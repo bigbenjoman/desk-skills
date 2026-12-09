@@ -52,6 +52,7 @@ import {
   raiseStop,
   readQuarantine,
   releasePending,
+  stoppedOutcome,
   writeQuarantine,
 } from './base-quarantine.mjs';
 import {
@@ -4268,12 +4269,15 @@ function baseFormatSettle(key) {
   let held = false;
   const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
     const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch, state: STATE });
+    // A stop another batch set since this pass's start: a live pending one holds this run, unrecorded; a
+    // full one ends the pass (below), so neither spends the spell's try as an `error`.
+    if (wt.stopped) return stoppedOutcome(STATE, wt.why);
     if (!wt.ok) return { outcome: 'error', why: wt.why };
     const until = new Date(Date.now() + act.items.length * (BASE_FORMAT_RUN_MS + 120_000) + 15 * 60_000).toISOString();
     try { holdPending(STATE, { at: PASS_AT, branch: BASE_RED.branch, path: wt.path, until }); held = true; }
     catch (e) {
       // Another batch's run holds it, or a stop set since this pass began: nothing runs, and the next pass reads it.
-      if (e.code === 'EEXIST') return { outcome: 'held', why: 'the repository\'s git stop is already held, by another format or codegen run or a stop' };
+      if (e.code === 'EEXIST') return stoppedOutcome(STATE, 'the repository\'s git stop is already held, by another format or codegen run or a stop');
       return { outcome: 'error', why: `the git stop could not be held before the run (${lastLine(e.message)}), so nothing ran` };
     }
     try {
@@ -4294,6 +4298,8 @@ function baseFormatSettle(key) {
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
   if (r.outcome === 'slot') return { key, line: `desk did not push ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
   if (r.outcome === 'held') return { key, line: `desk did not run ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
+  // A full stop set since this pass began (another batch's run left one): the pass ends on it, nothing recorded.
+  if (r.outcome === 'gitstop') endOnGitStop(r.rec, { status: 'error', said: `${BASE_RED.branch}: desk did not run ${what}, red on ${red}: ` });
   // A run that left something desk could not put back is the repository's git stop, kept until the person
   // clears it: every git call in any checkout of the repository would run what it left. The stop is saved
   // first; where it cannot be, the run's own record (outcome `stop`) holds in its place. The pass then
