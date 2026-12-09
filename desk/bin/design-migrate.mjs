@@ -174,6 +174,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     let failed = null;
     // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
     const keptOf = new Map();
+    // The newest recorded version on the ref (its source.json) and its tree: a copy with no source.json
+    // is kept in the history but never left as the tip, which readers find a design by.
+    let held = start ? sourceIn(root, start) : null;
+    let heldTree = held ? git(root, ['rev-parse', `${start}^{tree}`]) : null;
     for (const c of copies) {
       let kept;
       try {
@@ -191,14 +195,17 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       keptOf.set(c.tree, kept);
       const history = tip ? git(root, ['log', '--format=%T', tip]).split('\n') : [];
       if (history.includes(kept)) continue;
-      const held = tip ? sourceIn(root, tip) : null;
       if (held?.url && c.source?.url && canonicalUrl(held.url) !== canonicalUrl(c.source.url)) { failed = `${refName} already holds ${held.url}, another design`; break; }
       // A version newer than this copy, saved since, stays the newest.
       if (held && c.source && compareVersions(held, c.source) > 0) continue;
       tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : ''}`]);
+      if (c.source) { held = c.source; heldTree = kept; }
     }
     for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
     if (failed) { keep(failed); continue; }
+    if (tip !== start && heldTree && !sourceIn(root, tip)) {
+      tip = git(root, ['commit-tree', heldTree, '-p', tip, '-m', `design: ${name}, version ${held.version ?? '?'} kept newest${held.url ? `\n\n${held.url}` : ''}`]);
+    }
     if (tip !== start) {
       try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${tip}:${refName}`], { timeout: NET_TIMEOUT }); }
       catch (e) { keep(`could not push ${refName} to ${remote} (${gitErr(e)})`); continue; }

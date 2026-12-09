@@ -150,6 +150,8 @@ qBranch('docs/design-B1', () => {}, 'feat/B');
 qBranch('docs/design-B2', () => {}, 'feat/B');
 // AGED's ref already holds a newer version than main's copy.
 qBranch('docs/design-AGED', () => folder(Q, 'AGED', { keys: ['DS-1'], version: '3' }));
+// A docs branch whose copy of SAME has no source.json: it sorts level with main's and would land last.
+qBranch('docs/design-UNREC', () => { git(Q, 'rm', '-q', `${DIR}/SAME/source.json`); put(join(Q, DIR, 'SAME', 'board.html'), '<p>changed</p>'); });
 const ghQ = fakeGh([{ number: 21, headRefName: 'docs/design-B1', baseRefName: 'feat/B' }, { number: 22, headRefName: 'docs/design-SAMEONLY', baseRefName: 'main' }]);
 qBranch('docs/design-SAMEONLY', () => {});
 const qrun = (o) => migrate({ root: Q, dir: DIR, defaultBranch: 'main', bases: ['feat/B'], visibility: 'private', ticket, check: () => ({ ok: true }), now: NOW, release: 'abc1234', ...o });
@@ -158,6 +160,8 @@ t('C8: two docs branches sharing a base\'s copy of a folder main lacks both read
 t('C8: the open PR of the other is closed naming the ref', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 21 && c[2].includes('refs/desk/designs/BONLY')), true);
 t('AC3: a retired folder on a docs branch does not hold the branch', rq.branches.hold.join(' '), '');
 t('AC12: a docs PR whose folders all equal the default branch\'s, published, is closed', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 22), true);
+const sameTip = git(Q, 'rev-parse', 'refs/desk/designs/SAME');
+t('a copy with no source.json stays in the ref\'s history, the recorded version its tip', `${JSON.parse(git(Q, 'show', `${sameTip}:source.json`)).url} ${git(Q, 'log', '--format=%T', sameTip).split('\n').includes(git(Q, 'rev-parse', `origin/docs/design-UNREC:${DIR}/SAME`))} ${rq.branches.delete.includes('docs/design-UNREC')}`, 'https://claude.ai/design/p/SAME true true');
 t('C1: a base copy on the ref is deleted from that base', rq.prs.find((p) => p.base === 'feat/B')?.deleted.join(' '), 'AGED BONLY GONE SAME');
 // A ref already newer than the default branch's copy.
 const R = join(T, 'r.git');
