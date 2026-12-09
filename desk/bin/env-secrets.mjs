@@ -148,18 +148,20 @@ const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 
 // Whether free text holds a PEM private key with key material in it: a BEGIN line followed, up to its
-// END line (or the next PEM line, or the text's end), by 64 or more base64 characters in words that are
-// base64 alone. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key; an
-// encrypted key's `Proc-Type:` and `DEK-Info:` headers are skipped, its body still counted. Words are
-// split at whitespace and at a written `\n` or `\r`, as a command's printf or a JSON string holds them.
+// END line (or the next PEM line, or the text's end), by 64 or more base64 characters in runs of 16 or
+// more. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key. Runs, not whole
+// words, so a key printed with something joined to each line still counts: grep's `file:2:`, a diff's
+// `-`, Read's line numbers, a quoted source line (`"MIIE…\n" +`), an encrypted key's headers. A written
+// `\n` or `\r`, escaped once or more, separates runs as a newline does.
 const PEM_BODY_MIN = 64;
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
+const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
 function pemKeyBody(text) {
   for (const m of text.matchAll(PEM_BEGIN_ALL)) {
     const after = text.slice(m.index + m[0].length);
     const end = after.search(/-----(BEGIN|END) /);
-    const body = end < 0 ? after : after.slice(0, end);
-    const n = body.split(/\s+|\\[nr]/).filter((w) => /^[A-Za-z0-9+/]+=*$/.test(w)).reduce((s, w) => s + w.length, 0);
+    const body = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, ' ');
+    const n = [...body.matchAll(BASE64_RUN)].reduce((sum, r) => sum + r[0].length, 0);
     if (n >= PEM_BODY_MIN) return true;
   }
   return false;

@@ -225,5 +225,62 @@ t('DS-1431 AC3 a key also read from a file changed since its commit is asked as 
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.split('committed in the repo at this content').length - 1],
   [true, 1]);
 
+// DS-1431 review: a real key printed with something joined to each body line is still a key.
+const bodyLines = bigBody.split('\n');
+const shapes = [
+  ['grep -n', bodyLines.map((l, i) => `certs/k.pem:${i + 2}:${l}`).join('\n')],
+  ['a diff removing it', bodyLines.map((l) => `-${l}`).join('\n')],
+  ['Read line numbers', bodyLines.map((l, i) => `     ${i + 2}→${l}`).join('\n')],
+  ['quoted source lines', bodyLines.map((l) => `  "${l}\\n" +`).join('\n')],
+  ['a double-escaped \\n', bodyLines.join('\\\\n')],
+];
+for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} gives private key`, keyPrefixesIn(pem(b)), ['private key']);
+t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',
+  [keyPrefixesIn(pem('k.pem:2:CI_PLACEHOLDER')), keyPrefixesIn(pem('"CI_PLACEHOLDER\\n" +'))], [[], []]);
+
+// DS-1431 review: committedFile only reads: a clean filter the worker's repo config sets never runs.
+const evil = join(state, 'evil');
+mkdirSync(evil, { recursive: true });
+const ge = (...a) => execFileSync('git', ['-C', evil, ...a], { stdio: 'pipe' });
+ge('init', '-q');
+writeFileSync(join(evil, 'k.pem'), `${pem(bigBody)}\n`);
+ge('add', 'k.pem');
+ge('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'k');
+writeFileSync(join(evil, '.gitattributes'), '* filter=x diff=x\n');
+ge('config', 'filter.x.clean', `touch ${join(state, 'PWNED')}; cat`);
+ge('config', 'diff.x.textconv', `touch ${join(state, 'PWNED')}; cat`);
+ge('config', 'core.fsmonitor', `touch ${join(state, 'PWNED')}`);
+let pwned = true;
+try { readFileSync(join(state, 'PWNED')); } catch { pwned = false; }
+t('DS-1431 committedFile runs none of a repo\'s filter, textconv or fsmonitor commands',
+  [committedFile(join(evil, 'k.pem'), ['private key']), (() => { try { readFileSync(join(state, 'PWNED')); return true; } catch { return false; } })(), pwned],
+  [true, false, false]);
+// A file committed without the key, the key read from it, then the file put back: not committed.
+writeFileSync(join(repo, 'restored.pem'), 'no key here\n');
+g('add', 'restored.pem');
+g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'restored');
+t('DS-1431 AC3 a committed file whose HEAD copy lacks the key read is not committed',
+  [committedFile(join(repo, 'restored.pem'), ['private key']), committedFile(tracked, ['private key'])], [false, true]);
+
+// DS-1431 review: two files read under one shown label are each judged; one leaked is not committed.
+const longA = join(repo, 'UntrackedKeysFolder00001');
+const longB = join(repo, 'CommittedKeysFolder00002');
+mkdirSync(longA, { recursive: true });
+mkdirSync(longB, { recursive: true });
+writeFileSync(join(longA, 'k.pem'), `${pem(bigBody)}\n`);
+writeFileSync(join(longB, 'k.pem'), `${pem(bigBody)}\n`);
+g('add', 'CommittedKeysFolder00002');
+g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'b');
+const sameLabel = join(state, 'AA-74.log');
+writeFileSync(sameLabel, toolUse('toolu_a', 'Read', { file_path: join(longA, 'k.pem') }) + resultOf('toolu_a', readFileSync(join(longA, 'k.pem'), 'utf8'))
+  + toolUse('toolu_b', 'Read', { file_path: join(longB, 'k.pem') }) + resultOf('toolu_b', readFileSync(join(longB, 'k.pem'), 'utf8'))
+  + toolUse('toolu_c', 'Read', { file_path: join(longB, 'k.pem') }) + resultOf('toolu_c', 'nothing'));
+const labelled = transcriptSources(readFileSync(sameLabel, 'utf8'));
+t('DS-1431 files read under one label are kept apart, each with its own keys',
+  [labelled.length, labelled[0]?.files?.map((f) => f.file)], [1, [join(longA, 'k.pem'), join(longB, 'k.pem')]]);
+scanSession({ stateDir: state, key: 'AA-74', session: 'rd3', log: sameLabel, ask });
+t('DS-1431 AC3 a label shared by an untracked key and a committed one is asked as a leak',
+  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content')], [true, false]);
+
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);
