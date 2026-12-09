@@ -2,6 +2,7 @@
 // layer: L1
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -519,7 +520,25 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('AC8 an old #handoffs-h link lands on the handoff-threshold page', run(pages['index.html'], { hash: '#handoffs-h' }).replaced, 'lever-handoff-threshold.html#handoffs-h');
 }
 {
-  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet: { tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
+  // DS-1453 AC10: each check shows its sequential statistic against its boundary.
+  const built = withEval(ev('failure-class', { state: 'trial', on: 34, off: 33, guardrails: [
+    { name: 'ci-reds', est: 1.6, lo90: 1.1, hi90: 2.4, margin: 1.25, p_worse: 0.9, sprt: { rule: 'sprt', statistic: 3.41, boundary: 4.09, crossed: false } },
+    { name: 'acceptance', est: -0.3, lo90: -0.45, hi90: -0.15, margin: -0.15, p_worse: 0.97, sprt: { rule: 'sprt', statistic: 4.5, boundary: 4.09, crossed: true } },
+    { name: 'non-convergence-XS', kind: 'sequential', status: 'ok', est: null, margin: 1.4, sprt: { rule: 'count', statistic: 1, boundary: 2, crossed: false } },
+    { name: 'review-p0-p1', status: 'not_applicable', est: null, margin: 1.25 },
+    { name: 'redo', est: 1.1, lo90: 0.9, hi90: 1.3, margin: 1.25, p_worse: 0.3, sprt: { rule: 'sprt', statistic: 2.1, boundary: 3.4, crossed: false } },
+  ] }));
+  const sec = secOf(P.renderPages(built)['lever-failure-class.html'], 'ck');
+  const rowOf = (name) => sec.split('<tr>').find((r) => r.includes(name)) ?? '';
+  t('AC10 the checks table has a column for the test against its boundary', sec.includes('<th scope="col" class="n">Test, against its boundary</th>'), true);
+  t('AC10 a check shows its statistic of its boundary', rowOf('Failed CI').includes('<td class="n">3.41 of 4.09</td>'), true);
+  t('AC10 the new signals are named for what they count', [rowOf('Non-converged tickets, band XS') !== '', rowOf('Stage 7 redos per ticket').includes('<td class="n">2.10 of 3.40</td>')].join(' '), 'true true');
+  t('AC10 a check whose test crossed reads breached', [rowOf('accepted').includes('<td class="n">4.50 of 4.09</td>'), rowOf('accepted').includes('Over the limit')].join(' '), 'true true');
+  t('AC10 a band\'s count rule reads in tickets', rowOf('band XS').includes('<td class="n">1 of 2 tickets</td>'), true);
+  t('AC10 a check that does not apply has no test and says so', [rowOf('Serious review').includes('<td class="n">—</td>'), rowOf('Serious review').includes('Not applicable')].join(' '), 'true true');
+}
+{
+  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet:{ tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
     haiku: { tickets: 40, usd_per_ticket: 12, decision: 'revert', reason: 'acceptance dropped past its margin' } };
   const built = withEval({ ...ev('worker-model', { state: 'trial', on: 40, off: 40 }), value_report: report });
   const pages = P.renderPages(built);
@@ -593,6 +612,35 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [twoPage.includes('Bench report 2026-12-03 judges endpoint models against opus: it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus.</p>'), twoPage.includes('has no baseline arm')].join(' '), 'true false');
   t('DS-1038 a lever that picks no model has no bench section', pages['lever-codex.html'].includes('bench-h"'), false);
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
+}
+
+{
+  // The hold-hours cards on the local Trends page, and their absence from a render meant for sharing.
+  const H = await import('../desk/bin/hold-hours.mjs');
+  const at = (h) => iso2(NOW2 - h * HOUR);
+  const figures = H.holdFigures({
+    repos: [{ slug: DS, name: 'desk-skills', tickets: [{ key: 'DS-1', added_at: at(60), merged_at: at(5) }, { key: 'DS-2', added_at: at(60), merged_at: at(5) }],
+      asks: [{ key: 'DS-1', since: at(40), raised_at: at(40), presented: [], answered: { by: 'person', at: at(39.5) } }], answered: [] }],
+    intervals: () => [{ key: 'DS-1', cause: 'usage: pacing', start: at(50), end: at(48) }, { key: 'DS-2', cause: 'usage: escalation', start: at(30), end: at(29) }],
+    lines: [{ repo: DS, ticket: 'DS-0', ended_at: at(50), allowance: { codex: [{ name: 'c1', seven_day: 10, at: at(50) }] } },
+      { repo: DS, ticket: 'DS-1', ended_at: at(20), allowance: { codex: [{ name: 'c1', seven_day: 16, at: at(20) }] } }],
+    now: NOW2,
+  });
+  const held = { ...six, panels: { ...six.panels, hold_hours: { state: 'ok', ...figures } } };
+  const local = P.renderPages(held)['trends.html'];
+  const card = (id) => sec(local, id);
+  t('DS-1447 AC1 the hold-hours card draws each cause', ['Usage pacing</th><td class="n">2.0h</td><td class="n">1</td><td class="n">1.0h</td>', 'Escalation waiting on usage</th><td class="n">1.0h</td>'].every((s) => card('t-hold').includes(s)), true);
+  t('DS-1447 AC1 it names the ticket held longest and why', card('t-hold').includes('Held longest: DS-1 (desk-skills) 2.0h, Usage pacing 2.0h'), true);
+  t('DS-1447 AC4 a cause with no holds draws no data, never 0', card('t-hold').includes('Login usage limit</th><td colspan="3"><span class="muted">No data</span><span class="note"> · no shipped ticket held by it in the window</span>'), true);
+  t('DS-1447 AC2 your minutes per park, and no data for escapes', [card('t-person').includes('Park</th><td class="n">30 min</td>'), card('t-person').includes('Escape</th><td colspan="3"><span class="muted">No data</span>')].join(' '), 'true true');
+  t('DS-1447 AC3 Codex allowance per shipped ticket, OpenCode Go no data', [card('t-allow').includes('Codex</th><td class="n">6.0 points</td>'), card('t-allow').includes('OpenCode Go</th><td colspan="3"><span class="muted">No data</span>')].join(' '), 'true true');
+  t('DS-1447 no spend figure on any of the cards', ['t-hold', 't-person', 't-allow'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false');
+  // AC5: the cards reach a page only through renderPages or the Trends slice, and only the local Levers
+  // writers call those, so a render meant for sharing beyond this computer has to be added here and leave them out.
+  const bin = fileURLToPath(new URL('../desk/bin/', import.meta.url));
+  const renders = readdirSync(bin, { recursive: true }).filter((f) => /\.mjs$/.test(f))
+    .filter((f) => /\b(?:renderPages|trendsSlice|writeSlices)\(/.test(readFileSync(join(bin, f), 'utf8'))).sort();
+  t('DS-1447 AC5 only the local Levers writers render the pages that carry the cards', j(renders), j(['levers-page.mjs', 'levers-refresh.mjs', 'levers-slices.mjs', 'levers-view.mjs']));
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

@@ -428,6 +428,15 @@ writeFileSync(handQ, JSON.stringify({ tickets: { 'HO-1': { key: 'HO-1', added_at
 writeFileSync(join(liveS, 'logs', 'HO-1.log'), `${say('AUTOPILOT_HANDOFF: 5')}\n${say('AUTOPILOT_HANDOFF: 5')}\n${say('AUTOPILOT_HANDOFF: 5')}\n${result(1, 10, 10)}\n`);
 const handRows = ticketRows({ queue: handQ, state: liveS, slug: 'o__r', since: SINCE }).rows;
 t('DS-1037 a ticket row carries the handoffs the pass counted, not the markers', handRows.map((r) => `${r.key} ${r.handoffs}`).sort().join(', '), 'HO-1 2, HO-2 0');
+// A ticket that was stuck on its progress budget, then recovered and merged, still reads as not converged.
+const stuckQ = join(PR_ROOT, 'stuck-queue.json');
+writeFileSync(stuckQ, JSON.stringify({ tickets: {
+  'ST-1': { key: 'ST-1', added_at: iso(DAY_MS), state: 'done', merged_at: iso(DAY_MS), stuck: null, was_stuck: { at: iso(DAY_MS), budget: true } },
+  'ST-2': { key: 'ST-2', added_at: iso(DAY_MS), state: 'done', merged_at: iso(DAY_MS), stuck: null, was_stuck: { at: iso(DAY_MS), budget: false } },
+  'ST-3': { key: 'ST-3', added_at: iso(DAY_MS), state: 'done', merged_at: iso(DAY_MS) },
+} }));
+t('DS-1453 AC4 a ticket once stuck reads stuck after the mark clears, and a spent budget stays spent',
+  ticketRows({ queue: stuckQ, state: liveS, slug: 'o__r', since: SINCE }).rows.map((r) => `${r.key} ${r.stuck} ${r.budget_spent}`).sort().join(', '), 'ST-1 true true, ST-2 true false, ST-3 false false');
 const archRows = ticketRows({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE }).rows;
 t('levers: an archived ticket has a per-ticket row, and a ticket in both is the live copy once',
   archRows.map((r) => `${r.key} ${r.state}`).sort().join(', '), 'A-1 done, L-1 parked');

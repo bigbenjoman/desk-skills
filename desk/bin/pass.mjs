@@ -600,6 +600,7 @@ import {
   loginEnv,
   readSubscriptions,
   repoSubscription,
+  sameAccount,
   signInCommand,
   subTitle,
   untrustedRepos,
@@ -1265,6 +1266,7 @@ import {
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
 import { recordSessions } from './usage-ledger.mjs';
+import { limitModel } from './usage-limit.mjs';
 import {
   newestReading,
   paceAt,
@@ -1760,6 +1762,9 @@ const checkLogin = (login) => noteSignIn(login, checkLoginNow(login));
 // the limit refused (the queue's usage_hold).
 const usageHolds = [];
 const loginReading = (login, recent) => newestReading({ files: [loginProbeLog(usageDir(), login)], login, recent });
+// The login stored usage hold `h` is on (its login_dir; none: the pass's own), read as login `on` where
+// the two are signed in to one account, as they share its limits.
+const storedHoldLogin = (h, on) => ((l) => (sameAccount(on, l) ? on : l))(h.login_dir === undefined ? OWN_LOGIN : loginOf(h.login_dir));
 
 // A repo following the default whose computer names a Claude fallback login starts new sessions there
 // while the default is full (fallback-login.mjs), and on the default once it has room. The switch is
@@ -1776,7 +1781,7 @@ const FALLBACK = (() => {
   const record = queue().login_fallback ?? null;
   if (!FALLBACK_LOGIN) return fallbackCall({ fallback: null, record });
   const stored = queue().usage_hold ?? null;
-  const storedLogin = stored ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
+  const storedLogin = stored ? storedHoldLogin(stored, DEFAULT_LOGIN) : null;
   const limits = [
     ...(stored && sameLogin(DEFAULT_LOGIN, storedLogin) ? [{ type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }] : []),
     ...(record?.type && record.type !== 'pace' ? [{ type: record.type, resetsAt: record.resets_at ?? null }] : []),
@@ -2888,7 +2893,7 @@ runSteps({
   name: 'usage limit',
   snapshot: () => {
     const { tickets, usage_hold: stored = null } = queue();
-    const preLogin = stored?.preflight ? (stored.login_dir === undefined ? OWN_LOGIN : loginOf(stored.login_dir)) : null;
+    const preLogin = stored?.preflight ? storedHoldLogin(stored, REPO_LOGIN) : null;
     const waiting = Object.values(tickets).filter((t) => t.state === 'triaged' && t.resume === 'usage' && t.session_id && !runsInCloud(t))
       .map((t) => ({ key: t.key, login: loginOf(loginDirOf(t)) }));
     return { tickets, holds: [...usageHolds], waiting, moves: FALLBACK_LOGIN ? ON_FALLBACK : pausedLoginMoveOn(E.machineValue(PAUSED_LOGIN_MOVE_KEY)), canFallBack: mayFallBack(), fallbackLogin: mayFallBack() ? FALLBACK_LOGIN : null, stored, preLogin, repoLogin: REPO_LOGIN, fallback: ON_FALLBACK ? FALLBACK_LOGIN.name : null, now: Date.now() };
@@ -5137,8 +5142,23 @@ const VMMEM = (() => {
 })();
 report.recovered.push(...VMMEM.lines);
 const HARM = HARM_HELD.filter((h) => (h.signal !== 'TMPFS-HIGH' || TMPFS.over) && (h.signal !== 'VMMEM-HIGH' || VMMEM.over));
-const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : null;
-const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0);
+// On WSL, Windows' own free memory under 2G holds spawns too, whatever vmmem reads, under the
+// same switches as the harm signals; once held, two readings in a row back over 2G lift it
+// (desk-env.mjs windowsFreeStep). Off WSL nothing is read. The count between passes is kept in STATE.
+const WIN_FREE_FILE = join(STATE, 'windows-free.json');
+const WINFREE = (() => {
+  if (!(MIN_AVAIL_GB > 0 && MEM_MODE !== 'off') || !E.wslOrNot()) return { hold: null, line: null };
+  let prev = null;
+  try { prev = JSON.parse(readFileSync(WIN_FREE_FILE, 'utf8')); } catch { /* first reading */ }
+  const step = E.windowsFreeStep(prev, E.windowsFreeGiB());
+  if (!DRY) try { writeJsonAtomic(WIN_FREE_FILE, step.state); } catch { /* the next pass starts the count afresh */ }
+  return step;
+})();
+if (WINFREE.line) report.recovered.push(WINFREE.line);
+// A harm signal names the hold below; the Windows reading that holds as well is said beside it.
+if (WINFREE.hold && HARM.length) report.recovered.push(`${WINFREE.hold}, which holds spawns too`);
+const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : WINFREE.hold;
+const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0 || !!WINFREE.hold);
 // The disk the worktrees live on, or /tmp, full or out of inodes (fix-tries.mjs hostFull): read from the
 // health check's free-disk result and the memory watch's /tmp holds (HARM, TMPFS-HIGH only while /tmp is
 // still over its line after the sweep). While it holds no fix try is started or spent (applyFix), and the
@@ -7475,7 +7495,8 @@ if (!baseKeepsLock && !auditDue) borrowLock?.release();
 function saveUsage() {
   const was = queue().usage_hold;
   if (USAGE_HOLD) {
-    const rec = { since: was?.since ?? PASS_AT, type: USAGE_HOLD.type, resets_at: USAGE_HOLD.resetsAt, preflight: USAGE_HOLD.preflight ?? null,
+    const model = limitModel(USAGE_HOLD.type);
+    const rec = { since: was?.since ?? PASS_AT, type: USAGE_HOLD.type, ...(model ? { model } : {}), resets_at: USAGE_HOLD.resetsAt, preflight: USAGE_HOLD.preflight ?? null,
       paused: usageHolds.map((h) => h.key),
       ...(USAGE_HOLD.login && USAGE_HOLD.login.dir !== OWN_LOGIN.dir ? { login_dir: USAGE_HOLD.login.configDir } : {}) };
     q('set-batch', `usage_hold=${JSON.stringify(rec)}`);
@@ -10131,11 +10152,14 @@ if (!DRY) {
   // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done
   // ticket's open PR), into the repo's stuck-intervals.jsonl and, with the ledger lever on, the ledger.
   // A ticket finished (stuck-time.mjs finishedAt) closes its intervals at its finish.
-  const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? null });
+  const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? (WINFREE.hold ? 'WINDOWS-FREE-LOW' : null) });
   let down = new Set();
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
+  // A usage hold names which usage holds each ticket (stuck-time.mjs usageHoldCause).
+  const causeFor = (t) => (spawnCause !== 'usage' ? spawnCause : ST.usageHoldCause({ type: USAGE_HOLD?.type ?? null, paced: held === PACE_HELD,
+    bothLogins: ON_FALLBACK, escalation: !!(t.fix && !t.fix.finished && t.fix.escalate) }));
   const waits = [
-    ...(spawnCause ? eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => ({ key: r.key, cause: spawnCause })) : []),
+    ...(spawnCause ? eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => ({ key: r.key, cause: causeFor(qEnd.tickets[r.key]) })) : []),
     ...collisions.map((c) => ({ key: c.key, cause: 'collision' })),
     ...lockQueueHeld.map((key) => ({ key, cause: LOCK_HELD?.stall === false ? 'suite starts this pass' : 'test lock queue' })),
     ...stuckWaits,

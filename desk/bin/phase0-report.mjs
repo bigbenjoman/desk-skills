@@ -31,7 +31,7 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
 import { digestDir } from './digest.mjs';
-import { triesMade } from './fix-tries.mjs';
+import { byPerson, triesMade } from './fix-tries.mjs';
 import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
@@ -122,7 +122,7 @@ export function commandKey(tool, input) {
 // start it holds (one init event per `claude -p` start, a resume's under the same session), and
 // whether anything but preflights ran in it at all.
 export function logFacts(text) {
-  const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
+  const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
   // The calls spent waiting on its own runs, by kind (desk-wait, ps, tail, TaskStop).
   for (const c of waitCalls(text)) out.waitCalls[c.kind] = (out.waitCalls[c.kind] ?? 0) + 1;
   // The review's desk-codex calls, and those whose seat died (the codex lever's dead-seat trip's exits).
@@ -156,6 +156,7 @@ export function logFacts(text) {
             out.parkRecords.push({ at: Number.isFinite(Date.parse(d.timestamp ?? '')) ? d.timestamp : null, class: cls });
           }
           if (k === 'AUTOPILOT_STAGE' && /^4b\b/i.test(v.trim())) out.reviewRounds += 1;
+          if (k === 'AUTOPILOT_STAGE' && /^7\b/.test(v.trim())) out.stage7Runs += 1;
         }
       }
     }
@@ -209,7 +210,7 @@ const emptyFigures = () => ({
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
-  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, denials: {},
+  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   const starts = {};
   for (const file of logs) {
@@ -222,6 +223,7 @@ function ticketFacts(state, t, from, records) {
     add(x.parkClasses, l.parkClasses);
     x.parkRecords.push(...l.parkRecords);
     x.reviewRounds += l.reviewRounds;
+    x.stage7Runs += l.stage7Runs;
     x.codexCalls += l.codexCalls;
     x.codexDead += l.codexDead;
     add(x.waitCalls, l.waitCalls);
@@ -418,6 +420,14 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
       preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
       starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
+      // What the levers evaluation reads as non-convergence (levers-evaluate.mjs nonConverged): the fix tries
+      // a model could change (conflict and the person's own left out), a stuck mark, now or ever (pass.mjs
+      // was_stuck), and one naming the progress budget spent.
+      model_tries: triesMade((t.fix_tries ?? []).filter((y) => y.kind !== 'conflict' && !byPerson(y))),
+      stuck: !!t.stuck || !!t.was_stuck,
+      budget_spent: !!t.was_stuck?.budget || /progress budget:/.test(`${t.stuck?.why ?? ''} ${t.park?.question ?? ''}`),
+      // The times Stage 7 ran again on it, a Stage 7 lever's redo guardrail.
+      stage7_redos: Math.max(0, x.stage7Runs - 1),
       // Each park as { at, class }: `at` the time its log line carries, null where it carries none.
       park_records: x.parkRecords,
       // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).
