@@ -317,17 +317,18 @@ const ghJson = (args) => {
 };
 
 // The repo's merged PRs are listed once, by state rather than a GitHub search (whose limit is far
-// tighter), and matched to each key locally. Migrate runs by hand, so it reads the whole history up to
+// tighter), and every key gets the whole list: ticketState's own key match picks the key's PRs, so no
+// second matcher drops one it would count. Migrate runs by hand, so it reads the whole history up to
 // `limit`: a key the list does not name reads as no PR, and Jira alone would then finish the ticket
 // with no promotion or revert check. A list that reached `limit` may be cut short, and gh orders it by
 // creation, so it can hold a key's old merge and miss a later one: every key is then null (unknown) and
 // its folder is kept. `read(limit)` throws when GitHub cannot list them.
 export const MERGED_LIMIT = 20000;
-export function mergedReader(read, names, limit = MERGED_LIMIT) {
+export function mergedReader(read, limit = MERGED_LIMIT) {
   let list;
-  return (key) => {
+  return () => {
     if (list === undefined) { try { list = read(limit); } catch { list = null; } }
-    return Array.isArray(list) && list.length < limit ? list.filter(names(key)) : null;
+    return Array.isArray(list) && list.length < limit ? list : null;
   };
 }
 
@@ -417,9 +418,8 @@ if (isMain) {
       if (r.status !== 0) return null;
       try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
     };
-    const { prNames } = await import('./recoveries.mjs');
     const { ghMergedList } = await import('./desk-q-eta.mjs');
-    const prs = mergedReader((limit) => ghMergedList(repo, { limit, fields: 'number,mergedAt,baseRefName,headRefName,title' }), prNames);
+    const prs = mergedReader((limit) => ghMergedList(repo, { limit, fields: 'number,mergedAt,baseRefName,headRefName,title' }));
     const gh = {
       openPrs: () => ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,headRefName,baseRefName', '--limit', '500']),
       create: ({ base, head: h, title, body }) => {
