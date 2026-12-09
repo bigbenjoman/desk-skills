@@ -95,7 +95,7 @@ left(){ for f in "${OLD[@]}"; do [ -e "$f" ] && echo "$f"; done; }
 mkdir -p "$HOME/.agents/.desk-pristine/.claude/desk/bin"
 echo old > "$HOME/.claude/desk/bin/retired-tool.mjs"; echo old > "$HOME/.agents/.desk-pristine/.claude/desk/bin/retired-tool.mjs"
 echo mine > "$HOME/.claude/desk/bin/my-own.sh"
-# DS-1477: a Claude login without the gh wrapper, beside its lock folder and a scratch and a backup one.
+# A Claude login without the gh wrapper, beside its lock folder and a scratch and a backup one.
 CL="$HOME/.claude-logins"; mkdir -p "$CL/login-1" "$CL/login-1.lock" "$CL/login-2.tmp" "$CL/login-3.bak"
 echo '{}' > "$CL/login-1/settings.json"
 
@@ -277,6 +277,8 @@ check "DS-874 AC2 a GitHub handle left TODO is one unanswered field" '[[ "$acc_o
 check "DS-874 AC3 an answered row whose note mentions TODO is not counted" '[[ "$acc_out" == *"ok    acme__noted"* ]]'
 mkdir -p "$HOME/.config/desk"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `4 / 8` | x |\n| `memory-ceiling-gb` | `24` | x |\n| `test-cap` | `3` | x |\n' > "$HOME/.config/desk/machine.md"
+# No side folder holds a settings.json, even one the accepted run above wrote, so an install that takes one for a login asks again.
+rm -f "$CL/login-1.lock/settings.json" "$CL/login-2.tmp/settings.json" "$CL/login-3.bak/settings.json"
 # shellcheck disable=SC2034  # prof_out is read inside check's eval string
 prof_out="$(GIT_ALLOW_PROTOCOL=none "$SH" "$S/../install.sh" --any-branch </dev/null 2>&1)"
 check "DS-874 AC1 a machine profile setting the three machine rows answers them: ok, with no warning" \

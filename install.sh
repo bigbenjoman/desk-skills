@@ -1203,11 +1203,16 @@ exec(os.environ["DESK_WRITE_JSON_PY"])
 write_json(path, data)
 PY
 }
+# The login folders, one per line, less each whose name logins.mjs says is never a login's (login-N.lock).
+GH_LOGINS="$(node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const { scratchEnding } = await import(pathToFileURL(process.argv[1]).href);
+for (const dir of process.argv.slice(2)) if (!scratchEnding(dir)) console.log(dir);
+' "$DESKDIR/bin/logins.mjs" "$HOME"/.claude-logins/login-* 2>/dev/null)" || {
+  GH_LOGINS=""; warn "could not list the logins in ~/.claude-logins, so desk's gh wrapper was checked in ~/.claude alone"; }
 GH_SHIM_TODO=""
-for gh_profile in "$CLAUDE_DIR" "$HOME"/.claude-logins/login-*; do
+while IFS= read -r gh_profile; do
   [ -d "$gh_profile" ] || continue
-  # A login's lock, scratch or backup folder (login-N.lock, .tmp, .bak) sits beside it and is no login.
-  case "$gh_profile" in *.lock|*.tmp|*.bak) continue ;; esac
   gh_settings="$gh_profile/settings.json"
   rc=0; gh_shim_env check "$gh_settings" "$GH_SHIM_DIR" || rc=$?
   case "$rc" in
@@ -1217,7 +1222,10 @@ for gh_profile in "$CLAUDE_DIR" "$HOME"/.claude-logins/login-*; do
     *) GH_SHIM_TODO="$GH_SHIM_TODO$gh_settings
 " ;;
   esac
-done
+done <<EOF
+$CLAUDE_DIR
+$GH_LOGINS
+EOF
 if [ -n "$GH_SHIM_TODO" ]; then
   note "Sets CLAUDE_ENV_FILE=$GH_SHIM_DIR/env.sh and DESK_GH_SHIM=$GH_SHIM_DIR in the env of each"
   note "Claude login's settings.json below, so gh in your sessions goes through desk's wrapper, which"
