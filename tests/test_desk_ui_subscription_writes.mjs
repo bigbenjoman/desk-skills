@@ -18,6 +18,9 @@ const HOME = join(T, 'home');
 const STUBS = join(T, 'bin');
 Object.assign(process.env, { HOME, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_UI_TEST_BIN: STUBS, DESK_UI_STUB_DIR: T, DESK_SUBSCRIPTIONS: join(T, 'config', 'subscriptions.md') });
+// The login the suite's caller runs on counts as one of this computer's (claudeLogins), which would move
+// the folder an add takes: a desk worker has one, CI has none.
+delete process.env.CLAUDE_CONFIG_DIR;
 mkdirSync(HOME, { recursive: true });
 writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 const TOKEN = ['tok', 'e5'.repeat(30)].join('');
@@ -32,7 +35,9 @@ for (const [slug, port] of [['acme__desk-skills', 3800], ['acme__studia-web', 37
   mkdirSync(join(process.env.DESK_HOME, 'repos', slug), { recursive: true });
   writeFileSync(join(process.env.DESK_HOME, 'repos', slug, 'queue.json'), JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: {} }));
 }
-// Multi-account rules, as a computer that has pinned its accounts has them.
+// Multi-account rules, as a computer that has pinned its accounts has them, and work-1's folder: an add
+// counts only logins whose folders exist.
+mkdirSync(join(HOME, '.claude-logins', 'work-1'), { recursive: true });
 writeFileSync(process.env.DESK_SUBSCRIPTIONS, '# Subscriptions\n\n| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| claude | work-1 | ~/.claude-logins/work-1 | ben@studia.example | default |\n');
 
 // desk-env's stub: each call keyed by its first two words (logins set, subscription set, logins check, …).
