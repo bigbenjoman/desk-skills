@@ -131,6 +131,7 @@ export const GRANT_WORDS = {
   'pr-close-superseded': 'close a superseded PR',
   'ci-rerun': 'rerun CI',
   'codex-review': 'run a Codex review',
+  'opencode-go': 'send repo content to an OpenCode Go model',
   'jira-comment': 'comment on the ticket',
   'jira-transition': 'move the ticket',
   'jira-edit': 'edit the ticket',

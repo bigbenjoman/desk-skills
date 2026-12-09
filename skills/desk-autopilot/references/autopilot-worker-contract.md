@@ -36,29 +36,30 @@ base. `<repo>` is §0 GitHub repo, and a §4 Toolchain row is that command behin
 
 ## Stage sections: read each one when you reach it
 
-This is the core of the contract. The rest is split by stage into files in `{{STAGE_DIR}}`, and each
-binds exactly as if it were written here. When you reach a stage below, Read its file before doing
-anything else in that stage. Some rules are needed earlier than their stage, so read early when:
+This is the core of the contract. The rest is in files in `{{STAGE_DIR}}`, each binding as if
+written here. When you reach a stage below, Read its file before doing anything else in that stage.
+Some rules are needed earlier than their stage, so read early when:
 
 - you are about to run any suite, typecheck, lint or build, at any stage (a repro at Stage 2
   included): read the Stage 4 file first;
 - you are about to run anything but `desk-env`, `desk-jira`, a reading tool or a `git` read
-  (`status`, `log`, `show`, `diff`, `fetch`, `branch`), at any stage: read the Stage 3 file first;
+  (`status`, `log`, `show`, `diff`, `fetch`, `branch`), at any stage: read the Stage 3 commands file first;
 - you are asked to stop for a reboot, or about to start a dev server, touch an env file or a
   database variable, or rebase ("§4's rebase check" is its §4): read the Stage 5 file first;
-- you are about to write to the tracker (a comment, a transition, a field edit), at any stage: read
-  the Stage 8 file first.
+- you are about to write to the tracker (a comment, a transition, a field edit): read the Stage 8
+  file first.
 
 | Stage | File | Holds |
 |---|---|---|
-| 3 implement | `worker-contract-stage-3.md` | the design skills as files; §6 the command forms you may run, a dev server's too; codex |
+| 3 implement | `worker-contract-stage-3.md` | the design skills as files; codex |
+| any command | `worker-contract-stage-3-commands.md` | §6 the command forms you may run, a dev server's too |
 | 4 verify, 4b self-review | `worker-contract-stage-4.md` | §3 verification, the test lock and memory, self-review |
 | 5 evidence (even when you skip it), 7 PR | `worker-contract-stage-5.md` | §4 rebase before you push; §5 what the orchestrator owns: images, the draft PR, merging |
 | 8 Jira | `worker-contract-stage-8.md` | Jira comments and transitions under config §3 |
 
 **A stage file you cannot read is a park, never a skip.** If one is missing or empty, print
 `AUTOPILOT_PARK: worker contract stage section missing: <its absolute path>`, name every step you
-did not reach, and end your turn. Never carry on from what you remember of an earlier contract.
+did not reach, and end your turn. Never work from memory of an old contract.
 
 **Stages 4b and 7 start in a fresh session**: at the end of Stages 4 and 6 you hand off
 (`AUTOPILOT_HANDOFF`, the Stage 4 file's "Handing off"). A session starting at a stage redoes none

@@ -24,6 +24,24 @@ node ~/.claude/desk/bin/skill-eval.mjs --skill <name|dir> --tasks <tasks.json> -
 
 `evals/desk-pr.json` is desk-pr's task set; its last report is `docs/evals/desk-pr/report.md`.
 
+**`skill-eval.mjs --finders`** is the gate for a finder model change. It replays reviewed PRs at their
+recorded heads through review seats, each on a model and effort you name, and scores each seat's
+recall of the PRs' known P0 and P1 findings and its false positives after refutation, each with a 95%
+interval, against the pass rule the eval file under `evals/finders/` records (`evals/finders/README.md`;
+an eval file with no rule is refused). A seat is `<agent>=<model>[:<effort>]` (a Claude seat, at high
+effort when none is named), `<agent>=<provider>/<model>[:<effort>]` (the same seat on an endpoint from
+the bench's providers file) or `codex` (`desk-codex finder` at config §3b Codex review's finder row).
+Each runs its Phase 3 prompt in a worktree at the PR's head with the review agents file. The report
+lists each seat's effort, its result against the rule (none for a seat with a run not finished), the
+finds no other seat made, and the misses slice apart; the same `--seed` picks the same PRs in the same
+order. A run claude stops at `--max-budget-usd` is reported as not run:
+
+```
+node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json --repo <checkout> \
+  --seat lena-code-reviewer=opus --seat lena-code-reviewer=sonnet --seat codex --max-budget-usd 2 \
+  [--total-budget-usd 20] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout 1200] [--refuter-model opus]
+```
+
 **`bench.mjs`** runs named arms over frozen tasks taken from real merged tickets. Each run gets a
 throwaway checkout of the task's repo at the commit the ticket started from: a repository of its
 own with no remote and no later history, so the merged fix is not there to read and there is
