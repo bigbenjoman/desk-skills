@@ -354,6 +354,31 @@ t('DS-1450 AC1/AC5 readings group by the account each folder records; a login wi
 const held = Model.holdsByAccount([{ login: lg('one', ONE), out: null }, { login: lg('two', TWO), out: { at: at(26, 9, 0), type: 'seven_day' } }, { login: lg('gone', GONE), out: null }]);
 t('DS-1450 AC2 a hold on one login is reported on each login of its account, and on no other',
   held.map((x) => `${x.login.name}:${x.out ? x.out.type : '-'}`).join(' '), 'one:seven_day two:seven_day gone:-');
+// ~/.claude signed in to one's account, given as a row the view does not show.
+account(join(H, '.claude.json'), 'work@example.test', 'Max 5x');
+const viaDefault = Model.holdsByAccount([{ login: lg('one', ONE), out: null }, { login: lg('gone', GONE), out: null }],
+  [{ login: Logins.defaultLogin('claude'), out: { at: at(26, 9, 0), type: 'seven_day' } }]);
+t('DS-1486 AC2 a hold on ~/.claude, which the view has no row for, is reported on each shown login of its account, and on no other',
+  viaDefault.map((x) => `${x.login.name}:${x.out ? x.out.type : '-'}`).join(' '), 'one:seven_day gone:-');
+
+// DS-1486 AC1: with accounts pinned, ~/.claude (no row) and the worker login home both signed in to
+// me@example.test, and a batch's hold that names no login (on ~/.claude, where desk-q and the pass run).
+const HOMEL1486 = join(H, '.claude-logins', 'home');
+mkdirSync(HOMEL1486, { recursive: true });
+account(join(HOMEL1486, '.claude.json'), 'me@example.test', 'Ultra');
+account(join(H, '.claude.json'), 'me@example.test', 'Ultra');
+subscriptions([['claude', 'home', '~/.claude-logins/home', 'me@example.test', 'default']]);
+const QF1486 = join(env.DESK_HOME, 'repos', 'acme__solo', 'queue.json');
+writeFileSync(QF1486, JSON.stringify({ version: 1, batch: 'solo', concurrency: 2, tickets: { 'S-1': { key: 'S-1', state: 'triaged' } },
+  usage_hold: { since: new Date(FIXED - 20 * MIN).toISOString(), type: 'seven_day', resets_at: at(26, 9, 0), preflight: 'S-1', paused: [] } }));
+const homeLimit = () => {
+  const repos = Q.loadRepos(FIXED, null);
+  const row1486 = Model.usageViewJson(repos, { now: FIXED }).logins.find((l) => l.tool === 'claude' && l.label === 'me@example.test');
+  return `${row1486?.limit ? 'held' : 'free'} ${Q.usageOf(repos, FIXED).logins?.claude?.limit ? 'held' : 'free'}`;
+};
+t('DS-1486 AC1 the worker login on ~/.claude\'s account shows the hold, in its Usage row and as the Claude default', homeLimit(), 'held held');
+account(join(H, '.claude.json'), 'own@example.test', 'Pro');
+t('DS-1486 and with ~/.claude on another account, it shows none', homeLimit(), 'free free');
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage accounts checks passed');

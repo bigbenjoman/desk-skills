@@ -308,15 +308,16 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
   // scripts they call, none of which can be run here against a ledger: so every tracked file but the
   // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
-  // ledger figure. Only the pass, which writes the lines, imports or runs the usage ledger, and only the
-  // ticket ledger names its event; the writer's report lines carry no figure.
+  // ledger figure. Only the pass, which writes the lines, and the Levers view, whose Trends page renders
+  // on this computer alone (test_levers_page.mjs checks only the local Levers writers render it), import or
+  // run the usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
     .flatMap((f) => { try { const s = readFileSync(join(root, f), 'utf8'); return s.includes('\0') ? [] : [[f, s]]; } catch { return []; } });
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const importers = all.filter(([, s]) => /(?:from\s+|import\(\s*)['"][^'"]*usage-ledger\.mjs|\bnode\s+['"]?\S*usage-ledger\.mjs/.test(s)).map(([f]) => f);
-  t('AC11: only the pass, which writes the lines, imports or runs the usage ledger', j(importers.sort()), j(['desk/bin/pass.mjs']));
+  t('AC11: only the pass, which writes the lines, and the local Levers view import or run the usage ledger', j(importers.sort()), j(['desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
   const failing = await U.recordSessions(join(T, 'none'), { queue: join(T, 'none', 'queue.json'), path: join(T, 'none', 'usage.jsonl'), loginFor: login, readers });
