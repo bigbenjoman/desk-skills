@@ -1,6 +1,6 @@
 # desk-setup step 1: the cloud environment
 
-Read when §3b Worker location is `cloud`, or the person's answer is switching it to `cloud`. The step
+Read when §3b Worker location is `cloud` (with or without a `local=<n>%` share), or the person's answer is switching it to `cloud`. The step
 table in `../SKILL.md` names this file for it. `$CE` is `node ~/.claude/desk/bin/cloud-env.mjs`, run
 in the repo.
 
@@ -70,7 +70,10 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
    saved. It starts a smoke session under the same login, in the environment the row names, that checks the environment, toolchain,
    services, migrate and seed, the dev server, one unit test and one signed-in browser test, as this
    config's §4 rows name them, and reads its results from a scratch branch it then deletes. Show
-   every line it prints. Exit 0: write Worker location `cloud`. Otherwise: keep the row, name each
+   every line it prints. Exit 0: write Worker location `cloud`, or `cloud local=<n>%` where the person
+   wants a share of the cloud-able tickets (n from 1 to 99) kept on this computer, so the levers that
+   need local workers can trial on them (ask: all in the cloud, or a share here, and how much).
+   Otherwise: keep the row, name each
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
    the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
    means the session ran without the script: check the row's id is this repo's environment (1a).

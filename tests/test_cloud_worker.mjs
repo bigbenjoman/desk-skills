@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, inLocalShare, runsText, LOCAL_SHARE_WHY, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { ticketNeeds } from '../desk/bin/ticket-needs.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
@@ -20,7 +20,7 @@ import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, staleDeskId, deskPluginStep, DESK_SOURCE_REPO, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
-import { NO_OWN_ENV, environmentListed, runsText } from '../desk/bin/cloud-worker.mjs';
+import { NO_OWN_ENV, environmentListed } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -58,6 +58,31 @@ t('DS-1480 AC5 a CLI whose --help lists no --environment keeps it local, and say
 t('DS-1480 AC5 one that lists it, or one not read, places it in the cloud', [true, null].map((cli) => placement(rec({}), 'cloud', { env: own, cli }).where).join(), 'cloud,cloud');
 t('DS-1480 AC5 --environment is read from claude --help as an option, not a longer one or prose',
   [environmentListed('Options:\n  --environment <environment_id>  Create a cloud session in this environment'), environmentListed('  --environment-file <f>'), environmentListed('an environment variable'), environmentListed('')].join(), 'true,false,false,false');
+
+// ---- DS-1456: a local share of a cloud repo's cloud-able tickets --------------
+const j = (x) => JSON.stringify(x);
+const keys = Array.from({ length: 400 }, (_, i) => `FX-${i + 1}`);
+// The repo names its own environment (DS-1480), which provides nothing a ticket needs.
+const shared = (o, share, key) => placement(o, 'cloud', { env: own, share, key });
+const drawnLocal = keys.filter((k) => shared(rec({ ticket: k }), 25, k).share).length;
+// The binomial 95% interval of 25% over 400 draws: 100 ± 1.96·√(400·0.25·0.75), so 83 to 117.
+t('DS-1456 AC5 at 25% the share drawn local over 400 keys lies in the binomial 95% interval', drawnLocal >= 83 && drawnLocal <= 117, true);
+const inKey = keys.find((k) => inLocalShare(k, 25));
+const outKey = keys.find((k) => !inLocalShare(k, 25));
+t('DS-1456 AC4 a cloud-able ticket in the share runs locally, saying so', runsText(shared(rec({}), 25, inKey)), `runs: local — ${LOCAL_SHARE_WHY}`);
+t('DS-1456 AC9 the reason is the one the plan prints', LOCAL_SHARE_WHY, 'in the local share (config §3b Worker location)');
+t('DS-1456 AC4 one out of the share runs in the cloud', j(shared(rec({}), 25, outKey)), j({ where: 'cloud', why: null }));
+t('DS-1456 AC6 the draw depends only on the key: the same key lands on the same side again', keys.every((k) => inLocalShare(k, 25) === inLocalShare(String(k), 25)), true);
+t('DS-1456 AC4 a different record for the same key lands on the same side', shared(rec({ lane: 'B', size: 'M' }), 25, inKey).share, true);
+t('DS-1456 AC8 a ticket placement keeps local for its own reason is not counted in the share', j(shared(rec({ renders: true }), 25, inKey)),
+  j({ where: 'local', why: 'it renders, and cloud environment widgets provides no browser (config §3b "Cloud environment")' }));
+t('DS-1456 AC8 nor one needing a database', shared(rec({ needs_db: true }), 99, inKey).share, undefined);
+t('DS-1456 the effort lever is no reason of its own: a share ticket stays in the share', placement(rec({}), 'cloud', { env: own, share: 25, key: inKey, effort: true }).share, true);
+t('DS-1456 AC3 with no share, placement is as today', j(placement(rec({}), 'cloud', { env: own, key: inKey })), j({ where: 'cloud', why: null }));
+t('DS-1480 a ticket in the share of a repo with no environment of its own stays local for that, not the share',
+  j(placement(rec({}), 'cloud', { share: 25, key: inKey })), j({ where: 'local', why: NO_OWN_ENV }));
+t('DS-1456 AC3 at local, a share is never read', j(placement(rec({}), 'local', { share: 25, key: inKey })), j({ where: 'local', why: null }));
+t('DS-1456 no share and no key draws nothing', [inLocalShare(inKey, 0), inLocalShare(null, 50)].join(), 'false,false');
 
 // ---- config §3b "Cloud environment": parsing it, and placement against it ------
 const envOf = (raw) => { try { return JSON.stringify(parseCloudEnv(raw)); } catch (e) { return `refused: ${/is "/.test(e.message)}`; } };

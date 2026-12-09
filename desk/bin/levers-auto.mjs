@@ -416,7 +416,8 @@ function qualityDraw({ slug, events, byLever, states, frozen, values, random, no
 }
 
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.
-function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null }) {
+// `cloudShare` names the levers it draws none of because it runs in the cloud share (ticketValues).
+function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, cloudShare = [] }) {
   const byLever = leverStatesIn(events, registry);
   const set = [];
   const arms = {};
@@ -499,7 +500,8 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   const drawn = Object.keys(arms).length;
   // Each model the gate turned the ticket off, said in the reason and kept as `fallbacks`.
   const fell = Object.entries(fallbacks);
-  const fellText = fell.map(([n, f]) => `; ${n} runs on ${registry[n].baseline} instead of ${f.value}: ${f.why}`).join('');
+  const fellText = fell.map(([n, f]) => `; ${n} runs on ${registry[n].baseline} instead of ${f.value}: ${f.why}`).join('')
+    + (cloudShare.length ? `; ${cloudShare.join(', ')} drew none: runs in the cloud share` : '');
   const event = {
     kind: 'assign', actor: ACTOR, reason_code: 'assigned_at_admission', at,
     reason: `${frozen ? `${key} was admitted while trials were frozen: kept levers only, no arm`
@@ -515,9 +517,20 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
 // `warning` saying why the repo could not be assigned. `states` is each lever's state in the row
 // (desk-env leverStates), read from the row itself rather than any DESK_LEVERS the caller carries.
 //   -> { pin, assigned: bool, warning: text | null }
+// The config values one ticket's draw reads, from the repo's `values`. At a Worker location with a local
+// share, a lever needing local workers reads eligible for the repo (lever-registry.mjs preconditions);
+// a ticket draws it only where it runs here (`runs` 'local'), and one in the cloud share, or not yet
+// placed, reads as a plain cloud repo: `cloud` is set then.
+//   -> { values, cloud: boolean }
+function ticketValues(values, runs) {
+  if (!(values?.['local-share'] > 0) || values['worker-location'] !== 'cloud') return { values, cloud: false };
+  if (runs === 'local') return { values: { ...values, 'worker-location': 'local', 'local-share': 0 }, cloud: false };
+  return { values: { ...values, 'local-share': 0 }, cloud: true };
+}
+
 export function assignPin(key, {
   size = null, slug, states = leverStates({}).states, frozen, random = systemRandom,
-  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null,
+  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null, runs = null,
 } = {}) {
   // A lever with more than two arms is never pinned by the row, which names no value for it.
   const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]));
@@ -562,8 +575,10 @@ export function assignPin(key, {
       }
       const t = tickets();
       const pending = t.saved ? pendingPins(log.events, { saved: t.saved, merged: t.merged, key, now: now.getTime() }) : [];
+      const dealt = ticketValues(values, runs);
       try {
-        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate });
+        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values: dealt.values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate,
+          cloudShare: dealt.cloud ? Object.keys(registry).filter((n) => states[n] === 'auto' && preconditions(n, values, registry).eligible && !preconditions(n, dealt.values, registry).eligible) : [] });
       } catch (e) {
         if (!(e instanceof ValueMissing)) throw e;
         unreadable = e.message;
