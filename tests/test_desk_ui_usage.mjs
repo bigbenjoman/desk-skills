@@ -407,7 +407,8 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
     repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
 
-  t('DS-1285 AC6 the first read does not wait on the sign-in check', rows.map((r) => r.unusable), rows.map(() => null));
+  t('DS-1285 AC6 the first read does not wait on the sign-in check, and a login with no folder already reads signed out', rows.map((r) => r.unusable?.label ?? null),
+    [null, null, null, 'Signed out', 'Signed out', null, null]);
   t('DS-1285 AC1 each row carries its PLAN and MODEL words', [rows[5].plan_label, rows[5].model_label, rows[3].plan_label, rows[3].model_label], ['Go Plus', 'not set', 'Codex', 'n/a']);
   let checked = rows;
   for (let i = 0; i < 200 && !checked[1]?.unusable; i += 1) {
@@ -416,6 +417,11 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   }
   t('DS-1285 AC6 once it answers: signed out, on another account, and a signed-in login usable', [checked[1]?.unusable?.label, checked[2]?.unusable, checked[0]?.unusable],
     ['Signed out', { label: 'Wrong account', why: 'is signed in to other@studia.example' }, null]);
+  const said = readFileSync(join(PERSONAL, 'status.json'), 'utf8');
+  rmSync(PERSONAL, { recursive: true, force: true });
+  t('DS-1285 AC6 a deleted pinned folder reads signed out, though the last check said signed in', (await list()).subscriptions[0]?.unusable?.label, 'Signed out');
+  mkdirSync(PERSONAL, { recursive: true });
+  writeFileSync(join(PERSONAL, 'status.json'), said);
   const { takeRefusal } = await import(join(BIN, 'logins.mjs'));
   t('DS-1285 AC6 desk-env refuses a role on a login signed in to another account',
     /signed in to b@studia\.example instead of a@studia\.example/.test(takeRefusal({ n: 1, tool: 'claude', name: 'x', account: 'a@studia.example', rule: 'unused', dir: PERSONAL }, 'coding',

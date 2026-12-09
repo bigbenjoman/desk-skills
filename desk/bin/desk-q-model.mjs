@@ -3426,11 +3426,12 @@ function usageTable(repos, now, checked = null) {
   const useOf = (l) => ({ def: uses.defaults[l.tool] ?? null, isDefault: uses.defaults[l.tool]?.dir === l.dir, isFallback: l.tool === 'claude' && uses.fallback?.dir === l.dir,
     pinned: l.tool === 'claude' ? pinnedTo(uses, l).map((s) => repoName(repos, s.slug)) : [] });
   // With accounts pinned every account has a row, its folder there or not: a pinned account whose folder
-  // is gone shows as not signed in, with the command that signs it in (and makes the folder).
+  // is gone shows as not signed in, whatever the account check says or before it answers, with the command
+  // that signs it in (and makes the folder).
   const listed = claudeLogins();
   const gone = multi ? readSubscriptions(subscriptionsPath()).logins.filter((l) => l.tool === 'claude' && l.account && !listed.some((o) => o.dir === l.dir)) : [];
   const claude = [...listed, ...gone].map((l) => ({ tool: 'claude', login: l, plan: accountOf(l).plan, reading: readUsage({ dirs, login: l, now }), out: holdOut(repos, l, now),
-    workers: runningOn(repos, l, { split: true }), check: checkOf(l), use: useOf(l), multi, limit: null }));
+    workers: runningOn(repos, l, { split: true }), check: gone.includes(l) ? { state: 'signed out' } : checkOf(l), use: useOf(l), multi, limit: null }));
   const codex = codexLogins().map((l) => codexReading(l, now)).map((x) => ({ tool: 'codex', login: x.login, plan: accountOf(x.login).plan, reading: x.claude,
     out: x.until != null ? { at: x.until, type: x.reading.five_hour?.limited ? 'five_hour' : 'seven_day' } : null,
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));

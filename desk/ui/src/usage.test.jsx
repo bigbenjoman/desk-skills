@@ -508,16 +508,17 @@ describe('the Subscriptions tab', () => {
     expect(text(document.querySelector('[data-limit-banner="1"]'))).toContain('ai-agents waits until 23:10; studia-web waits until Mon 06:00.');
   });
 
-  it('a first read slower than the next one asked for is still shown', async () => {
+  it('a first read slower than the next tick is still shown, and the tick is read after it', async () => {
     const s = serveSubs();
     const take = s.get.getMockImplementation();
     const held = [];
     s.get.mockImplementation((url, init) => (url === '/api/subscriptions' ? new Promise((done) => held.push(() => done(take(url, init)))) : take(url, init)));
     const page = await subsTab(s);
     page.rerender(<Usage snapshot={snapshotOf(tabSubs())} path="/usage/subscriptions" get={s.get} />);
-    await vi.waitFor(() => expect(held.length).toBe(2));
+    expect(held.length).toBe(1);
     held[0]();
     expect(await screen.findByRole('heading', { name: 'Subscriptions' })).toBeTruthy();
+    await vi.waitFor(() => expect(held.length).toBe(2));
   });
 
   it('a limit the fallback carries says where new work starts, naming no repo as waiting', async () => {

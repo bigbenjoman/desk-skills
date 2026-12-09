@@ -216,8 +216,13 @@ const failed = (message) => (message === null ? { down: true } : { why: message 
 
 export function SubscriptionsTab({ get, snapshot, onAdd, now }) {
   const subs = snapshot?.subscriptions ?? null;
-  // Read again when the server's usage reading moves, and on the screen's 30 s tick.
-  const [answer, reload] = useRead(get, '/api/subscriptions', failed, [subs, now]);
+  // Read again when the server's usage reading moves, and on the screen's 30 s tick, once the read before
+  // has answered: a read slower than those would otherwise be replaced each time and never shown.
+  const [asked, setAsked] = useState({ subs, now, over: null });
+  const [answer, reload] = useRead(get, '/api/subscriptions', failed, [asked]);
+  useEffect(() => {
+    if (answer !== asked.over && (asked.subs !== subs || asked.now !== now)) setAsked({ subs, now, over: answer });
+  }, [answer, asked, subs, now]);
   const [toast, setToast] = useState(null);
   const said = useRef(0);
   const say = (t) => setToast({ ...t, id: ++said.current });
