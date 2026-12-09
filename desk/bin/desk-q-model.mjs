@@ -1127,7 +1127,7 @@ const ADVISORY_STEP = /^list (.+) under §4 Advisory checks \(\/desk-setup\) to 
 export function advisoryWhileBaseRed(action, redBase) {
   const m = redBase ? ADVISORY_STEP.exec(String(action ?? '')) : null;
   if (!m) return action;
-  return `fix ${m[1]} on ${m[2]}, or wait: ${redBase} is red, so ${m[3]} may be red only because ${redBase} is; once ${redBase} is repaired, the pass updates ${m[2]} from it`;
+  return `fix ${m[1]} on ${m[2]}, or wait: ${redBase} is red, so ${m[3] === 'it' ? 'it' : 'they'} may be red only because ${redBase} is; once ${redBase} is repaired, the pass updates ${m[2]} from it`;
 }
 
 // Why the pass left a PR in draft, short enough for a row, then what to do. `redBase` as
