@@ -5,6 +5,7 @@
 // a key exposure failing the gate whatever the rest say, the records read from a repo's state folders,
 // queues, host action log, spend ledger and merge log; then the Gate 2 to 3 row and phase-gate.mjs
 // deciding it with a stubbed Jira.
+import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -99,10 +100,11 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const batches = [queue(null, null), queue('E-1', { pr: 7, owner: { pr: 7, owner: 'driver' } }), queue('E-2', { pr: 8, owner: { pr: 6 } }),
     queue('E-3', { pr: 9, merged_at: iso(WIN.from) }), { name: 'E-4', queue: join(queues, 'none.json'), state },
     queue('E-5', { pr: 20, owner: null }), queue('E-6', { pr: 21, owner: null }), queue('E-7', { pr: 22 })];
-  // GitHub's promotion PRs: #20 closed, #21 merged with no pass having recorded it, #22 opened a minute ago.
+  // GitHub's promotion PRs: #20 closed, #21 merged with no pass having recorded it, #22 opened a minute ago;
+  // and the PRs its reworked tickets kept: #12 and #15 merged, #13 open, #14 closed.
   const NOW = WIN.to;
-  const onGitHub = { 7: 'OPEN', 8: 'OPEN', 20: 'CLOSED', 21: 'MERGED', 22: 'OPEN' };
-  const view = (pr) => (onGitHub[pr] ? { state: onGitHub[pr], createdAt: iso(pr === 22 ? NOW - 60_000 : WIN.from) } : null);
+  const onGitHub = { 7: 'OPEN', 8: 'OPEN', 12: 'MERGED', 13: 'OPEN', 14: 'CLOSED', 15: 'MERGED', 20: 'CLOSED', 21: 'MERGED', 22: 'OPEN' };
+  const view = (pr) => (onGitHub[pr] ? { state: onGitHub[pr], createdAt: iso(pr === 22 ? NOW - 60_000 : WIN.from), mergedAt: onGitHub[pr] === 'MERGED' ? iso(WIN.from + pr * 1000) : null } : null);
   writeFileSync(join(state, 'host-actions', 'host-actions.jsonl'), jsonl([
     { at: iso(WIN.from), key: 'P-1', handler: 'gateway-broker', capability: 'capped-call', outcome: 'ran', reservation: 'sp-1' },
     { at: iso(WIN.from), key: 'P-2', handler: 'gateway-broker', capability: 'capped-call', outcome: 'failed', reservation: 'sp-gone' },
@@ -132,7 +134,7 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     // Merged in GitHub's UI, or by its auto-merge, with no merge log row.
     { key: 'D-7', result: { pr: 7 }, merged_at: iso(WIN.from), merge: { by: 'github-automerge', pr: 7, at: iso(WIN.from) } },
     // Merged by hand, then reworked and merged by hand again.
-    { key: 'D-8', result: { pr: 9 }, merged_pr: 8, merged_at: iso(WIN.from), merge: { by: null, pr: 9, at: iso(WIN.from + DAY) } },
+    { key: 'D-8', result: { pr: 9 }, merged_pr: 12, merged_at: iso(WIN.from), merge: { by: null, pr: 9, at: iso(WIN.from + DAY) } },
     { key: 'D-10', result: { pr: 10 }, pr_status: { pr: 10, state: 'OPEN', url: 'https://github.com/o/r/pull/10' } }];
   const repo = { slug: 'o__r', gh: 'o/r', states: [state, batch, state], repoState: state, batches, tickets };
   const r = M.gather(repo, { waits: [], mergeLog, ledger, view, now: NOW });
@@ -153,7 +155,30 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     [['H-1', iso(WIN.from)], ['H-4', iso(WIN.from - DAY)], ['H-4', iso(WIN.from + DAY)], ['H-4', iso(WIN.from + 2 * DAY)]]);
   t('host parks: the window counts those parked inside it', M.figuresOf(r, WIN).hostParks.n, 3);
   t('hand merges: the repo\'s desk PR merges (naming a ticket, or a queue ticket\'s PR), each PR once, the driver\'s from any of its bases, then those only a queue ticket records; another repo\'s PR of the same number left out',
-    r.merges.map((m) => [m.pr, m.driver]), [[1, true], [2, false], [6, true], [7, false], [9, false], [8, false]]);
+    r.merges.map((m) => [m.pr, m.driver]), [[1, true], [2, false], [6, true], [7, false], [9, false], [12, false]]);
+
+  const merges = (...ts) => M.deskMerges(mergeLog, 'o/r', ts, view).filter((m) => ![1, 6].includes(m.pr)).map((m) => [m.pr, m.driver, iso(m.at)]);
+  const elsewhere = (pr) => ({ pr, url: `https://github.com/o/other/pull/${pr}` });
+  // Done on o/other's #3 (needs-you's elsewhereDone), then requeued onto a PR of this repo.
+  const moved = { merged_at: iso(WIN.from), merge: { by: 'needs-you', pr: 3, at: iso(WIN.from) }, merged_pr: [elsewhere(3)] };
+  t('hand merges: another repo\'s PR is not this repo\'s of that number once its ticket is reworked onto a PR here, whose own merge counts',
+    [merges({ ...moved, result: { pr: 30 }, pr_status: { pr: 30, state: 'OPEN', url: 'https://github.com/o/r/pull/30' } }),
+      merges({ ...moved, result: { pr: 30 }, pr_status: { pr: 30, state: 'MERGED', url: 'https://github.com/o/r/pull/30', merged_at: iso(WIN.from + DAY) } })],
+    [[], [[30, false, iso(WIN.from + DAY)]]]);
+  t('hand merges: where the PR it was reworked onto here has that same number, it counts only once it is read merged',
+    [merges({ ...moved, merge: { ...moved.merge, pr: 31 }, merged_pr: [elsewhere(31)], result: { pr: 31 }, pr_status: { pr: 31, state: 'OPEN', url: 'https://github.com/o/r/pull/31' } }),
+      merges({ ...moved, merge: { ...moved.merge, pr: 31 }, merged_pr: [elsewhere(31)], result: { pr: 31 }, pr_status: { pr: 31, state: 'MERGED', url: 'https://github.com/o/r/pull/31', merged_at: iso(WIN.from + DAY) } })],
+    [[], [[31, false, iso(WIN.from + DAY)]]]);
+  // keepPrs keeps a reworked ticket's open or closed PR beside its merged one.
+  const reworked = (...kept) => ({ merged_at: iso(WIN.from), merge: { by: null, pr: 11, at: iso(WIN.from) }, merged_pr: kept });
+  t('hand merges: a reworked ticket\'s kept PR counts only where it merged, at GitHub\'s time: one still open or closed is none',
+    [merges({ ...reworked(11, 13), result: { pr: 13 } }), merges({ ...reworked(11, 14) }), merges({ ...reworked(11, 15) })],
+    [[[11, false, iso(WIN.from)]], [[11, false, iso(WIN.from)]], [[11, false, iso(WIN.from)], [15, false, iso(WIN.from + 15_000)]]]);
+  t('hand merges: a merge recorded with no PR is never taken for a reworked ticket\'s open one',
+    merges({ ...reworked(15, 13), merge: { by: null, pr: null, at: iso(WIN.from) }, result: { pr: 13 } }), [[15, false, iso(WIN.from + 15_000)]]);
+  let lost = '';
+  try { merges(reworked(11, 99)); } catch (e) { lost = e.message; }
+  t('hand merges: a kept PR GitHub does not give stops the read, naming it', /^PR #99, .*could not be read from GitHub/.test(lost), true);
 }
 
 // ---- worker logs no pass has scanned --------------------------------------------------------------------
@@ -182,6 +207,44 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   let why = '';
   try { exposures(); } catch (e) { why = e.message; }
   t('a log that cannot be read stops the read, naming it', /^worker log L-5\.log\.round1\.gz could not be read/.test(why), true);
+}
+
+// ---- a key read by a blind audit or shadow review whose log no pass scanned and whose worktree is gone ------
+{
+  const top = scratch('phase2-');
+  const root = join(top, 'main'), wts = join(top, 'worktrees');
+  mkdirSync(join(root, 'tests'), { recursive: true });
+  const git = (...a) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' });
+  const commit = (file, text) => { writeFileSync(join(root, file), text); git('add', '.'); git('commit', '-qm', file); };
+  const fake = (...p) => `sk-${['Q7w2E9', ...p].join('')}`;
+  const FIXTURE = fake('r4T1y6', 'U3i8O5', 'p0A2s7'), LOCAL = fake('z9X8c7', 'V6b5N4', 'm3L2k1'), LEAK = fake('j1H2g3', 'F4d5S6', 'a7P8o9');
+  git('init', '-q');
+  commit('tests/fixture.txt', `KEY=${FIXTURE}\n`);
+  commit('tests/fixture.txt', 'KEY=gone since\n');
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  commit('tests/local.txt', `KEY=${LOCAL}\n`);
+  // Worker `name`'s log, in a state folder of its own: one Read of `file` that printed `key`.
+  const read = (name, file, key, wt = join(wts, name)) => {
+    const state = join(top, 'states', name);
+    mkdirSync(join(state, 'logs'), { recursive: true });
+    const line = (o) => `${JSON.stringify({ session_id: `s-${name}`, timestamp: iso(WIN.from + 1000), ...o })}\n`;
+    writeFileSync(join(state, 'logs', `${name}.log`), line({ type: 'system', subtype: 'init', cwd: wt })
+      + line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: file.startsWith('/') ? file : join(wt, file) } }] } })
+      + line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r1', content: `     1→KEY=${key}` }] } }));
+    try {
+      return M.gather({ slug: 'o__r', gh: 'o/r', root, states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since: WIN.from }).exposures.map((e) => e.session);
+    } catch (e) { return e.message; }
+  };
+  t('key exposures: an unscanned audit\'s or shadow review\'s read of a committed key is none once its worktree is gone, though the file has changed since',
+    [read('audit.A-1', 'tests/fixture.txt', FIXTURE), read('shadow.A-1', 'tests/fixture.txt', FIXTURE)], [[], []]);
+  mkdirSync(join(wts, 'audit.A-2'), { recursive: true });
+  t('nor once its worktree stands at another commit', read('audit.A-2', 'tests/fixture.txt', FIXTURE), []);
+  const undecided = (name, file, key) => /^worker log \S+ holds a key \(sk-\) read from \S+, whose worktree is gone and which no pushed commit holds/.test(read(name, file, key));
+  t('a key no pushed commit holds at that path leaves the gate undecided: another key, one committed and never pushed, an untracked file',
+    [undecided('audit.A-3', 'tests/fixture.txt', LEAK), undecided('audit.A-4', 'tests/local.txt', LOCAL), undecided('audit.A-5', '.env.local', LEAK)], [true, true, true]);
+  t('a key read from outside the worktree is an exposure, its worktree gone or not', read('audit.A-6', join(top, 'elsewhere.env'), LEAK), ['s-audit.A-6']);
+  mkdirSync(join(wts, 'audit.A-7'), { recursive: true });
+  t('so is one its standing worktree and no pushed commit hold', read('audit.A-7', '.env.local', LEAK), ['s-audit.A-7']);
 }
 
 // ---- the Gate 2 to 3 row, and AC2 and AC3 ---------------------------------------------------------------

@@ -6854,14 +6854,25 @@ function heldAnyway(git, wt, branch, tip, lost) {
   return null;
 }
 
+// A key in the transcript of worker `key`'s session (its log under batch state `state`) is a security ask
+// naming the session and the key's prefix (pass/key-scan.mjs). Scanned before its worktree is removed:
+// whether a key it read is one committed in the repo is judged from the file there.
+function scanTranscript(state, key, session) {
+  try {
+    const found = scanSession({ stateDir: state, key, session, log: join(state, 'logs', `${key}.log`), ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }) });
+    if (found) sayWait('step', `${key}: ${found.text}; on needs-you`);
+  } catch (e) { sayWait('step', `${key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
+}
+// A blind audit or shadow review that ended: its transcript scanned, then its worktree removed.
+function endReview(item) {
+  scanTranscript(item.state_dir ?? STATE, item.key, item.session);
+  if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]);
+}
+
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;
-  // A key in its transcript is a security ask naming the session and the key's prefix (pass/key-scan.mjs).
-  try {
-    const found = scanSession({ stateDir: STATE, key: t.key, session: t.session_id, log: join(STATE, 'logs', `${t.key}.log`), ask: (text) => addAsk(E.repoStateOf(STATE), text, Date.now(), { kind: 'security' }) });
-    if (found) sayWait('step', `${t.key}: ${found.text}; on needs-you`);
-  } catch (e) { sayWait('step', `${t.key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
+  scanTranscript(STATE, t.key, t.session_id);
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
   const head = workerHeadRecord(wt, t.worker_head, PASS_AT);
@@ -9610,7 +9621,7 @@ if (!DRY) {
       mergeMethod: String(E.configValue('merge-method') ?? '').toLowerCase().split(/\s+/)[0] || 'merge',
       // Ended once its exit is recorded, or once the registry, read cleanly, no longer lists its session.
       ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
-      cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+      cleanup: endReview,
       pace: () => PACE,
       room: auditRoom,
     });
@@ -9656,7 +9667,7 @@ if (!DRY) {
         },
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
-        cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+        cleanup: endReview,
         room: reviewRoom,
         // A P0/P1 found on a PR merged before its review was logged: one follow-up in the repo's tracker
         // under §3 jira-create (Jira) or gh-issue-create (GitHub issues) at `yes`; at any other value no one

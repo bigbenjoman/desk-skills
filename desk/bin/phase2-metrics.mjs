@@ -18,8 +18,9 @@
 //                     HOST_DAYS. Pass at HOST_MAX or fewer.
 //   hand merges       desk PR merges (a merge log `merged` row naming a ticket or a PR a queue ticket records,
 //                     and a merge only a queue ticket records, made in GitHub's UI or by its auto-merge) not
-//                     made by the merge driver, over every desk PR merge. Pass under HAND_MAX; too few to
-//                     judge under MIN_WAITS merges.
+//                     made by the merge driver, over every desk PR merge. A PR a reworked ticket kept counts
+//                     only where the log, the ticket or GitHub shows it merged. Pass under HAND_MAX; too few
+//                     to judge under MIN_WAITS merges.
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -54,9 +55,10 @@ const ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transc
 // Every time a key showed in a worker session, from the key scan and the logs written since `since` (ms)
 // that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it. An
 // ask is dated by its scan, so it counts only where no exposure row names it.
-export function exposuresIn(states, repoState, since = 0) {
+// `root` is the repo's main checkout, for a key whose worktree is gone (key-scan.mjs unscanned).
+export function exposuresIn(states, repoState, since = 0, root = null) {
   const rows = states.flatMap((s) => jsonlRows(exposureLog(s)));
-  const out = [...rows, ...states.flatMap((s) => unscanned(s, since))].filter((e) => !e.committed)
+  const out = [...rows, ...states.flatMap((s) => unscanned(s, since, root))].filter((e) => !e.committed)
     .flatMap((e) => (e.times ?? [e.at]).map((at) => ({ at: ms(at), session: e.session, key: e.key })));
   const logged = new Set(rows.map((e) => e.ask).filter((id) => id != null));
   const f = readJson(join(repoState, 'asks.json')) ?? {};
@@ -67,9 +69,11 @@ export function exposuresIn(states, repoState, since = 0) {
   return out.filter((e) => e.session && Number.isFinite(e.at));
 }
 
-// PR #n of `repo` as GitHub has it, { state, createdAt }, or null where it could not be read.
+// PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt }, `state` NONE where the repo has no such
+// PR, or null where it could not be read.
 function ghPr(repo, n) {
-  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+  const r = spawnSync('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'state,createdAt,mergedAt'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+  if (/Could not resolve to a PullRequest/.test(r.stderr ?? '')) return { state: 'NONE' };
   try { return r.status === 0 ? JSON.parse(r.stdout) : null; } catch { return null; }
 }
 
@@ -115,26 +119,34 @@ export function hostParks(states) {
   return [...out.values()];
 }
 
-// Ticket t's PRs in `repo`, as strings: one whose recorded url names another repo's PR is not this repo's
-// PR of the same number.
-const prsHere = (t, repo) => [...[t.result?.pr, t.merge?.pr, t.pr_status?.pr].filter((n) => n != null).map((n) => recordedPr(t, n)), ...mergedPrs(t)]
-  .filter((x) => !x.url || repoOfPr(x.url) === repoOfPr(`https://github.com/${repo}/pull/`)).map((x) => String(x.pr));
-
-// The merges ticket t itself records: [{ pr, at, by }], its last merge, its PR as a pass last read it, and
-// each earlier PR kept when it went round again, the first dated by the ticket's first merge and any
-// between by its last.
-function mergesOn(t) {
-  const last = t.merge ? { pr: t.merge.pr ?? t.result?.pr, at: t.merge.at, by: t.merge.by } : null;
-  const read = t.pr_status?.state === 'MERGED' ? { pr: t.pr_status.pr, at: t.pr_status.merged_at ?? t.merged_at } : null;
-  const earlier = mergedPrs(t).map((x, i) => ({ pr: x.pr, at: i === 0 ? t.merged_at : t.merge?.at ?? t.merged_at }));
-  return [last, read, ...earlier].filter((m) => m?.pr != null);
+// Ticket t's PRs in `repo`: { prs, merges, kept }. `prs` is every number it records here. A PR whose
+// recorded url names another repo is not this repo's PR of that number, and neither is t.merge, which holds
+// no url, where the ticket kept its number with such a url. `merges` are the PRs the ticket itself shows
+// merged, [{ pr, at, by }]: its last merge, and its PR where a pass last read it merged. `kept` are the PRs
+// it kept when it went round again (merged_pr): one that never merged is kept too (queue-store.mjs
+// keepPrs), so each is a merge only where something else shows it.
+function ticketPrs(t, repo) {
+  const here = repoOfPr(`https://github.com/${repo}/pull/`);
+  const ours = (x) => !x.url || repoOfPr(x.url) === here;
+  const own = (n) => n != null && ours(recordedPr(t, n));
+  const all = mergedPrs(t);
+  const kept = all.filter(ours).map((x) => x.pr);
+  // A merge recorded with no PR is the ticket's only PR's: where it kept others, nothing says which.
+  const pr = t.merge ? t.merge.pr ?? (all.length ? null : t.result?.pr) : null;
+  const elsewhere = all.some((x) => !ours(x) && x.pr === Number(pr));
+  const last = own(pr) && !elsewhere ? { pr, at: t.merge.at, by: t.merge.by } : null;
+  const s = t.pr_status;
+  const read = s?.state === 'MERGED' && own(s.pr) ? { pr: s.pr, at: s.merged_at ?? t.merged_at } : null;
+  return { prs: [last?.pr, ...[t.result?.pr, s?.pr].filter(own), ...kept].filter((n) => n != null), merges: [last, read].filter(Boolean), kept };
 }
 
 // The repo's desk PR merges, each PR once: [{ at, pr, by, driver }], from the merge log, then those only
-// its queue tickets record, which no desk process made unless the record names the merge driver.
-export function deskMerges(log, repo, tickets) {
-  const own = tickets.map((t) => ({ t, prs: new Set(prsHere(t, repo)) }));
-  const prs = new Set(own.flatMap((o) => [...o.prs]));
+// its queue tickets record, which no desk process made unless the record names the merge driver. A kept PR
+// neither shows merged is asked of GitHub (`view`, as ghPr gives it): it counts, at GitHub's time, only
+// where it merged. Throws where GitHub does not give one.
+export function deskMerges(log, repo, tickets, view) {
+  const own = tickets.map((t) => ticketPrs(t, repo));
+  const prs = new Set(own.flatMap((o) => o.prs.map(String)));
   const out = new Map();
   const note = (pr, at, by) => {
     if (!out.has(String(pr)) && Number.isFinite(ms(at))) out.set(String(pr), { at: ms(at), pr: Number(pr), by: by ?? null, driver: /^merge-driver\b/.test(String(by ?? '')) });
@@ -142,25 +154,31 @@ export function deskMerges(log, repo, tickets) {
   for (const e of log) {
     if (e?.event === 'merged' && String(e.repo).toLowerCase() === String(repo).toLowerCase() && (e.ticket || prs.has(String(e.pr)))) note(e.pr, e.at, e.by);
   }
-  for (const { t, prs: mine } of own) for (const m of mergesOn(t)) if (mine.has(String(m.pr))) note(m.pr, m.at, m.by);
+  for (const m of own.flatMap((o) => o.merges)) note(m.pr, m.at, m.by);
+  for (const pr of new Set(own.flatMap((o) => o.kept))) {
+    if (out.has(String(pr))) continue;
+    const v = view(pr);
+    if (!v?.state) throw new Error(`PR #${pr}, which a reworked ticket kept, could not be read from GitHub, so whether it merged is not known`);
+    if (v.state === 'MERGED') note(pr, v.mergedAt, null);
+  }
   return [...out.values()];
 }
 
-// Repo `repo`'s records ({ slug, gh, states, repoState, batches, tickets }, repoRecords' shape), with the
-// machine-wide lock waits, merge log, spend ledger and GitHub's promotion PRs read unless given. Worker
-// logs no pass has scanned are read for keys where written to since `since` (ms). Throws where a promotion
-// PR or such a log cannot be read, so the gate is not decided on it.
+// Repo `repo`'s records ({ slug, gh, root, states, repoState, batches, tickets }, repoRecords' shape), with
+// the machine-wide lock waits, merge log, spend ledger and GitHub's PRs read unless given. Worker logs no
+// pass has scanned are read for keys where written to since `since` (ms). Throws where a PR it asks GitHub
+// for or such a log cannot be read, or a key in the log cannot be checked, so the gate is not decided on it.
 export function gather(repo, { waits = null, mergeLog = null, ledger = null, view = (n) => ghPr(repo.gh, n), since = 0, now = Date.now() } = {}) {
   const states = [...new Set(repo.states)];
   const read = (f, fallback) => { try { return f(); } catch { return fallback; } };
   return {
     slug: repo.slug,
-    exposures: exposuresIn(states, repo.repoState, since),
+    exposures: exposuresIn(states, repo.repoState, since, repo.root),
     promotions: promotionsOf(repo.batches ?? [], view, now),
     waits: waits ?? read(() => G.gather().waits, []),
     paid: paidCalls(repo.repoState, ledger ?? read(() => readLedger(), [])),
     hostParks: hostParks(states),
-    merges: deskMerges(mergeLog ?? read(() => readLog(), []), repo.gh, repo.tickets ?? []),
+    merges: deskMerges(mergeLog ?? read(() => readLog(), []), repo.gh, repo.tickets ?? [], view),
   };
 }
 
@@ -169,7 +187,7 @@ export function repoRecords(slug = E.repoSlug(), gh = E.ghRepo()) {
   const standing = E.batchPaths(slug).state;
   const read = (f) => { try { return f(); } catch { return []; } };
   const all = read(() => allBatches(slug));
-  return { slug, gh, states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
+  return { slug, gh, root: E.repoRoot(), states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
     batches: read(() => listBatches(slug)), tickets: read(() => repoTickets(slug, all)) };
 }
 

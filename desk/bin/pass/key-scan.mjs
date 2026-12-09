@@ -1,14 +1,15 @@
 // A key in a finished worker's transcript: workers hold no key, so one in a session's log
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
-// when it finds the worker exited (pass.mjs recordWorkerHead), and a session whose log holds a key
+// when it finds the worker exited (pass.mjs recordWorkerHead), or ends a blind audit or shadow review,
+// before its worktree is removed (pass.mjs endReview), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
 // that printed it (transcriptSources, by its program and flags only): never more of a key than its
 // prefix, so the ask itself is safe to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
-import { appendFileSync, readFileSync, readdirSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
-import { join, dirname, basename, resolve, isAbsolute } from 'node:path';
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
 import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
@@ -87,9 +88,10 @@ export function callLabel(name, input) {
 // the worker's own text, or a log line of no message. -> [{ prefixes, source }], one per source in the
 // order first seen. A result whose call was in an earlier read (a resumed session) is named by its id.
 // A file read's output that held a key (a Read call, or a Bash command that prints one file: fileRead)
-// also carries each file read under that source, the prefixes its output held and that output itself
-// (`files`: [{ file, prefixes, output }]), for committedFile. `output` holds key material: it is for
-// committedFile's comparison only, and scanSession keeps none of it. `times` are the timestamps of the
+// also carries each file read under that source, the session's working directory, the prefixes its output
+// held and that output itself (`files`: [{ file, root, prefixes, output }]), for committedFile and
+// pushedFile. `output` holds key material: it is for their comparison only, and scanSession keeps none
+// of it. `times` are the timestamps of the
 // lines that held the source's keys, a line with none taking the one before it; left out where the text
 // had no timestamp by then.
 export function transcriptSources(text) {
@@ -120,7 +122,7 @@ export function transcriptSources(text) {
       if (c?.type !== 'tool_use' || !c.id) continue;
       calls.set(c.id, callLabel(c.name, c.input));
       const file = fileRead(c.name, c.input, cwd);
-      if (file) reads.set(c.id, file);
+      if (file) reads.set(c.id, { file, root: cwd });
     }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.
     const results = content.filter((c) => c?.type === 'tool_result');
@@ -134,9 +136,9 @@ export function transcriptSources(text) {
         // Two files can share a label (callLabel hides long path parts), so each is kept with its own keys.
         if (held.length && reads.has(c.tool_use_id)) {
           const byFile = files.get(source) ?? new Map();
-          const file = reads.get(c.tool_use_id);
+          const { file, root } = reads.get(c.tool_use_id);
           const was = byFile.get(file) ?? { prefixes: [], output: '' };
-          byFile.set(file, { prefixes: [...new Set([...was.prefixes, ...held])], output: `${was.output}\n${out.join('\n')}` });
+          byFile.set(file, { root, prefixes: [...new Set([...was.prefixes, ...held])], output: `${was.output}\n${out.join('\n')}` });
           files.set(source, byFile);
         }
       }
@@ -193,18 +195,43 @@ export function fileRead(name, input, cwd = null) {
 const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never'];
 const GIT_READ_ENV = { GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
 const MATERIAL = /[A-Za-z0-9+/]{16,}/g;
+const gitRead = (dir, args) => spawnSync('git', [...GIT_READ, '-C', dir, ...args],
+  { timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
+// Whether blob `bytes` holds each kind of key `prefixes` names and all the key material `output` printed.
+function holdsKeys(bytes, prefixes, output) {
+  const blob = bytes.toString('utf8');
+  const held = keyPrefixesIn(blob);
+  const material = [...keyWordsIn(output), ...(String(output).match(MATERIAL) ?? [])];
+  return prefixes.every((p) => held.includes(p)) && material.every((m) => blob.includes(m));
+}
 export function committedFile(file, prefixes = [], output = '') {
   if (typeof file !== 'string' || !file.startsWith('/')) return false;
   try {
     if (!lstatSync(file).isFile()) return false;
-    const head = spawnSync('git', [...GIT_READ, '-C', dirname(file), 'cat-file', 'blob', `HEAD:./${basename(file)}`],
-      { timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
+    const head = gitRead(dirname(file), ['cat-file', 'blob', `HEAD:./${basename(file)}`]);
     if (head.status !== 0 || !head.stdout?.length || !head.stdout.equals(readFileSync(file))) return false;
-    const blob = head.stdout.toString('utf8');
-    const held = keyPrefixesIn(blob);
-    const material = [...keyWordsIn(output), ...(String(output).match(MATERIAL) ?? [])];
-    return prefixes.every((p) => held.includes(p)) && material.every((m) => blob.includes(m));
+    return holdsKeys(head.stdout, prefixes, output);
   } catch { return false; }
+}
+
+// `file`'s path in the worktree `root` it was read in, or null for one outside it.
+const pathIn = (root, file) => {
+  const path = root ? relative(root, file) : '';
+  return path && path.split('/')[0] !== '..' && !isAbsolute(path) ? path : null;
+};
+// The same for a file that cannot be checked in its worktree `root` any more (removed, or at another commit
+// since), from the repository's main checkout `repo`: whether any commit on a branch of its remote holds, at
+// the file's path there, the key that was read. Only pushed commits are looked in, so a key a worker
+// committed and never pushed is not taken for the repo's.
+export function pushedFile(repo, { file, root, prefixes = [], output = '' }) {
+  const path = pathIn(root, file);
+  if (!repo || !path) return false;
+  const log = gitRead(repo, ['log', '--remotes', '--full-history', '--format=%H', '--', `:(top,literal)${path}`]);
+  if (log.status !== 0) return false;
+  return log.stdout.toString('utf8').split('\n').filter(Boolean).some((sha) => {
+    const blob = gitRead(repo, ['cat-file', 'blob', `${sha}:${path}`]);
+    return blob.status === 0 && holdsKeys(blob.stdout, prefixes, output);
+  });
 }
 
 // The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
@@ -237,24 +264,34 @@ function readFrom(path, from) {
 // The keys stream-json `text` holds: { prefixes, sources, committed, times }. A source is committed only
 // when every file read under it is, each holding the keys it printed, and `committed` is every source so.
 // `times` (ISO) are when the keys showed, those of the sources not committed where any is not; a key with
-// no timestamp by its line takes the text's first, else `fallback` (ms).
-function readKeys(text, fallback) {
+// no timestamp by its line takes the text's first, else `fallback` (ms). Given the main checkout `repo`, a
+// file its worktree does not show committed is looked for in the pushed commits too (pushedFile), and
+// `unchecked` names the first file not found there whose worktree is gone, where no other file read under
+// its source is known to have leaked its key: nothing then says whether that key was the repo's.
+function readKeys(text, fallback, repo = null) {
   const prefixes = transcriptKeys(text);
   if (!prefixes.length) return { prefixes, sources: [], committed: false, times: [] };
   // Every file read is checked, each read of it once.
   const checked = new Map();
-  const isCommitted = ({ file, prefixes: ps, output }) => {
-    const id = JSON.stringify([file, ps, output]);
-    if (!checked.has(id)) checked.set(id, committedFile(file, ps, output));
+  const judge = (f) => {
+    const id = JSON.stringify([f.file, f.root, f.prefixes, f.output]);
+    if (!checked.has(id)) {
+      checked.set(id, committedFile(f.file, f.prefixes, f.output) || (repo && pushedFile(repo, f)) ? 'committed'
+        : repo && pathIn(f.root, f.file) && !existsSync(f.root) ? 'unchecked' : 'leaked');
+    }
     return checked.get(id);
   };
-  const read = transcriptSources(text)
-    .map(({ files, ...s }) => (files?.length && files.every(isCommitted) ? { ...s, committed: true } : s));
+  let unchecked = null;
+  const read = transcriptSources(text).map(({ files, ...s }) => {
+    const found = (files ?? []).map(judge);
+    if (found.includes('unchecked') && !found.includes('leaked')) unchecked ??= files[found.indexOf('unchecked')].file;
+    return found.length && found.every((x) => x === 'committed') ? { ...s, committed: true } : s;
+  });
   const committed = read.length > 0 && read.every((s) => s.committed);
   const first = Date.parse(/"timestamp":"([^"]+)"/.exec(text)?.[1]);
   const start = new Date(Number.isFinite(first) ? first : fallback).toISOString();
   const times = [...new Set(read.filter((s) => committed || !s.committed).flatMap((s) => s.times ?? [start]))].sort();
-  return { prefixes, sources: read.map(({ times: _, ...s }) => s), committed, times: times.length ? times : [start] };
+  return { prefixes, sources: read.map(({ times: _, ...s }) => s), committed, times: times.length ? times : [start], unchecked };
 }
 
 const readSeen = (stateDir) => { try { return JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { return {}; /* none yet */ } };
@@ -265,9 +302,11 @@ const resumeAt = (was, size) => (was <= size ? was : 0);
 // The keys in the worker logs under `stateDir` written to since `since` (ms) that no pass has scanned yet:
 // a live worker's, one that exited after the last pass, or a round moved aside unread (desk-env.mjs
 // rotateRound: `<KEY>.log.round<n>`, gzipped). -> [{ key, session, committed, times }]. Reads only: the
-// pass still scans and asks. Throws naming a log that cannot be read, since a key in it would be missed.
+// pass still scans and asks. A key read from a file its worktree no longer shows committed is looked for in
+// the pushed commits of the main checkout `repo`. Throws naming a log that cannot be read, since a key in it
+// would be missed, and one whose key came from a file that can be checked in neither place.
 const LOG = /^(.+)\.log(?:\.round\d+(?:\.gz)?)?$/;
-export function unscanned(stateDir, since = 0) {
+export function unscanned(stateDir, since = 0, repo = null) {
   const dir = join(stateDir, 'logs');
   let names;
   try { names = readdirSync(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
@@ -286,7 +325,8 @@ export function unscanned(stateDir, since = 0) {
     const session = /"session_id":"([^"]+)"/.exec(buf.toString('utf8'))?.[1];
     const was = Number(seen[session]?.bytes) || 0;
     if (!session || was === buf.length) return [];
-    const { prefixes, committed, times } = readKeys(buf.subarray(resumeAt(was, buf.length)).toString('utf8'), mtimeMs);
+    const { prefixes, committed, times, unchecked } = readKeys(buf.subarray(resumeAt(was, buf.length)).toString('utf8'), mtimeMs, repo);
+    if (unchecked) throw new Error(`worker log ${join(dir, name)} holds a key (${prefixes.join(', ')}) read from ${unchecked}, whose worktree is gone and which no pushed commit holds with that key, so whether the key is the repo's own is not known: once you have checked it, move the log out of that folder`);
     return prefixes.length ? [{ key, session, committed, times }] : [];
   });
 }

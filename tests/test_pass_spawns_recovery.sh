@@ -267,11 +267,24 @@ pu_audit "$DESK_AUTOPILOT_STATE"
 pu_pass
 check "DS-1060 AC2 with this batch's own two running at the floor of 2, the next pass starts no other local worker, and says they and the audit it started hold it" \
   '[ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ] && echo "$out" | grep -qF "this batch'"'"'s 3 local worker(s) hold it"'
-printf '{"v":1,"trials":{},"items":{}}\n' > "$PU_AQ"
+# DS-1191: that audit has ended, having read a key committed in the repo. The next pass scans its log before
+# it removes its worktree, where alone the file shows the key committed.
+PA_WT="$T/wt/audit.PA-1"; PA_KEY="sk-Q7w2E9r4T1y6""U3i8O5p0A2s7"
+git -C "$T/repo" worktree add -q -b fix/PA-1 "$PA_WT"
+echo "KEY=$PA_KEY" > "$PA_WT/fixture.txt"; git -C "$PA_WT" add fixture.txt; git -C "$PA_WT" -c user.name=t -c user.email=t@t commit -qm fixture
+mkdir -p "$DESK_AUTOPILOT_STATE/workers" "$DESK_AUTOPILOT_STATE/logs"
+printf '{"session":"s-pa1","at":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DESK_AUTOPILOT_STATE/workers/audit.PA-1.exit.json"
+{ printf '{"type":"system","subtype":"init","session_id":"s-pa1","cwd":"%s"}\n' "$PA_WT"
+  printf '{"type":"assistant","session_id":"s-pa1","message":{"content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"%s/fixture.txt"}}]}}\n' "$PA_WT"
+  printf '{"type":"user","session_id":"s-pa1","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":"KEY=%s"}]}}\n' "$PA_KEY"; } > "$DESK_AUTOPILOT_STATE/logs/audit.PA-1.log"
+jq --arg wt "$PA_WT" '.items["PA-1"] += {worktree: $wt, pr: 7, sha: "abc1234", lever: "codex", arm: "on", arms: {}, trial_id: "t"}' "$PU_AQ" > "$PU_AQ.new" && mv "$PU_AQ.new" "$PU_AQ"
 check "issue-1587 AC4 the started ticket records its place at start, and why" \
   '[ "$(jq -r "[.tickets[] | select(.start_place.where == \"local\") | .start_place.why] | unique | join(\",\")" "$DESK_QUEUE")" = "it must run on this computer" ]'
 printf '  100     1 102400 1.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
 pu_pass
+check "DS-1191 an ended audit's transcript is scanned before its worktree is removed, so a committed key it read is logged as committed" \
+  '[ ! -d "$PA_WT" ] && [ "$(jq -r "select(.session == \"s-pa1\") | \"\(.key) \(.committed)\"" "$DESK_AUTOPILOT_STATE/key-exposures.jsonl")" = "audit.PA-1 true" ]'
+printf '{"v":1,"trials":{},"items":{}}\n' > "$PU_AQ"
 check "issue-1587 AC3 back under the threshold, the mode stays on until it has stayed under for person-use-calm-min" \
   '[ "$(bfield person_use.on)" = true ] && [ "$(bfield person_use.calm_since)" != null ] && [ $(( $(spawns_of PU-1) + $(spawns_of PU-2) + $(spawns_of PU-3) )) = 2 ]'
 pu_machine 0; pu_pass
