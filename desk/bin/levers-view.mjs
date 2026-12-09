@@ -128,8 +128,12 @@ export function timeView(t, minN) {
 
 // A guardrail's status from its probability of being worse than its margin: breached may show before
 // the minimum sample, because the revert rule fires early; ok and watching may not. One with no
-// estimate but a probability, or recorded too early, has no figure yet: too early, never breached.
+// estimate but a probability, or recorded too early, has no figure yet: too early, never breached. One
+// whose sequential test crossed its boundary is breached; one that does not apply to the lever, or a
+// signal read by its sequential test alone (levers-evaluate.mjs), keeps the status it was written with.
 export function guardrailStatus(g, n, minN) {
+  if (g?.sprt?.crossed) return 'breached';
+  if (g?.status === 'not_applicable' || g?.kind === 'sequential') return g.status ?? 'no_data';
   if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
   if (!g || (g.p_worse == null && g.est == null)) return 'no_data';
   if (g.p_worse != null && g.p_worse >= DECISION_RULE.probability) return 'breached';
@@ -488,10 +492,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
   // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
-  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
+  // breach held for want of a bound, or a hold for harm, is asked while its trial runs, which `levers decide`
+  // refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: ['revert_held_no_bound', 'held_for_harm'].includes(e.reason_code) ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};

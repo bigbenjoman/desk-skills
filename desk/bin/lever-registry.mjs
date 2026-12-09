@@ -45,6 +45,15 @@ export const GUARDRAILS = Object.freeze({
   'post-merge': Object.freeze({ metric: 'post-merge reverts or red main within 24 hours per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) }),
   'parked-hours': Object.freeze({ metric: 'parked hours per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) }),
 });
+// A lever that runs at Stage 7 (`stage: 7`) is also weighed on how often Stage 7 has to run again.
+export const REDO_GUARDRAIL = Object.freeze({ metric: 'Stage 7 redos per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) });
+// A finder lever is judged on its shadow sample, the dropped seats run beside it: of the confirmed findings
+// they found, the share the arm missed, tested at `p1` (the share the review P0/P1 margin allows the arm to
+// lose, 1 - 1 / 1.25) against `p0`. Its review P0/P1 guardrail does not apply: fewer findings is not better.
+export const SHADOW_MISSES = Object.freeze({ metric: 'confirmed findings the arm missed in its shadow sample', p0: 0.05, p1: 0.2 });
+// Each band's non-convergence on a worker model lever, tested against the band's break-even multiplier, never
+// under this ratio.
+export const NON_CONVERGENCE = Object.freeze({ metric: 'non-converged tickets per ticket', min_ratio: 1.25, max_model_tries: 2 });
 // The fix tries per ticket a kept lever must stay under: the guardrail's rate ratio over the baseline
 // `base`, to 2 places, or null with no baseline.
 export const fixTriesLimit = (base) => (base == null ? null : Math.round(base * GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio * 100) / 100);
@@ -93,7 +102,8 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // desk-review's Claude finders'): its baseline is `config`, that model as the row names it, and each
 // other value is a model to run instead (a finder's an Agent tool alias). A lever weighed on
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
-// `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case.
+// `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
+// that acts at one desk-ticket stage names it in `stage`; one at Stage 7 gets REDO_GUARDRAIL as `redo`.
 export const ENTRIES = Object.freeze({
   preflight: {
     layer: 'low-risk', trialled: true,
@@ -280,6 +290,7 @@ export const REASON_CODES = Object.freeze({
   audits_pending: 'blind audits are due and not yet recorded',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
+  held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
 });
 
 // The wording for a reason code, or null for a code not in the list.
@@ -319,15 +330,16 @@ function valuesOf(name, e) {
 // The shared guardrails, with a lever's own beside them: each a metric and a rate-ratio margin, under a
 // key the shared ones do not use.
 function ownGuardrails(name, e) {
-  if (!('guardrails' in e)) return GUARDRAILS;
+  const shared = e.stage === 7 ? Object.freeze({ ...GUARDRAILS, redo: REDO_GUARDRAIL }) : GUARDRAILS;
+  if (!('guardrails' in e)) return shared;
   const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
   const own = e.guardrails;
   if (!own || typeof own !== 'object' || Array.isArray(own) || !Object.keys(own).length) throw bad('has "guardrails" that are not an object of its own guardrails');
   for (const [k, g] of Object.entries(own)) {
-    if (Object.hasOwn(GUARDRAILS, k)) throw bad(`has guardrail "${k}", which is a shared one`);
+    if (Object.hasOwn(shared, k)) throw bad(`has guardrail "${k}", which is a shared one`);
     if (!g?.metric || !(g.margin?.max_rate_ratio > 0)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
   }
-  return Object.freeze({ ...GUARDRAILS, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
+  return Object.freeze({ ...shared, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
 }
 
 // Every entry, checked and frozen, with its layer's ramp and the shared guardrails filled in. Throws
@@ -353,8 +365,9 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if ('model' in e && !MODEL_KINDS.includes(e.model)) throw new LeverRegistryError(`lever-registry: lever "${name}" has model "${e.model}"; want ${MODEL_KINDS.join(' or ')}`);
     if ('model' in e && !('values' in e)) throw missing('values');
     if ('rows' in e && !(typeof e.rows === 'string' && e.rows)) throw missing('rows');
+    if ('stage' in e && !(Number.isInteger(e.stage) && e.stage >= 0 && e.stage <= 9)) throw new LeverRegistryError(`lever-registry: lever "${name}" has stage "${e.stage}"; want a desk-ticket stage from 0 to 9`);
     out[name] = Object.freeze({
-      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
+      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], preconditions: Object.freeze([...e.preconditions]),
     });

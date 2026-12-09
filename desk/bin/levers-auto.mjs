@@ -236,8 +236,9 @@ export function pairTrial({ slug, events, states, values = repoValues(), registr
 // Whether a pair trial's needs-you item (levers-evaluate.mjs raisePairVoided) is Ben's to answer now, `pt`
 // the repo's pair trial (pairTrial): the trial it names, still ended. A lever change that moves the pair
 // off it (one turned off, another kept ahead of one) hides it, and an undo that puts the pair back shows it.
-// A breach held for want of an upper bound (`revert_held_no_bound`) is asked while its trial still runs.
-export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && (pt.state === 'reverted' || (item.reason_code === 'revert_held_no_bound' && pt.state === 'trial'));
+// A breach held for want of an upper bound (`revert_held_no_bound`), or a hold for harm (`held_for_harm`),
+// is asked while its trial still runs.
+export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && (pt.state === 'reverted' || (['revert_held_no_bound', 'held_for_harm'].includes(item.reason_code) && pt.state === 'trial'));
 
 // Every quality-risk trial running in a repo, singles first in registry order, then the pair:
 //   -> [{ key, id, levers }]
