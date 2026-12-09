@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # suite: compare_pass (a fixture comparison lists what a head's pass.mjs does differently from its base's)
-# budget: 150 (main 2200) GH-1598 a pull request's smoke replay ran 61-81 CPU s, a main push's full one 1442-1822
+# budget: 210 DS-1418 a pull request's smoke replay ran up to 175 CPU s in CI runs from 2026-12-01 to 12-08; the full replay is test_compare_pass_full_<k>.sh's (GH-1598)
 # layer: L3
 # tests/compare_pass.sh over scratch trees whose stand-in pass.mjs writes one queue field and prints one
 # line: a head that matches lists nothing; one that writes a field or prints a line differently lists
 # it; one whose pass crashes is not compared; one that moved a shell case into a unit suite still runs
 # the base's case; a base commit's recording is cached and reused only while nothing it depends on
-# changed. Then the real pass suite against itself lists nothing: all of it on a Linux main push,
-# otherwise (the macOS lane included) only test_pass_other_repo.sh. Scratch dirs only.
+# changed. Then the real test_pass_other_repo.sh against itself lists nothing; the whole pass suite
+# against itself is tests/test_compare_pass_full_<k>.sh's, in parts. Scratch dirs only.
 # covers: tests/test_pass*.sh
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -567,29 +567,20 @@ check "DS-960 a base whose suites mint no SID_SUFFIX runs one after the other" '
 most=$(awk '/start/ { n++; if (n > m) m = n } /end/ { n-- } END { print m }' "$T/jobs.order")
 check "with PASS_CMP_JOBS=2 at most two suite replays run at once, and all four run" '[ $rc = 0 ] && [ "$most" = 2 ] && [ "$(grep -c start "$T/jobs.order")" = 4 ]'
 
-# The real pass suites against themselves: whatever differs between two runs of one tree is noise.
-# The whole replay takes over 1000 CPU seconds (9 to 17 minutes), so it runs only on a main push
-# (a push, schedule or workflow_dispatch event in GitHub Actions), or where PASS_CMP_FULL=1 opts in.
-# A pull request and a local run replay one small suite instead, and so does a run PASS_CMP_FULL=0
-# opts out: the macOS lane (nightly-macos.yml), whose 40-minute shards the whole replay cannot fit in.
+# The real pass suites against themselves: whatever differs between two runs of one tree is noise. Here
+# only test_pass_other_repo.sh, one small suite; the whole replay takes over 6000 CPU seconds, so on a
+# main push tests/test_compare_pass_full_<k>.sh replay it in parts, each on a CI shard of its own.
 # The trees are directories, so the replay never touches the cache.
-full=
-if [ "${PASS_CMP_FULL:-}" = 1 ]; then full=1
-elif [ "${PASS_CMP_FULL:-}" = 0 ]; then full=
-elif [ -n "${GITHUB_ACTIONS:-}" ]; then case "${GITHUB_EVENT_NAME:-}" in push|schedule|workflow_dispatch) full=1 ;; esac; fi
 touch "$T/mark"
-if [ -z "$full" ]; then
-  out=$(bash "$S/compare_pass.sh" --suite test_pass_other_repo.sh "$SRC" "$SRC" 2>"$T/err"); rc=$?
-  check "DS-920 AC1 on a pull request or a local run, test_pass_other_repo.sh against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [1-9][0-9]* pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"'
-  if [ "${PASS_CMP_FULL:-}" = 0 ]; then why="PASS_CMP_FULL=0 opts this run out"
-  elif [ -n "${GITHUB_ACTIONS:-}" ]; then why="this run is a pull request"; else why="this is a local run"; fi
-  echo "SKIP DS-763 AC4 the whole pass shell suite against the same tree: $why, so only test_pass_other_repo.sh was replayed (Linux main pushes replay them all; PASS_CMP_FULL=1 opts a run in)"
-else
-  out=$(bash "$S/compare_pass.sh" "$SRC" "$SRC" 2>"$T/err"); rc=$?
-  check "DS-763 AC4 the whole pass shell suite against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"'
-  # What flaked is printed in the suite's own output, so a passing run still shows it.
-  if echo "$out" | grep -q "^flaked "; then echo "$out" | grep -A 40 "^flaked " | sed 's/^/     flaked: /'; fi
-fi
+out=$(bash "$S/compare_pass.sh" --suite test_pass_other_repo.sh "$SRC" "$SRC" 2>"$T/err"); rc=$?
+check "DS-920 AC1 test_pass_other_repo.sh against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [1-9][0-9]* pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"'
+# The whole replay's parts (test_compare_pass_full_<k>.sh): skipped, each still checks that the parts
+# hold every pass suite once, so tests/run.sh, which fails a suite that ran no check, passes it.
+for k in 1 2 3; do
+  out=$(PASS_CMP_FULL=0 bash "$S/test_compare_pass_full_$k.sh" 2>&1); rc=$?
+  check "a skipped part $k of the whole replay passes with one check, the parts holding every pass suite once" \
+    '[ $rc = 0 ] && echo "$out" | grep -q "^ok   the 3 parts hold every pass suite once, and part $k holds [1-9]" && echo "$out" | grep -q "^SKIP DS-763 AC4 the pass shell suites of part $k of 3" && echo "$out" | grep -qx "1 checks passed, 0 failed"'
+done
 check "DS-963 AC6 the same-tree replay replays the base and caches nothing" 'replayed && ! find "$CD" -newer "$T/mark" -name "*.tar" | grep -q .'
 
 echo "$PASS checks passed, $FAIL failed"

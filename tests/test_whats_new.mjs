@@ -5,7 +5,7 @@
 // `desk-q whats-new on <setting>` writing the machine profile with a backup and a read-back, a repo
 // setting read from the machine profile, and the view in the full-screen desk-q (7, o and enter), under
 // a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT and DESK_MACHINE.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,7 +38,7 @@ mkdirSync(join(env.DESK_HOME, 'repos', slug), { recursive: true });
 writeFileSync(join(env.DESK_HOME, 'repos', slug, 'queue.json'), JSON.stringify({ version: 1, batch: 'solo', concurrency: 2, tickets: { 'S-1': { key: 'S-1', state: 'triaged' } } }));
 
 const W = await import(join(BIN, 'whats-new.mjs'));
-const { BEHAVIOURS } = await import(join(BIN, 'behaviours.mjs'));
+const { BEHAVIOURS, behaviourOf } = await import(join(BIN, 'behaviours.mjs'));
 const { whatsNewParts } = await import(join(BIN, 'desk-q-model.mjs'));
 const { localDay } = await import(join(BIN, 'machine.mjs'));
 const TODAY = localDay();
@@ -67,12 +67,12 @@ W.markOpened(SEEN, '2026-12-04', rows);
 t('a later open adds the settings there are then', W.readSeen(SEEN).known, ['old-one', 'b-new', 'a-new']);
 t('and the next look lists nothing but what comes after', W.newRows(W.readSeen(SEEN), [...rows, { ...rows[0], name: 'late', shipped: '2026-11-15' }]).map((r) => r.name), ['late']);
 
-const listed = W.withValues(rows.slice(0, 2), (n) => ({ value: n === 'b-new' ? 'on' : 'off', source: n === 'b-new' ? 'machine config' : 'default' }));
+const listed = W.withValues(rows.slice(0, 2), (n) => ({ value: n === 'b-new' ? 'on' : 'off', source: n === 'b-new' ? 'machine config' : 'default' }), () => []);
 const parts = whatsNewParts(listed, { since: '2026-12-01' });
 const text = (l) => (typeof l === 'string' ? l : l.line);
 t('the table\'s columns are SETTING, WHAT IT DOES, SHIPPED and HERE', text(parts.rows[0]).replace(/ +/g, ' ').trim(), 'SETTING WHAT IT DOES SHIPPED HERE');
 t('a row reads its name, what it does, the day it shipped and on or off here', parts.rows.slice(1).map((r) => text(r).replace(/ +/g, ' ').trim()),
-  ['old-one an old thing 2026-10-01 off', 'b-new a new thing 2026-12-02 on']);
+  ['old-one an old thing 2026-10-01 off (default)', 'b-new a new thing 2026-12-02 on (machine profile)']);
 t('the head says since when', text(parts.head[0]), 'Behaviour settings shipped since you last looked, on 2026-12-01.');
 t('each row carries its setting, for o and enter', parts.rows.slice(1).map((r) => r.id), ['setting old-one', 'setting b-new']);
 t('nothing new says so', text(whatsNewParts([], { since: '2026-12-01' }).head[0]), 'Nothing new since you last looked, on 2026-12-01.');
@@ -86,7 +86,7 @@ t('the detail names where it is set and where its value comes from', W.detailTex
 writeFileSync(SEEN, '');
 let r = deskQ('whats-new', '--plain');
 const lines = r.out.split('\n');
-t('desk-q whats-new prints a What\'s new heading over the table', [r.code, lines[0], lines[2]], [0, "What's new", 'Every behaviour setting desk has. Each is off unless you turn it on.']);
+t('desk-q whats-new prints a What\'s new heading over the table', [r.code, lines[0], lines[2]], [0, "What's new", 'Every behaviour setting desk has, and its value here.']);
 t('it lists every registry setting the first time, each once', BEHAVIOURS.every((b) => lines.filter((l) => l.startsWith(`  ${b.name} `)).length === 1), true);
 t('a setting\'s line is whole in plain text', lines.find((l) => l.startsWith('  person-use '))?.includes(BEHAVIOURS.find((b) => b.name === 'person-use').what), true);
 t('printing it records nothing', readFileSync(SEEN, 'utf8'), '');
@@ -112,6 +112,47 @@ repoConfig('| Borrow idle workers | `off` | `off` |\n');
 t('a repo that sets it keeps its own value', inRepo('get', 'borrow-idle'), 'off');
 repoConfig();
 t('machine set refuses a repo setting that is not on or off', [deskEnv('machine', 'set', 'borrow-idle=maybe').code, deskEnv('machine', 'set', 'borrow-idle=maybe').err], [1, 'nothing written: `borrow-idle` is "maybe": want on or off']);
+
+// ---- DS-1461: HERE reads each configured repo's value and its source, as desk-env diff there does
+const E = await import(join(BIN, 'desk-env.mjs'));
+const duo = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__duo', 'config.md');
+mkdirSync(dirname(duo), { recursive: true });
+const duoConfig = (rows = '') => writeFileSync(duo, `## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n${rows}`);
+duoConfig();
+const hereFor = (name) => W.withValues([behaviourOf(name)])[0];
+t('AC2: a repo setting only the machine profile sets reads its value in every repo', hereFor('borrow-idle').here, 'on in all repos (machine profile)');
+repoConfig('| Borrow idle workers | `off` | `off` |\n');
+t('AC1: repos that differ each read their own value and source', [hereFor('borrow-idle').here, hereFor('borrow-idle').value], ['on in duo (machine profile); off in solo (repo config)', 'mixed']);
+duoConfig('| Propose candidates for a free slot | `off` | `on` |\n');
+t('AC1: a setting one repo sets reads on there, from its repo config', hereFor('slot-candidates').here, 'on in duo (repo config); off in solo (default)');
+repoConfig('| Propose candidates for a free slot | `off` | `on` |\n');
+t('AC1: repos that agree read one value, in all repos', [hereFor('slot-candidates').here, hereFor('slot-candidates').value], ['on in all repos (repo config)', 'on']);
+t('a machine setting reads the machine profile, named as such', hereFor('job-tokens').here, 'on (machine profile)');
+t('with no repo configured, a repo setting reads the machine profile', W.hereOf({ value: 'off', source: 'default' }, []).here, 'off (default)');
+// AC4: every setting's value in the tab is the one desk-env diff prints in that repo.
+const diffIn = (config) => {
+  const out = spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'diff'], { encoding: 'utf8', cwd: T, env: { ...process.env, DESK_CONFIG: config } }).stdout;
+  return Object.fromEntries(out.split('\n').map((l) => /^(\S+) +(\S+) +\(default /.exec(l)).filter(Boolean).map((m) => [m[1], m[2]]));
+};
+const tab = W.withValues(BEHAVIOURS);
+const disagree = [];
+for (const { slug: s, config } of E.configuredRepos()) {
+  const diff = diffIn(config);
+  for (const b of BEHAVIOURS) {
+    const want = diff[b.name] ?? b.default;
+    const got = b.where === 'repo' ? E.repoBehaviours(b.name).find((x) => x.slug === s).value : tab.find((x) => x.name === b.name).value;
+    if (got !== want) disagree.push(`${s} ${b.name}: tab ${got}, diff ${want}`);
+  }
+}
+t('AC4: the tab and desk-env diff agree on every setting in every repo', disagree, []);
+// AC3: how to turn one on, here and in one repo.
+const how = whatsNewParts(W.withValues([behaviourOf('slot-candidates'), behaviourOf('person-use')]), { width: 140 }).foot.map(text).join('\n');
+t('AC3: the foot says o turns a setting on for this computer', how.includes('  o (or desk-q whats-new on <setting>) turns a setting on for this computer, in its machine profile.'), true);
+t('AC3: and names the row to edit for one repo', /^ {4}slot-candidates +§3b Propose candidates for a free slot$/m.test(how), true);
+t('AC3: a machine setting gets no repo row', how.includes('person-use'), false);
+t('AC3: the detail names the repo row too', W.detailText(hereFor('slot-candidates')).includes('To set it in one repo, edit §3b Propose candidates for a free slot in that repo\'s desk config.'), true);
+rmSync(dirname(duo), { recursive: true });
+repoConfig();
 
 // The read-back: a write that exits 0 but leaves the row off, and a write that fails, are not on.
 t('read-back: a profile that does not read on after the write is not turned on', W.optInResult('person-use', { code: 0, out: '', err: '' }).said, `Not turned on: ${env.DESK_MACHINE} reads person-use as unset after the write.`);
@@ -149,7 +190,7 @@ const first = f.find((l) => l.startsWith('›'));
 t('the first setting is selected', !!first && BEHAVIOURS.some((b) => first.slice(2).startsWith(`${b.name} `)), true);
 // person-use: a machine setting, off here.
 for (let i = 0; i < 20 && !S.frame().find((l) => l.startsWith('›'))?.slice(2).startsWith('person-use '); i++) await S.press(DOWN);
-t('person-use reads off here', S.frame().find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off'), true);
+t('person-use reads off here', S.frame().find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (default)'), true);
 await S.press('\r');
 t('enter shows what it does and where its value comes from', S.frame().some((l) => l.startsWith(`person-use, shipped ${BEHAVIOURS.find((b) => b.name === 'person-use').shipped}:`)), true);
 await S.press('o');
@@ -157,7 +198,7 @@ f = await S.until((x) => x.some((l) => l.startsWith('✓ person-use is on here.'
 // The message wraps at the terminal's width (the scratch path is long), so read it joined.
 const saidAt = f.findIndex((l) => l.startsWith('✓ person-use is on here.'));
 t('o turns it on, saying where the previous copy is', f.slice(saidAt, saidAt + 4).join(' ').replace(/\s+/g, ' ').includes(`Saved in ${env.DESK_MACHINE}, the previous copy kept as ${env.DESK_MACHINE}.bak.`), true);
-t('o: the row now reads on', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on'), true);
+t('o: the row now reads on', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on (machine profile)'), true);
 t('o: the profile holds it, and the backup the profile before', [deskEnv('machine', 'get', 'person-use').out, readFileSync(`${env.DESK_MACHINE}.bak`, 'utf8')], ['on', PROFILE]);
 t('o: it is marked seen', W.readSeen(SEEN).seen['person-use'], TODAY);
 t('the row stays listed for the rest of the session', S.frame().some((l) => l.slice(2).startsWith('person-use ')), true);

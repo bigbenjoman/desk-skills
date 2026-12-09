@@ -18,15 +18,17 @@ import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
 import { blockersFact } from '../desk-q-eta.mjs';
 import { projectOf } from '../link-requests.mjs';
+import { fixesFor } from '../base-format.mjs';
 import { hasCommit, isAncestor } from '../clears-when.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
 export const LINK_MIRROR = 'settle-link-mirror';
+export const BASE_FORMAT = 'settle-base-format';
 export const SWEEP_REDO = 'settle-sweep-redo';
 export const ADOPT_PR = 'settle-adopt-pr';
 export const DROP_WORKTREE = 'settle-drop-worktree';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, SWEEP_REDO, ADOPT_PR, DROP_WORKTREE]);
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, BASE_FORMAT, SWEEP_REDO, ADOPT_PR, DROP_WORKTREE]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
 // The §3 row a mirrored link is made or removed under.
@@ -225,6 +227,54 @@ export const linkMirror = Object.freeze({
 // How often one ticket's description and links are read again, and how many issues one cycle check reads.
 export const MIRROR_EVERY_MS = 15 * 60 * 1000;
 export const MIRROR_WALK_MAX = 30;
+
+// A batch base red only on checks a format or codegen run fixes has those commands run on it, and what
+// they change pushed as a fast-forward (base-format.mjs runBaseFormat), once per red spell.
+//   state: { branch, sha (the base's tip as read now), batchBase (the batch's base, or null), checks (the
+//   red checks read now, [{ name, jobs? }]), fresh (they were read now, not only kept from the driver's
+//   record), fixChecks (parseFixChecks of §4 "Checks a format or codegen run fixes"), commands ({ format,
+//   codegen }: each row's [{ dir, cmd }]), push ({ ok, key, perm }, basePushGrant), fixRunning (a base fix
+//   try's worker is live in the base worktree), gateRunning (the base gate is running there), ran (what an
+//   earlier pass did in this red spell, a shadow record left out, or null) }
+const ROW_NAME = { format: '§4 Format', codegen: '§4 Codegen' };
+// What the verb's record of this red spell (`rec`, base-format.mjs readRuns, or null) means at `redHead`, the
+// commits the red checks failed on now: { ran (the record, a shadow one left out, as preconditions' ran),
+// hold (it pushed, and the red is still on the commits it was red on: the runs of its commit are to come),
+// after (it pushed, and the base is red on a later commit: still red after the push, so the repair goes on),
+// logged (a shadow line was logged in this spell already) }. A hold lasts FORMAT_HOLD_MS from the push (`at`)
+// to `now`: a run of its commit cancelled or never started leaves the red on the old commits for good, so
+// past it (or with no readable `at`) the push counts as after, and the repair goes on.
+export const FORMAT_HOLD_MS = 3 * 60 * 60 * 1000;
+export function formatSpell(rec, redHead, now = Date.now()) {
+  if (!rec || rec.outcome === 'shadow') return { ran: null, hold: false, after: false, logged: !!rec };
+  const pushed = rec.outcome === 'pushed';
+  const age = now - Date.parse(rec.at);
+  const hold = pushed && rec.redHead === redHead && age >= 0 && age < FORMAT_HOLD_MS;
+  return { ran: rec, hold, after: pushed && !hold, logged: false };
+}
+export const baseFormat = Object.freeze({
+  id: BASE_FORMAT,
+  preconditions(s) {
+    if (!s.batchBase || s.branch !== s.batchBase) return no(`${s.branch} is not a batch's base`);
+    if (!s.fresh) return no(`${s.branch}'s checks could not be read now, so which are red is not known`);
+    if (s.fixChecks?.errors?.length) return no(`config §4 "Checks a format or codegen run fixes" does not parse: ${s.fixChecks.errors.join(', ')}`);
+    const { fixes, unmapped } = fixesFor(s.checks, s.fixChecks?.checks);
+    if (unmapped.length) return no(`${unmapped.map((n) => `"${n}"`).join(', ')} ${unmapped.length === 1 ? 'is' : 'are'} red, and no format or codegen run fixes ${unmapped.length === 1 ? 'it' : 'them'}`);
+    if (!fixes.length) return no('no red check is named');
+    const unset = fixes.find((f) => !s.commands?.[f]?.length);
+    if (unset) return no(`${ROW_NAME[unset]} is not set, so nothing fixes ${unset === 'format' ? 'the formatting' : 'the generated files'}`);
+    if (!s.push?.ok) return no(`config §3 ${s.push?.key ?? 'batch-base-push'} is "${s.push?.perm ?? 'unset'}", so desk may not push the base`);
+    if (s.fixRunning) return no(`a base fix try is running in ${s.branch}'s worktree`);
+    if (s.gateRunning) return no(`the base gate is running in ${s.branch}'s worktree`);
+    if (s.ran) return no(`it ran in this red spell already, at ${String(s.ran.sha ?? s.sha).slice(0, 12)} (${s.ran.outcome})`);
+    return ok;
+  },
+  act(s) {
+    const { fixes } = fixesFor(s.checks, s.fixChecks.checks);
+    return { verb: 'base-format', fixes, items: fixes.flatMap((fix) => s.commands[fix].map((c) => ({ fix, ...c }))) };
+  },
+  undo: (s, commit) => `git revert --no-edit ${commit}, then git push origin HEAD:refs/heads/${s.branch}`,
+});
 
 // A sweep's worker records two commands in its PR body, on a line of their own: the sweep itself
 // (sorting imports, a codemod) and the check that proves its result. Each is a command item as a §4 row
