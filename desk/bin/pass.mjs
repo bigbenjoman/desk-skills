@@ -631,6 +631,7 @@ import { childRenames } from './migration-renames.mjs';
 import {
   DEGRADED_ENV as MIRROR_DEGRADED_ENV,
   prRead as mirrorPrRead,
+  readMode as mirrorReadMode,
 } from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
@@ -7568,11 +7569,12 @@ const prStates = {};
 const prUnread = new Set();
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
-// answered from it with no GitHub read. So is one read `finished`, just after its worker finished (it
-// may have pushed since the tick), which drops it from the tick's read for the rest of the pass. Any
-// other is read from the GitHub mirror's copy with mirror reads on (mirror/reads.mjs), one too old to
-// decide on unread this pass (null, as a failed read is) while a fresh one is asked of the mirror; else
-// live, under DESK_GH_MIRROR=degraded with the mirror down. Only this pass's own read keys the PR's kept
+// answered from it with no GitHub read. One read `finished`, just after its worker finished, is read
+// live, since its worker may have pushed since the tick and since the mirror's copy, and it is dropped
+// from the tick's read for the rest of the pass. Any other is read from the GitHub mirror's copy with
+// mirror reads on (mirror/reads.mjs), one too old to decide on unread this pass (null, as a failed read
+// is) while a fresh one is asked of the mirror; else live. A live read with the mirror down runs under
+// DESK_GH_MIRROR=degraded. Only this pass's own read keys the PR's kept
 // review threads (PR_FINGERPRINTS): the tick's may predate a reply, which a thread read from its
 // fingerprint would miss, then resolve the thread.
 function readPrStatus(n, { finished = false } = {}) {
@@ -7582,7 +7584,7 @@ function readPrStatus(n, { finished = false } = {}) {
   const fromTick = !!v;
   let live = false;
   if (!v) {
-    const m = mirrorPrRead(GH_REPO, n);
+    const m = finished ? { source: 'live', mode: mirrorReadMode().mode } : mirrorPrRead(GH_REPO, n);
     if (m.source === 'unread') return null;
     if (m.source === 'mirror') v = m.view;
     else {
