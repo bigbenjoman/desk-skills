@@ -38,11 +38,16 @@ budget and whether its worktree holds uncommitted work.
 
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
-parked (its park kind and failure class) or kept waiting by a hold (usage, memory harm by signal or
-low memory, the lock or the test lock queue, a collision, a red base, a gate reviewer down), and when
-that ended. desk-q's repo screen and the levers report show the week's hours per cause, the tickets
-affected and the top causes, each with the tracking issue `node stuck-time.mjs link <cause> <issue>`
-set; parked hours per ticket is a lever guardrail.
+parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
+limit, a limit on one model, pacing, both logins past the switch share, or an escalation waiting on
+it; memory harm by signal or low memory, the lock or the test lock queue, a collision, a red base, a
+gate reviewer down), and when that ended. desk-q's repo screen and the levers report show the week's
+hours per cause, the tickets affected and the top causes, each with the tracking issue
+`node stuck-time.mjs link <cause> <issue>` set; parked hours per ticket is a lever guardrail. The
+local Levers Trends page adds, for tickets shipped in the last 30 days, each one's hours held by those
+usage causes, your minutes per park and per escape, and the Codex and OpenCode Go allowance per
+shipped ticket (`hold-hours.mjs`). Only the local Levers writers render it, so it is never in a page
+shared beyond this computer.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
@@ -238,8 +243,18 @@ turning the lever on is a change in itself, even with every start at `medium`: t
 the cloud now run here. The Phase 0 baseline leaves cloud workers out, so it covers a different set
 of tickets. There, compare each lowered start with that all-`medium` stretch instead.
 
-**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent) or
-`cloud`. Any other value refuses the plan, naming the row. At `cloud`, the batch plan's `workers:`
+**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent),
+`cloud`, or `cloud local=<n>%` (n from 1 to 99). Any other value refuses the plan, naming the row.
+`cloud local=<n>%` is `cloud` that keeps a fixed share of the cloud-able tickets on this computer:
+each is drawn into the share at admission by its key alone, so one dropped and admitted again lands
+on the same side, and a ticket in the share is pinned here (`location=local`, `pinned: local-share`),
+its `runs:` line saying "in the local share (config §3b Worker location)" and the `workers:` line how
+many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
+to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
+own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
+`handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
+draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
+cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
 per-worker budget, and each admitted ticket's `runs:` line says where it can run. A ticket stays local,
 with the reason, when its triage record says it renders (the browser lock and a dev server), needs a

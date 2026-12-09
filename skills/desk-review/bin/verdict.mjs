@@ -149,6 +149,7 @@ const RANGE_WHY_MAX = 300
 const REPO_PATH = (p) => typeof p === 'string' && !!p && !/[\r\n]/.test(p) && !p.startsWith('/')
 // With the codex lever on, the model and effort each codex role ran at, as `desk-codex settings` prints them.
 const CODEX_ROLES = ['finder', 'refuter']
+const CODEX_FAULT_MAX = 400
 const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
 // With more than one Codex login, the logins the calls ran on, as `desk-codex: on Codex login <name>` names them.
 // A found login is named after its folder, so a name is any text on one line with no edge spaces.
@@ -301,7 +302,10 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'fault'], 'codex')
+    // A configured model the reviews subscription would not serve (desk-codex exit 78, DS-1474): the
+    // fault line desk-codex printed, so a verdict that ran same-vendor for it says why.
+    if ('fault' in r.codex && !(ONE_LINE(r.codex.fault) && r.codex.fault.length <= CODEX_FAULT_MAX)) no(`codex.fault is the configuration fault desk-codex printed, on one line, within ${CODEX_FAULT_MAX} characters`)
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
     if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
@@ -596,7 +600,8 @@ const codexRuns = (t) => {
   const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
   const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
     + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
-  return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
+  const fault = t.codex?.fault ? ` · codex not run: ${t.codex.fault.trim().replace(/^(?:desk-codex: )?config fault: /, 'config fault: ').replace(/`/g, "'")}` : ''
+  return `${runs.length ? ` · codex ${runs.join(', ')}${on}` : on}${fault}`
 }
 
 // The PR body's line on how the review ran: its rounds, its vendor and its fallback seats.
