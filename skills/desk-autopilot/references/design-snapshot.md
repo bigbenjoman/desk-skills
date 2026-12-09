@@ -9,8 +9,8 @@ is in the core or in the file the core's reference table names.
 
 Workers have no Artifact tool, so a ticket whose design is a Claude Design artifact gets a
 snapshot **at Stage 1, before its triage**, taken by you. Find them with
-`node ~/.claude/desk/bin/desk-design.mjs check <KEY>` per ticket (a `blocking` line: no copy is saved
-in the repo yet). List the artifact's files (`Artifact action:list scope:files`), then read
+`node ~/.claude/desk/bin/desk-design.mjs check <KEY>` per ticket (a `blocking` line: no copy is published
+on a design ref or tracked on the base yet). List the artifact's files (`Artifact action:list scope:files`), then read
 `project/canvas.json`, every `project/*.dc.html`, and the `support.js`, stylesheets and fonts they <!-- prose-ok: a design artifact's file, not desk's -->
 load, with `paths` and `out_dir: <state>/designs/<TICKET>/` (they land under
 `<state>/designs/<TICKET>/project/`; triage and workers can read `<state>`, and a named batch's
@@ -32,9 +32,12 @@ node ~/.claude/desk/bin/desk-design.mjs write <state>/designs/<TICKET> --url <ar
 `--boards` takes board titles, commas and all, or file names (`Main.dc.html`); a name matching no
 board exits 2, writing nothing, and lists the canvas's boards.
 
-Each worker runs `desk-design.mjs save` on its snapshot (desk-ticket `design-canvas.md`, "A Claude Design canvas is saved
-into the repo"), which commits it under `<§2 Design canvases directory>/<EPIC or KEY>/` on the
-ticket's branch, once per artifact. `canvas.json` names each board and its width; each board holds
+The design reaches its ref, `refs/desk/designs/<EPIC or KEY>` on origin, once per artifact, and is
+never committed to a branch. Each worker's worktree unpacks it into `<§2 Design canvases
+directory>/<EPIC or KEY>/`, which git ignores, and renders each board at its drawn width before the
+worker starts (`desk-design.mjs prepare`). A design not yet published is saved and published from its
+snapshot (desk-ticket `design-canvas.md`, "A Claude Design canvas is saved and published to its
+design ref"). `canvas.json` names each board and its width; each board holds
 the exact copy, colours and sizes. For a ticket whose canvas is already saved (`check` prints `ok`
 or an `advisory`), read the artifact's current version (`Artifact action:list`) and run
 `desk-design.mjs status <URL> --version <v>`. Exit 3 means it has moved on: re-saving is a Stage 3
@@ -52,10 +55,10 @@ the export as a single-page snapshot, its sha256 and modified time recorded as t
 refuses (exit 4) one that loads any file from elsewhere. A worker never builds from a summary or a
 guess.
 
-**The snapshot reaches the repo at admission.** `/desk-admit` commits it on its own branch off the
-batch's base and opens that PR (`desk-design.mjs propose`, its step 1a), so the repo holds the
-design's source even if the ticket that would have saved it is dropped. Until it merges, workers
-save from the snapshot as above.
+**The snapshot reaches its design ref at admission.** `/desk-admit` publishes it
+(`desk-design.mjs publish`, its step 1a), so origin holds the design's source even if the ticket that
+would have used it is dropped. There is no branch and no PR. In a public repo it stays on this
+machine, in `<state>/designs/`, and workers read it from there.
 
 **A single-page artifact** (no `project/canvas.json`, no boards) is snapshotted the same way: its
 page (`project/index.html` or whatever HTML it publishes) and every file and `/_blob/<id>` asset the
@@ -66,7 +69,7 @@ page loads. `desk-design.mjs save` copies a page with no canvas.json, and `rende
 `project/slides/<id>.html`) is snapshotted the same way: `deck.json`, every slide, and each
 `/_blob/<id>` image the slides name. `save` copies them and writes an `index.html` beside them that
 shows every slide in order offline; `render` does not draw a deck. `write` and `save` record the
-kind (`canvas`, `deck` or `page`) in `source.json`. A link saved in the repo does not block, whatever
+kind (`canvas`, `deck` or `page`) in `source.json`. A link published to a design ref does not block, whatever
 its kind; for one only snapshotted, `check` reads the kind from the snapshot: a page is advisory,
 never blocking, and a link with neither a saved copy nor a snapshot is blocking, its kind unknown.
 

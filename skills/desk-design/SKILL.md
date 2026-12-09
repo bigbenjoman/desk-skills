@@ -2,7 +2,7 @@
 name: desk-design
 description: >-
   Use when a Claude Design canvas or Slides deck that a ticket's Design section links must be saved
-  into the repo, checked or compared on its own, outside a /desk-ticket or /desk-admit run: "save
+  and published to its design ref, checked or compared on its own, outside a /desk-ticket or /desk-admit run: "save
   this design", "snapshot the canvas for ABC-123", "is the saved design still current?", "the
   designer updated the canvas", "render the boards", "screens of the design", "compare the build
   with the design", a design's self-contained HTML export to import, or `/desk-design <TICKET>`. Not
@@ -14,8 +14,10 @@ description: >-
 ## Overview
 
 A shared Claude Design artifact is viewable from another account but not editable, and a headless
-worker cannot read one at all. So a canvas a ticket links is copied into the repo (§2 Design canvases
-directory, `desk-env get design-dir`, default `docs/design/`) and every reader works from that copy.
+worker cannot read one at all. So a canvas a ticket links is saved into §2 Design canvases directory
+(`desk-env get design-dir`, default `docs/design/`), which git ignores, and published to
+`refs/desk/designs/<FOLDER>` on origin, a ref ordinary clones and fetches never download. It is never
+committed to a branch. Every reader works from that copy, unpacked into the same folder.
 `desk/bin/desk-design.mjs` does the copying; it never talks to claude.ai. **You** read the artifact,
 with the Artifact tool, and hand it the files.
 
@@ -35,7 +37,8 @@ or the ticket itself (`check` names the folder). With no ticket named, ask for o
 | The user wants | Run | Detail |
 |---|---|---|
 | to know whether a ticket's design is saved | `check` | step 1 |
-| a canvas or deck saved into the repo | Artifact reads, then `save` (on the ticket's branch) or `write` + `propose` (no branch yet) | step 2 |
+| a canvas or deck saved and published | Artifact reads, then `save` and `publish` (in the ticket's worktree) or `write` and `publish` (from the snapshot) | step 2 |
+| a published design in this checkout | `fetch <FOLDER>` | step 2 |
 | a design's HTML export saved | `import` | step 3 |
 | to know whether the saved copy is current | `status` | step 4 |
 | where each claude.ai artifact the ticket links is saved (what a worker reads instead of the link) | `copies <TICKET>` | `design-canvas.md` |
@@ -51,16 +54,17 @@ The script is `node ~/.claude/desk/bin/desk-design.mjs <command> …`; its heade
 node ~/.claude/desk/bin/desk-design.mjs check <TICKET>
 ```
 
-- `ok: no unsaved Claude Design canvas`: every artifact the ticket links has a copy on the base (or
-  it links none). Step 4 if the user asked whether it is current.
-- `advisory … it is snapshotted at <path>`: a snapshot exists but is not in the repo yet: step 2's
-  `save` or `propose` from that path, with no Artifact read. A single page snapshotted this way does
+- `ok: no unsaved Claude Design canvas`: every artifact the ticket links is published on a design ref
+  or tracked on the base (or it links none). Step 4 if the user asked whether it is current.
+- `advisory … it is snapshotted at <path>`: a snapshot exists but is not published yet: step 2's
+  `save` or `publish` from that path, with no Artifact read. A single page snapshotted this way does
   not block a build.
-- `advisory … but not its saved copy <path>`: saved, but the Design section lacks the repo path:
+- `advisory … but not its saved copy <path>`: saved, but the Design section lacks the design folder:
   add it beside the link (end of step 2).
 - `advisory … uses no board from it`: the Design section links a canvas but says no board applies to
   the ticket, so nothing needs saving.
-- `blocking` (exit 1): no copy is saved on the base. It names the URL and the folder: step 2.
+- `blocking` (exit 1): no copy is published or tracked on the base. It names the URL and the folder:
+  step 2.
 
 ## 2. Save a canvas or deck
 
@@ -82,34 +86,49 @@ design reaches another developer, and they can open the link only when it is sha
 Never save a summary. Ask, in one `AskUserQuestion`: the design's HTML export by its path
 (Recommended: it needs no sharing), or share the artifact with this account. An export goes to step 3.
 
-Then, **on the ticket's branch** (a `/desk-ticket` run, or a branch the user has open for it):
+Then, **in the ticket's worktree** (a `/desk-ticket` run), or the main checkout when there is none:
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs save $DESK_STATE/designs/<TICKET> --key <TICKET> \
   [--epic <EPIC>] [--boards '<board>,<board>'] --url <artifact URL> --version <v> --shared <yes|no|unknown>
+node ~/.claude/desk/bin/desk-design.mjs publish <saved folder>
 ```
 
-then step 5, and commit the folder on that branch: its HTML, assets and `source.json`, never
-screenshots (`render` writes them into a `screens/` that git ignores). An `unshared:` line means
-the artifact is not shared with the organisation, and a `check:` line means its sharing could not be
-read: tell the user, with the way to share it that the line names.
+then step 5. An `unshared:` line means the artifact is not shared with the organisation, and a
+`check:` line means its sharing could not be read: tell the user, with the way to share it that the
+line names.
 
-**With no branch for it** (the user only wants the design in the repo), record the snapshot and let
-`propose` cut the branch, from the main checkout:
+`publish` pushes the folder to `refs/desk/designs/<FOLDER>` on origin, one commit per save with the
+version before as its parent, leaving out every render (each printed as `dropped:`). There is no
+branch and no PR, and the folder is never committed: desk's PR gate and the merge driver refuse a PR
+that adds a file under the design directory. `published:` or `unchanged:` means the ref holds this
+version. `kept local:` means the repo is public, so the design stays on this machine in
+`$DESK_STATE/designs/<FOLDER>`. `refused:` (exit 3) means the ref holds a newer version: say so, and
+use `--force` only on the user's confirmation. Any other exit 3 is a push that failed, or origin or
+the repo's visibility that could not be read: the design is kept in `$DESK_STATE/designs/<FOLDER>`;
+tell the user the error.
+
+**With only the snapshot** (the user only wants the design published), record it and publish it
+from the main checkout, with no save:
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs write $DESK_STATE/designs/<TICKET> --url <artifact URL> \
   --version <v> --key <TICKET> [--epic <EPIC>]
-node ~/.claude/desk/bin/desk-design.mjs propose $DESK_STATE/designs/<TICKET> --shared <yes|no|unknown>
+node ~/.claude/desk/bin/desk-design.mjs publish $DESK_STATE/designs/<TICKET>
 ```
 
-`saved: <path> … no PR needed` means the base already holds it: run step 5 (`render`, then
-`attach`) on that folder in the main checkout. `committed: <path> on <branch> in <worktree>`, or
-`unchanged: <branch> in <worktree>` (an earlier run committed it, and may have stopped before
-rendering): render it there (step 5, `attach` included; the screens stay out of git), and open the PR with `desk-pr`
-if it is not open yet, titled `docs(design): <FOLDER> design canvas`. It goes through the normal
-review. An `unshared:` or
-`check:` line is told to the user as above.
+Tell the user whether the artifact is shared with the organisation, from the Artifact tool, as an
+`unshared:` line would.
+
+**To read a published design in a checkout**, unpack it into the design directory:
+
+```bash
+node ~/.claude/desk/bin/desk-design.mjs fetch <FOLDER>
+```
+
+It adds the design directory to the clone's exclude file first, so the folder stays out of
+`git status` whatever `.gitignore` says. `kept:` means the folder holds a save not yet published:
+publish it, or remove the folder to fetch. Then step 5.
 
 `save` refuses, saving nothing, on `missing: <file>` (read that file too; `missing: asset <id>` is a
 `/_blob/<id>` still to read). It keeps every file the snapshot holds and every image a board
@@ -117,7 +136,7 @@ loads, at any size, but no rendered screenshot: a png, jpg or webp a `source.jso
 rendered, or one under a `screens/`, `png/` or `screenshots/` folder that no text file names, is
 left out, each printed as a `dropped:` line. A `remote:` line is a file loaded from the network that will not render
 offline: tell the user. Once saved, make the ticket's Design section carry both the artifact URL and
-the repo path (the `design:` line `save` prints) with `desk-jira`, under §3 `jira-edit`.
+the design folder (the `design:` line `save` prints) with `desk-jira`, under §3 `jira-edit`.
 
 ## 3. Import an HTML export
 
@@ -126,7 +145,8 @@ node ~/.claude/desk/bin/desk-design.mjs import <path> --url <artifact URL> --key
 ```
 
 Only the path the user gave; never search their folders for it. Exit 4 names the first file the page
-loads from elsewhere: it is not self-contained, so ask for one that is. Then `propose` as in step 2.
+loads from elsewhere: it is not self-contained, so ask for one that is. Then `publish` the snapshot as
+in step 2.
 
 ## 4. Is the saved copy current?
 
@@ -194,5 +214,5 @@ suggest splitting the ticket by board, and never split it yourself.
 - About to invent a ticket key for `--key`
 - About to re-save over an existing copy the user has not confirmed
 - About to run `render` or `compare` without `with-lock.sh browser`
-- About to commit a saved folder on the main checkout's default branch instead of the ticket's branch or `propose`'s
-- About to hand-copy files into the design directory instead of `save`, `import` or `propose`
+- About to commit a saved design folder, or open a PR for one, instead of `publish`ing it
+- About to hand-copy files into the design directory instead of `save`, `import` or `fetch`

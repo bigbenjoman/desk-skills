@@ -11,9 +11,9 @@ would. `ui-designer` runs against `desk-env list design-system`. A missing file 
 without it and name it in `AUTOPILOT_DONE` and the PR's Testing.
 
 **A lane D ticket builds from its saved canvas, and does not stop for agreement.** `plan-batch` runs
-lane D only when every Claude Design canvas the ticket's Design section links is saved under §2
-Design canvases directory on your base, or snapshotted in `$DESK_STATE/designs/` (save it on your
-branch first, `desk-ticket`'s `design-canvas.md`). Follow `desk-ticket-routing.md` Lane D as a repo
+lane D only when every Claude Design canvas the ticket's Design section links is published, tracked
+on your base, or snapshotted in `$DESK_STATE/designs/` (a snapshot: save and publish it, never commit
+it; `desk-ticket`'s `design-canvas.md`). Follow `desk-ticket-routing.md` Lane D as a repo
 with no design-build agent does: build it in this session from the saved boards, with the design
 skills above, and leave out its "D still stops for agreement first". The agreement moves to the PR
 review: for each board the ticket names, the PR body holds the board's render and the built screen
@@ -23,7 +23,7 @@ and run `desk-design compare` (`design-canvas.md`, "Comparing the build with eac
 under the browser lock whatever §3 `worker-screenshots` says, and a board no story matches is named
 in the PR as not compared, never a park. Capturing the built screens any other way needs §3
 `worker-screenshots`; where it is not `yes`, build and push, then park naming that row with the
-rest of the tail (section 6). A design you find is only in Figma, or a canvas not on your base,
+rest of the tail (section 6). A design you find is only in Figma, or a canvas with no copy,
 parks as a demotion to D does (core section 2).
 
 **A real response behind a secret you are refused is a §4 Live reads entry, where there is one.**

@@ -107,6 +107,11 @@ export const SPLITS = [
       ['DS-1164', 'the repo\'s own promotion steps are then the person\'s, since skills never', 1], // the standing promotion item runs a promotion itself
       ['DS-1157', 'the previous pass\'s `push` did not already list', 2], // a pass's push is checked against the remembered keys, and `push_keep` keeps a held PR's key
       ['DS-1157', '*The weekly maintenance window*). Empty otherwise', 1], // a held PR green at its recorded head is pushed
+      // a saved design is published to its design ref and unpacked into each worktree, never committed
+      ['DS-1292', '(a `blocking` line: no copy is saved in the repo yet)', 1],
+      ['DS-1292', 'ticket\'s branch, once per artifact.', 1],
+      ['DS-1292', 'only when its canvas is not saved on the base or snapshotted)', 1],
+      ['DS-1292', 'or D without its canvas saved on the base, is worked', 1],
     ],
   },
   {
@@ -164,6 +169,8 @@ export const SPLITS = [
       ['DS-1301', '**Keep the table small.** Match the pairs to the change', 1],
       ['DS-1301', '### A ticket with a saved canvas: every breakpoint, canvas beside build', 1],
       ['DS-1301', "- **Rows**: one per width in §5 Breakpoints (`desk-env list breakpoints`; unset is desk-design's default", 1],
+      // a saved design is published to its design ref, and a reviewer fetches it from there
+      ['DS-1292', 'When the ticket builds from a Claude Design canvas saved in the repo', 1],
     ],
   },
   {
@@ -292,6 +299,9 @@ export const SPLITS = [
       ['DS-1301', "In a batch the orchestrator's snapshot already records the URL and version", 1],
       ['DS-1301', '```bash ~/.claude/desk/bin/with-lock.sh browser node ~/.claude/desk/bin/desk-design.mjs render <saved folder> ```', 1],
       ['DS-1301', 'It writes `screens/<board>@<width>.png` for each width in §5 Breakpoints', 1],
+      // a saved design is published to its design ref, never committed on the ticket's branch
+      ['DS-1292', '**A Claude Design canvas is saved into the repo (Stages 0–1).**', 1],
+      ['DS-1292', 'Then, on the branch after Stage 1:', 1],
     ],
   },
   {

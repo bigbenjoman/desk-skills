@@ -34,16 +34,25 @@ at each breakpoint" does not override this. **The one exception is a ticket with
 
 ### A ticket with a saved canvas: every board's width, canvas beside build
 
-When the ticket builds from a Claude Design canvas saved in the repo (`<§2 Design canvases
-directory>/<EPIC or KEY>/`, whose `source.json` lists the ticket), the width cap above does not
-apply. The canvas is the specification, so the reviewer sees it next to the built page at every
-size:
+When the ticket builds from a saved Claude Design canvas (published to its design ref
+`refs/desk/designs/<EPIC or KEY>` and unpacked into `<§2 Design canvases directory>/<EPIC or KEY>/`,
+which git ignores, its `source.json` listing the ticket), the width cap above does not apply. The
+canvas is the specification, so the reviewer sees it next to the built page at every size. A
+reviewer reproducing the design in their own checkout fetches it from its ref with one command, then
+renders it as below:
+
+```bash
+node ~/.claude/desk/bin/desk-design.mjs fetch <EPIC or KEY>
+```
 
 - **Rows**: the board's own drawn width, plus each width the ticket's Design section names (§5
-  Breakpoints adds none). A saved design holds no screenshots: if the folder has no
-  `screens/screens.json`, or its `version` is not `source.json`'s, or it lacks a named width, run
-  `desk-design render` with `--widths` for the named ones (desk-ticket `design-canvas.md`, "Render the
-  saved folder you build from") before capturing.
+  Breakpoints adds none). A saved design holds no screenshots: compare against the screens
+  `desk-design render` writes, once per board at the width it was drawn for. Another width is
+  rendered only on request, with `--widths` for the ones the Design section names, and every board
+  at it is labelled `not drawn by the designer`, the browser's reflow rather than the designer's
+  choice. If the folder has no `screens/screens.json`, or its `version` is not `source.json`'s, or
+  it lacks a named width, render it (desk-ticket `design-canvas.md`, "Render the saved folder you
+  build from") before capturing.
 - **Canvas cell**: the board's image at that width, `screens/<board>@<width>.png` from
   `screens/screens.json`'s `images` (its `drawn` flag says whether the designer drew that width, or
   it is the browser's reflow, `not drawn by the designer`). Copy each into `<dir>/captures/` as `canvas-<board>-<width>.png`, where

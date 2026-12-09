@@ -121,25 +121,28 @@ When a design is the specification:
    nothing; ask for the changed files and the diff result. **A repo with no such agent** builds it
    here in this session, following the same skills and the same frame diff; D still stops for
    agreement first. **An autopilot worker does not stop**: `plan-batch` gives it a lane D ticket
-   only when every Claude Design canvas the ticket links is saved on its base or snapshotted (step
-   5), so it builds from the saved boards and the agreement moves to the PR review, where the canvas
-   table shows each board the ticket names beside the build at that board's width, with every
-   difference the worker accepted listed (worker contract, Stage 3 file). A design only in Figma, or
-   a canvas not on the base, still parks at triage, naming which.
+   only when every Claude Design canvas the ticket links is published on a design ref, tracked on its
+   base or snapshotted (step 5), so it builds from the saved boards and the agreement moves to the PR
+   review, where the canvas table shows each board the ticket names beside the build at that board's
+   width, with every difference the worker accepted listed (worker contract, Stage 3 file). A design
+   only in Figma, or a canvas with no copy anywhere, still parks at triage, naming which.
 2. Read what it changed before Stage 4, as you would a colleague's diff. Stages 4–9 run here.
 3. Placeholder copy in the design does not block the build (working-style reference).
 4. Reading the frame needs §3 `read-figma` (or the equivalent read for the design tool); without it,
    ask the user for the frame's content rather than guessing it.
-5. **A Claude Design artifact** is read from its saved copy in the repo, `<§2 Design canvases
-   directory>/<EPIC or KEY>/` (`design-canvas.md`, "A Claude Design canvas is saved into the repo"), which the
-   Artifact tool fills (`action:list scope:files`, then the files under `project/`) and, in an
-   autopilot batch, the worker copies from the orchestrator's snapshot in
+5. **A Claude Design artifact** is read from its saved copy, `<§2 Design canvases
+   directory>/<EPIC or KEY>/`, which git ignores, unpacked from its design ref
+   `refs/desk/designs/<EPIC or KEY>` (`design-canvas.md`, "A Claude Design canvas is saved and
+   published to its design ref"). The Artifact tool fills it (`action:list scope:files`, then the
+   files under `project/`) and, in an autopilot batch, the worker's worktree is given it before the
+   worker starts, or the worker saves it from the orchestrator's snapshot in
    `$DESK_STATE/designs/<TICKET>/`. `canvas.json` names each board and its width; each
    `project/*.dc.html` board states the exact copy, colours and sizes. An artifact the user does not
    own reads as a summary, not the files: ask for access or an export rather than building from it.
    Verify against it at **every board's drawn width and every width the ticket's Design section
    names**: capture the build at each, put it beside the board's `screens/<board>@<width>.png`
-   (`desk-design render`, with `--widths` for the named ones; with §4
+   (`desk-design render` draws each board at its drawn width; another width only with `--widths`,
+   for the named ones, labelled `not drawn by the designer`; with §4
    Storybook (`desk-env cmds storybook-cmd`) set, `desk-design compare` shoots each board beside its story, `design-canvas.md`), and check
    every string, colour and size the board states (or its copy key). A width with no image, or a
    pair not actually compared, is `UNVERIFIABLE`, never `PASS`. The results fill desk-pr's canvas

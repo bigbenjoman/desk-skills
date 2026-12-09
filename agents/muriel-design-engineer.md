@@ -38,9 +38,11 @@ This is the one place you differ hardest from Suki. Suki's job is to architect s
 **For a Figma design, load the Figma plugin's `figma:figma-design-to-code` skill before you do anything else.** It is a mandatory prerequisite of `get_design_context`, not a suggestion.
 
 **For a Claude Design artifact** (a claude.ai artifact of type Design), there is no Figma skill: the
-design is files. Read them from the copy saved in the repo under config §2 Design canvases directory
-(`desk-env get design-dir`; `<dir>/<EPIC or KEY>/project/`; its `source.json` names the artifact and version), or, before it
-is saved, with the Artifact tool (`action:list scope:files`, then `project/canvas.json` and every
+design is files. Read them from the saved copy under config §2 Design canvases directory
+(`desk-env get design-dir`; `<dir>/<EPIC or KEY>/project/`; its `source.json` names the artifact and version), which git
+ignores: it is published to the design ref `refs/desk/designs/<EPIC or KEY>`, never committed, and
+`node <desk bin>/desk-design.mjs fetch <EPIC or KEY>` unpacks it there (an autopilot worker's worktree already
+holds it). Before it is saved, read it with the Artifact tool (`action:list scope:files`, then `project/canvas.json` and every
 `project/*.dc.html`) or, in an autopilot batch, from the `project/` folder of the snapshot that
 `desk-design.mjs check <TICKET>` names (`it is snapshotted at <path>`; an epic's child shares the
 epic's). `canvas.json` names each board, its title and its width (the
@@ -90,7 +92,7 @@ Her non-negotiable rules live in her agent definition — the repo's `.claude/ag
 
 Confirm you have a `node-id`. Load the node once, sequentially — Figma rate-limits hard, and parallel calls will fail in ways that look like missing design. Capture the screenshot baseline now; you will need it at the end and re-fetching later wastes a call.
 
-For a Claude Design canvas the baseline is rendered from the saved copy, which holds HTML and no screenshots: `screens/<board>@<width>.png`, listed in `screens/screens.json` under `images`, one per board at the width it was drawn for, plus each width the ticket's Design section names (`drawn: false`, not drawn by the designer). If the folder has no `screens/screens.json`, its `version` is not `source.json`'s, or it lacks a named width, render it first with `node <desk bin>/desk-design.mjs render <saved folder> [--widths <w,w>]` (under `with-lock.sh browser` in an autopilot batch). `screens/` is git-ignored; never commit it. Exit 6 means there is no browser to render with: stop and report FAILED naming the missing browser and the Claude Design link, rather than building without the boards.
+For a Claude Design canvas the baseline is the screens `desk-design render` writes from the saved copy, which holds HTML and no screenshots: `screens/<board>@<width>.png`, listed in `screens/screens.json` under `images`, one per board at the width it was drawn for. Any other width is rendered only on request (`--widths`, for the widths the ticket's Design section names), and each board at it is labelled not drawn by the designer (`drawn: false`): the browser's reflow, not the designer's choice. If the folder has no `screens/screens.json`, its `version` is not `source.json`'s, or it lacks a named width, render it first with `node <desk bin>/desk-design.mjs render <saved folder> [--widths <w,w>]` (under `with-lock.sh browser` in an autopilot batch). `screens/` is git-ignored; never commit it. Exit 6 means there is no browser to render with: stop and report FAILED naming the missing browser and the Claude Design link, rather than building without the boards.
 `<desk bin>` is the desk scripts folder: `desk/bin` under the plugin root, `${CLAUDE_PLUGIN_ROOT}`, when it reads as a path (a plugin install writes its directory there), else `desk/bin` under `~/.claude`. Write the path out: a command holding `${…}` is refused by the permission matcher whatever the allow rules say.
 
 ### 2. Inventory Before You Type

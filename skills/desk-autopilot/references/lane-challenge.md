@@ -10,7 +10,7 @@ is in the core or in the file the core's reference table names.
 Triage is one `claude -p` pass forming one opinion, and for A, B and E that is fine: the worker
 commits its own lane at `desk-ticket` Stage 2 and demotes if it was wrong, so a bad guess costs
 minutes. **C and D are different, because they are terminal here**: `plan-batch` parks them (a D
-only when its canvas is not saved on the base or snapshotted), no worker ever runs, and the ticket sits until the user reads a question. A wrongly parked ticket
+only when its canvas is not published on a design ref, tracked on the base or snapshotted), no worker ever runs, and the ticket sits until the user reads a question. A wrongly parked ticket
 costs a whole batch cycle and looks exactly like a correctly parked one. So here
 **C-or-D-when-really-A** is the expensive direction, and the challenge only ever runs downhill.
 
@@ -53,5 +53,5 @@ INCONCLUSIVE park is also a `question`: put it to the user to confirm or re-lane
 re-lane it with `queue.mjs set <TICKET> lane=A`, answer its triage unknowns (`answer.mjs`), then
 `queue.mjs requeue <TICKET>`, and, where the ticket is
 genuinely big, scope it in the briefing so what runs really is size M or smaller. That is a new lane, not
-a requeue of a C or D: a ticket that stays C, or D without its canvas saved on the base, is worked
+a requeue of a C or D: a ticket that stays C, or D without a copy of its canvas, is worked
 interactively, never by a worker.
