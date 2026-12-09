@@ -16,6 +16,13 @@ the next pass logs the re-arm for needs-you. If you cannot re-arm it, say why wi
 `loop-tick.mjs could-not "<why>"`. A pass run by hand in another session, with no `--next`, leaves the
 loop with the session that recorded its next pass.
 
+**The loop paces itself.** Take the next pass's delay from `loop-tick.mjs pace`, its `seconds`: 60
+after a tick that saw the batch change, doubling while nothing changes, never over 270, under the
+5-minute prompt cache. Schedule the next tick at it and record it with `queue.mjs next-pass
++<seconds>`. Between passes, read what changed with `desk-q delta <repo>`, which prints one line per
+change and nothing when nothing changed, rather than rendering the queue. A session for a batch the
+supervisor runs arms no monitor at all (*Handing a batch to the supervisor*).
+
 Spend follows config §3b. Where "Autopilot batch budget (USD)" is `none`, leave `budget_usd` unset so
 `pass.mjs` never stops spawning, and do not surface a running total as a finding. Where a cap is set,
 `pass.mjs` stops spawning at it and says so. The per-worker budget is a runaway guard, not a cap on
