@@ -41,7 +41,7 @@ export function callerOf({ prompt = '', cwd = '', entrypoint = null }, worktrees
   return 'other';
 }
 
-const textOf = (content) => (typeof content === 'string' ? content
+export const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : '');
 
 // One assistant line's request, or null for a line that is not one. Cache writes go by the split the
@@ -131,13 +131,14 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
   return { windows: out, skipped, other: otherSessions.size };
 }
 
-const tokens = (n) => Math.round(n).toLocaleString('en-US');
-const usd = (n, places = 2) => `$${n.toFixed(places)}`;
+export const tokens = (n) => Math.round(n).toLocaleString('en-US');
+export const usd = (n, places = 2) => `$${n.toFixed(places)}`;
 const hit = (r) => { const all = r.uncached + r.w1h + r.w5m + r.read; return all ? `${((100 * r.read) / all).toFixed(1)}%` : '-'; };
 const mixed = (r) => (r.ttls.has('5m') && r.ttls.has('1h') ? 'mixed TTL' : '');
-const span = (w) => `${localDay(new Date(w.from))}..${localDay(new Date(w.to - 1))}`;
+export const span = (w) => `${localDay(new Date(w.from))}..${localDay(new Date(w.to - 1))}`;
 
-function table(head, rows) {
+// Columns padded to their widest cell, the first two left-aligned and the rest right-aligned.
+export function table(head, rows) {
   const width = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i] ?? '').length)));
   const line = (row) => `  ${row.map((c, i) => (i < 2 ? String(c).padEnd(width[i]) : String(c).padStart(width[i]))).join('  ')}`.trimEnd();
   return [line(head), ...rows.map(line)];
