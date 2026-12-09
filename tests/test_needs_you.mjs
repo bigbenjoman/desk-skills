@@ -5341,6 +5341,9 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const inList = (word) => `${NY.collect({ word, reads: null }).items.some((x) => x.kind === 'macos-wait')} ${NY.listItems({ word, reads: null }).items.some((x) => x.kind === 'macos-wait')}`;
   t('DS-1429 AC3 a list for a repo other than its home leaves the item out, as text and as JSON; its home\'s lists it',
     `${!!other} ${inList(other?.word)} ${inList(i?.r.word)}`, 'true false false true true');
+  // desk-q's own audit counts home on a one-repo load: another repo's home has no row there, so no count.
+  t('DS-1429 AC3 a one-repo load of a repo other than its home counts nothing there, and does not throw',
+    `${NY.macosWaitCount(loadRepos(Date.now(), other?.word))} ${JSON.stringify(NY.macosWaitCount(loadRepos(Date.now(), i?.r.word)))}`, `null ${JSON.stringify({ slug: i?.r.slug, shown: 1, putOff: 0 })}`);
   const done = N.record({ word: i.r.word, ticket: 'macos-wait', action: 'done' });
   t('DS-1429 AC3 done records nothing and says the next release that installs a newer commit clears it', `${done.ok} ${/goes once the macOS lane passes a newer commit/.test(done.line)} ${waits().length}`, 'true true 1');
   rmSync(rel);

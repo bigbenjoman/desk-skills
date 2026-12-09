@@ -2386,9 +2386,8 @@ const MACOS_WAIT = 'macos-wait';
 function macosWaitItems(repos, named, now) {
   let w = null;
   try { w = macosWait(); } catch { return []; }
-  const slug = w && machineHome(repos, now);
-  if (!slug || (named && named.slug !== slug)) return [];
-  const r = machineRow(repos, slug);
+  const r = w && machineHome(repos, now);
+  if (!r || (named && named.slug !== r.slug)) return [];
   return [{ r, dir: deskHome(), t: { key: MACOS_WAIT }, item: { kind: MACOS_WAIT, repoLevel: true,
     need: `${macosWaitText(w)}, so merged fixes do not run on this machine. ${w.fault ? 'Fix what stops that shard' : 'Find why the lane has not passed'}, then run it again (gh workflow run ${MACOS_WORKFLOW} --ref main), and say done`,
     actions: [['done', 'the next release that installs a newer commit drops this item'], ['not-now']],
@@ -2421,9 +2420,13 @@ export function leaseTrialAsk(now = Date.now()) {
 // desk-q and this list both take it from every loaded repo. -> its slug, or null.
 const readable = (b) => !b.error && b.q;
 export const leaseTrialHome = (repos) => (shownRepos(repos, false).find(readable) ?? shownRepos(repos, true).find(readable) ?? repos.find(readable))?.slug ?? null;
-// A machine item's home slug (leaseTrialHome). A list for one repo loads only that repo (loadRepos'
-// `others`), but the home is the machine's, so it is then taken from a full load.
-const machineHome = (repos, now) => leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+// A machine item's row in `repos`, under its home slug (leaseTrialHome). A list for one repo loads only
+// that repo (loadRepos' `others`), but the home is the machine's, so it is then taken from a full load,
+// and a load that holds another repo's home has no row for it. -> the row, or null.
+function machineHome(repos, now) {
+  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+  return (slug && machineRow(repos, slug)) ?? null;
+}
 // The lease-kinds row with `on` kinds set on and every other kind as it is now.
 const leaseRow = (modes, on) => LEASE_KINDS.map((k) => `${k}=${on.includes(k) ? 'on' : modes[k]}`).join(',');
 // Each answer: the kinds it turns on. -> { <action>: kinds }.
@@ -2434,9 +2437,8 @@ function trialChoices(a) {
 function leaseTrialItems(repos, named, now) {
   const a = leaseTrialAsk(now);
   if (!a) return [];
-  const slug = machineHome(repos, now);
-  if (!slug || (named && named.slug !== slug)) return [];
-  const r = machineRow(repos, slug);
+  const r = machineHome(repos, now);
+  if (!r || (named && named.slug !== r.slug)) return [];
   const dm = (t) => dayAndTime(t).split(' ').slice(1, 3);
   const [d1, m1] = dm(a.trial.start), [d2, m2] = dm(a.trial.ends);
   const span = m1 === m2 ? `${d1} to ${d2} ${m2}` : `${d1} ${m1} to ${d2} ${m2}`;
