@@ -1,10 +1,6 @@
 // suite: pass holds effects: the merge commit a blind audit reviews, read through a fake context
 // layer: L1
-import {
-  LANDED_FORMAT,
-  landedOf,
-  mergeMethodOf,
-} from '../desk/bin/merge-landed.mjs';
+import { LANDED_FORMAT } from '../desk/bin/merge-landed.mjs';
 import { auditMergeCommit } from '../desk/bin/pass/holds-run.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -25,11 +21,14 @@ const fakeCtx = ({ view, log = '', present = true }) => {
 
 // A merged PR: its merge commit, its commit count, and the method its first-parent log reads as.
 {
-  const log = `${SHA}\x1fMerge pull request #5 from o/task\x1f2\n`;
+  // LANDED_FORMAT's row: parents, author date and subject, tab-separated.
+  const log = `${'a'.repeat(40)} ${'b'.repeat(40)}\t2026-12-01T10:00:00Z\tMerge pull request #5 from o/task\n`;
   const { ctx, calls } = fakeCtx({ view: JSON.stringify({ mergeCommit: { oid: SHA }, commits: [{}, {}] }), log });
   const got = auditMergeCommit(ctx, { pr: 5 });
   t('the merge commit and its commit count', j([got.sha, got.commits]), j([SHA, 2]));
-  t('the method is merge-landed.mjs\'s reading of the log', got.method, mergeMethodOf({ landed: landedOf(log), commits: [{}, {}] }));
+  t('a two-parent merge commit reads as a merge', got.method, 'merge');
+  const squash = fakeCtx({ view: JSON.stringify({ mergeCommit: { oid: SHA }, commits: [{ authoredDate: '2026-11-30T09:00:00Z', messageHeadline: 'one change' }] }), log: `${'a'.repeat(40)}\t2026-12-01T10:00:00Z\tthe squashed change (#5)\n` });
+  t('a one-parent commit that is not the PR\'s own reads as a squash', auditMergeCommit(squash.ctx, { pr: 5 }).method, 'squash');
   t('the PR is read, then the commit checked, then its first-parent log read', j(calls), j([
     ['gh', 'pr', 'view', '5', '--repo', 'o/r', '--json', 'mergeCommit,commits'],
     ['git', '-C', '/repo', 'cat-file', '-e', `${SHA}^{commit}`],

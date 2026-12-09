@@ -41,28 +41,42 @@ const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes'
 };
 const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1', result: { pr: 701 }, ...fields });
 
-// AC5: a green draft's undraft record, saved: one queue write of the record, stamped with the pass's time,
-// as the merge-base's saveUndraft wrote it; the same record again writes nothing.
+// AC5: a green draft's one moved effect is its gate-hold action with on false (pass/undraft.mjs): a hold
+// it carried is cleared with one queue write and no command, and with none nothing is written or run.
+// Its gh pr ready and its comment are pass.mjs's readyPr and comment handlers, which did not move.
 {
   const { ctx, log } = fakeCtx();
-  const rec = { call: 'ready', why: 'green and clean at its head', pr: 701, sha: HEAD };
+  const green = ticket({ gate_hold: { item: 'reviewer-check', head: HEAD } });
+  markGateHold(ctx, green, { pr: 701, head: HEAD }, false);
+  t('AC5 a green draft with a hold clears it in one queue write and runs nothing', j([log.q, log.sh, log.waits, green.gate_hold]), j([[['set', 'K-1', 'gate_hold=null']], [], [], null]));
+  const none = fakeCtx();
+  markGateHold(none.ctx, ticket(), { pr: 701, head: HEAD }, false);
+  t('AC5 a green draft with no hold writes and runs nothing', j([none.log.q, none.log.sh, none.log.waits]), j([[], [], []]));
+}
+
+// The undraft record the evidence-failures step saves: one queue write of the record, stamped with the
+// pass's time; the same record again writes nothing.
+{
+  const { ctx, log } = fakeCtx();
+  const rec = { call: 'person', why: 'its evidence run failed', pr: 701, sha: HEAD };
   saveUndraft(ctx, ticket(), rec);
-  t('AC5 a new undraft record is one queue write', j(log.q), j([['set', 'K-1', `undraft=${JSON.stringify({ ...rec, at: AT })}`]]));
+  t('a new undraft record is one queue write', j(log.q), j([['set', 'K-1', `undraft=${JSON.stringify({ ...rec, at: AT })}`]]));
   const again = fakeCtx();
   saveUndraft(again.ctx, ticket({ undraft: { ...rec, at: '2026-12-07T00:00:00.000Z' } }), rec);
-  t('AC5 the record it already holds is not written again', j(again.log.q), j([]));
+  t('the record it already holds is not written again', j(again.log.q), j([]));
   const dry = fakeCtx({ dry: true });
   saveUndraft(dry.ctx, ticket(), rec);
   t('a dry run writes nothing', j(dry.log.q), j([]));
 }
 
-// AC5: the green draft's branch brought up to its base: one gh pr update-branch, under the branch's
-// preview-build unit, kept on success and freed on a refusal; a unit another build holds starts nothing.
+// The repair call's branch update, for a draft GitHub has given no mergeability answer past its limit:
+// one gh pr update-branch, under the branch's preview-build unit, kept on success and freed on a
+// refusal; a unit another build holds starts nothing.
 {
   const { ctx, log } = fakeCtx();
   const r = updateBranch(ctx, ticket(), 701, 'task/K-1');
-  t('AC5 the update is gh pr update-branch on the PR', j(log.sh), j([['gh', 'pr', 'update-branch', '701', '--repo', 'o/r']]));
-  t('AC5 its preview-build unit is taken, then kept for the PR', j(log.slots), j([['take', 'task/K-1'], ['keep', 701]]));
+  t('the update is gh pr update-branch on the PR', j(log.sh), j([['gh', 'pr', 'update-branch', '701', '--repo', 'o/r']]));
+  t('its preview-build unit is taken, then kept for the PR', j(log.slots), j([['take', 'task/K-1'], ['keep', 701]]));
   t('and gh\'s answer is returned', r.ok, true);
   const refused = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
   updateBranch(refused.ctx, ticket(), 701, 'task/K-1');
