@@ -1007,7 +1007,8 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // share, where the row has one: a ticket drawn into it is pinned to this computer.
   const opts = placeOpts(q, key, location);
   if (pin === undefined) pin = admissionPin(key, r.size, dealtTo(r, location, opts));
-  const placed = placement(r, location, { ...opts, effort: location === 'cloud' && leverOnFor('effort', { key, levers: pin }) });
+  const effort = location === 'cloud' && leverOnFor('effort', { key, levers: pin });
+  const placed = placement(r, location, { ...opts, effort });
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
   // holds it behind the open ones once its own park is settled.
@@ -1022,7 +1023,8 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(by ? { admitted_by: by } : {}),
     ...(pin ? { levers: pin } : {}),
     // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs placeAtStart).
-    ...(placed.where === 'cloud' || placed.share ? { cloud_ok: true } : {}),
+    // A share ticket can once unpinned, unless the effort lever is on for it.
+    ...(placed.where === 'cloud' || (placed.share && !effort) ? { cloud_ok: true } : {}),
     // In the local share: pinned to this computer as `queue.mjs local --reason local-share` pins it.
     ...(placed.share ? { location: 'local', pinned: LOCAL_SHARE } : {}),
     added_at: new Date().toISOString(),

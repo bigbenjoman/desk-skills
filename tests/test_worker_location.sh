@@ -152,6 +152,13 @@ node "$B/queue.mjs" drop "$first_in" >/dev/null 2>&1; out=$(node "$B/queue.mjs" 
 check "DS-1456 AC6 dropped and admitted again, it lands on the same side"   '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/true" ]'
 out=$(node "$B/queue.mjs" admit "$first_out" 2>&1); rc=$?
 check "DS-1456 AC4 a mid-batch admit out of the share stays cloud-able"     '[ "$rc" = 0 ] && [ "$(pin "$first_out")" = "//true" ] && echo "$out" | grep -q "; runs: cloud$"'
+# With the effort lever on, a share ticket is pinned here and not cloud-able once unpinned: no cloud
+# session can be given an effort.
+{ cat "$T/config.md"; printf '\n## 3b. Levers\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | `none` | `effort` |\n'; } > "$T/config-lever.md"
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(DESK_CONFIG="$T/config-lever.md" node "$B/queue.mjs" admit "$first_in" 2>&1); rc=$?
+check "DS-1456 with the effort lever on, a share ticket admitted mid-batch is pinned here, not cloud-able" '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/" ]'
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(DESK_CONFIG="$T/config-lever.md" AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" "$first_in" 2>&1); rc=$?
+check "DS-1456 and the seeded queue agrees"                                 '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/" ]'
 for bad in 'cloud local=0%' 'cloud local=100%' 'cloud local=x' 'local local=25%'; do
   config "$bad"; plan
   check "DS-1456 AC2 \`$bad\` refuses the plan, naming the row and the accepted form" '[ "$rc" != 0 ] && echo "$out" | grep -q "Worker location\" is \"$bad\" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`"'
