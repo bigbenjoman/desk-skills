@@ -241,9 +241,27 @@ export function parkApproval(stateDir, key, question) {
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
 
-// The fields a worker's park file declares: its question, the write it awaits approval of, and the
-// command or permission it lacked, where a human capability is what it parked on.
-const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null });
+// The fields a worker's park file declares: its question, the write it awaits approval of, the
+// command or permission it lacked, where a human capability is what it parked on, and the config §4
+// People role its step needs (route-step.mjs stepRole), where that is someone other than the person.
+const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null, needs_role: null });
+
+// A park routed to another person (pass/route-steps.mjs) still waiting on their answer: it waits on them,
+// not on the person. So does a ticket done on an open PR whose review gaps were routed (gap_step.routed,
+// kept for that PR only). -> its park.routed or gap_step.routed ({to, role, at, ask}), or null.
+export const routedOpen = (t) => {
+  if (t?.state === 'parked') return t.park?.routed && !t.park.routed.answered ? t.park.routed : null;
+  const g = t?.state === 'done' ? t.gap_step : null;
+  return g?.routed && !g.routed.answered && g.pr != null && Number(g.pr) === Number(t.result?.pr)
+    && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED' ? g.routed : null;
+};
+
+// The §4 People role ticket `key`'s park file says its step needs (`needs_role`), or null: none given,
+// or a file on another question than the one parked on.
+export function parkNeedsRole(stateDir, key, question) {
+  const v = currentPark(stateDir, key, question).rec?.needs_role;
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
 
 // The command or permission ticket `key`'s park file says its worker lacked, or null: none given, or a
 // file on another question than the one parked on.

@@ -381,9 +381,10 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
   for (const h of handedByIntake(r.state)) {
     out.push({ ticket: h.ticket, kind: 'intake', text: `not admitted by intake: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state });
   }
-  // What the Sentry watcher started no investigator for: listed until cleared.
+  // What the Sentry watcher started no investigator for, and what an investigator found that the person
+  // should see: listed until cleared.
   for (const h of handedBySentry(r.state)) {
-    out.push({ ticket: h.ticket, kind: 'sentry', text: `no investigator started: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state, id: h.id });
+    out.push({ ticket: h.ticket, kind: 'sentry', text: `${h.lead}: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state, id: h.id });
   }
   // Plan-first work a session works, or that has not waited unclaimed past its wait, asks nothing; what
   // is past it is one question, as needs-you lists it, unless the person put that item off there.
@@ -594,8 +595,10 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       for (const s of g.sessions) lines.push(`- \`${s.ticket}\`: being worked in session ${s.session}`);
       lines.push('');
     }
-    // A reconcile settle (pass/reconcile.mjs) is listed apart, with the rule that fired.
-    for (const [heading, listed] of [['Decisions taken', g.decisions.filter((d) => d.source !== 'reconcile')], ['Taken for you', g.decisions.filter((d) => d.source === 'reconcile')]]) {
+    // A reconcile settle (pass/reconcile.mjs) and a recorded answer the pass applied (recorded-answers.mjs)
+    // are listed apart, with the rule that fired.
+    const forYou = (d) => d.source === 'reconcile' || d.source === 'recorded-answer';
+    for (const [heading, listed] of [['Decisions taken', g.decisions.filter((d) => !forYou(d))], ['Taken for you', g.decisions.filter(forYou)]]) {
       if (!listed.length) continue;
       lines.push(`### ${heading}`, '');
       for (const d of listed) {

@@ -16,7 +16,8 @@
 // The plan digest binds the approval to the plan's routes and each arm's input digests. The approval's
 // bytes are read, hashed and parsed once before every attempt and retry; one that is missing, revoked,
 // changed since the run began, or that does not cover every selected route with a fixed endpoint,
-// prices and an account, refuses it. Providers publish no API for a hard cap or overage, so each charged
+// prices and an account, refuses it. An OpenCode Go route is refused too unless this repo's config §3
+// opencode-go row names its model (desk-env.mjs goModelWhy), whatever the approval says.Providers publish no API for a hard cap or overage, so each charged
 // account's are the person's declaration, bound to the approval's digest; an account is refused where the
 // declaration is missing or says otherwise, where it is a Claude or Codex login or its key is one a live
 // worker spends (the live providers file), and where a meter reading, when there is one, contradicts it.
@@ -55,7 +56,7 @@ import { exportBlind } from './bench-blind.mjs';
 import { baseUrlProblem, loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO, metered } from './bench-quota.mjs';
 import { resultsPath } from './bench-report.mjs';
-import { expandHome } from './desk-env.mjs';
+import { expandHome, goModelWhy, parseConfig } from './desk-env.mjs';
 import { sleepSync, withDirLock } from './dir-lock.mjs';
 import { runningVersion } from './installed.mjs';
 import { plain, rowsOf } from './model-router-classify.mjs';
@@ -73,7 +74,7 @@ export const APPROVAL_VERSION = 1;
 export const REFUSALS = Object.freeze([
   'approval_missing', 'approval_invalid', 'approval_revoked', 'approval_changed', 'approval_mismatch', 'route_not_granted', 'route_unbounded',
   'account_undeclared', 'account_shared', 'cap_unverified', 'overage_enabled', 'key_unreadable', 'meter_contradicts', 'insufficient_headroom',
-  'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
+  'opencode_go_not_granted', 'total_exhausted', 'adapter_unsupported', 'containment_unverified', 'input_mismatch',
   'path_not_granted', 'model_not_granted', 'request_unbounded', 'request_not_granted', 'request_over_budget', 'redirect_refused', 'ledger_unwritable',
 ]);
 const EPS = 1e-9;
@@ -347,8 +348,9 @@ function gatedRunner({ out, plan, c, approval, key, adapter, attemptId }) {
 // ---- the paid trial -----------------------------------------------------------------------------
 // Runs every selected case on both arms, behind every gate.  -> { records, refusals, stopped, path }
 // `meter`, `revision`, `live` (the live providers file) and `shared` (the qualification state's folder)
-// are this computer's unless given.
-export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null, revision = runningVersion(), live = providersPath(), shared = dirname(resultsPath()) } = {}) {
+// are this computer's unless given; `config` is this repo's parsed config, read for an OpenCode Go
+// route's §3 opencode-go row.
+export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null, revision = runningVersion(), live = providersPath(), shared = dirname(resultsPath()), config = null } = {}) {
   const plan = readPlan(out);
   if (existsSync(resultsFile(out)) && !existsSync(ledgerFile(out))) throw new Error(`refusing to run paid attempts: ${resultsFile(out)} holds a fixture trial's outcomes`);
   mkdirSync(join(trialDir(out), 'runs'), { recursive: true });
@@ -368,7 +370,11 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
     if (ap.digest !== first.digest)return { refusal: refusal('approval_changed', 'the approval changed after this run began') };
     const bad = approvalRefusal(ap.approval, plan, revision);
     if (bad) return { refusal: bad };
-    const provider = parseRoute(c.routes[arm]).provider;
+    const route = parseRoute(c.routes[arm]);
+    const provider = route.provider;
+    // The trial's cases are this repo's content, so this repo's row decides which Go models may see them.
+    const go = provider === GO ? goModelWhy(route.model, config ?? parseConfig()) : null;
+    if (go) return { refusal: refusal('opencode_go_not_granted', go) };
     const acct = ap.approval.accounts[provider];
     const k = accountKey(provider, acct, { live });
     if (k.refusal) return { refusal: k.refusal };

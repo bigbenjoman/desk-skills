@@ -70,13 +70,18 @@ const WINDOW_LONG_NAMES = { five_hour: '5-hour', seven_day: '7-day' };
 function windowText(k, reading, now) {
   const label = WINDOW_LABELS[k], w = reading[k];
   if (reading.none.includes(k)) return `no ${WINDOW_LONG_NAMES[k]} window`;
-  if (!w) return `${label} no reading`;
+  return w ? useText(label, w, now) : `${label} no reading`;
+}
+// A window's use and reset under `name`. Every other window the reading keeps (a model's, the overage
+// one, one desk has no name for) follows the two under its own key.
+function useText(name, w, now) {
   const { reset, pct } = windowUse(w, now);
-  return `${label} ${pct}%, ${reset ? 'reset' : 'resets'} ${resetText(w.resetsAt)}`;
+  return `${name} ${pct}%, ${reset ? 'reset' : 'resets'} ${resetText(w.resetsAt)}`;
 }
 export function readingsText(rows, now) {
   const width = Math.max(...rows.map((r) => r.login.name.length));
-  return rows.map(({ login, reading }) => `${login.name.padEnd(width)}  ${reading.at == null ? 'no reading' : WINDOWS.map((k) => windowText(k, reading, now)).join(' · ')}`).join('\n');
+  return rows.map(({ login, reading }) => `${login.name.padEnd(width)}  ${reading.at == null ? 'no reading'
+    : [...WINDOWS.map((k) => windowText(k, reading, now)), ...Object.entries(reading.others ?? {}).map(([k, w]) => useText(k, w, now))].join(' · ')}`).join('\n');
 }
 
 // A Codex login's line: its name and plan as its logs record it, each window's use and reset, a window
@@ -254,7 +259,9 @@ function runProbe({ dir, claude, env, login, timeoutMs, stampEnd = false }) {
 }
 
 // What one probe's output says: has the limit lifted?  `r` is how the call ended (spawnSync's status,
-// signal, error and stderr), or null for an answer read from the login's probe log.
+// signal, error and stderr), or null for an answer read from the login's probe log. A call that exited
+// with no answer names the first line of its stderr, claude's error (not a stack frame after it), as a
+// refused session start does (harvest.mjs startFailure), so the two compare (pass/env-outage.mjs outageOf).
 function probeAnswer(out, r, claude) {
   const u = usageLimit(out);
   const limit = u.last?.kind === 'limit' && !u.last.resumed ? { type: u.last.type, resetsAt: u.last.resetsAt } : null;
@@ -266,7 +273,7 @@ function probeAnswer(out, r, claude) {
     : limit ? 'rejected at the usage limit'
     : r == null ? 'its output holds no answer'
     : r.error ? r.error.message
-    : `${claude} exited ${r.status ?? r.signal} with no answer${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n').pop().slice(0, 200)}` : ''}`;
+    : `${claude} exited ${r.status ?? r.signal} with no answer${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n')[0].trim().slice(0, 200)}` : ''}`;
   return { ok: false, limit, refused, why };
 }
 

@@ -75,6 +75,12 @@ t('DS-1278 AC6 and so does the PR body line', methodLine(bySub).includes('· rev
 t('DS-1278 AC6 a plan not recorded is accepted as desk-codex prints it', refused(base({ codex: { subscription: '#4 Codex (plan unknown)' } })), 'accepted')
 t('DS-1278 AC6 a one-letter plan, as desk-env logins fee may record, is accepted', refused(base({ codex: { subscription: '#1 Codex X' } })), 'accepted')
 t('DS-1278 AC6 the counts are untouched', marker(bySub), marker(base()))
+// DS-1474 AC5: a review that ran same-vendor because a configured codex model was not servable records why.
+const FAULT = 'config fault: config §3b Codex review (codex-models) finder model m-find is not servable on subscription #4 Codex Pro: codex answered that the model is not found or not in its catalog'
+const faulted = base({ seats: [seat('correctness')], codex: { fault: `desk-codex: ${FAULT}` } })
+t('DS-1474 AC5 a same-vendor verdict records the configuration fault in its heading', [marker(faulted).includes(' vendor=same-vendor '), heading(faulted).endsWith(`· codex not run: ${FAULT}`)].join(), 'true,true')
+t('DS-1474 AC5 and in the PR body line', methodLine(faulted).includes(`codex not run: ${FAULT}`), true)
+t('DS-1474 a fault over two lines is refused', /codex\.fault is the configuration fault/.test(refused(base({ codex: { fault: 'a\nb' } }))), true)
 const NEEDS_SUB = 'codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")'
 t('DS-1278 AC6 a codex seat that ran through desk-codex with no subscription is refused', refused(base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2' } })), NEEDS_SUB)
 t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: { refuter: 'gpt-6.1-sol:low' } })), NEEDS_SUB)

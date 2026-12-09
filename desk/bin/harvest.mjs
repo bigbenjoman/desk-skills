@@ -219,6 +219,21 @@ export const endedNormally = (logText) => lastResult(logText) != null;
 // own lines (`desk_*` events, before and around the launch), else its session's error, else the last
 // line it said, else the last line of its log that was not an event (the CLI's own error).
 export const NO_OUTPUT = 'ended after its preflight with no output';
+// The line claude printed as it refused to start a session: the first line of a round's log text
+// `text` (from its log_bytes) that is not an event, where that text holds no session event at all,
+// only desk's own and lines that are not one (claude's own error, written to the log with its stderr,
+// its stack frames after it), else null. The first, as the probe start's (usage-probe.mjs probeAnswer)
+// and the preflight's `said` are, so a multi-line error matches the probe's.
+export function startFailure(text) {
+  let stray = null;
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { stray ??= line.trim(); continue; }
+    if (!String(d?.type ?? '').startsWith('desk_')) return null;
+  }
+  return stray ? stray.slice(0, 200) : null;
+}
 export function workerEnd(logText) {
   let events = 0, said = null, result = null, stray = null;
   for (const line of logText.split('\n')) {

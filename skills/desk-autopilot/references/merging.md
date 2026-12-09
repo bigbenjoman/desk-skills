@@ -25,14 +25,15 @@ so a red check, a conflict or a missing review waits for a person. Into §0 Defa
 only where §4 Main deploys production is `no`: at `yes`, or unset, the driver holds it and its
 needs-you item says a person merges it. The supervisor's driver sweeps the standing batch even with
 no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
-skipped. A PR without the fence is only listed. A desk PR into a
+skipped. A PR without the fence, under the same handle, is adopted the same way (DS-1460): the same
+gate, the same grant. One the driver merges by itself is no needs-you item, only a line under "Moves
+without you"; it is an item only where the merge is the person's (no §3 grant, or production). A desk PR into a
 base no live batch owns (a feature base whose batch is archived or has no tickets) is the
 supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
 PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is
 named and §3's own grant stands (a Stage 3 approval does not cover it). No queue records those PRs,
 so it reads each one as the pass's ticketless step does: one a ticket in any batch owns is left to
-that batch, one with desk's fence goes through the same gate, and one without is listed in the merge
-driver's log only. The supervisor starts the driver for those bases after a reboot too. Better still,
+that batch, and any other goes through the same gate, desk's fence or not. The supervisor starts the driver for those bases after a reboot too. Better still,
 adopt it as you open it,
 `queue.mjs adopt <KEY> <PR>`: it is taken in as done on that PR, by its branch, so the driver merges
 it with the rest and the pass and desk-q show it. Its key is an id from §4 Other work id patterns

@@ -2,13 +2,15 @@
 // layer: L1
 import { readFileSync } from 'node:fs';
 import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
+import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
+import { answerEntry } from '../desk/bin/decisions-change.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
 import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt } from '../desk/bin/diagnose.mjs';
+import { diagnose, diagnosisPrompt, grounded } from '../desk/bin/diagnose.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
@@ -507,6 +509,34 @@ t('#1434 grant: nor does desk\'s own reply under the handle', grantedPost(accT()
 const UNNAMED = `- PERSON'S CALL · the export button — only a live run can check it. Recommended: accept it as built`;
 t('#1434 grant negative: a gap with no label or quoted criterion, which no comment could name, is left to the person', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([UNNAMED]) }] }), accOpts), null);
 t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its worker', `${grantedPost(accT(), grantPr([], { state: 'CLOSED' }), accOpts)} ${grantedPost(accT({ fix: { kind: 'review' } }), grantPr([]), accOpts)}`, 'null null');
+// DS-1460: config §3 accept-review-gaps unset, so desk settles an accepting gap itself where it names
+// nothing only the person has, and leaves the rest to them.
+{
+  const agent = grantedPost(accT(), grantPr([]), { ...accOpts, agent: true });
+  t('DS-1460 AC1 unset, a gap recommended for acceptance that names nothing only the person has is posted, marked as desk settling it',
+    `${agent?.agent} ${JSON.stringify(agent?.gaps)} ${agent?.body.endsWith(AGENT_SETTLED)} ${agent?.body.includes(GRANTED)}`, `true ${JSON.stringify([ACC_GAP.slice(2)])} true false`);
+  t('DS-1460 AC1 what it posts reads as the handle\'s acceptance, so the same pass requeues the ticket', acceptedFix(accT(), grantPr([said('me', '2026-11-20T11:00:00Z', agent?.body ?? '')]), accOpts)?.fix.kind, 'gaps');
+  t('DS-1460 AC1 and once posted, from any account, it is not posted again', grantedPost(accT(), grantPr([said('other-login', '2026-11-20T11:00:00Z', agent?.body ?? '')]), { ...accOpts, agent: true }), null);
+  const named = (what) => `- PERSON'S CALL · AC3: "the pass requeues it" — ${what}. Recommended: accept AC3 as built`;
+  for (const [what, gap] of [['a payment', named('it needs a Stripe payment to check')], ['a live key', named('it needs the production API key')], ['a legal call', named('the privacy policy wording is a legal call')],
+    ['a product call', named('whether the link stays is a product decision')], ['access', named('checking it needs access to the vendor dashboard')]]) {
+    t(`DS-1460 AC3 unset, a gap naming ${what} stays the person's: nothing is posted`, grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([gap]) }] }), { ...accOpts, agent: true }), null);
+    t(`DS-1460 AC3 and agentSettles reads ${what} as the person's`, agentSettles(gap.slice(2), askCategoryIn), false);
+  }
+  t('DS-1460 AC3 beside a gap only the person can settle, none is posted: the PR goes to them whole',
+    grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, named('whether the link stays is a product decision').replace('AC3', 'AC4')]) }] }), { ...accOpts, agent: true }), null);
+  // A gap recommending anything but acceptance is never filtered out before the veto: the set goes to the person whole.
+  t('DS-1460 AC3 beside a gap recommending anything but acceptance, none is posted: the PR goes to them whole',
+    grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the link stays" — open. Recommended: rename it to batch_name`]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 AC3 nor beside a tagged gap no comment can name', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, UNNAMED]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 the grant still posts the accepting gap beside one recommending something else', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the link stays" — open. Recommended: rename it to batch_name`]) }] }), accOpts)?.gaps.length, 1);
+  // The Decisions entry settles scope whatever names the gap: its label, or only its quoted criterion.
+  const quoted = `PERSON'S CALL · "the export button shows" — only a live run checks it. Recommended: accept it as built`;
+  t('DS-1460 AC1 the Decisions entry text names the gap by its label, else its quoted criterion, and always reads as a scope ruling',
+    `${gapName(ACC_GAP.slice(2))}|${gapName(quoted)}|${Boolean(answerEntry({ text: agentRuling([quoted], 7), who: 'desk', today: '2026-12-09' }))}|${agentRuling([quoted], 7).includes('"the export button shows" accepted as built on PR #7')}`, 'AC3|"the export button shows"|true|true');
+  t('DS-1460 AC1 agentSettles takes an accepting gap that names nothing only the person has, and never a non-accepting one', `${agentSettles(ACC_GAP.slice(2), askCategoryIn)} ${agentSettles(REC_GAP.slice(2), askCategoryIn)}`, 'true false');
+  t('DS-1460 the grant (accept-review-gaps yes) still posts any accepting gap, marked GRANTED', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([named('whether the link stays is a product decision')]) }] }), accOpts)?.body.endsWith(GRANTED), true);
+}
 t('#1434 AC3 negative: not one stuck on a gap the person settles another way, nor a merged PR', `${awaitsAcceptance(accT({ stuck: { why: `review gaps only you can settle: ${PERSON_GAP.slice(2)}` } }))} ${awaitsAcceptance(accT({ pr_status: { state: 'MERGED' } }))}`, 'false false');
 t('DS-585 recommendedOf reads the last Recommended: and drops a trailing full stop', `${recommendedOf(`${REC_GAP}.`)}|${recommendedOf(PERSON_GAP)}`, `${REC}|null`);
 t('DS-585 recommendedOf keeps the option as written, dropping only emphasis around it', JSON.stringify(['Recommended: rename it to batch_name', 'Recommended: **keep `__init__`**.', '**Recommended:** _the batch name_'].map(recommendedOf)), JSON.stringify(['rename it to batch_name', 'keep `__init__`', 'the batch name']));
@@ -1971,6 +2001,29 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const got = diagnose(fCheck.fix, '/wt', { run: (cmd, args) => { called = args; return { status: 0, stdout: 'root cause\n' }; } });
   t('issue-1924 AC2 it runs codex-exec.mjs\'s read-only review form in the worktree', `${called[0].endsWith('codex-exec.mjs')} ${called.slice(1, 4).join(' ')} ${got.text}`, 'true review --cd /wt root cause');
   t('issue-1924 AC2 a failed run gives why', diagnose(fCheck.fix, '/wt', { run: () => ({ status: 124, stdout: '', stderr: 'codex-exec: timed out after 600s\n' }) }).why, 'codex-exec: timed out after 600s');
+  // DS-1479: the diagnose run is grounded in the failing steps' error lines, from their failed logs.
+  const BIN = 'error: cannot diff binary files: assets/logo.png';
+  const logRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }, red('lint', '902')]);
+  const gCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), logRed, cx());
+  t('DS-1479 AC1 a Fable red-check try carries its failed log\'s error lines', `${gCheck?.fix.escalate} ${JSON.stringify(gCheck?.fix.lines)}`, `fable ${JSON.stringify([{ name: 'tests', line: BIN }])}`);
+  const gPrompt = diagnosisPrompt(gCheck.fix);
+  t('DS-1479 AC1 the diagnose prompt lists those error lines', gPrompt.includes(`gh run view --log-failed`) && gPrompt.includes(`  tests: ${BIN}`), true);
+  t('DS-1479 AC2 and asks for one quoted verbatim', gPrompt.includes('quote at least one of them verbatim'), true);
+  const gDraft = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), { pr: 702, head: HEAD, failing: [red('tests', '901')], checks: [{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }] }, { repo: 'acme/widgets', operator });
+  t('DS-1479 AC1 so does a draft\'s Fable red-check try', gDraft?.fix.lines?.[0]?.line, BIN);
+  const annotated = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: ['Process completed with exit code 1.'], log_errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 a job that annotated its errors still gives its failed log\'s lines', JSON.stringify(annotated?.fix.lines), JSON.stringify([{ name: 'tests', line: BIN }]));
+  const unread = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 and one whose failed log was not read gives its annotated lines', unread?.fix.lines?.[0]?.line, BIN);
+  const said = (out) => diagnose(gCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  const okText = `The log says \`${BIN}\`: .gitattributes marks png as text.`;
+  t('DS-1479 AC4 a diagnosis quoting a failing error line is accepted', said(okText).text, okText);
+  t('DS-1479 AC2 whitespace runs in the quote read as one space', said(`Cause:\n  error: cannot diff  binary files:\n assets/logo.png`).text?.startsWith('Cause:'), true);
+  const offText = 'The cached flag read in src/flags.ts:12 returns a stale value.';
+  const off = said(offText);
+  t('DS-1479 AC3 AC4 a diagnosis quoting none of them is rejected', `${off.text} ${off.why}`, 'undefined its diagnosis quoted none of the failing steps\' error lines, so it was set aside');
+  t('DS-1479 AC3 and the next try\'s brief does not pass it on', ((b) => !b.includes(offText) && b.includes('gave none (its diagnosis quoted none'))(fixBrief(tk({ fix: { ...gCheck.fix, diagnosis: off } }))), true);
+  t('DS-1479 a review try carries no error lines, so its diagnosis is not held to them', grounded(fReview.fix, 'anything'), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());

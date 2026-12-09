@@ -24,7 +24,11 @@
 //     transitively, except through a foundational file (desk-env.mjs; changing it runs all) or
 //     desk-env's command line (desk-env-cli.mjs, which a suite reaching desk-env.sh claims too, as that
 //     runs it). A file many suites reach that way runs those suites: they are the ones that can see the
-//     change.
+//     change;
+//   - a `# runs: tests/<suite>` line (`// runs:` in .mjs) in its first 30 lines names another suite it
+//     runs as one part of a split file (test_intake_features.sh runs test_intake.sh's part 2): it then
+//     claims that suite, so editing it runs both parts, and inherits every file that suite claims, so a
+//     change reaching one part runs the other too.
 // Test helpers, stubs and fixtures under tests/, and the root's documents and scripts (install.sh,
 // desk-config.md), are claimed the same way as any other file.
 // A suite with a `// claims: imports` (`# claims: imports`) line uses repo file names as test data
@@ -617,7 +621,7 @@ export const coversList = (text) => String(text ?? '').split('\n').map((l) => l.
 // A suite's header, its first 30 lines: the `suite:` label ('' when none), its layer (null unless it
 // declares exactly one known layer), the `covers:` globs, the `covers-file:` paths (coversFiles) and
 // the globs `read(path)` finds in them (listed; none without `read`), every glob in `covers` too, and
-// whether it `claims: imports` only.
+// whether it `claims: imports` only, and the suites its `runs:` lines name (runs).
 export function suiteHeader(text, read = null) {
   const head = String(text).split('\n').slice(0, 30);
   const coversFiles = head.filter((l) => /^(#|\/\/) covers-file: /.test(l)).flatMap((l) => l.replace(/^(#|\/\/) covers-file: /, '').trim().split(/\s+/));
@@ -629,6 +633,7 @@ export function suiteHeader(text, read = null) {
     coversFiles,
     listed,
     importsOnly: head.some((l) => /^(#|\/\/) claims: imports\b/.test(l)),
+    runs: head.filter((l) => /^(#|\/\/) runs: /.test(l)).flatMap((l) => l.replace(/^(#|\/\/) runs: /, '').trim().split(/\s+/)),
   };
 }
 
@@ -685,11 +690,14 @@ export function buildMap(files, read) {
   const direct = new Map(); // path -> the suites claiming it directly, not through what it is loaded by
   const weak = new Map(); // path -> the suites claiming it only through a covers file glob's scripts
   const out = [];
+  const runsOf = new Map(); // a suite -> the suites its runs: lines name
   for (const s of suites) {
     const t = textOf(s);
-    const { label, layer, covers, coversFiles, listed, importsOnly } = suiteHeader(t, textOf);
+    const { label, layer, covers, coversFiles, listed, importsOnly, runs } = suiteHeader(t, textOf);
     out.push({ file: s.slice(6), label: label || s.slice(6), layer, covers, coversFiles, listed, importsOnly });
     if (ALWAYS.includes(s.slice(6))) continue;
+    const ran = runs.filter((r) => r !== s && suites.includes(r));
+    if (ran.length) runsOf.set(s, ran);
     const seen = new Set();
     const todo = importsOnly ? [...mentions(loads(s, t, { importsOnly }))].flatMap((k) => [...(names.get(k) ?? [])]) : [...namedBy(s)];
     const res = covers.map(globRe);
@@ -723,6 +731,20 @@ export function buildMap(files, read) {
     for (const f of suites) if (f !== s && res.some((r) => r.test(f))) { seen.add(f); first.add(f); }
     for (const f of seen) { if (!claims.has(f)) claims.set(f, new Set()); claims.get(f).add(s.slice(6)); }
     for (const f of first) { if (!direct.has(f)) direct.set(f, new Set()); direct.get(f).add(s.slice(6)); }
+  }
+  // A suite that runs part of another (its runs: lines) claims that suite and inherits what it claims,
+  // directly or weakly as that suite does.
+  for (const [s, ran] of runsOf) {
+    const me = s.slice(6);
+    for (const r of ran) {
+      const them = r.slice(6);
+      for (const m of [claims, direct]) {
+        for (const [, by] of m) if (by.has(them)) by.add(me);
+        if (!m.has(r)) m.set(r, new Set());
+        m.get(r).add(me);
+      }
+      for (const [, by] of weak) if (by.has(them)) by.add(me);
+    }
   }
   // A script only covers file globs claim (a new module, say, under desk/bin/*.mjs) is still unclaimed,
   // as a script a covers: line glob matches is: changing it runs every suite, not only the globbing ones.
