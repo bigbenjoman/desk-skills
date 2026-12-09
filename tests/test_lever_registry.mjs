@@ -15,7 +15,12 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
 t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
-t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
+t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model rereview-seats review-reuse worker-model');
+const rs = REGISTRY['rereview-seats'];
+t('DS-1438 AC1 rereview-seats is a quality-risk lever of three values on trial, config the baseline', `${rs.layer} ${isValued(rs)} ${rs.values.join(',')} ${rs.baseline} ${rs.trialled}`, 'quality-risk true config,narrow,narrow+small config true');
+t('DS-1438 AC1 it trips on a post-merge revert, an audit P0, and its own step failing', rs.trips.map((x) => x.step ? `${x.id}:${x.step}` : x.id).join(' '), 'post-merge-revert own-step-error:desk-env seats audit-p0');
+t('DS-1438 AC1 it is judged on its shadow sample, as the finder model lever is', `${rs.shadow?.metric} | ${REGISTRY['finder-model'].shadow === rs.shadow} | ${REGISTRY.codex.shadow}`, 'confirmed findings the arm missed in its shadow sample | true | undefined');
+t('DS-1438 a shadow key that is not true fails loading', loadError(without('rereview-seats', (e) => { e.shadow = 'yes'; return e; })), 'lever-registry: lever "rereview-seats" has shadow "yes"; want true, or no shadow key');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
@@ -186,8 +191,8 @@ t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missin
 const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
 t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
 t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
-t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
-  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers, review reuse and seats', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel', 'desk/bin/desk-env-cli.mjs:seats'].sort().join(' '));
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.

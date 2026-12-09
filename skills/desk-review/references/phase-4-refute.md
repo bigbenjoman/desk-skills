@@ -24,6 +24,10 @@ The verdict's heading counts the anchor rejections.
 
 **The refuter is always the other vendor.** Claude's findings go to codex; codex's go to Claude.
 
+**A shadow seat's P0s and P1s (Phase 2) are refuted like any other**: the lever counts a confirmed one
+the round's own seats missed against itself. Its P2s are left `UNREFUTED`, with no refuter call. A
+shadow finding that is the same as another seat's is the `DUPLICATE`, never the other way round.
+
 **Claude's findings: one codex call per finding**, prompt under ~800 characters, `file:line` named
 and the mechanism stated flat. Codex reads the file itself; never paste a diff or ask it to run git.
 Independent calls may run in parallel.

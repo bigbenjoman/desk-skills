@@ -47,7 +47,8 @@ error, one line>)` in their place. Never leave the step out without that line.
 **A seat that dies is partial coverage, never a clean seat.** A finder, Bea, the simplicity finder or
 codex that errors, times out, or answers with neither `FINDING` blocks nor `NO FINDINGS`: re-run it
 once. Still nothing, and it is `"status": "died"` in the results file (Phase 7). verdict.mjs counts
-every dead seat in `partial`, so that run cannot read clean; the header names the seat.
+every dead seat in `partial`, so that run cannot read clean; the header names the seat. A shadow
+seat (Phase 2) that dies is not re-run and is left out of the results file: it attests nothing.
 
 ### The codex cold finder
 

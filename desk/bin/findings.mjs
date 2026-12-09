@@ -2,7 +2,8 @@
 // for the levers evaluation to compare review quality between arms without reading any prose:
 //
 //   {"ticket", "round", "reviewer": "self"|"pr"|"audit", "head", "p0", "p1", "p2", "fixed",
-//    "carried", "refuter_vendor", "run", "at"}, and "from" on a line recordCarry wrote
+//    "carried", "refuter_vendor", "run", "at"}, and "from" on a line recordCarry wrote, and
+//    "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow
 //
 // A round's counts come only from the `AUTOPILOT_FINDINGS: <json>` line the reviewer printed, which
 // desk-review's `verdict.mjs --findings` computes from the round's results file. A round the worker
@@ -44,8 +45,13 @@ export function parseFindings(raw) {
   if (d.fixed > d.p0 + d.p1 + d.p2) return { ok: false, why: 'fixed is more than the round found' };
   if (typeof d.carried !== 'boolean') return { ok: false, why: 'carried must be true or false' };
   if (d.refuter_vendor != null && !REFUTERS.includes(d.refuter_vendor)) return { ok: false, why: `refuter_vendor must be one of ${REFUTERS.join(', ')}, or null` };
+  const shadow = 'shadow_confirmed' in d || 'shadow_missed' in d;
+  if (shadow && !(Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed) && d.shadow_missed >= 0 && d.shadow_missed <= d.shadow_confirmed)) {
+    return { ok: false, why: 'shadow_confirmed and shadow_missed must be whole numbers, missed no more than confirmed' };
+  }
   const { round, reviewer, head, p0, p1, p2, fixed, carried } = d;
-  return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null } };
+  return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null,
+    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}) } };
 }
 
 // What a worker log's own words show of its review rounds, in order: `lines` it printed, `unreadable`
