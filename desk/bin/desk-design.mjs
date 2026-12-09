@@ -41,6 +41,10 @@
 //   node desk-design.mjs fetch [<FOLDER> ...]
 //       unpacks each published design (every one without a folder) into <design dir>/<FOLDER>/ of
 //       this checkout, which git ignores; exit 3 when origin cannot be reached
+//   node desk-design.mjs migrate
+//       moves the design folders the repo's branches track onto design refs, then opens a PR per
+//       branch deleting those confirmed on origin (design-migrate.mjs says how); exit 3, changing
+//       nothing, when the repo's visibility cannot be read or origin cannot be reached
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -77,7 +81,7 @@
 // `--boards` binds to the `--key` before it; a key with none uses every board. compare's
 // `--boards` names the boards to shoot, every board without it. A board is named by its title, which
 // may hold commas, or its file name; a name matching no board exits 2. Usage errors exit 2.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -799,19 +803,23 @@ export function unbound(url) {
 // One page at a width, loaded and settled with its fonts ready. A request to the design tool's host
 // is refused before it leaves the machine. `bad` lists every file that failed to load, named
 // relative to `origin` where it is served from there.
-async function openAt(browser, url, width, { height, origin, artifact }) {
+// With `offline`, every request to another host is refused too, and listed in `blocked` rather than
+// `bad`: what is checked is the folder's own files.
+async function openAt(browser, url, width, { height, origin, artifact, offline = false }) {
   const page = await browser.newPage({ viewport: { width, height } });
-  const bad = [];
+  const bad = []; const blocked = [];
   const name = (u) => (origin && u.startsWith(origin) ? decodeURIComponent(u.slice(origin.length).replace(/[?#].*$/, '')) : u);
+  const elsewhere = (u) => /^(?:https?|wss?):$/.test(u.protocol) && !u.href.startsWith(origin) && !callsHome(u.href, artifact);
+  if (offline) await page.route(elsewhere, (r) => { blocked.push(r.request().url()); return r.abort(); });
   await page.route((u) => callsHome(u.href, artifact), (r) => {
     bad.push(`${r.request().url()} (a request to the design tool's host, which a saved canvas must not make)`);
     return r.abort();
   });
-  page.on('requestfailed', (r) => { if (!callsHome(r.url(), artifact) && !unbound(r.url())) bad.push(`${name(r.url())} (${r.failure()?.errorText ?? 'failed'})`); });
+  page.on('requestfailed', (r) => { if (!callsHome(r.url(), artifact) && !unbound(r.url()) && !blocked.includes(r.url())) bad.push(`${name(r.url())} (${r.failure()?.errorText ?? 'failed'})`); });
   page.on('response', (r) => { if (r.status() >= 400 && !/\/favicon\.ico$/.test(r.url()) && !unbound(r.url())) bad.push(`${name(r.url())} (HTTP ${r.status()})`); });
   await page.goto(url, { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready.then(() => true));
-  return { page, bad };
+  return { page, bad, blocked };
 }
 
 // A board's file, relative to the saved folder: exit 2 when it names none inside the folder, 4
@@ -905,6 +913,49 @@ export async function render(dir, { chromium, widths = [], now = new Date().toIS
   };
   writeFileSync(join(out, 'screens.json'), `${JSON.stringify(screens, null, 2)}\n`);
   return screens;
+}
+
+// Whether a design folder renders from its own files alone: each board (a deck's index.html, a
+// single page's pages, or every HTML file of a folder with no canvas, deck or page) loaded with every
+// request to another host refused. A file the folder lacks, a board that fails to load, or one that
+// paints nothing although nothing it asked for was refused, fails it. Writes nothing.
+// -> {ok: true, pages} | {ok: false, why}. Exit 6 as render when there is no browser.
+export async function checkCopy(dir, { chromium, height = 900 }) {
+  const source = readJson(join(dir, 'source.json'));
+  let shape = null;
+  try { shape = collect(dir); } catch { /* no canvas, deck or page: its HTML files are its pages */ }
+  if (shape?.missing.length) return { ok: false, why: `missing ${shape.missing.join(', ')}` };
+  let pages;
+  if (shape?.canvas) {
+    const boards = parseBoards(readJson(join(dir, shape.canvas)) ?? {});
+    try { pages = boards.map((b) => ({ rel: boardFile(dir, shape.home, b, 'missing'), width: Number.isFinite(b.width) ? b.width : PAGE_WIDTH })); }
+    catch (e) { return { ok: false, why: e.message }; }
+  } else if (shape?.deck) pages = existsSync(join(dir, 'index.html')) ? [{ rel: 'index.html', width: SLIDE_W }] : [];
+  else {
+    const html = walkFiles(dir).filter((f) => /\.html?$/i.test(f));
+    pages = (shape ? html.filter((f) => dirname(f) === shape.home) : html).map((rel) => ({ rel, width: PAGE_WIDTH }));
+  }
+  if (!pages.length) return { ok: true, pages: 0 };
+  const { server, origin } = await serve(dir);
+  let browser = null;
+  try {
+    browser = await launch(chromium, source?.url ?? dir);
+    for (const p of pages) {
+      let opened;
+      try { opened = await openAt(browser, servedAt(origin, p.rel), p.width, { height, origin, artifact: source?.url, offline: true }); }
+      catch (e) { return { ok: false, why: `${p.rel} did not load (${String(e?.message ?? e).split('\n')[0]})` }; }
+      const { page, bad, blocked } = opened;
+      if (bad.length) return { ok: false, why: `${p.rel} could not load ${[...new Set(bad)].join(', ')}` };
+      const painted = await page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
+        || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
+      await page.close();
+      if (!painted && !blocked.length) return { ok: false, why: `${p.rel} painted nothing` };
+    }
+  } finally {
+    await browser?.close();
+    server.close();
+  }
+  return { ok: true, pages: pages.length };
 }
 
 // ---- compare (each board beside its Storybook story) ---------------------------------------------
@@ -1134,7 +1185,7 @@ export function propose(src, { root, dir, ref, worktrees }) {
 
 // Designs live on refs no ordinary clone or fetch downloads, one ref per saved folder, one commit per
 // save. A worktree unpacks them into the design directory, which git ignores.
-const DESIGN_REFS = 'refs/desk/designs/';
+export const DESIGN_REFS = 'refs/desk/designs/';
 
 const NET_TIMEOUT = 60_000;
 const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
@@ -1163,7 +1214,7 @@ export function keptFiles(folder) {
 // The tree of <folder>'s files the keep rule keeps, written into <root>'s object store byte for
 // byte: no line-ending or attribute filter, and nothing left out for being git-ignored, as the design
 // directory is. {tree, dropped}; `tree` is null when the rule keeps nothing.
-function treeOf(root, folder) {
+export function treeOf(root, folder) {
   const { files, dropped } = keptFiles(folder);
   if (!files.length) return { tree: null, dropped };
   const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
@@ -1811,8 +1862,12 @@ if (isMain) {
       if (!source) fail(`no source.json in ${target}: save the canvas first (desk-design save)`);
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
+    } else if (cmd === 'migrate') {
+      // Its own process: design-migrate.mjs imports this module, which is still evaluating here.
+      const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs')], { stdio: 'inherit' });
+      process.exit(r.status ?? 2);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|migrate|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);
