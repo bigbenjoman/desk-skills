@@ -81,7 +81,8 @@
 //                                             printed; exit 4 short of §3 sentry-read (`ask`: --approved, never
 //                                             in an autopilot worker), else curl's own exit
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
-//                                             state and its last run (vmmem-reclaim.mjs)
+//                                             state and its last run (vmmem-reclaim.mjs): NOT RUNNING, with
+//                                             why, when it is on but its heartbeat says it has stalled
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
 //                                             reason=, changed=, workspace= per uncovered workspace, then
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
@@ -681,7 +682,7 @@ try {
       }
       else {
         console.log(memStatusLine());
-        if (wslOrNot()) console.log(RC.reclaimStatusLine(reclaimSettings(), RC.lastReclaim(reclaimLogFile())));
+        if (wslOrNot()) console.log(RC.reclaimStatusLine(reclaimSettings(), RC.lastReclaim(reclaimLogFile()), Date.now(), RC.readBeat(reclaimLogFile())));
       }
       break;
     }

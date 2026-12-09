@@ -1,12 +1,12 @@
-// suite: WSL page-cache reclaim (the gap and interval decision, the run log, reclaim before VMMEM-HIGH holds, mem status and machine wslconfig)
+// suite: WSL page-cache reclaim (the gap and interval decision, the run log and heartbeat, the timed tick, reclaim before VMMEM-HIGH holds, mem status and machine wslconfig)
 // layer: L2
 // covers: desk/bin/vmmem-reclaim.mjs desk/bin/machine.mjs
 // Stubbed vmmem readings and a stubbed drop; the CLI cases start desk-env against a scratch config. Nothing reads or reclaims this computer's memory.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { reclaimSettings, reclaimDue, reclaimStep, reclaimBeforeHold, reclaimStatusLine, dropCaches, lastReclaim, readReclaims,
-  wslconfigReclaim, withDropCache, RECLAIM_SCRIPT } from '../desk/bin/vmmem-reclaim.mjs';
+  wslconfigReclaim, withDropCache, RECLAIM_SCRIPT, reclaimBeatPath, readBeat, nextBeat, reclaimTick } from '../desk/bin/vmmem-reclaim.mjs';
 import { benchSettingError, profileProblems } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -57,6 +57,25 @@ t('5m later: runs again', `${r3.ran} ${drops} ${readReclaims(file).length}`, 'tr
 const failed = reclaimStep({ now: 200 * MIN, settings: on, read: () => ({ usedGiB: 10, rssGiB: 4 }), file, drop: () => ({ ok: false, error: 'wsl.exe exited 1' }) });
 t('a failed drop is said and logged as failed', `${failed.line} | ${lastReclaim(file).ok}`, 'VMMEM-RECLAIM: failed (watch): wsl.exe exited 1; vmmem 10.0G -> 10.0G, RSS 4.0G | false');
 
+// ---- the heartbeat: every check records the reading, and how long the gap has held
+t('the heartbeat sits beside the run log', reclaimBeatPath('/h/.desk-autopilot/vmmem-reclaim.jsonl'), '/h/.desk-autopilot/vmmem-reclaim-beat.json');
+t('after the failed run, the check is recorded with the reading after it', JSON.stringify(readBeat(file)),
+  JSON.stringify({ at: 200 * MIN, by: 'watch', usedGiB: 10, rssGiB: 4, over: true, overSince: 200 * MIN, error: null }));
+reclaimStep({ now: 203 * MIN, settings: on, read: () => ({ usedGiB: 10, rssGiB: 4 }), file, drop });
+t('a check inside the interval runs nothing, and the gap holds from the first check that saw it', `${readBeat(file).at} ${readBeat(file).overSince}`, `${203 * MIN} ${200 * MIN}`);
+const sb = { gapGiB: 3, intervalMs: 5 * MIN };
+t('the gap falling under the trigger ends the hold', nextBeat(readBeat(file), { now: 206 * MIN, by: 'pass', usedGiB: 6, rssGiB: 4 }, sb).overSince, null);
+t('checks more than two intervals apart do not carry the hold', nextBeat(readBeat(file), { now: 214 * MIN, by: 'pass', usedGiB: 10, rssGiB: 4 }, sb).overSince, 214 * MIN);
+
+// ---- the tick a supervisor or a pass runs: the step when on, a failed check recorded
+const tickFile = join(dir, 'tick.jsonl');
+t('off: nothing runs and nothing is recorded', `${reclaimTick({ settings: { ...on, on: false }, read, file: tickFile, by: 'supervisor', drop })} ${readBeat(tickFile)}`, 'null null');
+vm = 10.4;
+t('on with the gap held: the supervisor runs the reclaim and logs it (AC1)', `${reclaimTick({ now: 0, settings: on, read, file: tickFile, by: 'supervisor', drop })} | ${lastReclaim(tickFile).by}`,
+  'VMMEM-RECLAIM: dropped caches and compacted memory (supervisor): vmmem 10.4G -> 5.8G, RSS 4.9G | supervisor');
+t('a check that throws is said as failed', reclaimTick({ now: MIN, settings: on, read: () => { throw new Error('ps: not found\nmore'); }, file: tickFile, by: 'pass', drop }), 'VMMEM-RECLAIM: failed (pass): ps: not found');
+t('and recorded in the heartbeat with its time', `${readBeat(tickFile).at} ${readBeat(tickFile).error}`, `${MIN} ps: not found`);
+
 // ---- the drop: root runs the script itself, anyone else through wsl.exe -u root
 const calls = [];
 const spy = (cmd, args) => { calls.push([cmd, ...args].join(' ')); return { status: 0, stderr: '' }; };
@@ -92,8 +111,30 @@ t('vmmem unreadable after: the hold stands', reclaimBeforeHold({ settings: on, v
 
 // ---- mem status
 t('status off, never run', reclaimStatusLine({ on: false, gapGiB: 3, intervalMs: 5 * MIN }, null), 'reclaim: off (desk-env machine set vmmem-reclaim=on turns it on); last run: never');
-t('status on, with its last run', reclaimStatusLine(on, { at: Date.UTC(2026, 10, 26, 14, 2), by: 'watch', beforeGiB: 10.4, afterGiB: 5.8, rssGiB: 4.9, ok: true }, Date.UTC(2026, 10, 26, 14, 14)),
+const at = (h, m, d = 26, mo = 10) => Date.UTC(2026, mo, d, h, m);
+const run = { at: at(14, 2), by: 'watch', beforeGiB: 10.4, afterGiB: 5.8, rssGiB: 4.9, ok: true };
+const beatAt = (when, o = {}) => ({ at: when, by: 'supervisor', usedGiB: 6, rssGiB: 4.9, over: false, overSince: null, error: null, ...o });
+t('status on, with its last run and a recent check', reclaimStatusLine(on, run, at(14, 14), beatAt(at(14, 12))),
   'reclaim: on, at vmmem 3G or more over RSS, at most every 5m; last run 2026-11-26 14:02 UTC (12m ago, watch): vmmem 10.4G -> 5.8G, RSS 4.9G');
+t('on, but nothing has ever checked the gap: not running', reclaimStatusLine(on, null, at(14, 14), null),
+  'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): nothing has checked the gap (a supervisor tick, a pass or desk-env mem watch does); last run: never');
+// The 8 Dec outage: the last run 2 Dec 00:22, and the watch that ran it long gone.
+const dec2 = { at: at(0, 22, 2, 11), by: 'watch', beforeGiB: 9, afterGiB: 5, rssGiB: 4.5, ok: true };
+t('on, the last check 6 days old: not running, with when it last checked and the last run time', reclaimStatusLine(on, dec2, at(14, 30, 8, 11), beatAt(at(0, 40, 2, 11), { by: 'watch' })),
+  'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): nothing has checked the gap since 2026-12-02 00:40 UTC (9470m ago, watch); last run 2026-12-02 00:22 UTC (9488m ago, watch): vmmem 9.0G -> 5.0G, RSS 4.5G');
+t('a check two intervals old still reads as running', reclaimStatusLine(on, run, at(14, 14), beatAt(at(14, 4))).startsWith('reclaim: on,'), true);
+// AC2: checks are made, but the gap has held past the interval with no run since.
+const held = beatAt(at(14, 30, 8, 11), { usedGiB: 23.3, rssGiB: 12.6, over: true, overSince: at(14, 20, 8, 11) });
+t('the gap held 10m at the last check and the last run days old: not running (AC2)', reclaimStatusLine(on, dec2, at(14, 31, 8, 11), held),
+  'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): vmmem has been 3G or more over RSS since 2026-12-08 14:20 UTC (held 10m at its last check) with no run; last run 2026-12-02 00:22 UTC (9489m ago, watch): vmmem 9.0G -> 5.0G, RSS 4.5G');
+t('the gap held 10m but a run at that check: running', reclaimStatusLine(on, { ...dec2, at: at(14, 30, 8, 11) }, at(14, 31, 8, 11), held).startsWith('reclaim: on,'), true);
+t('the gap held under the interval: running', reclaimStatusLine(on, dec2, at(14, 31, 8, 11), { ...held, overSince: at(14, 26, 8, 11) }).startsWith('reclaim: on,'), true);
+t('with the reclaim off, no heartbeat is asked for', reclaimStatusLine({ ...on, on: false }, null, 0, null), 'reclaim: off (desk-env machine set vmmem-reclaim=on turns it on); last run: never');
+// AC3: a failed attempt is named with its time, the drop's own failure and a check that failed alike.
+t('a failed run: named, with its time (AC3)', reclaimStatusLine(on, { ...run, ok: false, error: 'wsl.exe exited 1: permission denied', afterGiB: 10.4 }, at(14, 14), beatAt(at(14, 12))),
+  'reclaim: on, at vmmem 3G or more over RSS, at most every 5m; last run failed, 2026-11-26 14:02 UTC (12m ago, watch): wsl.exe exited 1: permission denied; vmmem 10.4G -> 10.4G, RSS 4.9G');
+t('a check that failed: not running, naming the failure and its time (AC3)', reclaimStatusLine(on, run, at(14, 14), beatAt(at(14, 12), { by: 'pass', over: false, usedGiB: null, rssGiB: null, error: 'ps: not found' })),
+  'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): its last check, 2026-11-26 14:12 UTC (2m ago, pass), failed: ps: not found; last run 2026-11-26 14:02 UTC (12m ago, watch): vmmem 10.4G -> 5.8G, RSS 4.9G');
 
 // ---- .wslconfig: read autoMemoryReclaim, and set dropCache
 t('no file: unset', wslconfigReclaim(''), null);
@@ -115,7 +156,11 @@ writeFileSync(join(home, 'cfg.md'), '# cfg\n\n## 2. Paths on your machine\n\n| F
 writeFileSync(join(home, 'machine.md'), '# Machine\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| vmmem-reclaim | on | test |\n');
 const cli = (...args) => spawnSync(process.execPath, [new URL('../desk/bin/desk-env-cli.mjs', import.meta.url).pathname, ...args], { cwd: home, encoding: 'utf8',
   env: { ...process.env, HOME: home, DESK_CONFIG: join(home, 'cfg.md'), DESK_MACHINE: join(home, 'machine.md'), DESK_WSLCONFIG: join(home, '.wslconfig') } });
-t('mem status names the reclaim on WSL', cli('mem', 'status').stdout.split('\n')[1], 'reclaim: on, at vmmem 3G or more over RSS, at most every 5m; last run: never');
+t('mem status on WSL, the reclaim on and nothing checking it, says it is not running', cli('mem', 'status').stdout.split('\n')[1],
+  'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): nothing has checked the gap (a supervisor tick, a pass or desk-env mem watch does); last run: never');
+mkdirSync(join(home, '.desk-autopilot'), { recursive: true });
+writeFileSync(join(home, '.desk-autopilot', 'vmmem-reclaim-beat.json'), JSON.stringify({ at: Date.now(), by: 'supervisor', usedGiB: 6, rssGiB: 5, over: false, overSince: null, error: null }));
+t('and, with a check just made, that it is on', cli('mem', 'status').stdout.split('\n')[1], 'reclaim: on, at vmmem 3G or more over RSS, at most every 5m; last run: never');
 t('wslconfig reads unset', cli('machine', 'wslconfig').stdout.split('\n')[1], 'AUTO_MEMORY_RECLAIM=unset');
 t('wslconfig set says it applies after the next WSL restart', /applies after the next WSL restart/.test(cli('machine', 'wslconfig', 'set').stdout), true);
 t('and wrote it', readFileSync(join(home, '.wslconfig'), 'utf8'), '[experimental]\nautoMemoryReclaim=dropCache\n');

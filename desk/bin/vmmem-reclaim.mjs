@@ -7,10 +7,14 @@
 //   vmmem-reclaim               on or off (off when unset)
 //   vmmem-reclaim-gap-gb        reclaim once vmmem less Linux RSS is at or above this (3 when unset)
 //   vmmem-reclaim-interval-min  at most one reclaim per this many minutes (5 when unset)
-// `desk-env mem watch` reclaims on the gap (reclaimStep), and the pass, before VMMEM-HIGH holds spawns,
-// runs one reclaim whatever the gap and holds only if the VM is still over its line (reclaimBeforeHold).
-// Every run, either's, is one JSON line in ~/.desk-autopilot/vmmem-reclaim.jsonl with the figures
-// before and after; the interval counts from the last line there, so both share it machine-wide.
+// Each supervisor tick and each pass reclaims on the gap (reclaimTick), as does `desk-env mem watch`
+// (reclaimStep), so it runs while any of them does. The pass, before VMMEM-HIGH holds spawns, runs one
+// reclaim whatever the gap and holds only if the VM is still over its line (reclaimBeforeHold).
+// Every run is one JSON line in ~/.desk-autopilot/vmmem-reclaim.jsonl with the figures before and
+// after; the interval counts from the last line there, so they all share it machine-wide. Every check
+// of the gap, run or not, rewrites ~/.desk-autopilot/vmmem-reclaim-beat.json (the heartbeat), from
+// which `mem status` says when the reclaim is not running: nothing has checked the gap lately, the
+// last check failed, or the gap held past the interval with no run.
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -83,18 +87,58 @@ export const reclaimLine = (e) => (e.ok
   ? `VMMEM-RECLAIM: dropped caches and compacted memory (${e.by}): vmmem ${fixed(e.beforeGiB)} -> ${fixed(e.afterGiB)}, RSS ${fixed(e.rssGiB)}`
   : `VMMEM-RECLAIM: failed (${e.by}): ${e.error}; vmmem ${fixed(e.beforeGiB)} -> ${fixed(e.afterGiB)}, RSS ${fixed(e.rssGiB)}`);
 
-// One reclaim when it is due: `read()` is { usedGiB, rssGiB } now. Logs the run to `file` and returns
+// The heartbeat beside the run log: the last check of the gap, { at, by, usedGiB, rssGiB, over,
+// overSince, error }. `over` is whether vmmem was the gap or more over RSS, and `overSince` (ms) when
+// it began to be so, carried from one check to the next while they are no more than two intervals
+// apart. `error` names a check that could not be made.
+export const reclaimBeatPath = (file) => file.replace(/(\.jsonl)?$/, '-beat.json');
+export function readBeat(file) {
+  try { const b = JSON.parse(readFileSync(reclaimBeatPath(file), 'utf8')); return Number.isFinite(b?.at) ? b : null; } catch { return null; }
+}
+// The next heartbeat from the last one and a reading now.
+export function nextBeat(prev, { now, by, usedGiB, rssGiB, error = null }, { gapGiB, intervalMs }) {
+  const over = !error && Number.isFinite(usedGiB) && Number.isFinite(rssGiB) && usedGiB - rssGiB >= gapGiB;
+  const held = over && prev?.over && Number.isFinite(prev.overSince) && now - prev.at <= 2 * intervalMs;
+  return { at: now, by, usedGiB: usedGiB ?? null, rssGiB: rssGiB ?? null, over, overSince: over ? (held ? prev.overSince : now) : null, error };
+}
+// A heartbeat that cannot be written is left: `mem status` then reads the check as missed.
+function beat(file, reading, settings) {
+  try {
+    const path = reclaimBeatPath(file);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify(nextBeat(readBeat(file), reading, settings))}\n`);
+  } catch { /* said by mem status as a check missed */ }
+}
+
+// One reclaim when it is due: `read()` is { usedGiB, rssGiB } now. Logs the run to `file`, records the
+// check in its heartbeat (the reading after a run, else the one before) and returns
 // { ran, line, why, entry }; `line` is null when nothing ran.
 export function reclaimStep({ now = Date.now(), settings, read, file, force = false, by = 'watch', drop = dropCaches }) {
   const before = read();
   const d = reclaimDue({ now, ...before, lastAt: lastReclaim(file)?.at ?? null }, settings, { force });
-  if (!d.due) return { ran: false, line: null, why: d.why, entry: null };
+  if (!d.due) {
+    beat(file, { now, by, ...before }, settings);
+    return { ran: false, line: null, why: d.why, entry: null };
+  }
   const r = drop();
   const after = read();
   const entry = { at: now, by, beforeGiB: before.usedGiB, afterGiB: after.usedGiB, rssGiB: after.rssGiB, ok: r.ok, error: r.error };
   let line = reclaimLine(entry);
   try { appendReclaim(file, entry); } catch (e) { line += ` (not logged: ${e.message})`; }
+  beat(file, { now, by, ...after }, settings);
   return { ran: true, line, why: d.why, entry };
+}
+
+// One check from something that runs on a timer (a supervisor tick, a pass): with the reclaim on, the
+// step; a check that throws is recorded in the heartbeat as failed, so `mem status` names it.
+// -> the line to report, or null when nothing ran.
+export function reclaimTick({ now = Date.now(), settings, read, file, by, drop = dropCaches }) {
+  if (!settings.on) return null;
+  try { return reclaimStep({ now, settings, read, file, by, drop }).line; } catch (e) {
+    const error = String(e?.message ?? e).split('\n')[0];
+    beat(file, { now, by, error }, settings);
+    return `VMMEM-RECLAIM: failed (${by}): ${error}`;
+  }
 }
 
 // The pass's step while VMMEM-HIGH holds spawns and the reclaim is on: vmmem read against
@@ -122,14 +166,37 @@ export function reclaimBeforeHold({ settings, vmmemShare, read, file, now = Date
   return { lines, over };
 }
 
-// The `mem status` line for the reclaim: its state and its last run.
-export function reclaimStatusLine(settings, last, now = Date.now()) {
-  const head = settings.on
-    ? `reclaim: on, at vmmem ${settings.gapGiB}G or more over RSS, at most every ${Math.round(settings.intervalMs / 60_000)}m`
-    : `reclaim: off (desk-env machine set ${RECLAIM_KEY}=on turns it on)`;
+// Why an `on` reclaim is not running, from its heartbeat `beat` (readBeat) and its last run `last`, or
+// null while it is: no check within two intervals (none ever: the supervisor, a pass and the watch all
+// stopped), the last check failed, or that check found the gap held past the interval with no run.
+// Judged at the check's own time, so a run the next check is about to make never reads as missed.
+export function reclaimStalled(settings, last, beat, now = Date.now()) {
+  if (!settings.on) return null;
+  const { intervalMs } = settings;
+  if (!beat) return 'nothing has checked the gap (a supervisor tick, a pass or desk-env mem watch does)';
+  if (now - beat.at > 2 * intervalMs) return `nothing has checked the gap since ${utc(beat.at)} (${ago(now, beat.at)}, ${beat.by})`;
+  if (beat.error) return `its last check, ${utc(beat.at)} (${ago(now, beat.at)}, ${beat.by}), failed: ${beat.error}`;
+  const lastAt = last?.at ?? null;
+  if (beat.over && beat.at - beat.overSince > intervalMs && (lastAt === null || beat.at - lastAt > intervalMs)) {
+    return `vmmem has been ${settings.gapGiB}G or more over RSS since ${utc(beat.overSince)} (held ${Math.round((beat.at - beat.overSince) / 60_000)}m at its last check) with no run`;
+  }
+  return null;
+}
+const utc = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+const ago = (now, at) => `${Math.round((now - at) / 60_000)}m ago`;
+
+// The `mem status` line for the reclaim: its state, why it is not running when on and stalled
+// (reclaimStalled, from the heartbeat `beat`), and its last run, failed or not, with its time.
+export function reclaimStatusLine(settings, last, now = Date.now(), beat = null) {
+  const rule = `at vmmem ${settings.gapGiB}G or more over RSS, at most every ${Math.round(settings.intervalMs / 60_000)}m`;
+  const stalled = reclaimStalled(settings, last, beat, now);
+  const head = !settings.on ? `reclaim: off (desk-env machine set ${RECLAIM_KEY}=on turns it on)`
+    : stalled ? `reclaim: NOT RUNNING, though on (${rule}): ${stalled}`
+      : `reclaim: on, ${rule}`;
   if (!last) return `${head}; last run: never`;
-  const when = new Date(last.at).toISOString().slice(0, 16).replace('T', ' ');
-  return `${head}; last run ${when} UTC (${Math.round((now - last.at) / 60_000)}m ago, ${last.by}): ${last.ok ? '' : `failed, ${last.error}; `}vmmem ${fixed(last.beforeGiB)} -> ${fixed(last.afterGiB)}, RSS ${fixed(last.rssGiB)}`;
+  const run = `${utc(last.at)} (${ago(now, last.at)}, ${last.by})`;
+  const figures = `vmmem ${fixed(last.beforeGiB)} -> ${fixed(last.afterGiB)}, RSS ${fixed(last.rssGiB)}`;
+  return last.ok ? `${head}; last run ${run}: ${figures}` : `${head}; last run failed, ${run}: ${last.error}; ${figures}`;
 }
 
 // ---- .wslconfig ------------------------------------------------------------------------------

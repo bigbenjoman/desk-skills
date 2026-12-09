@@ -92,6 +92,8 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
+// (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
 // On macOS each tick, at its start, before each batch's pass and after its round, keeps idle system sleep
 // off while a pass runs or any batch has a running worker, a handed-over batch not yet idle, or the merge
 // driver with something to merge (keepAwake, a timed
@@ -154,6 +156,7 @@ import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
+import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
@@ -657,6 +660,7 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  reclaimCheck(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
@@ -827,6 +831,19 @@ function spendCheck(standing) {
     : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+}
+
+// The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
+// included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
+// vmmem-reclaim row `on`, or off WSL, it does nothing. A run, or a check that failed, is logged.
+function reclaimCheck(standing) {
+  let line;
+  try {
+    if (!E.wslOrNot()) return;
+    line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'supervisor' });
+  } catch (e) { line = `VMMEM-RECLAIM: failed (supervisor): ${describeCrash(e)}`; }
+  if (!line) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
 }
 
 // A named batch's archive check (batch.mjs): what it says goes in the batch's own log, and an archive in
