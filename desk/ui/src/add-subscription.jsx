@@ -2,11 +2,11 @@
 // subscription is named, written unused (POST /api/subscriptions, which answers its number and key file,
 // or refuses the name in desk's words), and its key file checked every 10 s (GET /api/subscriptions/<n>)
 // until OpenCode accepts the key, when Add <name> enables. A Claude one is signed in from Terminal
-// (useClaudeAdd); a Codex one is added in desk-q, as desk-ui does not add one.
+// (useClaudeAdd); so is a Codex one, once it is named, as its folder holds the name as its label.
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
 import { ClaudeAddActions, ClaudeAddBody, postJson, Refusal, useClaudeAdd } from './subscription-writes.jsx';
-import { Button, Command, useCopy, WriteButton } from './system.jsx';
+import { Button, useCopy, WriteButton } from './system.jsx';
 
 const KEY_CHECK_MS = 10_000;
 const KINDS = [['claude', 'Claude', 'Sign in from a terminal'], ['codex', 'Codex', 'Sign in from a terminal'], ['opencode-go', 'OpenCode Go', 'Save an API key']];
@@ -92,16 +92,23 @@ function KeyState({ check }) {
   );
 }
 
+// The name a Go or Codex subscription is added under.
+function NameField({ id, name, setName, disabled }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label htmlFor={id} className="text-[13px] font-medium">Name</label>
+      <input id={id} type="text" value={name} onChange={(e) => setName(e.target.value)} disabled={disabled} autoComplete="off" spellCheck={false}
+        aria-describedby={`${id}-hint`} className="h-9 rounded-md border border-input bg-background px-2.5 text-[13.5px] disabled:opacity-70" />
+      <span id={`${id}-hint`} className="text-[12.5px] text-muted-fg">Shown until desk reads the account's email.</span>
+    </div>
+  );
+}
+
 // OpenCode Go: its name, then once it is written, where its key goes and what the check found.
 function GoSteps({ name, setName, added, adding, refusal, check }) {
   return (
     <>
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor="add-go-name" className="text-[13px] font-medium">Name</label>
-        <input id="add-go-name" type="text" value={name} onChange={(e) => setName(e.target.value)} disabled={!!added || adding} autoComplete="off" spellCheck={false}
-          aria-describedby="add-go-name-hint" className="h-9 rounded-md border border-input bg-background px-2.5 text-[13.5px] disabled:opacity-70" />
-        <span id="add-go-name-hint" className="text-[12.5px] text-muted-fg">Shown until desk reads the account's email.</span>
-      </div>
+      <NameField id="add-go-name" name={name} setName={setName} disabled={!!added || adding} />
       {refusal && <Refusal title={`Couldn't add ${name}`}>{refusal}</Refusal>}
       {added && (
         <>
@@ -130,6 +137,9 @@ export function AddSubscription({ get, onClose, onAdded }) {
   const [added, setAdded] = useState(null); // { n, name, key_file }, once POST /api/subscriptions wrote it
   // Choosing Claude starts its sign-in, once: choosing another kind after leaves it be.
   const claude = useClaudeAdd(get, undefined, kind === 'claude');
+  // Codex is named first: Continue starts its sign-in, and the kind stays chosen from then.
+  const [codexName, setCodexName] = useState(null);
+  const codex = useClaudeAdd(get, undefined, kind === 'codex' && !!codexName, { tool: 'codex', name: codexName });
   const check = useKeyCheck(get, added);
   const box = useRef(null);
   const opener = useRef(document.activeElement);
@@ -139,7 +149,8 @@ export function AddSubscription({ get, onClose, onAdded }) {
     return () => back?.focus?.();
   }, []);
 
-  const pick = (k) => { if (!added && !adding) setKind(k); };
+  const locked = !!added || adding || !!codexName;
+  const pick = (k) => { if (!locked) setKind(k); };
   const save = async () => {
     if (!name) return;
     setAdding(true);
@@ -166,7 +177,7 @@ export function AddSubscription({ get, onClose, onAdded }) {
             <span id="add-kind" className="text-[13px] font-medium">Kind</span>
             <div role="radiogroup" aria-labelledby="add-kind" className="grid grid-cols-3 gap-2">
               {KINDS.map(([k, t, d]) => (
-                <button key={k} type="button" role="radio" aria-checked={kind === k} disabled={(!!added || adding) && kind !== k} onClick={() => pick(k)}
+                <button key={k} type="button" role="radio" aria-checked={kind === k} disabled={locked && kind !== k} onClick={() => pick(k)}
                   className={`flex flex-col gap-0.5 rounded-lg border px-3 py-2.5 text-left disabled:opacity-50 ${kind === k ? 'border-foreground ring-1 ring-foreground ring-inset' : 'border-border'}`}>
                   <span className="font-semibold">{t}</span><span className="text-[12.5px] text-muted-fg">{d}</span>
                 </button>
@@ -175,17 +186,15 @@ export function AddSubscription({ get, onClose, onAdded }) {
           </div>
           {kind === 'opencode-go' && <GoSteps name={name} setName={setName} added={added} adding={adding} refusal={refusal} check={check} />}
           {kind === 'claude' && <ClaudeAddBody c={claude} />}
-          {kind === 'codex' && (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-xs font-medium">Run this in Terminal, open Usage (6), press a, then 2 for Codex</span>
-              <Command text="desk-q" />
-              <span className="text-[12.5px] text-muted-fg">desk-q makes the new Codex folder and shows the command that signs it in. It's added unused, like any other.</span>
-            </div>
-          )}
+          {kind === 'codex' && <NameField id="add-codex-name" name={name} setName={setName} disabled={!!codexName} />}
+          {kind === 'codex' && codexName && <ClaudeAddBody c={codex} />}
         </div>
         <div className="flex justify-end gap-2 border-t border-border px-5 pt-3 pb-4">
-          <Button variant="outline" onClick={onClose}>{kind === 'opencode-go' && !added ? 'Cancel' : 'Close'}</Button>
+          <Button variant="outline" onClick={onClose}>{(kind === 'opencode-go' && !added) || (kind === 'codex' && !codexName) ? 'Cancel' : 'Close'}</Button>
           {kind === 'claude' && <ClaudeAddActions c={claude} />}
+          {kind === 'codex' && !codexName && <WriteButton variant="primary" disabled={!name} onClick={() => setCodexName(name)}>Continue</WriteButton>}
+          {kind === 'codex' && codexName && codex.state.why === 'open' && <Button variant="outline" onClick={() => setCodexName(null)}>Change name</Button>}
+          {kind === 'codex' && codexName && <ClaudeAddActions c={codex} />}
           {kind === 'opencode-go' && !added && <WriteButton variant="primary" disabled={adding || !name} onClick={save}>{adding ? 'Adding…' : 'Continue'}</WriteButton>}
           {kind === 'opencode-go' && added && <WriteButton variant="primary" disabled={!ready} onClick={() => onAdded(added.name)}>{`Add ${added.name}`}</WriteButton>}
         </div>

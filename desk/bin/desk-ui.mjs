@@ -77,11 +77,12 @@
 //   POST /api/logins {op, tool, name, rule?}       desk-env logins set <tool> <name> <unused|off>,
 //                                 logins default <tool> <name> or logins remove <tool> <name>
 //   POST /api/logins {op: 'add', tool: 'claude'}   opens Terminal on the next login folder's sign-in
-//                                 command (logins.mjs signInParts), through osascript with the command as its
-//                                 one argument: { name, folder, command, then, opened, wait_ms }
+//     or {op: 'add', tool: 'codex', name}         command (logins.mjs signInParts), through osascript with the command as its
+//                                 one argument: { name, folder, command, then, opened, wait_ms }; a Codex
+//                                 folder is made first, holding `name` as its label (desk-q's add)
 //   POST /api/logins {op: 'check', name}           desk-env logins check --json: { state: waiting | signed-in
 //                                 | failed }; signed in, the folder is added as unused (logins pin claude
-//                                 <name> where the file pins accounts, else logins set … unused); failed after
+//                                 <name> where the file pins accounts, else logins set <tool> … unused); failed after
 //                                 ADD_WAIT_MS, on the same account as another login, or with desk's output
 // Every subscription by its number (desk-env subscription list): GET /api/subscriptions is the list
 // --json, each row with its usage (reading, workers, limit), each repo's coding and reviews, and
@@ -1123,7 +1124,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const body = await jsonOnly(req, res, query, ADD_FIELDS);
     if (!body) return;
     const { kind, name } = body;
-    if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), a Codex one in desk-q view 6 (Usage).');
+    if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), and so is a Codex one.');
     if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     let ran;
     try { ran = await deskEnvWrite(path, ['subscription', 'add', kind, name]); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
@@ -1200,7 +1201,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove claude <name> [rule];
-  // {op: 'add', tool: 'claude'} opens Terminal on a new folder's sign-in, and {op: 'check', name} reads
+  // {op: 'add', tool: 'claude'} or {op: 'add', tool: 'codex', name} opens Terminal on a new folder's sign-in, and {op: 'check', name} reads
   // whether it has signed in, adding it as unused once it has.
   async function loginWrite(req, res, path, query) {
     const body = await jsonOnly(req, res, query, LOGIN_FIELDS);
@@ -1217,22 +1218,30 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return runDeskEnv(res, path, ['logins', op, tool, name, ...(op === 'set' ? [rule] : [])]);
   }
 
-  // The sign-in being added, by its folder's name: { dir, folder, at }. One at a time: a new add replaces it.
+  // The sign-in being added, by its folder's name: { tool, dir, folder, at }. One at a time: a new add
+  // replaces it. {tool: 'claude'} names itself by its email; {tool: 'codex', name} takes the name as its
+  // label, as desk-q's add does.
   let adding = null;
   async function addLogin(res, path, { tool, name, rule }) {
-    if (tool !== 'claude') return refuse(res, 400, 'tool', 'Desk adds Claude subscriptions. Add a Codex one in desk-q view 6 (Usage).');
-    if (name !== undefined || rule !== undefined) return refuse(res, 400, 'body', 'Send {op: "add", tool: "claude"} and nothing else: desk names the new folder.');
+    if (tool !== 'claude' && tool !== 'codex') return refuse(res, 400, 'tool', 'Desk adds Claude and Codex subscriptions by signing in. Add an OpenCode Go one with its key.');
+    if (rule !== undefined) return refuse(res, 400, 'body', 'An add takes no rule: it is added unused.');
+    if (tool === 'claude' && name !== undefined) return refuse(res, 400, 'body', 'Send {op: "add", tool: "claude"} and nothing else: desk names the new folder.');
+    if (tool === 'codex' && !(typeof name === 'string' && LOGIN_NAME.test(name))) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
     const L = await import('./logins.mjs');
     let subs;
     try { subs = L.readSubscriptions(E.subscriptionsPath()); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not read this computer's subscriptions; see the server log."); }
     if (subs.errors.length) return refuse(res, 409, 'subscriptions', `desk can't read ${L.tilde(E.subscriptionsPath())}: ${subs.errors.join('; ')} Fix those rows first.`);
-    // The folder desk-q's add would take (desk-q.mjs startAdding), which the sign-in makes.
-    const f = L.nextLoginFolder('claude', subs, L.toolLogins('claude', subs).length);
-    const login = L.login({ tool: 'claude', name: f.name, folder: f.dir, rule: L.STORED_RULES.unused, source: 'found' });
+    // The folder desk-q's add would take (desk-q.mjs startAdding). A Claude sign-in makes its folder;
+    // a Codex one is made now, holding its label.
+    const f = L.nextLoginFolder(tool, subs, L.toolLogins(tool, subs).length);
+    if (tool === 'codex') {
+      try { L.makeLabelledFolder(f.dir, name); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'folder', `Could not make the new folder ${L.tilde(f.dir)}; see the server log.`); }
+    }
+    const login = L.login({ tool, name: f.name, folder: f.dir, rule: L.STORED_RULES.unused, source: 'found' });
     const parts = L.signInParts(login);
     const exit = await signin(parts.shell);
     audit(path, ['osascript', '<sign-in>', login.folder], exit);
-    adding = { name: f.name, dir: f.dir, folder: login.folder, at: clock() };
+    adding = { tool, name: f.name, dir: f.dir, folder: login.folder, at: clock() };
     return send(res, 200, { name: f.name, folder: login.folder, command: parts.shell, then: parts.then, opened: exit === 0, wait_ms: ADD_WAIT_MS });
   }
 
@@ -1254,7 +1263,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       end();
       return send(res, 200, { ...base, state: 'failed', why: 'check', exit: checked.exit, stdout: checked.stdout, stderr: checked.stderr });
     }
-    const l = list.find((x) => x.tool === 'claude' && x.configDir === a.dir);
+    const l = list.find((x) => x.tool === a.tool && x.configDir === a.dir);
     const signedIn = l && (l.state === 'signed in' || (l.state === 'not set up' && l.liveEmail));
     if (!signedIn) {
       if (l?.state === 'error') { end(); return send(res, 200, { ...base, state: 'failed', why: 'error', stderr: l.why ?? '' }); }
@@ -1262,7 +1271,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return send(res, 200, { ...base, state: 'waiting', since: a.at });
     }
     if (l.sameAs) { end(); return send(res, 200, { ...base, state: 'failed', why: 'same', email: l.liveEmail ?? l.email, same_as: l.sameAs }); }
-    const write = l.pinnable ? ['logins', 'pin', 'claude', l.name] : l.rule === 'standby' ? null : ['logins', 'set', 'claude', l.name, 'unused'];
+    const write = l.pinnable ? ['logins', 'pin', a.tool, l.name] : l.rule === 'standby' ? null : ['logins', 'set', a.tool, l.name, 'unused'];
     end();
     const done = { ...base, email: l.liveEmail ?? l.email, plan: l.plan ?? null, ran: write ? ['desk-env', ...write].join(' ') : null };
     if (!write) { feed.changed(); return send(res, 200, { ...done, state: 'signed-in' }); }

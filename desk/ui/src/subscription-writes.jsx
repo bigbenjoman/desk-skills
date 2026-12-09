@@ -250,11 +250,13 @@ export function useRepoPicks(get, shown = true) {
 
 const elapsed = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; };
 
-// A Claude subscription being added: Desk opens Terminal on the next folder's sign-in once, when `start`
-// is first true, then checks every 5 s while `start` holds, until it is signed in (added as unused), the
-// wait runs out, or the sign-in fails. The Add subscription dialog (add-subscription.jsx) uses it.
+// A Claude or Codex subscription being added: Desk opens Terminal on the next folder's sign-in once, when
+// `start` is first true, then checks every 5 s while `start` holds, until it is signed in (added as
+// unused), the wait runs out, or the sign-in fails. `add` is POST /api/logins's add body: { tool: 'claude' },
+// or { tool: 'codex', name } with the name it is labelled. The Add subscription dialog
+// (add-subscription.jsx) uses it.
 //   -> { add, state, open, check, waited, waitMin }
-export function useClaudeAdd(get, now = () => Date.now(), start = true) {
+export function useClaudeAdd(get, now = () => Date.now(), start = true, body = { tool: 'claude' }) {
   const [add, setAdd] = useState(null); // the server's { name, folder, command, then, opened, wait_ms }
   const [state, setState] = useState({ state: 'opening' });
   const [, setTick] = useState(0); // redraws the elapsed time with each check
@@ -262,7 +264,7 @@ export function useClaudeAdd(get, now = () => Date.now(), start = true) {
   const checking = useRef(false);
   const open = async () => {
     setState({ state: 'opening' });
-    const r = await postJson(get, '/api/logins', { op: 'add', tool: 'claude' });
+    const r = await postJson(get, '/api/logins', { op: 'add', ...body });
     if (r.phase !== 'done' && !r.body?.command) { setState({ state: 'failed', why: 'open', message: r.message }); return; }
     setAdd(r.body);
     started.current = now();
@@ -276,9 +278,10 @@ export function useClaudeAdd(get, now = () => Date.now(), start = true) {
     if (r.body?.state) setState(r.body);
     else setState({ state: 'failed', why: 'check', stderr: r.message });
   };
-  // Once per mount, StrictMode's second run of the effect included: each add opens a Terminal.
-  const once = useRef(false);
-  useEffect(() => { if (!start || once.current) return; once.current = true; open(); }, [start]);
+  // Once per mount and add body, StrictMode's second run of the effect included: each add opens a Terminal.
+  const key = JSON.stringify(body);
+  const once = useRef(null);
+  useEffect(() => { if (!start || once.current === key) return; once.current = key; open(); }, [start, key]);
   useEffect(() => {
     if (!start || state.state !== 'waiting') return undefined;
     const t = setInterval(() => { setTick((n) => n + 1); check(); }, CHECK_EVERY_MS);
@@ -294,7 +297,7 @@ export function ClaudeAddBody({ c }) {
     <div className="flex flex-col gap-3.5" data-claude-add={c.state.state}>
       {c.add && (
         <div className="flex flex-col gap-1.5">
-          <span className="text-xs font-medium">{`Run this in Terminal, then type ${c.add.then ?? '/login'} in Claude Code`}</span>
+          <span className="text-xs font-medium">{c.add.then ? `Run this in Terminal, then type ${c.add.then} in Claude Code` : 'Run this in Terminal and sign in'}</span>
           <Command text={c.add.command} />
           <span className="text-[12.5px] text-muted-fg">{c.add.opened ? 'Signing in happens in Terminal. Desk opens it for you.'
             : "Signing in happens in Terminal. Desk couldn't open it, so copy the command into Terminal yourself."}</span>
@@ -348,7 +351,7 @@ function AddState({ state, add, waited, waitMin }) {
     );
   }
   const folder = state.folder ?? add?.folder ?? 'The new folder';
-  const [title, text] = state.why === 'timeout' ? [`No sign-in after ${waitMin} minutes`, `${folder} isn't signed in yet. Run the command again, type /login, then check.`]
+  const [title, text] = state.why === 'timeout' ? [`No sign-in after ${waitMin} minutes`, `${folder} isn't signed in yet. Run the command again${add?.then ? `, type ${add.then}` : ''}, then check.`]
     : state.why === 'same' ? ([`Same account as ${state.same_as}`, `${state.name} is signed in to ${state.email}, which ${state.same_as} already uses. Sign in with a different account.`])
       : state.why === 'open' ? ["Couldn't start adding a subscription", state.message]
         : ["Couldn't add the subscription", strip([state.stderr, state.stdout].filter(Boolean).join('\n')) || `desk-env exited ${state.exit ?? 'with no code'}.`];

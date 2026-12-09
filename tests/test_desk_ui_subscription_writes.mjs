@@ -121,7 +121,9 @@ for (const [name, path, body] of [
   ['a rule Desk does not set', '/api/logins', { op: 'set', tool: 'claude', name: 'work-2', rule: 'fallback' }],
   ['a rule on default', '/api/logins', { op: 'default', tool: 'claude', name: 'work-2', rule: 'off' }],
   ['a check with nothing being added', '/api/logins', { op: 'check', name: 'login-9' }],
-  ['adding a Codex subscription', '/api/logins', { op: 'add', tool: 'codex' }],
+  ['adding a Codex subscription with no name', '/api/logins', { op: 'add', tool: 'codex' }],
+  ['adding a Codex subscription under a name that reads as a path', '/api/logins', { op: 'add', tool: 'codex', name: '../x' }],
+  ['adding an OpenCode Go subscription by signing in', '/api/logins', { op: 'add', tool: 'opencode-go', name: 'work-kimi' }],
   ['adding under a name of its own', '/api/logins', { op: 'add', tool: 'claude', name: '../x' }],
 ]) t(`${name} is 400`, (await post(path, body)).status, 400);
 t('none of them ran a command or opened Terminal', [calls().length - before, opened.length], [0, 0]);
@@ -170,6 +172,19 @@ const err = (await older).json;
 t('AC11 the new folder\'s check erroring fails with desk\'s text, not a wait', [err?.state, err?.why, err?.stderr], ['failed', 'error', 'claude did not answer within 20s']);
 ctl(listing([]));
 t('an older check ending its attempt leaves the add made while it ran', (await post('/api/logins', { op: 'check', name: 'login-2' })).json?.state, 'waiting');
+
+// ---- DS-1286 AC7: a Codex subscription, named, is signed in the same way
+opened.length = 0;
+const cx = await post('/api/logins', { op: 'add', tool: 'codex', name: 'work-codex' });
+const cxDir = join(HOME, '.codex-logins', cx.json?.name ?? 'none');
+t('AC7 adding Codex opens Terminal on its folder\'s codex login', [cx.status, opened], [200, [`CODEX_HOME=~/.codex-logins/${cx.json?.name} codex login`]]);
+t('AC7 and answers with the command to show, and nothing to type after it', [cx.json?.command, cx.json?.then], [`CODEX_HOME=~/.codex-logins/${cx.json?.name} codex login`, null]);
+t('AC7 the folder is made now, holding its name as its label', existsSync(cxDir) ? readFileSync(join(cxDir, 'desk-label'), 'utf8') : null, 'work-codex\n');
+ctl(listing([{ tool: 'claude', name: cx.json?.name, configDir: cxDir, state: 'signed in' }]));
+t('AC7 a Claude row is not taken for the Codex folder', (await post('/api/logins', { op: 'check', name: cx.json?.name })).json?.state, 'waiting');
+ctl(listing([{ tool: 'codex', name: cx.json?.name, configDir: cxDir, state: 'signed in', email: 'ops@studia.example', plan: 'Pro', pinnable: false, sameAs: null }]));
+const cs = await post('/api/logins', { op: 'check', name: cx.json?.name });
+t('AC7 signed in, it is added unused with logins set codex <name> unused', [cs.json?.state, calls().at(-1)], ['signed-in', ['logins', 'set', 'codex', cx.json?.name, 'unused']]);
 
 const audit = readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8');
 t('every command is in the audit log', ['"subscription","set"', '"logins","remove"', '"<sign-in>"', '"logins","pin"'].every((s) => audit.includes(s)), true);

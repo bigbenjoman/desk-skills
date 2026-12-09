@@ -755,7 +755,7 @@ describe('Add subscription', () => {
     expect(s.get).not.toHaveBeenCalledWith('/api/subscriptions/8');
   });
 
-  it('AC7 Claude shows the sign-in command to paste in place of the key steps; Codex shows the command that adds it', async () => {
+  it('AC7 Claude shows the sign-in command to paste in place of the key steps', async () => {
     const s = serveSubs();
     const take = s.get.getMockImplementation();
     s.get.mockImplementation(async (url, init) => (url === '/api/logins'
@@ -767,9 +767,30 @@ describe('Add subscription', () => {
     expect(within(d).getByText('Run this in Terminal, then type /login in Claude Code')).toBeTruthy();
     expect(within(d).queryByText(/Save it on its own/)).toBe(null);
     expect(within(d).queryByRole('textbox', { name: 'Name' })).toBe(null);
+  });
+
+  it('AC7 Codex is named, then shows its sign-in command and waits for it', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    const adds = [];
+    s.get.mockImplementation(async (url, init) => {
+      if (url !== '/api/logins') return take(url, init);
+      const b = JSON.parse(init.body);
+      adds.push(b);
+      if (b.op === 'check') return jsonOf({ name: 'login-2', folder: '~/.codex-logins/login-2', state: 'waiting', since: 0 });
+      return jsonOf({ name: 'login-2', folder: '~/.codex-logins/login-2', command: 'CODEX_HOME=~/.codex-logins/login-2 codex login', then: null, opened: true, wait_ms: 600000 });
+    });
+    const d = await addDialog(s);
     fireEvent.click(within(d).getByRole('radio', { name: /Codex/ }));
-    expect(within(d).getByText('desk-q')).toBeTruthy();
-    expect(within(d).getByText('Run this in Terminal, open Usage (6), press a, then 2 for Codex')).toBeTruthy();
+    expect(adds).toEqual([]);
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work-codex' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    expect(await within(d).findByText('CODEX_HOME=~/.codex-logins/login-2 codex login')).toBeTruthy();
+    expect(within(d).getByText('Run this in Terminal and sign in')).toBeTruthy();
+    expect(within(d).getByText('Waiting for you to sign in…')).toBeTruthy();
+    expect(adds).toEqual([{ op: 'add', tool: 'codex', name: 'work-codex' }]);
     expect(within(d).queryByText(/Save it on its own/)).toBe(null);
+    expect(within(d).queryByText('desk-q')).toBe(null);
+    expect(within(d).getByRole('radio', { name: /Claude/ }).disabled).toBe(true);
   });
 });
