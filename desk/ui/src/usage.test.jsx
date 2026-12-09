@@ -386,6 +386,7 @@ const MODELS = () => [
   { model: 'opencode-go/glm-5', benched: false, current: false },
 ];
 const KEY_FILE = '~/.config/desk/opencode-logins/work-kimi.key';
+const BENCH = 'node ~/.claude/desk/bin/bench.mjs --tasks tasks.json --arm opus --arm go=opencode-go/<model> --max-budget-usd <usd>, then node ~/.claude/desk/bin/bench-report.mjs --tasks tasks.json';
 function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit: 0, stdout: '', stderr: '', was: null }), down = false,
   models = () => jsonOf({ subscription: 6, models: MODELS() }), model = () => ({ exit: 0, stdout: '', stderr: '' }),
   add = () => ({ exit: 0, stdout: '#8 opencode-go work-kimi: added.\n', stderr: '', n: 8, key_file: KEY_FILE }),
@@ -398,9 +399,9 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
       calls.push({ method: 'POST', url, body });
       const out = add(body);
       if (out.exit === 0) rows.push(row(out.n, 'opencode-go', body.name, { account: null }));
-      return jsonOf(out, out.exit === 0 ? 200 : 409);
+      return jsonOf(out, out.error ? 400 : out.exit === 0 ? 200 : 409);
     }
-    if (url === '/api/subscriptions') return jsonOf({ file: '~/.config/desk/subscriptions.md', exists: true, errors: [], subscriptions: rows, repos });
+    if (url === '/api/subscriptions') return jsonOf({ file: '~/.config/desk/subscriptions.md', exists: true, errors: [], subscriptions: rows, repos, bench: BENCH });
     if (/^\/api\/subscriptions\/\d+\/models$/.test(url)) return models(url);
     const one = /^\/api\/subscriptions\/(\d+)$/.exec(url);
     if (one) {
@@ -615,7 +616,7 @@ describe('the Subscriptions tab', () => {
   });
 });
 
-// ---- a Go row's Model select (DS-1286, board E4) ----
+// ---- a Go row's Model select (board E4) ----
 const openModels = async (n = 6, tag = '#6 Go Plus') => {
   fireEvent.click(within(rowOf(n)).getByRole('button', { name: `${tag} model` }));
   return screen.findByRole('menu', { name: `${tag} model` });
@@ -638,7 +639,7 @@ describe("a Go subscription's model", () => {
     expect(items.map((i) => i.disabled)).toEqual([false, false, true, false]);
     expect(items[2].getAttribute('title')).toBe("Not benched, so desk won't run it on tickets.");
     fireEvent.click(items[3]);
-    expect((await screen.findByText(/^To bench a model, run node ~\/\.claude\/desk\/bin\/bench\.mjs/)).textContent).toContain('Once it passes, choose it here.');
+    expect((await screen.findByText(/^To bench a model, run /)).textContent).toBe(`To bench a model, run ${BENCH}. Once it passes, choose it here.`);
   });
 
   it('AC2 a benched model picked shows in the row, and the toast says running workers finish on the old one', async () => {
@@ -650,8 +651,6 @@ describe("a Go subscription's model", () => {
     await vi.waitFor(() => expect(text(rowOf(6).querySelector('[data-model-select]'))).toBe('kimi-k3.2'));
     expect(s.calls).toEqual([{ method: 'PUT', url: '/api/subscriptions/6/model', body: { model: 'opencode-go/kimi-k3.2', kind: 'opencode-go', name: 'opencode-go' } }]);
     expect(screen.getByText('#6 Go Plus now codes with kimi-k3.2. Running workers finish on kimi-k3.1-pro; new workers use kimi-k3.2.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
-    await vi.waitFor(() => expect(s.calls[1]).toEqual({ method: 'PUT', url: '/api/subscriptions/6/model', body: { model: 'opencode-go/kimi-k3.1-pro', kind: 'opencode-go', name: 'opencode-go' } }));
   });
 
   it("a model desk refuses shows its text, and an unreadable list says why", async () => {
@@ -670,7 +669,7 @@ describe("a Go subscription's model", () => {
   });
 });
 
-// ---- Add subscription (DS-1286, board E6) ----
+// ---- Add subscription (board E6) ----
 const addDialog = async (s) => {
   await subsTab(s);
   await screen.findByRole('heading', { name: 'Subscriptions' });
@@ -742,14 +741,17 @@ describe('Add subscription', () => {
   });
 
   it('a name desk refuses shows its text, and nothing is checked', async () => {
-    const s = serveSubs({ add: () => ({ exit: 1, stdout: '', stderr: 'subscription: work-kimi is already a subscription\n' }) });
+    const s = serveSubs({ add: (b) => (b.name === 'work kimi' ? { error: { code: 'name', message: 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.' } }
+      : { exit: 1, stdout: '', stderr: 'subscription: work-kimi is already a subscription\n' }) });
     const d = await addDialog(s);
     fireEvent.click(within(d).getByRole('radio', { name: /OpenCode Go/ }));
-    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work kimi' } });
     expect(within(d).getByRole('button', { name: 'Continue' }).disabled).toBe(true);
+    fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work kimi' } });
+    fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
+    expect((await within(d).findByRole('alert')).textContent).toBe("Couldn't add work kiminame is letters, digits, dots, dashes and underscores, starting with a letter or digit.");
     fireEvent.change(within(d).getByRole('textbox', { name: 'Name' }), { target: { value: 'work-kimi' } });
     fireEvent.click(within(d).getByRole('button', { name: 'Continue' }));
-    expect((await within(d).findByRole('alert')).textContent).toContain('work-kimi is already a subscription');
+    await vi.waitFor(() => expect(within(d).getByRole('alert').textContent).toContain('work-kimi is already a subscription'));
     expect(s.get).not.toHaveBeenCalledWith('/api/subscriptions/8');
   });
 

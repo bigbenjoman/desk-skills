@@ -84,7 +84,8 @@
 //                                 <name> where the file pins accounts, else logins set … unused); failed after
 //                                 ADD_WAIT_MS, on the same account as another login, or with desk's output
 // Every subscription by its number (desk-env subscription list): GET /api/subscriptions is the list
-// --json, each row with its usage (reading, workers, limit) and each repo's coding and reviews;
+// --json, each row with its usage (reading, workers, limit), each repo's coding and reviews, and
+// `bench`, the run that benches a Go model (desk-q-model benchCommand);
 // GET /api/subscriptions/<n> is one row, an OpenCode Go one with `key` ({state, label}: checkGoKey's
 // state, and waiting for key, ready, key refused or key not checked) and `key_file`; GET
 // /api/subscriptions/<n>/models is desk-env subscription models <n> --json. A read desk-env refuses is 409
@@ -240,7 +241,7 @@ import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
 import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
-import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
+import { claudeAccount, goKeysFolder, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
 import { SUPPLIERS } from './costs.mjs';
@@ -1058,7 +1059,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
       ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
     const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));
-    return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos }, goSubs, checks };
+    return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos, bench: Q.benchCommand() }, goSubs, checks };
   }
   // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).
   const deskRefusal = (ran) => (SUB_STATUS[ran.exit] === 409 ? [409, 'subscription', (ran.stderr || ran.stdout).trim()]
@@ -1116,8 +1117,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // POST /api/subscriptions {kind: 'opencode-go', name}: desk-env subscription add opencode-go <name>. The
-  // answer adds its number and the key file its key goes in. A Claude subscription is added through
-  // POST /api/logins.
+  // answer adds its number and the key file its key goes in, whose folder is made here, open to you only,
+  // as desk-q's add makes it (desk-q.mjs startGo). A Claude subscription is added through POST /api/logins.
   async function addSubscription(req, res, path, query) {
     const body = await jsonOnly(req, res, query, ADD_FIELDS);
     if (!body) return;
@@ -1128,6 +1129,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     try { ran = await deskEnvWrite(path, ['subscription', 'add', kind, name]); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
     let more = {};
     if (ran.exit === 0) {
+      try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch (e) { console.error(`desk-ui: add: ${e.message}`); }
       const s = (await import('./go-usage.mjs')).goSubscriptions().find((x) => x.name === name);
       more = { n: s?.n ?? null, key_file: s ? tilde(s.dir) : null };
     }

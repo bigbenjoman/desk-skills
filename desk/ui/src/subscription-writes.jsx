@@ -37,11 +37,11 @@ function Ran({ command, refused = false }) {
   return <div className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={command} data-ran="">{`Ran: ${command}${refused ? ' · refused' : ''}`}</div>;
 }
 
-function Refusal({ title, children }) {
+export function Refusal({ title, children }) {
   return (
     <div role="alert" className="flex items-start gap-2 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px] leading-[19px]">
       <span className="mt-px text-fail"><Icon name="circle-x" size={14} /></span>
-      <div className="flex min-w-0 flex-col gap-0.5"><b className="font-semibold">{title}</b><span className="break-words whitespace-pre-wrap">{children}</span></div>
+      <div className="flex min-w-0 flex-col gap-0.5"><b className="font-semibold">{title}</b>{children && <span className="break-words whitespace-pre-wrap">{children}</span>}</div>
     </div>
   );
 }
@@ -252,8 +252,8 @@ const elapsed = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return s
 
 // A Claude subscription being added: Desk opens Terminal on the next folder's sign-in once, when `start`
 // is first true, then checks every 5 s while `start` holds, until it is signed in (added as unused), the
-// wait runs out, or the sign-in fails. The Add subscription sheet and the Subscriptions tab's dialog both
-// use it.   -> { add, state, open, check, waited, waitMin }
+// wait runs out, or the sign-in fails. The Add subscription dialog (add-subscription.jsx) uses it.
+//   -> { add, state, open, check, waited, waitMin }
 export function useClaudeAdd(get, now = () => Date.now(), start = true) {
   const [add, setAdd] = useState(null); // the server's { name, folder, command, then, opened, wait_ms }
   const [state, setState] = useState({ state: 'opening' });
@@ -291,7 +291,7 @@ export function useClaudeAdd(get, now = () => Date.now(), start = true) {
 // useClaudeAdd's command to run and where the sign-in has got to.
 export function ClaudeAddBody({ c }) {
   return (
-    <>
+    <div className="flex flex-col gap-3.5" data-claude-add={c.state.state}>
       {c.add && (
         <div className="flex flex-col gap-1.5">
           <span className="text-xs font-medium">{`Run this in Terminal, then type ${c.add.then ?? '/login'} in Claude Code`}</span>
@@ -301,7 +301,7 @@ export function ClaudeAddBody({ c }) {
         </div>
       )}
       <AddState state={c.state} add={c.add} waited={c.waited} waitMin={c.waitMin} />
-    </>
+    </div>
   );
 }
 
@@ -310,27 +310,6 @@ export function ClaudeAddActions({ c }) {
   if (c.state.state === 'waiting') return <WriteButton variant="primary" onClick={c.check}>Check now</WriteButton>;
   if (c.state.state === 'failed') return <WriteButton variant="primary" onClick={c.open}>Start again</WriteButton>;
   return null;
-}
-
-// The Add subscription sheet: a Claude subscription signed in from Terminal (useClaudeAdd).
-export function AddSheet({ get, onClose, now = () => Date.now() }) {
-  const c = useClaudeAdd(get, now);
-  const box = useRef(null);
-  useEffect(() => { box.current?.focus(); }, []);
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-overlay" onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') onClose(); }}
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div ref={box} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="add-sub-title" data-add-sheet={c.state.state}
-        className="flex w-[560px] flex-col gap-3.5 rounded-[10px] border border-border bg-popover px-6 pt-5.5 pb-5 text-foreground shadow-lg outline-none">
-        <h2 id="add-sub-title" className="text-[17px] font-semibold tracking-tight">Add a subscription</h2>
-        <ClaudeAddBody c={c} />
-        <div className="flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>Close</Button>
-          <ClaudeAddActions c={c} />
-        </div>
-      </div>
-    </div>
-  );
 }
 
 function AddState({ state, add, waited, waitMin }) {

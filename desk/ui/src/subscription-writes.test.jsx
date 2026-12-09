@@ -223,12 +223,16 @@ describe('a subscription card', () => {
 
 describe('adding a subscription', () => {
   const ADD = { name: 'login-4', folder: '~/.claude-logins/login-4', command: 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-4 claude', then: '/login', opened: true, wait_ms: 600000 };
+  // The Add subscription dialog with Claude chosen: its sign-in's state is the body's data-claude-add.
   const open = async (s) => {
     draw(subscriptions(), s);
     fireEvent.click(screen.getByRole('button', { name: 'Add subscription' }));
+    const d = screen.getByRole('dialog', { name: 'Add a subscription' });
+    fireEvent.click(within(d).getByRole('radio', { name: /Claude/ }));
     await flush();
-    return screen.getByRole('dialog', { name: 'Add a subscription' });
+    return d;
   };
+  const stateOf = (d) => d.querySelector('[data-claude-add]').dataset.claudeAdd;
 
   it('AC8 the sheet shows the sign-in command and that Desk opens Terminal for it, which the server did', async () => {
     const s = server((url, b) => (b?.op === 'add' ? ok('', ADD) : null));
@@ -242,13 +246,13 @@ describe('adding a subscription', () => {
   it('AC9 while the sign-in runs, the sheet waits and checks', async () => {
     const s = server((url, b) => (b?.op === 'add' ? ok('', ADD) : b?.op === 'check' ? json({ name: 'login-4', folder: ADD.folder, state: 'waiting', since: NOW }) : null));
     const sheet = await open(s);
-    expect(sheet.dataset.addSheet).toBe('waiting');
+    expect(stateOf(sheet)).toBe('waiting');
     expect(sheet.textContent).toContain('Waiting for you to sign in…');
     expect(sheet.textContent).toContain('Checking every 5 s · 0s so far · stops after 10 min');
     fireEvent.click(within(sheet).getByRole('button', { name: 'Check now' }));
     await flush();
     expect(s.calls.at(-1)).toEqual(['/api/logins', { op: 'check', name: 'login-4' }]);
-    expect(sheet.dataset.addSheet).toBe('waiting');
+    expect(stateOf(sheet)).toBe('waiting');
   });
 
   it('AC10 once signed in, the sheet says so and the new subscription shows as Unused from the stream', async () => {
@@ -257,7 +261,7 @@ describe('adding a subscription', () => {
     const sheet = await open(s);
     fireEvent.click(within(sheet).getByRole('button', { name: 'Check now' }));
     await flush();
-    expect(sheet.dataset.addSheet).toBe('signed-in');
+    expect(stateOf(sheet)).toBe('signed-in');
     expect(sheet.textContent).toContain('Signed in');
     expect(sheet.textContent).toContain('new@studia.example');
     expect(sheet.textContent).toContain("It's added as unused: nothing runs on it until you make it the default or pin a repo to it.");
@@ -276,7 +280,7 @@ describe('adding a subscription', () => {
     const sheet = await open(s);
     fireEvent.click(within(sheet).getByRole('button', { name: 'Check now' }));
     await flush();
-    expect(sheet.dataset.addSheet).toBe('failed');
+    expect(stateOf(sheet)).toBe('failed');
     expect(within(sheet).getByRole('alert').textContent).toBe("No sign-in after 10 minutes~/.claude-logins/login-4 isn't signed in yet. Run the command again, type /login, then check.");
   });
 
@@ -289,12 +293,15 @@ describe('adding a subscription', () => {
     expect(within(sheet).getByRole('alert').textContent).toBe(`Couldn't add the subscription${out.trim()}`);
   });
 
-  it('the menu\'s Add subscription… opens the sheet', async () => {
+  it('the menu\'s Add subscription… opens the dialog, whose Claude starts a sign-in', async () => {
     const s = server((url, b) => (b?.op === 'add' ? ok('', ADD) : null));
     draw(subscriptions(), s);
     fireEvent.change(menu('studia-web'), { target: { value: 'add' } });
     await flush();
-    expect(screen.getByRole('dialog', { name: 'Add a subscription' })).toBeTruthy();
+    const d = screen.getByRole('dialog', { name: 'Add a subscription' });
+    expect(s.calls).toEqual([]);
+    fireEvent.click(within(d).getByRole('radio', { name: /Claude/ }));
+    await flush();
     expect(s.calls).toEqual([['/api/logins', { op: 'add', tool: 'claude' }]]);
   });
 });

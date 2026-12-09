@@ -127,8 +127,6 @@ const roleLine = (rows, role) => rows.find((x) => x[role] === 'default');
 
 const GO = 'opencode-go';
 const shortModel = (m) => String(m).replace(/^opencode-go\//, '');
-// The bench run Bench a model… gives, as desk-q's does (desk-q-model.mjs benchCommand).
-const BENCH_COMMAND = 'node ~/.claude/desk/bin/bench.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json --arm opus --arm go=opencode-go/<model> --max-budget-usd <usd>';
 
 // A Go row's Model cell (board E4): a select of the models OpenCode offers its account, read from
 // GET /api/subscriptions/<n>/models each time it opens. A benched one can be chosen; one not benched is
@@ -312,19 +310,16 @@ export function SubscriptionsTab({ get, snapshot, now }) {
     say({ text: `${nameOfRepo(repo)} ${role === 'coding' ? 'codes' : 'is reviewed'} on ${to === 'default' ? 'the default again' : tagOf(to)}.` });
   };
   // Go subscription `s` codes with `model` from new work on: workers running finish on the one they began
-  // with. Undo puts the model before back.
-  const choose = async (s, model, undoing = false) => {
+  // with.
+  const choose = async (s, model) => {
     const r = await postJson(get, `/api/subscriptions/${s.n}/model`, { model, ...who(s) }, 'PUT');
     reload();
     if (r.phase !== 'done') { say({ failed: true, text: `Couldn't change ${tagOf(s)}'s model: ${r.message}` }); return; }
-    if (undoing) { say({ text: `${tagOf(s)} codes with ${shortModel(model)} again.` }); return; }
     const was = s.model;
-    say({
-      text: `${tagOf(s)} now codes with ${shortModel(model)}. ${was ? `Running workers finish on ${shortModel(was)}; new workers use ${shortModel(model)}.` : `New workers use ${shortModel(model)}.`}`,
-      onUndo: was && (() => { setToast(null); choose(s, was, true); }),
-    });
+    say({ text: `${tagOf(s)} now codes with ${shortModel(model)}. ${was ? `Running workers finish on ${shortModel(was)}; new workers use ${shortModel(model)}.` : `New workers use ${shortModel(model)}.`}` });
   };
-  const bench = () => say({ text: `To bench a model, run ${BENCH_COMMAND}. Once it passes, choose it here.` });
+  // The bench run and its report, as the server gives them (desk-q-model.mjs benchCommand).
+  const bench = () => say({ text: `To bench a model, run ${read.bench}. Once it passes, choose it here.` });
   const closeAdd = () => { setAdding(false); reload(); };
   const added = (name) => { closeAdd(); say({ text: `${name} is added, unused for coding and reviews.` }); };
 

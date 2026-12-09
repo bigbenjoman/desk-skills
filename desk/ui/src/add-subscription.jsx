@@ -1,16 +1,14 @@
-// The Subscriptions tab's Add subscription dialog (board E6): its kind, then how it is added. An OpenCode
-// Go subscription is named, written unused (POST /api/subscriptions, which answers its number and key
-// file), and its key file checked every 10 s (GET /api/subscriptions/<n>) until OpenCode accepts the key,
-// when Add <name> enables. A Claude one is signed in from Terminal (useClaudeAdd); a Codex one is added
-// in desk-q, as desk-ui does not add one.
+// Usage & costs' Add subscription dialog (board E6): its kind, then how it is added. An OpenCode Go
+// subscription is named, written unused (POST /api/subscriptions, which answers its number and key file,
+// or refuses the name in desk's words), and its key file checked every 10 s (GET /api/subscriptions/<n>)
+// until OpenCode accepts the key, when Add <name> enables. A Claude one is signed in from Terminal
+// (useClaudeAdd); a Codex one is added in desk-q, as desk-ui does not add one.
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
-import { ClaudeAddActions, ClaudeAddBody, postJson, useClaudeAdd } from './subscription-writes.jsx';
+import { ClaudeAddActions, ClaudeAddBody, postJson, Refusal, useClaudeAdd } from './subscription-writes.jsx';
 import { Button, Command, useCopy, WriteButton } from './system.jsx';
 
-export const KEY_CHECK_MS = 10_000;
-// desk-ui.mjs GO_NAME: what desk-env takes as an OpenCode Go subscription's name.
-const GO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const KEY_CHECK_MS = 10_000;
 const KINDS = [['claude', 'Claude', 'Sign in from a terminal'], ['codex', 'Codex', 'Sign in from a terminal'], ['opencode-go', 'OpenCode Go', 'Save an API key']];
 // A wall-clock time with its seconds, as "last checked" says it.
 const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
@@ -44,15 +42,6 @@ function useKeyCheck(get, sub) {
     return () => { live = false; clearInterval(t); };
   }, [get, sub]);
   return check;
-}
-
-function Refusal({ title, children }) {
-  return (
-    <div role="alert" className="flex items-start gap-2 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px] leading-[19px]">
-      <span className="mt-px text-fail"><Icon name="circle-x" size={14} /></span>
-      <div className="flex min-w-0 flex-col gap-0.5"><b className="font-semibold">{title}</b>{children && <span className="break-words whitespace-pre-wrap">{children}</span>}</div>
-    </div>
-  );
 }
 
 function Step({ n, children }) {
@@ -105,16 +94,13 @@ function KeyState({ check }) {
 
 // OpenCode Go: its name, then once it is written, where its key goes and what the check found.
 function GoSteps({ name, setName, added, adding, refusal, check }) {
-  const bad = name && !GO_NAME.test(name);
   return (
     <>
       <div className="flex flex-col gap-1.5">
         <label htmlFor="add-go-name" className="text-[13px] font-medium">Name</label>
         <input id="add-go-name" type="text" value={name} onChange={(e) => setName(e.target.value)} disabled={!!added || adding} autoComplete="off" spellCheck={false}
-          aria-invalid={bad || undefined} aria-describedby="add-go-name-hint" className="h-9 rounded-md border border-input bg-background px-2.5 text-[13.5px] disabled:opacity-70" />
-        <span id="add-go-name-hint" className={`text-[12.5px] ${bad ? 'text-fail' : 'text-muted-fg'}`}>
-          {bad ? 'Use letters, digits, dots, dashes and underscores, starting with a letter or digit.' : "Shown until desk reads the account's email."}
-        </span>
+          aria-describedby="add-go-name-hint" className="h-9 rounded-md border border-input bg-background px-2.5 text-[13.5px] disabled:opacity-70" />
+        <span id="add-go-name-hint" className="text-[12.5px] text-muted-fg">Shown until desk reads the account's email.</span>
       </div>
       {refusal && <Refusal title={`Couldn't add ${name}`}>{refusal}</Refusal>}
       {added && (
@@ -155,7 +141,7 @@ export function AddSubscription({ get, onClose, onAdded }) {
 
   const pick = (k) => { if (!added && !adding) setKind(k); };
   const save = async () => {
-    if (!GO_NAME.test(name)) return;
+    if (!name) return;
     setAdding(true);
     setRefusal(null);
     const r = await postJson(get, '/api/subscriptions', { kind: 'opencode-go', name });
@@ -200,7 +186,7 @@ export function AddSubscription({ get, onClose, onAdded }) {
         <div className="flex justify-end gap-2 border-t border-border px-5 pt-3 pb-4">
           <Button variant="outline" onClick={onClose}>{kind === 'opencode-go' && !added ? 'Cancel' : 'Close'}</Button>
           {kind === 'claude' && <ClaudeAddActions c={claude} />}
-          {kind === 'opencode-go' && !added && <WriteButton variant="primary" disabled={adding || !GO_NAME.test(name)} onClick={save}>{adding ? 'Adding…' : 'Continue'}</WriteButton>}
+          {kind === 'opencode-go' && !added && <WriteButton variant="primary" disabled={adding || !name} onClick={save}>{adding ? 'Adding…' : 'Continue'}</WriteButton>}
           {kind === 'opencode-go' && added && <WriteButton variant="primary" disabled={!ready} onClick={() => onAdded(added.name)}>{`Add ${added.name}`}</WriteButton>}
         </div>
       </div>
