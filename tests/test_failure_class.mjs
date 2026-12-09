@@ -326,16 +326,25 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('#1327 before the driver\'s reruns are spent, so no rerun replays the red merge', fixCall(bare, pr([ok('tests'), red('Lint')]), up({ cooledDown: false, reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
   const outage = new Map([['Lint', { line: 'x', text: 'x', prs: [700, 702], runnable: true }]]);
   t('#1327 and before an outage hold that names it', fixCall(bare, pr([ok('tests'), red('Lint')]), up({ outage, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
-  // DS-1206 AC1: a held check that passes on the base is the PR's own, and gets its fix try at that head.
+  // DS-1206 AC1: a held check that passes on the base is released. DS-1514 AC2: where §3 pr-update-branch
+  // lets the pass, its branch is updated from the repaired base (a re-run replays the red merge); where it
+  // does not, it is the PR's own and gets its fix try at that head.
   const own = fixCall(tk, pr([ok('tests'), red('Lint')]), up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }));
-  t('DS-1206 AC1 a held check that has passed on the base since: a fix try at the same head, with no branch update', `${own?.call} ${own?.fix?.head === HEAD} ${JSON.stringify(own?.base_red?.cleared)}`, 'requeue true ["Lint"]');
-  t('DS-1206 AC1 so is one held as red on the base\'s latest run', fixCall(lateTk, pr([ok('tests'), red('Size')]), up({ baseRead: read({ Size: 'pass' }, { Size: 'pass' }) }))?.call, 'requeue');
-  t('DS-1206 AC1 and it waits for no rerun of that check', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
-  t('DS-1206 AC1 a draft held on it gets the try too', draftChecksFix(tk, { pr: 701, head: HEAD, failing: [red('Lint')] }, up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  t('DS-1514 AC2 a held check that has passed on the base since: its branch is updated from the base, with no fix try', `${own?.call} ${JSON.stringify(own?.checks)} ${own?.fix}`, 'refresh ["Lint"] undefined');
+  const ownNoUpdate = fixCall(tk, pr([ok('tests'), red('Lint')]), ctx({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }));
+  t('DS-1206 AC1 with no branch update allowed: a fix try at the same head', `${ownNoUpdate?.call} ${ownNoUpdate?.fix?.head === HEAD} ${JSON.stringify(ownNoUpdate?.base_red?.cleared)}`, 'requeue true ["Lint"]');
+  t('DS-1514 AC2 so is one held as red on the base\'s latest run', fixCall(lateTk, pr([ok('tests'), red('Size')]), up({ baseRead: read({ Size: 'pass' }, { Size: 'pass' }) }))?.call, 'refresh');
+  t('DS-1206 AC1 which with no update allowed gets its fix try', fixCall(lateTk, pr([ok('tests'), red('Size')]), ctx({ baseRead: read({ Size: 'pass' }, { Size: 'pass' }) }))?.call, 'requeue');
+  t('DS-1514 AC2 and it waits for no rerun of that check', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
+  t('DS-1206 AC1 nor with no update allowed', fixCall(tk, pr([ok('tests'), red('Lint')]), ctx({ reruns: () => 0, baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
+  t('DS-1514 AC2 a draft held on it is updated too', draftChecksFix(tk, { pr: 701, head: HEAD, failing: [red('Lint')] }, up({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'refresh');
+  t('DS-1514 AC2 and so is one the release step already cleared', staleCall({ key: 'T-1', base_red: { class: 'base red', head: HEAD, merge_base: MB, checks: [], cleared: ['Lint'] } }, HEAD, ['Lint'], read({ Lint: 'fail' }, { Lint: 'fail' }), { base: 'main' })?.call, 'refresh');
+  t('DS-1514 AC2 once per head: a released check updated at this head already is not updated again', staleCall({ key: 'T-1', base_red: { head: HEAD, checks: [], cleared: ['Lint'] }, base_refresh: { head: HEAD, at: '2026-11-01T00:00:00Z', ok: true } }, HEAD, ['Lint'], read({}, {}), { base: 'main' }), null);
+  t('DS-1206 AC1 a draft held on it gets the try where no update is allowed', draftChecksFix(tk, { pr: 701, head: HEAD, failing: [red('Lint')] }, ctx({ baseRead: read({ Lint: 'fail' }, { Lint: 'pass' }) }))?.call, 'requeue');
   const classRerun = { perm: 'yes', changed: ['src/a.ts'], reruns: () => 0, rerunsOk: () => 0 };
-  const draftOf = (t0) => draftChecksFix(t0, { pr: 701, head: HEAD, failing: [red('Lint')], checks: [red('Lint')] }, up({ classRerun, baseRead: read({ Lint: 'pass' }, { Lint: 'pass' }) }))?.call;
+  const draftOf = (t0) => draftChecksFix(t0, { pr: 701, head: HEAD, failing: [red('Lint')], checks: [red('Lint')] }, ctx({ classRerun, baseRead: read({ Lint: 'pass' }, { Lint: 'pass' }) }))?.call;
   t('DS-1206 AC1 nor is a released draft check re-run first, as one never held would be', `${draftOf(tk)} ${draftOf(bare)}`, 'requeue rerun');
-  const beside = (reruns) => fixCall(tk, pr([ok('tests'), red('Lint'), red('Size')]), up({ cooledDown: false, reruns, baseRead: read({ Lint: 'fail', Size: 'pass' }, { Lint: 'pass', Size: 'pass' }) }))?.call ?? null;
+  const beside = (reruns) => fixCall(tk, pr([ok('tests'), red('Lint'), red('Size')]), ctx({ cooledDown: false, reruns, baseRead: read({ Lint: 'fail', Size: 'pass' }, { Lint: 'pass', Size: 'pass' }) }))?.call ?? null;
   t('DS-1206 AC1 beside a released check no rerun or cooldown is waited on, so a spent one cannot strand the PR', beside((n) => (n === 'Lint' ? 2 : 0)), 'requeue');
   t('DS-1206 AC1 a check still red on the base releases nothing, so its hold stands while reruns cool', fixCall(tk, pr([ok('tests'), red('Lint')]), up({ cooledDown: false, baseRead: read({ Lint: 'fail' }, { Lint: 'fail' }) })), null);
   const record = { class: 'base red', head: HEAD, merge_base: MB, checks: ['Lint', 'Size'], cleared: [], latest: ['Size'], since: '2026-11-23T10:00:00Z', held: true };
@@ -390,7 +399,8 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1215 a commit with no completed run is passed over, not read as a break', skipped.repairedOnBase('verify'), REPAIR);
   const unread = reads({ [TIP]: 'success', [MB]: 'success' });
   t('DS-1215 a run that cannot be read: unknown, so nothing is updated on it', unread.repairedOnBase('verify'), null);
-  t('DS-1215 a check its base red hold names at this head goes the hold\'s way, not this one', staleCall({ key: 'T-1', base_red: { head: HEAD, checks: ['verify'], cleared: [] } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
+  t('DS-1215 a check its base red hold names at this head goes the hold\'s way, not this one', staleCall({ key: 'T-1', base_red: { head: HEAD, checks: ['verify'], cleared: [] } }, HEAD, ['verify'], stillRed, { base: 'main' }), null);
+  t('DS-1514 AC2 and once the base passes it, the hold\'s way is the update', staleCall({ key: 'T-1', base_red: { head: HEAD, checks: ['verify'], cleared: [] } }, HEAD, ['verify'], repaired, { base: 'main' })?.call, 'refresh');
   const before = { key: 'T-1', base_refresh: { head: 'c'.repeat(40), at: '2026-11-01T00:00:00Z', ok: true, checks: ['verify'] } };
   t('DS-1215 P0 updated from the base for this check at an earlier head, red again on it after a base flake: no second update', staleCall(before, HEAD, ['verify'], repaired, { base: 'main' }), null);
   t('DS-1215 P0 so it goes its usual way, a fix try, not update after update', fixCall(before, pr([ok('tests'), red('verify')]), up({ baseRead: repaired }))?.call, 'requeue');
@@ -398,6 +408,45 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1215 P0 an earlier update that was refused leaves it its update', JSON.stringify(staleCall({ ...before, base_refresh: { ...before.base_refresh, ok: false } }, HEAD, ['verify'], repaired, { base: 'main' })?.checks), '["verify"]');
   t('DS-1215 P0 red at its merge base as before, an earlier update does not stop that reading', JSON.stringify(staleCall(before, HEAD, ['verify'], read({ verify: 'fail' }, { verify: 'pass' }), { base: 'main' })?.checks), '["verify"]');
   t('DS-1215 once per head: updated at this head already and past the wait, the usual way',staleCall({ key: 'T-1', base_refresh: { head: HEAD, at: '2026-11-01T00:00:00Z', ok: true } }, HEAD, ['verify'], repaired, { base: 'main' }), null);
+}
+
+// DS-1514: while the base is red, a PR's checks that test the base under another workflow's name (a called
+// workflow's jobs, `base tests / tests` for tests.yml's `tests`, which the base runs under its own name) fail
+// with it. They are read against the base's run of that job: classed BASE RED and held, with nothing for the
+// person, and once the base is repaired the PR is updated from it. This is the recurrence check (AC4).
+{
+  const up = (o = {}) => ctx({ refreshBase: true, ...o });
+  const R = 'acme/widgets', BROKE = 'f'.repeat(40), TIP = 'd'.repeat(40), FIX = 'e'.repeat(40);
+  const runs = (c) => JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []);
+  // main, newest first, over the PR's merge base (green): the base runs `tests` and `plan`, never `base tests / …`.
+  const reads = (line, states) => {
+    const parents = [...line.slice(1), MB];
+    const answers = {
+      [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: line[0] }, merge_base_commit: { sha: MB } }),
+      [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
+    };
+    for (const sha of [...line, MB]) {
+      for (const job of ['tests', 'plan']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${job}&filter=latest&per_page=100`] = runs(states[sha]);
+      for (const job of ['base tests / tests', 'base tests / plan']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(job)}&filter=latest&per_page=100`] = runs(null);
+    }
+    return makeBaseReads({ gh: (args) => (args[1] in answers ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }), repo: R, branch: 'main' }).forHead(HEAD);
+  };
+  const failing = [red('tests'), red('base tests / plan'), red('base tests / tests')];
+  const redBase = reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' });
+  t('DS-1514 AC1 a called job the base never runs by its name is read as the job it calls', `${redBase.atMergeBase('base tests / tests')} ${redBase.latestOnBase('base tests / tests')} ${redBase.latestOnBase('base tests / plan')}`, 'pass fail fail');
+  const held = fixCall({ key: 'T-1' }, pr(failing), up({ baseRead: redBase }));
+  t('DS-1514 AC1 a PR failing the base\'s base-testing jobs while the base is red is classed BASE RED and held, with no fix try', `${held?.call} ${held?.class} ${JSON.stringify(held?.base_red?.checks)}`, 'held base red ["tests","base tests / plan","base tests / tests"]');
+  const draft = draftChecksFix({ key: 'T-1' }, { pr: 701, head: HEAD, failing }, up({ baseRead: redBase }));
+  t('DS-1514 AC1 a draft the same', `${draft?.call} ${JSON.stringify(draft?.base_red?.checks)}`, 'held ["tests","base tests / plan","base tests / tests"]');
+  const tk1514 = { key: 'T-1', base_red: { ...held.base_red, since: '2026-12-09T20:50:00Z', held: true } };
+  t('DS-1514 AC1 still red on the base: it stays held', fixCall(tk1514, pr(failing), up({ baseRead: reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' }) }))?.call, 'held');
+  const repaired = reads([FIX, TIP, BROKE], { [FIX]: 'success', [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' });
+  const after = fixCall(tk1514, pr(failing), up({ baseRead: repaired }));
+  t('DS-1514 AC2/AC4 once the base is repaired, the held PR is updated from it, with no fix try and no rerun', `${after?.call} ${JSON.stringify(after?.checks)}`, 'refresh ["tests","base tests / plan","base tests / tests"]');
+  t('DS-1514 AC2 and a held draft too', draftChecksFix(tk1514, { pr: 701, head: HEAD, failing }, up({ baseRead: repaired }))?.call, 'refresh');
+  t('DS-1514 AC2 the merge driver reads it the same way (stale-base.mjs staleCall)', staleCall(tk1514, HEAD, failing.map((f) => f.name), repaired, { base: 'main' })?.call, 'refresh');
+  const greenBase = reads([TIP], { [TIP]: 'success', [MB]: 'success' });
+  t('DS-1514 a base-testing job red on a green base is the PR\'s own, a fix try as before', fixCall({ key: 'T-1' }, pr([ok('tests'), red('base tests / tests')]), up({ baseRead: greenBase }))?.call, 'requeue');
 }
 
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.

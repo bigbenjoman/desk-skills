@@ -204,12 +204,16 @@ const releasedIn = (t, head, split) => {
 // check): once one has, a red check is the PR's own, or the base's latest red, and goes its usual way, so a
 // base that flakes, on one check or on several in turn, cannot hold its fix try off with update after
 // update. A check its base red hold names
-// at this head is never one: once it passes on the base it is the PR's own and goes to a fix try at that
-// head. read: failure-class.mjs baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
+// at this head goes by the hold: while held it is not one, and once the hold releases it (it has passed on
+// the base since, as failure-class.mjs releasedHold reads it) it is, so a PR held behind the base's repair is updated
+// from the repaired base rather than re-run on the red one or given a fix try (DS-1514).
+// read: failure-class.mjs baseSplit's reads, with repairedOnBase(name) -> sha | null beside them.
 export function staleChecks(t, head, names, read) {
   const held = baseHeldAt(t, head);
+  const at = head && t?.base_red?.head === head ? t.base_red : null;
+  const released = (n) => (at?.cleared ?? []).includes(n) || (!!at?.checks?.includes(n) && read.latestOnBase(n, { held: true }) === 'pass');
   const updated = t?.base_refresh?.ok === true;
-  return names.filter((n) => !held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || (!updated && !!read.repairedOnBase?.(n))));
+  return names.filter((n) => released(n) || (!held.has(n) && ((read.atMergeBase(n) === 'fail' && read.latestOnBase(n) === 'pass') || (!updated && !!read.repairedOnBase?.(n)))));
 }
 // A PR red on a check that was red on the base where it branched (staleChecks) and has passed on the base
 // since is red on the base it was built on, not on its own change: a re-run replays the same merge commit

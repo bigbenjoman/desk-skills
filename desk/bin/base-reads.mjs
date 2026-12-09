@@ -64,6 +64,19 @@ const pickRuns = (j, now = Date.now()) => {
   return { runs, final: allCompleted(runs) && !redOrCancelled(runs) && settled };
 };
 
+// The job a check runs where another workflow calls the workflow it is in: GitHub names a called
+// workflow's job `<caller job> / <job>` (base-tests.yml's `base tests / tests` and `base tests / plan` are
+// tests.yml's `tests` and `plan`), and the base runs that job under its own name. Null for any other check.
+export const calledJob = (name) => {
+  const s = String(name ?? ''), i = s.lastIndexOf(' / ');
+  return i > 0 && i + 3 < s.length ? s.slice(i + 3) : null;
+};
+// A read by a job's name that, where the name reads nothing (null), reads the job it calls (calledJob).
+const orCalled = (read) => (name, ...rest) => {
+  const v = read(name, ...rest), job = v == null ? calledJob(name) : null;
+  return job ? read(job, ...rest) : v;
+};
+
 // A read memoised in `cache`, its value or the error it threw, each kept and given back as it was.
 export const memo = (cache = new Map()) => (key, read) => {
   if (!cache.has(key)) { try { cache.set(key, { v: read() }); } catch (e) { cache.set(key, { e }); } }
@@ -261,17 +274,20 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
     }
     return [...out];
   };
-  // failure-class.mjs baseSplit's reads for one head.
+  // failure-class.mjs baseSplit's reads for one head. Each job is read by its own name, else, where that
+  // reads nothing, as the job a caller runs (calledJob): base-tests.yml's `base tests / tests` is
+  // tests.yml's `tests`, which the base runs under that name, so a PR red on it while the base is red
+  // is read against the base's own run of `tests` (DS-1514).
   const forHead = (head) => ({
     mergeBase: () => mergeBaseOf(head),
-    atMergeBase: (name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; },
-    latestOnBase: (name, o) => latestOnBaseOf(head, name, o?.held === true),
-    repairedOnBase: (name) => repairOf(head, name),
+    atMergeBase: orCalled((name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; }),
+    latestOnBase: orCalled((name, o) => latestOnBaseOf(head, name, o?.held === true)),
+    repairedOnBase: orCalled((name) => repairOf(head, name)),
     failingTests: (f) => prTests(f),
-    baseTests: (name, where) => {
+    baseTests: orCalled((name, where) => {
       const sha = where === 'latest' ? latestRunOf(head, name)?.sha : mergeBaseOf(head);
       return sha ? testsAt(sha, name) : null;
-    },
+    }),
   });
-  return { checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf, forHead };
+  return { checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf: (head, name, held) => orCalled((n) => latestOnBaseOf(head, n, held))(name), forHead };
 }

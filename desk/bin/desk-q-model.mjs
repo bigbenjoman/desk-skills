@@ -1107,6 +1107,13 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
     const made = conflictTriesMade(t.fix_tries);
     if (u.call === 'conflict' && made < FIX_TRIES_MAX) return merging([`merge conflict with ${ctx.base ?? 'its base'}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
   }
+  // Held as BASE RED at its head (fix-tries.mjs againstBase, kept as base_red): its red checks fail as its
+  // base does, so it waits on the base's repair, after which the pass updates it from the base, and is not
+  // the person's (DS-1514 AC1). needs-you's one base red item names it where the base's red is theirs.
+  const b = t.base_red;
+  if (b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head) {
+    return merging(['base red', WARN], [` · ${b.checks.join(', ')} red as ${ctx.base ?? 'its base'} is, held until it is repaired, then updated from it`, null]);
+  }
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u)}`, null]);
 }
 

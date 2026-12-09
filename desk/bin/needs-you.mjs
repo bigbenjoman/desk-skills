@@ -189,6 +189,7 @@ import {
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
+  calledJob,
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
@@ -1098,7 +1099,20 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
   if (/Clean review verdict is not set/.test(why)) return `${n} is a draft, and desk can not read its code review because §4 Clean review verdict is not set. Set it with /desk-setup; the next pass then reads the review.`;
   if (/clean and green/.test(why)) return `${n} is a draft with a clean review and green checks. Undraft it; ${thenMerge(r)}.`;
   if (!u) return `${n} is a draft with no review recorded. Review it, then undraft it; ${thenMerge(r)}.`;
-  return `${n} is a draft: ${plainWords(why.replace(/^its? /, ''))}. ${capital(plainWords(u.action ?? 'settle it'))}; the next pass then picks it up.`;
+  return `${n} is a draft: ${plainWords(why.replace(/^its? /, ''))}. ${capital(plainWords(whileBaseRed(r, u.action) ?? 'settle it'))}; the next pass then picks it up.`;
+}
+
+// A draft's step (undraft.mjs undraftCall's action) as drawn now: while its base is red (the batch's
+// recorded base_red, or the merge driver's live record), a red check that §4 Required checks does not name
+// may be red only because the base is, so the step never offers letting it through under §4 Advisory
+// checks: it says to fix it on the PR or wait for the base's repair, after which the pass updates the PR
+// from the base (DS-1514 AC3).
+const ADVISORY_STEP = /^list (.+) under §4 Advisory checks \(\/desk-setup\) to let (#\d+) through without (?:it|them), or fix (it|them) on #\d+: .*$/;
+function whileBaseRed(r, action) {
+  const m = ADVISORY_STEP.exec(String(action ?? ''));
+  if (!m || !(r.q?.base_red || (r.stateDir && liveBaseRed(r.stateDir)))) return action;
+  const base = baseOf(r);
+  return `fix ${m[1]} on ${m[2]}, or wait: ${base} is red, so ${m[3]} may be red only because ${base} is; once ${base} is repaired, the pass updates ${m[2]} from it`;
 }
 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
@@ -1974,7 +1988,11 @@ function standingGo(i, say) {
 const BASE_RED = 'base-red:';
 const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
-  const driver = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
+  // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
+  // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`) tests the base itself, so
+  // it is red in the driver's spell and is the driver's too (DS-1514).
+  const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
+  const driver = { has: (name) => driverNames.has(name) || (driverNames.size > 0 && calledJob(name) != null) };
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
   // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
