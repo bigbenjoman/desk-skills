@@ -330,6 +330,7 @@ import {
   ticketlessTitle,
   ticketlessWaiver,
   untrustedByLogin,
+  userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import {
@@ -2550,7 +2551,7 @@ function proposalAnswer(i, verb, text, reads, now, say) {
   if (verb === 'promote' && !to) return say(false, 'promote needs the value to set, as promote "P1", since the proposal names none.');
   const pr = [].concat(repoConfigValues(i.r.slug, 'jira-priority') ?? []).map(String);
   const field = pr.find((v) => /^customfield_\d+$/.test(v.trim()))?.trim() ?? 'priority';
-  const top = [].concat(repoConfigValues(i.r.slug, 'jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase());
+  const top = userOnlyPriorities(i.r.slug);
   const done = [];
   const run = (what, args) => {
     try { reads.jira(i.r, args); done.push(what); return null; }
