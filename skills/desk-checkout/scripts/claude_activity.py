@@ -382,6 +382,47 @@ def work_size(s):
     return sum(s["tools"].values()) + a["subagents"] + a["workflow_agents"]
 
 
+SECTION_ROW = "checkout-section-share"
+
+
+def section_share():
+    """(share, note): the current repo's §3b Check-out section share as a whole percent, read through
+    `desk-env get --json` (its value, else the default the schema declares for it), with a note naming
+    where it came from; share None, and the note why, where it cannot be read."""
+    cmd = desk_repos.desk_env_cmd()
+    if not cmd or CURRENT is None or not CURRENT.config_path:
+        return None, "no desk config for this repo"
+    out, _ = desk_repos._run(cmd + ["get", "--json", SECTION_ROW], {"DESK_CONFIG": CURRENT.config_path, "DESK_SLUG": CURRENT.slug})
+    try:
+        row = json.loads(out or "")["rows"][SECTION_ROW]
+    except (ValueError, KeyError, TypeError):
+        return None, f"desk-env get {SECTION_ROW} printed no row"
+    if row.get("errors"):
+        return None, "; ".join(str(e) for e in row["errors"])
+    raw, note = (row.get("value"), "set") if row.get("set") else (row.get("default"), "unset, its default")
+    if not re.fullmatch(r"\d+", str(raw or "").strip()):
+        return None, f"{SECTION_ROW} reads {raw!r}, not a whole number"
+    if int(str(raw).strip()) > 100:
+        return None, f"{SECTION_ROW} reads {raw}, over 100"
+    return int(str(raw).strip()), note
+
+
+def section_line(sessions):
+    """The line under the session blocks that says how big an item's work must be for a section."""
+    share, note = section_share()
+    label = "config §3b Check-out section share"
+    if share is None:
+        return f"section share: not read ({note}); every item keeps one bullet"
+    total = sum(work_size(s) for s in sessions if scope_and_repo(s["cwd"])[0] == "this")
+    if share == 0 or not total:
+        why = "0% turns sections off" if share == 0 else "no work for this check-out in the window"
+        return f"section share: {share}% ({label}, {note}); {why}, so every item keeps one bullet"
+    need = -(-total * share // 100)  # rounded up: an item reaches the share only with at least this much
+    return (f"section share: {share}% ({label}, {note}) of this check-out's work in the window, {total} "
+            f"(the sum of its sessions' work: lines), is {need}; an item whose sessions' work sums to {need} "
+            f"or more gets a section, every other item one bullet")
+
+
 def read_session(path, since, until, drafting_from=None):
     """One session's activity in [since, until). With drafting_from, also its last skill load in
     [drafting_from, since) as "drafted": main() works out from those which session drafted the
@@ -698,6 +739,7 @@ def main():
             n = len(batch[key])
             print(f"- {key}: {', '.join(stages)} ({n} session{'s' if n > 1 else ''})")
         print()
+    print(section_line(sessions))
     if unjoined:
         print(f"({unjoined} headless session{'s' if unjoined > 1 else ''} naming no ticket omitted)")
     if workers:
