@@ -38,9 +38,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
-import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, render, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
+import { lastLine } from './ticket-fill.mjs';
 
 export const RETIRE_DAYS = 14;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
@@ -71,7 +72,7 @@ export function foldersOn(root, rev, dir) {
   }).filter((f) => f.name && !f.name.includes('/'));
 }
 
-const sourceIn = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
+const sourceIn = (root, rev) => gitJson(root, `${rev}:source.json`);
 
 // What migrate does with a folder, from its copies' source.json records and each ticket's state
 // (`ticket(key)` -> {state: 'finished', at} | {state: 'open' | 'unknown', why}): retire it when every
@@ -542,8 +543,6 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
   };
 }
 
-// The last line a command printed, for a failure's reason.
-const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status}`;
 
 // The §4 Jira project keys a hand-off may write to ([] where the row is unset).
 export const jiraProjects = (values) => [].concat(values ?? []).map((p) => /^[`"]?([A-Z][A-Z0-9_]*)\b/.exec(String(p).trim())?.[1]).filter(Boolean);

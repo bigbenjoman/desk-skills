@@ -44,12 +44,12 @@ function fakeJira(tickets) {
 const R = join(T, 'designs');
 execFileSync('git', ['init', '-q', '-b', 'main', R]);
 const board = (name, width) => ({ name, width, file: `${name.toLowerCase()}.html` });
-function design(name, { url = `https://claude.ai/design/p/${name}`, version = '3', tickets, boards = [board('Home', 390), board('Cart', 1280)], screens = true }) {
+function design(name, { url = `https://claude.ai/design/p/${name}`, version = '3', tickets, boards = [board('Home', 390), board('Cart', 1280)], screens = true, drawn = true }) {
   const at = join(R, name);
   put(join(at, 'source.json'), JSON.stringify({ url, version, kind: 'canvas', boards, tickets }));
   for (const b of boards) put(join(at, b.file), `<p>${b.name}</p>`);
   if (screens) {
-    const images = boards.map((b) => ({ board: b.name, screen: b.name.toLowerCase(), width: b.width, drawn: true, file: `screens/${b.name.toLowerCase()}@${b.width}.png` }));
+    const images = boards.map((b) => ({ board: b.name, screen: b.name.toLowerCase(), width: b.width, drawn, file: `screens/${b.name.toLowerCase()}@${b.width}.png` }));
     for (const s of images) put(join(at, s.file), PNG);
     put(join(at, 'screens/screens.json'), JSON.stringify({ version, images }));
   }
@@ -124,6 +124,22 @@ const r6 = await run({ designs: [K], jira: j4, renderDir: async (at) => {
 } });
 t('AC2: with no tracked renders the screens are rendered, once per design', `${renders} ${r6.written.map((w) => w.wrote.join(', ')).join(' | ')}`, '1 the Claude Design link, 1 screen (rendered) | the Claude Design link, 1 screen (rendered)');
 
+// A tracked copy whose board is rendered only at a width it was not drawn for: rendered instead.
+const W = design('W', { tickets: [{ key: 'DS-85', boards: ['Cart'] }], drawn: false });
+const j5 = fakeJira({ 'DS-85': {} });
+const r7 = await run({ designs: [W], jira: j5, renderDir: async (at) => {
+  put(join(at, 'screens/cart@1280.png'), PNG);
+  put(join(at, 'screens/screens.json'), JSON.stringify({ version: '3', images: [{ board: 'Cart', screen: 'cart', width: 1280, drawn: true, file: 'screens/cart@1280.png' }] }));
+} });
+t('AC2: a tracked render at a non-drawn width is not used; the board is rendered', r7.written[0]?.wrote.join(', '), 'the Claude Design link, 1 screen (rendered)');
+
+// No Jira project configured: no ticket is known to be the repo's, so none is written.
+const jp = fakeJira({ 'DS-90': {}, 'SV-90': {} });
+const P = design('P', { tickets: [{ key: 'DS-90', boards: [] }, { key: 'SV-90', boards: [] }] });
+const r8 = await run({ designs: [P], jira: jp, projects: [] });
+t('an empty projects list writes nothing and names config §4 Jira project', `${jp.calls.length} ${r8.failed.map((f) => `${f.key}:${f.why}`).join(' | ')} ${ask.length}`, '0 DS-90:config §4 Jira project is unset | SV-90:config §4 Jira project is unset 1');
+ask.length = 0;
+
 // AC9: two Jira sites; each repo writes only its own project's tickets, to its own site.
 const M = design('M', { tickets: [{ key: 'DS-90', boards: [] }, { key: 'SV-90', boards: [] }] });
 const siteDS = fakeJira({ 'DS-90': {} });
@@ -134,7 +150,7 @@ t('AC9: each site gets only its own project\'s tickets', `${siteDS.calls.map((c)
 t('AC9: a ticket of another project is named, not filed as a failure', `${said.some((l) => l.includes('nothing written to SV-90, which is not in this repo\'s Jira project (DS)'))} ${ask.length}`, 'true 0');
 
 // withDesignLines: a markdown text with no Design section gets one before Out of scope.
-t('withDesignLines: a new Design heading before Out of scope, in the text\'s form', withDesignLines('## Outcome\nx\n\n## Out of scope\n* y', ['L']), '## Outcome\nx\n\n## Design\nL\n\n## Out of scope\n* y');
+t('withDesignLines: a new Design heading before Out of scope, always wiki h2 (Jira descriptions are wiki markup)', withDesignLines('## Outcome\nx\n\n## Out of scope\n* y', ['L']), '## Outcome\nx\n\nh2. Design\nL\n\n## Out of scope\n* y');
 t('withDesignLines: with no later section, at the end', withDesignLines('h2. Outcome\nx\n', ['L']), 'h2. Outcome\nx\n\nh2. Design\nL');
 
 // migrate: AC6 the folder is deleted though its ticket could not be written; AC7 a repo migrated before.

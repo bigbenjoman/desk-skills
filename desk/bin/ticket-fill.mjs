@@ -107,7 +107,8 @@ export const wikiBody = (s) => String(s).split(/(`[^`]*`)/).map((p, i) => (i % 2
 const block = (kind, key, target, said, secs) => [`${kind} ${key} — ${said}`, `target : ${target}`, '---',
   ...secs.flatMap((s) => [`## ${s.name}`, s.body])].join('\n');
 
-const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status}`;
+// The last line a command printed, for a failure's reason.
+export const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status}`;
 // A GitHub issue's body, the text triage lints (ticket-facts.mjs) and admit fills: {text}, or {why}.
 export const issueBody = (n, repo) => {
   const r = spawnSync('gh', ['issue', 'view', n, '--repo', repo, '--json', 'body', '--jq', '.body'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

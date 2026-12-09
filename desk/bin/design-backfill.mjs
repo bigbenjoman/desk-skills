@@ -1,50 +1,32 @@
-// A design's hand-off on Jira (DS-1352): each unfinished ticket a published design serves gets the
+// A design's hand-off on Jira: each unfinished ticket a published design serves gets the
 // design's Claude Design link in its Design section and, where its source.json entry names boards, one
 // screen per board at the width it was drawn for, attached as design-<FOLDER>@<screen>@<width>.png. A
 // ticket naming no boards gets the link and one line naming the design ref instead, and no screens. A
 // person picking up the ticket reads the design from Jira, never from the ref store.
 // `desk-design migrate` runs it for every folder it publishes and every design ref origin already holds,
-// so a repo migrated before this shipped is backfilled from its refs. Nothing is written to a finished
+// so a repo whose designs are already on refs is backfilled from them. Nothing is written to a finished
 // ticket, to one in another Jira project, or to one that already has what it would get; no attachment is
 // ever replaced or deleted. A ticket that cannot be written is named with its reason and link, and the
 // repo gets one needs-you item for them all; the folder is deleted all the same once its ref is confirmed.
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { attachName, canonicalUrl, claudeDesignLinks, designSection, gitRaw, renderedScreens, screenFile, sections, ticketScreens, unpackTree } from './desk-design.mjs';
+import { attachedBy, canonicalUrl, claudeDesignLinks, designSection, gitJson, renderedScreens, sendScreens, ticketScreens, unpackTree, withSectionLines } from './desk-design.mjs';
+import { projectOf } from './link-requests.mjs';
 import { andList } from './needs-you-contract.mjs';
 
 const firstLine = (e) => String(e?.message ?? e).split('\n').find((l) => l.trim())?.trim() ?? 'unknown failure';
-const jsonAt = (root, spec) => { try { return JSON.parse(gitRaw(root, ['show', spec])); } catch { return null; } };
 
 // The lines a hand-off adds to a Design section.
 export const linkLine = (url) => `Claude Design: ${url}`;
 export const refLine = (ref, folder) => `Design ref: ${ref} on origin (desk-design fetch ${folder} unpacks it)`;
 // Whether a ticket already carries screens of <folder>, whoever attached them.
-export const designAttached = (folder, attachments) => (attachments ?? []).some((a) => String(a?.filename ?? '').startsWith(`design-${folder}@`));
+export const designAttached = (folder, attachments) => (attachments ?? []).some((a) => attachedBy(folder, String(a?.filename ?? '')));
 
-// <text> with <lines> added at the end of its Design section, or under a new Design heading (in the
-// text's own heading form) before its Out of scope, Decisions or Build on section, else at its end.
-export function withDesignLines(text, lines) {
-  const body = String(text ?? '').split('\n');
-  if (!lines.length) return body.join('\n');
-  const secs = sections(text);
-  // Each section after the first opens with its heading line: section i's heading is line headingOf(i).
-  const headingOf = (i) => secs.slice(0, i).reduce((sum, s) => sum + s.lines.length, 0) + i - 1;
-  const at = secs.findIndex((s, i) => i > 0 && /^design\b/i.test(s.name));
-  if (at > 0) {
-    const filled = secs[at].lines.filter((l) => l.text.trim()).pop();
-    body.splice(filled ? filled.n : headingOf(at) + 1, 0, ...lines);
-    return body.join('\n');
-  }
-  const wiki = body.some((l) => /^\s*h[1-6]\.\s+/i.test(l));
-  const block = [wiki ? 'h2. Design' : '## Design', ...lines, ''];
-  const next = secs.findIndex((s, i) => i > 0 && /^(?:out of scope|decisions|build on)\b/i.test(s.name));
-  if (next > 0) { body.splice(headingOf(next), 0, ...block); return body.join('\n'); }
-  while (body.length && !body.at(-1).trim()) body.pop();
-  body.push('', ...block.slice(0, -1));
-  return body.join('\n');
-}
+// <text> with <lines> added at the end of its Design section, or under a new `h2. Design` heading
+// before its Out of scope, Decisions or Build on section, else at its end. The new heading is always
+// wiki: Jira descriptions are read and written as wiki markup (API v2), where `## x` is a numbered list.
+export const withDesignLines = (text, lines) => withSectionLines(text, lines, { named: /^design\b/i, heading: 'h2. Design', before: /^(?:out of scope|decisions|build on)\b/i });
 
 // The repo's one needs-you item for the tickets a run could not write: {text, blocked, why, recommendation,
 // ifSilent}, the contract needs-you.mjs ask takes.
@@ -74,7 +56,7 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
   const tmp = mkdtempSync(join(tmpdir(), 'desk-design-backfill-'));
   try {
     for (const d of designs) {
-      const source = jsonAt(root, `${d.tip}:source.json`);
+      const source = gitJson(root, `${d.tip}:source.json`);
       if (!source?.url) { say(`hand-off: ${d.ref} records no Claude Design link (its source.json), so no ticket was written`); continue; }
       const tickets = (Array.isArray(source.tickets) ? source.tickets : []).filter((t) => typeof t?.key === 'string' && t.key);
       const shots = screensOf({ root, d, source, tmp, renderDir });
@@ -90,7 +72,9 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
       out.failed.push({ key, folder: d.name, url: source.url, why });
       say(`hand-off: not written to ${key} (${why}); its Claude Design link is ${source.url}`);
     };
-    if (projects.length && !projects.includes(key.replace(/-\d+$/, ''))) {
+    // With no project configured, no ticket is known to be this repo's: fail closed, never write.
+    if (!projects.length) { fail('config §4 Jira project is unset'); return; }
+    if (!projects.includes(projectOf(key))) {
       skip('another Jira project');
       say(`hand-off: nothing written to ${key}, which is not in this repo's Jira project (${projects.join(', ')})`);
       return;
@@ -125,11 +109,11 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
       if (want.screens) {
         const p = await shots(key, boards);
         if (p.why) throw new Error(p.why);
-        const stage = mkdtempSync(join(tmp, 'attach-'));
-        const files = p.shots.map((s) => { const f = join(stage, attachName(d.name, s)); copyFileSync(screenFile(p.dir, s), f); return f; });
-        jira.attach(key, files);
-        if (!designAttached(d.name, jira.read(key)?.attachment)) throw new Error(`attached, but ${key} reads back with no design-${d.name}@ screen`);
-        wrote.push(`${files.length} screen${files.length === 1 ? '' : 's'} (${p.from})`);
+        const sent = sendScreens(d.name, p.dir, p.shots, (files) => jira.attach(key, files));
+        const names = new Set((jira.read(key)?.attachment ?? []).map((a) => String(a?.filename ?? '')));
+        const missing = sent.filter((n) => !names.has(n));
+        if (missing.length) throw new Error(`attached, but ${key} reads back without ${missing.join(', ')}`);
+        wrote.push(`${sent.length} screen${sent.length === 1 ? '' : 's'} (${p.from})`);
       }
     } catch (e) {
       fail(`${firstLine(e)}${wrote.length ? `; ${andList(wrote)} went on before it` : ''}`);
@@ -150,11 +134,12 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
 // the design has; else the ref's copy is rendered, once.
 function screensOf({ root, d, source, tmp, renderDir }) {
   let tracked, rendered;
-  const covers = (shots, boards) => boards.every((b) => !(source.boards ?? []).some((x) => x?.name === b) || shots.some((s) => s.board === b));
+  // Tracked renders count only at a board's drawn width: a render at another width is no hand-off.
+  const covers = (shots, boards) => boards.every((b) => !(source.boards ?? []).some((x) => x?.name === b) || shots.some((s) => s.board === b && s.drawn));
   const trackedDir = () => {
     if (tracked !== undefined) return tracked;
     tracked = null;
-    const c = (d.copies ?? []).find((x) => String(jsonAt(root, `${x.tree}:screens/screens.json`)?.version) === String(source.version));
+    const c = (d.copies ?? []).find((x) => String(gitJson(root, `${x.tree}:screens/screens.json`)?.version) === String(source.version));
     if (c) { try { const at = join(tmp, `${d.name}-tracked`); unpackTree(root, c.tree, at); tracked = at; } catch { tracked = null; } }
     return tracked;
   };

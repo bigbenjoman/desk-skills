@@ -1086,6 +1086,27 @@ export function sections(text) {
   return out;
 }
 
+// <text> with <lines> added after the last filled line of the first section <named> matches, else
+// under a new <heading> before the first section <before> matches, else at the text's end.
+export function withSectionLines(text, lines, { named, heading, before = null }) {
+  const body = String(text ?? '').split('\n');
+  if (!lines.length) return body.join('\n');
+  const secs = sections(text);
+  // Each section after the first opens with its heading line: section i's heading is line headingOf(i).
+  const headingOf = (i) => secs.slice(0, i).reduce((sum, s) => sum + s.lines.length, 0) + i - 1;
+  const at = secs.findIndex((s, i) => i > 0 && named.test(s.name));
+  if (at > 0) {
+    const filled = secs[at].lines.filter((l) => l.text.trim()).pop();
+    body.splice(filled ? filled.n : headingOf(at) + 1, 0, ...lines);
+    return body.join('\n');
+  }
+  const next = before ? secs.findIndex((s, i) => i > 0 && before.test(s.name)) : -1;
+  if (next > 0) { body.splice(headingOf(next), 0, heading, ...lines, ''); return body.join('\n'); }
+  while (body.length && !body.at(-1).trim()) body.pop();
+  body.push('', heading, ...lines);
+  return body.join('\n');
+}
+
 // The ticket's Design section, up to the next heading. Null when there is none.
 export function designSection(text) {
   const s = sections(text).find((x) => /^design\b/i.test(x.name));
@@ -1316,8 +1337,10 @@ export function unpackTree(root, rev, dest, keep = new Set()) {
   return entries.length;
 }
 
+// The JSON git holds at <spec> (`<rev>:<path>`), or null where it is missing or not JSON.
+export const gitJson = (root, spec) => { try { return JSON.parse(gitRaw(root, ['show', spec])); } catch { return null; } };
 // The source.json a ref's tree holds, or null.
-const sourceAt = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
+const sourceAt = (root, rev) => gitJson(root, `${rev}:source.json`);
 const hasRemote = (root, remote) => { try { gitRaw(root, ['remote', 'get-url', remote]); return true; } catch { return false; } };
 
 // Brings origin's design refs into this clone's refs/desk/designs/*, pruning any origin deleted.
@@ -1758,12 +1781,12 @@ export function estimateLines(e, { key = null } = {}) {
 // stay. `@` cannot occur in a folder name (SAFE_ID), so one folder's prefix never matches another's.
 const attachPrefix = (folder) => `design-${folder}@`;
 export const attachName = (folder, s) => `${attachPrefix(folder)}${s.screen}@${s.width}.png`;
-const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@\d+\.png$/.test(name);
+export const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@\d+\.png$/.test(name);
 
 // A screen render recorded, checked before it is sent: a regular PNG file inside the folder's own
 // screens/ (no symlink out of it), with a plain board name and a whole width, so a hand-edited
 // screens.json cannot send another file.
-export function screenFile(dir, s) {
+function screenFile(dir, s) {
   const p = normalize(join(dir, s.file ?? ''));
   const bad = () => fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
   if (!p.startsWith(join(dir, SCREENS) + sep) || extname(p) !== '.png' || !/^[a-z0-9][a-z0-9-]*$/.test(String(s.screen)) || !Number.isInteger(s.width)) bad();
@@ -1801,16 +1824,27 @@ export function attachScreens(dir, { key, perm, jira }) {
   if (!safeId(folder)) fail(`not a folder name for a design: ${folder}`);
   const shots = ticketScreens(source, key, renderedScreens(dir));
   if (!shots.length) return { state: 'none' };
+  // Read once every screen has passed its check (sendScreens checks before it sends), so a bad
+  // screen refuses with nothing asked of Jira.
+  let earlier = [];
+  const attached = sendScreens(folder, dir, shots, (files) => {
+    earlier = (JSON.parse(jira(['get', key, '--json'])).fields?.attachment ?? []).filter((a) => attachedBy(folder, a.filename));
+    jira(['attach', key, ...files]);
+  });
+  for (const a of earlier) jira(['rest', 'DELETE', `api/3/attachment/${a.id}`]);
+  return { state: 'attached', attached, replaced: earlier.map((a) => a.filename) };
+}
+
+// Hands <shots> of the design in <dir> to send(files), each checked (screenFile) and staged under the
+// name the ticket shows in a temp dir desk-jira sends from. -> the names sent
+export function sendScreens(folder, dir, shots, send) {
   const sources = shots.map((s) => screenFile(dir, s));
-  const earlier = (JSON.parse(jira(['get', key, '--json'])).fields?.attachment ?? []).filter((a) => attachedBy(folder, a.filename));
-  // Staged under the names the ticket shows, in a temp dir desk-jira will send from.
   const stage = mkdtempSync(join(tmpdir(), 'desk-design-attach-'));
   try {
     const files = shots.map((s, i) => { const p = join(stage, attachName(folder, s)); copyFileSync(sources[i], p); return p; });
-    jira(['attach', key, ...files]);
+    send(files);
+    return shots.map((s) => attachName(folder, s));
   } finally { rmSync(stage, { recursive: true, force: true }); }
-  for (const a of earlier) jira(['rest', 'DELETE', `api/3/attachment/${a.id}`]);
-  return { state: 'attached', attached: shots.map((s) => attachName(folder, s)), replaced: earlier.map((a) => a.filename) };
 }
 
 // The --shared a command was given: yes, no or unknown, or undefined when left out.
