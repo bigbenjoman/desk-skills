@@ -7,7 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, rmSync, s
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpan, releaseCaused, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
+import { compare, windowOf, figures, watchRelease, pinBlocks, recordRelease, readWatch, readReleases, fyiState, chargedRows, liveSpans, liveChanges, releaseCaused, WINDOW_TICKETS, MIN_TICKETS } from '../desk/bin/release-watch.mjs';
 import { parkedHours } from '../desk/bin/stuck-time.mjs';
 import { readAsks } from '../desk/bin/asks.mjs';
 import { heldCommits, pruneReleases } from '../desk/bin/installed.mjs';
@@ -24,7 +24,7 @@ const S = scratch('release-watch-');
 let seq = 0;
 const row = (commit, over = {}) => {
   seq += 1;
-  return { slug: 'o__app', key: `T-${seq}`, state: 'done', merged_at: iso(T0 + seq * 60_000), fix_tries: 1, parked_hours: 2, parks_by_class: {}, reverts: 0,
+  return { slug: 'o__app', key: `T-${seq}`, state: 'done', merged_at: iso(T0 + seq * 60_000), fix_tries: 1, parked_hours: 2, park_records: [], reverts: 0,
     start_records: [{ at: iso(T0 + seq * 30_000), desk_commit: commit }], ...over };
 };
 const many = (n, commit, over = {}) => Array.from({ length: n }, () => row(commit, over));
@@ -52,7 +52,8 @@ c = compare(rel, [...before, ...many(10, R, { fix_tries: 2 })]);
 t('AC1 compare: fix tries doubled trip past the fix-tries margin', c.trips.map((x) => x.metric), ['fix-tries']);
 c = compare(rel, [...before, ...many(10, R, { parked_hours: 5 })]);
 t('AC1 compare: parked hours up 2.5x trip past the parked-hours margin', c.trips.map((x) => x.metric), ['parked-hours']);
-c = compare(rel, [...many(10, P, { parks_by_class: { 'application defect': 1 } }), ...many(10, R, { parks_by_class: { 'agent mistake': 1, 'application defect': 1, quota: 3 } })]);
+const parked = (...classes) => ({ park_records: classes.map((cls) => ({ at: iso(T0 + H), class: cls })) });
+c = compare(rel, [...many(10, P, parked('application defect')), ...many(10, R, parked('agent mistake', 'application defect', 'quota', 'quota', 'quota'))]);
 t('AC1 compare: a park in an error class the release before never had trips; quota is no error', [c.trips.map((x) => x.metric), c.now.error_parks], [['new-error-class-parks'], { 'agent mistake': 10, 'application defect': 10 }]);
 c = compare(rel, [...before, ...many(MIN_TICKETS - 1, R, { fix_tries: 5 })]);
 t(`AC1 compare: under ${MIN_TICKETS} tickets the guardrails are not weighed, and it says so`, [c.trips, /not weighed/.test(c.note)], [[], true]);
@@ -78,7 +79,10 @@ t('DS-1471 AC2: an error-class park is the release\'s; holds, waits on a person,
 
 const I = Date.parse('2026-12-08T12:00:00Z');
 const recs1 = [{ at: iso(I - 96 * H), from: 'f'.repeat(40), to: P, merges: 1 }, { at: iso(I), from: P, to: R, merges: 3 }, { at: iso(I + 50 * H), from: R, to: 'c'.repeat(40), merges: 1 }];
-t('DS-1471 AC1 liveSpan: from a release\'s install to the next install recorded', [liveSpan(recs1, R), liveSpan(recs1, 'c'.repeat(40))[1], liveSpan(recs1, 'd'.repeat(40))], [[I, I + 50 * H], Infinity, [-Infinity, Infinity]]);
+t('DS-1471 AC1 liveSpans: from a release\'s install to the next install recorded', [liveSpans(recs1, R), liveSpans(recs1, 'c'.repeat(40))[0][1], liveSpans(recs1, 'd'.repeat(40))], [[[I, I + 50 * H]], Infinity, [[-Infinity, Infinity]]]);
+// A rollback to P at I + 10h, then an install of 'c' at I + 50h: P was live again between them.
+const changes1 = liveChanges(recs1, [{ at: iso(I + 10 * H), to: P }]);
+t('DS-1471 AC1 liveSpans: a rollback makes the release it pins live again until the next change', [liveSpans(changes1, P), liveSpans(changes1, R)], [[[I - 96 * H, I], [I + 10 * H, I + 50 * H]], [[I, I + 10 * H]]]);
 const st1 = stuckState('ac1-stuck', [
   // admitted long before R: an error park from 10h before its install to 5h after it, and one after the next install
   ['W-1', 'park: question (application defect)', I - 10 * H, I + 5 * H], ['W-1', 'park: failure (runner or resource)', I + 60 * H, I + 62 * H],
@@ -88,14 +92,17 @@ const st1 = stuckState('ac1-stuck', [
 const ch1 = chargedRows([row(R, { key: 'W-1', admitted_at: iso(I - 200 * H) }), row(R, { key: 'W-2', admitted_at: iso(I - 200 * H) })], recs1, readerOf(st1, I + 70 * H), I + 70 * H);
 t('DS-1471 AC1: a ticket admitted before the release is charged only the time parked while it was live', ch1[0].parked_hours, 5);
 t('DS-1471 AC2: time in a waiting class is not charged', ch1[1].parked_hours, 0);
+const stRb = stuckState('ac1-rollback', [['W-3', 'park: question (application defect)', I - 2 * H, I + 20 * H]]);
+const chRb = chargedRows([row(P, { key: 'W-3', admitted_at: iso(I - 50 * H) })], changes1, readerOf(stRb, I + 70 * H), I + 70 * H);
+t('DS-1471 AC1: a release live again after a rollback is charged its parked time in both spans', chRb[0].parked_hours, 12);
 
 // AC3: a park made before the release went in is not its error park; one made after is.
-const dated = (cls, at) => ({ park_records: [{ at: iso(at), class: cls }], parks_by_class: { [cls]: 1 } });
+const dated = (cls, at) => ({ park_records: [{ at: iso(at), class: cls }] });
 c = compare(recs1[1], [...many(10, P), ...many(9, R), row(R, dated('application defect', I - 16 * H))]);
 t('DS-1471 AC3: a park from before the install does not count against the release', [c.trips, c.now.error_parks], [[], {}]);
 c = compare(recs1[1], [...many(10, P), ...many(9, R), row(R, dated('application defect', I + H))]);
 t('DS-1471 AC3: a park after the install still trips a new class', [c.trips.map((x) => x.metric), c.now.error_parks], [['new-error-class-parks'], { 'application defect': 1 }]);
-c = compare(recs1[1], [...many(10, P), ...many(9, R), row(R, { park_records: [{ at: null, class: 'application defect' }], parks_by_class: { 'application defect': 1 } })]);
+c = compare(recs1[1], [...many(10, P), ...many(9, R), row(R, { park_records: [{ at: null, class: 'application defect' }] })]);
 t('DS-1471 AC3: a park with no time cannot be shown to be the release\'s, so it is not counted', c.now.error_parks, {});
 
 // AC4: medians, so one or two long-lived tickets do not move the figure.
@@ -213,6 +220,7 @@ t('AC2 needs-you: exactly one item', asks.length, 1);
 t('AC2 needs-you: it names the merges, the metric and the evidence',
   ['Merge pull request #5 from o/feat-x', 'feat: y (#6)', 'post-merge-revert', 'o__app T-REV was reverted after merging', 'revert PR #77', f.p.slice(0, 12)].filter((s) => !asks[0].text.includes(s)), []);
 t('AC2 state: the trip and the pin are kept', [readWatch(f.dir).judged[f.r].verdict, readWatch(f.dir).pinned?.pr, readWatch(f.dir).pinned?.commit], ['tripped', 77, f.p]);
+t('DS-1471 AC1 state: the rollback is kept as the pinned release going live again', readWatch(f.dir).rollbacks, [{ at: iso(T0 + 2 * H), to: f.p }]);
 t('AC2 lines: the pass says what it did', ['tripped', 'pinned the previous release', 'opened revert PR #77', 'raised a needs-you item'].filter((s) => !out.lines.some((l) => l.includes(s))), []);
 out = watchRelease({ dir: f.dir, src: f.src, at: new Date(T0 + 4 * H), rowsFor: tripRows, home: f.home, state: f.state, restart: () => [] });
 t('AC2 once: a later pass raises nothing more', [out.lines, readAsks(f.state).length], [[], 1]);
