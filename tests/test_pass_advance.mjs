@@ -128,7 +128,12 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1468 AC2 a DONE naming no PR is recorded on the PR its branch has open', onBranch.find((a) => a.type === 'done')?.pr, '34');
   const none = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '' });
   t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', none.find((a) => a.type === 'done')?.pr, null);
-  const byName = (owner) => advance({ ...snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '', 'open-pr-naming': (a) => (a.key === 'D' ? '36' : ''), 'pr-owner': owner });
+  const naming = (key, prs, owner = { pr: '36', branch: 'claude/other-head', author: 'me' }) => advance({ ...snap(ticket(key), logOf(key, bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '', 'open-pr-naming': (a) => (a.key === key ? prs : []), 'pr-owner': owner });
+  const byName = (owner) => naming('D-1', [{ number: 36, title: 'fix(D-1): the thing', headRefName: 'claude/other-head' }], owner);
+  t('DS-1468 AC2 the only open PR naming D, titled fix(E-1): follows D, is not recorded as D\'s', naming('D', [{ number: 37, title: 'fix(E-1): follows D', headRefName: 'claude/e-head' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 the only open PR naming D-1, titled fix(D-9): follows D-1, is not recorded as D-1\'s', naming('D-1', [{ number: 37, title: 'fix(D-9): follows D-1', headRefName: 'claude/d9-head' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 a PR merely mentioning the key does not stop the one naming it first being recorded', naming('D-1', [{ number: 37, title: 'fix(D-9): follows D-1', headRefName: 'claude/d9-head' }, { number: 36, title: 'fix(D-1): the thing', headRefName: 'claude/other-head' }]).find((a) => a.type === 'done')?.pr, '36');
+  t('DS-1468 AC2 two PRs naming the key first record neither', naming('D-1', [{ number: 36, title: 'fix(D-1): a', headRefName: 'x' }, { number: 38, title: 'fix(D-1): b', headRefName: 'y' }]).find((a) => a.type === 'done')?.pr, null);
   t('DS-1468 AC2 with none on its branch it is recorded on the one open PR naming its key, on whatever head desk opened it', byName({ pr: '36', branch: 'claude/other-head', author: 'me' }).find((a) => a.type === 'done')?.pr, '36');
   const notMine = byName({ pr: '36', branch: 'claude/other-head', author: 'alice' });
   t('DS-1468 AC2 one naming its key that another account opened is not recorded, nor parked on', j([notMine.find((a) => a.type === 'done')?.pr, types(notMine).includes('park')]), j([null, false]));

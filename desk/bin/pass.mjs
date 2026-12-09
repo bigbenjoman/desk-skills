@@ -1066,7 +1066,6 @@ import {
 import {
   RECOMMENDS_MARK,
   mergedNaming,
-  oneOpenNaming,
   ownOpenNaming,
   parkRecommends,
   prNames,
@@ -2617,9 +2616,13 @@ const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
   'open-pr': (a) => openPr(a.branch) ?? '',
-  // The one open PR, not from a fork, whose title or head names the key, from the pass's one open-PR list.
+  // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
+  // decideAdvance keeps only those naming it first of its family (namedFirst).
   'open-pr-naming': (a) => {
-    try { const p = oneOpenNaming(openPrList().prs, a.key); return p ? String(p.number) : ''; } catch { return ''; }
+    try {
+      return openPrList().prs.filter((p) => prNames(a.key)(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))
+        .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName }));
+    } catch { return []; }
   },
   note: (a) => { notes.push(a.line); },
   finding: (a) => {
