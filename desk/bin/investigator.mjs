@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { headlessCall, readMarked } from './decider.mjs';
-import { highestFilable, priorityOf, userOnlyPriorities } from './candidates.mjs';
+import { highestFilable, priorityOf } from './candidates.mjs';
 import { exportTree } from './host-head-run.mjs';
 import { jiraSearch } from './jira-search.mjs';
 import { INVESTIGATOR_TIMEOUT_MS, resultPath, sentryApi } from './sentry-watch.mjs';
@@ -218,11 +218,11 @@ export function bugBody({ r, short, permalink, environment, issue, sha, branch, 
 // -> { field, chosen, asked, topAsked } (chosen null where §4 Priority lists none)
 export function filingPriority(askedFor) {
   const pr = priorityOf(E.configValues('jira-priority'));
-  const userOnly = userOnlyPriorities();
-  const top = userOnly.size ? userOnly : new Set(pr.names.slice(0, 2).map((n) => n.toLowerCase()));
+  const userOnly = E.userOnlyPriorities();
+  const top = userOnly.length ? userOnly : pr.names.slice(0, 2).map((n) => n.toLowerCase());
   const filing = highestFilable(pr.names, top);
   const asked = pr.names.find((n) => n.toLowerCase() === String(askedFor ?? '').trim().toLowerCase()) ?? null;
-  const topAsked = !!asked && top.has(asked.toLowerCase());
+  const topAsked = !!asked && top.includes(asked.toLowerCase());
   return { field: pr.field, chosen: asked && !topAsked ? asked : filing, asked, topAsked };
 }
 
