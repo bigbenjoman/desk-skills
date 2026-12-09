@@ -6709,7 +6709,19 @@ const SPAWN_HANDLERS = {
     q('park', a.key, '--kind', 'failure', a.line);
     report.parked.push(`${a.key}: ${a.line}`);
   },
-  'park-ask': (a) => {
+  'park-ask': (a, s) => {
+    // A design park read the ticket file, which is refreshed from its GitHub issue only when a worker
+    // starts: refresh it now (refreshTicketFile, which leaves an unfinished fix try's alone), and where
+    // the issue changed it, setup reads the new text on the next pass rather than park on the old.
+    if (a.design && !DRY) {
+      const file = join(STATE, 'tickets', `${a.key}.md`);
+      const read = () => { try { return existsSync(file) ? readFileSync(file, 'utf8') : null; } catch { return null; } };
+      const before = read();
+      // A refresh that throws (an unwritable ticket file) parks as before rather than stop the pass.
+      let refreshed = null;
+      try { refreshed = refreshTicketFile(CTX, s.t); } catch { refreshed = null; }
+      if (refreshed && read() !== before) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
+    }
     // A question for the person before any worker runs: no slot is taken.
     if (!DRY) q('park', a.key, '--kind', 'question', a.line);
     report.parked.push(`${a.key}: ${a.line}`);

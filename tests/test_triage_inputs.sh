@@ -68,6 +68,19 @@ rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(STUB_LANE=D STUB_EXTRA="$SNAP_REASON" STUB_CHAL='{"verdict":"CONFIRM","lane":"D","reason":"stub"}' bash "$B/triage.sh" fix-thing 2>&1); rc=$?
 check "DS-393 AC4: and a lane D reason waiting on the snapshot is kept" \
   '[ $rc -eq 0 ] && [ "$(jq -r .lane_reason "$T/state/triage/fix-thing.json")" = "a new screen the canvas specifies, parked until boards 3 and 5 are snapshotted; Design board 2 is not snapshotted; size M" ]'
+# DS-1291 AC2: a design with no snapshot but a saved copy (on the base, or a design ref) names that
+# folder and says it is saved, so triage reports no missing copy.
+SAVED_URL=https://claude.ai/design/p/saved-only
+awk '{ print } /^\| Primary repo root \|/ { print "| Design canvases directory | `docs/design/` |" }' "$T/config.md" > "$T/config-design.md"
+mkdir -p "$T/repo/docs/design/fix-thing"
+printf '{"url": "%s", "version": "1", "kind": "canvas"}\n' "$SAVED_URL" > "$T/repo/docs/design/fix-thing/source.json"
+git -C "$T/repo" add docs; git -C "$T/repo" commit -q -m design
+design_ticket "$T/state" "$SAVED_URL"
+rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
+out=$(DESK_CONFIG="$T/config-design.md" STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1291 AC2: a saved design names its folder and says it is saved, not missing" \
+  '[ $rc -eq 0 ] && P0 | grep -qF "  - $SAVED_URL: saved as docs/design/fix-thing/, the folder a worker" && P0 | grep -qF "raise no unknown, park or" && ! P0 | grep -qF "$SAVED_URL: no snapshot."'
+git -C "$T/repo" rm -rq docs; git -C "$T/repo" commit -q -m undesign
 printf '# fix-thing\n\nSource: the user\n\nFix the thing.\n' > "$T/state/tickets/fix-thing.md"
 rm -f "$STUB_LOG".* "$T/state/triage/fix-thing.json"
 out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?

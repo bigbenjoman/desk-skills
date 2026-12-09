@@ -33,6 +33,7 @@ import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
+import { copiesOf, designDir as deskDesignDir, refsFor, trackedIn, tracksOn } from '../desk-design.mjs';
 import { lfsInUse } from '../lfs.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
@@ -56,7 +57,7 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
@@ -68,6 +69,25 @@ import { join } from 'node:path';
 export function cloudTicketText(ctx, key) {
   const { state: STATE, shOut } = ctx;
   return ticketText(STATE, key, (args) => shOut('desk-jira', args));
+}
+// The designs ticket <text> links that are published on design refs, as cloudPrompt's designStep takes
+// them: {designs: [{folder, ref, keep?}], dir}, none where the repo saves none or origin cannot be read.
+// A folder holding a design saved on the base <ref> (its source.json tracked) is left out: the session's
+// clone reads it from there, and unpacking over it would change tracked files. A folder tracking only
+// other files (a hand-written README.md) names them as `keep`, which the session's unpack leaves out.
+// <dir> is §2 Design canvases directory.
+export function publishedLinks(root, text, ref, { dir: given } = {}) {
+  let dir = given ?? null;
+  if (!dir) { try { dir = deskDesignDir(); } catch { return { designs: [], dir: null }; } }
+  try {
+    const refs = refsFor(text, root, dir);
+    const designs = copiesOf(text, { root, dir, ref, refs }).filter((c) => c.ref && !tracksOn(root, ref, posix.join(c.copy, 'source.json')))
+      .map((c) => {
+        const keep = trackedIn(root, ref, c.copy);
+        return { folder: c.ref.split('/').pop(), ref: c.ref, ...(keep.length ? { keep } : {}) };
+      });
+    return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir };
+  } catch { return { designs: [], dir }; }
 }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
@@ -223,9 +243,10 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
+  const { designs, dir: designDir } = f ? { designs: [] } : publishedLinks(MAIN, text, `origin/${DEFAULT_BRANCH}`);
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs });
+      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {
