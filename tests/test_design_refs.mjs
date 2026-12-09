@@ -43,7 +43,8 @@ const jira = (linking = () => ({ ok: true, issues: [] })) => {
   const asked = [];
   return { asked, lookup: (keys) => keySearch(keys, (jql) => { asked.push(jql); return recordedSearch(jql); }), linking: (u) => { asked.push(u); return linking(u); } };
 };
-const one = (args) => judgeDesignRefs({ now: NOW, reverts: [], ...args })[0];
+const none = { prs: new Map() };
+const one = (args) => judgeDesignRefs({ now: NOW, reverted: none, ...args })[0];
 
 // AC1: listed tickets merged to the default branch over 14 days ago, and no open ticket links it.
 const std = { tickets: { 'DS-10': merged('DS-10', 10, OLD), 'DS-11': merged('DS-11', 11, '2026-11-10T10:00:00Z') } };
@@ -63,14 +64,22 @@ v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { m
 t('AC2 once promoted, it counts from the promotion', `${v.action} ${v.why.split(',')[0]}`, 'delete every ticket finished over 14 days ago (DS-12 2026-11-05)');
 v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { merged_at: RECENT } }), jira: jira() });
 t('AC2 a recent promotion is inside the window', v.action, 'keep');
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { pr: 50, merged_at: '2026-11-05T10:00:00Z' } }), reverted: { prs: new Map([[50, 'd'.repeat(40)]]) }, jira: jira() });
+t('AC3 a reverted promotion keeps its children\'s ref', `${v.action} ${v.why}`, `keep DS-12's PR #12 reached the default branch in promotion PR #50, which ${'d'.repeat(12)} reverted`);
 
 // AC3: one listed ticket requeued, or its PR reverted.
 v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf({ tickets: { ...std.tickets, 'DS-11': { ...std.tickets['DS-11'], state: 'queued' } } }), jira: jira() });
 t('AC3 a requeued ticket keeps the ref', `${v.action} ${v.why}`, 'keep DS-11 is queued in the standing batch');
-v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf(std), reverts: [{ kind: 'revert', ticket: 'DS-10', pr: 10, commit: 'b'.repeat(40) }], jira: jira() });
+v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf(std), reverted: { prs: new Map([[10, 'b'.repeat(40)]]) }, jira: jira() });
 t('AC3 a reverted ticket keeps the ref', `${v.action} ${v.why}`, `keep DS-10's PR #10 was reverted by ${'b'.repeat(12)}`);
-v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), reverts: [{ kind: 'revert', ticket: 'DS-10', pr: 9, commit: 'c'.repeat(40) }], jira: jira() });
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), reverted: { prs: new Map([[9, 'c'.repeat(40)]]) }, jira: jira() });
 t('AC3 a revert of an earlier PR, since merged again, does not', v.action, 'delete');
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), reverted: { error: 'could not fetch' }, jira: jira() });
+t('AC3 a default branch not read for reverts keeps the ref, said', `${v.action} ${v.quiet} ${v.why}`, "keep false the default branch was not read for a revert of DS-10's PR #10 (could not fetch)");
+
+// Past the pass's deadline, no link search starts: the ref waits for the next sweep.
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), jira: jira(), over: () => true });
+t('past the deadline the link search is left for the next sweep', `${v.action} ${v.cut} ${v.why.split(', but ')[1]}`, `keep true the search for tickets linking ${URL} is left for the next sweep: past the pass's deadline`);
 
 // AC4: an open ticket links the artifact.
 const linked = jira(() => ({ ok: true, issues: [{ key: 'DS-30' }], more: false }));
@@ -94,7 +103,7 @@ t('AC6 desk-cleanup leaves a ref a queue owns to the pass', one({ refs: [ref('ad
 
 // A queue ticket closed without a merge is judged by Jira; one Jira cannot be read for keeps the ref, said.
 const closed = { tickets: { 'DS-20': { key: 'DS-20', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'CLOSED' } } } };
-t('a ticket closed without a merge counts from its Done in Jira', queueFinish('DS-20', rowsOf(closed).get('DS-20'), []).jira, true);
+t('a ticket closed without a merge counts from its Done in Jira', queueFinish('DS-20', rowsOf(closed).get('DS-20'), none).jira, true);
 v = one({ refs: [ref('admin', ['DS-20'])], rows: rowsOf(closed), jira: { lookup: () => ({ ok: false, why: 'HTTP 401' }), linking: () => ({ ok: true, issues: [] }) } });
 t('a failed key search keeps the ref, said', `${v.action} ${v.quiet} ${v.why}`, 'keep false Jira could not be read for DS-20 (HTTP 401)');
 t('a Done issue with no date is not finished', jiraFinish('DS-1', { key: 'DS-1', fields: { status: { statusCategory: { key: 'done' } } } }).why, 'Jira gives no date DS-1 was finished');
@@ -135,15 +144,26 @@ mkdirSync(join(R, 'docs/design/admin'), { recursive: true });
 writeFileSync(join(R, 'docs/design/admin/source.json'), source(['DS-10', 'DS-11']));
 writeFileSync(join(R, '.git/info/exclude'), '/docs/design/\n');
 
+const base = { root: R, dir: 'docs/design', batches, branch: 'main', now: NOW };
+
 // branch-delete short of yes: due, but left on origin and said.
-let s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'ask', allowed: false, now: NOW, scan: true });
+let s = sweep({ ...base, state: STATE, jira: jira(), perm: 'ask', allowed: false, scan: true });
 t('pass at branch-delete ask: the ref is left on origin', onOrigin('admin'), adminSha);
 t('pass at branch-delete ask: and said', s.lines[0], `design refs: refs/desk/designs/admin at ${adminSha} is due (every ticket finished over 14 days ago (DS-10 2026-11-01, DS-11 2026-11-10), and no open ticket links ${URL}), but refs/desk/designs/admin on origin is left, since config §3 branch-delete is "ask"`);
 t('the scan is recorded, so the next is a day off', sweepDue(STATE, NOW + 3_600_000), false);
 t('and due again a day later', sweepDue(STATE, NOW + 86_400_000), true);
 
+// The pass's deadline passing between the link search and the push: nothing deleted, and no scan
+// recorded, so the next pass finishes the sweep.
+const STATE2 = join(T, 'state2');
+let tick = 0;
+s = sweep({ ...base, state: STATE2, jira: jira(), perm: 'yes', allowed: true, scan: true, deadline: 1, clock: () => tick++ });
+t('past the deadline: the due ref is left on origin', onOrigin('admin'), adminSha);
+t('past the deadline: and said', s.lines[0].endsWith("but it is left for the next sweep: past the pass's deadline"), true);
+t('past the deadline: no scan is recorded, so the sweep stays due', sweepDue(STATE2, NOW + 3_600_000), true);
+
 // branch-delete yes: deleted on origin, here, and its unpacked copy, and logged.
-s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'yes', allowed: true, now: NOW });
+s = sweep({ ...base, state: STATE, jira: jira(), perm: 'yes', allowed: true });
 t('AC1 deleted on origin', onOrigin('admin'), null);
 t('AC1 the local ref is gone', here('admin'), null);
 t('AC1 the unpacked copy is gone', existsSync(join(R, 'docs/design/admin')), false);
@@ -153,20 +173,43 @@ t('AC1 the log holds the ref, its final commit, its tickets and why', JSON.strin
 t('the pass leaves the ref no queue owns', onOrigin('loose'), looseSha);
 
 // AC6: desk-cleanup's sweep of the refs no queue owns, with the recorded Jira search.
-s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'ask', allowed: true, scope: 'unowned', apply: false, now: NOW });
+const cleanup = { ...base, state: STATE, jira: jira(), perm: 'ask', allowed: true, scope: 'unowned' };
+s = sweep({ ...cleanup, apply: false });
 t('AC6 the plan (no --apply) deletes nothing', onOrigin('loose'), looseSha);
 t('AC6 the plan lists it as due with its final commit', JSON.stringify(s.verdicts.filter((x) => x.action === 'delete').map((x) => [x.ref, x.sha])), JSON.stringify([['refs/desk/designs/loose', looseSha]]));
-s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'ask', allowed: true, scope: 'unowned', now: NOW });
-t('AC6 applied, it deletes the ref on origin', onOrigin('loose'), null);
+s = sweep({ ...cleanup, approved: new Map() });
+t('AC6 applied, a due ref the approved plan does not hold is left', `${onOrigin('loose')} ${s.lines[0].endsWith('but it is not in the approved plan')}`, `${looseSha} true`);
+s = sweep({ ...cleanup, approved: new Map([['refs/desk/designs/loose', 'f'.repeat(40)]]) });
+t('AC6 applied, one republished since the plan is left', `${onOrigin('loose')} ${s.lines[0].endsWith(`but its final commit is now ${looseSha}, not the ${'f'.repeat(40)} the approved plan shows`)}`, `${looseSha} true`);
+s = sweep({ ...cleanup, approved: new Map([['refs/desk/designs/loose', looseSha]]) });
+t('AC6 applied, it deletes the approved ref on origin', onOrigin('loose'), null);
 t('AC6 and reports it with its final commit', s.lines[0].startsWith(`design refs: deleted refs/desk/designs/loose at ${looseSha} (DS-20)`), true);
 
 // A ref whose copy holds a save not on it: the ref goes, the copy stays.
 const keptSha = publishRef('kept', ['DS-10']);
 mkdirSync(join(R, 'docs/design/kept'), { recursive: true });
 writeFileSync(join(R, 'docs/design/kept/source.json'), source(['DS-10', 'DS-99']));
-sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'yes', allowed: true, now: NOW });
+t('the kept ref is on origin before the sweep', onOrigin('kept'), keptSha);
+sweep({ ...base, state: STATE, jira: jira(), perm: 'yes', allowed: true });
 t('a copy holding a save not on the ref is left', `${onOrigin('kept')} ${existsSync(join(R, 'docs/design/kept/source.json'))}`, 'null true');
-t('(it was published)', keptSha.length, 40);
+
+// AC4 and AC5 swept: Jira keeps a due ref, and the log records the keep, naming the ticket or the error.
+const linkedSha = publishRef('linked', ['DS-10']);
+const keptLog = () => readFileSync(join(STATE, FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'kept' && r.ref === 'refs/desk/designs/linked').at(-1);
+sweep({ ...base, state: STATE, jira: jira(() => ({ ok: true, issues: [{ key: 'DS-30' }], more: false })), perm: 'yes', allowed: true });
+t('AC4 swept: the ref stays on origin', onOrigin('linked'), linkedSha);
+t('AC4 swept: the log records the keep, naming the ticket', JSON.stringify([keptLog()?.sha, keptLog()?.tickets, keptLog()?.why.endsWith(`but DS-30 links ${URL} and is not Done`)]), JSON.stringify([linkedSha, ['DS-10'], true]));
+sweep({ ...base, state: STATE, jira: jira(() => ({ ok: false, why: 'HTTP 503' })), perm: 'yes', allowed: true });
+t('AC5 swept: the ref stays on origin', onOrigin('linked'), linkedSha);
+t('AC5 swept: the log records the keep, naming the error', keptLog()?.why.endsWith('failed (HTTP 503)'), true);
+
+// AC3 swept: a revert on origin's default branch, read by the sweep itself, keeps the ref.
+const revSha = publishRef('rev', ['DS-11']);
+writeFileSync(join(R, 'a.txt'), 'b\n'); git(R, 'commit', '-q', '-am', 'Revert "admin screen (#11)"'); git(R, 'push', '-q', 'origin', 'main');
+const revert = git(R, 'rev-parse', 'HEAD');
+s = sweep({ ...base, state: STATE, jira: jira(), perm: 'yes', allowed: true });
+t('AC3 swept: the reverted ticket\'s ref stays on origin', onOrigin('rev'), revSha);
+t('AC3 swept: kept for the revert on the default branch', s.verdicts.find((x) => x.ref === 'refs/desk/designs/rev')?.why, `DS-11's PR #11 was reverted by ${revert.slice(0, 12)}`);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

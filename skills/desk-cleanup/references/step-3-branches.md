@@ -47,7 +47,15 @@ in §4 Jira project linking its artifact; anything else is `keep`, with the tick
 kept it. Each `delete` row goes in the plan under `design refs` with its final commit sha.
 
 Once the plan is approved, and **only if config §3 `branch-delete` is `yes` or `ask`**, run it again
-with `--apply`. It deletes each due ref on origin pinned to that sha, this clone's copy of the ref and
-each worktree's unpacked copy of the design, prints `deleted <ref> <sha> …` per ref (`left` with the
-reason where one could not go), and logs each in the repo's `design-refs.jsonl`. At `no` or `TODO` it
-deletes nothing and says so: put the rows under `skipped`.
+with `--apply` and each approved row as `<ref>:<sha>`:
+
+```bash
+node ~/.claude/desk/bin/design-refs.mjs cleanup --apply refs/desk/designs/<FOLDER>:<sha> [...]
+```
+
+It deletes only those refs, each pinned to the sha the plan showed and only while it is still due, then
+this clone's copy of the ref and each worktree's unpacked copy of the design. It prints
+`deleted <ref> <sha> …` per ref (`left` with the reason where one could not go, such as a ref
+republished since the plan, or one that became due since and is not in it), and logs each in the
+repo's `design-refs.jsonl`. At `no` or `TODO` it deletes nothing and says so: put the rows under
+`skipped`.

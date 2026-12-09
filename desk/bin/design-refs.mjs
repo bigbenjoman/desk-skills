@@ -5,45 +5,52 @@
 // A design's tickets are the keys its source.json lists. A ticket is finished when its PR's code reached
 // the default branch (an epic or feature batch child's from the promotion that took it there, needs-you
 // outAt), or, where no queue records a merge of it, when Jira shows it Done (merged elsewhere, or closed
-// with no PR to merge). One requeued (live in a batch again), or whose PR the post-merge watch saw
-// reverted, is not. Its window is post-merge.mjs's WATCH_DAYS after the last of them finished. A ticket
-// can use a design it is not listed on (desk-design.mjs matches by artifact URL), so before a ref goes,
-// Jira is searched in the repo's own project for an open ticket linking its artifact: one found, or a
-// search that fails, keeps the ref, and the log names it.
+// with no PR to merge). One requeued (live in a batch again) is not, nor one whose PR, or the promotion PR
+// that carried it, a commit on the default branch reverts: the sweep reads origin's default branch for
+// those itself, and keeps every ref a merge decides where it cannot. Its window is post-merge.mjs's
+// WATCH_DAYS after the last of them finished. A ticket can use a design it is not listed on
+// (desk-design.mjs matches by artifact URL), so before a ref goes, Jira is searched in the repo's own
+// project for an open ticket linking its artifact: one found, or a search that fails, keeps the ref, and
+// the log names it.
 //
 // The autopilot pass sweeps the refs a queue owns (one of their tickets is in one of the repo's batches,
-// archived ones included), once a day; desk-cleanup sweeps the rest. Origin's ref is deleted where config
-// §3 branch-delete allows, as the pass's side-ref deletion is: at yes, and from desk-cleanup's confirmed
-// plan at ask too. Otherwise it is left, and said. Once origin's is gone, so are this clone's ref and each
+// archived ones included), once a day, stopping at the pass's soft deadline; desk-cleanup sweeps the
+// rest. Origin's ref is deleted where config §3 branch-delete allows, as the pass's side-ref deletion
+// is: at yes, and from desk-cleanup's confirmed plan at ask too, only the ref and final commit pairs that
+// plan showed. Otherwise it is left, and said. Once origin's is gone, so are this clone's ref and each
 // worktree's unpacked copy of it, where that copy is one of the ref's versions (never a save not yet
-// published). Each deletion, and each ref kept only because of Jira, is a line of <repo state>/FILE:
+// published). Each deletion, and each ref kept only because of Jira, is a line of <repo state>/FILE,
+// a deletion's written as soon as it is made:
 //   {kind: 'deleted', ref, sha, url, tickets, why, at}   `sha` the ref's final commit, whose message
 //       names the artifact: the design can be traced to it after the ref is gone
 //   {kind: 'kept', ref, sha, url, tickets, why, at}      every ticket qualified, but Jira kept it
-//   {kind: 'scan', at}                                    the pass's sweep, due SCAN_EVERY_MS after it
+//   {kind: 'scan', at}                                    the pass's sweep, due SCAN_EVERY_MS after it;
+//       none for a sweep the deadline cut short, so the next pass finishes it
 //
-//   node design-refs.mjs cleanup [--apply]   desk-cleanup's: one line per ref no queue owns, and with
-//                                            --apply each one due is deleted (branch-delete yes or ask)
+//   node design-refs.mjs cleanup                                desk-cleanup's plan: one line per ref no
+//                                                               queue owns
+//   node design-refs.mjs cleanup --apply <ref>:<sha> [...]      deletes each approved ref still due at that
+//                                                               sha (branch-delete yes or ask)
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, ticketFinished } from './batch-state.mjs';
+import { promotionPr, readQueue, ticketFinished } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { outAt } from './needs-you.mjs';
-import { mergedPr, prMergedAt, readPostMerge, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
+import { gitLog, mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
-import { canonicalUrl, designDir, fetchDesignRefs, sourceAt, treeOf } from './desk-design.mjs';
+import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, treeOf } from './desk-design.mjs';
 
 export const FILE = 'design-refs.jsonl';
-const DESIGN_REFS = 'refs/desk/designs/';
 const DAY_MS = 86_400_000;
 const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // Enough to know one open ticket links the artifact: a page with more behind it keeps the ref as well.
 const LINK_MAX = 20;
 const NET_TIMEOUT = 60_000;
+const APPROVED = /^(refs\/desk\/designs\/[^:\s]+):([0-9a-f]{40})$/;
 
 const git = (root, args, o = {}) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: o.timeout }).trim();
 const lastLine = (e) => String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
@@ -51,21 +58,14 @@ const day = (at) => String(at).slice(0, 10);
 
 // ---- reading ------------------------------------------------------------------------------------
 
-// Origin's design refs, fetched into this clone first (pruning any origin deleted):
-// [{name, ref, sha, url, tickets}], `tickets` the keys its source.json lists. A clone with no origin
-// has none. Throws where origin cannot be read: a ref read only from this clone could be one origin no
-// longer has.
-export function readDesignRefs(root) {
+// Origin's design refs, fetched into this clone first (pruning any origin deleted), as designsOnRefs
+// reads them: [{name, ref, sha, url, tickets, …}]. A clone with no origin has none. Throws where origin
+// cannot be read: a ref read only from this clone could be one origin no longer has.
+export function readDesignRefs(root, dir) {
   const f = fetchDesignRefs(root);
   if (!f.ok && f.remote === false) return [];
   if (!f.ok) throw new Error(f.error);
-  const out = git(root, ['for-each-ref', '--format=%(refname) %(objectname)', DESIGN_REFS]);
-  return out.split('\n').filter(Boolean).map((l) => {
-    const [ref, sha] = l.split(' ');
-    const s = sourceAt(root, sha);
-    const keys = (Array.isArray(s?.tickets) ? s.tickets : []).map((t) => (typeof t === 'string' ? t : t?.key)).filter(Boolean);
-    return { name: ref.slice(DESIGN_REFS.length), ref, sha, url: s?.url ?? null, tickets: [...new Set(keys)] };
-  });
+  return designsOnRefs(root, dir);
 }
 
 // Every queue record of the repo's batches, archived batches and archived tickets included:
@@ -83,15 +83,28 @@ export function queueRows(batches) {
   return rows;
 }
 
-// The reverts the post-merge watch recorded in each batch's state: [{ticket, pr, commit}].
-export const revertsOf = (batches) => batches.flatMap((b) => { try { return readPostMerge(b.state).filter((r) => r.kind === 'revert'); } catch { return []; } });
+// The PRs commits on origin's <branch> since `since` revert (post-merge revertedPr), the branch fetched
+// first: {prs: Map of PR number -> the reverting commit} or {error}.
+export function revertsOnDefault(root, branch, since) {
+  try {
+    git(root, ['fetch', '-q', 'origin', branch], { timeout: NET_TIMEOUT });
+    const prs = new Map();
+    for (const c of gitLog(root, `origin/${branch}`, since)) {
+      const pr = revertedPr(c.subject);
+      if (pr != null && !prs.has(pr)) prs.set(pr, c.sha);
+    }
+    return { prs };
+  } catch (e) { return { error: lastLine(e) }; }
+}
 
 // ---- judging ------------------------------------------------------------------------------------
 
 // When ticket `key` finished, as its queue records (`rows`, queueRows's) say: {at} once its current
-// PR's code is on the default branch; {jira: true} where they hold no merge of it to read (no batch
-// holds it, or it is done with no merged PR: closed without a merge, or done by another's); else {why}.
-export function queueFinish(key, rows, reverts) {
+// PR's code is on the default branch and no commit there reverts it; {jira: true} where they hold no
+// merge of it to read (no batch holds it, or it is done with no merged PR: closed without a merge, or
+// done by another's); else {why}, `loud` where the default branch could not be read. `reverted` is
+// revertsOnDefault's answer, or null where it was not read.
+export function queueFinish(key, rows, reverted) {
   if (!rows?.length) return { jira: true };
   let at = null;
   for (const { q, t, batch } of rows) {
@@ -100,10 +113,15 @@ export function queueFinish(key, rows, reverts) {
     }
     const pr = mergedPr(t);
     if (!pr) continue;
-    const rev = reverts.find((r) => r.ticket === key && Number(r.pr) === pr);
-    if (rev) return { why: `${key}'s PR #${pr} was reverted by ${String(rev.commit ?? '').slice(0, 12)}` };
-    const out = outAt(q, { ...t, merged_at: prMergedAt(t, pr) });
+    const merged = prMergedAt(t, pr);
+    const out = outAt(q, { ...t, merged_at: merged });
     if (!out) return { why: `${key} merged into ${q.base ?? t.pr_status?.base ?? 'its batch base'}, which is not yet promoted` };
+    if (!reverted?.prs) return { why: `the default branch was not read for a revert of ${key}'s PR #${pr}${reverted?.error ? ` (${reverted.error})` : ''}`, loud: true };
+    const own = reverted.prs.get(pr);
+    if (own) return { why: `${key}'s PR #${pr} was reverted by ${own.slice(0, 12)}` };
+    const promo = promotionPr(q, { merged_at: merged });
+    const back = promo && reverted.prs.get(Number(promo.pr));
+    if (back) return { why: `${key}'s PR #${pr} reached the default branch in promotion PR #${promo.pr}, which ${back.slice(0, 12)} reverted` };
     if (!at || Date.parse(out) > Date.parse(at)) at = out;
   }
   return at ? { at } : { jira: true };
@@ -127,11 +145,13 @@ export function linkJql(url, projects) {
 
 // Each ref's verdict: [{...ref, action: 'delete' | 'keep' | 'skip', why, quiet}]. `scope` 'queue' (the
 // pass's) judges the refs a queue owns and skips the rest; 'unowned' (desk-cleanup's) the other way
-// round. `jira` is {lookup(keys) -> keySearch's answer, linking(url) -> jiraSearch's}, or null with no
-// Jira tracker: then a ticket no queue holds a merge of is not known to be finished, and no link search
-// runs. `quiet` marks a keep that is the ordinary course (a ticket not finished, or still inside its
-// window): only a keep Jira made, or one that cannot be judged, is worth a line.
-export function judgeDesignRefs({ refs, rows, reverts = [], jira = null, now = Date.now(), scope = 'queue' }) {
+// round. `reverted` is revertsOnDefault's answer (queueFinish). `jira` is {lookup(keys) -> keySearch's
+// answer, linking(url) -> jiraSearch's}, or null with no Jira tracker: then a ticket no queue holds a
+// merge of is not known to be finished, and no link search runs. `quiet` marks a keep that is the
+// ordinary course (a ticket not finished, or still inside its window): only a keep Jira made, or one
+// that cannot be judged, is worth a line. Once `over()`, no further link search starts: the ref is
+// kept, marked `cut`, for the next sweep.
+export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now = Date.now(), scope = 'queue', over = () => false }) {
   const owned = (r) => r.tickets.some((k) => rows.has(k));
   const per = new Map();
   const want = new Set();
@@ -139,10 +159,9 @@ export function judgeDesignRefs({ refs, rows, reverts = [], jira = null, now = D
     if ((scope === 'queue') !== owned(r)) {
       return { ...r, action: 'skip', quiet: true, why: scope === 'queue' ? 'no queue holds its tickets: desk-cleanup judges it' : `${r.tickets.filter((k) => rows.has(k)).join(', ')} in a batch: the autopilot pass judges it` };
     }
-    if (!r.url) return { ...r, action: 'keep', quiet: false, why: 'its source.json names no artifact' };
     if (!r.tickets.length) return { ...r, action: 'keep', quiet: false, why: 'its source.json lists no ticket' };
     for (const k of r.tickets) {
-      if (!per.has(k)) per.set(k, queueFinish(k, rows.get(k), reverts));
+      if (!per.has(k)) per.set(k, queueFinish(k, rows.get(k), reverted));
       if (per.get(k).jira) want.add(k);
     }
     return { ...r, action: null };
@@ -167,6 +186,7 @@ export function judgeDesignRefs({ refs, rows, reverts = [], jira = null, now = D
     if (Date.parse(last.at) > cutoff) return { ...r, action: 'keep', quiet: true, why: `${last.key} finished ${day(last.at)}, inside its ${WATCH_DAYS}-day revert window` };
     const finished = `every ticket finished over ${WATCH_DAYS} days ago (${done.map((d) => `${d.key} ${day(d.at)}`).join(', ')})`;
     if (!jira) return { ...r, action: 'delete', why: `${finished}; no Jira tracker to search for other tickets linking ${r.url}` };
+    if (over()) return { ...r, action: 'keep', quiet: false, cut: true, why: `${finished}, but the search for tickets linking ${r.url} is left for the next sweep: past the pass's deadline` };
     let l;
     try { l = jira.linking(r.url); } catch (e) { l = { ok: false, why: lastLine(e) }; }
     if (!l?.ok) return { ...r, action: 'keep', quiet: false, jira: true, why: `${finished}, but the Jira search for tickets linking ${r.url} failed (${l?.why ?? 'no answer'})` };
@@ -224,32 +244,55 @@ export function sweepDue(state, now = Date.now()) {
   return now - last >= SCAN_EVERY_MS;
 }
 
-// One sweep: origin's refs read, judged (judgeDesignRefs, with `scope`) against the repo's batches, and
-// each due deleted where `allowed`; each deletion and each keep Jira made logged in <state>/FILE.
-// `apply` false judges without deleting (desk-cleanup's plan). -> {lines, verdicts}
-export function sweep({ root, state, dir, batches, jira, perm, allowed, scope = 'queue', apply = true, now = Date.now(), scan = false }) {
+// The reverts a sweep needs read: origin's <branch> since the first merge any in-scope ref's tickets
+// record, or none to read where no queue records one.
+function revertsFor(root, branch, refs, rows) {
+  const times = [...new Set(refs.flatMap((r) => r.tickets))].flatMap((k) => (rows.get(k) ?? []).map(({ t }) => Date.parse(t?.merged_at))).filter(Number.isFinite);
+  if (!times.length) return { prs: new Map() };
+  if (!branch) return { error: 'no default branch given' };
+  return revertsOnDefault(root, branch, new Date(Math.min(...times) - 3_600_000).toISOString());
+}
+
+// One sweep: origin's refs read, judged (judgeDesignRefs, with `scope`) against the repo's batches and
+// the reverts on origin's <branch>, and each due deleted where `allowed`; each deletion and each keep
+// Jira made logged in <state>/FILE. `apply` false judges without deleting (desk-cleanup's plan), and
+// `approved` (Map of ref -> sha), where given, is the only refs it may delete, each at that sha. Nothing
+// new starts once `clock()` passes `deadline`. -> {lines, verdicts}
+export function sweep({ root, state, dir, batches, jira, perm, allowed, branch = null, scope = 'queue', apply = true, approved = null,
+  now = Date.now(), scan = false, deadline = null, clock = Date.now }) {
   const at = new Date(now).toISOString();
-  if (scan) append(state, [{ kind: 'scan', at }]);
+  const over = () => deadline != null && clock() >= deadline;
+  let cut = false;
+  const done = (out) => { if (scan && !cut) append(state, [{ kind: 'scan', at }]); return out; };
   let refs;
-  try { refs = readDesignRefs(root); } catch (e) { return { lines: [`design refs: not swept, origin's could not be read (${lastLine(e)})`], verdicts: [] }; }
-  const verdicts = judgeDesignRefs({ refs, rows: queueRows(batches), reverts: revertsOf(batches), jira, now, scope });
+  try { refs = readDesignRefs(root, dir); } catch (e) { return done({ lines: [`design refs: not swept, origin's could not be read (${lastLine(e)})`], verdicts: [] }); }
+  const rows = queueRows(batches);
+  const verdicts = judgeDesignRefs({ refs, rows, reverted: scope === 'queue' ? revertsFor(root, branch, refs, rows) : null, jira, now, scope, over });
+  cut = verdicts.some((v) => v.cut);
   const lines = [];
-  const recs = [];
+  const kept = [];
   const rec = (kind, v) => ({ kind, ref: v.ref, sha: v.sha, url: v.url, tickets: v.tickets, why: v.why, at });
+  const left = (v, why) => { v.left = why; lines.push(`design refs: ${v.ref} at ${v.sha} is due (${v.why}), but ${why}`); };
   for (const v of verdicts) {
     if (v.action === 'keep' && !v.quiet) {
       lines.push(`design refs: ${v.ref} kept: ${v.why}`);
-      if (v.jira) recs.push(rec('kept', v));
+      if (v.jira) kept.push(rec('kept', v));
     }
     if (v.action !== 'delete' || !apply) continue;
+    if (approved && approved.get(v.ref) !== v.sha) {
+      left(v, approved.has(v.ref) ? `its final commit is now ${v.sha}, not the ${approved.get(v.ref)} the approved plan shows` : 'it is not in the approved plan');
+      continue;
+    }
+    if (over()) { cut = true; left(v, "it is left for the next sweep: past the pass's deadline"); continue; }
     const d = deleteDesignRef(root, v, { dir, perm, allowed });
-    if (!d.deleted) { v.left = d.why; lines.push(`design refs: ${v.ref} at ${v.sha} is due (${v.why}), but ${d.why}`); continue; }
+    if (!d.deleted) { left(v, d.why); continue; }
     v.deleted = true;
-    recs.push(rec('deleted', v));
+    // Written as it is made: a pass killed later in the sweep keeps the record of each ref already gone.
+    append(state, [rec('deleted', v)]);
     lines.push(`design refs: deleted ${v.ref} at ${v.sha} (${v.tickets.join(', ')}): ${v.why}${d.removed.length ? `; removed its copies ${d.removed.join(', ')}` : ''}`);
   }
-  append(state, recs);
-  return { lines, verdicts };
+  append(state, kept);
+  return done({ lines, verdicts });
 }
 
 // The repo's own Jira, as the sweep reads it from <cwd> (its main checkout): null with no Jira tracker.
@@ -264,24 +307,25 @@ export function liveJira(cwd) {
   };
 }
 
-// The pass's sweep, once a day: the refs a queue owns, deleted at config §3 branch-delete yes.
-// -> the lines for the pass's report.
-export function passSweep({ root, state, now = Date.now() }) {
+// The pass's sweep, once a day: the refs a queue owns, deleted at config §3 branch-delete yes, reverts
+// read from origin's <branch>, nothing new started past `deadline`. -> the lines for the pass's report.
+export function passSweep({ root, state, branch, deadline = null, now = Date.now() }) {
   if (!sweepDue(state, now)) return [];
   const perm = E.permission('branch-delete');
   try {
-    return sweep({ root, state, dir: designDir(), batches: allBatches(E.repoSlug()), jira: liveJira(root), perm, allowed: perm === 'yes', now, scan: true }).lines;
+    return sweep({ root, state, dir: designDir(), batches: allBatches(E.repoSlug()), jira: liveJira(root), perm, allowed: perm === 'yes', branch, deadline, now, scan: true }).lines;
   } catch (e) { return [`design refs: not swept (${lastLine(e)})`]; }
 }
 
 // ---- desk-cleanup's CLI ---------------------------------------------------------------------------
 
-function cleanup(apply) {
+function cleanup(approved) {
   const root = E.repoRoot();
   const state = E.batchPaths(E.repoSlug()).state;
   const perm = E.permission('branch-delete');
+  const apply = !!approved;
   const { lines, verdicts } = sweep({ root, state, dir: designDir(), batches: allBatches(E.repoSlug()), jira: liveJira(root), perm,
-    allowed: perm === 'yes' || perm === 'ask', scope: 'unowned', apply });
+    allowed: perm === 'yes' || perm === 'ask', scope: 'unowned', apply, approved });
   for (const v of verdicts) {
     if (v.action === 'skip') continue;
     const what = v.deleted ? 'deleted' : v.action === 'delete' ? (apply ? 'left' : 'delete') : 'keep';
@@ -292,7 +336,9 @@ function cleanup(apply) {
 
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
-  const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd !== 'cleanup' || rest.some((a) => a !== '--apply')) { console.error('usage: design-refs.mjs cleanup [--apply]'); process.exit(2); }
-  cleanup(rest.includes('--apply'));
+  const [cmd, flag, ...pairs] = process.argv.slice(2);
+  const plan = cmd === 'cleanup' && flag === undefined;
+  const apply = cmd === 'cleanup' && flag === '--apply' && pairs.length > 0 && pairs.every((p) => APPROVED.test(p));
+  if (!plan && !apply) { console.error('usage: design-refs.mjs cleanup [--apply <ref>:<sha> ...]'); process.exit(2); }
+  cleanup(apply ? new Map(pairs.map((p) => APPROVED.exec(p).slice(1, 3))) : null);
 }
