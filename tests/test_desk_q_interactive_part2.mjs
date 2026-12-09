@@ -232,6 +232,9 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   const CLIP = '/mnt/c/Windows/System32/clip.exe';
   const wslClip = { ...wsl1492, winTool: (n) => (n === 'clip.exe' ? CLIP : null) };
   t('DS-1492 AC4 on WSL y tries clip.exe first, then wl-copy and xclip', JSON.stringify(Q.copyPlan(wslClip).tries.map(([c]) => c)), JSON.stringify([CLIP, 'wl-copy', 'xclip']));
+  const { windowsPath } = await import(pathToFileURL(join(dirname(BIN), 'wsl-tools.mjs')).href);
+  const realClip = (n) => windowsPath(n, { env: wsl1492.env, has: () => false, exists: (f) => f === CLIP });
+  t('DS-1492 AC4 with clip.exe off PATH, y still finds it under the automount root', Q.copyPlan({ ...wsl1492, winTool: realClip }).tries[0]?.[0], CLIP);
   const ran1492 = [];
   Q.systemCopier('claude', null, { ...wslClip, run: (bin, args, o) => ran1492.push(`${bin} ${o.input}`) });
   t('DS-1492 AC4 on WSL y copies through clip.exe', ran1492.join(' | '), `${CLIP} claude`);

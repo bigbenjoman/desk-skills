@@ -24,6 +24,7 @@ export function automountRoot(env = process.env) {
 }
 // Where Windows keeps each tool desk runs through interop, under its C: drive.
 export const WINDOWS_TOOLS = {
+  'clip.exe': 'Windows/System32/clip.exe',
   'cmd.exe': 'Windows/System32/cmd.exe',
   'powershell.exe': 'Windows/System32/WindowsPowerShell/v1.0/powershell.exe',
   'wsl.exe': 'Windows/System32/wsl.exe',
