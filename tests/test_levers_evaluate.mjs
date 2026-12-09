@@ -94,7 +94,7 @@ t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status)
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
 t('AC16 it is a transition event with its reason code', [a1t[0].kind, a1t[0].reason_code, a1t[0].actor], ['transition', 'adopt_all_conditions', 'levers-auto']);
-t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, cost_incomplete: 2, fp_reset: 0 }]);
+t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, cost_incomplete: 2, fp_reset: 0 }]);
 const e = a1t[0];
 t('AC11 the line holds n per arm, both estimates with 90% intervals, each guardrail, the commit range, the fingerprint and the reason',
   [e.n.on != null && e.n.off != null, ['est', 'lo90', 'hi90'].every((k) => Number.isFinite(e.mechanism[k])), ['ratio', 'lo90', 'hi90'].every((k) => Number.isFinite(e.cost[k])),
@@ -1295,6 +1295,20 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     'wrappers in trialdigest lost 60 of its 70 trial ticket(s) when its code fingerprint changed (whole to part): those run on the old code are left out and its count restarts');
   t('DS-1195 AC5 a reset that keeps at least half a trial\'s tickets has no digest line', changeLine({ ...reset[0], dropped: 35 }), null);
   t('DS-1195 AC5 nor does one recorded before the counts were', changeLine({ ...reset[0], counted: undefined, lever_state: undefined }), null);
+}
+
+// DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
+{
+  const { excludedWhy: why, CLOUD_USAGE_MISSING } = await import('../desk/bin/levers-evaluate.mjs');
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 10, output: 2, cache_read: 30, cache_write: 4, model: 'm', why: null };
+  const cloud = { location: 'cloud', cost: 0, cost_complete: false, tokens: unread };
+  t('DS-1445 AC7 the reason is "cloud usage missing"', CLOUD_USAGE_MISSING, 'cloud usage missing');
+  t('DS-1445 AC7 a cloud ticket with no captured usage is left out, for any lever and for the ticket-wide reading', [why(cloud, 'worker-model', null), why(cloud, null, null)], [CLOUD_USAGE_MISSING, CLOUD_USAGE_MISSING]);
+  t('DS-1445 AC7 a cloud row with no token record at all reads the same', why({ location: 'cloud', cost_complete: false }, 'worker-model', null), CLOUD_USAGE_MISSING);
+  t('DS-1445 a pin mismatch still comes first', why({ ...cloud, pin_mismatch: true }, null, null), 'pin_mismatch');
+  t('DS-1445 a cloud ticket whose usage was captured is not "cloud usage missing"', why({ ...cloud, tokens: read }, null, null), 'cost_incomplete');
+  t('DS-1445 a local ticket is never "cloud usage missing"', [why({ location: 'local', cost: 1, cost_complete: true, tokens: unread }, null, null), why({ location: 'local', cost: 1, cost_complete: false, tokens: unread }, null, null)], [null, 'cost_incomplete']);
 }
 
 rmSync(T, { recursive: true, force: true });

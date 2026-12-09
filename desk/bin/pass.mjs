@@ -1272,7 +1272,10 @@ import {
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
-import { recordSessions } from './usage-ledger.mjs';
+import {
+  recordCloudUsage,
+  recordSessions,
+} from './usage-ledger.mjs';
 import {
   newestReading,
   paceAt,
@@ -7605,7 +7608,8 @@ runSteps({
         // Its id (writerId) is kept: a claim it posts once ended is no writer's (abandonedPushed).
         const live = tickets[d.key]?.cloud;
         const claim = ended.get(d.session)?.claim ?? (live?.session === d.session ? live.claim : null) ?? null;
-        // Its token use as the session ends, in a local worker's record shape: unread (CLOUD_USAGE_WHY).
+        // Its token use as the session ends, in a local worker's record shape: unread (CLOUD_USAGE_WHY) until
+        // its usage hook's ref is collected (usage-ledger.mjs recordCloudUsage).
         records.push({ key: d.key, session: d.session, name: d.name ?? null, url: d.url, branch: d.branch ?? null, head, at, via: got.via, writer: null, unclaimed: null, usage: noTokens(CLOUD_USAGE_WHY), ...(claim ? { claim } : {}), ...(got.error ? { error: got.error } : {}) });
         const how = got.via === 'archive' ? 'ended, archived with claude archive' : 'is finished: sent no message, as a session with nothing left to do needs no stop';
         if (got.error) report.stalled.push(`${d.key}: cloud session ${d.url} could not be ended (claude archive: ${got.error}): needs-you asks you to archive it`);
@@ -10532,6 +10536,8 @@ if (!DRY && ledgerOn()) {
 // Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
 // (usage-ledger.mjs recordSessions).
 if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
+// And each ended cloud session's, from its usage hook's ref on origin (usage-ledger.mjs recordCloudUsage).
+if (!DRY) lines.push(...recordCloudUsage(STATE, { queue: QUEUE_FILE, cwd: MAIN }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);

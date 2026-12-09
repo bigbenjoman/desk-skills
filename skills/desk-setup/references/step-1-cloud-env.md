@@ -26,7 +26,11 @@ held (`local` for a new config), and you say so.
    The script ends with the `desk plugin desk@desk-skills` block, the same for every repo: it clones
    bigbenjoman/desk-skills (public) and builds the desk plugin at `/opt/desk-skills-marketplace`, the
    path a cloud session can fetch it from. An environment that serves several desk repos holds that
-   block once.
+   block once. After it comes the `desk usage hook <installer>` block: it installs a user-level Stop
+   hook and this computer's public usage key (the private half stays in `cloud-usage-key.json` beside
+   the repo configs), so each desk cloud session pushes its usage, encrypted, to `refs/desk-usage/`,
+   and the pass collects it into the usage ledger and deletes the ref. It is the same for every repo
+   you run from this computer, and is held once; another person sharing the environment adds their own.
 1a. **Each login's default environment.** `claude --cloud` starts in the environment `/remote-env`
    saved for the login it runs under; with none it runs in the Anthropic-hosted Default environment,
    which has no setup script. The claude.ai/code environment selector does not set it, and

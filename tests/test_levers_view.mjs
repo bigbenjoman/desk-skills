@@ -436,7 +436,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('dedupe: a lever\'s fp_reset leaves no ticket out of the cost trend', c.to_date, 20);
   t('dedupe: nor out of the fix tries trend', v.panels.trends.metrics.fixes.callouts.to_date, 0);
   t('dedupe: a pin mismatch is still left out', v.panels.cost.this_week.usd_per_admitted, 20);
-  t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"other":0}');
+  t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"cloud usage missing":0,"other":0}');
   t('dedupe: each ticket once', v.panels.data_quality.tickets, 4);
   // An older evaluation's copy sorts after the newer one by name: the newer copy still wins.
   const m2 = machine({ files: {
@@ -981,6 +981,24 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1068 AC2 a change at 00:15 on the first daily point, the day the clocks went back, is read', sinceOf(late, 'Europe/London') <= Date.parse('2026-10-24T23:15:00Z'), true);
   t('DS-1068 AC2 the first daily point starting at UTC+14 is read whole', sinceOf(Date.parse('2026-11-24T09:30:00Z'), 'Pacific/Kiritimati') <= Date.parse('2026-10-24T10:00:00Z'), true);
   t('DS-1068 AC2 the read starts no more than a day before the first daily point', sinceOf(late, 'Europe/London') >= Date.parse('2026-10-24T00:00:00Z'), true);
+}
+
+// DS-1445 AC8: the week's cloud sessions and the share whose usage capture is missing.
+{
+  const { recordEnded } = await import('../desk/bin/cloud-worker.mjs');
+  const root = scratch('levers-view-cloud-');
+  const now = Date.parse('2026-12-09T12:00:00Z');
+  const day = 86_400_000;
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 1, output: 2, cache_read: 3, cache_write: 4, model: 'm', why: null };
+  const rec = (session, daysAgo, usage, extra = {}) => ({ key: session.toUpperCase(), session, branch: `b-${session}`, at: new Date(now - daysAgo * day).toISOString(), via: 'archive', usage, ...extra });
+  mkdirSync(join(root, 'acme__a'), { recursive: true });
+  mkdirSync(join(root, 'acme__b'), { recursive: true });
+  recordEnded(join(root, 'acme__a'), [rec('s1', 1, read), rec('s2', 2, unread), rec('s3', 10, unread), rec('s4', 1, unread, { via: 'abandoned', writer: {} })], now);
+  recordEnded(join(root, 'acme__b'), [rec('s5', 3, read), rec('s6', 6, unread)], now);
+  const got = V.cloudCapture([{ slug: 'acme__a' }, { slug: 'acme__b' }, { slug: 'acme__none' }], root, now - 7 * day, now);
+  t('DS-1445 AC8 the week\'s cloud sessions across repos, the missing ones and their share', JSON.stringify(got), JSON.stringify({ sessions: 4, missing: 2, missing_share: 0.5 }));
+  t('DS-1445 AC8 a week with no cloud session has no share', JSON.stringify(V.cloudCapture([{ slug: 'acme__none' }], root, now - 7 * day, now)), JSON.stringify({ sessions: 0, missing: 0, missing_share: null }));
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

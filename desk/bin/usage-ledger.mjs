@@ -23,8 +23,10 @@
 //   login, account
 //   windows        the 5-hour and 7-day usage window readings its log holds at its start and its end
 //   arms           its pin's trial arms (lever-pin.mjs), null with none; arm_applied whether its start
-//                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback. A cloud
-//                  session, which no lever reaches, leaves no log here and gets no line
+//                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback
+//   location       cloud on a cloud session's line (cloud-worker.mjs cloudLedgerLine), written once its
+//                  usage hook's ref is collected (recordCloudUsage): it leaves no log here, so what it
+//                  does not report (cost, effort, stage, windows) is null; none on a local worker's
 //   escalated, escalation   the escalation step a fix try started as (fix-tries.mjs escalationStep)
 //   stopped_mid    the session ended part way through a stage: it said neither done nor parked
 //   allowance      for a Codex review or start, the reading of the Codex login it ran on (every Codex
@@ -43,7 +45,7 @@
 //                                                same sessions, within 1%; exit 1 naming each session or
 //                                                month that is not, 2 on usage
 import { readQueue } from './batch-state.mjs';
-import { ranInCloud } from './cloud-worker.mjs';
+import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
 import {
   MODEL_BASELINE,
@@ -333,6 +335,27 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
   }
 }
 
+// Collects this batch's cloud sessions' usage refs (cloud-worker.mjs collectCloudUsage) from the checkout
+// at `cwd` into their ended records and the ledger file `path`, each line's id once. -> its report lines.
+// Never throws.
+export function recordCloudUsage(stateDir, { queue, cwd, path = usageLogPath(), waitMs = LOCK_WAIT_MS, ...opts } = {}) {
+  try {
+    const { repoDir, batch } = ledgerTarget(queue);
+    const tickets = Object.fromEntries(batchTickets(readQueue(queue)).map((t) => [t.key, t]));
+    const append = (lines) => {
+      mkdirSync(join(path, '..'), { recursive: true });
+      withDirLock(lockOf(path), () => {
+        const ids = new Set(readUsageLog(path).map((l) => l.id));
+        const fresh = lines.filter((l) => !ids.has(l.id));
+        if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
+      }, { waitMs });
+    };
+    return collectCloudUsage({ cwd, stateDir, repo: basename(repoDir), batch: batch === STANDING ? null : batch, tickets, append, ...opts });
+  } catch (e) {
+    return [`cloud usage: this batch's usage refs could not be collected (${String(e?.message ?? e).split('\n')[0]})`];
+  }
+}
+
 // ---- reading it ------------------------------------------------------------------------------------
 // The ledger's lines as they stand: each repo, ticket and run's latest reading, by repo, ticket then
 // start, each with its ticket's PR, the latest any of its lines recorded, so a line written before the
@@ -402,7 +425,8 @@ export function reconcile({ lines, logs = new Map(), use = null, month = null, t
   let m = null;
   if (use && month) {
     const inMonth = (iso) => { const d = new Date(iso ?? NaN); return d.getUTCFullYear() === month.year && d.getUTCMonth() + 1 === month.month; };
-    const mine = lines.filter((l) => l.tokens && l.runner === 'claude' && inMonth(l.ended_at ?? l.started_at));
+    // A cloud session's tokens are on no login's transcripts here, so the use reading never holds them.
+    const mine = lines.filter((l) => l.tokens && l.runner === 'claude' && l.location !== 'cloud' && inMonth(l.ended_at ?? l.started_at));
     const ledger = mine.reduce((n, l) => n + tokenTotal(l.tokens), 0);
     const total = [...new Set(mine.map((l) => l.session))].map((sid) => use.sessions?.[sid]).filter(Boolean).reduce((n, s) => n + tokenTotal(s), 0);
     m = { ledger, use: total };

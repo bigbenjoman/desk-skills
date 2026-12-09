@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+// The cloud usage hook (DS-1445): a user-level Stop hook the cloud environment's setup script installs
+// (cloud-env.mjs usageBlock) at HOOK_PATH, with each installer's public key under KEYS_DIR. When a desk
+// cloud session stops, it totals the session's transcript and its subagents' and pushes the total,
+// encrypted to the installer's key, to refs/desk-usage/<installer>/<branch>/<stamp>, where the pass
+// collects it into the local usage ledger and deletes it (cloud-worker.mjs collectCloudUsage).
+//
+// It does nothing, and touches no file, unless the session is remote (CLAUDE_CODE_REMOTE=true) and its
+// first prompt carries the desk brief marker (briefMark, which cloud-worker.mjs cloudPrompt writes),
+// naming an installer whose key is installed. It writes only under refs/desk-usage/, never a branch or
+// tag. The payload is ciphertext: X25519 with a fresh key per payload, HKDF-SHA256 and AES-256-GCM, so
+// without the installer's private key it names no ticket, model or usage. A session stops at the end of
+// every turn, so each stop pushes the whole session's total so far under a new stamp; the newest wins.
+//
+// It is copied alone into the container, so it imports Node's built-ins only. It always exits 0: a
+// failed capture is said on stderr and left missing, never a blocked stop.
+//   node cloud-usage-hook.mjs            the hook: reads the Stop hook's JSON on stdin
+import { spawnSync } from 'node:child_process';
+import { createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync, hkdfSync, randomBytes } from 'node:crypto';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const USAGE_REF_ROOT = 'refs/desk-usage/';
+export const USAGE_DIR = '/opt/desk-usage';
+export const HOOK_PATH = `${USAGE_DIR}/cloud-usage-hook.mjs`;
+export const KEYS_DIR = `${USAGE_DIR}/keys`;
+export const PAYLOAD_FILE = 'usage.bin';
+const ALG = 'x25519-hkdf-sha256-aes-256-gcm';
+const INFO = Buffer.from('desk-usage v1');
+
+// ---- the marker ------------------------------------------------------------------------------------
+// The line a desk brief carries: which installer's key the session's usage goes to, and its branch.
+const INSTALLER = /^[0-9a-f]{16}$/;
+const BRANCH = /^(?!\/|.*\/\/|.*\.\.|.*\/$)[A-Za-z0-9._/-]+$/;
+const MARK = /<!-- desk-brief installer=([0-9a-f]{16}) branch=(\S+) -->/;
+export const briefMark = ({ installer, branch }) => `<!-- desk-brief installer=${installer} branch=${branch} -->`;
+
+// A user line's text, whether its content is a string or blocks.
+const textOf = (d) => {
+  const c = d?.message?.content;
+  if (typeof c === 'string') return c;
+  return Array.isArray(c) ? c.map((b) => (b?.type === 'text' ? String(b.text ?? '') : '')).join('\n') : '';
+};
+// The marker in a transcript's first prompt (its first user line not in a subagent), or null:
+// { installer, branch }. A marker anywhere later is a quote, not the session's brief.
+export function briefOf(lines) {
+  const first = lines.find((d) => d?.type === 'user' && !d.isSidechain);
+  const m = MARK.exec(textOf(first));
+  return m && BRANCH.test(m[2]) ? { installer: m[1], branch: m[2] } : null;
+}
+
+// ---- keys and sealing ------------------------------------------------------------------------------
+const der = (pub) => createPublicKey({ key: Buffer.from(String(pub), 'base64'), format: 'der', type: 'spki' });
+// An installer's id: the first 16 hex of the SHA-256 of its public key (SPKI DER, base64).
+export const installerOf = (pub) => createHash('sha256').update(Buffer.from(String(pub), 'base64')).digest('hex').slice(0, 16);
+// A new installer key: { installer, public (SPKI DER base64), private (PKCS#8 PEM) }.
+export function newKey() {
+  const k = generateKeyPairSync('x25519');
+  const pub = k.publicKey.export({ format: 'der', type: 'spki' }).toString('base64');
+  return { installer: installerOf(pub), public: pub, private: k.privateKey.export({ format: 'pem', type: 'pkcs8' }) };
+}
+const keyOf = (shared, salt) => Buffer.from(hkdfSync('sha256', shared, salt, INFO, 32));
+// `plain` encrypted to public key `pub`: a JSON envelope of base64 fields only.
+export function seal(plain, pub) {
+  const eph = generateKeyPairSync('x25519');
+  const epk = eph.publicKey.export({ format: 'der', type: 'spki' });
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', keyOf(diffieHellman({ privateKey: eph.privateKey, publicKey: der(pub) }), epk), iv);
+  const ct = Buffer.concat([c.update(Buffer.from(String(plain), 'utf8')), c.final()]);
+  const b = (x) => x.toString('base64');
+  return JSON.stringify({ v: 1, alg: ALG, epk: b(epk), iv: b(iv), tag: b(c.getAuthTag()), ct: b(ct) });
+}
+// The plaintext of envelope `text` with private key `pem` (PKCS#8 PEM). Throws where it is not an
+// envelope or was sealed to another key.
+export function open(text, pem) {
+  const e = JSON.parse(String(text));
+  if (e?.v !== 1 || e.alg !== ALG) throw new Error('not a desk usage envelope');
+  const b = (x) => Buffer.from(String(x ?? ''), 'base64');
+  const d = createDecipheriv('aes-256-gcm', keyOf(diffieHellman({ privateKey: createPrivateKey(pem), publicKey: der(e.epk) }), b(e.epk)), b(e.iv));
+  d.setAuthTag(b(e.tag));
+  return Buffer.concat([d.update(b(e.ct)), d.final()]).toString('utf8');
+}
+
+// ---- the ref ---------------------------------------------------------------------------------------
+// A stamp that sorts by time: UTC digits to the millisecond.
+export const stampOf = (date) => date.toISOString().replace(/\D/g, '').slice(0, 17);
+export function usageRef({ installer, branch, stamp }) {
+  if (!INSTALLER.test(installer) || !BRANCH.test(branch) || !/^\d{17}$/.test(stamp)) throw new Error(`no usage ref for installer ${installer}, branch ${branch}, stamp ${stamp}`);
+  return `${USAGE_REF_ROOT}${installer}/${branch}/${stamp}`;
+}
+// A usage ref's parts, or null for any other ref: { installer, branch, stamp }.
+export function parseUsageRef(ref) {
+  const m = /^refs\/desk-usage\/([0-9a-f]{16})\/(.+)\/(\d{17})$/.exec(String(ref));
+  return m && BRANCH.test(m[2]) ? { installer: m[1], branch: m[2], stamp: m[3] } : null;
+}
+
+// ---- the total -------------------------------------------------------------------------------------
+const linesOf = (file) => {
+  let text = '';
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  return text.split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
+};
+// A session's transcript and its subagents' (<dir>/<session>/subagents/*.jsonl).
+export function transcriptFiles(path, session = null) {
+  const dir = join(dirname(path), session ?? basename(path, '.jsonl'), 'subagents');
+  let subs = [];
+  try { subs = readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().map((f) => join(dir, f)); } catch { /* none */ }
+  return [path, ...subs];
+}
+// Every request in `files` counted once by its request id, a repeat keeping its largest output, as
+// cache-report.mjs requestOf reads them; a synthetic message is no request.
+//   -> { tokens: { input, output, cache_read, cache_write }, models: { <id>: tokens }, model, requests, subagents, started_at, ended_at }
+export function totalUsage(files) {
+  const seen = new Map();
+  let first = null;
+  let last = null;
+  for (const file of files) {
+    for (const d of linesOf(file)) {
+      const at = Date.parse(d.timestamp);
+      if (Number.isFinite(at)) { first = first == null ? at : Math.min(first, at); last = last == null ? at : Math.max(last, at); }
+      const u = d.type === 'assistant' ? d.message?.usage : null;
+      if (!u || d.message?.model === '<synthetic>') continue;
+      const n = (v) => Number(v) || 0;
+      const r = { model: d.message?.model ?? null, input: n(u.input_tokens), output: n(u.output_tokens), cache_read: n(u.cache_read_input_tokens), cache_write: n(u.cache_creation_input_tokens) };
+      const id = d.requestId ?? d.message?.id ?? `${file}:${seen.size}`;
+      const had = seen.get(id);
+      if (had) had.output = Math.max(had.output, r.output); else seen.set(id, r);
+    }
+  }
+  const tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  const models = {};
+  for (const r of seen.values()) {
+    for (const k of Object.keys(tokens)) tokens[k] += r[k];
+    if (r.model) models[r.model] = (models[r.model] ?? 0) + r.input + r.output + r.cache_read + r.cache_write;
+  }
+  const model = Object.entries(models).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
+  const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
+  return { tokens, models, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
+}
+
+// ---- the hook --------------------------------------------------------------------------------------
+// Git in `cwd`, as a nameless author: -> stdout trimmed, or throws with git's last line.
+const gitIn = (cwd) => (args, input = null) => {
+  const who = { GIT_AUTHOR_NAME: 'desk', GIT_AUTHOR_EMAIL: 'desk@localhost', GIT_COMMITTER_NAME: 'desk', GIT_COMMITTER_EMAIL: 'desk@localhost' };
+  const r = spawnSync('git', args, { cwd, input: input ?? undefined, encoding: 'utf8', env: { ...process.env, ...who }, timeout: 45_000 });
+  if (r.status !== 0) throw new Error(`git ${args[0]}: ${String(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').at(-1)}`);
+  return r.stdout.trim();
+};
+
+// One stop: `input` is the Stop hook's JSON ({ session_id, transcript_path, cwd }).
+//   -> { skipped: why } where it did nothing, or { pushed: ref }; throws where the push failed.
+export function runHook({ input, env = process.env, keysDir = env.DESK_USAGE_KEYS || KEYS_DIR, now = new Date(), git = gitIn } = {}) {
+  if (env.CLAUDE_CODE_REMOTE !== 'true') return { skipped: 'not a remote session' };
+  const path = input?.transcript_path;
+  if (!path) return { skipped: 'no transcript' };
+  const brief = briefOf(linesOf(path));
+  if (!brief) return { skipped: 'no desk brief marker' };
+  let key = null;
+  try { key = JSON.parse(readFileSync(join(keysDir, `${brief.installer}.json`), 'utf8')); } catch { /* none */ }
+  if (!key?.public || installerOf(key.public) !== brief.installer) return { skipped: `no key installed for installer ${brief.installer}` };
+  const total = totalUsage(transcriptFiles(path, input.session_id ?? null));
+  const payload = { v: 1, session: input.session_id ?? null, branch: brief.branch, at: now.toISOString(), ...total };
+  const ref = usageRef({ installer: brief.installer, branch: brief.branch, stamp: stampOf(now) });
+  if (!ref.startsWith(USAGE_REF_ROOT)) throw new Error(`refusing to push ${ref}`);
+  const g = git(input.cwd ?? process.cwd());
+  const blob = g(['hash-object', '-w', '--stdin'], seal(JSON.stringify(payload), key.public));
+  const tree = g(['mktree'], `100644 blob ${blob}\t${PAYLOAD_FILE}\n`);
+  const commit = g(['commit-tree', tree, '-m', 'desk usage']);
+  g(['push', '--quiet', '--no-verify', 'origin', `${commit}:${ref}`]);
+  return { pushed: ref };
+}
+
+async function main() {
+  let text = '';
+  for await (const c of process.stdin) text += c;
+  try {
+    const got = runHook({ input: JSON.parse(text || '{}') });
+    if (got.pushed) process.stderr.write(`desk usage: pushed ${got.pushed}\n`);
+  } catch (e) { process.stderr.write(`desk usage: not captured (${String(e?.message ?? e).split('\n')[0]})\n`); }
+  return 0;
+}
+
+const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+if (process.argv[1] && real(process.argv[1]) === real(fileURLToPath(import.meta.url))) main().then((c) => process.exit(c), () => process.exit(0));

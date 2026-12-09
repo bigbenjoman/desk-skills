@@ -18,6 +18,7 @@ import {
   handOver,
   readEnded,
   readPending,
+  readUsageKey,
   relayFor,
   sendCloud,
   shotsRef,
@@ -235,7 +236,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs });
+      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {

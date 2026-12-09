@@ -2,8 +2,10 @@
 // The cloud environment a repo at Worker location `cloud` runs in, set up and smoke-tested before the
 // row turns to `cloud` (desk-setup's *Cloud environment* step). claude.ai has no API to create or edit
 // an environment, so this writes and prints what the person pastes, and checks what they made:
-//   cloud-env.mjs script [--write]   the repo's setup script, from what the checkout holds; --write also
-//                                    writes it to cloud-setup.sh in the repo config's folder
+//   cloud-env.mjs script [--write]   the repo's setup script, from what the checkout holds, with the cloud
+//                                    usage hook keyed to this computer's installer key (made on first use,
+//                                    cloud-worker.mjs ensureUsageKey); --write also writes it to
+//                                    cloud-setup.sh in the repo config's folder
 //   cloud-env.mjs hosts              the hosts the repo's env files point at, and the variable names
 //                                    (never values) the dev server and tests read, with §4 Database URL
 //                                    variable's where config §3b "Cloud environment" provides `db`, and
@@ -37,9 +39,10 @@
 // fails says so and the script goes on: a failing setup script stops the session from starting at all,
 // and the smoke session names what is missing.
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { HOOK_PATH, KEYS_DIR } from './cloud-usage-hook.mjs';
 import { lockfileManager } from './test-scope.mjs';
 import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
@@ -263,10 +266,39 @@ export function reviewBlock(commit = null) {
   ].join('\n');
 }
 
+// The block that installs the cloud usage hook (cloud-usage-hook.mjs, DS-1445): the hook's own source at
+// HOOK_PATH, installer `installer`'s public key `pub` under KEYS_DIR, and a user-level Stop hook in
+// $HOME/.claude/settings.json that runs it, added once. Under its installer's own guards, so the blocks of
+// several people sharing one environment sit side by side: each session's brief names whose key its
+// usage goes to. A step that fails is said and the script goes on: the session's usage is then missing.
+export const usageGuard = (installer) => `desk usage hook ${installer}`;
+const HOOK_SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'cloud-usage-hook.mjs');
+export function usageBlock({ installer, pub }, source = readFileSync(HOOK_SOURCE, 'utf8')) {
+  const cmd = `node ${HOOK_PATH}`;
+  const merge = `const fs=require("fs"),f=process.argv[1],c=${JSON.stringify(cmd)};let s={};try{s=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}`
+    + 's.hooks=s.hooks||{};const st=s.hooks.Stop=s.hooks.Stop||[];'
+    + 'if(!st.some((g)=>(g.hooks||[]).some((h)=>h.command===c)))st.push({hooks:[{type:"command",command:c,timeout:60}]});'
+    + 'fs.mkdirSync(require("path").dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+"\\n")';
+  return [
+    guardOpen(usageGuard(installer)),
+    `# Installs desk's cloud usage hook: each desk session's usage, encrypted to installer ${installer}'s key, is pushed to refs/desk-usage/${installer}/ when it stops.`,
+    'desk_usage_hook() {',
+    `  mkdir -p ${q(KEYS_DIR)} || { echo "desk setup: FAILED: could not make ${KEYS_DIR}, so no usage capture" >&2; return 0; }`,
+    `  cat > ${q(HOOK_PATH)} <<'DESK_USAGE_HOOK_EOF'`,
+    source.replace(/\n?$/, ''),
+    'DESK_USAGE_HOOK_EOF',
+    `  printf '%s\\n' ${q(JSON.stringify({ installer, public: pub }))} > ${q(`${KEYS_DIR}/${installer}.json`)}`,
+    `  node -e ${q(merge)} "$HOME/.claude/settings.json" && echo "desk setup: cloud usage hook for installer ${installer}" || echo "desk setup: FAILED: the cloud usage hook in $HOME/.claude/settings.json, so no usage capture" >&2`,
+    '}',
+    '( desk_usage_hook )',
+    guardClose(usageGuard(installer)),
+  ].join('\n');
+}
+
 // The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's,
-// built from `desk`, the installed release's commit.
-export function setupScript(root, ghRepo, { review = false, desk = null } = {}) {
-  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}`;
+// built from `desk`, the installed release's commit; `usage` ({ installer, pub }) adds usageBlock.
+export function setupScript(root, ghRepo, { review = false, desk = null, usage = null } = {}) {
+  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}${usage ? `${usageBlock(usage)}\n` : ''}`;
 }
 
 // Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
@@ -623,7 +655,9 @@ async function main(cmd, args) {
   if (cmd === 'script') {
     const { ghRepo, root, folder } = await repoContext();
     const { readInstalled } = await import('./installed.mjs');
-    const text = setupScript(root, ghRepo, { review: true, desk: readInstalled()?.commit ?? null });
+    const { ensureUsageKey } = await import('./cloud-worker.mjs');
+    const k = ensureUsageKey();
+    const text = setupScript(root, ghRepo, { review: true, desk: readInstalled()?.commit ?? null, usage: { installer: k.installer, pub: k.public } });
     if (args.includes('--write')) {
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, 'cloud-setup.sh'), text);
