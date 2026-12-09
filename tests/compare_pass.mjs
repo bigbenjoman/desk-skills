@@ -529,18 +529,24 @@ function suitesOf([file]) {
 // The first replay's differences against a second replay of the suites they were in: a difference
 // (a suite's run, or a check) both replays list fails, printed as the first listed it; one only one of
 // them lists is printed as flaked and fails nothing. Where nothing flaked, the output is the first
-// replay's, word for word. A second replay that left a run not compared settles nothing: every first
-// difference stands. Exit 0 when nothing differs on both, 1 when something does, 2 when not compared.
+// replay's, word for word. A second replay that left a run not compared, or whose differences could not
+// be read, settles nothing: every first difference stands. Exit 0 when nothing differs on both, 1 when
+// something does, 2 when the first replay's differences could not be read.
 function settle([firstFile, secondFile]) {
   const a = readJson(firstFile), b = readJson(secondFile);
-  if (!a || !b) { console.log(`compare_pass: could not read ${a ? secondFile : firstFile}`); process.exitCode = 2; return; }
   const say = (s) => console.log(s);
-  if (b.notCompared) {
+  if (!a) { say(`compare_pass: could not read ${firstFile}`); process.exitCode = 2; return; }
+  // A second replay that could not be read, or left a run not compared, settles nothing: every
+  // difference the first listed stands, and still differs (exit 1).
+  if (!b || b.notCompared) {
     a.blocks.forEach((x) => x.lines.forEach(say));
     say(a.summary);
-    b.blocks.filter((x) => x.kind === 'not compared').forEach((x) => x.lines.forEach((l) => say(`second replay: ${l}`)));
-    say(`compare_pass: the second replay left ${b.notCompared} run(s) not compared, so every difference above stands`);
-    process.exitCode = 2;
+    if (!b) say(`compare_pass: could not read the second replay's differences (${secondFile}), so every difference above stands`);
+    else {
+      b.blocks.filter((x) => x.kind === 'not compared').forEach((x) => x.lines.forEach((l) => say(`second replay: ${l}`)));
+      say(`compare_pass: the second replay left ${b.notCompared} run(s) not compared, so every difference above stands`);
+    }
+    process.exitCode = 1;
     return;
   }
   const keysA = new Set(a.blocks.map((x) => x.key)), keysB = new Set(b.blocks.map((x) => x.key));
