@@ -83,11 +83,15 @@ export function bashCalls(text) {
   });
 }
 
+// The tools that write files.
+export const WRITE_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
 // Per start (one per init event, in order), the bytes of desk skill files (a path under a
-// `skills/desk-<name>/` directory) the worker Read before its first Edit, Write or NotebookEdit call,
-// counted from each Read's result text: [{ session, bytes }].
+// `skills/desk-<name>/` directory outside the start's own working directory, so a desk-skills
+// worktree's sources do not count) the worker Read before its first write, counted from each Read's
+// result text: [{ session, bytes }].
 const DESK_SKILL_FILE = /\/skills\/desk-[^/]+\//;
-const EDITS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit']);
+const isDeskSkillFile = (path, cwd) => DESK_SKILL_FILE.test(path) && !(cwd && path.startsWith(`${cwd.replace(/\/$/, '')}/`));
 export function deskReads(text) {
   const out = [];
   const reads = new Map();
@@ -95,13 +99,13 @@ export function deskReads(text) {
   for (const raw of String(text ?? '').split('\n')) {
     let d;
     try { d = JSON.parse(raw); } catch { continue; }
-    if (d?.type === 'system' && d.subtype === 'init') { cur = { session: d.session_id ?? null, bytes: 0, edited: false }; out.push(cur); continue; }
+    if (d?.type === 'system' && d.subtype === 'init') { cur = { session: d.session_id ?? null, cwd: d.cwd ?? null, bytes: 0, edited: false }; out.push(cur); continue; }
     if (!cur || cur.edited) continue;
     if (d?.type === 'assistant') {
       for (const c of d.message?.content ?? []) {
         if (c?.type !== 'tool_use') continue;
-        if (EDITS.has(c.name)) { cur.edited = true; break; }
-        if (c.name === 'Read' && DESK_SKILL_FILE.test(String(c.input?.file_path ?? ''))) reads.set(c.id, cur);
+        if (WRITE_TOOLS.includes(c.name)) { cur.edited = true; break; }
+        if (c.name === 'Read' && isDeskSkillFile(String(c.input?.file_path ?? ''), cur.cwd)) reads.set(c.id, cur);
       }
     } else {
       for (const { id, failed, text: body } of resultsIn(d)) {

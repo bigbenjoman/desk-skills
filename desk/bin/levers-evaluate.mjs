@@ -94,18 +94,22 @@ const fin = (v) => (Number.isFinite(v) ? v : 0);
 const r4 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1e4) / 1e4);
 
 // ---- what a row measures -----------------------------------------------------------------------------
-const bytesStarts = (r) => (r.start_records ?? []).filter((s) => Number.isFinite(s.system_bytes) && Number.isFinite(s.prompt_bytes));
+// A row's starts with every one of `keys` recorded, and the sum of those keys over them.
+const startsWith = (keys) => (r) => (r.start_records ?? []).filter((s) => keys.every((k) => Number.isFinite(s[k])));
+const bytesOver = (keys) => (r) => startsWith(keys)(r).reduce((n, s) => n + keys.reduce((m, k) => m + s[k], 0), 0);
+// What memory weighs: the system prompt and first message a start was handed.
+const START_BYTES = ['system_bytes', 'prompt_bytes'];
 // The desk text a start loaded: its system prompt, first message and --agents file, and the desk skill
 // files it Read before its first edit. Only starts with all four recorded count.
 const DESK_BYTES = ['system_bytes', 'prompt_bytes', 'agents_bytes', 'desk_read_bytes'];
-const deskStarts = (r) => (r.start_records ?? []).filter((s) => DESK_BYTES.every((k) => Number.isFinite(s[k])));
-export const deskBytes = (r) => deskStarts(r).reduce((n, s) => n + DESK_BYTES.reduce((m, k) => m + s[k], 0), 0);
+const deskStarts = startsWith(DESK_BYTES);
+export const deskBytes = bytesOver(DESK_BYTES);
 // Each trialled lever's mechanism metric as a rate: the sum of `num` over the sum of `den` per arm.
 // `merged`: dollars per ticket, read on merged tickets only, as the cost estimate is.
 export const MECHANISMS = Object.freeze({
   preflight: { num: (r) => r.preflight_cost, den: (r) => r.starts },
   wrappers: { num: (r) => r.denials, den: (r) => r.starts },
-  memory: { num: (r) => bytesStarts(r).reduce((n, s) => n + s.system_bytes + s.prompt_bytes, 0), den: (r) => bytesStarts(r).length },
+  memory: { num: bytesOver(START_BYTES), den: (r) => startsWith(START_BYTES)(r).length },
   'failure-class': { num: (r) => r.fix_tries, den: () => 1 },
   codex: { num: (r) => r.codex_dead, den: (r) => r.review_rounds },
   'review-reuse': { num: (r) => r.review_rounds, den: () => 1 },

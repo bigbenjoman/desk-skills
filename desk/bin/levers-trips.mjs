@@ -54,7 +54,7 @@ import { postMergePath } from './post-merge.mjs';
 import { readLogFile } from './harvest.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
 import { WAITING_CLASSES } from './failure-class.mjs';
-import { toolOutcomes, codexCalls } from './log-tool-calls.mjs';
+import { toolOutcomes, codexCalls, WRITE_TOOLS } from './log-tool-calls.mjs';
 import { priorRevertsOf, revertTarget, frozenText } from './levers-evaluate.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
@@ -68,7 +68,6 @@ export const REVERTIBLE = Object.freeze(['trial', 'adopted', 'settled']);
 const HOUR_MS = 3_600_000;
 // The exit a shell gives a command it cannot find.
 const NOT_FOUND = 127;
-const WRITE_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const AGENT_TOOLS = Object.freeze(['Agent', 'Task']);
 const snake = (k) => k.replace(/-/g, '_');
 

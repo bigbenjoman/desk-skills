@@ -151,11 +151,7 @@ t('DS-1437 AC4 the preflight\'s agent check lists the same names as the agents f
 // ---- issue-1924 AC5: a fix try's own effort (AUTOPILOT_EFFORT, a Fable escalation try's) reaches claude
 // as --effort, over the effort row; a value claude does not take is ignored, and none passes no --effort.
 const launch = (extra, log) => {
-  spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
-    { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, log), ...extra }, encoding: 'utf8', timeout: 60000 });
-  const p = join(T, `${log}.0`);
-  for (let i = 0; i < 50 && !(existsSync(p) && statSync(p).size); i++) spawnSync('sleep', ['0.1']);
-  const args = existsSync(p) ? readFileSync(p, 'utf8').split('\0').slice(0, -1) : [];
+  const args = argsOf(extra, log);
   return args.includes('--effort') ? args[args.indexOf('--effort') + 1] : null;
 };
 t('issue-1924 AC5 AUTOPILOT_EFFORT=high launches the worker with --effort high', launch({ AUTOPILOT_EFFORT: 'high' }, 'effort-high'), 'high');

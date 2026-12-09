@@ -114,17 +114,18 @@ t('DS-1437 the spawn line records the --agents file\'s bytes, null when not pass
   const read = (id, path) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: path } }] } });
   const res = (id, text, err = false) => ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: err, content: text }] } });
   const edit = (id) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Edit', input: { file_path: '/wt/a.mjs' } }] } });
-  const init = (sid) => ev({ type: 'system', subtype: 'init', session_id: sid });
+  const init = (sid) => ev({ type: 'system', subtype: 'init', session_id: sid, cwd: '/wt' });
   const log = [
     init('r1'), read('a', '/h/.agents/skills/desk-autopilot/references/worker-contract-stage-4.md'), res('a', 'x'.repeat(100)),
     read('b', '/wt/src/app.mjs'), res('b', 'y'.repeat(50)),
+    read('w', '/wt/skills/desk-autopilot/references/worker-contract-stage-4.md'), res('w', 'w'.repeat(40)),
     read('c', '/h/.agents/skills/desk-ticket/SKILL.md'), res('c', 'missing', true),
     edit('d'), res('d', 'ok'),
     read('e', '/h/.agents/skills/desk-pr/SKILL.md'), res('e', 'z'.repeat(70)),
     init('r2'), read('f', '/h/.agents/skills/desk-autopilot/references/worker-contract-stage-3-commands.md'), res('f', 'é'.repeat(10)),
   ].join('\n');
   const { deskReads } = await import('../desk/bin/log-tool-calls.mjs');
-  t('DS-1437 a start counts the desk skill files it read before its first edit, by bytes, and no other file, failed read or later read',
+  t('DS-1437 a start counts the desk skill files it read before its first edit, by bytes, and no other file, desk-skills source in its own worktree, failed read or later read',
     JSON.stringify(deskReads(log)), JSON.stringify([{ session: 'r1', bytes: 100 }, { session: 'r2', bytes: 20 }]));
 }
 t('the spawn line records the effort', JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', effort: 'high', installed: null, levers: { on: [], unknown: [] } })).effort, 'high');
