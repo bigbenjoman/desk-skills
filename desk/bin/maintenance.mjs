@@ -268,7 +268,8 @@ const restart = () => (process.env.DESK_RESTART_CMD
 // (stage7Wait), and does nothing while
 // a window is open. Its state is release.json beside the window's: when origin was last fetched, the
 // last reason recorded for a commit, the last commit whose check failed with the repo that pushes it,
-// and the wait on Stage 7 sessions. Tests stand in for
+// the wait on Stage 7 sessions, and the wait on macOS with the shard that failed it (macos_wait,
+// which desk-q and needs-you read). Tests stand in for
 // the check with DESK_RELEASE_CHECK_CMD (run with sh -c, the commit appended; it prints success,
 // pending, cancelled or failure).
 export const RELEASE_CHECK = 'tests';
@@ -333,6 +334,69 @@ export function macosCheck(dir, sha, { runs, seen }) {
     if (seen[id]) return { state: 'success' };
   }
   return { state: 'none' };
+}
+
+// A shard job cancelled at its timeout-minutes in nightly-macos.yml timed out; tests/test_ci_shards.mjs
+// holds this to the workflow's.
+export const MACOS_SHARD_TIMEOUT_MIN = 40;
+// The shard jobs of a finished macOS run that timed out or failed: [{name, why}]. A job's
+// {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
+export function macosShardFaults(jobs) {
+  return (Array.isArray(jobs) ? jobs : []).filter((j) => String(j?.name ?? '').startsWith(MACOS_SHARD)).flatMap((j) => {
+    const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
+    if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name: j.name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
+    return j.conclusion === 'failure' ? [{ name: j.name, why: 'failed' }] : [];
+  });
+}
+export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`).join(', ')} in run ${f.run} on ${short(f.sha)}`;
+
+// The newest run of the macOS lane on a commit in `line` (main's commits after the installed one) that
+// ended with a shard timed out or failed: {run, sha, shards} | null | {error}. A run cancelled before any
+// shard ran (replaced while waiting) is passed over. `faults` (release.json's macos_faults) keeps each
+// read run's shards between passes, for the runs still listed. Where DESK_RELEASE_MACOS_CMD stands in
+// for the lane, DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
+const MACOS_FAULT_RUNS = 20;
+function macosFault(dir, line, faults) {
+  if (process.env.DESK_RELEASE_MACOS_CMD) {
+    if (!process.env.DESK_RELEASE_MACOS_FAULT_CMD) return null;
+    const r = shell(process.env.DESK_RELEASE_MACOS_FAULT_CMD, { cwd: dir });
+    try { return r.ok ? JSON.parse(lastLine(r.out)) : { error: said(r) }; } catch { return { error: `not JSON: ${lastLine(r.out)}` }; }
+  }
+  const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'completed', '--limit', String(MACOS_FAULT_RUNS), '--json', 'databaseId,headSha,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  let list = null;
+  for (const text of [r.out, lastLine(r.out)]) { try { list ??= JSON.parse(text); } catch { /* said below */ } }
+  if (!r.ok || !Array.isArray(list)) return { error: `the macOS lane's runs could not be read (${said(r)})` };
+  const ids = new Set(list.map((x) => String(x.databaseId)));
+  for (const id of Object.keys(faults)) if (!ids.has(id)) delete faults[id];
+  for (const x of list) {
+    const id = String(x.databaseId);
+    if (!line.has(x.headSha) || !['failure', 'cancelled', 'timed_out'].includes(x.conclusion)) continue;
+    if (!faults[id]) {
+      const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}]`;
+      const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+      let jobs = null;
+      for (const text of [v.out, lastLine(v.out)]) { try { jobs ??= JSON.parse(text); } catch { /* said below */ } }
+      if (!v.ok || !Array.isArray(jobs)) return { error: `the jobs of macOS run ${id} could not be read (${said(v)})` };
+      faults[id] = macosShardFaults(jobs);
+    }
+    if (faults[id].length) return { run: id, sha: x.headSha, shards: faults[id] };
+  }
+  return null;
+}
+
+// When desk has been waiting on macOS this long behind main, desk-q and needs-you say so.
+export const MACOS_WAIT_NOTICE_MS = 12 * 3600e3;
+// release.json's macos_wait while the installed commit is still the one it names and has been behind
+// main past MACOS_WAIT_NOTICE_MS: {base, head, since, fault}, else null.
+export function macosWait({ dir = maintDir(), at = Date.now(), installed = readInstalled()?.commit } = {}) {
+  const w = readRelease(dir).macos_wait;
+  if (!w?.since || !w.base || (installed && installed !== w.base)) return null;
+  return at - Date.parse(w.since) > MACOS_WAIT_NOTICE_MS ? w : null;
+}
+// The wait in words: how long, the reason and the shard.
+export function macosWaitText(w, at = Date.now()) {
+  const why = w.fault ? `the macOS lane failed: ${macosFaultText(w.fault)}` : 'the macOS lane has passed no commit since';
+  return `desk is ${minutesText(Math.max(0, at - Date.parse(w.since)))} behind main, installed at ${short(w.base)} and waiting on macOS: ${why}`;
 }
 
 // The newest commit on main's first-parent line after `base`, from `to` down, that the macOS lane
@@ -512,7 +576,18 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       return { lines };
     }
     if (!m.sha) {
-      lines.push(`${ahead}; waiting on macOS: the macOS lane has passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
+      // A run with a shard that timed out or failed is the lane failing, named with that shard.
+      const after = git('rev-list', '--first-parent', '--reverse', `${base}..${head}`).out.split('\n').filter(Boolean);
+      const faults = { ...(s.macos_faults ?? {}) };
+      const f = macosFault(src, new Set(after), faults);
+      const failed = f && !f.error ? `the macOS lane failed: ${macosFaultText(f)}, and it has` : f?.error ? `its last failure could not be read (${f.error}); the macOS lane has` : 'the macOS lane has';
+      const was = s.macos_wait?.base === base ? s.macos_wait : null;
+      // Behind main since the first commit main has past the installed one.
+      const firstAt = was ? null : Date.parse(git('log', '-1', '--format=%cI', after[0] ?? head).out.trim());
+      const wait = { base, head, since: was?.since ?? new Date(firstAt || at).toISOString(), fault: f?.error ? was?.fault ?? null : f };
+      if (f && !f.error && was?.fault?.run !== f.run) record(dir, at, `release: ${short(head)} not installed: the macOS lane failed: ${macosFaultText(f)}`);
+      if (JSON.stringify(faults) !== JSON.stringify(s.macos_faults ?? {}) || JSON.stringify(wait) !== JSON.stringify(s.macos_wait ?? null)) { s.macos_faults = faults; s.macos_wait = wait; save(); }
+      lines.push(`${ahead}; waiting on macOS: ${failed} passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
       return { lines };
     }
     if (m.sha !== to) {
@@ -560,6 +635,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     if (!u.ok) return blocked(u.why, to);
     delete s.blocked;
     delete s.waiting;
+    delete s.macos_wait;
     save();
     // install.sh's record step wrote the release watch's row for this move (installed.mjs).
     // A driver install.sh restarted logs "merge driver exited 143" (its SIGTERM), which is not a crash.
