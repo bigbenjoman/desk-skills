@@ -5,7 +5,7 @@
 // home (relA: desk-q.mjs copied, so it knows its own folder, every other file linked). The installed
 // release is then switched to relB as install.sh leaves it (`current` and installed.json), and back.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -135,6 +135,26 @@ const plain = execFileSync(process.execPath, [RELA, '--plain'], { env: process.e
 t('AC1 --plain prints the note first', /^note +▲ desk +desk updated to bbbbbbb since this desk-q started: run desk-q again$/.test(plain[0].trim()), true);
 const fresh = execFileSync(process.execPath, [join(H, 'releases', 'relB', 'bin', 'desk-q.mjs'), '--plain'], { env: process.env, encoding: 'utf8' });
 t('a desk-q started on the installed release prints none', fresh.includes('desk updated'), false);
+
+// DS-1429 AC3: installed relB has waited on macOS behind main past 12 hours: every screen's header says
+// for how long, why and which shard, under the same tag; at 11 hours, or once another commit is installed, none.
+const REL = join(env.HOME, '.desk-autopilot', 'maintenance', 'release.json');
+mkdirSync(dirname(REL), { recursive: true });
+const macWait = (hours, base = B) => writeFileSync(REL, JSON.stringify({ macos_wait: { base, head: 'c'.repeat(40), since: new Date(Date.now() - hours * 3600e3).toISOString(),
+  fault: { run: '702', sha: 'd'.repeat(40), shards: [{ name: 'macOS shard 1/4', why: 'timed out at 40 min' }] } } }));
+const WAIT = 'desk is 13h 0m behind main, installed at bbbbbbbbbbbb and waiting on macOS: the macOS lane failed: macOS shard 1/4 timed out at 40 min in run 702 on dddddddddddd. needs-you has it';
+const plainOf = () => execFileSync(process.execPath, [join(H, 'releases', 'relB', 'bin', 'desk-q.mjs'), '--plain'], { env: process.env, encoding: 'utf8' }).split('\n');
+macWait(13);
+const waited = plainOf();
+t('DS-1429 AC3 --plain says first how long desk has waited on macOS, why and which shard', waited[0].trim().replace(/\s+/g, ' '), `note ▲ desk ${WAIT}`);
+macWait(11);
+t('DS-1429 AC3 at 11 hours it says nothing yet', plainOf().some((l) => l.includes('waiting on macOS')), false);
+macWait(13, A);
+t('DS-1429 AC3 once another commit is installed, nothing', plainOf().some((l) => l.includes('waiting on macOS')), false);
+macWait(13);
+await sleep(REFRESH * 3);
+t('DS-1429 AC3 the full screen shows it in its header, above the table', ((f) => { const at = f.findIndex((l) => l.includes('waiting on macOS')); const table = f.findIndex((l) => /^\s+REPO\s/.test(l)); return at >= 0 && at < table; })(last()), true);
+rmSync(REL);
 
 // On Usage, with relB waiting, r on a listed Codex row that does not review makes it the
 // reviewer, and restarts nothing.

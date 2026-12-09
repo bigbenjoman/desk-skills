@@ -166,7 +166,8 @@ function shareOf(events, levers, now) {
 
 // Each guardrail's per-ticket value (null when not recorded), and how the arms compare against its
 // margin: `diff` the on arm's mean less the off arm's, worse below the margin; `ratio` on over off,
-// worse above it.
+// worse above it, or below it where `below` is set. A ratio with `den` is a rate: the sum of the values
+// over the sum of `den` on each arm, rather than a mean per ticket.
 const parksCounted = (r) => Object.entries(r.parks_by_class ?? {}).filter(([c]) => !PARK_EXCLUDES.includes(c)).reduce((n, [, v]) => n + v, 0);
 export const GUARDS = Object.freeze({
   acceptance: { kind: 'diff', margin: -GUARDRAILS.acceptance.margin.max_drop_points / 100, value: (r) => (r.merged_at ? 1 : 0) },
@@ -177,6 +178,12 @@ export const GUARDS = Object.freeze({
   'parked-hours': { kind: 'ratio', margin: GUARDRAILS['parked-hours'].margin.max_rate_ratio, value: (r) => (Number.isFinite(r.parked_hours) ? r.parked_hours : null) },
   // A lever's own guardrails, their margins from the registry entry declaring them.
   interruptions: { kind: 'ratio', margin: ownGuardrail('interruptions')?.margin.max_rate_ratio ?? null, value: (r) => (Number.isFinite(r.interruptions) ? r.interruptions : null) },
+  // The codex lever's: its seat's confirmed P0 and P1 findings per run, and its unique share of the
+  // confirmed findings, each read from the rounds that recorded the seat's figures.
+  'codex-p0-p1': { kind: 'ratio', below: true, margin: ownGuardrail('codex-p0-p1')?.margin.min_rate_ratio ?? null,
+    value: (r) => (Number.isFinite(r.codex_p0_p1) && Number.isFinite(r.codex_runs) ? r.codex_p0_p1 : null), den: (r) => fin(r.codex_runs) },
+  'codex-unique-share': { kind: 'ratio', below: true, margin: ownGuardrail('codex-unique-share')?.margin.min_rate_ratio ?? null,
+    value: (r) => (Number.isFinite(r.codex_unique) && Number.isFinite(r.codex_confirmed) ? r.codex_unique : null), den: (r) => fin(r.codex_confirmed) },
   // A Stage 7 lever's: the times Stage 7 ran again on the ticket.
   redo: { kind: 'ratio', margin: REDO_GUARDRAIL.margin.max_rate_ratio, value: (r) => (Number.isFinite(r.stage7_redos) ? r.stage7_redos : null) },
 });
@@ -223,10 +230,11 @@ export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = nu
 
 // The sequential test of guardrail `g` over rows with its value: a rate at its margin against an equal
 // rate; acceptance as the share not accepted, at the off arm's share (with half a ticket added) plus its
-// drop margin.
+// drop margin. A rate with `den` is counted over its denominator, as its estimate is, never per ticket: a
+// row with none (a ticket whose codex seats all died) moves neither.
 export const guardTest = (rows, name, boundary) => guardSprt(rows.filter((r) => GUARDS[name].value(r) != null), GUARDS[name], boundary);
 function guardSprt(rows, g, boundary) {
-  if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary });
+  if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary, ...(g.den ? { exposure: g.den } : {}) });
   const drop = -g.margin;
   return sequentialTest(rows, {
     value: (r) => { const v = g.value(r); return v == null ? null : 1 - v; },
@@ -442,6 +450,9 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     // A round that ran seats in shadow (verdict.mjs findingsLine) adds what they confirmed and what of it
     // the arm's seats missed; with no such round the row carries neither.
     let shadow = null;
+    // The codex seat's figures summed over the rounds that printed them (findings.mjs `codex`); null where
+    // none did, so a ticket reviewed before they were printed is no figure, never a seat that found nothing.
+    let seat = null;
     const f = findingsPath(state, r.key);
     const lines = [];
     if (existsSync(f)) {
@@ -455,13 +466,17 @@ export function withOutcomes(rows, batches, now = Date.now()) {
         if (!d.carried && Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed)) {
           shadow = { shadow_confirmed: (shadow?.shadow_confirmed ?? 0) + d.shadow_confirmed, shadow_missed: (shadow?.shadow_missed ?? 0) + d.shadow_missed };
         }
+        if (!d.carried && d.codex && typeof d.codex === 'object') {
+          seat ??= { runs: 0, p0_p1: 0, unique: 0, confirmed: 0 };
+          for (const k of Object.keys(seat)) seat[k] += fin(d.codex[k]);
+        }
       }
     }
     // A round the recorder noted as missing or unreadable (findings.mjs recordFindings), and never
     // recorded since at its head and round, leaves the count partial: never read as clean. Read
     // whether or not the findings file exists: a ticket whose only round was lost has none.
     const gaps = readJsonl(runsPath(state, r.key)).rows.filter((n) => n.findings_unreadable || (n.findings_missing && stillMissing(lines, n.findings_missing)));
-    if (gaps.length) { review = null; missing.push(runsPath(state, r.key)); }
+    if (gaps.length) { review = null; seat = null; missing.push(runsPath(state, r.key)); }
     else if (!existsSync(f) && r.merged_at) { review = null; missing.push(f); }
     if (!postMerge.has(state)) {
       let recs = existsSync(postMergePath(state)) ? readPostMerge(state) : null;
@@ -480,7 +495,8 @@ export function withOutcomes(rows, batches, now = Date.now()) {
       pm = mine.filter((x) => x.kind === 'revert' || (x.kind === 'red_main' && !recovered.has(x.run?.id))).length;
     }
     else if (r.merged_at) { pm = null; missing.push(recs?.incomplete ? `${postMergePath(state)} (its latest scan is incomplete)` : postMergePath(state)); }
-    return { ...r, review_p0_p1: review, post_merge: pm, parked_hours: parked, ...(shadow ?? {}), ...(missing.length ? { outcome_missing: missing } : {}) };
+    return { ...r, review_p0_p1: review, post_merge: pm, parked_hours: parked, codex_runs: seat?.runs ?? null, codex_p0_p1: seat?.p0_p1 ?? null,
+      codex_unique: seat?.unique ?? null, codex_confirmed: seat?.confirmed ?? null, ...(shadow ?? {}), ...(missing.length ? { outcome_missing: missing } : {}) };
   });
   return { rows: out, newest: { findings: newestFindings, post_merge: newestScan } };
 }
@@ -618,13 +634,13 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
     const none = { name, scope: 'repo', est: null, lo90: null, hi90: null, margin: g.margin, p_worse: null };
     if (name === 'review-p0-p1' && onShadow(rows, lever)) return { ...none, status: 'not_applicable' };
     const have = rows.filter((r) => g.value(r) != null);
-    const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value);
+    const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value, g.den);
     const est = stat(have);
     if (est == null) return { ...none, status: 'no_data' };
     const sprt = sprtView(guardTest(rows, name, boundary.shared));
     // A ratio over an off arm with none to divide by has no figure yet: too early, unless its test crossed.
     if (!Number.isFinite(est)) return { ...none, sprt, status: sprt.crossed ? 'breached' : 'too_early' };
-    const worse = g.kind === 'diff' ? (d) => d < g.margin : (d) => d > g.margin;
+    const worse = g.kind === 'diff' || g.below ? (d) => d < g.margin : (d) => d > g.margin;
     const iv = interval(bootstrap(strata(have), stat, { random: seededRandom(seedOf(`${seed}|${name}`)) }), worse);
     const out = { name, scope: 'repo', est: r4(est), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: g.margin, p_worse: r4(iv.p), sprt };
     return { ...out, status: guardrailStatus(out, n, minN) };

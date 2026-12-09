@@ -108,7 +108,18 @@ Its stdout is codex's final message alone. Exit 124 means it ran past
 the timeout in config §3b Codex review (`desk-env get codex-models`) and was ended: do not re-run it; the seat is
 `"status": "died", "reason": "timed out"`. Exit 75 means no Codex login could take the call, and
 nothing ran: do not re-run it either; the seat is `"status": "died"` with the reason it printed, as
-`"reason": "the Codex default, <name>, is not signed in"`.
+`"reason": "the Codex default, <name>, is not signed in"`. Exit 77 means codex's own session log names
+another model than the finder's (`codex ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
+not re-run it or count its findings; the seat is `"status": "died", "reason": "ran <x>, not <y>"`.
+Every call on Codex prints `desk-codex: ran <model> at <effort>` (or that codex reported none): record
+that model as the results file's `codex.ran.finder` (the core's *The verdict*), or `null` where it
+printed `ran a model codex did not report`. `codex.ran` is `{"finder": "<model>", "refuter":
+"<model>"}`, required for a finder seat that ran on Codex and a refuter that refuted a finding there
+(Phase 4): verdict.mjs refuses the file without it, and on a seat that `ran` where it is not the
+finder's model. Each call also prints
+`desk-codex: allowance <reading>`, the login's weekly allowance after it, which desk-codex logs on this
+computer with the call (`codex-review-calls.jsonl` in the state directory): it goes nowhere in the
+review's text.
 
 **Finders read the changed files and their direct callers, with three exceptions**, all for claims
 about code the diff does not contain. All search the **reviewed revision**, `<TIP>`: `HEAD` on a

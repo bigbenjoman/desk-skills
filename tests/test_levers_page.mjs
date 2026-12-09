@@ -636,6 +636,21 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
 }
 
+// DS-1451 AC5: the codex lever on trial shows its two own checks, each with on against off and its limit.
+{
+  const codexEval = ev('codex', { state: 'trial', on: 12, off: 13, min: 40, guardrails: [
+    { name: 'codex-p0-p1', est: 0.9, lo90: 0.6, hi90: 1.3, margin: 0.8, p_worse: 0.3 },
+    { name: 'codex-unique-share', est: 1.1, lo90: 0.8, hi90: 1.4, margin: 0.8, p_worse: 0.05 },
+  ] });
+  const files = { ...sixFiles, [`${DS}/lever-evals.jsonl`]: jsonl([...evals, codexEval]) };
+  const v = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files }), now: NOW2, tz: 'UTC', generatedAt: NOW2 });
+  const checks = P.renderPages(v)['lever-codex.html'].split('id="ck"')[1]?.split('</section>')[0] ?? '';
+  const row = (label) => checks.split('<tr>').find((r) => r.includes(label))?.replace(/<[^>]+>/g, '|').split('|').filter((x) => x.trim()).slice(0, 3).join(' / ') ?? null;
+  t('DS-1451 AC5 confirmed P0 and P1 findings per Codex run: on against off, and the limit', row('Confirmed P0 and P1 findings per Codex run'), 'Confirmed P0 and P1 findings per Codex run / 10% fewer / 20% fewer');
+  t('DS-1451 AC5 the Codex seat\'s unique share: on against off, and the limit', row('Share of findings only Codex raised'), 'Share of findings only Codex raised / 10% more / 20% fewer');
+  t('DS-1451 neither is read as the shared review findings check', checks.includes('Serious review findings per ticket'), false);
+}
+
 {
   // The hold-hours cards on the local Trends page, and their absence from a render meant for sharing.
   const H = await import('../desk/bin/hold-hours.mjs');

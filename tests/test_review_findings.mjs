@@ -50,6 +50,24 @@ t('AC1 one line is appended to the ticket\'s findings file', w1.length, 1)
 t('AC1 its fields', [w1[0].ticket, w1[0].reviewer, w1[0].p0, w1[0].p1, w1[0].p2, w1[0].fixed].join(), 'AC-1,self,1,0,1,2')
 t('AC1 a round with its line is not noted missing', jsonl(runsPath(dir, 'AC-1')).length, 0)
 
+// ---- DS-1451: the codex seat's figures, which the codex lever's guardrails weigh
+const cx = (o) => f({ seat: 'codex', refuted_by: 'claude', ...o })
+const seatRound = base({ findings: [
+  cx({ id: 'C1', severity: 'P0' }), // its own, confirmed
+  cx({ id: 'C2', severity: 'P1' }), f({ id: 'F2', severity: 'P1', result: 'DUPLICATE', duplicate_of: 'C2' }), // a Claude seat raised it too
+  cx({ id: 'C3', severity: 'P2' }), cx({ id: 'C4', severity: 'P1', result: 'REJECTED' }), // a P2 of its own, and one refuted
+  f({ id: 'F1', severity: 'P1' }), // Claude's alone
+] })
+t('DS-1451 AC1 the line carries the codex seat\'s run, its confirmed P0 and P1, those only it raised, and every confirmed finding',
+  JSON.stringify(line(seatRound, 'self').codex), JSON.stringify({ runs: 1, p0_p1: 2, unique: 2, confirmed: 4 }))
+t('DS-1451 a seat that died ran no Codex run', line(base({ seats: [seat('correctness'), { ...seat('codex', 'codex'), status: 'died' }] }), 'pr').codex.runs, 0)
+t('DS-1451 a codex finding that duplicates another seat\'s is not its own',
+  line(base({ findings: [f({ id: 'F1', severity: 'P2' }), cx({ id: 'C1', severity: 'P2', result: 'DUPLICATE', duplicate_of: 'F1' })] }), 'pr').codex.unique, 0)
+const kept = parseFindings(findingsLine(seatRound, 'self').replace(/^AUTOPILOT_FINDINGS: /, ''))
+t('DS-1451 the pass keeps the figures it reads', JSON.stringify(kept.line.codex), JSON.stringify({ runs: 1, p0_p1: 2, unique: 2, confirmed: 4 }))
+t('DS-1451 a line without them reads as before, with none', 'codex' in parseFindings(marker({}).replace(/^AUTOPILOT_FINDINGS: /, '')).line, false)
+t('DS-1451 figures that do not add up are refused', parseFindings(marker({ codex: { runs: 1, p0_p1: 3, unique: 0, confirmed: 2 } }).replace(/^AUTOPILOT_FINDINGS: /, '')).why, 'codex counts more than the round ran or confirmed')
+
 // ---- AC2: a PR review round on head abc1234 that finds 2 P1 and fixes none
 const ac2 = base({ findings: [f(), f({ id: 'F2' })] })
 t('AC2 verdict.mjs counts 2 P1 and none fixed', [line(ac2, 'pr').p1, line(ac2, 'pr').fixed].join(), '2,0')
