@@ -111,11 +111,15 @@ export function weekly({ used, resetsAt, at, why }, now = Date.now()) {
 
 // A reading in the { seven_day, at, none } shape both vendors' readers return (usage-probe.mjs
 // readLoginUsage, codex-usage.mjs) as its weekly window; `pct` gives the window's use in percent.
+// `windows` is every window the reading holds, by its key, in percent, so the ledger logs each.
 function weeklyOf(r, pct, now) {
   if (!r || r.at == null) return weekly({ at: null }, now);
   if (r.none?.includes('seven_day')) return { why: 'its plan logs no weekly window' };
   if (!r.seven_day) return { why: 'its weekly reading could not be parsed or is from a window that has since reset' };
-  return weekly({ used: pct(r.seven_day), resetsAt: r.seven_day.resetsAt, at: r.at }, now);
+  const w = weekly({ used: pct(r.seven_day), resetsAt: r.seven_day.resetsAt, at: r.at }, now);
+  if (w.why) return w;
+  const all = { five_hour: r.five_hour, seven_day: r.seven_day, monthly: r.monthly, ...r.others };
+  return { ...w, windows: Object.fromEntries(Object.entries(all).filter(([, x]) => x).map(([k, x]) => [k, round1(pct(x))])) };
 }
 export const claudeWeekly = (r, now = Date.now()) => weeklyOf(r, (w) => w.utilization * 100, now);
 export const codexWeekly = (r, now = Date.now()) => weeklyOf(r, (w) => w.used, now);
@@ -259,7 +263,8 @@ export function startRun({ account, settings, ledger = ledgerPath(), env = proce
   const line = pointsLine(account, used, settings, before);
   const why = gate({ account, reading: before, used, settings });
   if (why) return { line, why };
-  const entry = { id, account: account.key, name: account.name, ...fields, resetsAt: before.resetsAt, before: before.used, after: null, points: null, at: new Date().toISOString(), pid: process.pid, ...(closes.length ? { closes } : {}) };
+  const entry = { id, account: account.key, name: account.name, ...fields, resetsAt: before.resetsAt, before: before.used, after: null, points: null, at: new Date().toISOString(), pid: process.pid, ...(closes.length ? { closes } : {}),
+    ...(before.windows ? { windows_before: before.windows } : {}) };
   record(entry, ledger);
   return { line, before, entry };
 }
@@ -280,7 +285,7 @@ export function endRun({ account, settings, ledger = ledgerPath(), env = process
   const on = { account: account.name, onAccount: account.account };
   if (after.why) return { quota: { ...on, before: before.used, after: null, points: null, why: after.why }, stop: unreadable(account, after.why, ` after ${label}`) };
   const p = runPoints(before, after);
-  record({ ...entry, resetsAt: p.resetsAt, after: after.used, points: p.points }, ledger);
+  record({ ...entry, resetsAt: p.resetsAt, after: after.used, points: p.points, ...(after.windows ? { windows_after: after.windows } : {}) }, ledger);
   return { quota: { ...on, before: before.used, after: after.used, points: p.points }, line: pointsLine(account, benchUsed(readLedger(ledger), account, after), settings, after) };
 }
 

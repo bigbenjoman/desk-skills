@@ -43,7 +43,8 @@ git('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
 
 const configRoot = join(dir, 'config');
 mkdirSync(join(configRoot, 'repos', 'acme__widgets'), { recursive: true });
-writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Repo
+// Its §3 opencode-go row names the Go model the bench's Go arm runs on.
+const widgetsConfig = (goCell) => writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Repo
 | Field | Value |
 |---|---|
 | GitHub repo | \`acme/widgets\` |
@@ -54,6 +55,11 @@ writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Re
 |---|---|
 | Primary repo root | \`${repo}\` |
 | Worktrees directory | \`${join(dir, 'wt')}\` |
+
+## 3. Permissions
+| Key | What | Recommended | Your setting |
+|---|---|---|---|
+| \`opencode-go\` | models | \`no\` | ${goCell} |
 
 ## 4. Toolchain
 | Field | Value |
@@ -68,6 +74,7 @@ writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Re
 | Database migrate | \`none\` |
 | Unit tests | \`sh run-tests.sh\` |
 `);
+widgetsConfig('`kimi-k3.1-pro eu zero-retention`');
 
 const setDir = join(dir, 'set');
 mkdirSync(join(setDir, 'hidden', 'tests'), { recursive: true });
@@ -244,6 +251,17 @@ refusedRun('AC3 an Anthropic base URL', () => providers({ base_url: 'https://api
 providers();
 refusedRun('a provider with no entry', () => writeFileSync(providersFile, JSON.stringify({ providers: {} })), /arm go-kimi is on opencode-go, and the providers file .* has no entry for it/);
 providers();
+// DS-1452: the task's repo's config §3 opencode-go row, refused the same way.
+refusedRun('DS-1452 AC1 the task repo\'s row unset', () => widgetsConfig('`TODO`'),
+  /refusing to start: arm go-kimi would send task fix from acme\/widgets to OpenCode Go, and that repo's config §3 opencode-go names no OpenCode Go model/);
+refusedRun('DS-1452 AC1 the row no', () => widgetsConfig('`no`'), /that repo's config §3 opencode-go names no OpenCode Go model/);
+refusedRun('DS-1452 AC3 a row naming another model', () => widgetsConfig('`glm-5.3 us zero-retention`'),
+  /that repo's config §3 opencode-go does not name kimi-k3\.1-pro \(it names glm-5\.3\), so no repo content may be sent to it/);
+refusedRun('DS-1452 AC5 a row span without the mark', () => widgetsConfig('`kimi-k3.1-pro eu`'), /config §3 opencode-go span `kimi-k3\.1-pro eu` has no `zero-retention` mark/);
+widgetsConfig('`no`');
+r = run(['--arm', 'kimi=kimi/kimi-k3.1-pro', '--out', join(dir, 'out-direct-2')]);
+t('DS-1452 the row `no` does not hold back an arm on another provider', r.status, 0);
+widgetsConfig('`kimi-k3.1-pro eu zero-retention`');
 
 // The checks on their own.
 t('AC2 a key file open to its owner only is read', readKey(keyFile).key, KEY);

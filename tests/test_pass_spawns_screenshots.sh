@@ -580,7 +580,9 @@ check "DS-1259 AC1 a failed preflight is an attempt's outcome, with no session" 
 # no key file) is refused before any preflight on it, and the start runs on the row's model.
 for k in WM-4 WM-5; do q set "$k" state=done session_id=null; done
 q add WM-6; q set WM-6 state=triaged lane=A branch=feat/WM-6 "$(wm_pin opencode-go/kimi-k3.1-pro '"worker-model"')"
-out=$(node "$B/pass.mjs" 2>&1)
+# The repo's config §3 opencode-go row names the model (DS-1452), so the refusal is the endpoint's own.
+node -e 'const fs = require("fs"); const [src, dst] = process.argv.slice(1); fs.writeFileSync(dst, fs.readFileSync(src, "utf8").replace(/^(\| `pr-images` .*)$/m, "$1\n| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |"))' "$DESK_CONFIG" "$T/config-wm6.md"
+out=$(DESK_CONFIG="$T/config-wm6.md" node "$B/pass.mjs" 2>&1)
 check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
   'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
 check "DS-1259 AC5 an endpoint refusal is recorded as a code, never its reason in words, which names a path" \
