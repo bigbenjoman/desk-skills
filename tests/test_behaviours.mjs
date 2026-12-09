@@ -41,7 +41,8 @@ t('DS-1463 AC2 every default-off row is new or carries a dated opt-in reason', o
 t('DS-1463 AC2 the rows that stay opt-in, each with its day and reason', [...optInReasons(shipped)].map(([n, r]) => [n, r.day, r.who]),
   [['admit-candidates', '2026-12-09', 'desk (DS-1463)'], ['pushed-cloud', '2026-12-09', 'desk (DS-1463)'], ['promotion-standing-item', '2026-12-09', 'desk (DS-1463)']]);
 t('DS-1463 AC2 the rest of the default-off rows are new', BEHAVIOURS.filter((r) => r.default === 'off' && !r.isNew).length + BEHAVIOURS.filter((r) => r.isNew).length, BEHAVIOURS.filter((r) => r.default === 'off').length);
-t('DS-1463 AC2 sixteen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 16);
+// DS-1463's sixteen, and DS-1248's github-mirror-reads, which ships new like github-mirror itself.
+t('DS-1463 AC2 seventeen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 17);
 const row = (over) => ({ name: 'quiet-merges', where: 'repo', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
 t('a new behaviour must ship off', registryProblems([row({ default: 'on' })]), ['behaviour `quiet-merges`: a new behaviour ships off, so its default is off']);
 t('a day that does not exist is refused', registryProblems([row({ shipped: '2026-02-30' })]), ['behaviour `quiet-merges`: shipped is "2026-02-30", want a real YYYY-MM-DD']);
