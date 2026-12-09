@@ -233,14 +233,44 @@ const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 
   delete process.env.FAKE_CLAUDE;
   t('DS-1480 the next ticket this pass runs here too, with no start', `${at(rec.q) === localPlace('K-10', why)} ${calls().length}`, 'true 0');
 }
-// A handoff with no environment of its own parks, as a start that fails does: it is never begun afresh here.
+// A handoff, or a fix try on its cloud PR, with no environment of its own stays local too: pinned here, not
+// parked and never begun afresh, so a local worker carries it on from its pushed branch.
+const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j({ where: 'local', why, at: '<at>' })}`];
 {
   const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvironment: () => null } });
   mkdirSync(join(ctx.state, 'handoffs'), { recursive: true });
   writeFileSync(join(ctx.state, 'handoffs', 'K-11.json'), j({ ticket: 'K-11', criteria: ['AC1: it works'] }));
-  spawnCloud(ctx, { key: 'K-11', branch: 'task/K-11-x', state: 'triaged', handoff_stage: 7 }, pick, { handoff: true });
-  t('DS-1480 a handoff with no environment id parks, naming why', rec.q.length === 1 && rec.q[0][0] === 'park' && rec.q[0][2].startsWith(`cloud worker did not start — ${NO_OWN_ENV}`), true);
-  calls();
+  spawnCloud(ctx, { key: 'K-11', branch: 'task/K-11-x', state: 'triaged', handoff: 'pending', handoff_stage: 7 }, pick, { handoff: true });
+  t('DS-1480 AC2 a handoff with no environment id is pinned here, saying why, not parked', at(rec.q), j([pinnedHere('K-11', NO_OWN_ENV)]));
+  t('DS-1480 AC2 and starts nothing or parks', `${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
+  t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0],
+    `K-11: its handoff not started in the cloud: ${NO_OWN_ENV}. Pinned to this computer (queue.mjs set K-11 location=auto clears that), where a local worker carries it on`);
+}
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  process.env.FAKE_CLAUDE = 'old';
+  spawnCloud(ctx, { key: 'K-13', branch: 'task/K-13-x', location: 'cloud', result: { pr: 5 }, fix: { kind: 'review', pr: 5, try: 1 } }, pick);
+  delete process.env.FAKE_CLAUDE;
+  t('DS-1480 AC5 a fix try on its cloud PR with a CLI that cannot name an environment is pinned here, not parked',
+    `${at(rec.q) === j([pinnedHere('K-13', CLOUD_NO_ENV_FLAG)])} ${calls().length} ${ctx.report.parked.length}`, 'true 0 0');
+  t('DS-1480 AC5 the report names the try and its PR', ctx.report.advanced[0].startsWith('K-13: its ') && ctx.report.advanced[0].includes(` on PR #5 not started in the cloud: ${CLOUD_NO_ENV_FLAG}. Pinned to this computer`), true);
+}
+// A handoff whose --environment is refused puts back what its start recorded, handoff included, and is pinned here.
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  writeFileSync(join(ctx.state, 'tickets', 'K-12.md'), '# K-12\n');
+  mkdirSync(join(ctx.state, 'handoffs'), { recursive: true });
+  writeFileSync(join(ctx.state, 'handoffs', 'K-12.json'), j({ ticket: 'K-12', criteria: ['AC1: it works'] }));
+  process.env.FAKE_CLAUDE = 'envrefuse';
+  spawnCloud(ctx, { key: 'K-12', branch: 'task/K-12-x', state: 'triaged', handoff: 'pending', handoff_stage: 7, pinned: 'login-trust:main' }, pick, { handoff: true });
+  delete process.env.FAKE_CLAUDE;
+  const why = 'claude --cloud refused --environment env_01Widgets (Error: environment env_01Widgets not found (exit 1))';
+  const last = rec.q.at(-1);
+  t('DS-1480 a refused handoff is pinned here naming the refusal, not parked', `${at(last.slice(-2))} ${ctx.report.parked.length}`, `${j(pinnedHere('K-12', why).slice(-2))} 0`);
+  t('DS-1480 its handoff and state go back as read, and no other pin\'s reason rides on the new pin',
+    `${last.includes('handoff=pending')} ${last.includes('state=triaged')} ${last.includes('stage=null')} ${last.some((p) => p.startsWith('pinned='))} ${last.filter((p) => p.startsWith('location=')).join()}`,
+    'true true true false location=local');
+  t('DS-1480 one start was made, with --environment', calls().map((c) => c.includes('--environment')).join(), 'true');
 }
 
 // DS-1427 AC4: a cloud start that fails on an environment outage (pass.mjs envOutage) is not parked as a question:

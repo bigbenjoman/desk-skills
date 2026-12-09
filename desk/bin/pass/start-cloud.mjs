@@ -197,14 +197,27 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // triage record says verifying it needs (cloud-worker.mjs servicesSection).
   let cloudEnvRow;
   try { cloudEnvRow = E.cloudEnvironment(); } catch (e) { park(e.message); return; }
-  // A session starts only in the repo's own environment. Without one a first session runs here instead;
-  // a fix try on a cloud PR or a handoff parks, as a start that fails does.
+  // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
+  // branch, and the ticket keeps pr_at, so it stays on that PR, with the try out to it in `cloud.fix`.
+  const f = cloudPrHere(t) && t.fix && !t.fix.finished ? t.fix : null;
+  // A session starts only in the repo's own environment. Kept out of the cloud for `why`, a first session
+  // waits here (placedLocal); a handoff or a fix try on its cloud PR is pinned here, `back` putting back
+  // what recordRunning wrote, so a local worker carries it on from its pushed branch (fromCloudPr).
+  const notInCloud = (why, back = []) => {
+    if (!f && !handoff) {
+      placedLocal(ctx, t, why);
+      report.advanced.push(`${t.key}: not started in the cloud: ${why}. It runs on this computer instead`);
+      return;
+    }
+    const at = new Date().toISOString();
+    q('set', t.key, ...back.filter((p) => !/^(location|pinned)=/.test(p)), 'location=local', `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+    report.advanced.push(`${t.key}: ${f ? `its ${tryLabel(f)} on PR #${f.pr}` : 'its handoff'} not started in the cloud: ${why}. ` +
+      `Pinned to this computer (queue.mjs set ${t.key} location=auto clears that), where a local worker carries it on`);
+  };
   const noEnv = noOwnEnvironment(ctx, cloudEnvRow);
   if (noEnv) {
     if (DRY) { report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noEnv})`); return; }
-    if (handoff || (cloudPrHere(t) && t.fix && !t.fix.finished)) { park(noEnv); return; }
-    placedLocal(ctx, t, noEnv);
-    report.advanced.push(`${t.key}: not started in the cloud: ${noEnv}. It runs on this computer instead`);
+    notInCloud(noEnv);
     return;
   }
   // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
@@ -226,9 +239,6 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
-  // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
-  // branch, and the ticket keeps pr_at, so it stays on that PR, with the try out to it in `cloud.fix`.
-  const f = cloudPrHere(t) && t.fix && !t.fix.finished ? t.fix : null;
   const head = f ? cloudFixHead(ctx, f.pr) : null;
   if (head && !head.head) {
     sayWait('rerun', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
@@ -269,13 +279,11 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
-    // The CLI refused the repo's environment: never started without it. A first session runs here, and
-    // so does every other this pass would start in the cloud.
+    // The CLI refused the repo's environment: never started without it. This ticket runs here, and so does
+    // every other this pass would start in the cloud.
     if (s.environmentRefused) {
       ctx.cloudEnvRefused = `claude --cloud refused --environment ${cloudEnvRow.id} (${s.error})`;
-      if (f || handoff) { park(ctx.cloudEnvRefused); return; }
-      placedLocal(ctx, t, ctx.cloudEnvRefused);
-      report.advanced.push(`${t.key}: not started in the cloud: ${ctx.cloudEnvRefused}. It runs on this computer instead`);
+      notInCloud(ctx.cloudEnvRefused, runningBack(t, running));
       return;
     }
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
