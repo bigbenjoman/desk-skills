@@ -298,6 +298,7 @@ import {
 } from './desk-design.mjs';
 import {
   PERMISSION_KEYS,
+  PRODUCTION_BRANCH,
   SAFE_ID,
   createLabelled,
   deskHome,
@@ -2578,13 +2579,19 @@ const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r)
 const TICKETLESS = 'ticketless:';
 const reviewersOf = (p) => (Array.isArray(p.waiting_on) ? p.waiting_on.filter(Boolean).map(String) : []);
 // Why the merge is the person's, or null where the merge driver merges it (DS-1460 AC2, AC4).
-function ticketlessNeed(r, p) {
+function ticketlessNeed(r, p, batches = [r]) {
   const base = r.q.base ?? defaultOf(r);
   const opened = p.fence === false ? 'is under your handle with no desk fence' : 'was opened by a desk session';
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
   let granted = false;
   try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
   if (!granted) return `${opened}, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself`;
+  // The driver's sweep skips a named batch with no tickets (merge-driver-repo.sh batches), so a PR only
+  // such a batch records is merged by no batch loop, and by no light loop where its base is §0 Default
+  // branch, a production branch or one a batch with tickets owns: the merge is the person's (DS-1482).
+  if (!sweptBatch(r) && !lightBase(r, batches)) {
+    return `${opened}, and no ticket owns it, but only batch ${r.batch}, which has no tickets, records it, and the merge driver does not sweep a named batch with no tickets, so desk does not merge it: review it, then merge or close it yourself`;
+  }
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
     return `${opened}, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
@@ -2597,10 +2604,19 @@ function ticketlessNeed(r, p) {
   }
   return null;
 }
-// Each recorded PR once for its repo, on the standing batch where that one records it: [{ r, p }].
+// Whether the merge driver's sweep runs a loop for batch `r` as far as its tickets go: the standing batch
+// always, a named one only with a ticket (merge-driver-repo.sh batches).
+const sweptBatch = (r) => r.batch == null || Object.keys(r.q?.tickets ?? {}).length > 0;
+// Whether the sweep's light loop takes the PRs into batch `r`'s base: one that is not §0 Default branch or
+// a production branch and that no batch with tickets of its repo owns (merge-driver-repo.sh batches, @light).
+const lightBase = (r, batches) => baseOf(r) !== defaultOf(r) && !PRODUCTION_BRANCH.test(baseOf(r))
+  && !batches.some((b) => b.slug === r.slug && !b.error && Object.keys(b.q?.tickets ?? {}).length && baseOf(b) === baseOf(r));
+// Each recorded PR once for its repo, on the standing batch where that one records it, else on a batch
+// the driver sweeps, so a PR a swept batch also records is not held for the one that has no tickets: [{ r, p }].
 function ticketlessOnce(batches) {
   const seen = new Set();
-  return [...batches].sort((a, b) => (a.batch == null ? 0 : 1) - (b.batch == null ? 0 : 1))
+  const rank = (x) => (x.batch == null ? 0 : sweptBatch(x) ? 1 : 2);
+  return [...batches].sort((a, b) => rank(a) - rank(b))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`)).map((p) => ({ r, p })));
 }
@@ -2608,15 +2624,15 @@ function ticketlessOnce(batches) {
 // that move without the person, so one held red, in conflict or with no clean review at its head is
 // still in sight. -> [{ r, key, pr, text }], as `moving` lists them.
 const ADOPTED = 'no ticket owns it, so desk adopted it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds (no worker is sent, so a red check, a conflict or no clean review there holds it; its log says which)';
-const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p }) => !reviewersOf(p).length && ticketlessNeed(r, p) == null)
+const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p }) => !reviewersOf(p).length && ticketlessNeed(r, p, batches) == null)
   .map(({ r, p }) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text: ADOPTED }));
 function ticketlessItems(batches) {
   return ticketlessOnce(batches)
     // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
-    .filter(({ r, p }) => reviewersOf(p).length || ticketlessNeed(r, p) != null)
+    .filter(({ r, p }) => reviewersOf(p).length || ticketlessNeed(r, p, batches) != null)
     .map(({ r, p }) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
       ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
-      need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : ticketlessNeed(r, p)}`,
+      need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : ticketlessNeed(r, p, batches)}`,
       actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
       since: timeOf(p.since) } }));
 }

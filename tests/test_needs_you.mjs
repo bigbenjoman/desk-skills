@@ -5350,6 +5350,33 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const norev = N.collect({ word: 'norev1460' });
   t('DS-1460 AC3 with no §4 Local review command, a PR the driver can never merge stays the person\'s, naming the row', `${norev.items.find((i) => i.kind === 'ticketless')?.need} | ${norev.moving.filter((m) => m.key === 'ticketless:81').length}`,
     'PR #81 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but no review can be read at its head (§4 Local review command is unset) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself | 0');
+  // DS-1482: a PR only a named batch with no tickets records. The driver's sweep skips that batch
+  // (merge-driver-repo.sh batches), so it is never shown as moving without you: it is the person's item.
+  const empty1482 = (name, port, r, named, standingPrs = []) => {
+    put(name, { port, beat: 1, ...r, batch: { ticketless_prs: standingPrs }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+    const q = join(env.DESK_HOME, 'repos', `acme__${name}`, 'batches', 'E-1', 'queue.json');
+    mkdirSync(dirname(q), { recursive: true });
+    mkdirSync(join(env.HOME, '.desk-autopilot', `acme__${name}`, 'batches', 'E-1'), { recursive: true });
+    writeFileSync(q, JSON.stringify({ version: 1, batch: 'e1-batch', concurrency: 1, ticketless_prs: [{ ...rec, pr: 12 }], ...named }));
+    return N.collect({ word: name });
+  };
+  const granted1482 = { merge: 'yes', deploysProd: 'no', localReview: '/desk-review' };
+  const e1 = empty1482('empty1482', 7482, granted1482, { tickets: {} });
+  const e1Item = e1.items.find((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12');
+  t('DS-1482 AC1/AC3 a PR only a named batch with no tickets records is listed, naming why desk does not merge it',
+    `${e1Item?.need} | ${e1.moving.filter((m) => m.key === 'ticketless:12').length}`,
+    'PR #12 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but only batch E-1, which has no tickets, records it, and the merge driver does not sweep a named batch with no tickets, so desk does not merge it: review it, then merge or close it yourself | 0');
+  const e2 = empty1482('nogrant1482', 7483, { merge: 'ask', deploysProd: 'no', localReview: '/desk-review' }, { tickets: {} });
+  t('DS-1482 AC2 with merges not granted it is listed too', e2.items.filter((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12').length, 1);
+  const e3 = empty1482('ticketed1482', 7484, granted1482, { tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
+  t('DS-1482 a named batch with a ticket is swept, so its PR still moves without you',
+    `${e3.items.filter((i) => i.kind === 'ticketless').length} ${e3.moving.filter((m) => m.key === 'ticketless:12').length}`, '0 1');
+  const e4 = empty1482('both1482', 7485, granted1482, { tickets: {} }, [{ ...rec, pr: 12 }]);
+  t('DS-1482 where the standing batch records it too, its loop merges it: no item',
+    `${e4.items.filter((i) => i.kind === 'ticketless').length} ${e4.moving.filter((m) => m.key === 'ticketless:12').length}`, '0 1');
+  const e5 = empty1482('light1482', 7486, granted1482, { base: 'feat/side', tickets: {} });
+  t('DS-1482 into a base no batch with tickets owns, the light loop merges it: no item',
+    `${e5.items.filter((i) => i.kind === 'ticketless').length} ${e5.moving.filter((m) => m.key === 'ticketless:12').length}`, '0 1');
   const need1121 = (name, port, r) => {
     put(name, { port, beat: 1, ...r, batch: { ticketless_prs: [{ ...rec, pr: 79 }] }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
     return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);
