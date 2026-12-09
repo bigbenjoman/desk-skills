@@ -42,7 +42,7 @@ import { everyTicket } from './queue-store.mjs';
 import { outAt } from './needs-you.mjs';
 import { mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
-import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, treeOf } from './desk-design.mjs';
+import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, gitErr, gitOut, treeOf } from './desk-design.mjs';
 
 export const FILE = 'design-refs.jsonl';
 const DAY_MS = 86_400_000;
@@ -52,8 +52,9 @@ const LINK_MAX = 20;
 const NET_TIMEOUT = 60_000;
 const APPROVED = /^(refs\/desk\/designs\/[^:\s]+):([0-9a-f]{40})$/;
 
-const git = (root, args, o = {}) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: o.timeout }).trim();
-const lastLine = (e) => String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
+const git = gitOut;
+// An error's reason: a remote's own message (a hook refusing a delete) where there is one, else its last line.
+const lastLine = gitErr;
 const day = (at) => String(at).slice(0, 10);
 
 // ---- reading ------------------------------------------------------------------------------------
@@ -107,8 +108,9 @@ export function revertsOnDefault(root, branch, since) {
 // PR's code is on the default branch and no commit there reverts it; {jira: true} where they hold no
 // merge of it to read (no batch holds it, or it is done with no merged PR: closed without a merge, or
 // done by another's); else {why}, `loud` where the default branch could not be read. `reverted` is
-// revertsOnDefault's answer, or null where it was not read.
-export function queueFinish(key, rows, reverted) {
+// revertsOnDefault's answer, or null where it was not read. `defaultBranch`, where given, is the branch
+// a PR merged elsewhere must reach by a recorded promotion before it counts.
+export function queueFinish(key, rows, reverted, defaultBranch = null) {
   if (!rows?.length) return { jira: true };
   let at = null;
   for (const { q, t, batch } of rows) {
@@ -126,6 +128,10 @@ export function queueFinish(key, rows, reverted) {
     // A child the archive check stamped promoted_at may leave only the promotion's number on the queue.
     const promo = promotionPr(q, { merged_at: merged }) ?? (q.promotion?.pr != null ? { pr: q.promotion.pr } : null);
     if (out !== merged && !promo) return { why: `${key} reached the default branch in a promotion its batch does not name, so a revert of it cannot be checked`, loud: true };
+    // Merged into a branch that is not the default (a custom base outAt reads as out at its merge): its
+    // code is on the default branch only once a recorded promotion carried it there.
+    const base = t.pr_status?.base ?? q.base ?? null;
+    if (out === merged && defaultBranch && base && base !== defaultBranch && !promo) return { why: `${key} merged into ${base}, and no promotion carrying it to ${defaultBranch} is recorded` };
     const back = promo && reverted.prs.get(Number(promo.pr));
     if (back) return { why: `${key}'s PR #${pr} reached the default branch in promotion PR #${promo.pr}, which ${back.slice(0, 12)} reverted` };
     if (!at || Date.parse(out) > Date.parse(at)) at = out;
@@ -142,6 +148,16 @@ export function jiraFinish(key, issue) {
   return Number.isFinite(Date.parse(at)) ? { at } : { why: `Jira gives no date ${key} was finished` };
 }
 
+// The §4 Jira project keys a row names ([] where it is unset): its leading key, so a value such as
+// `DS (primary)` reads as DS.
+export const jiraProjects = (values) => [].concat(values ?? []).map((p) => /^[`"]?([A-Z][A-Z0-9_]*)\b/.exec(String(p).trim())?.[1]).filter(Boolean);
+
+// The open tickets linking the artifact at `url`, by linkJql through the repo's Jira from `where`
+// (jiraSearch's {cwd, env}): jiraSearch's {ok, issues} or {ok: false, why}.
+export const linkingSearch = (where, projects) => (url) => (projects.length
+  ? jiraSearch({ ...where, partial: true }, linkJql(url, projects), LINK_MAX)
+  : { ok: false, why: 'config §4 Jira project is unset' });
+
 // The JQL for open tickets in `projects` whose text holds the artifact at `url`: its last path segment,
 // as a phrase, which a link to it in any form carries.
 export function linkJql(url, projects) {
@@ -157,7 +173,7 @@ export function linkJql(url, projects) {
 // ordinary course (a ticket not finished, or still inside its window): only a keep Jira made, or one
 // that cannot be judged, is worth a line. Once `over()`, no further link search starts: the ref is
 // kept, marked `cut`, for the next sweep.
-export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now = Date.now(), scope = 'queue', over = () => false }) {
+export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now = Date.now(), scope = 'queue', over = () => false, branch = null }) {
   const owned = (r) => r.tickets.some((k) => rows.has(k));
   const per = new Map();
   const want = new Set();
@@ -168,7 +184,7 @@ export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now 
     if (!r.tickets.length) return { ...r, action: 'keep', quiet: false, why: 'its source.json lists no ticket' };
     if (r.unrecorded) return { ...r, action: 'keep', quiet: false, why: 'its history holds a copy migrated with no source.json, which cannot show its design is done' };
     for (const k of r.tickets) {
-      if (!per.has(k)) per.set(k, queueFinish(k, rows.get(k), reverted));
+      if (!per.has(k)) per.set(k, queueFinish(k, rows.get(k), reverted, branch));
       if (per.get(k).jira) want.add(k);
     }
     return { ...r, action: null };
@@ -274,7 +290,7 @@ export function sweep({ root, state, dir, batches, jira, perm, allowed, branch =
   let refs;
   try { refs = readDesignRefs(root, dir); } catch (e) { return done({ lines: [`design refs: not swept, origin's could not be read (${lastLine(e)})`], verdicts: [] }); }
   const rows = queueRows(batches);
-  const verdicts = judgeDesignRefs({ refs, rows, reverted: scope === 'queue' ? revertsFor(root, branch, refs, rows) : null, jira, now, scope, over });
+  const verdicts = judgeDesignRefs({ refs, rows, reverted: scope === 'queue' ? revertsFor(root, branch, refs, rows) : null, jira, now, scope, over, branch });
   cut = verdicts.some((v) => v.cut);
   const lines = [];
   const kept = [];
@@ -307,10 +323,9 @@ export function liveJira(cwd) {
   const tracker = String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase();
   if (tracker !== 'jira') return null;
   const where = { cwd, env: process.env };
-  const projects = [].concat(E.configValues('jira-project') ?? []).map((p) => String(p).trim()).filter((p) => p && p !== 'none');
   return {
     lookup: (keys) => keySearch(keys, (jql, max) => jiraSearch(where, jql, max, ['resolutiondate', 'statuscategorychangedate'])),
-    linking: (url) => (projects.length ? jiraSearch({ ...where, partial: true }, linkJql(url, projects), LINK_MAX) : { ok: false, why: 'config §4 Jira project is unset' }),
+    linking: linkingSearch(where, jiraProjects(E.configValues('jira-project'))),
   };
 }
 

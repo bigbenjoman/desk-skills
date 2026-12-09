@@ -2,7 +2,7 @@
 // layer: L2
 import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady } from '../desk/bin/gate.mjs';
 import { promotionHolds, promotionReadiness, unreadyWhy } from '../desk/bin/batch-state.mjs';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { collectAnswers, capNotes, ANSWER_HEAD, SIBLING_HEAD, MAX_NOTES } from '../desk/bin/briefing.mjs';
@@ -1050,12 +1050,18 @@ rmSync(gtmp, { recursive: true, force: true });
   const checked = designCheck(legacyDiff, dir, { tracked: new Set(['docs/design/T-1', 'docs/design/T-4']), published: new Set(['T-3']) });
   t('DS-1293 AC5 files in a folder the default branch tracks are legacy, named by folder, and not refused',
     JSON.stringify([checked.files, checked.legacy]), JSON.stringify([['docs/design/T-2/board.html', 'docs/design/T-3/board.html'], ['docs/design/T-1']]));
-  t('DS-1293 AC2 each refused folder gets its fix: migrate for one committed on the branch, git rm -r --cached for a published one unpacked',
+  t('DS-1293 AC2 each refused folder gets its fix: publish then git rm for one committed on the branch, git rm -r --cached for a published one unpacked',
     JSON.stringify(checked.fixes.map((f) => [f.folder, f.kind, f.fix])),
-    JSON.stringify([['docs/design/T-2', 'committed', 'desk-design migrate'], ['docs/design/T-3', 'unpacked', 'git rm -r --cached docs/design/T-3']]));
+    JSON.stringify([['docs/design/T-2', 'committed', 'desk-design publish docs/design/T-2, then git rm -r --cached docs/design/T-2'], ['docs/design/T-3', 'unpacked', 'git rm -r --cached docs/design/T-3']]));
   t('DS-1293 AC2 the refusal names the files and each fix', designRefusal(checked.files, dir, checked.fixes),
     'adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-2/board.html, docs/design/T-3/board.html.'
-    + ' Fix: for docs/design/T-2/, committed on the branch, run `desk-design migrate`; for docs/design/T-3/, an unpacked design, run `git rm -r --cached docs/design/T-3`');
+    + ' Fix: for docs/design/T-2/, committed on the branch, run `desk-design publish docs/design/T-2` then `git rm -r --cached docs/design/T-2` (a worker runs only the git rm: admission publishes the design); for docs/design/T-3/, an unpacked design, run `git rm -r --cached docs/design/T-3`');
+  let lazyCalls = 0;
+  designCheck(legacyDiff.slice(0, 2), dir, { tracked: new Set(['docs/design/T-1']), published: () => { lazyCalls++; return new Set(); } });
+  t('DS-1293 a lazy published list is not read when nothing is refused', lazyCalls, 0);
+  t('DS-1293 and is read when a folder is refused',
+    designCheck(legacyDiff, dir, { tracked: new Set(['docs/design/T-1']), published: () => { lazyCalls++; return new Set(['T-3']); } }).fixes.map((f) => f.kind).join(','), 'committed,unpacked');
+  t('DS-1293 once', lazyCalls, 1);
   t('DS-1293 an unpacked folder with a space is quoted in its command',
     designCheck([ch('added', 'docs/design/my board/a.html')], dir, { published: new Set(['my board']) }).fixes[0].fix, "git rm -r --cached 'docs/design/my board'");
   t('DS-1293 AC5 a diff only in legacy folders refuses nothing',
@@ -1114,10 +1120,12 @@ rmSync(gtmp, { recursive: true, force: true });
     return `${r.status} ${r.stdout.trim().split('\n').join(',')}`;
   };
   t('DS-1293 a --base git would read as an option is refused before any git runs', cli('| Primary repo root | `/x` |', '--upload-pack=touch x'), '1 ');
+  t('DS-1293 with the usage naming why', cliErr.includes('--base --upload-pack=touch x is not a branch name'), true);
+  t('DS-1293 and git never ran the option', existsSync(join(repo, 'x')), false);
   g(['branch', '-q', 'rel+1', 'main']); g(['update-ref', 'refs/remotes/origin/rel+1', 'main']);
   t('DS-1293 a branch name git allows, + included, is a base, the folders main tracks legacy on it too', cli('| Primary repo root | `/x` |', 'rel+1'), '3 docs/design/T-3/board.html');
   t('DS-1293 AC2 gate.mjs design-files --local refuses with exit 3, printing each file outside the folders main tracks', cli('| Primary repo root | `/x` |'), '3 docs/design/T-3/board.html');
-  t('DS-1293 AC2 and names the fix for a design committed on the branch', cliErr.includes('docs/design/T-3/board.html. Fix: for docs/design/T-3/, committed on the branch, run `desk-design migrate`'), true);
+  t('DS-1293 AC2 and names the fix for a design committed on the branch', cliErr.includes('docs/design/T-3/board.html. Fix: for docs/design/T-3/, committed on the branch, run `desk-design publish docs/design/T-3` then `git rm -r --cached docs/design/T-3`'), true);
   t('DS-1293 AC5 and names the legacy folder it lets through', cliErr.includes('changes 1 legacy design folder(s) the default branch still tracks, which stay editable: docs/design/T-1/'), true);
   // T-3 published on refs/desk/designs: the folder in the tree was unpacked from it, so the fix untracks it.
   g(['update-ref', 'refs/desk/designs/T-3', 'HEAD']);

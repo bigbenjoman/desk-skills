@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare, renderUnderLock } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare, renderUnderLock } from '../desk/bin/desk-design.mjs';
 import { publishedLinks } from '../desk/bin/pass/start-cloud.mjs';
 import { designStep } from '../desk/bin/cloud-worker.mjs';
 import { designGap, designPark } from '../desk/bin/batch-state.mjs';
@@ -464,30 +464,22 @@ t('AC4: a relative file is a load too', throws(() => importExport(linked, { stat
 t('AC4: nothing is recorded', existsSync(join(IST4, 'designs')), false);
 t('import: another artifact in the folder is refused', throws(() => importExport(exportFile, { state: IST, url: 'https://claude.ai/artifact/OTHER', epic: 'KAN-727', tickets: keys('KAN-1') })).startsWith('2:'), true);
 
-// ---- propose: the snapshot committed on a branch off the base, for the admission PR ----
+// ---- a design the base tracks (a legacy folder), and the retired propose ----
 for (const [k, v] of Object.entries({ GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' })) process.env[k] = v;
 const pOrigin = join(T, 'propose-origin.git');
 execFileSync('git', ['init', '-q', '--bare', '-b', 'main', pOrigin]);
 const pRoot = join(T, 'propose-root');
 execFileSync('git', ['clone', '-q', pOrigin, pRoot], { stdio: 'ignore' });
 put(join(pRoot, 'README.md'), 'x'); git(pRoot, 'add', '-A'); git(pRoot, 'commit', '-q', '-m', 'init'); git(pRoot, 'push', '-q', 'origin', 'main');
-const WTS = join(T, 'propose-worktrees');
-const proposed = propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS });
-t('AC3 propose: commits the snapshot on its own branch, in its own worktree', `${proposed.state} ${proposed.branch} ${proposed.worktree === join(WTS, 'design-KAN-727')}`, 'committed docs/design-KAN-727 true');
-t('AC3 propose: the branch holds the design under the canvases directory', git(proposed.worktree, 'show', '--name-only', '--format=%s', 'HEAD').trim().split('\n').filter(Boolean).join(' '),
-  `docs(design): save the KAN-727 design canvas, version ${imp3.source.version} docs/design/KAN-727/README.md docs/design/KAN-727/project/index.html docs/design/KAN-727/source.json`);
-t('AC3 propose: off the base', git(proposed.worktree, 'rev-parse', 'HEAD~1').trim() === git(pRoot, 'rev-parse', 'origin/main').trim(), true);
-t('AC3 propose: the main checkout is untouched', `${git(pRoot, 'status', '--porcelain').trim()}|${git(pRoot, 'rev-parse', '--abbrev-ref', 'HEAD').trim()}`, '|main');
-t('AC3 propose: again with nothing new commits nothing', propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS }).state, 'unchanged');
-git(proposed.worktree, 'push', '-q', 'origin', 'docs/design-KAN-727:main');
+// A folder committed before design refs: the legacy copy a base still tracks.
+save(imp.path, { root: pRoot, dir: DIR, tickets: [], epic: 'KAN-727' });
+git(pRoot, 'add', '-f', '-A', '--', `${DIR}/KAN-727`); git(pRoot, 'commit', '-q', '-m', 'legacy design'); git(pRoot, 'push', '-q', 'origin', 'main');
 git(pRoot, 'fetch', '-q', 'origin');
-t('AC3 propose: once the base holds that version, nothing to do', propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS }).state, 'saved');
 {
-  const pCli = spawnSync('node', [BIN, 'propose', imp.path, '--shared', 'no'], { cwd: pRoot, env: { ...baseEnv, DESK_WORKTREES_DIR: WTS }, encoding: 'utf8' });
-  t('AC3 sharing: cli propose --shared no: the no-branch save names how to share the artifact too', `${pCli.status} ${pCli.stdout.includes('no PR needed')} ${pCli.stdout.includes(`\nunshared: ${imp.source.url} is not shared`)} ${pCli.stderr.trim()}`, '0 true true ');
+  const pCli = spawnSync('node', [BIN, 'propose', imp.path], { cwd: pRoot, env: baseEnv, encoding: 'utf8' });
+  t('DS-1287 propose is retired: exit 2, pointing at save then publish, and nothing committed', `${pCli.status} ${pCli.stderr.includes('desk-design save')} ${pCli.stderr.includes('desk-design publish')} ${git(pRoot, 'status', '--porcelain').trim()}`, '2 true true ');
 }
 t('AC3: a later ticket on the canvas reads the committed copy', checkTicket({ key: 'KAN-750', text: `## Design\n${XURL} · docs/design/KAN-727/\n` }, { root: pRoot, dir: DIR, ref: 'origin/main', state: IST }).length, 0);
-t('propose: no snapshot record is refused', throws(() => propose(join(T, 'downloads'), { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS })).startsWith('2:no snapshot at'), true);
 
 // ---- DS-1290 publish and fetch: designs on refs/desk/designs/<FOLDER>, against a local bare remote ----
 // Each clone has a .gitattributes that would rewrite line endings. The stylesheet is text with CR LF
@@ -679,12 +671,9 @@ const pub = publish(dSnap, { ...P, visibility: 'public' });
 t('DS-1290 AC12 public: nothing is pushed, the design is in the state\'s designs', `${pub.state} ${pub.path} ${lsRemote('refs/*').join(' ') === before}`, `public ${join(DSTATE, 'designs', 'DS-1300')} true`);
 const pubSaved = publish(kSaved, { ...P, root: dB, visibility: 'public' });
 t('DS-1290 AC12 public: a saved worktree folder is copied into the state\'s designs', `${pubSaved.state} ${pubSaved.path} ${keptIn('DS-1310').url} ${existsSync(join(DSTATE, 'designs', 'DS-1310', 'notes.md'))}`, `public ${join(DSTATE, 'designs', 'DS-1310')} https://claude.ai/design/p/keep1 true`);
-t('DS-1290 AC12 public: migrate\'s path does not push a new save either', `${publish(dSnap, { ...P, visibility: 'public', migrate: [] }).state} ${lsRemote('refs/*').join(' ') === before}`, 'public true');
-// AC13: migrate publishes a folder a public repo's base already tracks, as in a private repo.
+// AC13: publish keeps a folder a public repo's base tracks local; migrate pushes such folders itself.
 const pOriginRefs = () => git(pRoot, 'ls-remote', 'origin', 'refs/desk/*').trim();
 t('DS-1290 AC13 public: plain publish keeps a tracked folder local', `${publish(imp.path, { ...P, root: pRoot, visibility: 'public' }).state} ${pOriginRefs()}`, 'public ');
-const mig = publish(imp.path, { ...P, root: pRoot, visibility: 'public', migrate: [] });
-t('DS-1290 AC13 migrate: a folder the public base tracks is pushed to its ref', `${mig.state} ${mig.ref} ${pOriginRefs().endsWith('refs/desk/designs/KAN-727')}`, 'published refs/desk/designs/KAN-727 true');
 // A folder the branch still tracks is not unpacked over.
 put(join(dD, DIR, 'DS-1300/source.json'), '{}'); git(dD, 'add', '-A'); git(dD, 'commit', '-q', '-m', 'tracked');
 git(dD, 'update-ref', 'refs/desk/designs/DS-1300', p4.sha);
@@ -767,10 +756,14 @@ delete process.env.DESK_AUTOPILOT_STATE;
 // AC5: the published designs a cloud prompt fetches; one whose folder the base tracks is read from there.
 const jRoot = clone('design-j');
 const jLinks = (ref) => JSON.stringify(publishedLinks(jRoot, onRefs.text, ref, { dir: DIR }));
-t('DS-1291 AC5 publishedLinks: a design on a ref is named by its folder and ref', jLinks('origin/main'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300' }], dir: DIR }));
+t('DS-1291 AC5 publishedLinks: a design on a ref is named by its folder and ref', jLinks('origin/main'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300' }], dir: DIR, missing: [], error: null }));
+{
+  const gone = publishedLinks(jRoot, nowhere.text, 'origin/main', { dir: DIR });
+  t('DS-1287 publishedLinks: a linked design no ref or base copy holds is missing, so the cloud start is refused', JSON.stringify([gone.designs, gone.missing]), JSON.stringify([[], ['https://claude.ai/design/p/nowhere']]));
+  t('DS-1287 publishedLinks: a link the ticket uses no board from is not missing', JSON.stringify(publishedLinks(jRoot, usesNone.text, 'origin/main', { dir: DIR, key: usesNone.key }).missing), '[]');}
 put(join(jRoot, DIR, 'DS-1300/notes.md'), 'tracked\n'); put(join(jRoot, DIR, 'DS-1300/README.md'), 'hand-written\n'); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'track');
 t('DS-1291 AC5 publishedLinks: a folder the base tracks only other files in is still fetched, naming them to keep',
-  jLinks('HEAD'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300', keep: ['README.md', 'notes.md'] }], dir: DIR }));
+  jLinks('HEAD'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300', keep: ['README.md', 'notes.md'] }], dir: DIR, missing: [], error: null }));
 // C12: the session's unpack leaves a tracked README.md as the base has it, though the design holds one too.
 {
   const step = designStep(publishedLinks(jRoot, onRefs.text, 'HEAD', { dir: DIR }).designs, DIR);
@@ -781,7 +774,7 @@ t('DS-1291 AC5 publishedLinks: a folder the base tracks only other files in is s
   git(jRoot, 'clean', '-fdq', '--', DIR);
 }
 put(join(jRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1' })); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'save');
-t('DS-1291 AC5 publishedLinks: a design saved on the base is not unpacked over', jLinks('HEAD'), JSON.stringify({ designs: [], dir: DIR }));
+t('DS-1291 AC5 publishedLinks: a design saved on the base is not unpacked over', jLinks('HEAD'), JSON.stringify({ designs: [], dir: DIR, missing: [], error: null }));
 t('DS-1291 AC5 publishedLinks: a ticket linking no design names none', JSON.stringify(publishedLinks(jRoot, 'No UI.', 'origin/main', { dir: DIR }).designs), '[]');
 
 // ---- the command line, reading config §2 Design canvases directory ----

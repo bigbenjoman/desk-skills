@@ -5,7 +5,8 @@
 // Every folder under the design directory on the default branch, on each live batch base and on each
 // docs/design-* and desk-shots/* branch on origin is listed with the branch it came from. A folder
 // whose tickets (its source.json's tickets list) all finished more than RETIRE_DAYS ago, none reverted
-// or requeued, is retired: deleted, with no ref. Every other folder is published to
+// or requeued, and no open ticket in Jira linking its artifact (a search that fails keeps it), is
+// retired: deleted, with no ref. Every other folder is published to
 // refs/desk/designs/<FOLDER>, one commit per distinct copy, oldest version first, so a branch's newer
 // copy is the ref's newest commit; a copy the ref already holds is not published again. Each published
 // ref is then confirmed on origin with ls-remote and its copy rendered offline. One PR per branch
@@ -41,9 +42,12 @@ import { backfill } from './design-backfill.mjs';
 import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
+import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
+import { jiraFinish, jiraProjects, linkingSearch } from './design-refs.mjs';
 import { lastLine } from './ticket-fill.mjs';
 
-export const RETIRE_DAYS = 14;
+// A design retires on the window the design ref sweep deletes its ref on: post-merge.mjs's revert window.
+export const RETIRE_DAYS = WATCH_DAYS;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
 // any machine finds the PR already open.
 export const MIGRATE_BRANCH = 'desk-design-migrate/';
@@ -135,9 +139,11 @@ function prBody({ target, dir, deleted, kept, release }) {
 // edit(n, {title, body}), close(n, comment)}, `release` names the first desk release that reads design
 // refs (or null). `backfill(designs, say)`, where given, puts each design's hand-off on its tickets
 // (design-backfill.mjs) for every folder confirmed on its ref and every design ref origin holds that no
-// branch tracks, and its result is `backfill`; nothing it finds changes what is deleted.
+// branch tracks, and its result is `backfill`; nothing it finds changes what is deleted. `linking(url)`
+// (design-refs.mjs linkingSearch's {ok, issues} | {ok: false, why}), where given, is asked before a
+// folder retires; null with no Jira tracker, when no search runs.
 // -> {state: 'done' | 'visibility' | 'offline', lines, ...}
-export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, now = Date.now() }) {
+export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, linking = null, now = Date.now() }) {
   const lines = [];
   const say = (l) => lines.push(l);
   // `held`: a folder published or retired that a branch keeps tracked all the same, {name, branch, why}.
@@ -185,6 +191,19 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   for (const name of names) {
     const f = folders.get(name);
     Object.assign(f, classify(f.copies.map((c) => c.source), ticket, now));
+    // A ticket can use a design it is not listed on (desk matches by artifact URL), so before a folder
+    // retires, Jira is searched for an open ticket linking it, as the design ref sweep does before a ref
+    // goes: one found, or a search that fails, publishes it instead.
+    if (f.action === 'retire' && linking) {
+      const urls = [...new Set(f.copies.map((c) => c.source?.url).filter(Boolean))];
+      for (const url of urls) {
+        let l;
+        try { l = linking(url); } catch (e) { l = { ok: false, why: gitErr(e) }; }
+        if (!l?.ok) { Object.assign(f, { action: 'publish', why: `${f.why}, but the Jira search for tickets linking ${url} failed (${l?.why ?? 'no answer'})` }); break; }
+        const open = (l.issues ?? []).map((i) => i.key).filter(Boolean).sort();
+        if (open.length) { Object.assign(f, { action: 'publish', why: `${f.why}, but ${open.join(', ')} link${open.length === 1 ? 's' : ''} ${url} and ${open.length === 1 ? 'is' : 'are'} not Done` }); break; }
+      }
+    }
     say(`folder: ${dir}/${name}/ from ${f.copies.map((c) => c.branch).join(', ')}: ${f.action === 'retire' ? 'retire' : 'publish'}, as ${f.why}`);
   }
 
@@ -246,6 +265,24 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
       const tree = git(root, ['mktree', '-z'], { input: `${[...entries, record].join('\0')}\0` });
       tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, its source.json (version ${held.version ?? '?'}) added${held.url ? `\n\n${held.url}` : ''}`]);
+    }
+    // Every copy's tickets on the tip's source.json: the hand-off, cleanup and the ref sweep read only the
+    // tip's, so a ticket listed only on an older copy would get no hand-off and could lose the ref.
+    const tipSource = tip ? sourceIn(root, tip) : null;
+    if (tipSource) {
+      const keyOf = (x) => (typeof x === 'string' ? x : x?.key);
+      const listed = (s) => (Array.isArray(s?.tickets) ? s.tickets : []);
+      const have = new Set(listed(tipSource).map(keyOf).filter(Boolean));
+      const extra = [];
+      for (const s of [start ? sourceIn(root, start) : null, ...f.copies.map((c) => c.source)]) {
+        for (const x of listed(s)) { const k = keyOf(x); if (k && !have.has(k)) { have.add(k); extra.push(x); } }
+      }
+      if (extra.length) {
+        const blob = git(root, ['hash-object', '-w', '--stdin'], { input: `${JSON.stringify({ ...tipSource, tickets: [...listed(tipSource), ...extra] }, null, 2)}\n` });
+        const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
+        const tree = git(root, ['mktree', '-z'], { input: `${[...entries, `100644 blob ${blob}\tsource.json`].join('\0')}\0` });
+        tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, every copy's tickets on its source.json (${extra.map(keyOf).join(', ')})${tipSource.url ? `\n\n${tipSource.url}` : ''}`]);
+      }
     }
     if (tip !== start) {
       try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${tip}:${refName}`], { timeout: NET_TIMEOUT }); }
@@ -342,6 +379,16 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const pub = on.filter((x) => folders.get(x.name).tip);
     if (!pr || !pub.length || !on.every((x) => x.ok)) continue;
     const refs = pub.map((x) => `${DESIGN_REFS}${x.name}`).join(', ');
+    // A PR changing anything outside the design directory still has that to merge: it stays open.
+    const base = heads.includes(pr.baseRefName) ? pr.baseRefName : defaultBranch;
+    let changed = null;
+    try {
+      if (base !== s.branch && !sources.some((x) => x.branch === base)) git(root, ['fetch', '-q', '--no-tags', remote, `+refs/heads/${base}:${tracking(base)}`], { timeout: NET_TIMEOUT });
+      const since = git(root, ['merge-base', tracking(base), tracking(s.branch)]);
+      changed = gitRaw(root, ['diff', '--name-only', '-z', since, tracking(s.branch)]).split('\0').filter(Boolean);
+    } catch (e) { say(`not closed: #${pr.number} (${s.branch}): its changes could not be read (${gitErr(e)}), though its design is on ${refs}`); continue; }
+    const outside = changed.filter((p) => !p.startsWith(`${dir}/`));
+    if (outside.length) { say(`not closed: #${pr.number} (${s.branch}): its design is on ${refs}, but it also changes ${outside.length} file(s) outside ${dir}/ (${outside.slice(0, 5).join(', ')}${outside.length > 5 ? ', …' : ''}), left to merge`); continue; }
     try { gh.close(pr.number, `desk-design migrate published this design to ${refs} on origin, where desk reads it: \`desk-design fetch ${pub.map((x) => x.name).join(' ')}\` unpacks it. Nothing on this branch is left to merge.`); }
     catch (e) { say(`not closed: #${pr.number} (${s.branch}): ${String(e?.message ?? e).split('\n')[0]}`); continue; }
     say(`closed: #${pr.number} (${s.branch}): its design is on ${refs}`);
@@ -527,14 +574,16 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
       }
       if (at) {
         if (!done) return { state: 'open', why: `${key} was requeued: its PR merged, but Jira shows it ${fields.status.name}` };
-        const pattern = `^Revert.*(${[key, ...nums].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})([^0-9]|$)`;
-        const reverts = tryGit(root, ['log', `refs/remotes/${remote}/${defaultBranch}`, `--since=${at}`, '-E', `--grep=${pattern}`, '--format=%H']);
-        if (reverts) return { state: 'open', why: `${key} was reverted on ${defaultBranch}` };
+        // A revert is read as the design ref sweep reads it (post-merge revertedPr): by the PR it names.
+        const log = tryGit(root, ['log', `refs/remotes/${remote}/${defaultBranch}`, `--since=${at}`, '--grep=^Revert "', '--format=%s']);
+        if (log === null) return { state: 'unknown', why: `${defaultBranch} could not be read for a revert of ${key}` };
+        const ours = new Set(nums.map((n) => Number(n.slice(1))));
+        if (log.split('\n').some((s) => ours.has(revertedPr(s)))) return { state: 'open', why: `${key} was reverted on ${defaultBranch}` };
         return { state: 'finished', at };
       }
       if (done) {
-        const when = fields.resolutiondate ?? fields.statuscategorychangedate ?? null;
-        return when ? { state: 'finished', at: when } : { state: 'unknown', why: `Jira shows ${key} done but not when` };
+        const f = jiraFinish(key, { fields });
+        return f.at ? { state: 'finished', at: f.at } : { state: 'unknown', why: f.why };
       }
       return { state: 'open', why: `${key} is ${fields.status.name}` };
     })();
@@ -544,8 +593,8 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
 }
 
 
-// The §4 Jira project keys a hand-off may write to ([] where the row is unset).
-export const jiraProjects = (values) => [].concat(values ?? []).map((p) => /^[`"]?([A-Z][A-Z0-9_]*)\b/.exec(String(p).trim())?.[1]).filter(Boolean);
+// The §4 Jira project keys a hand-off may write to, and the link search reads ([] where the row is unset).
+export { jiraProjects };
 
 // The backfill migrate runs, writing through desk-jira in this checkout, so to this repo's own Jira site
 // (--all runs each repo's migrate in its own root), under this repo's config §3 jira-edit and
@@ -647,7 +696,6 @@ if (isMain) {
       for (const q of all) {
         const t = everyTicket(q)[key];
         const at = t ? promotedAt(q, t) : null;
-        // As the design ref sweep reads it: the promotion merged after the child, else the batch's own.
         if (at) return { at, pr: promotionPr(q, t)?.pr ?? q.promotion?.pr ?? null };
       }
       return null;
@@ -682,6 +730,8 @@ if (isMain) {
       root, dir, defaultBranch, bases, visibility, ticket,
       check: (at) => checkCopy(at, { chromium }), gh, release: firstRefsRelease(installed?.from),
       backfill: handoffWriter({ E, root, repo, slug, ticket, chromium }),
+      linking: String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() === 'jira'
+        ? linkingSearch({ cwd: root, env: process.env }, jiraProjects(E.configValues('jira-project'))) : null,
     });
     await writeOut(json ? `${JSON.stringify(r)}\n` : r.lines.map((l) => `${l}\n`).join(''));
     process.exit(r.state === 'done' ? 0 : 3);

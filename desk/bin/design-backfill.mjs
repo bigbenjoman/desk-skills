@@ -5,13 +5,14 @@
 // person picking up the ticket reads the design from Jira, never from the ref store.
 // `desk-design migrate` runs it for every folder it publishes and every design ref origin already holds,
 // so a repo whose designs are already on refs is backfilled from them. Nothing is written to a finished
-// ticket, to one in another Jira project, or to one that already has what it would get; no attachment is
+// ticket, to one in another Jira project, or to one that already has what it would get (a screen counts by
+// its attachment name, so a ticket carrying some of its screens gets only the rest); no attachment is
 // ever replaced or deleted. A ticket that cannot be written is named with its reason and link, and the
 // repo gets one needs-you item for them all; the folder is deleted all the same once its ref is confirmed.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { attachedBy, canonicalUrl, claudeDesignLinks, designSection, gitJson, renderedScreens, sendScreens, ticketScreens, unpackTree, withSectionLines } from './desk-design.mjs';
+import { attachName, attachedBy, canonicalUrl, claudeDesignLinks, designSection, gitJson, renderedScreens, sendScreens, ticketScreens, unpackTree, withSectionLines } from './desk-design.mjs';
 import { projectOf } from './link-requests.mjs';
 import { andList } from './needs-you-contract.mjs';
 
@@ -88,7 +89,15 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
     const text = String(fields.description ?? '');
     const hasLink = (s) => claudeDesignLinks(s).some((u) => canonicalUrl(u) === canonicalUrl(source.url));
     const section = designSection(text) ?? '';
-    const want = { link: !hasLink(section), ref: !boards.length && !section.includes(d.ref), screens: boards.length > 0 && !designAttached(d.name, fields.attachment) };
+    // Screens: each one the ticket's boards give whose name (attachName) it does not already carry. A
+    // ticket carrying none needs every one, read when they are sent; one carrying some is checked by name.
+    const attached = new Set((fields.attachment ?? []).map((a) => String(a?.filename ?? '')));
+    let pending = null;
+    if (boards.length && designAttached(d.name, fields.attachment)) {
+      pending = await shots(key, boards);
+      if (!pending.why) pending = { ...pending, shots: pending.shots.filter((s) => !attached.has(attachName(d.name, s))) };
+    }
+    const want = { link: !hasLink(section), ref: !boards.length && !section.includes(d.ref), screens: boards.length > 0 && (!pending || !!pending.why || pending.shots.length > 0) };
     if (!want.link && !want.ref && !want.screens) { skip('already handed off'); return; }
     if (perms.edit !== 'yes') { fail(`config §3 jira-edit is "${perms.edit ?? 'unset'}"`); return; }
     const who = fields.assignee?.accountId ?? null;
@@ -107,7 +116,7 @@ export async function backfill({ root, repo, designs, ticket, jira, perms, me, p
         if (want.ref) wrote.push(`a line naming ${d.ref}`);
       }
       if (want.screens) {
-        const p = await shots(key, boards);
+        const p = pending ?? await shots(key, boards);
         if (p.why) throw new Error(p.why);
         const sent = sendScreens(d.name, p.dir, p.shots, (files) => jira.attach(key, files));
         const names = new Set((jira.read(key)?.attachment ?? []).map((a) => String(a?.filename ?? '')));

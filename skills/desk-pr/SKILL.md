@@ -187,7 +187,8 @@ node ~/.claude/desk/bin/gate.mjs design-files --local --base <default>
 
 - **Exit 3: do not push.** It prints each file under the directory the branch adds, changes, or
   renames into it, in a folder the default branch does not track, and on stderr the fix for each
-  folder: `desk-design migrate` for a design committed on the branch, or `git rm -r --cached
+  folder: `desk-design publish <folder>` then `git rm -r --cached <folder>` for a design committed on
+  the branch (a worker runs only the `git rm`: admission publishes the design), or `git rm -r --cached
   <folder>` for a published design unpacked into the tree. Run it, commit, and run the check again. A
   canvas the ticket needs is published with `desk-design`, not committed.
 - **A diff that only deletes files there passes**, as does a row set to `none`.

@@ -50,8 +50,8 @@
 #   - adds or changes a design file          on any base: a file under §2 Design canvases directory the
 #                                            diff adds, changes, or renames or copies in (gate.mjs
 #                                            designFiles; canvases live on refs/desk/designs). Each file
-#                                            and its folder's fix (`desk-design migrate`, or `git rm -r
-#                                            --cached <folder>` for an unpacked design) is named in the
+#                                            and its folder's fix (`desk-design publish` then `git rm -r
+#                                            --cached <folder>`, or only the git rm for an unpacked design) is named in the
 #                                            log and as merge_blocked (`design files: …`), and an armed
 #                                            auto-merge is disarmed. A diff that only deletes them, or
 #                                            changes only folders §0 Default branch still tracks

@@ -64,10 +64,11 @@
 //   designCheck(changes, dir, { tracked, published }) -> { files, legacy, fixes }: those files outside the
 //                            folders the default branch tracks (refused), the tracked folders changed
 //                            (legacy, passed), and per refused folder its fix (`git rm -r --cached
-//                            <folder>` for a published design unpacked there, else `desk-design migrate`)
+//                            <folder>` for a published design unpacked there, else `desk-design publish
+//                            <folder>` then that git rm); `published` a Set or a function read lazily
 //   trackedDesignFolders({ dir, ref, git }) / readTrackedDesignFolders({ repo, dir, branch, run, git })
 //                            -> the paths directly under dir a ref (origin's branch, by gh then git) tracks
-//   publishedDesignNames({ git }) -> the design names on refs/desk/designs (or desk-designs/ branches)
+//   publishedDesignNames({ git }) -> the design names on refs/desk/designs
 //   designRefusal(files, dir, fixes) / designLegacyNote(legacy) -> the refusal and the legacy line
 //   matchHolds(files, holds, contents) -> [{ glob, why, handler, files }]
 //   personHolds(held, routinePerm) -> those holds that leave the merge to a person (§3 merge-hold-routine)
@@ -806,35 +807,36 @@ export function readTrackedDesignFolders({ repo, dir, branch, run = gh, git = gi
   try { git(['fetch', '-q', 'origin', branch]); } catch { /* offline: the last fetch */ }
   return trackedDesignFolders({ dir, ref: `origin/${branch}`, git });
 }
-// The design names origin publishes (refs/desk/designs/<name>, or the desk-designs/<name> branches a
-// host refusing custom refs takes), else the local refs: a folder named for one was unpacked from it.
-// Empty when neither reads, so the fix named is migrate.
+// The design names origin publishes on refs/desk/designs/<name>, else the local refs: a folder named for
+// one was unpacked from it. Empty when neither reads, so the fix named is publish.
 export function publishedDesignNames({ git = gitRun } = {}) {
-  const names = (out, prefixes) => new Set(String(out).split('\n').map((l) => l.split('\t').pop().trim())
-    .flatMap((r) => prefixes.filter((p) => r.startsWith(p)).map((p) => r.slice(p.length))).filter(Boolean));
-  const prefixes = ['refs/desk/designs/', 'refs/heads/desk-designs/', 'refs/remotes/origin/desk-designs/'];
-  try { return names(git(['ls-remote', 'origin', 'refs/desk/designs/*', 'refs/heads/desk-designs/*']), prefixes); } catch { /* offline */ }
-  try { return names(git(['for-each-ref', '--format=%(refname)', 'refs/desk/designs/', 'refs/remotes/origin/desk-designs/']), prefixes); } catch { return new Set(); }
+  const prefix = 'refs/desk/designs/';
+  const names = (out) => new Set(String(out).split('\n').map((l) => l.split('\t').pop().trim())
+    .filter((r) => r.startsWith(prefix)).map((r) => r.slice(prefix.length)).filter(Boolean));
+  try { return names(git(['ls-remote', 'origin', `${prefix}*`])); } catch { /* offline */ }
+  try { return names(git(['for-each-ref', '--format=%(refname)', prefix])); } catch { return new Set(); }
 }
 // A diff's design files sorted three ways: `files` refused, those in folders the default branch does not
 // track; `legacy`, the tracked folders it changes, which pass; `fixes`, one per refused folder: `git rm -r
 // --cached <folder>` where the folder is a published design unpacked into the tree, else `desk-design
-// migrate` for a design committed on the branch.
+// publish <folder>` and then that `git rm` for a design committed on the branch (a worker runs only the
+// `git rm`: admission publishes the design). migrate reads only the default branch and batch bases, so
+// it never clears a ticket branch. `published` may be a function, called only when a file is refused.
 export function designCheck(changes, dir, { tracked = new Set(), published = new Set() } = {}) {
   const all = designFiles(changes, dir);
   const legacy = [...new Set(all.map((f) => designFolder(f, dir)).filter((d) => tracked.has(d)))].sort();
   const files = all.filter((f) => !legacy.includes(designFolder(f, dir)));
-  const fixes = [...new Set(files.map((f) => designFolder(f, dir)))].sort().map((folder) => (published.has(folder.slice(dir.length + 1))
+  const names = files.length && typeof published === 'function' ? published() : published;
+  const fixes = [...new Set(files.map((f) => designFolder(f, dir)))].sort().map((folder) => (names.has(folder.slice(dir.length + 1))
     ? { folder, kind: 'unpacked', fix: `git rm -r --cached ${shq(folder)}` }
-    : { folder, kind: 'committed', fix: 'desk-design migrate' }));
+    : { folder, kind: 'committed', fix: `desk-design publish ${shq(folder)}, then git rm -r --cached ${shq(folder)}` }));
   return { files, legacy, fixes };
 }
 const shq = (s) => (/^[\w./@%+=:,-]+$/.test(s) ? s : `'${s.replace(/'/g, `'\\''`)}'`);
 // The refusal, naming each file and each folder's fix.
 export function designRefusal(files, dir, fixes = []) {
-  const committed = fixes.filter((f) => f.kind === 'committed').map((f) => `${f.folder}/`);
   const fix = [
-    ...(committed.length ? [`for ${committed.join(', ')}, committed on the branch, run \`desk-design migrate\``] : []),
+    ...fixes.filter((f) => f.kind === 'committed').map((f) => `for ${f.folder}/, committed on the branch, run \`desk-design publish ${shq(f.folder)}\` then \`git rm -r --cached ${shq(f.folder)}\` (a worker runs only the git rm: admission publishes the design)`),
     ...fixes.filter((f) => f.kind === 'unpacked').map((f) => `for ${f.folder}/, an unpacked design, run \`${f.fix}\``),
   ];
   return `adds or changes ${files.length} file(s) under ${dir}/, where design canvases are not committed (they live on refs/desk/designs): ${files.join(', ')}`
@@ -1325,10 +1327,7 @@ if (isMain) {
         if (designFiles(owned.changes, designDir).length) {
           try { tracked = readTrackedDesignFolders({ repo, dir: designDir, branch: defaultBranch }); } catch { trackedUnread = true; }
         }
-        if (!trackedUnread) {
-          const check = designCheck(owned.changes, designDir, { tracked });
-          design = check.files.length ? designCheck(owned.changes, designDir, { tracked, published: publishedDesignNames() }) : check;
-        }
+        if (!trackedUnread) design = designCheck(owned.changes, designDir, { tracked, published: () => publishedDesignNames() });
       }
       // Never merged on an unknown file list, and never held for a person over one: the driver disarms
       // its auto-merge (on any base where design files went unchecked), logs it not evaluated and reads
@@ -1447,8 +1446,7 @@ if (isMain) {
       if (check.files.length) {
         let t;
         try { t = tracked(); } catch (e) { throw new Error(`the design folders ${defaultBranch} tracks under ${dir}/ could not be read, so ${what} was not checked: ${(e.stderr || e.message || String(e)).toString().trim()}`); }
-        check = designCheck(changes, dir, { tracked: t });
-        if (check.files.length) check = designCheck(changes, dir, { tracked: t, published: publishedDesignNames() });
+        check = designCheck(changes, dir, { tracked: t, published: () => publishedDesignNames() });
       }
       if (check.legacy.length) console.error(`gate: ${what} ${designLegacyNote(check.legacy)}`);
       if (check.files.length) {
