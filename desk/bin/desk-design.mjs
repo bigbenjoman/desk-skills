@@ -44,8 +44,10 @@
 //       render) as it is; exit 3 when origin cannot be reached
 //   node desk-design.mjs migrate
 //       moves the design folders the repo's branches track onto design refs, then opens a PR per
-//       branch deleting those confirmed on origin (design-migrate.mjs says how); exit 3, changing
-//       nothing, when the repo's visibility cannot be read or origin cannot be reached
+//       branch deleting those confirmed on origin (design-migrate.mjs says how), and puts each design's
+//       hand-off (its Claude Design link, and its boards' screens) on every unfinished Jira ticket it
+//       serves (design-backfill.mjs); exit 3, changing nothing, when the repo's visibility cannot be
+//       read or origin cannot be reached
 //   node desk-design.mjs migrate --all
 //       migrates every repo desk is configured for on this machine, each in its own repo root with its
 //       own config, then prints one summary line per repo; exit 6, touching no repo, when no browser
@@ -1761,7 +1763,7 @@ const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@
 // A screen render recorded, checked before it is sent: a regular PNG file inside the folder's own
 // screens/ (no symlink out of it), with a plain board name and a whole width, so a hand-edited
 // screens.json cannot send another file.
-function screenFile(dir, s) {
+export function screenFile(dir, s) {
   const p = normalize(join(dir, s.file ?? ''));
   const bad = () => fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
   if (!p.startsWith(join(dir, SCREENS) + sep) || extname(p) !== '.png' || !/^[a-z0-9][a-z0-9-]*$/.test(String(s.screen)) || !Number.isInteger(s.width)) bad();

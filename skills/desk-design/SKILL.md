@@ -224,10 +224,16 @@ configured for on this machine, whichever checkout you are in:
 Each repo runs in its own §2 Primary repo root with its own config, so its design directory and Jira
 site are its own. Each folder a repo's branches track is published to its design ref (the keep rule
 leaves off rendered screenshots, each printed as `dropped:` with their total) or retired, rendered
-offline from the ref, and a draft PR per branch deletes the confirmed ones.
+offline from the ref, and a draft PR per branch deletes the confirmed ones. Each unfinished Jira
+ticket a published design serves, and each one a design ref already on origin serves, gets its
+hand-off: the Claude Design link in its Design section, and one screen per board it names at the width
+the board was drawn for (a ticket naming no boards gets a line naming the design ref instead). A
+ticket the repo's §3 `jira-edit` or `jira-others` does not let desk write, or whose write fails, is
+printed as `hand-off: not written to <KEY>` with its reason and link, and filed as one needs-you item.
 
 Report the `summary:` block as printed: per repo, the folders published, those left tracked with each
-reason, and those deleted with their PR, or `nothing to migrate`, or why it was not migrated. Then:
+reason, those deleted with their PR and the tickets handed off, or `nothing to migrate`, or why it was
+not migrated. Then:
 
 - **Exit 6**: no browser can render, and no repo was touched: give the install command it names.
 - **Exit 3**: a repo was not migrated (an unreadable config, no repo root, a missing one, a root
