@@ -7,7 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { migrate, classify, ticketState, foldersOn, RETIRE_DAYS } from '../desk/bin/design-migrate.mjs';
+import { migrate, classify, ticketState, foldersOn, mergedReader, MERGED_LIMIT, RETIRE_DAYS } from '../desk/bin/design-migrate.mjs';
 import { checkCopy } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
@@ -209,6 +209,24 @@ t('ticketState: Done in Jira with no PR finishes it at its resolution', st('DS-1
 t('ticketState: an epic child counts from its epic\'s promotion', st('DS-11'), 'finished@16');
 t('ticketState: an epic child not yet promoted is not finished', st('DS-12'), 'open');
 t('ticketState: a ticket Jira cannot return is unknown', st('DS-404'), 'unknown');
+
+// mergedReader: one list by state, matched locally; a key missing from a list at its limit is unknown.
+{
+  const names = (k) => (p) => p.title.includes(k);
+  const list = [{ number: 1, title: 'fix: DS-6' }, { number: 2, title: 'fix: DS-7' }];
+  let reads = 0;
+  const under = mergedReader((limit) => { reads++; return limit === 5 ? list : null; }, names, 5);
+  t('mergedReader: a key the list names returns its PRs', under('DS-6').map((p) => p.number).join(), '1');
+  t('mergedReader: a key a list under its limit does not name has no PR', under('DS-9').length, 0);
+  t('mergedReader: the list is read once for every key', reads, 1);
+  const full = mergedReader(() => list, names, 2);
+  t('mergedReader: a key a list at its limit names returns its PRs', full('DS-7').map((p) => p.number).join(), '2');
+  t('mergedReader: a key a list at its limit does not name is unknown, as the list may be cut short', full('DS-9'), null);
+  t('mergedReader: a list GitHub could not read is unknown', mergedReader(() => { throw new Error('gh'); }, names)('DS-6'), null);
+  t('mergedReader: the default limit reads the whole history, not the background window', MERGED_LIMIT > 1000, true);
+  const unknown = ticketState({ root: S, repo: 'o/r', defaultBranch: 'main', jira: () => jira['DS-10'], prs: full, promoted: () => null });
+  t('ticketState: Done in Jira, with a PR list cut short not naming the key, stays unknown', unknown('DS-9').state, 'unknown');
+}
 
 // checkCopy in a browser: a missing local file fails it naming the file; a remote load is refused,
 // not counted.

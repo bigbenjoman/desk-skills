@@ -316,6 +316,22 @@ const ghJson = (args) => {
   try { return JSON.parse(r.stdout); } catch { return null; }
 };
 
+// The repo's merged PRs are listed once, by state rather than a GitHub search (whose limit is far
+// tighter), and matched to each key locally. Migrate runs by hand, so it reads the whole history up to
+// `limit`: a key the list does not name reads as no PR, and Jira alone would then finish the ticket
+// with no promotion or revert check. So a key missing from a list that reached `limit`, which may be
+// cut short, is null (unknown) and its folder is kept. `read(limit)` throws when GitHub cannot list them.
+export const MERGED_LIMIT = 20000;
+export function mergedReader(read, names, limit = MERGED_LIMIT) {
+  let list;
+  return (key) => {
+    if (list === undefined) { try { list = read(limit); } catch { list = null; } }
+    if (!Array.isArray(list)) return null;
+    const own = list.filter(names(key));
+    return own.length || list.length < limit ? own : null;
+  };
+}
+
 // A ticket's state: finished when its PR merged into the default branch, or (an epic child merged into
 // its batch's base) when the epic's promotion took it there, or Done in Jira with no PR to merge. A PR
 // merged while Jira shows the ticket not done is a requeue, and one reverted on the default branch
@@ -402,15 +418,9 @@ if (isMain) {
       if (r.status !== 0) return null;
       try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
     };
-    // One read of the newest merged PRs, matched per key locally: a GitHub search (`--search`) has a far
-    // tighter limit than a list by state (DS-1332), so no key costs a search of its own.
     const { prNames } = await import('./recoveries.mjs');
-    const { MERGED_WINDOW } = await import('./desk-q-eta.mjs');
-    let merged;
-    const prs = (key) => {
-      if (merged === undefined) merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,mergedAt,baseRefName,headRefName,title']);
-      return Array.isArray(merged) ? merged.filter(prNames(key)) : null;
-    };
+    const { ghMergedList } = await import('./desk-q-eta.mjs');
+    const prs = mergedReader((limit) => ghMergedList(repo, { limit, fields: 'number,mergedAt,baseRefName,headRefName,title' }), prNames);
     const gh = {
       openPrs: () => ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,headRefName,baseRefName', '--limit', '500']),
       create: ({ base, head: h, title, body }) => {
