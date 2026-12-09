@@ -69,8 +69,7 @@ export const BEHAVIOURS = Object.freeze([
     what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
   { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: true,
     what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
-  // opt-in: 2026-12-09 desk (DS-1248): the gate and merge driver trust the mirror's copy only once that computer's mirror shadow report shows its copies agree, which no channel can know, so each computer turns it on itself
-  { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
+  { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
     what: 'the gate, the pass and the merge driver read PRs from the GitHub mirror instead of GitHub, reuse a verdict while a PR is unchanged, and merge only after one live read of its head; turn it on once the mirror shadow report shows its copies agree' },
   { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: true,
     what: 'a pass starts no worker on this computer while the GitHub core or GraphQL budget is below the reserve (used up, with github-reserve off) and resets over 10 minutes from now, and tickets parked on the limit wait its reset plus up to 2 minutes' },
