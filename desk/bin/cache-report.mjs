@@ -41,7 +41,7 @@ export function callerOf({ prompt = '', cwd = '', entrypoint = null }, worktrees
   return 'other';
 }
 
-const textOf = (content) => (typeof content === 'string' ? content
+export const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : '');
 
 // One assistant line's request, or null for a line that is not one. Cache writes go by the split the

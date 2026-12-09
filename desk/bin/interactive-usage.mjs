@@ -16,7 +16,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callerOf, requestOf, requestUsd, span, table, tokens, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
+import { callerOf, requestOf, requestUsd, span, table, textOf, tokens, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 
 export const UNATTRIBUTED = 'unattributed';
@@ -29,8 +29,6 @@ const NOT_A_WAKE = ['<local-command', '<system-reminder', 'Caveat:', '[Request i
 const PEER = /^Another Claude session sent a message|<cross-session-message/;
 const SKILL_BASE = /Base directory for this skill:\s*(\S+)/;
 
-const textOf = (content) => (typeof content === 'string' ? content
-  : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : '');
 const blocks = (d) => (Array.isArray(d?.message?.content) ? d.message.content : []);
 const skillName = (s) => String(s).replace(/^\//, '').split(':').pop().trim();
 const tag = (text, name) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(text)?.[1]?.trim() ?? null;
@@ -62,8 +60,11 @@ export function wakeOf(d, s) {
   if (!t) return null;
   if (t.startsWith('<task-notification')) return { trigger: s.monitors.has(tag(t, 'task-id')) ? 'monitor' : 'background task' };
   if (PEER.test(t)) return { trigger: 'peer message' };
+  // A skill's body echoes its arguments, and a typed /loop names its prompt: neither is a tick.
+  if (SKILL_BASE.test(t)) return null;
+  if (skillName(tag(t, 'command-name') ?? '') === 'loop') return { trigger: 'prompt or command' };
   const as = asPrompt(t);
-  const loop = [...s.loops].find((p) => as === p || t === p || t.includes(p));
+  const loop =[...s.loops].find((p) => as === p || t === p || t.includes(p));
   if (loop) return { trigger: 'loop', prompt: loop };
   if (meta || NOT_A_WAKE.some((p) => t.startsWith(p))) return null;
   return { trigger: 'prompt or command' };

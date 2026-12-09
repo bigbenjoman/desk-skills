@@ -86,11 +86,12 @@ write(join(P, 'S3', 'subagents', 'agent-ag2.jsonl'), [req('S3', 's3', { input: 3
 // AC5 and AC6: a coordinator's /loop running two prompts, one a slash command.
 write(join(P, 'S4.jsonl'), [
   user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>10m /desk-autopilot pass</command-args>'),
-  base('S4', 'loop'), req('S4', 'd1', { tools: [['ScheduleWakeup', 'w1', { delaySeconds: 600, prompt: 'summarise the open PRs' }]] }), result('S4', 'w1', 'ok'),
+  user('S4', 'Base directory for this skill: /h/.agents/skills/loop\n\nARGUMENTS: 10m /desk-autopilot pass', { isMeta: true }), req('S4', 'd1', { tools: [['ScheduleWakeup', 'w1', { delaySeconds: 600, prompt: 'summarise the open PRs' }]] }), result('S4', 'w1', 'ok'),
   user('S4', '<command-message>desk-autopilot</command-message>\n<command-name>/desk-autopilot</command-name>\n<command-args>pass</command-args>'),
   base('S4', 'desk-autopilot'), req('S4', 'd2', { tools: [['Bash', 'x4', { command: 'node ~/.claude/desk/bin/pass.mjs --json' }]] }), result('S4', 'x4', '{}'), req('S4', 'd3'),
   user('S4', 'summarise the open PRs'), req('S4', 'd4'),
   user('S4', '<command-message>desk-autopilot</command-message>\n<command-name>/desk-autopilot</command-name>\n<command-args>pass</command-args>'), req('S4', 'd5'),
+  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>10m /desk-autopilot pass</command-args>'), req('S4', 'd6'),
 ]);
 
 // AC7: a request before anything woke the session (its prompt lost to a resume).
@@ -128,7 +129,7 @@ t('AC4 under the skill and trigger of the Agent call that launched them', [reqs(
 t('AC4 a request in both the parent and the subagent file, and one logged twice, count once', [rep.sidechain, S.S3.total.input, S.S3.total.output], [4, 45, 14]);
 
 // ---- AC5
-t('AC5 the loop\'s use is split by prompt', [reqs(S.S4.triggers, 'loop: /desk-autopilot pass'), reqs(S.S4.triggers, 'loop: summarise the open PRs'), reqs(S.S4.triggers, 'prompt or command')], [3, 1, 1]);
+t('AC5 the loop\'s use is split by prompt', [reqs(S.S4.triggers, 'loop: /desk-autopilot pass'), reqs(S.S4.triggers, 'loop: summarise the open PRs'), reqs(S.S4.triggers, 'prompt or command')], [3, 1, 2]);
 
 // ---- AC6
 t('AC6 peak context and compactions', [S.S2.peak, S.S2.compactions, S.S1.compactions], [900, 1, 0]);
@@ -146,7 +147,7 @@ t('AC7 unattributed rows print', /^ {2}unattributed /m.test(text), true);
 // The session totals are cache-report's interactive row, plus the subagents it counts apart.
 const cache = cacheReport({ dirs: DIRS, windows: [WINDOW], worktrees: [] }).windows[0].rows;
 t('main-thread requests match cache-report\'s interactive row', [rep.main, rep.sidechain], [cache.interactive.requests, cache.subagent.requests]);
-t('the footnote says so', /\(23 main-thread request\(s\), as cache-report's interactive row counts them, and 4 subagent request\(s\); skipped 1 line\(s\)/.test(text), true);
+t('the footnote says so', /\(24 main-thread request\(s\), as cache-report's interactive row counts them, and 4 subagent request\(s\); skipped 1 line\(s\)/.test(text), true);
 
 // ---- AC8: the CLI prints the report and writes nothing
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [`${join(dir, e.name)} ${statSync(join(dir, e.name)).mtimeMs}`])).sort();
