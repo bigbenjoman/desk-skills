@@ -78,8 +78,7 @@ import {
   newBuild,
   oneBuild,
 } from './build-memo.mjs';
-import { claudeLogins } from './claude-logins.mjs';
-import { codexLogins } from './codex-usage.mjs';
+import { addingFolder } from './claude-logins.mjs';
 import { startRefresh } from './cost-cache.mjs';
 import { readCosts } from './costs.mjs';
 import {
@@ -215,13 +214,13 @@ import {
   GO,
   KIND_LABEL,
   REVIEWS_ON,
+  addWrite,
   defaultLogin,
   dropNewFolder,
   goKeyPath,
   goKeysFolder,
   goModelCommand,
   login as makeLogin,
-  makeLabelledFolder,
   multiAccount,
   needsPinMigration,
   nextLoginFolder,
@@ -447,10 +446,8 @@ const placeOf = (v) => (v.kind === 'timeline' || v.kind === 'days'
   : v.kind === 'costs' ? { place: v.slug ? { kind: 'repo', slug: v.slug } : v.name ? { kind: 'cost', name: v.name } : { kind: 'overview', all: false }, tab: 'costs' }
     : { place: v, tab: null });
 
-// The desk-env logins command that lists a login being added, once its folder signs in: `set <tool>
-// <name> unused` while the file does not list it (the check's source `found`, whose rule reads standby
-// whenever the file exists), or null when the file already does.   -> [args] or null
-export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['set', tool, name, 'unused'] : null);
+// logins.mjs addWrite, which desk-ui's add uses too.
+export { addWrite };
 
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
@@ -866,10 +863,8 @@ export function interactive({
   function startAdding(tool, name = null) {
     const subs = readSubscriptions(subscriptionsPath());
     const email = tool === 'claude' && !multiAccount(subs) ? accountOf(defaultLogin('claude')).email?.toLowerCase() ?? null : null;
-    const f = nextLoginFolder(tool, subs, email ? 0 : (tool === 'claude' ? claudeLogins() : codexLogins()).length);
-    if (tool === 'codex') {
-      try { makeLabelledFolder(f.dir, name); } catch (e) { msg = `Could not make the new login's folder ${f.dir}: ${describeCrash(e)}`; return; }
-    }
+    let f;
+    try { f = addingFolder(tool, subs, { label: name, count: email ? 0 : undefined }); } catch (e) { msg = `Could not make the new login's folder: ${describeCrash(e)}`; return; }
     const folder = (x) => makeLogin({ tool, name: x.name, folder: x.dir, rule: 'standby', source: 'found' });
     adding = { tool, login: folder(f), label: name };
     if (email) adding.first = { email, next: folder(nextLoginFolder(tool, { ...subs, logins: [...subs.logins, adding.login] }, 0)) };

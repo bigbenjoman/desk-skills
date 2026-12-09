@@ -6,12 +6,13 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useState } from 'react';
+import { AddSubscription } from './add-subscription.jsx';
 import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
 import { Icon } from './icons.jsx';
 import { ticketPath } from './routes.js';
 import { Badge, Button, dayTime } from './system.jsx';
-import { AddSheet, CardActions, PickResult, postJson, RepoMenu, useRepoPicks } from './subscription-writes.jsx';
+import { CardActions, PickResult, postJson, RepoMenu, useRepoPicks } from './subscription-writes.jsx';
 import { activeFallback, atShare, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
 import { listed } from './words.js';
 
@@ -212,7 +213,7 @@ function RunsOn({ r, fb }) {
 }
 
 // Each repo's "Runs on" cell is its subscription menu (`picks`, useRepoPicks), and a pick's result
-// shows under its row; `onAdd` opens the Add subscription sheet.
+// shows under its row; `onAdd` opens the Add subscription dialog.
 function ReposTable({ subs, picks, onAdd }) {
   const def = defaultSub(subs);
   const fb = activeFallback(subs);
@@ -349,7 +350,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
           ))}
         </nav>
       </div>
-      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} onAdd={onAdd} />
+      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} />
         : tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
@@ -388,7 +389,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFet
           </section>
         </div>
       )}
-      {adding && <AddSheet get={get} onClose={() => setAdding(false)} />}
+      {adding && <AddSubscription get={get} onClose={() => setAdding(false)} onAdded={() => setAdding(false)} />}
     </main>
   );
 }

@@ -5,7 +5,7 @@
 // probe log and each repo's Subscription row, on a fixed clock under a throwaway HOME; the probe loop's
 // heartbeat and rounds with a stub probe; and desk-q's screen leaving its probes to a fresh heartbeat
 // and making them itself with the heartbeat stale or gone.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -404,6 +404,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   t('DS-1284 AC1 an OpenCode Go row reads OpenCode\'s own windows, and one it leaves out reads null, not 0%', [rows[5].reading?.five_hour, rows[5].reading?.monthly],
     [{ pct: 40, resets_at: at(26, 14, 0) * 1000, status: null }, null]);
   t('DS-1284 AC1 a Go row with no key and no ledger reads null', rows[6].reading?.five_hour, null);
+  t('the list gives the run that benches a Go model, its report step included, as desk-q gives it', /bench\.mjs .* then node ~\/\.claude\/desk\/bin\/bench-report\.mjs /.test(l1.json?.bench ?? ''), true);
   t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
     repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
 
@@ -453,9 +454,12 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   await api('PUT', '/api/repos/studia-web/reviews', { subscription: 'default' });
   t('DS-1284 AC4 default removes both pins', [repo(await list(), 'studia__studia-web').coding_pinned, repo(await list(), 'studia__studia-web').reviews_pinned], [false, false]);
 
-  // AC5
+  // AC5. On a first add the keys' folder is not there yet: the add makes it, open to you only.
+  rmSync(keys, { recursive: true, force: true });
   const a5 = await api('POST', '/api/subscriptions', { kind: 'opencode-go', name: 'work-kimi' });
   t('DS-1284 AC5 adding a Go subscription gives its number and key path', [a5.status, a5.json?.n, a5.json?.key_file], [200, 8, join(keys, 'work-kimi.key')]);
+  t('adding the first Go subscription makes the keys folder its key goes in, open to you only', existsSync(keys) && (statSync(keys).mode & 0o777).toString(8), '700');
+  key('gmail', 'good-key\n');
   const keyOf = async () => { const k = (await api('GET', '/api/subscriptions/8')).json?.key; return `${k?.state}: ${k?.label}`; };
   t('DS-1284 AC5 with no key it is waiting for key', await keyOf(), 'missing: waiting for key');
   key('work-kimi', 'bad-key\n');
