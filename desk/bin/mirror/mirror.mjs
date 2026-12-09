@@ -25,7 +25,13 @@
 // 304 when nothing changed and does not count; then, when due, one snapshot, the batched GraphQL query
 // for every open PR, 100 to a page. A snapshot is due on the daemon's first cycle (it reconciles the
 // repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
-// says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS. A
+// says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS, or
+// SNAPSHOT_EMPTY_MS for a repo with no open PR. Past the daemon's first snapshot of a repo, a snapshot
+// is light: it reads each PR's own fields and check rollup state, and only the PRs whose head,
+// updatedAt or rollup state moved, or with a check running, have their checks, reviews and review
+// threads read again, each at least every FULL_EVERY_MS. Each repo has an hourly budget of GraphQL
+// points (REPO_POINTS_KEY, repoBudget): a repo that spent it in the last hour is snapshotted at most
+// every OVER_BUDGET_EVERY_MS, logged once, until its spend is under it. A
 // snapshot page GitHub fails with a 5xx or a timeout is asked again at half the size, down to MIN_PAGE,
 // and the repo's next snapshot starts at the size this one ended at; after PAGE_GROW_AFTER snapshots in a
 // row succeed at a reduced size without stepping down, the size doubles, up to 100. A snapshot GitHub fails is not tried
@@ -89,8 +95,13 @@ export function answerOf(r) {
 }
 
 const lit = JSON.stringify;
-const PR_FIELDS = `number title url body createdAt state mergedAt closedAt isDraft author { login } headRefName headRefOid baseRefName baseRefOid
-  updatedAt mergeCommit { oid } mergeStateStatus mergeable reviewDecision autoMergeRequest { enabledAt mergeMethod }
+const PR_SCALARS = `number title url body createdAt state mergedAt closedAt isDraft author { login } headRefName headRefOid baseRefName baseRefOid
+  updatedAt mergeCommit { oid } mergeStateStatus mergeable reviewDecision autoMergeRequest { enabledAt mergeMethod }`;
+// The light snapshot's fields: a PR's own fields and its head's check rollup state, without its checks,
+// reviews or review threads, which cost nearly all of a snapshot's points.
+const PR_LIGHT = `${PR_SCALARS}
+  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state } } } }`;
+const PR_FIELDS = `${PR_SCALARS}
   reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
   reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage }
@@ -98,11 +109,11 @@ const PR_FIELDS = `number title url body createdAt state mergedAt closedAt isDra
       ... on StatusContext { context state description targetUrl createdAt } } } } } } }`;
 // The snapshot: a page of a repo's open PRs (`page` of them), oldest first, with what the gate and the
 // merge driver read of each. The repo is written into the query, not passed as a variable, so the call
-// log can name it.
-export const snapshotQuery = (owner, name, page = PAGE) => `query($after: String) { rateLimit { cost remaining resetAt }
+// log can name it. `light` asks for PR_LIGHT's fields only.
+export const snapshotQuery = (owner, name, page = PAGE, light = false) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) {
     pullRequests(states: OPEN, first: ${Number(page)}, after: $after, orderBy: { field: CREATED_AT, direction: ASC }) {
-      pageInfo { hasNextPage endCursor } nodes { ${PR_FIELDS} } } } }`;
+      pageInfo { hasNextPage endCursor } nodes { ${light ? PR_LIGHT : PR_FIELDS} } } } }`;
 // A PR's review threads past those the snapshot carried.
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
@@ -144,6 +155,22 @@ export function prOf(n, more = null) {
 }
 // Whether any of a PR's checks is still queued or running.
 export const running = (pr) => PENDING.has(pr?.checks?.state) || (pr?.checks?.contexts ?? []).some((c) => c.status !== 'COMPLETED');
+
+// A stored PR's checks, reviews and review threads are read in full again at least this often, however
+// unchanged the light snapshot finds it: a thread resolved need not move the PR's updatedAt.
+export const FULL_EVERY_MS = 30 * 60 * 1000;
+// Whether `n`, a PR node of the light snapshot, is unchanged from `p`, its stored entry: the same head
+// and updatedAt, the same check rollup state, no check running and every check and thread read.
+export function unchanged(p, n) {
+  const v = p?.value;
+  if (!v || !n) return false;
+  const state = n.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state ?? null;
+  return v.head_sha === n.headRefOid && v.updated_at === n.updatedAt && (v.checks?.state ?? null) === state
+    && !running(v) && v.checks?.complete !== false && v.threads?.complete !== false;
+}
+// An unchanged PR as the light snapshot read it: its own fields from `n`, its checks, reviews and threads
+// as stored in `p`.
+const keptPr = (p, n) => ({ ...prOf(n), checks: p.value.checks, reviews: p.value.reviews, threads: p.value.threads });
 
 // The bucket a resource's reads spend for the repo being read: the gh login's is the resource's own
 // name, an App installation's `<resource>@<owner>`, as each installation has its own.
@@ -214,40 +241,46 @@ function gh(ctx, args) {
   return answerOf(ctx.run(args, envOf(ctx.as)));
 }
 
-// The rest of one PR's review threads, after `cursor`: their GraphQL nodes. -> { nodes, complete, calls }
+// The rest of one PR's review threads, after `cursor`: their GraphQL nodes. -> { nodes, complete, calls, cost }
 function moreThreads(owner, name, number, cursor, ctx) {
   const nodes = [];
-  let calls = 0;
+  let calls = 0, cost = 0;
   for (let after = cursor; after;) {
-    if (!bucketOpen(ctx, 'graphql')) return { nodes, complete: false, calls };
+    if (!bucketOpen(ctx, 'graphql')) return { nodes, complete: false, calls, cost };
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
+    cost += a.json?.data?.rateLimit?.cost ?? 0;
     const conn = a.json?.data?.repository?.pullRequest?.reviewThreads;
     if (a.status !== 200 || a.json?.errors?.length || !conn) {
       ctx.log(`${owner}/${name}#${number}: the rest of its review threads could not be read: ${failure(a)}`);
-      return { nodes, complete: false, calls };
+      return { nodes, complete: false, calls, cost };
     }
     nodes.push(...(conn.nodes ?? []));
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
   }
-  return { nodes, complete: true, calls };
+  return { nodes, complete: true, calls, cost };
 }
 
 // One snapshot of a repo's open PRs, `page` to a query, every request held to the graphql bucket. A page
 // GitHub fails with a 5xx or a timeout is asked again from the same cursor at half the size, down to
 // MIN_PAGE, and the rest of the snapshot keeps the size that answered. `page` in the answer is the size
-// the snapshot ended at, and `calls` counts every request sent, failed ones too.
-//   -> { prs, calls, cost, page } | { error, calls, cost, page, slow, unanswered }: `slow` when GitHub
-//      failed it with a 5xx or a timeout at MIN_PAGE; `unanswered` when GitHub did not fail it: the
-//      graphql bucket stopped it, or no HTTP answer came back
-export function snapshot(owner, name, ctx, page = PAGE) {
+// the snapshot ended at, `calls` counts every request sent, failed ones too, and `cost` the points
+// GitHub reported for them.
+//
+// With `stored` (the repo's stored entries a light snapshot may keep: { <n>: entry }), the pages ask for
+// PR_LIGHT's fields only, and only the PRs not `unchanged` from their stored entry are then read in full
+// (readChanged); the rest keep their stored checks, reviews and threads. `reused` names those.
+//   -> { prs, calls, cost, page, reused } | { error, calls, cost, page, slow, unanswered }: `slow` when
+//      GitHub failed it with a 5xx or a timeout at MIN_PAGE; `unanswered` when GitHub did not fail it:
+//      the graphql bucket stopped it, or no HTTP answer came back
+export function snapshot(owner, name, ctx, page = PAGE, stored = null) {
   const nodes = [];
   let calls = 0, cost = 0;
   for (let after = null; ;) {
     // A page that empties the bucket stops the snapshot: a part of the open PRs is never stored.
     if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page, unanswered: true };
-    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name, page)}`, ...(after ? ['-f', `after=${after}`] : [])]);
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${snapshotQuery(owner, name, page, !!stored)}`, ...(after ? ['-f', `after=${after}`] : [])]);
     calls++;
     noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequests;
@@ -264,33 +297,72 @@ export function snapshot(owner, name, ctx, page = PAGE) {
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
     if (!after) break;
   }
-  const done = withThreads(owner, name, nodes, ctx);
-  return { prs: done.prs, calls: calls + done.calls, cost, page };
+  if (!stored) {
+    const done = withThreads(owner, name, nodes, ctx);
+    return { prs: done.prs, calls: calls + done.calls, cost: cost + done.cost, page, reused: [] };
+  }
+  const reused = nodes.filter((n) => unchanged(stored[n.number], n)).map((n) => n.number);
+  const got = readChanged(owner, name, nodes.map((n) => n.number).filter((n) => !reused.includes(n)), ctx, page);
+  calls += got.calls; cost += got.cost;
+  if (got.error) return { ...got, calls, cost };
+  const full = new Map(got.prs.map((p) => [p.number, p]));
+  return { prs: nodes.map((n) => full.get(n.number) ?? keptPr(stored[n.number], n)), calls, cost, page: got.page, reused };
 }
 
-// PR nodes as the store keeps them, each with the rest of its review threads read. -> { prs, calls }
+// The named open PRs a light snapshot found changed, read in full, `page` to a query and held to the
+// graphql bucket as the snapshot's pages are: a query GitHub fails with a 5xx or a timeout is asked again
+// at half as many, down to MIN_PAGE. Any PR not read fails it.
+//   -> { prs, calls, cost, page } | { error, calls, cost, page, slow, unanswered }, as snapshot's
+function readChanged(owner, name, numbers, ctx, page) {
+  const nodes = [];
+  let calls = 0, cost = 0;
+  for (let i = 0; i < numbers.length;) {
+    if (!bucketOpen(ctx, 'graphql')) return { error: 'the graphql rate-limit bucket emptied part way through', calls, cost, page, unanswered: true };
+    const chunk = numbers.slice(i, i + page);
+    const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]);
+    calls++;
+    noteRate(ctx, a, 'graphql');
+    const repo = a.json?.data?.repository;
+    const ok = a.status === 200 && repo && chunk.every((n) => repo[`pr${n}`]);
+    if (!ok && tooHeavy(a) && page > MIN_PAGE) {
+      const half = Math.max(MIN_PAGE, Math.floor(page / 2));
+      ctx.log(`${owner}/${name}: the changed PRs at ${page} a query were answered ${failure(a)}, so they are asked again at ${half}`);
+      page = half;
+      continue;
+    }
+    if (!ok) return { error: a.status === 200 && repo ? `PRs ${chunk.filter((n) => !repo[`pr${n}`]).join(', ')} were not read: ${failure(a)}` : failure(a), calls, cost, page, slow: tooHeavy(a), unanswered: a.status == null };
+    cost += a.json.data.rateLimit?.cost ?? 0;
+    nodes.push(...chunk.map((n) => repo[`pr${n}`]));
+    i += chunk.length;
+  }
+  const done = withThreads(owner, name, nodes, ctx);
+  return { prs: done.prs, calls: calls + done.calls, cost: cost + done.cost, page };
+}
+
+// PR nodes as the store keeps them, each with the rest of its review threads read. -> { prs, calls, cost }
 function withThreads(owner, name, nodes, ctx) {
-  let calls = 0;
+  let calls = 0, cost = 0;
   const prs = nodes.map((n) => {
     if (!n.reviewThreads?.pageInfo?.hasNextPage) return prOf(n);
     const more = moreThreads(owner, name, n.number, n.reviewThreads.pageInfo.endCursor, ctx);
-    calls += more.calls;
+    calls += more.calls; cost += more.cost;
     return prOf(n, more);
   });
-  return { prs, calls };
+  return { prs, calls, cost };
 }
 
 // Named PRs of a repo, open or not, PAGE to a query, held to the graphql bucket.
-//   -> { prs, gone: [numbers GitHub has no PR for], calls }; a PR in neither could not be read now.
+//   -> { prs, gone: [numbers GitHub has no PR for], calls, cost }; a PR in neither could not be read now.
 export function fetchPrs(owner, name, numbers, ctx) {
   const nodes = [], gone = [];
-  let calls = 0;
+  let calls = 0, cost = 0;
   for (let i = 0; i < numbers.length; i += PAGE) {
     const chunk = numbers.slice(i, i + PAGE);
     if (!bucketOpen(ctx, 'graphql')) break;
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${prsQuery(owner, name, chunk)}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
+    cost += a.json?.data?.rateLimit?.cost ?? 0;
     const repo = a.json?.data?.repository;
     if (a.status !== 200 || !repo) { ctx.log(`${owner}/${name}: PRs ${chunk.join(', ')} could not be read: ${failure(a)}`); continue; }
     for (const n of chunk) {
@@ -301,7 +373,7 @@ export function fetchPrs(owner, name, numbers, ctx) {
     }
   }
   const done = withThreads(owner, name, nodes, ctx);
-  return { prs: done.prs, gone, calls: calls + done.calls };
+  return { prs: done.prs, gone, calls: calls + done.calls, cost: cost + done.cost };
 }
 
 // A copy fetched on request is kept this long once its PR has left the open set.
@@ -326,14 +398,15 @@ function serveRequests({ slug, ghRepo }, asked, ctx, low = null) {
   if (!due.length || !bucketOpen(ctx, 'graphql')) return;
   const [owner, name] = ghRepo.split('/');
   const got = fetchPrs(owner, name, due, ctx);
-  ctx.fetches.push({ repo: ghRepo, numbers: due, calls: got.calls });
+  ctx.fetches.push({ repo: ghRepo, numbers: due, calls: got.calls, cost: got.cost });
+  if (got.cost) store(ctx, () => { const r = S.readRepo(slug, root); if (r) S.writeRepo(slug, { ...r, spent: spentAfter(r, got.cost, now) }, root); });
   // The fetch went out after every request it serves was read, so its copy is stamped no earlier than
   // the latest of them, though `now` was taken before they were read.
   const servedAt = Math.max(now, ...asked.filter((q) => due.includes(q.number)).map((q) => Date.parse(q.at)));
   const fetched = new Date(servedAt).toISOString();
   const was = contents(open) + contents(closed);
   for (const pr of got.prs) {
-    const entry = { value: pr, fetched_at: fetched, source: 'request', fingerprint: S.fingerprint(pr) };
+    const entry = { value: pr, fetched_at: fetched, source: 'request', fingerprint: S.fingerprint(pr), full_at: fetched };
     if (SHUT.has(pr.state)) { closed.prs[pr.number] = entry; delete open.prs[pr.number]; } else { open.prs[pr.number] = entry; delete closed.prs[pr.number]; }
   }
   for (const n of got.gone) { closed.prs[n] = { value: null, fetched_at: fetched, source: 'request', fingerprint: null }; delete open.prs[n]; }
@@ -349,6 +422,34 @@ function store(ctx, write) {
 }
 // What a waiter is woken for: any stored PR's value, the open set included.
 const contents = (prs) => JSON.stringify(Object.entries(prs?.prs ?? {}).map(([n, p]) => [n, JSON.stringify(p.value)]).sort());
+
+// GraphQL points the mirror spent on a repo in the last SPEND_WINDOW_MS, from its repo.json `r`, whose
+// `spent` is [[<ISO time>, <points>]] for each snapshot and fetch on request that reported a cost.
+export const SPEND_WINDOW_MS = 60 * 60 * 1000;
+const spentWithin = (r, now) => (r?.spent ?? []).filter(([at]) => now - Date.parse(at) < SPEND_WINDOW_MS);
+export const spentIn = (r, now) => spentWithin(r, now).reduce((s, [, p]) => s + p, 0);
+// `r`'s spent list at `now`, with `points` more spent then.
+const spentAfter = (r, points, now) => [...spentWithin(r, now), ...(points > 0 ? [[new Date(now).toISOString(), points]] : [])];
+
+// The machine profile row giving the GraphQL points an hour the mirror may spend on one repo. Unset, a
+// repo's budget is REPO_POINTS_SHARE of the hourly limit of the graphql bucket it reads from (the App
+// installation's 5,400, so 1,350), so no one repo can spend the bucket.
+export const REPO_POINTS_KEY = 'github-mirror-repo-points';
+export const REPO_POINTS_SHARE = 0.25;
+const DEFAULT_GRAPHQL_LIMIT = 5000;
+// A repo over its budget has its snapshot read at most this often, until its last hour's spend is under it.
+export const OVER_BUDGET_EVERY_MS = 10 * 60 * 1000;
+// The repo being cycled's hourly budget: ctx.repoPoints where the row sets it, else the share of its bucket.
+export function repoBudget(ctx) {
+  if (Number.isFinite(ctx.repoPoints) && ctx.repoPoints > 0) return ctx.repoPoints;
+  const limit = ctx.buckets?.[bucketKey(ctx, 'graphql')]?.limit;
+  return Math.floor((Number.isFinite(limit) && limit > 0 ? limit : DEFAULT_GRAPHQL_LIMIT) * REPO_POINTS_SHARE);
+}
+// The machine profile's REPO_POINTS_KEY row as a number of points, or null where it is unset or not one.
+export function repoPointsRow(value = E.machineValue(REPO_POINTS_KEY)) {
+  const n = Number(String(value ?? '').trim());
+  return value != null && Number.isInteger(n) && n >= 1 ? n : null;
+}
 
 function cycleRepo({ slug, ghRepo }, ctx) {
   const { root, now } = ctx;
@@ -385,14 +486,35 @@ function cycleRepo({ slug, ghRepo }, ctx) {
     }
   }
   const last = repo.snapshot_at ? Date.parse(repo.snapshot_at) : 0;
-  const due = !had || last < Date.parse(ctx.startedAt) || repo.running || now - last >= S.SNAPSHOT_IDLE_MS || !!repo.list_pending;
+  const reconciling = !had || last < Date.parse(ctx.startedAt);
+  // A repo that spent its hourly budget is snapshotted at most every OVER_BUDGET_EVERY_MS, whatever else
+  // makes it due; one with no open PRs and no change since its last snapshot, every SNAPSHOT_EMPTY_MS.
+  const budget = repoBudget(ctx), spent = spentIn(repo, now);
+  const over = spent >= budget;
+  if (over && !repo.over_budget) {
+    repo.over_budget = { since: at, spent, budget };
+    ctx.log(`${ghRepo}: the mirror spent ${spent} GraphQL points on it in the last hour, over its budget of ${budget}, so its snapshot is read at most every ${OVER_BUDGET_EVERY_MS / 60000} minutes until the last hour's spend is under the budget`);
+  } else if (!over && repo.over_budget) {
+    ctx.log(`${ghRepo}: the last hour's spend (${spent} GraphQL points) is under its budget of ${budget} again, so it is read as usual`);
+    delete repo.over_budget;
+  }
+  const empty = !!had && !Object.keys(had.prs ?? {}).length && !repo.list_pending;
+  repo.cadence = over ? 'over budget' : repo.running ? 'checks running' : empty ? 'no open PRs' : 'idle';
+  repo.cadence_ms = over ? OVER_BUDGET_EVERY_MS : repo.running ? S.CYCLE_MS : empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS;
+  const due = reconciling || (over ? now - last >= OVER_BUDGET_EVERY_MS
+    : repo.running || !!repo.list_pending || now - last >= (empty ? S.SNAPSHOT_EMPTY_MS : S.SNAPSHOT_IDLE_MS));
   // A repo whose snapshot failed waits out its back-off whatever makes the snapshot due.
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
   if (due && !backingOff && bucketOpen(ctx, 'graphql')) {
     const size = repo.page ?? PAGE;
-    const snap = snapshot(owner, name, ctx, size);
-    ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null });
+    // Past the first snapshot since the daemon started, a stored PR read in full in the last FULL_EVERY_MS,
+    // and not asked for again since (a write the PR's updatedAt need not show), may be kept as it is.
+    const reusable = reconciling ? {} : Object.fromEntries(Object.entries(had.prs ?? {}).filter(([n, p]) => p.full_at && !running(p.value)
+      && now - Date.parse(p.full_at) < FULL_EVERY_MS && !S.asksPast(asked.find((q) => String(q.number) === n), p)));
+    const snap = snapshot(owner, name, ctx, size, Object.keys(reusable).length ? reusable : null);
+    repo.spent = spentAfter(repo, snap.cost ?? 0, now);
+    ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null, reused: snap.reused?.length ?? 0 });
     // The next snapshot starts at the size this one ended at, so a run of failures does not ask for every
     // size again each time.
     if (snap.page !== size) repo.page = snap.page;
@@ -420,7 +542,10 @@ function cycleRepo({ slug, ghRepo }, ctx) {
       ctx.log(`${ghRepo}: ${why}, so the repo is backing off: no snapshot until ${repo.backoff_until} (${repo.backoff_ms / 60000} minutes)`);
     } else if (!snap.error) {
       const prs = {};
-      for (const pr of snap.prs) prs[pr.number] = { value: pr, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(pr) };
+      for (const pr of snap.prs) {
+        const full_at = snap.reused.includes(pr.number) ? had.prs[pr.number].full_at : at;
+        prs[pr.number] = { value: pr, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(pr), full_at };
+      }
       const next = { at, prs };
       // The sequence moves before the PRs are written: a write lost between the two wakes a waiter
       // early, and the next snapshot moves it again, so no change goes unannounced.
@@ -464,11 +589,12 @@ function cycleRepo({ slug, ghRepo }, ctx) {
 // dated when its answer came; `identity` is whose token gh used on the gh login (gh-budget.mjs), a repo
 // read as the App answering as its installation's identity instead.
 // `reserve` is the share of each bucket kept in reserve (gh-budget.mjs RESERVE_SHARE), 0 with the
-// machine profile's github-reserve row off.
-const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0 }) => {
+// machine profile's github-reserve row off. `repoPoints` is the REPO_POINTS_KEY row (repoPointsRow), null
+// where unset.
+const context = ({ root, now, run, auth = null, log, rand, startedAt, cycleAt = null, identity, reserve = 0, repoPoints = null }) => {
   const began = Date.now();
   return { root, now, clock: () => now + (Date.now() - began), run, auth, as: null, log, rand, identity, startedAt: startedAt ?? new Date(now).toISOString(),
-    cycleAt, reserve, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
+    cycleAt, reserve, repoPoints, reserved: {}, buckets: S.readBuckets(root), bucketsDirty: false, failed: [], snapshots: [], fetches: [], requests: S.readRequests(root) };
 };
 // `reserved` is each repo whose bucket was below the reserve: { <owner/name>: reserveLow's answer }.
 function finish(ctx) {
@@ -510,10 +636,11 @@ const readAs = (as) => (as?.app ? { via: 'app', installation: as.installation } 
 // machine's budget under the identity that answered: `identity`, whose token gh used, on the gh login,
 // or the App installation's (gh-budget.mjs). `reserve` is the share of each bucket kept in reserve
 // (0, the default, keeps none): a repo whose bucket is below it is read at most every RESERVE_EVERY_MS.
-//   -> { snapshots: [{ repo, calls, cost, error }], fetches: [{ repo, numbers, calls }], failed,
+// `repoPoints` is each repo's hourly GraphQL budget (null, the default, takes repoBudget's share).
+//   -> { snapshots: [{ repo, calls, cost, error, reused }], fetches: [{ repo, numbers, calls, cost }], failed,
 //        reads: { <owner/name>: readAs }, reserved: { <owner/name>: reserveLow } }
-export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0 }) {
-  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve });
+export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = ghRun, auth = null, log = say, rand = Math.random, startedAt, identity = identityOf(), reserve = 0, repoPoints = null }) {
+  const ctx = context({ root, now, run, auth, log, rand, startedAt, identity, reserve, repoPoints });
   const reads = {};
   for (const r of repos) {
     ctx.as = null;
@@ -544,10 +671,11 @@ export function logReserve(was, reserved, share, log) {
 // already running. `once` stops after one cycle (tests). `auth` is the App's identities
 // (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the gh login. `reserve` gives
 // the share kept in reserve, read with the profile each cycle (RESERVE_SHARE with github-reserve on,
-// else 0); a repo going below it, or back above, is logged once.
+// else 0); a repo going below it, or back above, is logged once. `repoPoints` gives each repo's hourly
+// GraphQL budget, read with the profile each cycle (repoPointsRow).
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
   on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
-  reserve = () => reserveShare(E.machineBehaviour),
+  reserve = () => reserveShare(E.machineBehaviour), repoPoints = () => repoPointsRow(),
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
@@ -555,19 +683,20 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
   const kept = () => repos().map((r) => ({ slug: r.slug, ghRepo: r.ghRepo }));
   process.env.DESK_GH_ROLE = 'mirror';
   log(`the mirror daemon started (pid ${process.pid})`);
-  let next = clock(), live = false, share = 0, wasLow = {};
+  let next = clock(), live = false, share = 0, points = null, wasLow = {};
   for (;;) {
     if (commit() !== version) { log('desk was updated, so the mirror daemon exits for the service to start the new code'); return 0; }
     const now = clock();
     if (now >= next) {
       live = on();
       try { share = reserve(); } catch { share = 0; }
+      try { points = repoPoints(); } catch { points = null; }
       next = now + S.CYCLE_MS;
       const mark = () => S.writeMirror({ pid: process.pid, started_at: startedAt, cycle_at: new Date(now).toISOString(), on: live, commit: version }, root);
       try { mark(); } catch (e) { if (!live) log(`the mirror's store under ${root} could not be written: ${e.message}`); }
       if (live) {
         process.env.PATH = ghCallPath(process.env.PATH);
-        wasLow = logReserve(wasLow, cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt, reserve: share }).reserved, share, log);
+        wasLow = logReserve(wasLow, cycle({ repos: kept(), root, now, run, auth, log, rand, startedAt, reserve: share, repoPoints: points }).reserved, share, log);
       }
     } else if (live) serve({ repos: kept(), root, now, run, auth, log, rand, cycleAt: next - S.CYCLE_MS, reserve: share });
     if (once) return 0;

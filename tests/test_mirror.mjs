@@ -41,6 +41,11 @@ const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCC
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
+// A PR node as the light snapshot asks for it: its own fields and its head's check rollup state.
+const lightNode = ({ reviews, reviewThreads, commits, ...own }) => {
+  const c = commits.nodes[0].commit;
+  return { ...own, commits: { nodes: [{ commit: { oid: c.oid, committedDate: c.committedDate, statusCheckRollup: { state: c.statusCheckRollup.state } } }] } };
+};
 // `closed` are PRs outside the open set, read only by number. A number in neither answers as GitHub
 // does: HTTP 200, the alias null, a NOT_FOUND error. `refused(token)` answers 401 for a read made with
 // that GH_TOKEN; `tokens` keeps each read's GH_TOKEN and DESK_GH_IDENTITY (null for the gh login).
@@ -100,10 +105,12 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
       if (fails === 'unanswered') return { status: 1, stdout: '', stderr: 'error connecting to api.github.com' };
       return answer(fails, 'graphql', { message: 'Bad gateway' });
     }
-    w.calls.push({ kind: 'snapshot', after, ...(size !== 100 ? { size } : {}) });
-    const page = w.prs.slice(from, from + size);
+    // A light snapshot (no review threads asked for) answers each PR without its checks, reviews or threads.
+    const light = !query.includes('reviewThreads');
+    w.calls.push({ kind: 'snapshot', after, ...(size !== 100 ? { size } : {}), ...(light ? { light } : {}) });
+    const page = w.prs.slice(from, from + size).map((p) => (light ? lightNode(p) : p));
     const more = from + size < w.prs.length;
-    return answer(200, 'graphql', { data: { rateLimit: { cost: 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + size}` : null }, nodes: page } } } });
+    return answer(200, 'graphql', { data: { rateLimit: { cost: light ? 1 : 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + size}` : null }, nodes: page } } } });
   };
   return w;
 }
@@ -1069,6 +1076,125 @@ const firstSizes = (root, w, mins) => mins.map((m) => { w.pages.length = 0; cycl
   const r = S.readRepo(SLUG, root);
   t('DS-1379 AC4 a failure before five successes clears the count', [counted, r.page, r.page_successes, r.backoff_until], [3, 12, undefined, iso(at(5))]);
   t('DS-1379 AC4 the count starts again from zero once the back-off ends', firstSizes(root, w, [5, 6, 7, 8, 9, 10]), [12, 12, 12, 12, 12, 24]);
+}
+
+// ---- DS-1487: fewer GraphQL points for the same freshness ---------------------------------------------------
+const snapCalls = (w) => w.calls.filter((c) => c.kind === 'snapshot');
+const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => c.numbers);
+{
+  const q = M.snapshotQuery('acme', 'widgets', 100, true);
+  t('DS-1487 AC2 the light snapshot asks for each PR\'s head, updatedAt and rollup state, and no checks, reviews or threads',
+    [['headRefOid', 'updatedAt', 'statusCheckRollup { state }', 'mergeStateStatus'].every((s) => q.includes(s)), ['contexts', 'reviewThreads', 'reviews('].some((s) => q.includes(s))], [true, false]);
+}
+{
+  const root = join(T, 'ds1487-reuse');
+  const w = github([node(1, { threads: 3 }), node(2), node(3)]);
+  daemonAt(root, T0);
+  cycleAt(root, w, 0);
+  t('DS-1487 AC2 the daemon\'s first snapshot of a repo reads every PR in full', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[false], []]);
+  w.calls.length = 0;
+  w.change((prs) => { prs[1] = node(2, { head: 'sha2b' }); prs[2] = { ...node(3), updatedAt: '2026-12-03T00:01:00Z' }; });
+  w.prs[0].mergeStateStatus = 'BEHIND';
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-1487 AC2 the next snapshot is light, and reads in full only the PRs whose head or updatedAt moved', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[true], [2, 3]]);
+  t('DS-1487 AC2 an unchanged PR keeps its checks, reviews and threads, and takes its own fields from the light read',
+    [prs['1'].value.threads.total, prs['1'].value.checks.contexts.length, prs['1'].value.merge_state, prs['1'].full_at, prs['1'].fetched_at], [3, 1, 'BEHIND', iso(at(0)), iso(at(1))]);
+  t('DS-1487 AC2 a changed PR is stored as read in full now', [prs['2'].value.head_sha, prs['2'].full_at, prs['3'].value.updated_at], ['sha2b', iso(at(1)), '2026-12-03T00:01:00Z']);
+  t('DS-1487 AC2 the snapshot records how many PRs it kept', cycleAt(root, w, 6).snapshots[0].reused, 3);
+  w.calls.length = 0;
+  w.prs[0].commits.nodes[0].commit.statusCheckRollup.state = 'PENDING';
+  w.change(() => {});
+  cycleAt(root, w, 7);
+  t('DS-1487 AC2 a PR whose check rollup moved with the same head and updatedAt (a re-run) is read in full', fullReads(w), [1]);
+}
+{
+  const root = join(T, 'ds1487-asked');
+  const w = github([node(1), node(2)]);
+  cycleAt(root, w, 0);
+  S.writeRequest(SLUG, 2, { at: iso(at(0.5)), why: 'resolved a thread' }, root);
+  w.calls.length = 0;
+  w.change(() => {});
+  cycleAt(root, w, 1);
+  t('DS-1487 AC2 a PR a process asked for again after a write (a resolve need not move updatedAt) is read in full', fullReads(w), [2]);
+  t('DS-1487 AC2 and that read answers the request', S.readRequest(SLUG, 2, root), null);
+  w.calls.length = 0;
+  w.change(() => {});
+  cycleAt(root, w, M.FULL_EVERY_MS / 60000 + 0.5);
+  t('DS-1487 AC2 a PR kept for FULL_EVERY_MS is read in full again however unchanged', fullReads(w), [1]);
+}
+{
+  const root = join(T, 'ds1487-running');
+  const w = github([node(1, { running: true }), node(2, { running: true })]);
+  cycleAt(root, w, 0);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  t('DS-1487 AC2 with every PR\'s check running, nothing can be kept: one full snapshot, no light read', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[false], []]);
+}
+
+// AC1: a repo with no open PRs and no change is snapshotted every SNAPSHOT_EMPTY_MS, one with open PRs every
+// SNAPSHOT_IDLE_MS, and repo.json and status say which.
+{
+  const root = join(T, 'ds1487-cadence');
+  const empty = github([]), busy = github([node(1)]);
+  const GLOBEX = { slug: 'globex__api', ghRepo: 'globex/api' };
+  const run = (args, env) => (args.join(' ').includes('globex') ? busy : empty).run(args, env);
+  const snapshotsAt = [];
+  for (let m = 0; m <= 40; m++) {
+    const r = M.cycle({ repos: [REPO, GLOBEX], root, now: at(m), run, log, rand: () => 0.5, startedAt: iso(T0) });
+    for (const s of r.snapshots) snapshotsAt.push(`${s.repo}@${m}`);
+  }
+  t('DS-1487 AC1 a repo with no open PRs is snapshotted every 30 minutes; one with an open PR every 5',
+    [snapshotsAt.filter((s) => s.startsWith('acme/')), snapshotsAt.filter((s) => s.startsWith('globex/')).length], [['acme/widgets@0', 'acme/widgets@30'], 9]);
+  t('DS-1487 AC1 repo.json gives each repo\'s cadence', [S.readRepo(SLUG, root).cadence, S.readRepo(SLUG, root).cadence_ms, S.readRepo('globex__api', root).cadence], ['no open PRs', S.SNAPSHOT_EMPTY_MS, 'idle']);
+  t('DS-1487 AC1 status shows it', S.status({ root, now: at(40) }).repos.map((r) => [r.slug, r.cadence]), [['acme__widgets', 'no open PRs'], ['globex__api', 'idle']]);
+  empty.change((prs) => prs.push(node(9)));
+  t('DS-1487 AC1 a PR opened in it is snapshotted the next cycle', M.cycle({ repos: [REPO], root, now: at(41), run, log, rand: () => 0.5, startedAt: iso(T0) }).snapshots.map((s) => s.repo), ['acme/widgets']);
+}
+
+// AC4: a repo over its hourly budget is slowed alone, and that is recorded.
+{
+  const root = join(T, 'ds1487-budget');
+  const costly = github([node(1, { running: true })]), cheap = github([node(2, { running: true })]);
+  const GLOBEX = { slug: 'globex__api', ghRepo: 'globex/api' };
+  const run = (args, env) => (args.join(' ').includes('globex') ? cheap : costly).run(args, env);
+  const cycleWith = (m, repoPoints) => M.cycle({ repos: [REPO, GLOBEX], root, now: at(m), run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints });
+  const budgets = { acme: 10, globex: 1000 };
+  logs = [];
+  const snapshotsAt = { acme: [], globex: [] };
+  for (let m = 0; m <= 25; m++) {
+    // Each repo's budget: the row's figure is one for all repos, so each cycle names the one under test.
+    for (const r of [REPO, GLOBEX]) {
+      const key = r.ghRepo.split('/')[0];
+      const got = M.cycle({ repos: [r], root, now: at(m), run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: budgets[key] });
+      if (got.snapshots.length) snapshotsAt[key].push(m);
+    }
+  }
+  t('DS-1487 AC4 a repo past its hourly points budget is snapshotted every 10 minutes, not every cycle', snapshotsAt.acme, [0, 1, 2, 3, 13, 23]);
+  t('DS-1487 AC4 another repo on the same installation keeps its cadence', snapshotsAt.globex.length, 26);
+  const r = S.readRepo(SLUG, root);
+  t('DS-1487 AC4 repo.json records it: when, the spend and the budget', [r.over_budget, r.cadence, r.cadence_ms], [{ since: iso(at(4)), spent: 12, budget: 10 }, 'over budget', M.OVER_BUDGET_EVERY_MS]);
+  t('DS-1487 AC4 and it is logged once', logs.filter((l) => /acme\/widgets: the mirror spent 12 GraphQL points on it in the last hour, over its budget of 10/.test(l)).length, 1);
+  t('DS-1487 AC4 status names it', S.status({ root, now: at(25) }).repos.find((x) => x.slug === SLUG).over_budget, { since: iso(at(4)), spent: 12, budget: 10 });
+  logs = [];
+  cycleWith(26, 1000);
+  t('DS-1487 AC4 under the budget again: read as usual, logged, and the record gone', [logs.some((l) => /acme\/widgets: the last hour's spend \(\d+ GraphQL points\) is under its budget of 1000 again/.test(l)), 'over_budget' in S.readRepo(SLUG, root)], [true, false]);
+  t('DS-1487 AC4 a fetch on request counts against the repo too', (() => {
+    S.writeRequest(SLUG, 77, { at: iso(at(26.5)), why: 'test' }, root);
+    costly.closed.push({ ...node(77), state: 'MERGED' });
+    const before = M.spentIn(S.readRepo(SLUG, root), at(27));
+    M.serve({ repos: [REPO], root, now: at(27), run, log, rand: () => 0.5, cycleAt: at(26) });
+    return M.spentIn(S.readRepo(SLUG, root), at(27)) - before;
+  })(), 1);
+  t('DS-1487 AC4 only the last hour counts', M.spentIn({ spent: [[iso(at(0)), 5], [iso(at(30)), 7]] }, at(60)), 7);
+}
+{
+  const { benchSettingError } = await import('../desk/bin/machine.mjs');
+  t('DS-1487 AC4 the budget\'s default is a quarter of the hourly limit of the bucket the repo reads from',
+    [M.repoBudget({ buckets: { graphql: { limit: 5000 } } }), M.repoBudget({ as: { app: true, owner: 'acme' }, buckets: { 'graphql@acme': { limit: 5400 } } }), M.repoBudget({ buckets: {} })], [1250, 1350, 1250]);
+  t('DS-1487 AC4 the machine profile row sets it', [M.repoBudget({ buckets: { graphql: { limit: 5400 } }, repoPoints: 600 }), M.repoPointsRow('600'), M.repoPointsRow(null), M.repoPointsRow('0'), M.repoPointsRow('lots')], [600, 600, null, null, null]);
+  t('DS-1487 AC4 desk-env machine set takes a whole number of points and refuses anything else',
+    [benchSettingError(M.REPO_POINTS_KEY, '1350'), /want a whole number of GraphQL points an hour/.test(benchSettingError(M.REPO_POINTS_KEY, '0') ?? '')], [null, true]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
