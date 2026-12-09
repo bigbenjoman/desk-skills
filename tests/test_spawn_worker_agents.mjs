@@ -1,4 +1,4 @@
-// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; and DS-1435: the window of the model it launches on)
+// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; and DS-1439: the 1-hour prompt cache it keeps)
 // layer: L2
 // covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
@@ -59,6 +59,7 @@ if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
 printf '%s' "\${DESK_CONTEXT_WINDOW-unset}" > "$STUB_LOG.$n.window"
+printf '%s' "\${FORCE_PROMPT_CACHING_5M-unset}" > "$STUB_LOG.$n.cache"
 mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
 `);
 chmodSync(stub, 0o755);
@@ -142,6 +143,7 @@ const windowOf = (extra, log) => {
   for (let i = 0; i < 50 && !(existsSync(p) && statSync(p).size); i++) spawnSync('sleep', ['0.1']);
   return existsSync(`${p}.window`) ? readFileSync(`${p}.window`, 'utf8') : null;
 };
+const cacheOf = (log) => (existsSync(join(T, `${log}.0.cache`)) ? readFileSync(join(T, `${log}.0.cache`), 'utf8') : null);
 t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
   windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
 t('DS-1435 AC5 one on a 200k-window model gets 200000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6' }, 'win-200k'), '200000');
@@ -150,6 +152,11 @@ t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
   windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
 t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');
 t('DS-1435 an alias, which names no version, exports none', windowOf({ AUTOPILOT_MODEL: 'opus' }, 'win-alias'), 'unset');
+
+// ---- DS-1439 AC2: a worker keeps the 1-hour prompt cache (stalls-and-spend.md "Prompt cache TTL"): the
+// 5-minute override is unset in the environment it launches with, even under a caller that set it.
+windowOf({ FORCE_PROMPT_CACHING_5M: '1' }, 'cache-5m');
+t('DS-1439 AC2 a worker spawned under FORCE_PROMPT_CACHING_5M=1 launches with it unset', cacheOf('cache-5m'), 'unset');
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

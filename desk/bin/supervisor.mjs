@@ -93,10 +93,17 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
+// early-channel computer it records which new behaviour settings read on and opens the flip PR of each
+// one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
 // On macOS each tick, at its start, before each batch's pass and after its round, keeps idle system sleep
 // off while a pass runs or any batch has a running worker, a handed-over batch not yet idle, or the merge
 // driver with something to merge (keepAwake, a timed
 // `caffeinate -i` recorded in <repo state>/keep-awake.json), and lets it go once none has.
+// Each tick records, for every batch it finishes its step in, when it did and what kept it from running
+// a pass, if anything did (<batch state>/supervisor.ticked, repo-stall.mjs noteTick): a refused config
+// row, a run holding the batch's lock, or a pass that refused or failed. Such a tick writes no heartbeat,
+// and the record is what tells a batch its supervisor still ticks from one it stopped ticking.
 // A tick runs intake once, then every batch the repo holds (batches.mjs listBatches), one after another:
 // the standing batch, then each named batch. Each runs as above in its own state folder, with
 // notifications titled with the repo and the batch, and with DESK_BATCH naming it and
@@ -158,12 +165,15 @@ import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
+import { findStalls, noteTick, pushStalls } from './repo-stall.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
   JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
+import { dailyDone as graduationDone } from './graduation.mjs';
+import { appendDecisions, decisionEntry } from './decisions.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // A filing run is due, or a filed ticket's admit refused only for now is due again.
@@ -424,7 +434,7 @@ function toMerge(q) {
   // A PR the queue records as merged or closed is not read (batches.mjs ticketPrOpen).
   return rows.filter((t) => t.state === 'done' && ticketPrOpen(t)).map((t) => t.key);
 }
-// The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
+// The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced or not (DS-1460) and still
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
 // batch with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none; the
 // standing batch is swept with none.
@@ -436,7 +446,7 @@ const lightWaiting = (state) => {
 };
 const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
   || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
-  : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
+  : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
 // Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
 // with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
@@ -478,16 +488,17 @@ function needsPushes(v, others) {
 // The interactive session holding ticket `key` of batch `state`, or null (needs-you.mjs pushClaim).
 const claimedBy = (state, q) => pushClaim({ slug: E.repoSlug(), stateDir: state }, q);
 
-// One notification: -> { err, said }. `err` is why it failed, so the next tick tries again; `said` is
-// what the log says went out. A computer with no notifier that works shows none and the log is the
-// record, so that counts as told: retrying could never succeed, and a batch is recorded idle only once
-// it is told. Desk.app shows it instead while it is the notifier (notify-sender.mjs), and `route` is
-// where its click opens.
+// One notification: -> { err, said, unshown }. `err` is why it failed, so the next tick tries again;
+// `said` is what the log says went out. A computer with no notifier that works shows none: that is not
+// told either (`unshown`), so its keys are not recorded as sent and the next tick tries again, a
+// notifier found since (powershell.exe under a moved WSL automount root, notify.mjs windowsTool)
+// showing it then; but it is no failure, so a batch can still be recorded idle. Desk.app shows it
+// instead while it is the notifier (notify-sender.mjs), and `route` is where its click opens.
 function notify(title, body, { key = null, route = '/inbox', prefs } = {}) {
   const n = send({ title, body, key, route }, { show, ...(prefs ? { prefs } : {}) });
-  if (n.via === 'desk') return { err: null, said: 'sent to Desk' };
-  if (!n.via) return { err: null, said: `none shown, no notifier here could show one (${n.error})` };
-  return { err: n.error, said: 'sent' };
+  if (n.via === 'desk') return { err: null, unshown: false, said: 'sent to Desk' };
+  if (!n.via) return { err: null, unshown: true, said: `none shown, no notifier here could show one (${n.error}); the next tick tries again` };
+  return { err: n.error, unshown: false, said: 'sent' };
 }
 // Settings · Notifications: of `pushes`, those to show now and those it holds back ({ p, why }). A push
 // held back counts as told, so it is not sent once quiet hours end or the kind is turned back on.
@@ -573,6 +584,22 @@ function noteOnce(state, keys) {
   try { writeRepoKeys(state, ONCE_PUSHED, [...new Set([...had, ...add])].slice(-ONCE_KEEP)); } catch { /* the batch's own list still holds it */ }
 }
 
+// Why this tick ran no pass for the batch it is in, where something kept it from one: a refused config
+// row (configRefused), a run holding the batch's lock, or a pass that refused or failed (runPass). Null
+// for a tick that ran its pass, or found the batch idle, not handed over or without a queue.
+let tickHeld = null;
+// Records that this tick finished batch `state`'s step, and `held` with it (repo-stall.mjs noteTick, in
+// <state>/supervisor.ticked), so a batch whose ticks run no pass, and so write no heartbeat, is never
+// read as one its supervisor stopped ticking (repo-stall.mjs stallOf), with the next tick due one
+// installed interval on, so a long --interval never reads as a supervisor gone quiet between ticks. A
+// tick that crashes in the batch records nothing. A batch an archive moved away, or with no queue, gets none.
+const tickEveryMs = () => (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
+const ticked = (b, held = null) => {
+  if (!existsSync(b.queue) || !existsSync(b.state)) return;
+  const now = Date.now();
+  noteTick(b.state, held, now, now + tickEveryMs());
+};
+
 // Points this process, and every child it starts, at batch `name` (null for the standing batch).
 function enterBatch(name) {
   delete process.env.DESK_DEFAULT_BRANCH;
@@ -614,7 +641,7 @@ function consumeExits(files) {
 // limit sooner (a slow batch before it, or a batch skipped for its lock, moves no other batch's count),
 // nor an exit file left behind stop it coming. The slack covers a tick starting a moment early.
 const COUNT_SLACK_MS = 5000;
-const countDueMs = () => (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000 - COUNT_SLACK_MS;
+const countDueMs = () => tickEveryMs() - COUNT_SLACK_MS;
 
 // The repo's tick lock: one tick at a time runs rounds for exits. -> whether this process holds it.
 const TICK_LOCK_WAIT_MS = 30 * 60 * 1000;
@@ -688,13 +715,17 @@ function intervalRound(named) {
     try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   spendCheck(batches[0].state);
+  graduationDaily(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
-      if (!named && b.name && archived(b, batches[0].state)) return;
+      if (!named && b.name && archived(b, batches[0].state)) { ticked(b); return; }
       if (b.name && planAnswered(b, batches[0].state)) return;
-      if (batchInterval(i === 0 ? intake : []) === 'skipped') ran = false;
+      tickHeld = null;
+      const did = batchInterval(i === 0 ? intake : []);
+      ticked(b, tickHeld);
+      if (did === 'skipped') ran = false;
     } catch (e) {
       try {
         mkdirSync(b.state, { recursive: true });
@@ -708,6 +739,9 @@ function intervalRound(named) {
     try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   leversRefresh(batches[0].state);
+  try { stalledRepos(batches[0].state); } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   return ran;
 }
@@ -732,6 +766,33 @@ function prStatusTick(batches) {
   } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} PR status: the round's batched read failed, so each pass reads its PRs live: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
+}
+
+// Graduation's daily run (graduation.mjs daily), once a local day per computer: a tick after the day's
+// run reads only its stamp. Its lines go to the standing batch's log, and each flip PR it opened to the
+// decision log as a call desk took, which the check-in digest lists with its PR.
+const GRADUATION_MS = 5 * 60 * 1000;
+function graduationDaily(standing) {
+  const script = join(HERE, 'graduation.mjs');
+  if (!existsSync(script) || graduationDone()) return;
+  const r = spawnSync(process.execPath, [script, 'daily', '--json'], { encoding: 'utf8', env: process.env, timeout: GRADUATION_MS, killSignal: 'SIGKILL' });
+  let res = null;
+  try { res = JSON.parse(String(r.stdout ?? '').trim().split('\n').at(-1)); } catch { /* said below */ }
+  // A computer off the early channel records nothing, so its daily run is not logged.
+  const lines = !res ? [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`]
+    : res.ran && res.channel === 'early' ? res.lines : [];
+  try {
+    mkdirSync(standing, { recursive: true });
+    if (res?.opened?.length) {
+      const repo = (() => { try { return E.repoSlug(); } catch { return null; } })();
+      appendDecisions(res.opened.map((o) => decisionEntry({
+        decision: { question: `\`${o.name}\` has been on for ${o.days} days on this early-channel computer, since ${o.since}, and no serious issue names it: open the PR that turns it on by default?`,
+          options: ['open the flip PR', 'leave it opt-in'], chose: 'open the flip PR', category: 'engineering' },
+        ticket: 'graduation', run: res.day, repo, pr: o.url, source: 'graduation',
+      })), standing);
+    }
+    if (lines.length) logTo(standing)([`== ${stamp()} graduation:`, ...lines]);
+  } catch { /* nowhere to say it */ }
 }
 
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
@@ -834,6 +895,22 @@ function leversRefresh(standing) {
       : `levers: couldn't update the page: ${res?.where ?? why}`;
   if (!line) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
+}
+
+// Every configured repo's batches, this one's among them, read for a stall (repo-stall.mjs findStalls:
+// a health check holding spawns for 10 minutes, a loaded supervisor that has not ticked a batch for 15,
+// one that ticks it and is kept from running a pass for 15 (the batch's supervisor.ticked says by what),
+// or passes that started nothing for an hour with work ready), each pushed once for the machine with the
+// needs-you item's own words (pushStalls): so one stalled repo is told by any repo's tick, its own
+// supervisor stopped or not. A health key the stalled batch's own supervisor has sent is not sent again,
+// nor a refused config row or a failed pass whose own push it has shown.
+function stalledRepos(standing) {
+  if (!firstTime('stalled-repos')) return;
+  pushStalls(findStalls(), (fresh) => {
+    const r = pushFresh(standing, { notified: [] }, fresh.map((f) => ({ key: f.key, text: f.need })), (ps) => ps.map((p) => p.key).join(', '), 'tick');
+    if (r.line) logTo(standing)([`== ${stamp()} stalled repos: ${r.line}`]);
+    return r.sent ? fresh.map((f) => f.key).filter((k) => !r.unshown.includes(k)) : [];
+  });
 }
 
 // Whether this repo's committed copies of desk's templates are behind them (repo-templates.mjs check,
@@ -976,12 +1053,13 @@ function batchInterval(intake) {
     const reaped = reapDecider(state, s);
     if (reaped.length) { writeState(state, s); log([`== ${stamp()} ${reaped.join('\n')}`]); }
     idleAskPushes(state, s, log, q);
+    idleUnshown(state, s, log);
     idleBeat(state, q);
     idleCheckin(state, s, log, stamp);
     return;
   }
   const holder = takeLock(state);
-  if (holder) { log([`== ${stamp()} skipped: a pass is still running (pid ${holder})`, ...intake]); return 'skipped'; }
+  if (holder) { tickHeld = { by: 'lock', pid: holder }; log([`== ${stamp()} skipped: a pass is still running (pid ${holder})`, ...intake]); return 'skipped'; }
   try {
     if (!configRefused(state, s, log, intake)) {
       // The pass may start workers, so sleep is held off before it begins, not only after the round.
@@ -1079,8 +1157,12 @@ function configRefused(state, s, log, intake) {
   const pushes = [...new Set(refused)].map((line) => ({ key: `${CONFIG_KEY}${line}`, text: `config check: no pass runs until this row is fixed: ${line}` }));
   const keys = new Set(pushes.map((p) => p.key));
   const recorded = readConfigPushed(state).filter((k) => keys.has(k));
-  const { sent, line } = pushFresh(state, { notified: recorded }, pushes, (ps) => (ps.length === 1 ? 'this row' : `these ${ps.length} rows`), 'tick');
-  writeConfigPushed(state, sent ? [...keys] : recorded);
+  const { sent, line, unshown } = pushFresh(state, { notified: recorded }, pushes, (ps) => (ps.length === 1 ? 'this row' : `these ${ps.length} rows`), 'tick');
+  const shown = sent ? [...keys].filter((k) => !unshown.includes(k)) : recorded;
+  writeConfigPushed(state, shown);
+  // The tick's record names the rows, and whether each one's push has been shown, so a batch held here
+  // past 15 minutes is listed as that, and not pushed a second time (repo-stall.mjs no-pass).
+  tickHeld = { by: 'config', rows: [...new Set(refused)], told: shown.length === keys.size };
   const reaped = reapDecider(state, s);
   writeState(state, s);
   log([`== ${stamp()} config check: no pass run, no worker spawned`, ...pushes.map((p) => p.text), line, ...reaped, ...intake]);
@@ -1088,26 +1170,31 @@ function configRefused(state, s, log, intake) {
 }
 
 // One notification for the pushes whose keys have not gone out, from this batch or another this tick:
-// -> { sent, line }. sent is false only when the notification failed, so the caller records nothing
-// and the next run tries again; line is what the log says, null with nothing to push. named(pushes)
+// -> { sent, line, unshown }. sent is false only when the notification failed, so the caller records nothing
+// and the next run tries again; unshown the keys no notifier could show, which the caller does not record
+// as sent either; line is what the log says, null with nothing to push. named(pushes)
 // names them in the log, and `again` is what tries again. A `keep` push (report.mjs heldGreenPushes),
 // which the pass's verdict lists under `push_keep` and never in `push`, is never sent.
 function pushFresh(state, s, all, named, again) {
   const pushes = all.filter((p) => !p.keep);
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
-  if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
+  if (!fresh.length) return { sent: true, unshown: [], line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
   const { shown, held, note, prefs, route } = sortPushes(fresh);
   holdKeys(s, held.map((h) => h.p.key));
+  // A push the settings hold back counts as told; one no notifier could show does not.
+  const tell = (ps) => { ps.forEach((p) => sentThisTick.add(p.key)); noteOnce(state, ps.map((p) => p.key)); };
   if (!shown.length) {
-    fresh.forEach((p) => sentThisTick.add(p.key));
-    noteOnce(state, fresh.map((p) => p.key));
-    return { sent: true, line: `notification: ${note}` };
+    tell(fresh);
+    return { sent: true, unshown: [], line: `notification: ${note}` };
   }
-  const { err, said } = notify(title(), shown.map((p) => p.text).join(' · '), { key: shown[0].key, route, prefs });
-  if (err) return { sent: false, line: `notification: failed (${err}) for ${named(shown)}; the next ${again} tries again` };
-  fresh.forEach((p) => sentThisTick.add(p.key));
-  noteOnce(state, fresh.map((p) => p.key));
-  return { sent: true, line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
+  const { err, said, unshown } = notify(title(), shown.map((p) => p.text).join(' · '), { key: shown[0].key, route, prefs });
+  if (err) return { sent: false, unshown: [], line: `notification: failed (${err}) for ${named(shown)}; the next ${again} tries again` };
+  if (unshown) {
+    tell(held.map((h) => h.p));
+    return { sent: true, unshown: shown.map((p) => p.key), line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
+  }
+  tell(fresh);
+  return { sent: true, unshown: [], line: `notification: ${said} for ${named(shown)}${note ? `; ${note}` : ''}` };
 }
 
 // Takes <state>/supervisor.lock for this process: -> null, or the pid of the live run that holds it
@@ -1228,10 +1315,10 @@ function idleUnblock(state, log, stamp) {
   const p = m?.push;
   if (!p?.key || !p.text) return;
   const had = readRepoKeys(state, UNBLOCK_PUSHED);
-  const { sent, line } = pushFresh(state, { notified: had }, [p], () => p.key, 'tick');
+  const { sent, line, unshown } = pushFresh(state, { notified: had }, [p], () => p.key, 'tick');
   if (!line || had.includes(p.key)) return;
   log([`== ${stamp()} idle unblock: ${line}`]);
-  if (sent) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
+  if (sent && !unshown.length) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
 }
 
 // An expedited ticket (config §3b Expedite label) that intake or a push handed to the digest is pushed
@@ -1253,9 +1340,18 @@ function expeditedHanded(state) {
   const had = readRepoKeys(state, EXPEDITE_PUSHED).filter((k) => live.has(k));
   const fresh = pushes.filter((p) => !had.includes(p.key));
   if (!fresh.length) return [];
-  const { sent, line } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
-  if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key)]);
+  const { sent, line, unshown } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
+  if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key).filter((k) => !unshown.includes(k))]);
   return line ? [`intake: ${line}`] : [];
+}
+
+// The last pass's pushes no notifier could show (s.unshown), tried again on each idle tick until one is
+// shown: an idle batch runs no pass to try them.
+function idleUnshown(state, s, log) {
+  if (!Array.isArray(s.unshown) || !s.unshown.length) return;
+  for (const p of s.unshown) pushOnce(state, s, log, stamp, 'idle retry', p);
+  const left = s.unshown.filter((p) => !s.notified.includes(p.key));
+  if (left.length !== s.unshown.length) { s.unshown = left; writeState(state, s); }
 }
 
 // Sends one push unless its key went out already, and records the key once it has.
@@ -1268,9 +1364,9 @@ function pushOnce(state, s, log, stamp, what, p) {
     s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); holdKeys(s, [p.key]); writeState(state, s);
     return;
   }
-  const { err, said } = notify(title(), p.text, { key: p.key, route, prefs });
+  const { err, said, unshown } = notify(title(), p.text, { key: p.key, route, prefs });
   log([`== ${stamp()} ${what}: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
-  if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); writeState(state, s); }
+  if (!err && !unshown) { s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); writeState(state, s); }
 }
 
 // An idle batch runs no pass, so a pass's scheduled steps run from here: `script step`, whose JSON
@@ -1358,13 +1454,22 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // sent only once it was sent, so green again at that head sends nothing.
   const kept = (Array.isArray(v.push_keep) ? v.push_keep : []).filter((k) => typeof k === 'string' && s.notified.includes(k));
   const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...needs.covered, ...kept])];
-  const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
+  const { sent, line, unshown } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
-  if (sent) out.push(...markPushed(state, shownOnly(s, asks), { queue: qf }));
-  // A failed notification records nothing new, so the next pass sends it again. A pass that refused
-  // or failed checked nothing, so it keeps the keys already sent rather than dropping them.
-  if (v.status === 'error') s.notified = sent ? [...new Set([...s.notified, ...items])] : s.notified;
-  else s.notified = sent ? items : s.notified.filter((i) => items.includes(i));
+  if (sent) out.push(...markPushed(state, shownOnly(s, asks).filter((p) => !unshown.includes(p.key)), { queue: qf }));
+  // A failed notification records nothing new, so the next pass sends it again, as one no notifier
+  // could show does. A pass that refused or failed checked nothing, so it keeps the keys already sent
+  // rather than dropping them.
+  const shownKeys = items.filter((i) => !unshown.includes(i));
+  // What no notifier could show is kept, so an idle tick, which runs no pass, still tries it again.
+  s.unshown = pushes.filter((p) => unshown.includes(p.key)).map((p) => ({ key: p.key, text: p.text }));
+  if (v.status === 'error') s.notified = sent ? [...new Set([...s.notified, ...shownKeys])] : s.notified;
+  else s.notified = sent ? shownKeys : s.notified.filter((i) => items.includes(i));
+  // A pass that refused or failed may have written no heartbeat (pass.mjs writes it once it holds the
+  // lock), so the tick's record says why no pass ran, and whether its push has been shown.
+  if (v.status === 'error') {
+    tickHeld = { by: 'pass', why: String(v.message ?? '').split('\n')[0].slice(0, 120), told: passPush.push.length > 0 && passPush.push.every((p) => s.notified.includes(p.key)) };
+  }
   // Idle is recorded only once its notification is out: until then the next interval passes again.
   if (v.status === 'idle' && sent) {
     s.idle = fingerprint(qAfter);
@@ -1480,8 +1585,8 @@ function watchDriver(state, s, holder) {
   // Retried each tick until it is out, so a notification that failed is not lost.
   if (d.failures >= DRIVER_NOTIFY_AFTER && !d.notified) {
     const { shown, note, prefs } = sortPushes([{ key: 'merge-driver' }]);
-    const { err, said } = shown.length ? notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`, { key: 'merge-driver', prefs }) : { err: null, said: null };
-    d.notified = !err;
+    const { err, said, unshown } = shown.length ? notify(title(), `The merge driver failed ${d.failures} starts in a row: ${d.reason}`, { key: 'merge-driver', prefs }) : { err: null, said: null, unshown: false };
+    d.notified = !err && !unshown;
     lines.push(err ? `notification: failed (${err}) for the merge driver; the next tick tries again`
       : said ? `notification: ${said} for the merge driver (${d.failures} failed starts in a row)` : `notification: ${note.replace('merge-driver', 'the merge driver')}`);
   }

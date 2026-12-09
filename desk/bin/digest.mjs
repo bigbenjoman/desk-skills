@@ -601,8 +601,10 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       for (const s of g.sessions) lines.push(`- \`${s.ticket}\`: being worked in session ${s.session}`);
       lines.push('');
     }
-    // A reconcile settle (pass/reconcile.mjs) is listed apart, with the rule that fired.
-    for (const [heading, listed] of [['Decisions taken', g.decisions.filter((d) => d.source !== 'reconcile')], ['Taken for you', g.decisions.filter((d) => d.source === 'reconcile')]]) {
+    // A reconcile settle (pass/reconcile.mjs) and a recorded answer the pass applied (recorded-answers.mjs)
+    // are listed apart, with the rule that fired.
+    const forYou = (d) => d.source === 'reconcile' || d.source === 'recorded-answer';
+    for (const [heading, listed] of [['Decisions taken', g.decisions.filter((d) => !forYou(d))], ['Taken for you', g.decisions.filter(forYou)]]) {
       if (!listed.length) continue;
       lines.push(`### ${heading}`, '');
       for (const d of listed) {

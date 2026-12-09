@@ -1124,6 +1124,7 @@ try {
         const trust = r.logins.filter((l) => l.tool === 'claude' && l.rule !== 'off').map((l) => ({ login: l, repos: L.untrustedRepos(l, checkouts) }));
         if (json) {
           console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
+            interactive: { account: r.interactive.email, unknown: r.interactive.unknown }, shared: r.shared,
             untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])) }, null, 2));
           break;
         }

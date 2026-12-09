@@ -1,5 +1,6 @@
 // suite: CI scope (the suites a pull request's change reaches; anything unplaced runs every suite)
 // layer: L2
+// budget: 80 DS-1418 (63 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // claims: imports (repo file names below are test data, not what this suite runs)
 // budget: 60 DS-943 (this repo's map built in process and by four CLI runs, scratch git repos and run.sh; 37-46 s on CI)
 // tests/scope_sections.mjs on a made-up tree, then on this repo, then tests/run.sh's suite filter.
@@ -161,6 +162,21 @@ const rscope = (ch) => decide(ch, rmap).suites.join(' ');
 t('DS-920 a covers: glob claims the suites it matches', [[...(rmap.claims.get('tests/test_drive.sh') ?? [])], [...(rmap.claims.get('tests/test_data.mjs') ?? [])], [...(rmap.claims.get('tests/test_pass.mjs') ?? [])]], [['test_replay.sh'], [], []]);
 t('DS-920 a changed suite runs the suite that covers it', [rscope(M('tests/test_drive.sh')), rscope(M('tests/test_pass.mjs'))], ['test_drive.sh test_lint.sh test_replay.sh', 'test_lint.sh test_pass.mjs']);
 t('DS-920 a covered suite does not pass on what it names', rscope(M('desk/bin/drive.sh')), 'test_drive.sh test_lint.sh');
+// DS-1418: a suite that runs part of another (a runs: line) claims it and inherits what it claims, so a
+// change reaching either part runs both; a suite merely naming another by path inherits nothing.
+{
+const split = { ...tree,
+  'tests/test_drive_part2.sh': '# suite: drive, part 2\n# runs: tests/test_drive.sh\nPART=2 exec bash "$S/test_drive.sh"',
+  'tests/test_names.sh': '# suite: names\nbash "$R/test_drive.sh"',
+};
+const pmap = buildMap(Object.keys(split), (p) => split[p]);
+const pscope = (ch) => decide(ch, pmap).suites.join(' ');
+t('DS-1418 a runs: line is read from the header', suiteHeader(split['tests/test_drive_part2.sh']).runs, ['tests/test_drive.sh']);
+t('DS-1418 a part claims what the suite it runs claims', [...(pmap.claims.get('desk/bin/drive.sh') ?? [])].includes('test_drive_part2.sh'), true);
+t('DS-1418 a change reaching one part runs both', pscope(M('desk/bin/drive.sh')), 'test_drive.sh test_drive_part2.sh test_lint.sh');
+t('DS-1418 editing the suite a part runs runs that part too', pscope(M('tests/test_drive.sh')), 'test_drive.sh test_drive_part2.sh test_lint.sh');
+t('DS-1418 a suite naming another by path, with no runs: line, inherits nothing', [...(pmap.claims.get('desk/bin/drive.sh') ?? [])].includes('test_names.sh'), false);
+}
 
 // issue-1760: a covers-file: line reads its file's paths and globs, one per line, and they claim scripts
 // too, as naming them would; a covers: line's glob still claims no script.
@@ -173,7 +189,7 @@ const cf = { ...tree,
 const fmap = buildMap(Object.keys(cf), (p) => cf[p]);
 const fclaims = (p) => [...(fmap.claims.get(p) ?? [])].filter((s) => s !== 'test_lint.sh').sort();
 t('issue-1760 suiteHeader reads a covers-file: line\'s paths and globs, comments and blank lines left out',
-  suiteHeader(cf['tests/test_listed.mjs'], (p) => cf[p]), { label: 'listed', layer: 'L1', covers: ['desk/bin/lo*.mjs', 'desk/bin/lone.mjs', 'skills/desk-b/**'], coversFiles: ['tests/x.covers'], listed: ['desk/bin/lo*.mjs', 'desk/bin/lone.mjs', 'skills/desk-b/**'], importsOnly: false });
+  suiteHeader(cf['tests/test_listed.mjs'], (p) => cf[p]), { label: 'listed', layer: 'L1', covers: ['desk/bin/lo*.mjs', 'desk/bin/lone.mjs', 'skills/desk-b/**'], coversFiles: ['tests/x.covers'], listed: ['desk/bin/lo*.mjs', 'desk/bin/lone.mjs', 'skills/desk-b/**'], importsOnly: false, runs: [] });
 t('issue-1760 without a reader the covers file is named, not read', suiteHeader(cf['tests/test_listed.mjs']).covers, []);
 t('issue-1760 a covers file path claims a script no suite names', fclaims('desk/bin/lone.mjs'), ['test_listed.mjs']);
 t('issue-1760 a covers file glob claims the scripts and documents it matches',
@@ -389,6 +405,10 @@ for (const f of ['desk/bin/base-gate.mjs', 'desk/bin/with-lock.sh']) {
   t(`${f} selects test_batch_e2e.sh or runs everything`, d.scope === 'full' || d.suites.includes('test_batch_e2e.sh'), true);
 }
 t('a suite with claims: imports claims nothing it only names, only what it imports', [...real.claims].filter(([, s]) => s.has('test_scope_sections.mjs')).map(([p]) => p).sort(), ['tests/scope_sections.mjs', 'tests/scratch.mjs']);
+// DS-1418: both parts of a split suite claim its modules and its file, so a pull request reaching either part runs both.
+t('DS-1418 both intake suites claim desk/bin/intake.mjs and tests/test_intake.sh', ['desk/bin/intake.mjs', 'tests/test_intake.sh'].map((p) => ['test_intake.sh', 'test_intake_features.sh'].filter((s) => real.claims.get(p)?.has(s) || `tests/${s}` === p)), [['test_intake.sh', 'test_intake_features.sh'], ['test_intake.sh', 'test_intake_features.sh']]);
+t('DS-1418 both needs-you suites claim desk/bin/needs-you.mjs, and editing test_needs_you.mjs runs both', [['test_needs_you.mjs', 'test_needs_you_part2.mjs'].filter((s) => real.claims.get('desk/bin/needs-you.mjs')?.has(s)), ['test_needs_you.mjs', 'test_needs_you_part2.mjs'].filter((s) => decide(M('tests/test_needs_you.mjs'), real).suites.includes(s))], [['test_needs_you.mjs', 'test_needs_you_part2.mjs'], ['test_needs_you.mjs', 'test_needs_you_part2.mjs']]);
+t('DS-1418 editing a part-2 case of test_intake.sh runs both intake suites', ['test_intake.sh', 'test_intake_features.sh'].filter((s) => decide(M('tests/test_intake.sh'), real).suites.includes(s)), ['test_intake.sh', 'test_intake_features.sh']);
 // A suite that walks the repo tree must say what it reads with a covers: line, or what it reads is unclaimed.
 const walks = /\b(readdirSync|readdir|walk|markdownFiles)\s*\(\s*(\[?\s*join\(\s*(root|R|ROOT|SRC)\b|refs\b|skill\b)|git ls-files/;
 const uncovered = real.suites.filter((s) => !ALWAYS.includes(s.file) && !s.importsOnly && !s.covers.length && walks.test(readFileSync(join(R, 'tests', s.file), 'utf8'))).map((s) => s.file);

@@ -154,7 +154,10 @@ export function flushUnread({ show, dir = notifierDir(), now = Date.now, isAlive
     });
     const n = entries.length ? show(entries[0].title, entries.map((e) => e.body).filter(Boolean).join(' · ')) : { via: null, error: null };
     if (n.via && n.error) return { count: entries.length, said: null, error: n.error };
+    // One no notifier here could show is not taken either, so the next tick tries again, as the
+    // supervisor's own pushes are (supervisor.mjs notify, `unshown`).
+    if (entries.length && !n.via) return { count: entries.length, said: `none shown, no notifier here could show one (${n.error}); the next tick tries again`, error: null };
     writeTextAtomic(join(dir, TAKEN_FILE), `${JSON.stringify({ end: last + 1, at: new Date(at).toISOString() })}\n`);
-    return entries.length ? { count: entries.length, said: n.via ? 'sent' : `none shown, no notifier here could show one (${n.error})`, error: null } : null;
+    return entries.length ? { count: entries.length, said: 'sent', error: null } : null;
   } finally { unlock(lock); }
 }
