@@ -38,10 +38,11 @@ import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, sto
   HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild, deferredMovable, stepLabel } from '../batch-state.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
+import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
+import { personMoves } from '../wait-graph.mjs';
 import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr, openPrLine } from './shared.mjs';
 import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
@@ -531,11 +532,28 @@ export function* decideOutsideBlockers(s) {
 export const outsideLanded = (b, truth) => {
   if (!b || closedUnlanded(b)) return false;
   if (b.category === 'done') return truth?.landed === true;
-  return !isEpic({ name: b.type }) && truth?.onBase === true && !truth.open?.length;
+  return openLanded(b, truth);
 };
 
+// Under config §3b wait-graph-dead-roots (`s.deadRoots`), the landed blockers of `keys` whose next move the
+// wait graph gives the person (`edge-owner`), or whose owner could not be read, keep ticket t's hold at on,
+// as reconcile's landed holds do (pass/reconcile.mjs personEdge); one outside every batch is desk's. At
+// shadow the hold is released as before and the line says it would have been kept. -> the Set kept.
+function* personKept(t, keys, s) {
+  const mode = s.deadRoots ?? 'off';
+  const kept = new Set();
+  if (mode === 'off') return kept;
+  for (const p of keys) {
+    const o = yield { type: 'edge-owner', key: t.key, blocker: p };
+    if (o && !personMoves(o)) continue;
+    if (mode === 'on') kept.add(p);
+    else yield epicLine(`outside hold (shadow wait-graph-dead-roots): would keep ${t.key} held behind ${p}: ${o ? 'it is yours to move next in the wait graph' : 'who moves it next could not be read from the wait graph'}`);
+  }
+  return kept;
+}
+
 // The snapshot: tickets, epic, triage (as for person-step holds), defaultBranch (the batch's base),
-// repoDefault (the repo's default branch), now (in ms), dry.
+// repoDefault (the repo's default branch), now (in ms), dry, deadRoots (§3b wait-graph-dead-roots).
 export function* decideOutsideHolds(s) {
   const { tickets } = s;
   const { ownEpicOf } = blockerViews(tickets, s.epic);
@@ -607,7 +625,9 @@ export function* decideOutsideHolds(s) {
     }
     yield* raiseUnpromoted(t, away, s);
     yield* raiseOpenPrs(t, openPrs, s);
-    const lifted = [...ownEpic, ...epicLanded, ...awayDone, ...landedNow, ...mergedNow, ...unlinked];
+    const kept = yield* personKept(t, [...epicLanded, ...awayDone, ...landedNow, ...mergedNow], s);
+    for (const list of [epicLanded, awayDone, landedNow, mergedNow]) list.splice(0, list.length, ...list.filter((p) => !kept.has(p)));
+    const lifted =[...ownEpic, ...epicLanded, ...awayDone, ...landedNow, ...mergedNow, ...unlinked];
     const left = outside.filter((p) => !tickets[p] && !lifted.includes(p));
     const stamp = read && !s.dry ? [`outside_read=${new Date(s.now).toISOString()}`] : [];
     if (left.length === outside.length) { if (stamp.length) yield set(t.key, ...stamp); continue; }
