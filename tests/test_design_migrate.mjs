@@ -162,6 +162,7 @@ t('AC3: a retired folder on a docs branch does not hold the branch', rq.branches
 t('AC12: a docs PR whose folders all equal the default branch\'s, published, is closed', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 22), true);
 const sameTip = git(Q, 'rev-parse', 'refs/desk/designs/SAME');
 t('a copy with no source.json stays in the ref\'s history, the recorded version its tip', `${JSON.parse(git(Q, 'show', `${sameTip}:source.json`)).url} ${git(Q, 'log', '--format=%T', sameTip).split('\n').includes(git(Q, 'rev-parse', `origin/docs/design-UNREC:${DIR}/SAME`))} ${rq.branches.delete.includes('docs/design-UNREC')}`, 'https://claude.ai/design/p/SAME true true');
+t('AC2: a branch copy with no source.json is the ref\'s newest, with the recorded source.json added', `${git(Q, 'show', `${sameTip}:board.html`)} ${git(Q, 'rev-parse', `${sameTip}:source.json`) === git(Q, 'rev-parse', `origin/main:${DIR}/SAME/source.json`)}`, '<p>changed</p> true');
 t('C1: a base copy on the ref is deleted from that base', rq.prs.find((p) => p.base === 'feat/B')?.deleted.join(' '), 'AGED BONLY GONE SAME');
 // A ref already newer than the default branch's copy.
 const R = join(T, 'r.git');

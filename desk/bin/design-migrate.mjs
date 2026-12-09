@@ -203,8 +203,13 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     }
     for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
     if (failed) { keep(failed); continue; }
+    // A copy with no source.json landed last: the tip is that copy with the recorded source.json added,
+    // so the branch's copy is still the newest while readers can find the design by its URL.
     if (tip !== start && heldTree && !sourceIn(root, tip)) {
-      tip = git(root, ['commit-tree', heldTree, '-p', tip, '-m', `design: ${name}, version ${held.version ?? '?'} kept newest${held.url ? `\n\n${held.url}` : ''}`]);
+      const record = gitRaw(root, ['ls-tree', '-z', heldTree, 'source.json']).split('\0')[0];
+      const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
+      const tree = git(root, ['mktree', '-z'], { input: `${[...entries, record].join('\0')}\0` });
+      tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, its source.json (version ${held.version ?? '?'}) added${held.url ? `\n\n${held.url}` : ''}`]);
     }
     if (tip !== start) {
       try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${tip}:${refName}`], { timeout: NET_TIMEOUT }); }
