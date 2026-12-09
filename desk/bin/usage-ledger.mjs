@@ -148,7 +148,8 @@ export function runFacts(logText, { experts = [] } = {}) {
   }
   const codex = codexReviews(logText);
   if (codex.some((c) => c.seat === 'finder')) finders.add('codex');
-  const readings = windowEvents(logText).map(({ five_hour, seven_day }) => ({ five_hour, seven_day }));
+  // An event of other windows alone (windowEvents keeps those) is no 5-hour or 7-day reading.
+  const readings = windowEvents(logText).filter((e) => e.five_hour || e.seven_day).map(({ five_hour, seven_day }) => ({ five_hour, seven_day }));
   const said = workerMarkers(logText).map(([k]) => k);
   return {
     session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),

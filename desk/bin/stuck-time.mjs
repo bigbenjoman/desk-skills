@@ -104,6 +104,18 @@ export function spawnHoldCause({ why = null, held = null, harm = null } = {}) {
   return /maintenance/.test(held) ? 'maintenance' : /budget/.test(held) ? 'budget' : /health check/.test(held) ? 'health check' : 'config';
 }
 
+// The cause a usage spawn hold records for one held ticket: an escalation try waiting to start, new work
+// already on the fallback (the default past its switch share) and held there too, a limit scoped to one
+// model (a type other than the 5-hour or weekly window), pacing, else the login's own limit.
+export const USAGE_CAUSES = Object.freeze({ login: 'usage: login', model: 'usage: model', pacing: 'usage: pacing', both: 'usage: both logins', escalation: 'usage: escalation' });
+const WINDOW_TYPES = new Set(['five_hour', 'seven_day', 'unknown']);
+export function usageHoldCause({ type = null, paced = false, bothLogins = false, escalation = false } = {}) {
+  if (escalation) return USAGE_CAUSES.escalation;
+  if (bothLogins) return USAGE_CAUSES.both;
+  if (type && !WINDOW_TYPES.has(type)) return USAGE_CAUSES.model;
+  return paced && !type ? USAGE_CAUSES.pacing : USAGE_CAUSES.login;
+}
+
 // Every interval recorded in repo state `state`, the latest line of each; none with no file, and null
 // for a file that is there but cannot be read. A line that does not read is skipped.
 function readAll(state) {
@@ -151,6 +163,10 @@ function counted(state, live) {
     return { ...e, end: last && ms(last) > ms(e.start) ? last : e.start };
   });
 }
+
+// Every interval of repo state `state` as a reader counts them (`live` as counted takes it), [] where the
+// file cannot be read.
+export const readCounted = (state, live = null) => counted(state, live) ?? [];
 
 // One line appended; a line cut off mid-write before it stays a line of its own.
 function record(state, entry) {
@@ -249,7 +265,7 @@ export function stuckStep(state, { batch = null, batchState = null, parked = [],
 }
 
 // The length of the union of spans [[a, b]].
-function unionMs(spans) {
+export function unionMs(spans) {
   let total = 0, end = -Infinity;
   for (const [a, b] of [...spans].sort((x, y) => x[0] - y[0])) {
     if (b <= end) continue;
@@ -263,7 +279,8 @@ function unionMs(spans) {
 // pass, `live` as counted takes it), overlapping causes counted once: a function of (batch, created, key,
 // from) giving the hours of that batch's ticket from `from` (ms; the ticket's admission, so a ticket
 // admitted again does not carry its earlier stay's), 0 with none recorded; null where the file cannot be
-// read. A batch with no `created` (no identity) takes every interval of its name.
+// read. A batch with no `created` (no identity) takes every interval of its name. `to` (ms) ends the
+// count there, and `counts(cause)`, where given, keeps only the intervals whose cause it accepts.
 export function parkedHours(state, { now = Date.now(), live = null } = {}) {
   const all = counted(state, live);
   if (!all) return null;
@@ -272,12 +289,13 @@ export function parkedHours(state, { now = Date.now(), live = null } = {}) {
   for (const e of all) {
     const a = ms(e.start), b = Math.min(e.end == null ? now : ms(e.end), now);
     if (!(b > a)) continue;
-    add(ticketOf(e), [a, b]);
-    if (e.created) add(`${batchOf(e.batch, e.created)}\0${e.key}`, [a, b]);
+    add(ticketOf(e), [a, b, e.cause]);
+    if (e.created) add(`${batchOf(e.batch, e.created)}\0${e.key}`, [a, b, e.cause]);
   }
-  return (batch, created, key, from = -Infinity) => {
+  return (batch, created, key, from = -Infinity, { to = Infinity, counts = null } = {}) => {
     const s = (spans.get(created ? `${batchOf(batch, created)}\0${key}` : `${batch ?? ''}\0${key}`) ?? [])
-      .map(([a, b]) => [Math.max(a, from), b]).filter(([a, b]) => b > a);
+      .filter(([, , cause]) => !counts || counts(cause))
+      .map(([a, b]) => [Math.max(a, from), Math.min(b, to)]).filter(([a, b]) => b > a);
     return hours(unionMs(s));
   };
 }
@@ -391,6 +409,8 @@ const CAUSE_NAMES = {
   'memory: low available': 'low memory', maintenance: 'maintenance window', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
   [MERGE_HELD]: 'held for a merge', [PERSON_WAIT]: 'waiting on your step', [PUT_OFF]: 'question put off', [UNPROMOTED]: 'blocker not yet on the default branch',
   [REVIEW_WAITS]: 'review waiting on its subscription',
+  [USAGE_CAUSES.login]: 'login usage limit', [USAGE_CAUSES.model]: 'model usage limit', [USAGE_CAUSES.pacing]: 'usage pacing',
+  [USAGE_CAUSES.both]: 'both logins past the switch share', [USAGE_CAUSES.escalation]: 'escalation waiting on usage',
 };
 export const causeName = (cause) => CAUSE_NAMES[cause]
   ?? String(cause).replace(/^memory harm: (.*)$/, 'memory harm ($1)').replace(/^park: ([^(]*?)( \((.*)\))?$/, (_, kind, __, cls) => `parked: ${kind}${cls ? `, ${cls}` : ''}`);

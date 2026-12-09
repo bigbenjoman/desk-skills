@@ -377,6 +377,92 @@ has('#1536 a challenge pass too', triaged, '- APP-312: triage (1 session)');
 lacks('#1536 so the checkout\'s branch ticket gets none of them', triaged, '- APP-342');
 lacks('#1536 nor an issue-<n> branch', triaged, '- issue-1500');
 
+// DS-1488: a session's work counts its subagents and workflow agents, its outputs are listed, its prompts
+// are picked by the work that followed them, and sessions in a scope are ordered by their work.
+const agentFile = (file, lines) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, lines.join('\n')); };
+const big = session('oooo1414-orch', APP, [
+  user(at(6), 'PROMPT-ONE start the orchestration for APP-500 please'),
+  said(at(6, 1), 'Starting.', [{ name: 'Agent', id: 'tA', input: {} }]),
+  ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => user(at(6, n * 5), `PROMPT-${['', '', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN'][n]} small question number ${n}`)),
+  said(at(6, 52), 'Publishing.', [
+    { name: 'Artifact', id: 'tArt', input: { file_path: 'r.html' } },
+    { name: 'Artifact', id: 'tRead', input: { action: 'read', url: 'https://claude.ai/artifact/zzz' } },
+    { name: 'Bash', id: 'tJira', input: { command: 'desk-jira create Story "Totals" body.md' } },
+    { name: 'mcp__atlassian__createJiraIssue', id: 'tMcp', input: {} },
+    { name: 'Bash', id: 'tPr', input: { command: 'gh pr create --draft --title x' } },
+    { name: 'Bash', id: 'tApi', input: { command: 'gh api repos/acme/app/pulls -f title=y -f head=b -f base=main' } },
+    { name: 'Bash', id: 'tFail', input: { command: 'gh pr create --title z' } },
+    { name: 'Bash', id: 'tView', input: { command: 'gh pr view 777' } },
+    { name: 'Bash', id: 'tBack', input: { command: 'desk-jira create Bug "Rounding" body.md' } },
+    { name: 'Bash', id: 'tCheck', input: { command: 'desk-jira create Task "Follow-up to APP-12" body.md --check' } },
+    { name: 'mcp__github__create_pull_request_review', id: 'tRev', input: {} },
+    { name: 'mcp__studio__publish_artifact', id: 'tMcpArt', input: {} },
+    { name: 'mcp__studio__list_artifacts', id: 'tMcpList', input: {} },
+    { name: 'Bash', id: 'tDeploy', input: { command: 'node publish-report.mjs' } },
+    { name: 'Artifact', id: 'tArtList', input: { action: 'list' } },
+  ]),
+  { type: 'user', timestamp: at(6, 53), message: { content: [
+    { type: 'tool_result', tool_use_id: 'tArt', content: [{ type: 'text', text: 'Published: https://claude.ai/code/artifact/abc-123 (private)' }] },
+    { type: 'tool_result', tool_use_id: 'tRead', content: 'https://claude.ai/artifact/zzz READ-ONLY' },
+    { type: 'tool_result', tool_use_id: 'tJira', content: 'created APP-501  https://acme.atlassian.net/browse/APP-501' },
+    { type: 'tool_result', tool_use_id: 'tMcp', content: '{"id":"1","key":"APP-502","self":"x"}' },
+    { type: 'tool_result', tool_use_id: 'tPr', content: 'https://github.com/acme/app/pull/601' },
+    { type: 'tool_result', tool_use_id: 'tApi', content: '{"url":"https://api.github.com/repos/acme/app/pulls/602","html_url":"https://github.com/acme/app/pull/602","number":602}' },
+    { type: 'tool_result', tool_use_id: 'tFail', content: 'https://github.com/acme/app/pull/603 already exists', is_error: true },
+    { type: 'tool_result', tool_use_id: 'tView', content: 'https://github.com/acme/app/pull/777' },
+    { type: 'tool_result', tool_use_id: 'tCheck', content: 'ok: Task "Follow-up to APP-12" passes every check (nothing sent)' },
+    { type: 'tool_result', tool_use_id: 'tMcpArt', content: '{"url":"https://claude.ai/artifact/mcp-777"}' },
+    { type: 'tool_result', tool_use_id: 'tMcpList', content: 'https://claude.ai/artifact/listed-1 https://claude.ai/artifact/listed-2' },
+    { type: 'tool_result', tool_use_id: 'tDeploy', content: 'report live at https://claude.ai/code/artifact/bash-555' },
+    { type: 'tool_result', tool_use_id: 'tArtList', content: 'https://claude.ai/artifact/listed-3 Report' },
+    { type: 'tool_result', tool_use_id: 'tRev', content: '{"html_url":"https://github.com/acme/app/pull/42#pullrequestreview-1"}' },
+    { type: 'tool_result', tool_use_id: 'tBack', content: 'created APP-503  https://acme.atlassian.net/browse/APP-503\nassignee came back empty, see APP-1', is_error: true },
+  ] } },
+  user(at(7), 'PROMPT-LAST wrap it up please and report back'),
+  said(at(7, 5), 'All done, usage was fine.\nTotal cost: $4.21, 1.2M tokens'),
+]);
+const folder = big.slice(0, -6);
+agentFile(join(folder, 'subagents', 'agent-a1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(6, 2) })]);
+agentFile(join(folder, 'subagents', 'agent-a2.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(6, 3) }), JSON.stringify({ timestamp: at(6, 4) }),
+  JSON.stringify({ type: 'assistant', isSidechain: true, timestamp: at(6, 4), message: { content: [{ type: 'tool_use', id: 'sJira', name: 'Bash', input: { command: 'desk-jira create Story "Sub" b.md' } }] } }),
+  JSON.stringify({ type: 'user', isSidechain: true, timestamp: at(6, 4), message: { content: [{ type: 'tool_result', tool_use_id: 'sJira', content: 'created APP-504  https://acme.atlassian.net/browse/APP-504' }] } })]);
+agentFile(join(folder, 'subagents', 'agent-old.jsonl'), [JSON.stringify({ type: 'user', timestamp: before })]);
+agentFile(join(folder, 'subagents', 'agent-bad.jsonl'), ['{not json', 'nor this']);
+for (const a of ['w1', 'w2', 'w3']) agentFile(join(folder, 'subagents', 'workflows', 'run-1', `agent-${a}.jsonl`), [JSON.stringify({ timestamp: at(6, 11) })]);
+agentFile(join(folder, 'subagents', 'workflows', 'run-1', 'journal.jsonl'), [JSON.stringify({ timestamp: at(6, 11), event: 'start' })]);
+agentFile(join(folder, 'subagents', 'workflows', 'run-2', 'journal.jsonl'), ['garbage']);
+const ds = script('claude_activity.py', '--day', DAY);
+t('DS-1488 claude: exits 0', ds.status, 0);
+const d1 = ds.stdout;
+const blockOf = (text, id) => { const i = text.indexOf(`session ${id}]`); const head = text.lastIndexOf('## ', i); const next = text.indexOf('\n## ', i); return text.slice(head, next < 0 ? undefined : next); };
+const ob = blockOf(d1, 'oooo1414');
+has('DS-1488 AC1 the work line counts subagents and workflow agents beside its own tool calls', ob, 'work: 16 tool calls, 2 subagents, 3 workflow agents in 1 workflow run (2 agent files skipped: not parseable)');
+has('DS-1488 AC2 the outputs line names each artifact, ticket and PR', ob, 'outputs: artifact https://claude.ai/code/artifact/abc-123, ticket APP-501, ticket APP-502, PR #601, PR #602, artifact https://claude.ai/artifact/mcp-777, artifact https://claude.ai/code/artifact/bash-555, ticket APP-503, ticket APP-504');
+lacks('DS-1488 AC2 an artifact read is not an output', ob, 'zzz');
+lacks('DS-1488 AC2 an artifact list, by an Artifact tool action or an MCP tool name, is not an output', ob, 'listed-');
+lacks('DS-1488 AC2 a failed PR create is not an output', ob, '#603');
+lacks('DS-1488 AC2 a PR viewed is not an output', ob, 'PR #777');
+lacks('DS-1488 AC2 a create that failed after making its ticket names only what it made', ob, 'ticket APP-1');
+lacks('DS-1488 AC2 a desk-jira create --check dry run creates nothing', ob, 'ticket APP-12');
+lacks('DS-1488 AC2 a PR review is not a PR opened', ob, 'PR #42');
+has('DS-1488 AC7 a usage or cost line in the reply is dropped, the rest kept', ob, 'ended with: All done, usage was fine.\n');
+has('DS-1488 AC3 a line says the prompts were picked by the work that followed', ob, '  (11 prompts; 8 shown in time order, picked by the work that followed: the 7 followed by the most tool calls and agents before the next prompt, and the last)');
+has('DS-1488 AC3 the prompt followed by agents is shown first', ob, 'asked:\n  (11 prompts');
+const shown = ob.split('\n').filter((l) => l.startsWith('  - ')).map((l) => l.split(' ')[3]);
+t('DS-1488 AC3 the most-work prompts and the last, in time order', JSON.stringify(shown), JSON.stringify(['PROMPT-ONE', 'PROMPT-TWO', 'PROMPT-THREE', 'PROMPT-FOUR', 'PROMPT-FIVE', 'PROMPT-SIX', 'PROMPT-TEN', 'PROMPT-LAST']));
+const heads = d1.split('\n').filter((l) => l.startsWith('## ') && !l.includes('NOT work') && !l.includes('Headless')).map((l) => l.match(/session (\w+)\]/)?.[1]);
+t('DS-1488 AC4 the largest session in the scope comes first', heads[0], 'oooo1414');
+has('DS-1488 AC5 a session with no agent files counts its own tool calls only', blockOf(d1, 'aaaa1111'), 'work: 2 tool calls\ntool calls: 2 (file edits 1, bash 1)');
+has('DS-1488 AC6 the session is still listed when agent files cannot be parsed', d1, 'session oooo1414]');
+t('DS-1488 AC7 no token, cost or usage-limit figure', /token|cost|\$\d|usage limit|% of/i.test(ob.replace('usage was fine', '')), false);
+session('pppp1515-limit', APP, [user(at(5), 'Refactor the APP-520 importer please'), said(at(5, 5), 'Started.', [{ name: 'Edit', input: {} }]), said(at(5, 9), "You've hit your limit · resets 3pm (Europe/London)")]);
+const lim = blockOf(script('claude_activity.py', '--day', DAY).stdout, 'pppp1515');
+t('DS-1488 AC7 a session that stopped on its usage limit ends on its last real reply', lim.includes('ended with: Started.') && !/limit|resets/.test(lim), true);
+const pick = probe(`import claude_activity as c
+s = {'prompts': list('abcde'), 'prompt_work': [0, 5, 1, 5, 9]}
+print(json.dumps([c.picked_prompts(s, 3), c.picked_prompts(s, 8), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api -X GET repos/a/b/pulls -f state=open'}}), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api repos/a/b/pulls/3/comments -f body=x'}}), [c.output_kind({'name': n}) for n in ('mcp__github__create_pull_request', 'mcp__atlassian__createJiraIssue', 'mcp__atlassian__jira_create_issue_link', 'mcp__github__create_issue_comment', 'mcp__linear__create_issue')]]))`);
+t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing or a comment is not a PR opened (its result counts only for an artifact link)', JSON.stringify(pick), JSON.stringify([[1, 3, 4], [0, 1, 2, 3, 4], 'url', 'url', ['pr', 'ticket', 'url', 'url', 'ticket']]));
+
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
 const pr = (repo, number, title, extra = {}) => ({ repository_url: `https://api.github.com/repos/${repo}`, number, title, state: 'open', created_at: before, user: { login: 'me' }, pull_request: {}, ...extra });
 put('mine', { items: [

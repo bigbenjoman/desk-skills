@@ -158,11 +158,15 @@ export function parkCauseOf(park) {
   return { cause, lacks: cause === HUMAN_CAPABILITY ? own ?? lackedOf(q) : null };
 }
 
-// The cause of a park interval stuck-time recorded before intervals carried one, from its stuck cause
-// (`park: <kind> (<class>)`), read as a park of that kind and class with no question; null for a stuck
-// cause that is not a park's kind.
-export const causeOfStuck = (stuck) => {
+// A park's kind and class from its stuck cause (stuck-time.mjs's `park: <kind> (<class>)`), class null
+// where it names none; null for a stuck cause that is not a park's.
+export const parkOfStuck = (stuck) => {
   const m = /^park: ([^(]*?)(?: \((.*)\))?$/.exec(String(stuck ?? ''));
-  if (!m) return null;
-  return parkCauseOf({ question: '', kind: m[1], class: m[2] ?? null }).cause;
+  return m ? { kind: m[1], class: m[2] ?? null } : null;
+};
+// The cause of a park interval stuck-time recorded before intervals carried one, from its stuck cause,
+// read as a park of that kind and class with no question; null for a stuck cause that is not a park's kind.
+export const causeOfStuck = (stuck) => {
+  const p = parkOfStuck(stuck);
+  return p ? parkCauseOf({ question: '', ...p }).cause : null;
 };
