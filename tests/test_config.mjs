@@ -1100,6 +1100,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
+    'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
