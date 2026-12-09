@@ -152,5 +152,5 @@ line that promises it, the evidence it leaves (a file, a log line, a PR, a workf
 needs-you item) and how often that evidence must appear. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
-repo whose batches a session runs). A broken flow with an open ticket names it; `desk-env promises
+repo whose batches a session runs, a pass while the batch is idle). A broken flow with an open ticket names it; `desk-env promises
 --findings` adds a finding for each of the others. A new promise in these pages needs its row.

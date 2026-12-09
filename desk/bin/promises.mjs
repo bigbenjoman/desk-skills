@@ -5,51 +5,59 @@
 // A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
 //   file      the newest modification time of `path` (a `*` in its last part matches any name)
 //   log       the time of the last line in `path` matching `pattern`: its `at`/`ts`/`time` field when
-//             the line is JSON, else the first ISO timestamp in it, else that of the nearest timed line
-//             above it (a supervisor report's `== <time>` header), else the file's mtime
+//             the line is JSON, else a timestamp it starts with (`== <time>`, `[<time>]`), else that of
+//             the nearest such line above it (a supervisor report's header), else the file's mtime
 //   pr        the newest PR in `repo` matching the GitHub search `search`
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion` if given
 //   needs-you the time of the last item in `path` (JSON lines) whose text matches `pattern`
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
-// `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<repo-desk>` this repo's folder
-// under desk's home, `~` the home folder. A `repo` is `owner/name`, `<gh-repo>` (this repo, the
-// default) or `<home-repo>` (desk's home repo, the origin of the checkout desk installs from).
+// `<autopilot>` the machine's autopilot folder (~/.desk-autopilot). A `repo` is `owner/name`,
+// `<gh-repo>` (this repo, the default) or `<home-repo>` (desk's home repo, the origin of the checkout
+// desk installs from).
 //
 // `when` names what must hold for the flow to be owed on this machine (an unmet one reports the row
 // n/a, with why): `platform` (darwin|linux), `wsl` (true), `rows` ([[config id, value]...]),
-// `machine` ([machine profile key, value]), `perm` (a §3 key that must be yes); a value `!<v>` means
-// set and not <v>. `ticket` names the open ticket already covering a flow known to be broken: the
-// report prints it instead of adding a finding.
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+// `machine` ([machine profile key, value]), `perm` (a §3 key that must be yes), `last` ([[path,
+// field, value]...]: a field of a JSON file, or of a JSON-lines file's last line, dotted for a nested
+// one, so a flow that runs only with work is owed only while there is some); a value `!<v>` means
+// set and not <v>, and in `last` `null` means unset. `ticket` names the open ticket already covering
+// a flow known to be broken: the report prints it instead of adding a finding.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { findingEntry } from './findings-log.mjs';
+import { tailText } from './harvest.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
 const KINDS = ['file', 'log', 'pr', 'workflow', 'needs-you'];
-const WHEN_KEYS =['platform', 'wsl', 'rows', 'machine', 'perm'];
+const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'last'];
 
 const RUN_BY_SUPERVISOR = ['batches-run-by', 'supervisor'];
 const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
+// A batch a pass reported idle runs no pass until its queue changes (supervisor.mjs), so no pass is owed.
+const NOT_IDLE = ['<state>/supervisor.json', 'idle', null];
+const PASSING = { ...SUPERVISED, last: [NOT_IDLE] };
 const SUPERVISOR_LOG = '<state>/supervisor.log';
 
 export const FLOWS = Object.freeze([
   { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
-    window: '15m', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z ' }, when: SUPERVISED },
+    window: '15m', evidence: { kind: 'file', path: '<state>/orchestrators/*.json' }, when: SUPERVISED },
   { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md:83',
-    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z pass: exit' }, when: SUPERVISED },
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z pass: exit' }, when: PASSING },
   { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md:65',
-    window: '1h', evidence: { kind: 'file', path: '<state>/passes.jsonl' }, when: SUPERVISED },
+    window: '1h', evidence: { kind: 'file', path: '<state>/passes.jsonl' }, when: PASSING },
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:88',
-    window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
+    window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
+    when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:88',
     window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
   { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md:63',
-    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: SUPERVISED },
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
   { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md:12',
-    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^free slot: ' }, when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']] } },
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^free slot: ' },
+    when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE, ['<state>/passes.jsonl', 'eligible', '0']] } },
   { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md:12',
     window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
   { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/SKILL.md:63',
@@ -105,15 +113,13 @@ export function rowErrors(f) {
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
   for (const k of Object.keys(f?.when ?? {})) if (!WHEN_KEYS.includes(k)) out.push(`${f?.id}: when "${k}" is not one of ${WHEN_KEYS.join(', ')}`);
+  for (const l of f?.when?.last ?? []) if (!Array.isArray(l) || l.length !== 3 || !l[0] || !l[1]) out.push(`${f?.id}: when last ${JSON.stringify(l)} is not [path, field, value]`);
   return out;
 }
 
-// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, repoDesk, home }).
+// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot }).
 function expand(path, dirs) {
-  return path
-    .replace(/^~(?=\/|$)/, dirs.home)
-    .replace('<state>', dirs.state).replace('<desk>', dirs.desk)
-    .replace('<autopilot>', dirs.autopilot).replace('<repo-desk>', dirs.repoDesk);
+  return path.replace('<state>', dirs.state).replace('<desk>', dirs.desk).replace('<autopilot>', dirs.autopilot);
 }
 
 // The files a path names: itself, or with a `*` in its last part, each match in its folder.
@@ -128,15 +134,10 @@ const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; 
 const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
 
 // How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
-const TAIL_BYTES =2 * 1024 * 1024;
-function tailText(path) {
-  const size = statSync(path).size, n = Math.min(TAIL_BYTES, size), buf = Buffer.alloc(n);
-  const fd = openSync(path, 'r');
-  try { readSync(fd, buf, 0, n, size - n); } finally { closeSync(fd); }
-  return buf.toString('utf8');
-}
+const TAIL_BYTES = 2 * 1024 * 1024;
 
-// A line's own time: a JSON line's at/ts/time field, else its first ISO timestamp; null with neither.
+// A line's own time: a JSON line's at/ts/time field, else a timestamp the line starts with (after
+// `== ` or `[`); null with neither. A time quoted later in a line (`since <time>`) is not the line's.
 export function lineTime(line) {
   try {
     const o = JSON.parse(line);
@@ -145,8 +146,8 @@ export function lineTime(line) {
       if (Number.isFinite(t)) return t;
     }
   } catch { /* not JSON */ }
-  const m = /\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?/.exec(line);
-  const t = m ? Date.parse(m[0].replace(' ', 'T')) : NaN;
+  const m = /^(?:== |\[)?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)/.exec(line);
+  const t = m ? Date.parse(m[1].replace(' ', 'T')) : NaN;
   return Number.isFinite(t) ? t : null;
 }
 
@@ -156,7 +157,7 @@ function lastLine(files, re) {
   let best = null;
   for (const p of files) {
     let text;
-    try { text = tailText(p); } catch { continue; }
+    try { text = tailText(p, TAIL_BYTES); } catch { continue; }
     let above = null, hit;
     for (const l of text.split('\n')) {
       const own = lineTime(l);
@@ -212,7 +213,22 @@ function notOwed(f, ctx) {
   for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return `only where ${id} is ${wantWords(want)}`;
   if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return `only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`;
   if (w.perm && ctx.perm(w.perm) !== 'yes') return `only where §3 ${w.perm} is yes`;
+  for (const [path, field, want] of w.last ?? []) {
+    const got = lastField(expand(path, ctx.dirs), field);
+    const ok = want === null ? got == null : want.startsWith('!') ? got != null && String(got) !== want.slice(1) : got != null && String(got) === want;
+    if (!ok) return `only while ${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`;
+  }
   return null;
+}
+
+// A field of a JSON file, or of a JSON-lines file's last line, by a dotted name; null when unset or unread.
+function lastField(path, field) {
+  let o;
+  try {
+    const text = path.endsWith('.jsonl') ? tailText(path, 64 * 1024).trimEnd().split('\n').at(-1) : readFileSync(path, 'utf8');
+    o = JSON.parse(text);
+  } catch { return null; }
+  return field.split('.').reduce((v, k) => (v == null ? null : v[k] ?? null), o);
 }
 
 // One report row per flow: state ok (inside its window), late (evidence older than it), never (none
@@ -280,7 +296,7 @@ export function liveContext(E) {
   const origin = src ? spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }) : null;
   const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
   return {
-    dirs: { home, state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), repoDesk: dirname(E.queueFile()) },
+    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot') },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
     row: (id) => quiet(() => E.rowValue(id).value, null),

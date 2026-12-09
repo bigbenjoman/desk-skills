@@ -29,12 +29,14 @@ t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { ki
 t('spans read', [parseSpan('15m'), parseSpan('2h'), parseSpan('1d'), parseSpan('soon')], [900000, 7200000, 86400000, null]);
 t('spans print in the largest unit', [spanWords(90_000), spanWords(26 * 3600_000), spanWords(3 * 86400_000)], ['2m', '26h', '3d']);
 t('a JSON line gives its at', lineTime('{"at":"2026-12-09T10:00:00.000Z","x":1}'), Date.parse('2026-12-09T10:00:00.000Z'));
-t('a text line gives its first ISO time', lineTime('[2026-12-09T10:00:00Z] tick: 2 batches'), Date.parse('2026-12-09T10:00:00Z'));
+t('a text line gives the time it starts with', [lineTime('[2026-12-09T10:00:00Z] tick: 2 batches'), lineTime('== 2026-12-09T10:00:00Z pass: exit 0')], [Date.parse('2026-12-09T10:00:00Z'), Date.parse('2026-12-09T10:00:00Z')]);
+t('a time quoted inside a line is not the line\'s', lineTime('health: github answered with a server error since 2026-12-01T00:00:00Z'), null);
 t('a line with no time gives null', lineTime('tick done'), null);
+t('a bad when last is named', rowErrors({ id: 'x', what: 'x', source: 's', window: '1h', evidence: { kind: 'file', path: 'p' }, when: { last: [['p', 'f']] } }), ['x: when last ["p","f"] is not [path, field, value]']);
 
 // AC2 / AC3: check() over scratch evidence.
 const S = scratch('promises-');
-const dirs = { home: S, state: join(S, 'state'), desk: join(S, 'desk'), autopilot: join(S, 'ap'), repoDesk: join(S, 'desk', 'repos', 'r') };
+const dirs = { state: join(S, 'state'), desk: join(S, 'desk'), autopilot: join(S, 'ap') };
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 const now = Date.parse('2026-12-09T12:00:00Z');
 const at = (iso) => { const s = Date.parse(iso) / 1000; return [s, s]; };
@@ -44,7 +46,10 @@ writeFileSync(join(dirs.state, 'a.log'), '{"at":"2026-12-09T11:00:00Z","msg":"re
 writeFileSync(join(dirs.state, 'b-1.log'), '2026-12-08T01:00:00Z tick\n');
 writeFileSync(join(dirs.state, 'b-2.log'), '2026-12-09T11:58:00Z tick\n');
 writeFileSync(join(dirs.state, 'asks.jsonl'), '{"at":"2026-12-09T09:00:00Z","question":"release trip: revert 3 merges"}\n');
-writeFileSync(join(dirs.state, 'supervisor.log'), '== 2026-12-09T11:30:00Z pass: exit 11 (idle)\nhealth: all checks pass\n== 2026-12-09T11:33:00Z idle maintenance:\nrelease: waiting\n');
+writeFileSync(join(dirs.state, 'supervisor.log'), '== 2026-12-09T11:30:00Z pass: exit 11 (idle)\nmaintenance: draining since 2026-12-09T09:00:00Z\nhealth: all checks pass\n== 2026-12-09T11:33:00Z idle maintenance:\nrelease: waiting\n');
+writeFileSync(join(dirs.state, 'supervisor.json'), '{"idle":null,"driver":{"pid":12}}\n');
+writeFileSync(join(dirs.state, 'idle.json'), '{"idle":"fingerprint"}\n');
+writeFileSync(join(dirs.state, 'passes.jsonl'), '{"eligible":0}\n{"eligible":3}\n');
 
 const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md', window, evidence, ...extra });
 const flows = [
@@ -62,6 +67,11 @@ const flows = [
   row('by-machine', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { machine: ['release-channel', 'early'] } }),
   row('by-perm', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { perm: 'desk-file-findings' } }),
   row('header-timed', { kind: 'log', path: '<state>/supervisor.log', pattern: '^health: ' }),
+  row('not-idle', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { last: [['<state>/supervisor.json', 'idle', null]] } }),
+  row('idle', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/idle.json', 'idle', null]] } }),
+  row('by-jsonl', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/passes.jsonl', 'eligible', '0']] } }),
+  row('by-nested', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { last: [['<state>/supervisor.json', 'driver.pid', '!null']] } }),
+  row('no-file', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/gone.json', 'driver.pid', '!null']] } }),
   row('pr', { kind: 'pr', search: 'revert in:title' }, '7d'),
   row('workflow', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>' }, '1d'),
   row('workflow-passed', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, '7d'),
@@ -92,7 +102,12 @@ t('a flow owed only under config values names the one unmet', [st('by-row'), by[
 t('a !value is unmet by that value', [st('by-not-none'), by['by-not-none'].why], ['n/a', 'only where maintenance-window is not none']);
 t('a machine value unset is unmet', [st('by-machine'), by['by-machine'].why], ['n/a', 'only where the machine\'s release-channel is early']);
 t('a flow owed under a granted §3 key is checked', st('by-perm'), 'never');
-t('a log line with no time of its own takes its report header\'s', by['header-timed'].last, '2026-12-09T11:30:00.000Z');
+t('a log line with no time of its own takes its report header\'s, not a time quoted above it', by['header-timed'].last, '2026-12-09T11:30:00.000Z');
+t('a flow owed while a field is unset is checked when it is', st('not-idle'), 'ok');
+t('a batch recorded idle owes no pass', [st('idle'), by.idle.why], ['n/a', 'only while idle.json\'s idle is unset']);
+t('a JSON-lines gate reads the last line', [st('by-jsonl'), by['by-jsonl'].why], ['n/a', 'only while passes.jsonl\'s eligible is 0']);
+t('a dotted field reads a nested value', st('by-nested'), 'ok');
+t('a gate file that is not there is unmet', st('no-file'), 'n/a');
 t('a PR search reads this repo', [st('pr'), ghCalls.some((c) => c.startsWith('pr list --repo o/r --state all --search revert in:title'))], ['ok', true]);
 t('a workflow run past its window is late, read in the home repo', [st('workflow'), by.workflow.last, ghCalls.some((c) => c.startsWith('run list --repo o/home --workflow nightly-macos.yml'))], ['late', '2026-12-07T00:00:00.000Z', true]);
 t('a workflow with a conclusion takes the newest run that ended so', [st('workflow-passed'), by['workflow-passed'].last], ['ok', '2026-12-03T00:00:00.000Z']);
@@ -105,7 +120,7 @@ t('AC3 one line per flow, a header and a count', lines.length, flows.length + 2)
 t('AC3 a working flow prints its last evidence', lines.find((l) => l.startsWith('fresh-file')).replace(/\s+/g, ' '), 'fresh-file 2026-12-09 11:55Z (5m ago) 1h working');
 t('AC3 a never-seen flow prints never and BROKEN', /never .*BROKEN: no file evidence/.test(lines.find((l) => l.startsWith('missing-file'))), true);
 t('AC2 a broken flow with an open ticket names it', /BROKEN \(open: DS-1432\)/.test(lines.find((l) => l.startsWith('stale-covered'))), true);
-t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticket), 5 not owed here, 1 unread');
+t('AC3 the count line', lines.at(-1), '9 working, 5 broken (1 with an open ticket), 8 not owed here, 1 unread');
 
 // AC2: a finding for each broken flow no ticket covers, stable across runs.
 const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
