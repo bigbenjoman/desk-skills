@@ -156,14 +156,34 @@ for (const s of ['loaded', 'none']) {
   t(`AC7 ${s}: touches no supervisor`, r.calls, '');
 }
 
-// AC8: no row (or TODO) behaves as session and says /desk-setup can set it.
+// DS-1440 AC1: no row (or TODO) where a supervisor can run hands the batch to it, installing it if
+// it is not, and says the row is unset and /desk-setup can set it.
 for (const [name, v] of [['no row', null], ['TODO', '`TODO`']]) {
   config(v);
   setState('loaded');
   r = run('stage4');
-  t(`AC8 ${name}: runs in the session`, `${r.code} ${r.out.by}`, '0 session');
-  t(`AC8 ${name}: says /desk-setup can set it`, /not set.*\/desk-setup can set it/.test(r.out.note ?? ''), true);
-  t(`AC8 ${name}: touches no supervisor`, r.calls, '');
+  t(`DS-1440 AC1 ${name} on macOS, loaded: handed to the supervisor`, `${r.code} ${r.out.by} ${r.out.installed} ${r.calls}`, '0 supervisor false status');
+  t(`DS-1440 AC1 ${name}: says the row is unset and /desk-setup can set it`, /not set.*supervisor runs this batch.*\/desk-setup can set it/.test(r.out.note ?? ''), true);
+  setState('none');
+  r = run('stage4');
+  t(`DS-1440 AC1 ${name} on macOS, not installed: installed, then handed over`, `${r.code} ${r.out.by} ${r.out.installed} ${r.calls}`, '0 supervisor true status install status');
+  t(`DS-1440 AC1 ${name}: the note says both`, /not set.*; the supervisor was not installed/.test(r.out.note ?? ''), true);
+}
+config(null);
+systemd(true); setState('none');
+r = run('stage4', 'linux');
+t('DS-1440 AC1 no row on Linux with systemd: installed, then handed over', `${r.code} ${r.out.by} ${r.out.installed} ${r.calls}`, '0 supervisor true status install status');
+failing('install', 1); setState('none');
+r = run('stage4');
+t('DS-1440 AC1 no row, install fails: the session runs it, exit 11 with the retry', `${r.code} ${r.out.by} ${!!r.out.retry}`, '11 session true');
+failing('install', null);
+
+// DS-1440 AC2: no row where no supervisor can run: the session, with the reason, touching no supervisor.
+systemd(false); setState('none');
+for (const [platform, why] of [['win32', /not set, but the supervisor needs macOS launchd or Linux systemd/], ['linux', /not set, but systemctl --user does not answer/]]) {
+  r = run('stage4', platform);
+  t(`DS-1440 AC2 no row on ${platform}: runs in the session`, `${r.code} ${r.out.by} ${r.calls}`, '0 session ');
+  t(`DS-1440 AC2 no row on ${platform}: says why the supervisor cannot run`, why.test(r.out.note ?? ''), true);
 }
 
 // An unreadable row is said and read as session; a supervisor row off macOS reads as session too.

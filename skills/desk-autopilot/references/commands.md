@@ -25,10 +25,12 @@ node ~/.claude/desk/bin/answer.mjs ABC-123 --decision "<ruling>"     # a note na
 node ~/.claude/desk/bin/pass.mjs --json                               # one pass; drive with /loop unless the supervisor runs passes; exit 0 go on, 10 nothing yet, 11 show the person
 node ~/.claude/desk/bin/pass.mjs --json --cloud-idle session_01AbC   # at Worker location cloud: name the cloud sessions ListAgents shows idle (id, else name), so one with nothing pushed is nudged, then parked as a stuck cloud start (stalls-and-spend.md)
 node ~/.claude/desk/bin/queue.mjs next-pass +1500                     # after scheduling the next pass: when it runs (here 25 minutes), so desk-q counts the batch live until then
+node ~/.claude/desk/bin/loop-tick.mjs pace                          # after a /loop pass: {seconds, changed}, the next tick's delay: 60 after a change, doubling while none, at most 270
 node ~/.claude/desk/bin/loop-tick.mjs could-not "<why>"             # told to re-arm a lost loop and cannot: needs-you's stalled item says why
+desk-q delta <repo>                                                   # what changed since this session's last call, one line each (parked, new needs-you item, PR red or green, batch idle); nothing when nothing did
 node ~/.claude/desk/bin/supervisor.mjs install                        # passes and the merge driver from launchd or systemd, at login and every 3 minutes
 node ~/.claude/desk/bin/supervisor.mjs status                         # exit 0 while installed and loaded; uninstall removes it
-node ~/.claude/desk/bin/run-by.mjs stage4                             # Stage 4: who runs the batch (§3b Batches run by); installs the supervisor at supervisor; exit 11 an install failed
+node ~/.claude/desk/bin/run-by.mjs stage4                             # Stage 4: who runs the batch (§3b Batches run by); installs the supervisor at supervisor, or unset where it can run; exit 11 an install failed
 node ~/.claude/desk/bin/queue.mjs set-batch supervised=true approved.workers=true   # Stage 4 with the supervisor: only the approvals the user gave
 node ~/.claude/desk/bin/queue.mjs set-batch approved.undraft=true     # Stage 3: §3 pr-ready is ask and the user approved undrafting this batch's clean PRs
 node ~/.claude/desk/bin/queue.mjs set-batch approved.merge=true       # Stage 3: §3 autopilot-merge / pr-merge-green are ask and the user approved merging this batch's green PRs (=false when declined)

@@ -475,7 +475,7 @@ export { LIVE_MS };
 // `queued`: in the queue but not admitted (no pass spawns it), until a pass has run since it was added.
 // `unadmitted`: queued with a triage record past a pass since it was added, which nothing moves.
 const GROUP_OF = { queued: 'waiting', unadmitted: 'needs', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
-const groupOf = (k) => GROUP_OF[k] ?? k;
+export const groupOf = (k) => GROUP_OF[k] ?? k;
 const unadmittedKey = (k) => k === 'queued' || k === 'unadmitted';
 // The commands that admit a ticket left queued in batch `r`: out of its own batch, then /desk-admit,
 // which triages it afresh, routes it and holds it behind its blockers (admit skips none of them).

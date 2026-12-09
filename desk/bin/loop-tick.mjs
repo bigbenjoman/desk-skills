@@ -12,6 +12,9 @@
 //                                            item; else {recheck}, when to ask again (epoch ms, or null)
 //   node loop-tick.mjs could-not <why...>     the session could not re-arm this batch's loop (--batch
 //                                            <name> for a named one): needs-you's item says why
+//   node loop-tick.mjs pace                   after a loop's pass: {seconds, changed}, the delay to
+//                                            schedule its next tick with (nextPace), from whether the
+//                                            batch changed since the last pace (--batch <name> too)
 // queue.mjs next-pass logs the re-arm made (markRearmed) once the session records its next pass.
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -77,7 +80,7 @@ export async function check(session, mode, now = Date.now()) {
     if (!own.length) return { recheck: null };
     return { text: `desk loop: this session runs ${own.map((r) => `${r.name} (last pass ${clock(r.last)})`).join(' and ')} through /loop, and no next pass is scheduled. `
       + 'Before ending the turn, schedule the loop\'s next tick, whatever the last pass printed or however it ended, and record it: '
-      + `${own.map(NEXT_PASS).join('; ')}. If a tick is already scheduled, record it all the same.` };
+      + `${own.map(NEXT_PASS).join('; ')}, its delay the seconds node ~/.claude/desk/bin/loop-tick.mjs pace prints (with --batch <name> for a named batch). If a tick is already scheduled, record it all the same.` };
   }
   const lost = own.filter((r) => now >= lostAt(r));
   if (!lost.length) return { recheck: own.length ? Math.min(...own.map(lostAt)) : null };
@@ -91,6 +94,30 @@ export async function check(session, mode, now = Date.now()) {
     + `Recording it logs the re-arm, and needs-you says so. If you cannot re-arm it, record why: node ~/.claude/desk/bin/loop-tick.mjs could-not "<why>"${batchArg(r)}`).join('\n') };
 }
 
+// A self-paced loop's delay: PACE_START_S after a tick that saw the batch change (or the first), else
+// twice the last, never over PACE_MAX_S, which keeps every wake inside the 5-minute prompt cache.
+export const PACE_START_S = 60;
+export const PACE_MAX_S = 270;
+export const PACE_FILE = 'loop-pace.json';
+export const nextPace = (last, changed) => (changed || !(last > 0) ? PACE_START_S : Math.min(PACE_MAX_S, last * 2));
+
+// The delay for this batch's next tick, from its view now (desk-q-delta.mjs deltaSnapshot) against the
+// one the last pace kept in PACE_FILE.  -> { seconds, changed }
+export async function pace(now = Date.now()) {
+  const [{ loadRepos }, { deltaSnapshot }] = await Promise.all([import('./desk-q-model.mjs'), import('./desk-q-delta.mjs')]);
+  const slug = E.repoSlug(), batch = E.batchName();
+  const r = loadRepos(now, slug).find((x) => x.slug === slug && (x.batch ?? null) === batch && !x.error);
+  if (!r?.q) throw new Error(`no batch${batch ? ` ${batch}` : ''} to pace in this repo`);
+  const snap = JSON.stringify(deltaSnapshot(r));
+  let was = null;
+  try { was = JSON.parse(readFileSync(join(r.stateDir, PACE_FILE), 'utf8')); } catch { /* the first pace */ }
+  const changed = !was || was.snap !== snap;
+  const seconds = nextPace(was?.seconds, changed);
+  mkdirSync(r.stateDir, { recursive: true });
+  writeFileSync(join(r.stateDir, PACE_FILE), JSON.stringify({ at: iso(now), seconds, snap }));
+  return { seconds, changed };
+}
+
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 const fail = (e) => { console.error(`loop-tick: ${e.message}`); process.exit(1); };
 if (isMain()) {
@@ -99,6 +126,8 @@ if (isMain()) {
     // Not a top-level await: desk-q's imports reach this module again, which would wait on itself.
     if (cmd === 'check' && args[0] && ['stop', 'turn'].includes(args[1])) {
       check(args[0], args[1]).then((out) => console.log(JSON.stringify(out)), fail);
+    } else if (cmd === 'pace' && !args.length) {
+      pace().then((out) => console.log(JSON.stringify(out)), fail);
     } else if (cmd === 'could-not' && args.join(' ').trim()) {
       const beat = lastBeat(E.stateDir(), E.queueFile());
       if (beat?.pass == null) throw new Error('no pass has run on this batch yet');
@@ -106,7 +135,7 @@ if (isMain()) {
       writeRearm(E.stateDir(), { ...was, why: args.join(' ').trim() });
       console.log(`recorded: the loop could not be re-armed: ${args.join(' ').trim()}`);
     } else {
-      console.error('usage: loop-tick.mjs check <session> <stop|turn> | could-not <why...>');
+      console.error('usage: loop-tick.mjs check <session> <stop|turn> | could-not <why...> | pace');
       process.exit(2);
     }
   } catch (e) { fail(e); }
