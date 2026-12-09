@@ -327,6 +327,10 @@ t('DS-1480 a start whose --environment is refused returns the refusal, marked, a
 const envKept = fake('claude-env-kept', `has_env=no; for a in "$@"; do [ "$a" = --environment ] && has_env=yes; [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\necho "$has_env" > "${join(S, 'env-kept.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
 const keptEnv = startCloud(prompt, { claude: envKept, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
 t('DS-1480 a refused mode is dropped and the start made again, still with --environment', `${keptEnv.session} ${keptEnv.modeRefused} ${readFileSync(join(S, 'env-kept.txt'), 'utf8').trim()}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true yes');
+// Only a refusal naming --environment or the id is the environment's: one that merely says "environment" is not.
+const modeWord = fake('claude-mode-word', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available in this environment' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const wordKept = startCloud(prompt, { claude: modeWord, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a refused mode whose message says "environment" is still dropped, not read as the environment refused', `${wordKept.session} ${wordKept.modeRefused} ${wordKept.environmentRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true undefined');
 const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
 t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');

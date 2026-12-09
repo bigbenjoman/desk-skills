@@ -459,7 +459,7 @@ export function firstRunPrompt(out) {
 // true`. A start refused with none left returns the first refusal. `environment` is the repo's own
 // environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
 // dropped: a session without it would run in whatever environment the login saved, which may hold
-// another repo's secrets. A refusal naming the environment returns at once, marked `environmentRefused:
+// another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
 // true`, and is never made again without it.
 //   -> parseCloudStart's result
 export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
@@ -474,7 +474,7 @@ export function startCloud(prompt, { claude = 'claude', name = null, mode = null
       if (!refused.length) return got;
       return { ...got, refused, ...(refused.some((x) => x.flag === '--permission-mode') ? { modeRefused: true } : {}) };
     }
-    if (pinned.length && /environment/i.test(String(got.error))) return { ...got, environmentRefused: true, ...(refused.length ? { refused } : {}) };
+    if (pinned.length && [pinned[0].flag, pinned[0].value].some((w) => String(got.error).includes(w))) return { ...got, environmentRefused: true, ...(refused.length ? { refused } : {}) };
     first ??= got;
     if (!extra.length) return first;
     const named = extra.filter((x) => String(got.error).includes(x.flag));
