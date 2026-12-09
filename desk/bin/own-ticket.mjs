@@ -62,6 +62,16 @@ export function readAssignee(key, { me = null } = {}) {
   } catch (e) { return { kind: 'issue', why: `gh issue view ${n} printed no assignees (${e.message})` }; }
 }
 
+// Whether ticket `key` is assigned to the person now: {mine}, or {why} when that cannot be read. A kind
+// with no assignee, or an unassigned ticket, is not theirs.
+export function assignedToPerson(key) {
+  const a = readAssignee(key);
+  if (a.why) return { why: a.why };
+  if (!a.kind || !a.assignee) return { mine: false };
+  const who = person(a.kind);
+  return who.why ? { why: who.why } : { mine: mine(a.kind, a.assignee, who.id) };
+}
+
 // Makes ticket `key` the person's, if no one has it. The caller checks the §3 row (ownRow) first.
 // -> {line} with one of {assigned}, {already} (the person's already), {theirs} (someone else's: left
 // as it is), {skip} (a kind with no assignee), or {why} when it was not assigned or did not read back.

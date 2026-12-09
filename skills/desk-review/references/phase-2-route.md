@@ -14,7 +14,7 @@ the jq and the path patterns, written to work across TypeScript and Python layou
 
 | Tier | Fires on (production paths) |
 | --- | --- |
-| HIGH | auth, sessions, permissions, middleware; API routes and handlers; payments, billing, ledgers, webhooks; migrations and schema; `.env*`; any path in §4 Infra and security owner or §4 Merge holds (`desk-env list merge-holds`) |
+| HIGH | auth, sessions, permissions, middleware; API routes and handlers; payments, billing, ledgers, webhooks; migrations and schema; `.env*`; any path in §4 Infra and security owner (`desk-env get infra-owner`) or §4 Merge holds (`desk-env list merge-holds`) |
 | MEDIUM | server, service, lib, domain, hooks, backend and data code; CI workflows, infrastructure and build config; or >300 changed lines |
 | LOW | everything else |
 
