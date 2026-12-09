@@ -1,8 +1,8 @@
 // suite: lever registry (each lever's layer, metrics, trips, code and preconditions in one place)
 // layer: L1
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile } from '../desk/bin/lever-registry.mjs';
@@ -165,7 +165,7 @@ t('DS-1441 after_evaluation leaves a value to draw before an evaluation', loadEr
 t('DS-1441 after_evaluation is the low-risk block draw\'s alone', loadError(withPreflight({ layer: 'quality-risk' })), 'lever-registry: lever "preflight" has "after_evaluation", which only the low-risk block draw reads');
 t('DS-1441 a row naming why a lever was not weighed is no evaluation', evaluatedIn([{ lever: 'preflight', reason_code: 'not_evaluated' }, { lever: 'preflight', reason_code: 'state_unreadable' }, { lever: 'memory', reason_code: 'below_min_sample' }], 'preflight'), false);
 t('DS-1441 a row that weighed it is', evaluatedIn([{ lever: 'preflight', reason_code: 'below_min_sample' }], 'preflight'), true);
-const evalDir = mkdtempSync(join(tmpdir(), 'lever-registry-'));
+const evalDir = scratch('lever-registry-');
 t('DS-1441 a repo with no evaluations file has no evaluation', leverEvaluated(evalDir, 'preflight'), false);
 writeFileSync(evalsFile(evalDir), `${JSON.stringify({ lever: 'memory', reason_code: 'below_min_sample' })}\nnot json\n${JSON.stringify({ lever: 'preflight', reason_code: 'below_min_sample' })}\n`);
 t('DS-1441 one read from the repo\'s lever-evals.jsonl, past a torn line', leverEvaluated(evalDir, 'preflight'), true);
