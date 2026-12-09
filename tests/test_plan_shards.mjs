@@ -115,8 +115,9 @@ t('DS-1365 AC6 the step passes its pull request head to --local-gate, and a push
   [env.EVENT?.value, env.HEAD_SHA?.value, onPr[onPr.indexOf('--local-gate') + 1], argsOn('push').includes('--local-gate')],
   ['${{ github.event_name }}', '${{ github.event.pull_request.head.sha }}', 'd'.repeat(40), false]);
 const onPush = argsOn('push');
-t('a push gives the full compare_pass replay a shard to itself, and a pull request, which replays one suite, does not',
-  [onPush[onPush.indexOf('--alone') + 1], onPr.includes('--alone')], ['test_compare_pass.sh', false]);
+t('a push gives each part of the full compare_pass replay a shard to itself, in 8 shards, and a pull request, where the parts skip, does not',
+  [onPush[onPush.indexOf('--alone') + 1], onPush[onPush.indexOf('--shards') + 1], onPr.includes('--alone'), onPr.includes('--shards')],
+  ['test_compare_pass_full_1.sh test_compare_pass_full_2.sh test_compare_pass_full_3.sh', '8', false, false]);
 
 // ---- a run's log -> durations --------------------------------------------------------------------
 const log = [

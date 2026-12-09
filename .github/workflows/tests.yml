@@ -99,8 +99,9 @@ jobs:
       # A pull request leaves out the suites a desk/local-gate status from desk's GitHub App says passed
       # on this tree (tests/plan_shards.mjs localGate; the lint and browser suites always run). A push
       # reads no status. The checks above, the bash 3.2 plan and scan below and the CPU budgets are untouched.
-      # A push replays every pass suite in test_compare_pass.sh, which no longer finishes inside the
-      # shard's timeout beside other suites, so there it has one of the shards to itself.
+      # A push replays every pass suite against the same tree, which takes too long for one shard's
+      # timeout, so it is split into test_compare_pass_full_1..3.sh (tests/compare_pass_full.sh), each with
+      # a shard of its own, and the push plans 8 shards so the other suites keep 5.
       - name: Plan the shards
         id: shards
         env:
@@ -112,7 +113,7 @@ jobs:
           DESK_APP_ID: ${{ vars.DESK_APP_ID }}
           DESK_APP_BOT_ID: ${{ vars.DESK_APP_BOT_ID }}
         run: |
-          set -- --alone test_compare_pass.sh
+          set -- --alone 'test_compare_pass_full_1.sh test_compare_pass_full_2.sh test_compare_pass_full_3.sh' --shards 8
           [ "$EVENT" != pull_request ] || set -- --local-gate "$HEAD_SHA"
           node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output "$@"
       # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless a pull request
@@ -180,7 +181,7 @@ jobs:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
     runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
-    timeout-minutes: 40 # every full-scope job is held to 40 (tests/test_ci_shards.mjs); main's full test_compare_pass.sh replay alone takes about 27 minutes
+    timeout-minutes: 40 # every full-scope job is held to 40 (tests/test_ci_shards.mjs); main's same-tree pass replay, one of three parts a shard (tests/compare_pass_full.sh), takes about 12 minutes
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
