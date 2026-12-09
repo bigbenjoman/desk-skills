@@ -259,7 +259,9 @@ function runProbe({ dir, claude, env, login, timeoutMs, stampEnd = false }) {
 }
 
 // What one probe's output says: has the limit lifted?  `r` is how the call ended (spawnSync's status,
-// signal, error and stderr), or null for an answer read from the login's probe log.
+// signal, error and stderr), or null for an answer read from the login's probe log. A call that exited
+// with no answer names the first line of its stderr, claude's error (not a stack frame after it), as a
+// refused session start does (harvest.mjs startFailure), so the two compare (pass/env-outage.mjs outageOf).
 function probeAnswer(out, r, claude) {
   const u = usageLimit(out);
   const limit = u.last?.kind === 'limit' && !u.last.resumed ? { type: u.last.type, resetsAt: u.last.resetsAt } : null;
@@ -271,7 +273,7 @@ function probeAnswer(out, r, claude) {
     : limit ? 'rejected at the usage limit'
     : r == null ? 'its output holds no answer'
     : r.error ? r.error.message
-    : `${claude} exited ${r.status ?? r.signal} with no answer${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n').pop().slice(0, 200)}` : ''}`;
+    : `${claude} exited ${r.status ?? r.signal} with no answer${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n')[0].trim().slice(0, 200)}` : ''}`;
   return { ok: false, limit, refused, why };
 }
 
