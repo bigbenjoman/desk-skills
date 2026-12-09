@@ -1222,6 +1222,7 @@ import {
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
+import { limitModel } from './usage-limit.mjs';
 import {
   newestReading,
   paceAt,
@@ -7100,7 +7101,8 @@ if (!baseKeepsLock && !auditDue) borrowLock?.release();
 function saveUsage() {
   const was = queue().usage_hold;
   if (USAGE_HOLD) {
-    const rec = { since: was?.since ?? PASS_AT, type: USAGE_HOLD.type, resets_at: USAGE_HOLD.resetsAt, preflight: USAGE_HOLD.preflight ?? null,
+    const model = limitModel(USAGE_HOLD.type);
+    const rec = { since: was?.since ?? PASS_AT, type: USAGE_HOLD.type, ...(model ? { model } : {}), resets_at: USAGE_HOLD.resetsAt, preflight: USAGE_HOLD.preflight ?? null,
       paused: usageHolds.map((h) => h.key),
       ...(USAGE_HOLD.login && USAGE_HOLD.login.dir !== OWN_LOGIN.dir ? { login_dir: USAGE_HOLD.login.configDir } : {}) };
     q('set-batch', `usage_hold=${JSON.stringify(rec)}`);

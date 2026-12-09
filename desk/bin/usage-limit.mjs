@@ -23,7 +23,8 @@ function modelAnswered(line) {
 
 // -> { limits: [{ kind: 'limit', type, resetsAt, resumed }], unrecognised: [snippet],
 //      last: <the latest limit> | { kind: 'unrecognised' } | null }
-// `type` is the event's rateLimitType (`five_hour`, `seven_day`, …), or `unknown` where it names none.
+// `type` is the event's rateLimitType (`five_hour`, `seven_day`, …), or `unknown` where it names none,
+// with `model`, its model family (limitModel), on a model-scoped one.
 // `resetsAt` is epoch seconds, or null where the limit carries no reset time. A limit has `resumed`
 // once the model answered again after it. `last` is the latest usage-limit event of either kind, the
 // one that describes the worker now; `limits` lists every recognised one, so each resume can be
@@ -33,7 +34,8 @@ export function usageLimit(text) {
   const unrecognised = [];
   let last = null;
   const reached = (type, resetsAt) => {
-    last = { kind: 'limit', type: type || 'unknown', resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt : null, resumed: false };
+    const model = limitModel(type);
+    last = { kind: 'limit', type: type || 'unknown', ...(model ? { model } : {}), resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt : null, resumed: false };
     limits.push(last);
   };
   for (const line of String(text ?? '').split('\n')) {
@@ -87,6 +89,9 @@ export function apiRefusal(text) {
 // The limit's window by name ("weekly"), null when the type names none.
 const NAMES = { five_hour: '5-hour', seven_day: 'weekly' };
 export const limitWord = (type) => NAMES[type] ?? (type && type !== 'unknown' ? type.replace(/_/g, ' ') : null);
+// The model family a model-scoped limit names, read from its type alone, as the event carries no other
+// field for it: `seven_day_opus` is opus. Null for any other type, `seven_day_overage_included` included.
+export const limitModel = (type) => /^(?:five_hour|seven_day)_([a-z]+)$/.exec(type ?? '')?.[1] ?? null;
 // The limit by name, as the report and desk-q print it: "the weekly usage limit".
 export function limitName(type) {
   const n = limitWord(type);

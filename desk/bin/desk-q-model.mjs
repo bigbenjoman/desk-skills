@@ -3471,6 +3471,16 @@ function windowCell(x, k, now) {
   const off = x.login.rule === 'off';
   return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
+// Every other window a Claude reading keeps (a model's, the overage one, one desk has no name for),
+// after WORKERS, each under its own key and coloured as a window's cell is.
+function otherCells(x, now) {
+  if (x.reading?.at == null) return [];
+  const off = x.login.rule === 'off';
+  return Object.entries(x.reading.others ?? {}).flatMap(([k, w]) => {
+    const { reset, pct } = windowUse(w, now);
+    return [[`  ${k} `, GREY], [`${pct}%`, off ? GREY : pct >= 100 ? WARN : GOOD], ...(reset ? [] : [[` ${resetText(w.resetsAt * 1000, now)}`, off ? GREY : null]])];
+  });
+}
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;
@@ -3524,7 +3534,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const why = x.refused ? `◆ ${x.refused}` : no;
   const windows = why ? fitCell([[why, YOU]], U_WINDOWS)
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
-      ...fitCell([subWorkers(x.workers)], U_WORKERS)];
+      ...fitCell([subWorkers(x.workers)], U_WORKERS), ...otherCells(x, now)];
   const [m, mk] = modelRun(x);
   const segs = [['  ', null], ...fitCell([[x.n == null ? '' : String(x.n), null]], U_NO), ...fitCell([[cut(rowLabel(x), cols.name - 1), null]], cols.name),
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),

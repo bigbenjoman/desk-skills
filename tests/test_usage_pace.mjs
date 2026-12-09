@@ -104,6 +104,22 @@ log(B, 'B-1', [both(win(0.97, 4 * HOUR), win(0.54, 2 * DAY)), readFileSync(join(
 t('DS-409 AC1 unit: a recorded seven_day-only event leaves five_hour none', JSON.stringify([reading().five_hour, reading().seven_day, reading().none]), JSON.stringify([null, { utilization: 0.12, resetsAt: 1793901600 }, ['five_hour']]));
 log(B, 'B-1', [both(win(0.97, 4 * HOUR), win(0.54, 2 * DAY)), both(null, win(0.54, 5 * DAY))]);
 t('DS-409 and weekly pacing still reads its 7-day window', JSON.stringify(P.newestUsage({ dirs: P.stateDirs({ self: A, root }), now: real })), JSON.stringify(win(0.54, 5 * DAY)));
+// Every other window: the recorded overage one (tests/fixtures/usage-windows-overage.jsonl), with a
+// model's own window and a key desk has never seen added to it, as no event here has carried either.
+{
+  const [overage, plain] = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'usage-windows-overage.jsonl'), 'utf8').trim().split('\n');
+  const ev = JSON.parse(overage);
+  Object.assign(ev.rate_limit_info.unifiedWindows, { seven_day_opus: { utilization: 0.81, resetsAt: 1796637600, status: 'allowed' }, lunar_cycle: { utilization: 0.07, resetsAt: 1796637600, status: 'allowed' } });
+  log(B, 'B-1', [JSON.stringify(ev)]);
+  t('DS-1448 AC1 AC2 AC3 unit: a model window, the overage window and an unknown key are each kept under its own key',
+    JSON.stringify([reading().seven_day, reading().none, reading().others]),
+    JSON.stringify([{ utilization: 0.5, resetsAt: 1796637600 }, ['five_hour'], { seven_day_overage_included: { utilization: 0.5, resetsAt: 1796637600 }, seven_day_opus: { utilization: 0.81, resetsAt: 1796637600 }, lunar_cycle: { utilization: 0.07, resetsAt: 1796637600 } }]));
+  t('DS-1448 AC1 unit: and listed among the windows the event names', JSON.stringify(P.windowEvents(JSON.stringify(ev))[0].named), JSON.stringify(['seven_day', 'seven_day_overage_included', 'seven_day_opus', 'lunar_cycle']));
+  log(B, 'B-1', [overage, plain]);
+  t('DS-1448 a window the newest recorded event leaves out is not an older event\'s', JSON.stringify([reading().seven_day?.utilization, reading().others ?? null]), '[0.5,null]');
+  log(B, 'B-1', [both(win(0.2, 4 * HOUR), win(0.4, 2 * DAY))]);
+  t('DS-1448 AC6 unit: a reading of the two windows alone is the shape it always was', JSON.stringify(Object.keys(reading())), '["five_hour","seven_day","at","none"]');
+}
 // A log over the 1 MB tail: the tail's newest reading, and the whole log when the tail has none.
 const filler = Array(12000).fill(JSON.stringify({ type: 'user', pad: 'x'.repeat(100) }));
 log(A, 'A-1', [event(0.3, resetIn(real, 2 * DAY)), ...filler, event(0.45, resetIn(real, 2 * DAY)), ...filler.slice(0, 10)]);

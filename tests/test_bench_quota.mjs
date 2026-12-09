@@ -39,7 +39,7 @@ const fresh = now - 1000;
 mkdirSync(join(T, 'usage'), { recursive: true });
 const probed = (text) => { writeFileSync(loginProbeLog(join(T, 'usage')), text); return readLoginUsage({ login: null, dir: join(T, 'usage'), now }); };
 const atFresh = (r) => ({ ...r, at: r.at == null ? null : fresh });
-t('a reading is weekly use in percent', JSON.stringify(Q.claudeWeekly(atFresh(probed(event({ utilization: 0.43, resetsAt: reset }))), now)), JSON.stringify({ used: 43, resetsAt: reset, at: fresh }));
+t('a reading is weekly use in percent, with each window it holds', JSON.stringify(Q.claudeWeekly(atFresh(probed(event({ utilization: 0.43, resetsAt: reset }))), now)), JSON.stringify({ used: 43, resetsAt: reset, at: fresh, windows: { five_hour: 2, seven_day: 43 } }));
 t('the last event stands', Q.claudeWeekly(atFresh(probed(`${event({ utilization: 0.4, resetsAt: reset })}\n${event({ utilization: 0.5, resetsAt: reset })}`)), now).used, 50);
 t('no event is no reading, not zero', Q.claudeWeekly(probed('{"type":"result"}'), now).why, 'no weekly reading');
 t('a plan with no weekly window says so', Q.claudeWeekly(probed(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: reset } } } })), now).why, 'its plan logs no weekly window');
@@ -166,6 +166,30 @@ Q.endRun({ account: claudeAccount, settings, ledger: killLedger, env: probeEnv, 
 weeklyAt(75);
 const later = quotaRun('later');
 t('AC2 the killed run counts its 4 points to the next reading, not the 15 to now', `${later.why ?? 'runs'}: ${/the bench has used (\S+) of 10 points this week, weekly use 75%$/.exec(later.line)?.[1]}`, 'runs: 6');
+
+// DS-1448 AC4: the ledger logs every window of the readings before and after a run: the overage window as
+// recorded (tests/fixtures/usage-windows-overage.jsonl), with a model's own and a key desk has never seen
+// added to it, as no event here has carried either.
+{
+  const { readFileSync: readText } = await import('node:fs');
+  const rec = JSON.parse(readText(new URL('./fixtures/usage-windows-overage.jsonl', import.meta.url), 'utf8').split('\n')[0]);
+  const windowsAt = (pct) => {
+    const u = rec.rate_limit_info.unifiedWindows;
+    for (const w of Object.values(u)) w.resetsAt = reset;
+    u.seven_day.utilization = pct / 100;
+    Object.assign(u, { seven_day_opus: { utilization: 0.81, resetsAt: reset }, lunar_cycle: { utilization: 0.07, resetsAt: reset } });
+    stubClaude(`echo '${JSON.stringify(rec)}'\necho '{"type":"result","is_error":false,"result":"ok"}'`);
+  };
+  const winLedger = join(T, 'usage', 'windows.jsonl');
+  windowsAt(30);
+  const w1 = Q.startRun({ account: claudeAccount, settings, ledger: winLedger, env: probeEnv, id: 'w1' });
+  windowsAt(32);
+  Q.endRun({ account: claudeAccount, settings, ledger: winLedger, env: probeEnv, before: w1.before, entry: w1.entry, label: 'w1' });
+  const line = Q.readLedger(winLedger).find((e) => e.id === 'w1');
+  t('DS-1448 AC4 the run\'s line logs every window before and after', JSON.stringify([line?.windows_before, line?.windows_after]),
+    JSON.stringify([{ seven_day: 30, seven_day_overage_included: 50, seven_day_opus: 81, lunar_cycle: 7 }, { seven_day: 32, seven_day_overage_included: 50, seven_day_opus: 81, lunar_cycle: 7 }]));
+  t('DS-1448 AC4 and its points are still the weekly rise', line?.points, 2);
+}
 
 // OpenCode Go: no meter, so the bench's own allowance per model, from what each response reported,
 // against the model's monthly limit in the plan table. The response shape is recorded from Go.
