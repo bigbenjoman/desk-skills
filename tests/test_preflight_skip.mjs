@@ -394,7 +394,8 @@ say('reply', result(GOOD));
   t('DS-1441 AC1 both run on the worker\'s own login', logins(), [LOGIN, LOGIN]);
   t('DS-1441 AC1 the preflight lines say where each ran, and the start check proves the model', [/^\[preflight\] checks on haiku, the start check on opus$/m.test(r.out), /^ {2}MODEL +opus +ok$/m.test(r.out), /haiku-fallback/.test(r.out)], [true, true, false]);
   t('DS-1441 AC1 the cost line adds up both calls', /^\[preflight\] cost=0\.2 turns=6$/m.test(r.out), true);
-  t('DS-1441 a pass on Haiku is recorded under a fingerprint of its own', [existsSync(record), readFileSync(record, 'utf8') !== first], [true, true]);
+  t('DS-1441 a pass on Haiku is recorded', existsSync(record), true);
+  const haikuRecord = readFileSync(record, 'utf8');
   t('DS-1441 and a later start on the same inputs skips', ran(preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN })), SKIPPED);
   const recs = readdirSync(join(T, 'state', 'preflight')).filter((n) => n.endsWith('.inputs.json')).map((n) => JSON.parse(readFileSync(join(T, 'state', 'preflight', n), 'utf8')));
   t('DS-1441 the bench\'s record names the model the checks ran on', recs.some((x) => x.model === 'haiku'), true);
@@ -422,6 +423,7 @@ say('reply', result(GOOD));
   writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'b', concurrency: 1, tickets: { [KEY]: { key: KEY, state: 'triaged', levers: { set: ['preflight'], at: '2026-12-09T00:00:00Z' } } } }));
   r = haikuRun();
   t('DS-1441 a pin from when the lever had two arms runs as fingerprint: one call, on the worker\'s model, at low effort', [r.status, r.calls.length, /--model opus/.test(r.calls[0]), /--effort low/.test(r.calls[0])], [0, 1, true, true]);
+  t('DS-1441 a pass on Haiku is recorded under a fingerprint of its own: a fingerprint pass on the same inputs differs', [existsSync(record), readFileSync(record, 'utf8') !== haikuRecord], [true, true]);
   rmSync(QUEUE);
 }
 

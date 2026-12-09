@@ -416,6 +416,11 @@ $CHECKS"
       --effort "${CALL_EFFORT_ARGS[1]:-}" --tools "${TOOL_ARGS[1]:-}" --agent-names "$AGENT_NAMES" \
       --gate "tracker=$TRACKER" --gate "codex-review=$CODEX_PERM" --gate "jira=$HAVE_JIRA" --gate "codex=$HAVE_CODEX" \
       ${REC_ARGS[@]+"${REC_ARGS[@]}"} >/dev/null 2>&1 || echo "  note: the preflight call could not be recorded for the bench" >&2
+    parse_raw
+  }
+  # read_raw's lines for the last call: its cost, whether it met the usage limit, whether it could not
+  # sign in, its session id, then its reply.
+  parse_raw() {
     PARSED="$(read_raw)"
     PRE_COST="${PARSED%%$'\n'*}"; PARSED="${PARSED#*$'\n'}"
     # $(...) drops the trailing newlines, so with no session id and no reply the last lines run out.
@@ -423,6 +428,24 @@ $CHECKS"
     PRE_SIGNIN="${PARSED%%$'\n'*}"; case "$PARSED" in *$'\n'*) PARSED="${PARSED#*$'\n'}" ;; *) PARSED="" ;; esac
     PRE_SESSION="${PARSED%%$'\n'*}"; RESULT=""
     case "$PARSED" in *$'\n'*) RESULT="${PARSED#*$'\n'}" ;; esac  # an empty reply leaves no line after the session
+  }
+  # A call refused at the usage limit, or one the CLI could not sign in for, answered nothing: say so
+  # once, rather than a FAIL per check that reads as a broken sandbox, and refuse the start. pass.mjs
+  # holds the batch on the usage-limit line and fails nothing. $1 says what the sign-in failure means.
+  stop_if_refused() {
+    if [ "$PRE_LIMIT" = yes ]; then
+      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
+      [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
+      echo "[preflight] usage-limit: the account is at its usage limit ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
+    if [ "$PRE_SIGNIN" = yes ]; then
+      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
+      echo "  SIGNIN FAIL     (the CLI could not sign in, so $1; claude said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
   }
   # Two calls' "cost=<usd> turns=<n>" added up; either part unknown in one call is unknown in the sum.
   sum_cost() {
@@ -508,22 +531,7 @@ $CHECKS"
   while :; do
     preflight_call
     TOTAL_COST="$(if [ -n "$TOTAL_COST" ]; then sum_cost "$TOTAL_COST" "$PRE_COST"; else printf '%s' "$PRE_COST"; fi)"
-    # Refused at the usage limit, the call answered no check: say so once, rather than a FAIL per check
-    # that reads as a broken sandbox. pass.mjs holds the batch on this line and fails nothing.
-    if [ "$PRE_LIMIT" = yes ]; then
-      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
-      [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
-      echo "[preflight] usage-limit: the account is at its usage limit ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
-    # A call the CLI could not sign in for answered no check either: name the sign-in, in its own words.
-    if [ "$PRE_SIGNIN" = yes ]; then
-      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
-      echo "  SIGNIN FAIL     (the CLI could not sign in, so no check ran; claude said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
+    stop_if_refused "no check ran"
     WHY="$(no_run_reason)"
     run_checks
     # On Haiku, a session that refused or answered no check is no verdict: the checks run again, once,
@@ -545,25 +553,12 @@ $CHECKS"
     RAW=$(desk_timeout 120 claude -p "Reply with exactly one word: MODEL_OK" --setting-sources "" --strict-mcp-config \
       ${NO_TOOL_ARGS[@]+"${NO_TOOL_ARGS[@]}"} ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} ${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"} \
       --max-budget-usd 1 --output-format json 2>&1 < /dev/null | tr -d '\r') || true
-    PARSED="$(read_raw)"
-    START_COST="${PARSED%%$'\n'*}"; PARSED="${PARSED#*$'\n'}"
-    START_LIMIT="${PARSED%%$'\n'*}"; case "$PARSED" in *$'\n'*) PARSED="${PARSED#*$'\n'}" ;; *) PARSED="" ;; esac
-    START_SIGNIN="${PARSED%%$'\n'*}"; case "$PARSED" in *$'\n'*) PARSED="${PARSED#*$'\n'}" ;; *) PARSED="" ;; esac
-    START_REPLY=""; case "$PARSED" in *$'\n'*) START_REPLY="${PARSED#*$'\n'}" ;; esac
-    TOTAL_COST="$(sum_cost "$TOTAL_COST" "$START_COST")"
+    CHECKS_RESULT="$RESULT"  # the checks' reply, which the lines below still read
+    parse_raw
+    TOTAL_COST="$(sum_cost "$TOTAL_COST" "$PRE_COST")"
+    stop_if_refused "the worker cannot start"
+    START_REPLY="$RESULT"; RESULT="$CHECKS_RESULT"
     START_SAID="$(printf '%s' "$START_REPLY" | grep -m 1 . | cut -c1-200 || true)"
-    if [ "$START_LIMIT" = yes ]; then
-      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
-      echo "[preflight] usage-limit: the account is at its usage limit ($START_SAID)"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
-    if [ "$START_SIGNIN" = yes ]; then
-      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
-      echo "  SIGNIN FAIL     (the CLI could not sign in, so the worker cannot start; claude said: $START_SAID)"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
     if printf '%s\n' "$START_REPLY" | grep -q MODEL_OK; then START_LINE="$(printf '  %-6s %-8s ok' MODEL "${MODEL:-default}")"
     else
       START_LINE="  MODEL  FAIL     (the start check did not answer on ${MODEL:+--model $MODEL}${MODEL:-the session default}${MODEL:+ — config §3b Worker models names \"$MODEL\"}; the CLI said: $START_SAID)"

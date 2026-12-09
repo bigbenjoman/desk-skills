@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerModels, parseWorkerModels, parseWorkerLocation, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
-import { ALIAS, ROWS } from './config-schema.mjs';
+import { ALIAS, ROWS, legacyModelValue } from './config-schema.mjs';
 
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
 // The evaluation states in which a lever has been kept.
@@ -414,9 +414,11 @@ export const lever = (name, registry = REGISTRY) => registry[name] ?? null;
 export const isValued = (l) => Array.isArray(l?.values);
 // Whether a ticket's trial arm `arm` for registry lever `l` (undefined for a pair key) is its on arm:
 // `on`, or for a lever with more than two arms any of its values but the baseline; and its off arm:
-// `off`, or the baseline.
-export const armOn = (l, arm) => (isValued(l) ? arm !== l.baseline && l.values.includes(arm) : arm === 'on');
-export const armOff = (l, arm) => (isValued(l) ? arm === l.baseline : arm === 'off');
+// `off`, or the baseline. A pin or event from when a valued lever had two arms names `on` or `off`,
+// which read as config-schema.mjs `MODEL_LEGACY_ON` says.
+const valueOf = (l, arm) => legacyModelValue(l.name, arm);
+export const armOn = (l, arm) => (isValued(l) ? valueOf(l, arm) !== l.baseline && l.values.includes(valueOf(l, arm)) : arm === 'on');
+export const armOff = (l, arm) => (isValued(l) ? valueOf(l, arm) === l.baseline : arm === 'off');
 // The choices `levers decide` takes for a lever: off or trial, or a lever with more than two arms'
 // values or trial.
 export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);

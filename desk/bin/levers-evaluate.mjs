@@ -83,8 +83,6 @@ const OUTCOME_STATES = Object.freeze(['done', 'parked', 'failed']);
 // Park classes the parks guardrail does not count (the registry's `excludes`).
 const PARK_EXCLUDES = GUARDRAILS['fix-tries-parks'].excludes;
 
-// Where a repo's rows go: lever-registry.mjs names it, since admission reads it too (leverEvaluated).
-export { evalsFile };
 export const evidenceDir = (state) => join(state, 'levers-evidence');
 export const pooledFile = (root = autopilotRoot()) => join(leversDir(root), 'pooled-evals.jsonl');
 const snake = (k) => k.replace(/-/g, '_');
