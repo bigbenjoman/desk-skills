@@ -10,7 +10,7 @@
 import { readFileSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, basename, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { keyPrefixesIn, isSecret } from '../env-secrets.mjs';
+import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
 // Sessions kept in the file, newest last; an older one is read again only if its log is still there.
@@ -168,8 +168,9 @@ export function fileRead(name, input, cwd = null) {
 
 // Whether `file` is committed in its git repository holding the key that was read from it: a regular
 // file whose bytes now equal its blob at HEAD, a blob that holds each kind of key `prefixes` names, and
-// every base64 run of 16 or more characters in `output` (what the read printed: a key's body, a token's
-// tail) in that blob too. So a file whose key was swapped for another of the same kind, read, then put
+// in that blob too every word of `output` (what the read printed) that names a key (keyWordsIn: a
+// `glpat-` token whole, though `-` and `_` cut its body into short runs) and every base64 run of 16 or
+// more characters in it (a PEM key's body). So a file whose key was swapped for another of the same kind, read, then put
 // back is not taken for committed: only the key that was printed is. The path and its repo's config are the worker's, so
 // git only reads, and runs nothing that config could name: `cat-file blob` runs no filter or textconv,
 // fsmonitor and hooks are off, and no transport may start (GIT_ALLOW_PROTOCOL, which a repo's
@@ -188,7 +189,8 @@ export function committedFile(file, prefixes = [], output = '') {
     if (head.status !== 0 || !head.stdout?.length || !head.stdout.equals(readFileSync(file))) return false;
     const blob = head.stdout.toString('utf8');
     const held = keyPrefixesIn(blob);
-    return prefixes.every((p) => held.includes(p)) && (String(output).match(MATERIAL) ?? []).every((r) => blob.includes(r));
+    const material = [...keyWordsIn(output), ...(String(output).match(MATERIAL) ?? [])];
+    return prefixes.every((p) => held.includes(p)) && material.every((m) => blob.includes(m));
   } catch { return false; }
 }
 

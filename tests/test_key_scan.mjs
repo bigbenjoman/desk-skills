@@ -358,5 +358,26 @@ const all = scanSession({ stateDir: state, key: 'AA-77', session: 'rd5', log: ma
 t('DS-1431 AC3 25 committed files read are each found committed', [all?.sources?.length, all?.sources?.every((s) => s.committed),
   asks.at(-1)?.includes('committed in the repo, not leaked to the worker')], [25, true, true]);
 
+// Review of 3e25fd4, S1: a token whose body `-` and `_` cut into short runs (glpat-) is judged by the
+// token that was read too, not only its kind.
+const tok = (a, b) => `glpat-${a}_${b}-x1Y2`;
+const fixtureTok = tok('Ab3dEf7hIj', 'Kl9nOp2r');
+const leakedTok = tok('Zy8xWv6uTs', 'Rq4pOn1m');
+t('both tokens are named glpat- and hold no run of 16', [keyPrefixesIn(fixtureTok), keyPrefixesIn(leakedTok), /[A-Za-z0-9+/]{16,}/.test(leakedTok)],
+  [['glpat-'], ['glpat-'], false]);
+const tokFile = join(repo, 'gitlab.env.example');
+writeFileSync(tokFile, `GITLAB_TOKEN=${fixtureTok}\n`);
+g('add', 'gitlab.env.example');
+g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tok');
+t('DS-1431 AC3 a committed glpat- file read with a different token of that kind is not committed; with its own it is',
+  [committedFile(tokFile, ['glpat-'], `     1→GITLAB_TOKEN=${leakedTok}`), committedFile(tokFile, ['glpat-'], `     1→GITLAB_TOKEN=${fixtureTok}`)],
+  [false, true]);
+const tokLog = join(state, 'AA-78.log');
+writeFileSync(tokLog, toolUse('toolu_t', 'Read', { file_path: tokFile }) + resultOf('toolu_t', `     1→GITLAB_TOKEN=${leakedTok}`));
+scanSession({ stateDir: state, key: 'AA-78', session: 'rd6', log: tokLog, ask });
+t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
+  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
+    [leakedTok, fixtureTok, 'Zy8xWv6uTs'].some((x) => asks.at(-1)?.includes(x))], [true, false, false]);
+
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);

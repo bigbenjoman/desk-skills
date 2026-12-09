@@ -186,6 +186,11 @@ export function keyPrefixesIn(text) {
   }
   return [...out];
 }
+// The words of free text that keyPrefixesIn names a key by, whole: key material, for comparing what a
+// read printed with what a file holds (pass/key-scan.mjs committedFile). Never shown, logged or kept.
+export function keyWordsIn(text) {
+  return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
+}
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const pemOpen = (text) => PEM_PRIVATE.test(text) && !PEM_END.test(text);
