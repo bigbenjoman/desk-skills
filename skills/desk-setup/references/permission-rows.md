@@ -119,6 +119,7 @@ a row changes, say which of these applies.
 | `linked-issues.mjs` | `gh-close-linked-issue` (unset reads as `no`: the issue is named as ready to close) |
 | `issue-close.mjs` | `gh-issue-close` (unset reads as `no`: the issue is named as ready to close) |
 | `merged-branch.mjs` | `branch-delete` (`merged` or `yes` deletes a merged ticket's branches that hold nothing the base lacks; `ask` names each with its command; unset reads as `no`) |
+| `design-refs.mjs` (the pass's daily sweep, and `desk-cleanup`'s `cleanup --apply`) | `branch-delete` (a design ref whose tickets all finished over 14 days ago is deleted on origin by the pass only at `yes`, and by desk-cleanup's approved plan at `yes` or `ask`; otherwise it is left and said) |
 | `pass.mjs` | `autopilot-workers`, `pr-images`, `ci-rerun` (a draft's cancelled or timed-out runs), `batch-base-push` (unset is `ask`), `accept-review-gaps` (unset is `no`), `pr-close-superseded` (unset is `no`); through `maintenance.mjs`, `machine-reboot` (unset is `ask`); through `desk-findings.mjs`, `desk-file-findings` |
 | `desk-findings.mjs` (from the pass and the supervisor's idle tick) | `desk-file-findings` (unset reads as `no`: findings are logged, nothing is filed) |
 | `triage.sh` | `autopilot-workers` (`yes` or `ask`: triage is read-only and foreground) |
