@@ -1214,6 +1214,7 @@ import {
 import { logTaken } from './standing.mjs';
 import {
   deskSteps,
+  logHostPark,
   relabelCall,
   relabelUndone,
   stepLabel,
@@ -2290,15 +2291,19 @@ function clearsWhenOf(t, log, question) {
 // A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
 // with the one it had, after logging the relabel as a decision the digest lists with undo. Null for a
 // hold, a park that names none, or one whose relabel the person undid before. The decision has no
-// run, so an undo holds for that step whichever session parks on it next.
-function stepLabelOf(t, question) {
+// run, so an undo holds for that step whichever session parks on it next; the park itself, at `parkedAt`
+// (ms), is a line of its own, which the Phase 2 gate counts (phase2-metrics.mjs).
+function stepLabelOf(t, question, parkedAt) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
   const label = stepLabel(question, deskSteps(E.configValues));
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
-  if (!DRY) appendDecisions([entry], STATE);
+  if (!DRY) {
+    appendDecisions([entry], STATE);
+    if (label.kind === 'host') logHostPark(STATE, { at: parkedAt, ticket: t.key, session: t.session_id, id: entry.id });
+  }
   report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step. The digest lists it; reply undo there to put it back`);
   return { ...label, was, id: entry.id };
 }
@@ -2737,7 +2742,7 @@ const ADVANCE_HANDLERS = {
   'live-read': (a, s) => liveReadOf(s.t, a.question),
   'host-action': (a, s) => hostActionOf(s.t, a.question),
   'clears-when': (a, s) => clearsWhenOf(s.t, s.log.path, a.question),
-  'step-label': (a, s) => stepLabelOf(s.t, a.question),
+  'step-label': (a, s) => stepLabelOf(s.t, a.question, s.log.mtimeMs),
   register: (a, s) => againstRegister(s.t, a.question, s.log.path, a.cond),
   recommends: (a, s) => recommendsOf(s.t, a.question, s.log.path),
   'ask-gate': (a, s) => shadowAskGate(s.t, a.question, s.log.path, a.recommends),

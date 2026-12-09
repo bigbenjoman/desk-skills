@@ -1,14 +1,17 @@
 // suite: phase 2 exit metrics (gate 2 to 3 decided from key exposures, promotion owners, standing lock wait, unledgered paid calls, host parks and hand merges)
 // layer: L1
-// covers: desk/bin/phase2-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/pass/key-scan.mjs
+// covers: desk/bin/phase2-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/pass/key-scan.mjs, desk/bin/step-label.mjs
 // phase2-metrics.mjs over fixture records: each criterion's pass and fail (and too few where it divides),
 // a key exposure failing the gate whatever the rest say, the records read from a repo's state folders,
 // queues, host action log, spend ledger and merge log; then the Gate 2 to 3 row and phase-gate.mjs
 // deciding it with a stubbed Jira.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import * as M from '../desk/bin/phase2-metrics.mjs';
 import * as P from '../desk/bin/phase-gate.mjs';
+import { scanSession } from '../desk/bin/pass/key-scan.mjs';
+import { logHostPark } from '../desk/bin/step-label.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -71,6 +74,11 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const outside = recs({ exposures: 1 });
   outside.exposures[0].at = WIN.to + DAY;
   t('a key exposure after the window is not in it', M.judge({ slug: 'o__r', baseline: M.figuresOf(outside, BASE), current: M.figuresOf(outside, WIN) }).verdict, 'pass');
+  const both = recs();
+  both.exposures = [WIN.from - DAY, WIN.from + DAY, WIN.from + 2 * DAY].map((ms) => ({ at: ms, session: 's0', key: 'K-0' }));
+  const jb = M.judge({ slug: 'o__r', baseline: M.figuresOf(both, BASE), current: M.figuresOf(both, WIN) });
+  t('AC4: a session exposed before the window and again inside it fails the gate, counted once', [jb.verdict, jb.checks[0].text],
+    ['fail', 'key exposures in worker sessions: 1 (s0 (K-0))']);
 }
 
 // ---- reading the records -------------------------------------------------------------------------------
@@ -79,7 +87,7 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const state = join(root, 'state'), batch = join(root, 'batch'), queues = join(root, 'queues');
   for (const d of [state, batch, queues, join(state, 'host-actions')]) mkdirSync(d, { recursive: true });
   writeFileSync(join(state, 'key-exposures.jsonl'), jsonl([
-    { at: iso(WIN.from + 1000), key: 'K-1', session: 'sa', prefixes: ['sk-'], committed: false },
+    { at: iso(WIN.from + 1000), key: 'K-1', session: 'sa', prefixes: ['sk-'], committed: false, times: [iso(WIN.from - DAY), iso(WIN.from + 500)], ask: 1 },
     { at: iso(WIN.from + 2000), key: 'K-2', session: 'sb', prefixes: ['private key'], committed: true }]));
   writeFileSync(join(batch, 'key-exposures.jsonl'), jsonl([{ at: iso(WIN.from + 5000), key: 'K-1', session: 'sa', prefixes: ['ghp_'], committed: false }]));
   writeFileSync(join(state, 'asks.json'), JSON.stringify({ next: 4, asks: [
@@ -89,7 +97,12 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     { id: 5, kind: 'security', at: iso(WIN.from), text: 'Security: worker session sd (K-4) read a key committed in the repo, starting "private key".' }] }));
   const queue = (name, promotion) => { const f = join(queues, `${name}.json`); writeFileSync(f, JSON.stringify({ tickets: {}, promotion })); return { name, queue: f, state }; };
   const batches = [queue(null, null), queue('E-1', { pr: 7, owner: { pr: 7, owner: 'driver' } }), queue('E-2', { pr: 8, owner: { pr: 6 } }),
-    queue('E-3', { pr: 9, merged_at: iso(WIN.from) }), { name: 'E-4', queue: join(queues, 'none.json'), state }];
+    queue('E-3', { pr: 9, merged_at: iso(WIN.from) }), { name: 'E-4', queue: join(queues, 'none.json'), state },
+    queue('E-5', { pr: 20, owner: null }), queue('E-6', { pr: 21, owner: null }), queue('E-7', { pr: 22 })];
+  // GitHub's promotion PRs: #20 closed, #21 merged with no pass having recorded it, #22 opened a minute ago.
+  const NOW = WIN.to;
+  const onGitHub = { 7: 'OPEN', 8: 'OPEN', 20: 'CLOSED', 21: 'MERGED', 22: 'OPEN' };
+  const view = (pr) => (onGitHub[pr] ? { state: onGitHub[pr], createdAt: iso(pr === 22 ? NOW - 60_000 : WIN.from) } : null);
   writeFileSync(join(state, 'host-actions', 'host-actions.jsonl'), jsonl([
     { at: iso(WIN.from), key: 'P-1', handler: 'gateway-broker', capability: 'capped-call', outcome: 'ran', reservation: 'sp-1' },
     { at: iso(WIN.from), key: 'P-2', handler: 'gateway-broker', capability: 'capped-call', outcome: 'failed', reservation: 'sp-gone' },
@@ -101,6 +114,10 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   writeFileSync(join(state, 'decisions.jsonl'), jsonl([relabel('h1', 'H-1'), relabel('h2', 'H-2'), { override_of: 'h2', chose: 'undo' },
     relabel('h3', 'H-3', { source: 'worker' }), { id: 'x', at: iso(WIN.from), source: 'reconcile', ticket: 'T-1', chose: 'release' }]));
   writeFileSync(join(batch, 'decisions.jsonl'), jsonl([relabel('h1', 'H-1'), relabel('h4', 'H-4')]));
+  // H-4 parked on one step before the window and twice inside it, the last harvested twice; H-2's was undone.
+  const park = (ms, id, ticket) => logHostPark(batch, { at: ms, ticket, session: 's', id });
+  for (const ms of [WIN.from - DAY, WIN.from + DAY, WIN.from + 2 * DAY, WIN.from + 2 * DAY]) park(ms, 'h4', 'H-4');
+  park(WIN.from, 'h2', 'H-2');
   const mergeLog = [
     { event: 'merged', repo: 'o/r', pr: 1, by: 'merge-driver o__r', ticket: 'D-1', at: iso(WIN.from) },
     { event: 'merged', repo: 'o/r', pr: 2, by: 'session abc', at: iso(WIN.from) },
@@ -109,18 +126,63 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     { event: 'claim', repo: 'o/r', pr: 4, by: 'session abc', ticket: 'D-4', at: iso(WIN.from) },
     { event: 'merged', repo: 'o/other', pr: 5, by: 'session abc', ticket: 'D-5', at: iso(WIN.from) },
     { event: 'merged', repo: 'o/r', pr: 6, by: 'merge-driver o__r base=feat/x', ticket: 'D-6', at: iso(WIN.from) }];
-  const tickets = [{ key: 'D-2', result: { pr: 2 } }];
-  const r = M.gather({ slug: 'o__r', gh: 'o/r', states: [state, batch, state], repoState: state, batches, tickets }, { waits: [], mergeLog, ledger });
-  t('key exposures: each session once at its first record, from the exposure log and the security asks, open or answered; committed ones and other security asks left out',
-    r.exposures.map((e) => [e.session, e.key, iso(e.at)]).sort(), [['sa', 'K-1', iso(WIN.from + 1000)], ['sc', 'K-3', iso(WIN.from + 4000)]]);
-  t('promotions: each live batch\'s open promotion PR, owned only by an owner record for that PR; a merged one or an unread queue left out',
-    r.promotions, [{ batch: 'E-1', pr: 7, owned: true }, { batch: 'E-2', pr: 8, owned: false }]);
+  const tickets = [{ key: 'D-2', result: { pr: 2 } },
+    // Done on another repo's #3: this repo's #3 is not a desk PR.
+    { key: 'D-3', result: { pr: 3 }, pr_status: { pr: 3, state: 'MERGED', url: 'https://github.com/o/other/pull/3', merged_at: iso(WIN.from) } },
+    // Merged in GitHub's UI, or by its auto-merge, with no merge log row.
+    { key: 'D-7', result: { pr: 7 }, merged_at: iso(WIN.from), merge: { by: 'github-automerge', pr: 7, at: iso(WIN.from) } },
+    // Merged by hand, then reworked and merged by hand again.
+    { key: 'D-8', result: { pr: 9 }, merged_pr: 8, merged_at: iso(WIN.from), merge: { by: null, pr: 9, at: iso(WIN.from + DAY) } },
+    { key: 'D-10', result: { pr: 10 }, pr_status: { pr: 10, state: 'OPEN', url: 'https://github.com/o/r/pull/10' } }];
+  const repo = { slug: 'o__r', gh: 'o/r', states: [state, batch, state], repoState: state, batches, tickets };
+  const r = M.gather(repo, { waits: [], mergeLog, ledger, view, now: NOW });
+  t('key exposures: each time a key showed, from the exposure log, and the security asks no row names, open or answered; committed ones and other security asks left out',
+    r.exposures.map((e) => [e.session, e.key, iso(e.at)]).sort(),
+    [['sa', 'K-1', iso(WIN.from - DAY)], ['sa', 'K-1', iso(WIN.from + 500)], ['sa', 'K-1', iso(WIN.from + 5000)], ['sc', 'K-3', iso(WIN.from + 4000)]]);
+  t('and a window counts each of its sessions once', M.figuresOf(r, WIN).exposures, { n: 2, sessions: ['sa (K-1)', 'sc (K-3)'] });
+  t('promotions: each live batch\'s promotion PR GitHub shows open, owned only by an owner record for that PR; one closed, merged or in an unread queue left out',
+    r.promotions, [{ batch: 'E-1', pr: 7, owned: true, fresh: false }, { batch: 'E-2', pr: 8, owned: false, fresh: false }, { batch: 'E-7', pr: 22, owned: false, fresh: true }]);
+  t('promotions: one just opened is not yet unowned', M.figuresOf(r, WIN).promotions, { open: 3, unowned: ['#8 (E-2)'] });
+  let unread = '';
+  try { M.gather(repo, { waits: [], mergeLog, ledger, view: () => null, now: NOW }); } catch (e) { unread = e.message; }
+  t('promotions: one GitHub does not give stops the read, naming it', /^promotion PR #7 could not be read/.test(unread), true);
   t('paid calls: capped calls that ran or failed, ledgered only where their reservation is a reserve row',
     r.paid.map((p) => [p.key, p.ledgered]), [['P-1', true], ['P-2', false], ['P-3', false]]);
-  t('host parks: the pass\'s host relabels, each once across state folders, less one the person undid',
-    r.hostParks.map((p) => p.ticket).sort(), ['H-1', 'H-4']);
-  t('hand merges: the repo\'s desk PR merges (naming a ticket, or a queue ticket\'s PR), each PR once, the driver\'s from any of its bases',
-    r.merges.map((m) => [m.pr, m.driver]), [[1, true], [2, false], [6, true]]);
+  t('host parks: every park the pass relabelled host, a step parked on again included, less a step the person undid; a relabel with no park row is one',
+    r.hostParks.map((p) => [p.ticket, iso(p.at)]).sort(),
+    [['H-1', iso(WIN.from)], ['H-4', iso(WIN.from - DAY)], ['H-4', iso(WIN.from + DAY)], ['H-4', iso(WIN.from + 2 * DAY)]]);
+  t('host parks: the window counts those parked inside it', M.figuresOf(r, WIN).hostParks.n, 3);
+  t('hand merges: the repo\'s desk PR merges (naming a ticket, or a queue ticket\'s PR), each PR once, the driver\'s from any of its bases, then those only a queue ticket records; another repo\'s PR of the same number left out',
+    r.merges.map((m) => [m.pr, m.driver]), [[1, true], [2, false], [6, true], [7, false], [9, false], [8, false]]);
+}
+
+// ---- worker logs no pass has scanned --------------------------------------------------------------------
+{
+  const state = scratch('phase2-');
+  mkdirSync(join(state, 'logs'));
+  // A fake key, built so no key-shaped literal sits in this file.
+  const KEY = `sk-${['Q7', 'w2', 'E9', 'r4', 'T1', 'y6', 'U3', 'i8', 'O5', 'p0', 'A2', 's7'].join('')}`;
+  const said = (session, ms, text) => `${JSON.stringify({ type: 'assistant', session_id: session, timestamp: iso(ms), message: { content: [{ type: 'text', text }] } })}\n`;
+  const log = (name, text, ms = WIN.to) => { const f = join(state, 'logs', name); writeFileSync(f, name.endsWith('.gz') ? gzipSync(text) : text); utimesSync(f, ms / 1000, ms / 1000); return f; };
+  const scan = (key, session, path) => scanSession({ stateDir: state, key, session, log: path, ask: () => ({ id: 9 }), now: WIN.to + DAY });
+  const exposures = () => M.gather({ slug: 'o__r', gh: 'o/r', states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since: WIN.from }).exposures
+    .map((e) => [e.session, e.key, iso(e.at)]);
+  const live = log('L-1.log', said('live', WIN.to - 2000, KEY) + said('live', WIN.to + 1000, 'carrying on'));
+  log('L-2.log.round1.gz', said('moved', WIN.from + 1000, KEY));
+  log('L-3.log', said('old', WIN.from - DAY, KEY), WIN.from - DAY);
+  log('L-4.log', said('clean', WIN.from + 1000, 'no keys'));
+  log('base-gate.log', `${KEY}\n`);
+  const want = [['live', 'L-1', iso(WIN.to - 2000)], ['moved', 'L-2', iso(WIN.from + 1000)]];
+  t('key exposures: a key in a live worker\'s log, or a round moved aside, counts before any pass scans it; a log last written before the window, or no session\'s, is not read', exposures().sort(), want);
+  scan('L-1', 'live', live);
+  t('and once scanned after the window it keeps the time the key showed, counted from its row alone', exposures().sort(), want);
+  appendFileSync(live, said('live', WIN.to + 5000, KEY));
+  t('a key in lines written since the scan is read too', exposures().filter(([s]) => s === 'live').map((e) => e[2]), [iso(WIN.to - 2000), iso(WIN.to + 5000)]);
+  log('L-5.log.round1.gz', '');
+  writeFileSync(join(state, 'logs', 'L-5.log.round1.gz'), 'not gzip');
+  let why = '';
+  try { exposures(); } catch (e) { why = e.message; }
+  t('a log that cannot be read stops the read, naming it', /^worker log L-5\.log\.round1\.gz could not be read/.test(why), true);
 }
 
 // ---- the Gate 2 to 3 row, and AC2 and AC3 ---------------------------------------------------------------
@@ -137,23 +199,28 @@ t('the Gate 2 to 3 row reads the Phase 2 exit metrics over 14 days, admits Phase
   const jira = { get: () => ({ labels: [], text: 'h2. Verification\n* Unit: x' }), label: (key, op) => calls.push(`${op} ${key}`) };
   const asked = [];
   const ask = (g, rec) => { asked.push(rec.verdict); return { id: 1 }; };
+  // Two ticks: the first finds the window over, the second decides.
+  const step = (o) => { P.stepGate({ ...o, read: () => { throw new Error('read too soon'); } }); return P.stepGate(o); };
   const pass = scratch('phase2-');
-  P.stepGate({ gate, state: pass, mode: 'on', times, read: read(), jira, now: WIN.to, ask });
+  const first = { gate, state: pass, mode: 'on', times, read: read(), jira, now: WIN.to, ask };
+  t('the first tick past the window decides nothing, so that tick\'s passes record the window\'s last merges and parks',
+    [P.stepGate(first).map((l) => /its window ended .*decided next tick/.test(l)), P.readRec(pass, '2-3').verdict ?? null, calls], [[true], null, []]);
+  P.stepGate(first);
   const rec = P.readRec(pass, '2-3');
   t('AC2: every criterion met labels the Phase 3 admit list less its decision-blocked tickets, and no gate ticket after it',
     [rec.verdict, calls, rec.decision_blocked.map((b) => b.key)], ['pass', ['add DS-1165', 'add DS-1167', 'add DS-1169', 'add DS-1170'], ['DS-1164', 'DS-1166', 'DS-1168']]);
   const fail = scratch('phase2-');
   calls.length = 0;
-  P.stepGate({ gate, state: fail, mode: 'on', times, read: read({ unledgered: 1 }), jira, now: WIN.to, ask });
+  step({ gate, state: fail, mode: 'on', times, read: read({ unledgered: 1 }), jira, now: WIN.to, ask });
   const r2 = P.readRec(fail, '2-3');
   t('AC3: a missed criterion records a fail, writes the re-plan report and raises one needs-you item, labelling nothing',
     [r2.verdict, existsSync(P.reportPath(fail, '2-3')), asked, calls], ['fail', true, ['fail'], []]);
   const exposed = scratch('phase2-');
-  const lines = P.stepGate({ gate, state: exposed, mode: 'on', times, read: read({ exposures: 1, merges: 0 }), jira, now: WIN.to, ask });
+  const lines = step({ gate, state: exposed, mode: 'on', times, read: read({ exposures: 1, merges: 0 }), jira, now: WIN.to, ask });
   t('AC4: a key exposure is decided a fail at once, not extended as too few to judge',
     [P.readRec(exposed, '2-3').verdict, P.readRec(exposed, '2-3').extended ?? null, /^gate 2-3: FAIL/.test(lines[0]), calls], ['fail', null, true, []]);
   const few = scratch('phase2-');
-  const extended = P.stepGate({ gate, state: few, mode: 'on', times, read: read({ merges: 0 }), jira, now: WIN.to, ask });
+  const extended = step({ gate, state: few, mode: 'on', times, read: read({ merges: 0 }), jira, now: WIN.to, ask });
   t('too few to judge extends the window once, as for the earlier gates', [P.readRec(few, '2-3').verdict ?? null, /extended once by 14 days/.test(extended[0])], [null, true]);
 }
 

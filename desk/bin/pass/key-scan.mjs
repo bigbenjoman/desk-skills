@@ -7,18 +7,21 @@
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
-import { appendFileSync, readFileSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { appendFileSync, readFileSync, readdirSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, basename, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
 import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
-// Sessions kept in the file, newest last; an older one is read again only if its log is still there.
-const KEPT = 500;
+// Sessions kept in the file, newest last; an older one is read again only if its log is still there. More
+// than run in a phase gate's window and its extension, so unscanned() reads few logs a pass already has.
+const KEPT = 5000;
 
 export const keyScanPath = (stateDir) => join(stateDir, 'key-scan.json');
-// One line per ask, { at, key, session, prefixes, committed }, kept for good: key-scan.json keeps only
-// what each session was read up to, and an answered ask leaves asks.json in time.
+// One line per ask, { at, key, session, prefixes, committed, times, ask }, kept for good: key-scan.json
+// keeps only what each session was read up to, and an answered ask leaves asks.json in time. `at` is when
+// the log was scanned, `times` when each key showed in it (readKeys), and `ask` the security ask's id.
 export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 
 // Every string in stream-json text: each line parsed, so an escape (`\n`) never joins a key to the word
@@ -86,18 +89,22 @@ export function callLabel(name, input) {
 // A file read's output that held a key (a Read call, or a Bash command that prints one file: fileRead)
 // also carries each file read under that source, the prefixes its output held and that output itself
 // (`files`: [{ file, prefixes, output }]), for committedFile. `output` holds key material: it is for
-// committedFile's comparison only, and scanSession keeps none of it.
+// committedFile's comparison only, and scanSession keeps none of it. `times` are the timestamps of the
+// lines that held the source's keys, a line with none taking the one before it; left out where the text
+// had no timestamp by then.
 export function transcriptSources(text) {
   const calls = new Map();
   const reads = new Map();
   const files = new Map();
   const found = new Map();
-  let cwd = null;
+  const times = new Map();
+  let cwd = null, at = null;
   const note = (source, strings) => {
     const prefixes = [...new Set(strings.flatMap(keyPrefixesIn))];
     if (!prefixes.length) return prefixes;
     const was = found.get(source) ?? [];
     found.set(source, [...new Set([...was, ...prefixes])]);
+    if (at) times.set(source, (times.get(source) ?? new Set()).add(at));
     return prefixes;
   };
   const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
@@ -105,6 +112,8 @@ export function transcriptSources(text) {
     if (!line.trim()) continue;
     let o;
     try { o = JSON.parse(line); } catch { note('a log line that is not JSON', [line]); continue; }
+    const stamped = o?.timestamp ?? o?.written_at;
+    if (Number.isFinite(Date.parse(stamped))) at = stamped;
     if (o?.type === 'system' && typeof o.cwd === 'string') cwd = o.cwd;
     const content = Array.isArray(o?.message?.content) ? o.message.content : [];
     for (const c of content) {
@@ -138,6 +147,7 @@ export function transcriptSources(text) {
     note(results.length === 1 ? `the output of ${callOf(results[0].tool_use_id)}` : `a ${o.type || 'log'} line`, strings(rest));
   }
   return [...found].map(([source, prefixes]) => ({ prefixes, source,
+    ...(times.has(source) ? { times: [...times.get(source)] } : {}),
     ...(files.has(source) ? { files: [...files.get(source)].map(([file, f]) => ({ file, ...f })) } : {}) }));
 }
 
@@ -224,38 +234,82 @@ function readFrom(path, from) {
   } finally { closeSync(fd); }
 }
 
+// The keys stream-json `text` holds: { prefixes, sources, committed, times }. A source is committed only
+// when every file read under it is, each holding the keys it printed, and `committed` is every source so.
+// `times` (ISO) are when the keys showed, those of the sources not committed where any is not; a key with
+// no timestamp by its line takes the text's first, else `fallback` (ms).
+function readKeys(text, fallback) {
+  const prefixes = transcriptKeys(text);
+  if (!prefixes.length) return { prefixes, sources: [], committed: false, times: [] };
+  // Every file read is checked, each read of it once.
+  const checked = new Map();
+  const isCommitted = ({ file, prefixes: ps, output }) => {
+    const id = JSON.stringify([file, ps, output]);
+    if (!checked.has(id)) checked.set(id, committedFile(file, ps, output));
+    return checked.get(id);
+  };
+  const read = transcriptSources(text)
+    .map(({ files, ...s }) => (files?.length && files.every(isCommitted) ? { ...s, committed: true } : s));
+  const committed = read.length > 0 && read.every((s) => s.committed);
+  const first = Date.parse(/"timestamp":"([^"]+)"/.exec(text)?.[1]);
+  const start = new Date(Number.isFinite(first) ? first : fallback).toISOString();
+  const times = [...new Set(read.filter((s) => committed || !s.committed).flatMap((s) => s.times ?? [start]))].sort();
+  return { prefixes, sources: read.map(({ times: _, ...s }) => s), committed, times: times.length ? times : [start] };
+}
+
+const readSeen = (stateDir) => { try { return JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { return {}; /* none yet */ } };
+// Where a log of `size` bytes is read from, `was` bytes of it read before: one shorter than that is a new
+// round's, read from its start.
+const resumeAt = (was, size) => (was <= size ? was : 0);
+
+// The keys in the worker logs under `stateDir` written to since `since` (ms) that no pass has scanned yet:
+// a live worker's, one that exited after the last pass, or a round moved aside unread (desk-env.mjs
+// rotateRound: `<KEY>.log.round<n>`, gzipped). -> [{ key, session, committed, times }]. Reads only: the
+// pass still scans and asks. Throws naming a log that cannot be read, since a key in it would be missed.
+const LOG = /^(.+)\.log(?:\.round\d+(?:\.gz)?)?$/;
+export function unscanned(stateDir, since = 0) {
+  const dir = join(stateDir, 'logs');
+  let names;
+  try { names = readdirSync(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const seen = readSeen(stateDir);
+  return names.flatMap((name) => {
+    const key = LOG.exec(name)?.[1];
+    if (!key) return [];
+    let buf, mtimeMs;
+    try {
+      ({ mtimeMs } = statSync(join(dir, name)));
+      if (mtimeMs < since) return [];
+      buf = readFileSync(join(dir, name));
+      if (name.endsWith('.gz')) buf = gunzipSync(buf);
+    } catch (e) { throw new Error(`worker log ${name} could not be read for keys (${e.message})`); }
+    // A worker session's lines carry its id; a log with none is no worker session's.
+    const session = /"session_id":"([^"]+)"/.exec(buf.toString('utf8'))?.[1];
+    const was = Number(seen[session]?.bytes) || 0;
+    if (!session || was === buf.length) return [];
+    const { prefixes, committed, times } = readKeys(buf.subarray(resumeAt(was, buf.length)).toString('utf8'), mtimeMs);
+    return prefixes.length ? [{ key, session, committed, times }] : [];
+  });
+}
+
 // Reads session `session`'s log `log` past where it was last read, and asks once (`ask(text)`) where
 // it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
 // and is read again next time. The ask goes before what was read is saved, so an ask that throws leaves
 // the log to be read again rather than lost.
 export function scanSession({ stateDir, key, session, log, ask, now = Date.now() }) {
   if (!session || !log) return null;
-  let seen = {};
-  try { seen = JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { /* none yet */ }
-  let read;
+  const seen = readSeen(stateDir);
+  let read, mtimeMs;
   try {
-    // A log shorter than what was read is a new round's: it is read from its start.
-    const was = Number(seen[session]?.bytes) || 0;
-    const { size } = statSync(log);
-    read = readFrom(log, was <= size ? was : 0);
+    let size;
+    ({ size, mtimeMs } = statSync(log));
+    read = readFrom(log, resumeAt(Number(seen[session]?.bytes) || 0, size));
   } catch { return null; }
   if (read.size === Number(seen[session]?.bytes)) return null;
-  const prefixes = transcriptKeys(read.text);
-  // A source is committed only when every file read under it is, each holding the keys it printed. Every
-  // file read is checked, each read of it once.
-  const checked = new Map();
-  const committed = ({ file, prefixes: ps, output }) => {
-    const id = JSON.stringify([file, ps, output]);
-    if (!checked.has(id)) checked.set(id, committedFile(file, ps, output));
-    return checked.get(id);
-  };
-  const sources = (prefixes.length ? transcriptSources(read.text) : [])
-    .map(({ files, ...s }) => (files?.length && files.every(committed) ? { ...s, committed: true } : s));
+  const { prefixes, sources, committed, times } = readKeys(read.text, mtimeMs);
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) {
-    ask(text);
-    const committed = sources.length > 0 && sources.every((s) => s.committed);
-    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, prefixes, committed })}\n`);
+    const asked = ask(text);
+    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, prefixes, committed, times, ...(asked?.id != null ? { ask: asked.id } : {}) })}\n`);
   }
   delete seen[session];
   seen[session] = { key, bytes: read.size, ...(prefixes.length ? { prefixes } : {}) };

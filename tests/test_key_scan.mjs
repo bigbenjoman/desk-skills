@@ -66,6 +66,13 @@ t('an ask that throws leaves the log to be read again, so the next pass still as
   t('each ask is one exposure line with its time, ticket, session and prefixes, kept after a later read of the session',
     rows.map((r) => [r.key, r.session, r.prefixes, r.committed, Number.isFinite(Date.parse(r.at))]),
     [['AA-60', '933cbb5a', ['sk-', 'xoxb-'], false, true], ['AA-60', '933cbb5a', ['ghp_'], false, true], ['AA-63', 'flaky1', ['sk-'], false, true]]);
+  const timed = join(state, 'AA-65.log');
+  const stamp = (h, o) => line({ ...JSON.parse(o), timestamp: `2026-12-01T${h}:00:00.000Z` });
+  writeFileSync(timed, stamp('08', assistant('Starting.')) + stamp('09', toolResult(GATEWAY)) + toolResult(GATEWAY) + stamp('10', assistant('No key here.')) + stamp('11', assistant(SLACK)));
+  scanSession({ stateDir: state, key: 'AA-65', session: 'timed1', log: timed, ask: () => ({ id: 12 }) });
+  const row = JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1));
+  t('an exposure line keeps when each key showed, a line with no time taking the one before it, and its ask\'s id',
+    [row.times, row.ask], [['2026-12-01T09:00:00.000Z', '2026-12-01T11:00:00.000Z'], 12]);
   t('nor does the exposure line keep more of a key than its prefix', readFileSync(exposureLog(state), 'utf8').includes(body.slice(0, 6)), false);
 }
 
