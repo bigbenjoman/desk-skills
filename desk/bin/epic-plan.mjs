@@ -266,15 +266,23 @@ const priorityField = () => {
 const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(String(text ?? ''));
 
 // Whether the person's `edit` plainly asks for `value`, a §4 Priorities only you set value, so that it
-// is their approval of it: it names `value`, names no other of the field's `values`, and holds no
-// negation anywhere ("do not set it to P0", "P1, not P0", "anything but P0"). Read strictly on purpose:
-// an edit this refuses only means the value is taken out and the person asked for it again, while one it
-// wrongly took would file a priority only they set that they never gave.
+// is their approval of it. It fails closed: a wording it does not recognise approves nothing, since an
+// edit this refuses only means the value is taken out and the person asked for it again, while one it
+// wrongly took would file a priority only they set that they never gave. So the edit must:
+// - assign `value` outright: the whole edit is the value, or the value follows "to", "=" or ":"
+//   ("set the spine to P0", "Launch Priority: P0"), so "from P0 to P2" or "keep P0 off" approve nothing;
+// - name no other of the field's `values` ("P1 or P0") and hold no negation ("do not set it to P0");
+// - and `values` must be known (Jira's list, else §4 Priority's names): with none, another value the
+//   edit names cannot be seen, so nothing is approved.
 const NEGATION = /\b(?:not|no|never|none|nor|neither|without|except|excluding|avoid|instead|rather|unless|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't)\b|n't\b|n['’]t\b/i;
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const asksFor = (edit, value, values = []) => {
-  const text = String(edit ?? '');
-  return holdsWord(text, value) && !NEGATION.test(text)
-    && !values.some((v) => v.toLowerCase() !== String(value).toLowerCase() && holdsWord(text, v));
+  const text = String(edit ?? '').trim();
+  const v = String(value ?? '').trim();
+  if (!v || !values.length) return false;
+  const assigns = new RegExp(`^["'“‘]?${escapeRe(v)}["'”’]?[.!]?$|(?:\\bto|=|:)\\s*["'“‘]?${escapeRe(v)}(?![\\w-])`, 'i').test(text);
+  return assigns && !NEGATION.test(text)
+    && !values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o));
 };
 
 // One required field, for a person or a drafter to read. The drafter is never offered a value of §4
@@ -789,7 +797,11 @@ function editPlan({ epic, state, env, children, edit, claude }) {
     const top = topValue(spine);
     const old = readSpine(plan.draft, env);
     const had = old.fields.map((f) => f.split('=')).find(([id]) => id === priorityField())?.slice(1).join('=').trim() ?? null;
-    const values = top ? fieldCatalog(spine.type, env).allowed[priorityField()] ?? [] : [];
+    // The field's values as Jira lists them, else as §4 Priority names them; with neither, none, and
+    // asksFor approves nothing.
+    const listed = top ? fieldCatalog(spine.type, env).allowed[priorityField()] ?? [] : [];
+    const named = () => { try { return priorityOf(E.configValues('jira-priority')).names; } catch { return []; } };
+    const values = listed.length ? listed : top ? named() : [];
     const set = top && !same(top, had) && asksFor(edit, top, values);
     const keep = top && same(top, had) && same(plan.approved?.value, top);
     if (set) e.plan.approved = { value: top, said: String(edit) };

@@ -1715,6 +1715,16 @@ editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].r
 answer E-65 "Set Launch Priority to P1 or P0, whichever fits"; out=$(btick)
 check "DS-1317: an edit naming another of the field's values beside it approves nothing and files nothing" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-65/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-65)"'
 cleared E-65
+# A refusal with no negation word ("from P0 to P2", "keep P0 off") is no approval: only an edit that
+# assigns the value is. The same edit, though the editor writes P0, files nothing.
+startepic E-67 E-68; drafted "$PART" E-68; out=$(admit E-67 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-68" } }, drop: [] }))' "$PART")"
+answer E-67 "Keep P0 off the spine"; out=$(btick)
+check "DS-1317: an edit that keeps a priority only the person sets off the spine, with no negation word, approves nothing and files nothing" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-67/feature.json" && ! grep -q "Launch Priority: P0" "$ES/E-67/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-67)"'
+cleared E-67
+asks() { node --input-type=module -e 'const { asksFor } = await import(process.argv[1]); console.log(asksFor(process.argv[2], process.argv[3], JSON.parse(process.argv[4])))' "$B/epic-plan.mjs" "$@"; }
+check "DS-1317: asksFor approves an edit that assigns the value, in each form it reads" '[ "$(asks "Edit: set the spine to P0, then start the batch." P0 "[\"P0\",\"P1\",\"P2\"]")" = true ] && [ "$(asks "Launch Priority: P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = true ] && [ "$(asks "P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = true ]'
+check "DS-1317: asksFor fails closed on a value it does not see assigned, or with the field's values unknown" '[ "$(asks "Lower it from P0 to P2" P0 "[]")" = false ] && [ "$(asks "Set the spine to P0" P0 "[]")" = false ] && [ "$(asks "Lower it from P0 to P2" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Keep P0 off the spine" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Launch Priority P0 is wrong" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ]'
 # A value only the person sets already on the draft with no approval (a plan drafted before the drafter
 # lost it) is not approved by a later edit that only mentions it.
 startepic E-59 E-60; drafted "$PART" E-60; out=$(admit E-59 --by ben); clear_calls
@@ -1739,7 +1749,8 @@ check "DS-1317: an edit that names the value but leaves the spine without it app
 cleared E-55
 startepic E-57 E-58; drafted "$PART" E-58; out=$(admit E-57 --by ben); clear_calls; : > "$T/create.recordfails"
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-58" } }, drop: [] }))' "$PART")"
-answer E-57 "Launch Priority P0"; out=$(btick); rm -f "$T/create.recordfails"check "DS-1317: a spine filed whose approval could not be recorded keeps its key, so nothing files it twice" '[ "$(grep -c "^create" "$T/jira.calls")" = 1 ] && [ "$(eget E-57 tickets.E-11.state)" = triaged ] && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-57/feature.json")" = E-11 ]'
+answer E-57 "Launch Priority: P0"; out=$(btick); rm -f "$T/create.recordfails"
+check "DS-1317: a spine filed whose approval could not be recorded keeps its key, so nothing files it twice" '[ "$(grep -c "^create" "$T/jira.calls")" = 1 ] && [ "$(eget E-57 tickets.E-11.state)" = triaged ] && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-57/feature.json")" = E-11 ]'
 check "DS-1317: the start says the approval was not recorded, from desk-jira's error rather than its readback, once" '[ "$(grep -c "its spine E-11 was filed, though desk-jira then failed: E-11 now has customfield_10207=P0, but recording the decision on the ticket failed: comment it by hand" "$ES/E-57/supervisor.log")" = 1 ] && ! grep -q spine_note "$ES/E-57/feature.json"'
 cleared E-57
 startepic E-53 E-54; drafted "$PART" E-54; out=$(admit E-53 --by ben); clear_calls
