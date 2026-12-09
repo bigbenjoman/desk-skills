@@ -79,7 +79,6 @@ EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 RECORD_EXT = r"(?:md|markdown|txt|json|jsonl|csv|tsv|ya?ml|log)"
 RECORD_FILE = re.compile(r"\." + RECORD_EXT + r"$", re.I)
 RECORD_PATH = re.compile(r"(?<![\w/.~:@-])((?:~|\.{1,2})?/?(?:[\w.~-]+/)+[\w.-]+\." + RECORD_EXT + r")(?![\w/])", re.I)
-MAX_RECORDS = 6
 PR_IN_COMMAND = re.compile(r"gh pr (?:merge|ready|view|edit|checks|review|comment|close)\s+(?:-\S+\s+\S+\s+)*#?(\d{3,5})\b")
 PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 SELF_MARKER = "desk-checkout"
@@ -477,12 +476,14 @@ def read_session(path, since, until, drafting_from=None):
 def note_record(s, path, how, when):
     """Note a record file the session wrote or named, keeping its latest time and how; a write
     outranks a naming. A relative path is the session's, read against its directory. A record
-    outside that directory, or under a hidden one in it, is only counted: it may be another repo's, under that repo's own §3 rows,
+    outside that directory, under a hidden one in it, or in a configured repo other than the
+    session's own, is only counted: it may be another repo's, under that repo's own §3 rows,
     or a credentials file a reply happened to name, so it is never listed to be read."""
     cwd = os.path.realpath(s["cwd"]) if s["cwd"] else None
     full = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(path)))
     if not cwd or os.path.commonpath([cwd, full]) != cwd \
-            or any(part.startswith(".") for part in os.path.relpath(full, cwd).split(os.sep)):
+            or any(part.startswith(".") for part in os.path.relpath(full, cwd).split(os.sep)) \
+            or desk_repos.repo_for_path(full, REPOS, CURRENT) is not scope_and_repo(s["cwd"])[1]:
         s["outside"].add(full)
         return
     old = s["records"].get(full)
@@ -492,10 +493,10 @@ def note_record(s, path, how, when):
 
 
 def records_line(s):
-    """The records: line, the session's latest record files last, or None when it names none."""
+    """The records: line, every record file listed, the latest last, or None when it names none."""
     if not s["records"] and not s["outside"]:
         return None
-    recs = sorted(s["records"].items(), key=lambda kv: kv[1][1])[-MAX_RECORDS:]
+    recs = sorted(s["records"].items(), key=lambda kv: kv[1][1])
     parts = [f"{p} ({how} {when.astimezone():%H:%M})" for p, (how, when) in recs]
     if s["outside"]:
         parts.append(f"{len(s['outside'])} outside the session's directory, not listed")

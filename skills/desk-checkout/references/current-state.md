@@ -69,8 +69,8 @@ python3 $S/claude_activity.py --day $D $W --session <8-char id> --tail 1
 
 It prints the session's `records:` line, then its last reply with its time. The line lists the
 record files the session wrote (`Write`, `Edit`) or named by a path with a slash in its replies in
-the window, each `written` or `named` with its time, and only those inside the session's own
-directory. A record elsewhere is only counted (`N outside the session's directory, not listed`), and
+the window, each `written` or `named` with its time: every one inside the session's own directory
+and not in another configured repo. A record elsewhere is only counted (`N outside the session's directory, not listed`), and
 is never read: it may belong to a repo whose §3 rows bar it, or hold credentials.
 
 - **Read each record file it lists.** The value with the latest time wins: the record's time on the

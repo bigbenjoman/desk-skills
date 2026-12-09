@@ -496,6 +496,24 @@ const sub = session('ssss1717-agents', APP, [
   said(at(3, 5), 'Wrote notes/APP-610.md.', [{ name: 'Write', input: { file_path: join(APP, 'notes', 'APP-610.md') } }, { name: 'Agent', input: {} }, { name: 'Edit', input: { file_path: join(APP, 'src', 'x.py') } }]),
 ]);
 agentFile(join(sub.slice(0, -6), 'subagents', 'agent-s1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(3, 6) })]);
+// Review round 2: a session in a directory holding a configured repo lists none of that repo's records,
+// and a session with more than six records lists every one.
+const PARENT = join(R, 'parent');
+mkdirSync(PARENT, { recursive: true });
+session('uuuu1818-parent', R, [
+  user(at(2), 'Compare the APP-620 findings across repos'),
+  said(at(2, 5), `Read ${join(R, 'acme__app', 'findings', 'f.md')} and notes/own.md.`, [{ name: 'Write', input: { file_path: join(R, 'notes', 'own.md') } }]),
+]);
+const pb = blockOf(script('claude_activity.py', '--day', DAY).stdout, 'uuuu1818').split('\n').find((l) => l.startsWith('records:')) || '';
+lacks('DS-1508 review a record in another configured repo under the session directory is never listed', pb, join('acme__app', 'findings'));
+has('DS-1508 review it is counted as outside', pb, "1 outside the session's directory, not listed");
+has('DS-1508 review a record of the session\'s own is still listed', pb, `${join(realpathSync(R), 'notes', 'own.md')} (written`);
+session('vvvv1919-many', APP, [
+  user(at(1), 'Write up APP-630 in eight notes'),
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => said(at(1, n), `Note ${n}.`, [{ name: 'Write', input: { file_path: join(APP, 'notes', `n${n}.md`) } }])),
+]);
+const vb = blockOf(script('claude_activity.py', '--day', DAY).stdout, 'vvvv1919');
+t('DS-1508 review every record inside the session directory is listed, none dropped', [1, 2, 3, 4, 5, 6, 7, 8].every((n) => vb.includes(join(RAPP, 'notes', `n${n}.md`))), true);
 has('DS-1508 review a session that edits files and names records still counts its subagents', blockOf(script('claude_activity.py', '--day', DAY).stdout, 'ssss1717'), 'work: 3 tool calls, 1 subagent');
 const recRef = readFileSync(join(REPO, 'skills/desk-checkout/references/current-state.md'), 'utf8');
 has('DS-1508 AC1 step 3 points at the session figure check', readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8'), "`references/current-state.md` says how, a\n  session's figures too.");
