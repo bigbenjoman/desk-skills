@@ -267,7 +267,9 @@ t('gates.json holds Gate 0 to 1 with its admit list, next gate and an empty deci
   const first = run();
   let out;
   try { out = JSON.parse(first.stdout).lines; } catch { out = [`no JSON: status ${first.status} ${first.signal ?? ''} ${String(first.stderr).slice(-400)}`]; }
-  t('the supervisor\'s step prints its lines as JSON: too few waits extends the window once', out.length === 1 && /extended once/.test(out[0]) ? 'extended' : out, 'extended');
+  const lineOf = (id) => out.filter((l) => l.startsWith(`gate ${id}:`));
+  t('the supervisor\'s step prints its lines as JSON: too few waits extends the window once', lineOf('0-1').length === 1 && /extended once/.test(lineOf('0-1')[0]) ? 'extended' : out, 'extended');
+  t('the next gate waits on its own measured tickets', lineOf('1-2').length === 1 && /^gate 1-2: waiting on 43 of 43 measured tickets/.test(lineOf('1-2')[0]) ? 'waiting' : out, 'waiting');
   t('the step wrote the gate\'s record in the state folder', Boolean(JSON.parse(readFileSync(join(state, 'gates', '0-1.json'), 'utf8')).extended), true);
   t('nothing was asked of Jira before a verdict', readFileSync(join(root, 'jira.calls'), 'utf8').split('\n').filter(Boolean).length, 2);
   // gate.mjs decide and undo, as a person runs them: dispatched to phase-gate.mjs.

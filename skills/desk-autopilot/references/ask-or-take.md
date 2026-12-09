@@ -80,6 +80,26 @@ cleared put-offs").
   keeps it beside the park's cause (`park-cause.mjs`), and `desk-q parks` counts parks by cause and
   by what they lacked, so desk can grant it or run it itself. A park with no `lacks` has it read from
   its question. A park awaiting approval of a write names that write as `approve`, not `lacks`.
+- **A park whose step only another person can take names their role in the park file as
+  `needs_role`**: the config §4 People role id (`designer`, `product-owner`, `infra-owner` or
+  `code-reviewer`), as `{"question": "<the exact ask>", "needs_role": "designer"}`, or `you` for a
+  step the person takes themselves (an answer, an approval, a run on their machine). New copy is the
+  product owner's, a design call the designer's, live access or credentials the infra and security
+  owner's, a review account's run the code reviewer's; `ticket-owner` only for a step the ticket's
+  description or comments give to a person by an owner field or a Jira mention (below), never by
+  running text. With none, the pass reads the role from the question's words or a §4 People name in
+  it. Where the ticket's description or comments name an owner for that kind of step, by an owner
+  field ("Copy owner: Joni Park") or a Jira account mention (`[~accountid:…]`), that person takes it:
+  a name only where exactly one Jira user has that display name, a mention only where it is one
+  active account. One that does not resolve exactly is passed over for the role's §4 People person.
+  A ticket that gives the step to the user, by name or by a mention of their §1 Jira account id,
+  leaves it theirs. Under §3 `jira-route` the pass then routes the ticket
+  to that person in Jira with the question as the ask (`route-step.mjs`), so it waits on them, not on
+  the user, and comes back with their answer recorded. Write the question as the ask itself.
+- **The pass may answer a park with the person's earlier answer** to the same question on the same
+  inputs (§3b "Apply recorded answers"), but never one naming a capability with
+  `AUTOPILOT_PARK_CAPABILITY` (below), `ac-change` included, so the person rules on each change to the
+  criteria themselves: name it whenever the park has one.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.
@@ -345,8 +365,10 @@ running passes for every other ticket, and put the question where an answer come
   Never post it as them, and never ask for it as an option to default. The one exception is config §3
   `accept-review-gaps` at `yes`: then the pass posts it as their handle itself, once per gap, naming
   the criterion and quoting only what the PR already holds (`fix-tries.mjs` `grantedPost`), and
-  requeues the ticket. You still post nothing: a gap the pass has posted for once and a later review
-  still lists is theirs.
+  requeues the ticket. With the row unset, the pass does the same for a gap whose settling names
+  nothing only the person has (`accept-gaps.mjs` `agentSettles`: no ask category, access or product
+  call), and logs it as a decision taken. You still post nothing: a gap the pass has posted for once
+  and a later review still lists is theirs.
 
 **A wait on the person lives only as a needs-you item, never as a line in your `/loop` prompt.**
 Your loop prompt, a pending note, a handoff or a summary is read by no one but you. A wait kept there

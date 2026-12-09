@@ -18,6 +18,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { windowsPath } from './wsl-tools.mjs';
 
 export const RECLAIM_KEY = 'vmmem-reclaim';
 export const RECLAIM_GAP_KEY = 'vmmem-reclaim-gap-gb';
@@ -54,7 +55,7 @@ export function reclaimDue({ now, usedGiB, rssGiB, lastAt = null }, { gapGiB, in
 // Drops the caches and compacts memory as root: directly when already root, else through
 // `wsl.exe -u root`, which asks for no password. -> { ok, error }
 export function dropCaches({ run = spawnSync, uid = process.getuid?.() } = {}) {
-  const [cmd, args] = uid === 0 ? ['sh', ['-c', RECLAIM_SCRIPT]] : ['wsl.exe', ['-u', 'root', '-e', 'sh', '-c', RECLAIM_SCRIPT]];
+  const [cmd, args] = uid === 0 ? ['sh', ['-c', RECLAIM_SCRIPT]] : [windowsPath('wsl.exe') ?? 'wsl.exe', ['-u', 'root', '-e', 'sh', '-c', RECLAIM_SCRIPT]];
   const r = run(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 });
   if (r.error) return { ok: false, error: `${cmd}: ${r.error.message}` };
   if (r.status !== 0) return { ok: false, error: `${cmd} exited ${r.status ?? r.signal}${String(r.stderr ?? '').trim() ? `: ${String(r.stderr).trim().split('\n')[0]}` : ''}` };

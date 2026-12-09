@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, isNone } from './desk-env.mjs';
-import { parseCommandItem, parseServicePort } from './config-schema.mjs';
+import { parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
@@ -37,9 +37,11 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // written before triage asked `needs_local` runs locally, so a ticket is never sent to the cloud on a
 // question nobody answered. `feature` is the ticket's part in a feature batch, when it has one: the
 // spine and a child owning acceptance specs are checked in a local worktree when they finish, so either
-// runs locally. `effort` is whether the effort lever is on.
-//   -> { where: 'local' | 'cloud', why: string | null }
-export function placement(rec, location, { feature = null, effort = false, env = null } = {}) {
+// runs locally. `effort` is whether the effort lever is on. `share` is the local share of a
+// `cloud local=<n>%` Worker location (config-schema.mjs parseLocalShare): a ticket with no reason of
+// its own to stay here is drawn into it by its `key` alone (inLocalShare), and runs here with `share` set.
+//   -> { where: 'local' | 'cloud', why: string | null, share?: true }
+export function placement(rec, location, { feature = null, effort = false, env = null, share = 0, key = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
   const need = ticketNeeds(rec);
@@ -56,7 +58,17 @@ export function placement(rec, location, { feature = null, effort = false, env =
   if (typeof rec?.needs_local === 'string' && rec.needs_local.trim()) why.push(`${rec.needs_local.trim()}${stale}`);
   else if (rec?.needs_local === true) why.push('triage says it needs this computer');
   else if (!rec || !('needs_local' in rec)) why.push('its triage record does not say whether it needs this computer (re-run triage.sh --force to place it)');
+  // The effort lever is no reason of the ticket's own: a ticket in the share runs here whatever it says.
+  if (!why.some((w) => w !== CLOUD_NO_EFFORT) && inLocalShare(key, share)) return { where: 'local', why: LOCAL_SHARE_WHY, share: true };
   return why.length ? { where: 'local', why: why.join('; ') } : { where: 'cloud', why: null };
+}
+
+export { LOCAL_SHARE, LOCAL_SHARE_WHY };
+// Whether ticket `key` is in a local share of `share`%: a draw that depends on the key alone, so a
+// ticket dropped and admitted again lands on the same side.
+export function inLocalShare(key, share) {
+  if (!(share > 0) || key == null) return false;
+  return createHash('sha256').update(String(key)).digest().readUInt32BE(0) / 2 ** 32 * 100 < share;
 }
 
 // Where a placed ticket runs, as the batch plan and a mid-batch admit both say it: `runs: <where>`, and
@@ -444,25 +456,42 @@ export function firstRunPrompt(out) {
 // `env` is the login's (logins.mjs loginEnv): its CLAUDE_CONFIG_DIR picks the account the session
 // starts under. `cwd` is the checkout it starts from, whose folder trust the login answers for. A start
 // that does not answer in `timeout` adds `timedOut: true`, and `waits` naming the first-run prompt its
-// captured output ends at (firstRunPrompt), when it shows one. `mode` is passed as `--permission-mode`;
-// a start the CLI refuses with it (a non-zero exit) is made once more without it, marked
-// `modeRefused: true` unless that one is refused too, which returns the first refusal.
+// captured output ends at (firstRunPrompt), when it shows one. `flags` are optional `[flag, value]`
+// pairs (`['--model', 'opus']`), and `mode` is passed as `--permission-mode` after them. A start the
+// CLI refuses (a non-zero exit) while it carries any of them is made again without the ones its
+// message names, or without all of them where it names none, until one is not refused: each dropped
+// flag is listed in `refused` as { flag, value, message }, and a dropped mode also marks `modeRefused:
+// true`. A start refused with none left returns the first refusal.
 //   -> parseCloudStart's result
-export function startCloud(prompt, { claude = 'claude', name = null, mode = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
-  const [got, refused] = startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd });
-  if (!mode || !refused) return got;
-  const [again, refusedAgain] = startCloudOnce(prompt, { claude, name, mode: null, platform, timeout, env, cwd });
-  return refusedAgain ? got : { ...again, modeRefused: true };
+export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+  let extra = [...flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) })),
+    ...(mode ? [{ flag: '--permission-mode', value: mode }] : [])];
+  const refused = [];
+  let first = null;
+  for (;;) {
+    const [got, no] = startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, cwd });
+    if (!no) {
+      if (!refused.length) return got;
+      return { ...got, refused, ...(refused.some((x) => x.flag === '--permission-mode') ? { modeRefused: true } : {}) };
+    }
+    first ??= got;
+    if (!extra.length) return first;
+    const named = extra.filter((x) => String(got.error).includes(x.flag));
+    const drop = named.length ? named : extra;
+    for (const x of drop) refused.push({ ...x, message: got.error });
+    extra = extra.filter((x) => !drop.includes(x));
+  }
 }
 
 // -> [parseCloudStart's result, whether the CLI refused the start: it ran and exited non-zero]
-function startCloudOnce(prompt, { claude, name, mode, platform, timeout, env, cwd }) {
+function startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, cwd }) {
+  const pairs = extra.flatMap((x) => [x.flag, x.value]);
   const args = platform === 'darwin' || platform.endsWith('bsd')
-    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...(mode ? ['--permission-mode', mode] : [])]
-    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}${mode ? ' --permission-mode "$DESK_CLOUD_MODE"' : ''}`, '/dev/null'];
+    ? ['-q', '/dev/null', claude, '--cloud', prompt, ...(name ? ['--name', name] : []), ...pairs]
+    : ['-q', '-e', '-c', `"$DESK_CLOUD_CLAUDE" --cloud "$DESK_CLOUD_PROMPT"${name ? ' --name "$DESK_CLOUD_NAME"' : ''}${pairs.map((_, i) => ` "$DESK_CLOUD_ARG${i}"`).join('')}`, '/dev/null'];
   const r = spawnSync('script', args, {
     encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}),
-    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '', DESK_CLOUD_MODE: mode ?? '' },
+    env: { ...env, DESK_CLOUD_CLAUDE: claude, DESK_CLOUD_PROMPT: prompt, DESK_CLOUD_NAME: name ?? '', ...Object.fromEntries(pairs.map((a, i) => [`DESK_CLOUD_ARG${i}`, a])) },
   });
   if (r.error?.code === 'ETIMEDOUT') {
     const waits = firstRunPrompt(`${r.stdout ?? ''}\n${r.stderr ?? ''}`);

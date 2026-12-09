@@ -240,6 +240,23 @@ function entriesOf(parsed) {
   }
   return entries;
 }
+
+// The register's lines in `dir` as written: {ok, lines} or {ok: false, why}. Read-only.
+export function registerLines(dir = stateDir()) {
+  const path = notNowPath(dir);
+  if (!existsSync(path)) return { ok: true, lines: [] };
+  try { const p = parseRegister(readFileSync(path, 'utf8'), path); return p.ok ? { ok: true, lines: p.parsed } : p; } catch (e) { return { ok: false, why: `${path} could not be read (${e.code ?? e.message})` }; }
+}
+// When a register line was written: the last time it records.
+export const lineAt = (e) => when(e.resurfaced_at ?? e.reported ?? e.cleared ?? e.migrated ?? e.at);
+// The entries the register's `lines` left as it stood at `cutoff` (ms): only the lines written by then,
+// migrated as a reader then would have, so a closed window reads the same after later passes have
+// shown, cleared or renewed what it held.
+export function entriesAsOf(lines, cutoff) {
+  const then = lines.filter((e) => lineAt(e) <= cutoff);
+  const { add, record } = pendingMigration(then, new Date(cutoff).toISOString());
+  return entriesOf(add.length ? [...then, ...add, record] : then);
+}
 // Records that a pass reported the migration `rec` (a line readRegister's `unreported` gave). A record
 // written without a key by an earlier build of this release is given one here, as an older reader
 // refuses a line with none.

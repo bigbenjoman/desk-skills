@@ -1,5 +1,6 @@
 // suite: CI shards (tests/plan_shards.mjs balances the suites over parallel jobs by recorded duration)
 // layer: L2
+// budget: 45 DS-1418 (34 CPU s at most over 20 CI runs, 2026-12-01 to 12-08)
 // tests/plan_shards.mjs on fixture durations, then on this repo's suites and tests/suite_durations.json.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
@@ -109,14 +110,17 @@ t('DS-1365 AC5 only "Plan the shards" reads the status; the static checks, prose
 const shardPlan = planSteps.find(named('Plan the shards')) ?? {};
 const env = mapping(shardPlan.env?.block ?? []);
 const script = (shardPlan.run?.block ?? []).map((l) => l.text).join('\n');
-const argsOn = (event) => spawnSync('bash', ['-c', `node() { printf '%s\\n' "$@"; }\n${script}`], { encoding: 'utf8', env: { ...process.env, EVENT: event, HEAD_SHA: 'd'.repeat(40), SUITES: 'test_lint.sh' } }).stdout.split('\n');
+const argsOn = (event, suites = 'test_lint.sh') => spawnSync('bash', ['-c', `node() { printf '%s\\n' "$@"; }\n${script}`], { encoding: 'utf8', env: { ...process.env, EVENT: event, HEAD_SHA: 'd'.repeat(40), SUITES: suites } }).stdout.split('\n');
 const onPr = argsOn('pull_request');
 t('DS-1365 AC6 the step passes its pull request head to --local-gate, and a push passes no --local-gate',
   [env.EVENT?.value, env.HEAD_SHA?.value, onPr[onPr.indexOf('--local-gate') + 1], argsOn('push').includes('--local-gate')],
   ['${{ github.event_name }}', '${{ github.event.pull_request.head.sha }}', 'd'.repeat(40), false]);
-const onPush = argsOn('push');
-t('a push gives the full compare_pass replay a shard to itself, and a pull request, which replays one suite, does not',
-  [onPush[onPush.indexOf('--alone') + 1], onPr.includes('--alone')], ['test_compare_pass.sh', false]);
+const onPush = argsOn('push', 'test_lint.sh test_compare_pass_full_1.sh test_compare_pass_full_2.sh test_compare_pass_full_3.sh');
+const onPushLint = argsOn('push');
+t('a push gives each part of the full compare_pass replay a shard to itself, in 8 shards, and a pull request, where the parts skip, does not',
+  [onPush[onPush.indexOf('--alone') + 1], onPush[onPush.indexOf('--shards') + 1], onPr.includes('--alone'), onPr.includes('--shards')],
+  ['test_compare_pass_full_1.sh test_compare_pass_full_2.sh test_compare_pass_full_3.sh', '8', false, false]);
+t('a push whose suites leave out the replay parts keeps the usual shard count', onPushLint.includes('--shards'), false);
 
 // ---- a run's log -> durations --------------------------------------------------------------------
 const log = [
