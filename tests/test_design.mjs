@@ -535,7 +535,7 @@ t('DS-1290 AC5 fetch: byte-identical to the folder save built', sameBytes(join(d
 t('DS-1290 AC6 fetch: no .gitignore lists the design directory', existsSync(join(dB, '.gitignore')), false);
 t('DS-1290 AC6 fetch: git status shows nothing under the design directory', git(dB, 'status', '--porcelain', '--untracked-files=all').trim(), '');
 t('DS-1290 AC6 fetch: through the clone\'s shared info/exclude', read(join(dB, '.git/info/exclude')).split('\n').includes(`/${DIR}/`), true);
-unpackDesign(dB, DIR, 'DS-1300');
+t('DS-1291 fetch: a copy already at the newest version is left as it is', `${unpackDesign(dB, DIR, 'DS-1300').state} ${sameBytes(join(dB, DIR, 'DS-1300'), built(dSnap, 'v2'))}`, 'current true');
 t('DS-1290 AC6 fetch: the exclude line is written once', read(join(dB, '.git/info/exclude')).split('\n').filter((l) => l === `/${DIR}/`).length, 1);
 t('DS-1290 fetch: a design never published is refused', throws(() => unpackDesign(dB, DIR, 'DS-9999')).startsWith('4:no design DS-9999'), true);
 // A saved folder in the checkout publishes as it is.
@@ -693,11 +693,14 @@ const gRoot = clone('design-g');
 const gRefs = refsFor(onRefs.text, gRoot, DIR);
 t('DS-1291 refsFor: a ticket linking a design reads origin\'s design refs', `${gRefs.offline} ${gRefs.designs.some((d) => d.name === 'DS-1300')}`, 'false true');
 t('DS-1291 refsFor: a ticket linking none never reaches origin', refsFor('## Design\nNo UI.\n', gRoot, DIR), null);
-const gFact = designFact(onRefs.text, { root: gRoot, dir: DIR, ref: 'origin/main', key: 'DS-1301', refs: gRefs });
+// A state holding no snapshot, so `saved` alone says whether the design is readable.
+const gState = join(gRoot, '.no-snapshots');
+const gFact = designFact(onRefs.text, { root: gRoot, dir: DIR, ref: 'origin/main', state: gState, key: 'DS-1301', refs: gRefs });
 t('DS-1291 AC2 triage: a ref-only design is saved, in the folder a worktree holds it in', gFact.canvases.map((c) => c.saved).join(), 'docs/design/DS-1300/');
 t('DS-1291 AC2 triage: so the plan finds no design gap and no unread canvas', `${designGap({ design: gFact })} ${designPark({ design: gFact })}`, 'null null');
-t('DS-1291 AC2 triage: without the refs it is not saved', designFact(onRefs.text, { root: gRoot, dir: DIR, ref: 'origin/main', key: 'DS-1301' }).canvases.map((c) => c.saved).join(), '');
-process.env.DESK_AUTOPILOT_STATE = DSTATE;
+t('DS-1291 AC2 triage: without the refs it is not saved', designFact(onRefs.text, { root: gRoot, dir: DIR, ref: 'origin/main', state: gState, key: 'DS-1301' }).canvases.map((c) => c.saved).join(), '');
+// Not DSTATE: the AC12 publish above snapshotted refs1 there, which lint would read as a copy.
+process.env.DESK_AUTOPILOT_STATE = gState;
 const lintDesign = (root) => lintTicket({ key: 'DS-1301', text: onRefs.text }, { root, dir: DIR, ref: 'origin/main' }).filter((f) => f.rule === 'design' && f.message.includes('refs1')).map((f) => f.severity).join();
 t('DS-1291 AC3 lint: a ref-only design is not reported missing', lintDesign(gRoot), '');
 t('DS-1291 AC3 lint: in a clone with no such ref it is', lintDesign(repo('design-lint-none')), 'blocking');

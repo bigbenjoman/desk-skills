@@ -40,7 +40,8 @@
 //       reached or the repo's visibility cannot be read
 //   node desk-design.mjs fetch [<FOLDER> ...]
 //       unpacks each published design (every one without a folder) into <design dir>/<FOLDER>/ of
-//       this checkout, which git ignores; exit 3 when origin cannot be reached
+//       this checkout, which git ignores, leaving one already at the ref's newest version (and its
+//       render) as it is; exit 3 when origin cannot be reached
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -1366,12 +1367,16 @@ export function unpackDesign(root, dir, name) {
   const rel = join(dir, name);
   if (gitOut(root, ['ls-files', '--', `${rel}/`])) return { state: 'tracked', path: `${rel}/`, ref: refName };
   const dest = join(root, rel);
+  const exclude = () => excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
   if (existsSync(dest) && walkFiles(dest).length) {
     const versions = gitOut(root, ['log', '--format=%T', refName]).split('\n');
     const { tree } = treeOf(root, dest);
     if (tree && !versions.includes(tree)) return { state: 'local', path: `${rel}/`, ref: refName };
+    // Already the ref's newest version (a render's files are not part of the tree): left as it is, so
+    // its render stays and a kept worktree is not rendered again.
+    if (tree && tree === versions[0]) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, version: sourceAt(root, refName)?.version ?? null }; }
   }
-  excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
+  exclude();
   const files = unpackTree(root, refName, dest);
   return { state: 'fetched', path: `${rel}/`, ref: refName, files, version: sourceAt(root, refName)?.version ?? null };
 }
@@ -1802,6 +1807,7 @@ if (isMain) {
         const u = unpackDesign(root, dir, name);
         if (u.state === 'tracked') console.log(`skipped: ${u.path} is tracked on this branch, so it is read from there`);
         else if (u.state === 'local') console.log(`kept: ${u.path} holds files no version of ${u.ref} has, such as a save not yet published: publish it, or remove the folder to fetch`);
+        else if (u.state === 'current') console.log(`current: ${u.path} already holds version ${u.version} from ${u.ref}`);
         else console.log(`fetched: ${u.path} (${u.files} files, version ${u.version}, from ${u.ref})`);
       }
     } else if (cmd === 'status') {
