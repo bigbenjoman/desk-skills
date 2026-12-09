@@ -396,23 +396,32 @@ function macosPassed(git, src, base, head, above, memo) {
   return { lanes };
 }
 
-// The tests run on main for `sha`, re-run when it was cancelled. Tests stand in for it with
-// DESK_RELEASE_RERUN_CMD (run with sh -c, the commit appended; it prints rerun, running or none).
-// -> {state: 'rerun' | 'running' | 'none', id?} | {error}
+// The tests run on main for `sha`, re-run when it was cancelled, and only while no tests push run on
+// main is queued or running: pushes to main share one concurrency group (tests.yml), so a re-run joining
+// it would replace the run waiting there, or be replaced by the next push. Tests stand in for it with
+// DESK_RELEASE_RERUN_CMD (run with sh -c, the commit appended; it prints rerun, running, busy or none).
+// -> {state: 'rerun' | 'running' | 'busy' | 'none', id?} | {error}
 export function rerunTests(dir, sha) {
   if (process.env.DESK_RELEASE_RERUN_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_RERUN_CMD} ${sha}`, { cwd: dir });
     const word = lastLine(r.out).trim().toLowerCase();
-    return r.ok && ['rerun', 'running', 'none'].includes(word) ? { state: word } : { error: said(r) };
+    return r.ok && ['rerun', 'running', 'busy', 'none'].includes(word) ? { state: word } : { error: said(r) };
   }
-  const l = run('gh', ['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', '--commit', sha, '--limit', '5', '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-  let list = null;
-  try { list = JSON.parse(l.out); } catch { /* said below */ }
-  if (!l.ok || !Array.isArray(list)) return { error: `the tests runs on ${short(sha)} could not be read (${said(l)})` };
-  const x = list[0];
+  const runs = (...more) => {
+    const l = run('gh', ['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', ...more, '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+    let list = null;
+    try { list = JSON.parse(l.out); } catch { /* said below */ }
+    return l.ok && Array.isArray(list) ? { list } : { error: said(l) };
+  };
+  const mine = runs('--commit', sha, '--limit', '5');
+  if (mine.error) return { error: `the tests runs on ${short(sha)} could not be read (${mine.error})` };
+  const x = mine.list[0];
   if (!x) return { state: 'none' };
   if (x.status !== 'completed') return { state: 'running', id: x.databaseId };
   if (x.conclusion !== 'cancelled') return { state: 'none', id: x.databaseId };
+  const all = runs('--limit', '20');
+  if (all.error) return { error: `main's tests runs could not be read (${all.error})` };
+  if (all.list.some((y) => y.status !== 'completed')) return { state: 'busy', id: x.databaseId };
   const r = run('gh', ['run', 'rerun', String(x.databaseId)], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
   return r.ok ? { state: 'rerun', id: x.databaseId } : { error: `gh run rerun ${x.databaseId} failed (${said(r)})` };
 }
@@ -437,6 +446,7 @@ function rerunOnce({ dir, git, src, base, head, above, memo, s, at, lines }) {
     const on = `${short(due.sha)}, which the macOS lane passed, and whose ${RELEASE_CHECK} check has not passed (${due.check.word})`;
     if (r.error) lines.push(`release: could not re-run main's ${RELEASE_CHECK} run on ${on}: ${r.error}; tried again next pass`);
     else if (r.state === 'running') lines.push(`release: main's ${RELEASE_CHECK} run on ${on} is still running; it installs once that passes`);
+    else if (r.state === 'busy') lines.push(`release: main's ${RELEASE_CHECK} run on ${on} is re-run once no ${RELEASE_CHECK} run on main is queued or running, so it neither replaces one waiting nor is replaced`);
     else {
       s.reruns[due.sha] = { at: at.toISOString(), state: r.state, ...(r.id ? { run: r.id } : {}) };
       const text = r.state === 'rerun'

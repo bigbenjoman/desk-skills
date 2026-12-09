@@ -424,19 +424,23 @@ check "AC8 an open window: the auto-release does nothing"   '[ "$(calls install)
 # d1 the lane passed, its tests run cancelled by a later push; p1 above it passed tests but not the
 # lane; the head is still pending. Nothing passed both, so nothing installs until d1's tests re-run.
 rm -f "$T/maint/maintenance.json"; printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
-: > "$T/rerun.calls"; echo none > "$T/macos.state"; echo pending > "$T/check.state"; echo rerun > "$T/rerun.state"; was=$(installed)
+echo none > "$T/macos.state"; echo pending > "$T/check.state"; echo busy > "$T/rerun.state"; was=$(installed)
 upstream d1; d1=$(originhead); lane "$d1"; echo cancelled > "$T/check.$d1"
 upstream p1; p1=$(originhead); pass "$p1"; upstream hd2; hd2=$(originhead)
-refetch; step 2026-10-28T09:00:00Z
+: > "$T/rerun.calls"; refetch; step 2026-10-28T08:50:00Z
+check "DS-1494 AC1 while a tests run on main is queued or running, the re-run waits and is not counted" \
+  '[ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: main.s tests run on ${d1:0:12}, .* is re-run once no tests run on main is queued or running" <<< "$out"'
+: > "$T/rerun.calls"; echo rerun > "$T/rerun.state"
+step 2026-10-28T09:00:00Z
 check "DS-1494 AC1 the cancelled tests run of a commit the lane passed is re-run" \
   '[ "$(installed)" = "$was" ] && [ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: re-ran main.s tests run on ${d1:0:12}, which the macOS lane passed, and whose tests check has not passed (cancelled), once; it installs once that passes" <<< "$out"'
 step 2026-10-28T09:10:00Z
 check "DS-1494 AC1 it is re-run once" '[ "$(calls rerun)" = 1 ] && ! grep -q "re-ran" <<< "$out"'
-step 2026-10-29T08:59:00Z
+step 2026-10-29T08:49:00Z
 # fyi: the needs-you state folder the item and finding land in (release-watch.mjs fyiState: this repo's batch here).
 fyi(){ find "$HOME/.desk-autopilot" -name "$1" 2>/dev/null | head -1; }
 check "DS-1494 AC3 under 24 hours stalled: nothing is raised" '! grep -q "raised" <<< "$out" && [ -z "$(fyi findings.jsonl)" ]'
-step 2026-10-29T09:00:00Z
+step 2026-10-29T08:50:00Z
 check "DS-1494 AC3 24 hours with nothing installable raises a serious finding and a needs-you item naming what each candidate lacks" \
   'grep -q "release: raised a serious desk finding and a needs-you item: desk-skills main ${hd2:0:12} has been ahead of the installed ${was:0:12} for 24h 0m with no commit that passed both .*: ${p1:0:12}, the newest commit whose tests check passed, lacks the macOS lane; ${d1:0:12}, passed by the macOS lane, lacks a passing tests check (cancelled, re-run once)" <<< "$out"'
 check "DS-1494 AC3 the finding is serious and the item is on the needs-you list" \

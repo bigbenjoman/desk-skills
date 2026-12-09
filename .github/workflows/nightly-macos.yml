@@ -67,6 +67,12 @@ jobs:
         run: |
           if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-due --head "$TARGET" --github-output
           else echo due=true >> "$GITHUB_OUTPUT"; fi
+      # The shards run the pick, so the plan lists the suites of the pick's tree, not head's.
+      - uses: actions/checkout@v4
+        if: steps.due.outputs.due == 'true'
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          persist-credentials: false
       - name: Plan the shards
         id: shards
         if: steps.due.outputs.due == 'true'
