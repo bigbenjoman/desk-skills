@@ -180,8 +180,13 @@ const metricOf = (g) => g.metric ?? guardMetric(g.name);
 
 // ---- the sequential stop rule (lever-sprt.mjs) -----------------------------------------------------------
 // A finder lever is judged on its shadow sample, and a worker model lever on each band's non-convergence.
-export const isFinder = (reg) => reg?.model === 'finder';
-const isRouted = (reg) => reg?.model === 'worker';
+// `lever` is a registry entry, or a pair trial's two.
+const anyLever = (lever, model) => [lever].flat().some((l) => l?.model === model);
+export const isFinder = (lever) => anyLever(lever, 'finder');
+const isRouted = (lever) => anyLever(lever, 'worker');
+// Whether a finder lever's arm carries a shadow sample: only then is it judged on it, its review P0/P1
+// guardrail set aside; with none it keeps that guardrail.
+const onShadow = (rows, lever) => isFinder(lever) && rows.some((r) => r.on && Number.isFinite(r.shadow_confirmed) && Number.isFinite(r.shadow_missed));
 // A ticket's band: its size (XS to XL), or `unsized`.
 export const bandOf = (r) => r.size ?? 'unsized';
 // A ticket that did not converge: more than two model-sensitive fix tries (conflict and the person's own
@@ -191,14 +196,17 @@ export const nonConverged = (r) => (r.model_tries ?? r.fix_tries ?? 0) > NON_CON
 const sprtView = (t) => ({ statistic: r4(t.statistic), boundary: r4(t.boundary), crossed: t.crossed, at: t.at, rule: t.rule, dispersion: r4(t.dispersion), checks: t.checks });
 // The bands with tickets on both arms of `rows`.
 const bandsOf = (rows) => [...new Set(rows.map(bandOf))].sort().filter((b) => rows.some((r) => r.on && bandOf(r) === b) && rows.some((r) => !r.on && bandOf(r) === b));
-// The shared guardrails of `names` a lever (`lever`, its registry entry) is tested on.
-const testedGuards = (names, lever) => Object.keys(GUARDS).filter((name) => names.includes(name) && !(name === 'review-p0-p1' && isFinder(lever)));
-// The boundaries a trial over `rows` tests its signals against, each family's false-hold rate split across
-// its members: `shared`, the guardrails of `names` it is tested on; `own`, a finder lever's shadow sample
-// or a worker model lever's bands.
+// The shared guardrails of `names` a trial over `rows` of `lever` is tested on.
+const testedGuards = (rows, names, lever) => Object.keys(GUARDS).filter((name) => names.includes(name) && !(name === 'review-p0-p1' && onShadow(rows, lever)));
+// The signals of a lever's own a trial over `rows` is tested on: its shadow sample and each band.
+const ownCount = (rows, lever) => (onShadow(rows, lever) ? 1 : 0) + (isRouted(lever) ? bandsOf(rows).length : 0);
+// The boundaries a trial over `rows` tests its signals against, each family's ALPHA split across its
+// members: `shared`, the guardrails of `names` it is tested on; `own`, a finder lever's shadow sample and a
+// worker model lever's bands. A lever with signals of its own is so bounded by ALPHA per family; its
+// identical-arms hold rate, all signals together, is simulated in tests/test_lever_sprt.mjs.
 export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = null } = {}) => ({
-  shared: boundaryOf(testedGuards(names, lever).length),
-  own: boundaryOf(isRouted(lever) ? bandsOf(rows).length : 1),
+  shared: boundaryOf(testedGuards(rows, names, lever).length),
+  own: boundaryOf(ownCount(rows, lever)),
 });
 
 // The sequential test of guardrail `g` over rows with its value: a rate at its margin against an equal
@@ -560,14 +568,15 @@ export function timeEstimate(rows, { seed, scope }) {
 
 // Each guardrail over one repo's rows: estimate, interval, the probability it is worse than its
 // margin, its sequential test (`sprt`, lever-sprt.mjs) and its status as the Levers view words it: breached
-// once the test has crossed. A finder lever's (`lever`, its registry entry) review P0/P1 guardrail does
-// not apply, and it gets its shadow-miss signal; a worker model lever gets each band's non-convergence.
+// once the test has crossed. A finder lever's (`lever`, its registry entry, or a pair trial's two) arm
+// with a shadow sample is judged on its misses in place of its review P0/P1 guardrail; a worker model
+// lever gets each band's non-convergence.
 export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARDRAILS), lever = null }) {
   const n = Math.min(counts(rows).on, counts(rows).off);
   const boundary = stopBoundary(rows, { names, lever });
   const shared = Object.entries(GUARDS).filter(([name]) => names.includes(name)).map(([name, g]) => {
     const none = { name, scope: 'repo', est: null, lo90: null, hi90: null, margin: g.margin, p_worse: null };
-    if (name === 'review-p0-p1' && isFinder(lever)) return { ...none, status: 'not_applicable' };
+    if (name === 'review-p0-p1' && onShadow(rows, lever)) return { ...none, status: 'not_applicable' };
     const have = rows.filter((r) => g.value(r) != null);
     const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value);
     const est = stat(have);
@@ -580,7 +589,7 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
     const out = { name, scope: 'repo', est: r4(est), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: g.margin, p_worse: r4(iv.p), sprt };
     return { ...out, status: guardrailStatus(out, n, minN) };
   });
-  return [...shared, ...(isFinder(lever) ? [shadowSignal(rows, boundary.own)] : []), ...(isRouted(lever) ? bandSignals(rows, boundary.own) : [])];
+  return [...shared, ...(onShadow(rows, lever) ? [shadowSignal(rows, boundary.own)] : []), ...(isRouted(lever) ? bandSignals(rows, boundary.own) : [])];
 }
 
 // ---- the decision ----------------------------------------------------------------------------------------
@@ -1007,7 +1016,9 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   const used = rows.filter((x) => !x.excluded);
   const cost = costEstimate(merged(used), { seed: `${evalId}|cost`, scope: 'repo' });
   const time = timeEstimate(used, { seed: `${evalId}|time`, scope: 'repo' });
-  const guardrails = guardrailEstimates(used, { seed: evalId, minN });
+  const paired = pt.levers.map((l) => registry[l]).filter(Boolean);
+  const names = [...new Set(paired.flatMap((l) => Object.keys(l.guardrails ?? GUARDRAILS)))];
+  const guardrails = guardrailEstimates(used, { seed: evalId, minN, names: names.length ? names : Object.keys(GUARDRAILS), lever: paired });
   const n = { ...sampleOf(used), excluded: excludedCounts(rows) };
   const incomplete = [...new Set(used.flatMap((x) => x.outcome_missing ?? []))].sort();
   const audits = auditCount(r.audits, pt.id);

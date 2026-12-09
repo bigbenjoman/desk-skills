@@ -373,6 +373,21 @@ t('an arm with fewer merged tickets than the minimum holds, however many parked'
   t('AC8 fewer findings on a finder arm with few shadow misses: no estimate scores the arm on its findings, and the shadow sample has not crossed',
     [signal(fc, 'review-p0-p1')?.est, signal(fc, 'review-p0-p1')?.status, signal(fc, 'shadow-misses')?.sprt.crossed, signal(fc, 'shadow-misses')?.status], [null, 'not_applicable', false, 'ok']);
   t('AC8 the same rows on a lever that is not a finder do read its findings', [signal(guardrailEstimates(fRows(() => 0), { seed: 's', minN: 30 }), 'review-p0-p1')?.est, signal(guardrailEstimates(fRows(() => 0), { seed: 's', minN: 30 }), 'shadow-misses')], [0, undefined]);
+  // A finder arm with no shadow sample recorded keeps its review P0/P1 guardrail, so it is never left unguarded.
+  const noShadow = guardrailEstimates([...many(40, false, () => ({ review_p0_p1: 1 })), ...many(40, true, () => ({ review_p0_p1: 3 }))], { seed: 's', minN: 30, lever: FINDER });
+  t('a finder lever with no shadow sample keeps its review P0/P1 guardrail, and it can hold', [signal(noShadow, 'review-p0-p1')?.status, signal(noShadow, 'review-p0-p1')?.sprt.crossed, signal(noShadow, 'shadow-misses')], ['breached', true, undefined]);
+  // A pair trial weighs each of its two levers' own signals.
+  const inPair = guardrailEstimates(fRows((i) => (i % 2 ? 1 : 0)), { seed: 's', minN: 30, lever: [{ model: null }, FINDER] });
+  t('AC7 a pair trial with a finder lever is judged on its shadow sample, its review P0/P1 guardrail not applicable',
+    [signal(inPair, 'review-p0-p1')?.status, signal(inPair, 'shadow-misses')?.sprt.crossed], ['not_applicable', true]);
+  t('AC4 a pair trial with the worker model lever weighs each band', signal(guardrailEstimates([...many(120, false), ...many(6, true, (i) => (i % 2 ? { stuck: true } : {}))], { seed: 's', minN: 30, lever: [{ model: null }, WORKER] }), 'non-convergence-XS')?.sprt.crossed, true);
+  // Each family's 5% is split across its members: six shared guardrails, and here two bands.
+  const { stopBoundary } = await import('../desk/bin/levers-evaluate.mjs');
+  const twoBands = [...many(10, false), ...many(10, true), ...many(10, false, () => ({ size: 'S' })), ...many(10, true, () => ({ size: 'S' }))];
+  const sb = stopBoundary(twoBands, { lever: WORKER });
+  t('AC1 a worker model lever\'s six guardrails share 5%, and its two bands another 5%',
+    [Math.round(6 * Math.exp(-sb.shared) * 1e6) / 1e6, Math.round(2 * Math.exp(-sb.own) * 1e6) / 1e6], [0.05, 0.05]);
+  t('AC6 review-reuse acts at Stage 7 and carries the redo guardrail', [REGISTRY['review-reuse'].stage, Object.hasOwn(REGISTRY['review-reuse'].guardrails, 'redo')], [7, true]);
 
   // AC9: arms that differ only in band mix, and in the week each ticket came in, cost the same.
   const bandCost = { XS: 4, S: 10, M: 25, L: 60 };
@@ -760,7 +775,8 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // review-reuse with a minimum set, so its evidence can meet every adopt condition.
   const QR = loadRegistry({ ...ENTRIES, 'review-reuse': { ...ENTRIES['review-reuse'], mechanism: { ...ENTRIES['review-reuse'].mechanism, minimum: 0.3, minimum_set: true } } });
   const byHand = (slug, lever, to, when) => append(slug, { kind: 'override', lever, to, actor: 'ben', reason_code: 'ben_override', reason: `${lever} ${to} by hand`, at: when });
-  const qrow = (slug, key, arm, tid, o = {}) => row(slug, arm, tid, { review_rounds: arm === 'on' ? 1 : 3, pin: { set: arm === 'on' ? key.split('+') : [], arms: { [key]: arm }, trial_ids: { [key]: tid }, fp: null }, ...o });
+  // review-reuse acts at Stage 7, so its rows carry the Stage 7 redos phase0-report counts on every ticket.
+  const qrow = (slug, key, arm, tid, o = {}) => row(slug, arm, tid, { review_rounds: arm === 'on' ? 1 : 3, stage7_redos: 0, pin: { set: arm === 'on' ? key.split('+') : [], arms: { [key]: arm }, trial_ids: { [key]: tid }, fp: null }, ...o });
   const qarms = (slug, key, tid, n) => [...Array.from({ length: n }, () => qrow(slug, key, 'on', tid)), ...Array.from({ length: n }, () => qrow(slug, key, 'off', tid))];
   const evalQ = (repos) => evaluate({ repos, now: NOW, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
   const rowOf = (slug, lever) => evalsOf(slug).filter((x) => x.lever === lever).at(-1);

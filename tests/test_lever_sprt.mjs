@@ -16,7 +16,7 @@ mkdirSync(join(T, 'home'), { recursive: true });
 
 const { BOUNDARY, NEAR_ZERO_HOLD, rateLlr, binomialLlr, sequentialTest, binomialTest, bandTest, breakEven } = await import('../desk/bin/lever-sprt.mjs');
 const { guardTest, bandSignals, stopBoundary, GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
-const { GUARDRAILS, REGISTRY } = await import('../desk/bin/lever-registry.mjs');
+const { GUARDRAILS, REGISTRY, SHADOW_MISSES } = await import('../desk/bin/lever-registry.mjs');
 const { seededRandom } = await import('../desk/bin/seeded-random.mjs');
 
 const TRIALS = 1000;
@@ -138,6 +138,39 @@ t('AC3 and the identical-arms hold rate stays within AC1\'s bound', ac3.share <=
   console.log(`     the same counts without the correction: ${(held / 2).toFixed(1)}% of 200 trials held on one signal`);
   t('AC3 without the correction overdispersed counts hold more often than 5%', held / 200 > 0.05, true);
 }
+{
+  // The worker model lever weighed whole, its six guardrails and each band together, on identical arms.
+  const lever = REGISTRY['worker-model'];
+  const random = seededRandom(14532);
+  let held = 0;
+  for (let k = 0; k < TRIALS; k++) {
+    const rows = accepted(trial(random, (on, rnd) => ({ ...identical()(on, rnd), size: rnd() < 0.5 ? 'XS' : 'S', model_tries: rnd() < 0.1 ? 3 : 0 })));
+    const b = stopBoundary(rows, { lever });
+    if (SHARED.some((name) => guardTest(rows, name, b.shared).crossed) || bandSignals(rows, b.own).some((s) => s.sprt.crossed)) held += 1;
+  }
+  console.log(`     the worker model lever whole, identical arms: ${(held / TRIALS * 100).toFixed(1)}% of ${TRIALS} trials held`);
+  t('AC1 the worker model lever weighed on all its signals together, identical arms: no more than 5% of 1,000 trials hold', held / TRIALS <= 0.05, true);
+}
+{
+  // The finder model lever weighed whole: five shared guardrails and its shadow sample, missing confirmed
+  // findings at the null share on both arms.
+  const lever = REGISTRY['finder-model'];
+  const { shadowSignal } = await import('../desk/bin/levers-evaluate.mjs');
+  const random = seededRandom(14533);
+  let held = 0;
+  for (let k = 0; k < TRIALS; k++) {
+    const rows = accepted(trial(random, (on, rnd) => {
+      const confirmed = poisson(rnd, 1);
+      let missed = 0;
+      for (let j = 0; j < confirmed; j++) if (rnd() < SHADOW_MISSES.p0) missed += 1;
+      return { ...identical()(on, rnd), shadow_confirmed: confirmed, shadow_missed: missed };
+    }));
+    const b = stopBoundary(rows, { lever });
+    if (SHARED.filter((name) => name !== 'review-p0-p1').some((name) => guardTest(rows, name, b.shared).crossed) || shadowSignal(rows, b.own).sprt?.crossed) held += 1;
+  }
+  console.log(`     the finder model lever whole, identical arms: ${(held / TRIALS * 100).toFixed(1)}% of ${TRIALS} trials held`);
+  t('AC1 the finder model lever weighed on all its signals together, identical arms: no more than 5% of 1,000 trials hold', held / TRIALS <= 0.05, true);
+}
 
 // ---- AC2: the smallest band at its break-even multiplier -------------------------------------------------
 // The share of 1,000 trials of band XS, at control non-convergence rate `p0` (a converged ticket costing
@@ -158,8 +191,8 @@ function breakEvenShare(seed, { p0, cost, ncCost, routed, identical: same = fals
   console.log(`     band XS, control rate ${p0}, ${same ? 'routed at the same rate' : `at its break-even multiplier ${m.toFixed(2)}`}: ${(held / TRIALS * 100).toFixed(1)}% of ${TRIALS} trials held by 40 routed tickets`);
   return held / TRIALS;
 }
-// The smallest band, XS: a control ticket costs 5, a non-converged one 15, at a near-zero rate of 0.02;
-// the routed arm's cost 2. Its break-even multiplier is 1 + 3.7 / (15 * 0.02).
+// The smallest band, XS: a control ticket costs 5, a non-converged one 15, at a rate of 0.02; the routed
+// arm's cost 2. Its break-even multiplier is 1 + 3.2 / (15 * 0.02), about 11.7.
 const XS = { p0: 0.02, cost: 5, ncCost: 15, routed: 2 };
 t('AC2 at the smallest band\'s break-even multiplier, at least 80% of 1,000 trials hold by 40 routed tickets', breakEvenShare(1454, XS) >= 0.8, true);
 t('and with the routed arm at the control\'s rate, no more than 5% hold', breakEvenShare(1455, { ...XS, identical: true }) <= 0.05, true);

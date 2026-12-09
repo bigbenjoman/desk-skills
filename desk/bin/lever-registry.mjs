@@ -140,8 +140,9 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/desk-codex.mjs')],
     preconditions: [],
   },
+  // It acts at Stage 7, where the undraft and the merge driver read a review carried to a moved head.
   'review-reuse': {
-    layer: 'quality-risk', trialled: true,
+    layer: 'quality-risk', trialled: true, stage: 7,
     mechanism: metric('review runs per ticket', null),
     trips: [POST_MERGE_REVERT, ownStepError('undraft.mjs'), AUDIT_P0],
     code: [code('desk/bin/undraft.mjs', 'review reuse'), code('desk/bin/review-threads.mjs', 'review reuse')],

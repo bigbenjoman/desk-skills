@@ -1,9 +1,10 @@
 // The levers evaluation's stop rule: a sequential likelihood-ratio test per signal, checked after every
 // ticket on the lever's arm whose outcome is in, in the order the outcomes came in. A signal's statistic is
 // the log likelihood ratio of its alternative (the lever's arm worse by the signal's margin) against no
-// difference, and the lever holds for harm once it reaches its boundary, log(k / ALPHA) for a trial weighed
-// on k signals: Ville's inequality bounds the chance any of them ever reaches it, on a trial whose arms
-// are identical, by ALPHA, however often it is checked.
+// difference, and the lever holds for harm once it reaches its boundary, log(k / ALPHA) for a family of k
+// signals: Ville's inequality bounds the chance any of the family ever reaches it, on a trial whose arms
+// are identical, by ALPHA, however often it is checked. A trial weighed on two families (the shared
+// guardrails and a lever's own signals, levers-evaluate.mjs stopBoundary) is bounded by ALPHA for each.
 //
 // A count per ticket is tested on its total split between the arms by their ticket counts (conditional
 // binomial), the statistic divided by the counts' Pearson dispersion about each arm's mean where that
@@ -13,7 +14,7 @@
 //   import { ALPHA, BOUNDARY, NEAR_ZERO_HOLD, boundaryOf, rateLlr, binomialLlr, sequentialTest, binomialTest, bandTest, breakEven } from './lever-sprt.mjs'
 
 export const ALPHA = 0.05;
-// The boundary each of `k` signals is tested against, so the trial's chance of a false hold is ALPHA.
+// The boundary each of a family of `k` signals is tested against, so its chance of a false hold is ALPHA.
 export const boundaryOf = (k = 1) => Math.log(Math.max(1, k) / ALPHA);
 export const BOUNDARY = boundaryOf(1);
 // A band whose control has no non-converged ticket holds at the lever arm's this many-th.
@@ -100,14 +101,15 @@ const atLeastHold = (n, p) => {
 };
 const binomialCoefficient = (n, k) => { let c = 1; for (let i = 0; i < k; i++) c = (c * (n - i)) / (i + 1); return c; };
 // Whether the off arm's non-convergence rate is near zero: it has none, in enough tickets that even its
-// rule-of-three upper bound (3 / n) would give the lever arm NEAR_ZERO_HOLD with under ALPHA chance.
-export const nearZero = (s) => s.kOff === 0 && s.nOff > 0 && atLeastHold(s.nOn, Math.min(1, 3 / s.nOff)) < ALPHA;
+// rule-of-three upper bound (3 / n) would give the lever arm NEAR_ZERO_HOLD with under `alpha` chance.
+export const nearZero = (s, alpha = ALPHA) => s.kOff === 0 && s.nOff > 0 && atLeastHold(s.nOn, Math.min(1, 3 / s.nOff)) < alpha;
 
 // One band's non-convergence (`value(row)` 1 or 0): while the off arm's rate is near zero the lever arm
 // holds at its NEAR_ZERO_HOLD-th (rule `count`, the statistic its count); otherwise the sequential test of
-// the lever arm's rate at `ratio` times the off arm's (rule `sprt`).
+// the lever arm's rate at `ratio` times the off arm's (rule `sprt`). `boundary` is log(1 / alpha).
 export function bandTest(rows, { value, ratio, boundary = BOUNDARY }) {
-  return walk(rows, value, (s) => (nearZero(s)
+  const alpha = Math.exp(-boundary);
+  return walk(rows, value, (s) => (nearZero(s, alpha)
     ? { rule: 'count', statistic: s.kOn, boundary: NEAR_ZERO_HOLD }
     : { rule: 'sprt', statistic: rateLlr(s, ratio), boundary }));
 }
