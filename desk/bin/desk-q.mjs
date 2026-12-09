@@ -1718,9 +1718,12 @@ if (isMain && process.argv[2] === 'rollback') {
   try {
     // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
     // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
+    // With desk-ui's server answering, whether a repo's supervisor is loaded is read from its listing
+    // (each batch's run.agent), so desk-q starts no launchctl or systemctl of its own.
     if (!argv.includes('--help')) {
       try {
-        pushStalls(findStalls(), (fresh) => {
+        const loadedOf = served ? (slug) => (served.repos ?? []).some((r) => r.slug === slug && r.run?.agent === 'loaded') : undefined;
+        pushStalls(findStalls(loadedOf ? { loadedOf } : {}), (fresh) => {
           const n = notify('desk: work has stopped', fresh.map((f) => f.need).join(' · '));
           return n.via && !n.error ? fresh.map((f) => f.key) : [];
         });
