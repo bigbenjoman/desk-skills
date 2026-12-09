@@ -1197,6 +1197,7 @@ import {
 } from './shadow-review.mjs';
 import { shipTimes } from './ship-times.mjs';
 import {
+  FIRST_TIERS,
   deferringOrder,
   holdsWriteGuard,
   inheritedRank,
@@ -1219,7 +1220,6 @@ import {
   timedPriorityHold,
   timedSweepWait,
   unstarted,
-  FIRST_TIERS,
 } from './spawn-order.mjs';
 import {
   CHILD_SPECS_PREFIX,
