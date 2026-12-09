@@ -36,9 +36,10 @@ export function binomialLlr(k, n, p0, p1) {
   return k * Math.log(p1 / p0) + (n - k) * Math.log((1 - p1) / (1 - p0));
 }
 
-// The Pearson dispersion of the per-ticket counts about each arm's mean, never under 1.
+// The Pearson dispersion of the per-ticket counts about each arm's mean (its rate over the rows'
+// exposures, where walk was given them), never under 1.
 export function dispersion(s) {
-  const df = s.nOn + s.nOff - 2;
+  const df = (s.rOn ?? s.nOn) + (s.rOff ?? s.nOff) - 2;
   let chi = 0;
   for (const [k, n, q] of [[s.kOn, s.nOn, s.qOn], [s.kOff, s.nOff, s.qOff]]) if (n > 0 && k > 0) chi += (q * n) / k - k;
   return df > 0 ? Math.max(1, chi / df) : 1;
@@ -51,18 +52,22 @@ const timeOf = (r) => {
 
 // Walks the rows `value(row)` gives a figure for (null skips one) in outcome order, adding each to the
 // per-arm sums and checking after each: `check(sums)` ->
-// { statistic, boundary, rule? }. The first check that reaches its boundary crosses, and the test keeps
-// that check's figures; otherwise it reads the last check's.
+// { statistic, boundary, rule? }. `exposure(row)` is what a row's figure is counted over, one ticket
+// unless given (a rate's denominator, say); a row with none is skipped. `q` sums each figure's square
+// over its exposure, so the dispersion is Pearson's about the arm's rate. The first check that reaches
+// its boundary crosses, and the test keeps that check's figures; otherwise it reads the last check's.
 //   -> { statistic, boundary, crossed, at, rule, checks, dispersion, n } (statistic null with no rows)
-function walk(rows, value, check) {
-  const xs = rows.map((r, i) => ({ r, i, v: value(r), t: timeOf(r) })).filter((x) => x.v != null && Number.isFinite(x.v))
+function walk(rows, value, check, exposure = () => 1) {
+  const xs = rows.map((r, i) => ({ r, i, v: value(r), e: exposure(r), t: timeOf(r) }))
+    .filter((x) => x.v != null && Number.isFinite(x.v) && Number.isFinite(x.e) && x.e > 0)
     .sort((a, b) => a.t - b.t || a.i - b.i);
-  const s = { kOn: 0, nOn: 0, qOn: 0, kOff: 0, nOff: 0, qOff: 0 };
+  // `rOn` and `rOff` count the rows, which `nOn` and `nOff` do only when every exposure is one ticket.
+  const s = { kOn: 0, nOn: 0, qOn: 0, rOn: 0, kOff: 0, nOff: 0, qOff: 0, rOff: 0 };
   let last = null;
   let crossed = null;
   let checks = 0;
   xs.forEach((x) => {
-    if (x.r.on) { s.kOn += x.v; s.nOn += 1; s.qOn += x.v * x.v; } else { s.kOff += x.v; s.nOff += 1; s.qOff += x.v * x.v; }
+    if (x.r.on) { s.kOn += x.v; s.nOn += x.e; s.qOn += (x.v * x.v) / x.e; s.rOn += 1; } else { s.kOff += x.v; s.nOff += x.e; s.qOff += (x.v * x.v) / x.e; s.rOff += 1; }
     checks += 1;
     last = { rule: 'sprt', ...check(s, x.r), dispersion: dispersion(s) };
     if (!crossed && last.statistic != null && last.statistic >= last.boundary) crossed = { ...last, at: x.r.key ?? null };
@@ -70,18 +75,19 @@ function walk(rows, value, check) {
   const at = crossed ?? last;
   return {
     statistic: at ? at.statistic : null, boundary: at ? at.boundary : BOUNDARY, crossed: !!crossed, at: crossed?.at ?? null,
-    rule: at?.rule ?? 'sprt', checks, dispersion: at ? at.dispersion : null, n: { on: s.nOn, off: s.nOff },
+    rule: at?.rule ?? 'sprt', checks, dispersion: at ? at.dispersion : null, n: { on: s.rOn, off: s.rOff },
   };
 }
 
 // The sequential test of a count per ticket (`value(row)`, null where not recorded) on rows carrying `on`:
 // the lever arm's rate at `ratio` times the off arm's (a number, or a function of the sums so far) against
-// an equal rate, divided by the dispersion unless `overdispersion` is false.
-export function sequentialTest(rows, { value, ratio, overdispersion = true, boundary = BOUNDARY }) {
+// an equal rate, divided by the dispersion unless `overdispersion` is false. `exposure(row)`, where
+// given, is what each row's count is over (a rate's denominator) in place of one ticket.
+export function sequentialTest(rows, { value, ratio, overdispersion = true, boundary = BOUNDARY, exposure }) {
   return walk(rows, value, (s) => {
     const x = typeof ratio === 'function' ? ratio(s) : ratio;
     return { statistic: rateLlr(s, x) / (overdispersion ? dispersion(s) : 1), boundary };
-  });
+  }, exposure);
 }
 
 // The sequential binomial test of a share on the lever arm's rows: `k(row)` of `n(row)` (a row with
