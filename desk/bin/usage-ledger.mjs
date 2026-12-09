@@ -4,10 +4,13 @@
 // read from. It is no third source of truth: each line is read from the session's worker log (its last
 // result event, worker-cost.mjs logTokenUse) and its start record (spawn-worker.sh's phase0-report.mjs
 // spawn-line), and `reconcile` checks it against both the worker log and the use cache's reading
-// (subscription-use.mjs readUse's `sessions`). Its line is a superset of the token log's line, so the
-// token log can read it: repo, batch, ticket, session, caller, model and `tokens` { input (fresh input
-// only), output, cache_read, cache_write }, or null tokens with `why` where the session's log has no
-// result event, never zero. Beside those:
+// (subscription-use.mjs readUse's `sessions`). Its line is a superset of the token log's line (PR #1697
+// token-log.mjs roundLine), so the token log can read it: v, at (when the session ended), repo, batch
+// (null for a repo's standing batch), ticket, session, round (its log's round, the current log one past
+// those moved aside), caller, model, `tokens` { input (fresh input only), output, cache_read,
+// cache_write } with `models` (its tokens by model id, where the log says), or null tokens with `why`
+// where the session's log has no result event, never zero, and usd (its session's total_cost_usd,
+// notional on a subscription), preflight_usd and ms, as worker-cost.mjs reads them. Beside those:
 //   id             the line's own id: its ticket, its run and a hash of what it read
 //   run            the session's id and the time its log first started it, so a session resumed in
 //                  another log is another run; one line per repo, ticket and run. A session resumed in
@@ -56,15 +59,20 @@ import { withDirLock } from './dir-lock.mjs';
 import { codexReviews } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
-import { ledgerTarget } from './queue-ledger.mjs';
+import {
+  STANDING,
+  ledgerTarget,
+} from './queue-ledger.mjs';
 import { windowEvents } from './usage-pace.mjs';
 import { REVIEW_AGENTS } from './worker-agents.mjs';
 import {
   NO_RESULT_WHY,
   TOKEN_KINDS,
   batchTickets,
+  logUsage,
   logRound,
   logTokenUse,
+  preflightUsage,
   tokenRecord,
   tokenTotal,
   workerLogs,
@@ -125,6 +133,7 @@ export function runFacts(logText, { experts = [] } = {}) {
   const session = text(init?.session_id) ?? text(result?.session_id) ?? text(spawn?.session);
   const started = text(spawn?.at) ?? text(events.find((d) => text(d.timestamp))?.timestamp);
   const use = logTokenUse(logText);
+  const usage = logUsage(logText);
   const tokens = use ? Object.fromEntries(TOKEN_KINDS.map((k) => [k, use[k]])) : null;
   const top = use ? tokenRecord([use]).model : null;
   const finders = new Set();
@@ -142,7 +151,8 @@ export function runFacts(logText, { experts = [] } = {}) {
   return {
     session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
-    codex_calls: codex.length, codex_logins: [...new Set(codex.map((c) => c.login).filter(Boolean))].sort(),
+    reviews: codex, models: use?.models ?? null,
+    usd: usage ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
     windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
   };
@@ -186,38 +196,47 @@ export const runnerOf = (rec) => text(rec?.endpoint?.provider) ?? text(rec?.runn
 
 // The allowance a session's subscriptions show used, from their own readings, or null where it used none
 // but Claude: for a Codex start, its subscription's (codex(): [{ login: { name }, reading }],
-// codex-usage.mjs), for a Codex review the logins its calls name, every Codex login's where they name
-// none; for a Go start its subscription's (`go_sub`, the queue entry's login.go name; go():
-// goUsageBySubscription). Each window the percent used, null with no reading.
+// codex-usage.mjs); for a Go start, its own (`goSub`, the queue entry's login.go name; go():
+// goUsageBySubscription). A review call (`reviews`, codexReviews') counts to the vendor that ran it: one
+// Codex ran, the Codex login it names, every Codex login's where none of them names one; one a Go
+// subscription ran, that subscription's (by its number), every Go one's where it names none; one a
+// Claude login ran, none but Claude. Each window the percent used, null with no reading.
 const pct = (w) => (w && Number.isFinite(w.used) ? w.used : null);
 const allowanceRow = (name, r) => ({ name, five_hour: pct(r?.five_hour), seven_day: pct(r?.seven_day), ...(r && 'monthly' in r ? { monthly: pct(r.monthly) } : {}), at: r?.at ?? null });
-export function allowanceOf({ runner, subscription, codexCalls: calls, codexLogins = [], goSub = null }, { codex, go }) {
+export function allowanceOf({ runner, subscription, reviews = [], goSub = null }, { codex, go }) {
   const out = {};
-  if (runner === 'codex' || calls > 0) {
-    const names = new Set([...(runner === 'codex' && subscription ? [subscription] : []), ...codexLogins]);
-    const rows = codex().filter((x) => !names.size || names.has(x.login?.name));
-    out.codex = rows.map((x) => allowanceRow(x.login?.name ?? null, x.reading));
+  const byCodex = reviews.filter((r) => r.vendor === 'codex');
+  if (runner === 'codex' || byCodex.length) {
+    const names = new Set([...(runner === 'codex' && subscription ? [subscription] : []), ...byCodex.map((r) => r.login).filter(Boolean)]);
+    out.codex = codex().filter((x) => !names.size || names.has(x.login?.name)).map((x) => allowanceRow(x.login?.name ?? null, x.reading));
   }
-  if (runner === GO) out[GO] = go().filter((x) => !goSub || x.login?.name === goSub).map((x) => allowanceRow(x.login?.name ?? null, x.reading));
+  const byGo = reviews.filter((r) => r.vendor === GO);
+  if (runner === GO || byGo.length) {
+    const all = byGo.some((r) => r.n == null);
+    const ns = new Set(byGo.map((r) => r.n));
+    const mine = (x) => (runner === GO && (!goSub || x.login?.name === goSub)) || all || ns.has(x.login?.n);
+    out[GO] = go().filter(mine).map((x) => allowanceRow(x.login?.name ?? null, x.reading));
+  }
   return Object.keys(out).length ? out : null;
 }
 
 // One ended run's line. `f` is its runFacts, `file` its worker log, `t` its ticket's queue entry, `rec` its
 // start record, `login` its login ({ name, account }), `readers` the allowance readers (allowanceOf).
-export function sessionLine({ repo, batch, t, f, file, rec, login, endedAt, readers }) {
+export function sessionLine({ repo, batch, t, f, file, round = null, rec, login, endedAt, readers }) {
   const session = f.session ?? basename(file);
   const startStage = text(rec?.stage) ?? f.start_stage;
   const runner = runnerOf(rec);
   const arm = armOf(t, rec, { startStage });
   return {
-    v: 1, repo, batch, ticket: t.key, pr: t.result?.pr ?? null, session, run: runId(f, file), started_at: f.started, ended_at: endedAt,
+    v: 1, at: endedAt, repo, batch: batch === STANDING ? null : batch, ticket: t.key, round, pr: t.result?.pr ?? null, session, run: runId(f, file), started_at: f.started, ended_at: endedAt,
     caller: CALLER, start: startKind(startStage), start_stage: startStage, stage: f.stage, finders: f.finders,
     model: f.model ?? (rec?.model && rec.model !== 'default' ? rec.model : null), effort: text(rec?.effort) ?? f.effort,
     runner, subscription: text(rec?.subscription), login: login?.name ?? null, account: login?.account ?? null,
-    tokens: f.tokens, why: f.tokens ? null : NO_RESULT_WHY, windows: f.windows,
+    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), why: f.tokens ? null : NO_RESULT_WHY,
+    usd: f.usd, preflight_usd: f.preflight_usd, ms: f.ms, windows: f.windows,
     arms: arm.arms, arm_applied: arm.applied, arm_why: arm.why,
     escalated: !!rec?.escalate, escalation: text(rec?.escalate), stopped_mid: f.stopped_mid,
-    allowance: allowanceOf({ runner, subscription: text(rec?.subscription), codexCalls: f.codex_calls, codexLogins: f.codex_logins, goSub: text(t.login?.go?.name) }, readers),
+    allowance: allowanceOf({ runner, subscription: text(rec?.subscription), reviews: f.reviews, goSub: text(t.login?.go?.name) }, readers),
   };
 }
 
@@ -278,7 +297,8 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
     for (const t of batchTickets(q)) {
       // A cloud session leaves no log here and records no usage (its capture is its own ticket).
       if (ranInCloud(t) && !workerLogs(stateDir, t.key, t.added_at).length) continue;
-      for (const file of workerLogs(stateDir, t.key, t.added_at)) {
+      const logs = workerLogs(stateDir, t.key, t.added_at);
+      for (const file of logs) {
         if (!ended(file, t)) continue;
         let logText = '';
         try { logText = readLogFile(file); } catch { continue; }
@@ -288,11 +308,13 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         const had = held.get(`${t.key}\0${run}`);
         if (had && readOf(had) === readOf(f)) continue;
         const rec = recordOf(records, t.key, f.session, f.started);
-        const needs = runnerOf(rec) !== 'claude' || f.codex_calls > 0;
+        const needs = runnerOf(rec) !== 'claude' || f.reviews.length > 0;
         if (needs && !rd) rd = await defaultReaders();
         let endedAt = null;
         try { endedAt = new Date(statSync(file).mtimeMs).toISOString(); } catch { /* moved since */ }
-        const line = sessionLine({ repo, batch, t, f, file, rec, login: login(stateDir, file), endedAt: endedAt ?? now.toISOString(), readers: rd ?? lazy });
+        // Its round as the token log numbers it: a moved-aside log's own, the current one's one past them.
+        const round = logRound(file) !== Infinity ? logRound(file) : logs.filter((x) => logRound(x) !== Infinity).length + 1;
+        const line = sessionLine({ repo, batch, t, f, file, round, rec, login: login(stateDir, file), endedAt: endedAt ?? now.toISOString(), readers: rd ?? lazy });
         out.push({ id: lineId(t.key, run, line), ...line });
       }
     }
@@ -434,7 +456,7 @@ if (isMain()) {
         try { use = (await import('./subscription-use.mjs')).readUse({ now: Date.UTC(year, month - 1, 15) }); }
         catch (e) { why = `the use reading failed: ${String(e?.message ?? e).split('\n')[0]}`; }
       }
-      const own = all.filter((l) => l.repo === repo && l.batch === batch);
+      const own = all.filter((l) => l.repo === repo && (l.batch ?? STANDING) === batch);
       const r = reconcile({ lines: all, logs: logsByRun(E.stateDir(), queue), use, month: { year, month } });
       console.log(`usage ledger reconcile ${m}: ${r.sessions.length} of ${own.length} session line(s) in this batch read against their worker logs; month ${r.month ? `ledger ${r.month.ledger} tokens, use reading ${r.month.use} worker tokens` : `not read (${why})`}`);
       for (const p of r.problems) console.log(`  MISMATCH ${p}`);

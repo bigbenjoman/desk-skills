@@ -91,7 +91,12 @@ t('the writer reports nothing when it writes', j(await recordAll(b1)), '[]');
 const l1 = lines(b1);
 t('AC1: one line per ended session, by repo, ticket and session; a running session has none yet', j(l1.map((l) => [l.repo, l.ticket, l.session])), j([['q', 'DS-1', 's-a'], ['q', 'DS-1', 's-b'], ['q', 'DS-2', 's-c']]));
 const a = l1[0];
-t('AC2: the line names its batch, caller, start kind, start stage and the stage it reached', j([a.batch, a.caller, a.start, a.start_stage, a.stage]), j(['standing', 'worker', 'fresh', '0', '4/9']));
+t('AC2: the line names its batch, caller, start kind, start stage and the stage it reached', j([a.batch, a.caller, a.start, a.start_stage, a.stage]), j([null, 'worker', 'fresh', '0', '4/9']));
+// The token log's line (PR #1697 token-log.mjs roundLine): { v, at, repo, batch, ticket, session, round,
+// caller, model, tokens, models?, usd, preflight_usd, ms }, a standing batch null, read only with an `at`.
+const TOKEN_LOG_KEYS = ['v', 'at', 'repo', 'batch', 'ticket', 'session', 'round', 'caller', 'model', 'tokens', 'usd', 'preflight_usd', 'ms'];
+t('the line is a superset of the token log\'s, with a readable `at`', j([TOKEN_LOG_KEYS.filter((k) => !(k in a)), Number.isFinite(Date.parse(a.at))]), j([[], true]));
+t('its round, cost, time and tokens by model as the token log reads them', j([a.round, l1[1].round, a.usd, a.ms, a.preflight_usd, a.models]), j([1, 2, 1, 1000, 0, { [OPUS]: 4000 }]));
 t('AC2: the finder agents it ran, the model and effort that ran, and its login and account', j([a.finders, a.model, a.effort, a.login, a.account]), j([['lena-code-reviewer'], OPUS, 'high', 'work', 'worker@example.com']));
 t('AC2: its tokens by type, fresh input apart from the cache', j(a.tokens), j({ input: 100, output: 200, cache_read: 3000, cache_write: 700 }));
 t('AC2: the usage windows at its start and its end', j([a.windows.start.five_hour.utilization, a.windows.start.seven_day.utilization, a.windows.end.five_hour.utilization, a.windows.end.seven_day.utilization]), j([0.1, 0.4, 0.2, 0.42]));
@@ -193,7 +198,23 @@ await recordAll(b3);
 const g = Object.fromEntries(lines(b3).map((l) => [l.session, l]));
 t('AC5: a Codex review records the allowance used of the Codex login it ran on', j(g['g-1']?.allowance), j({ codex: [{ name: 'codex-b', five_hour: 3, seven_day: 9, at: 1 }] }));
 t('AC5: an OpenCode Go start records its own subscription\'s allowance used, the monthly window too', j([g['g-2']?.runner, g['g-2']?.allowance]), j(['opencode-go', { 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: 20, monthly: 61, at: 2 }] }]));
-t('AC5: a Codex review whose log names no login records every Codex login\'s', j(U.allowanceOf({ runner: 'claude', codexCalls: 1 }, readers).codex.map((x) => x.name)), j(['codex-a', 'codex-b']));
+t('AC5: a Codex review whose log names no login records every Codex login\'s', j(U.allowanceOf({ runner: 'claude', reviews: [{ seat: 'finder', vendor: 'codex', login: null, n: null }] }, readers).codex.map((x) => x.name)), j(['codex-a', 'codex-b']));
+// desk-codex runs its seat on a Go subscription or a Claude login too, and says which.
+{
+  const b = batch({ 'DS-5': { key: 'DS-5', lane: 'A', state: 'done' } });
+  const said = (id, text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
+  const viaGo = { ...codexCall, id: 'tg' };
+  const viaClaude = { ...codexCall, id: 'tc' };
+  log(b, 'DS-5.log.round1', [spawnEv('v-1', at('12', '12:00')), initEv('v-1'), call('vg', viaGo), said('tg', 'desk-codex: on subscription #2 Go Lite\ndesk-codex: vendor opencode-go\nNO FINDINGS'), resultEv('v-1')], at('12', '12:30'));
+  log(b, 'DS-5.log.round2', [spawnEv('v-2', at('12', '13:00')), initEv('v-2'), call('vc', viaClaude), said('tc', 'desk-codex: on subscription #4 Claude Max\ndesk-codex: vendor claude\nNO FINDINGS'), resultEv('v-2')], at('12', '13:30'));
+  record(b, 'DS-5', { at: at('12', '12:00'), session: 'v-1', stage: '4b', runner: 'claude' });
+  record(b, 'DS-5', { at: at('12', '13:00'), session: 'v-2', stage: '4b', runner: 'claude' });
+  const goSubs = () => [{ login: { name: 'go-1', n: 1 }, reading: { five_hour: { used: 50 }, at: 2 } }, { login: { name: 'go-2', n: 2 }, reading: { five_hour: { used: 5 }, at: 2 } }];
+  await recordAll(b, { readers: { codex: codexReads, go: goSubs } });
+  const v = Object.fromEntries(lines(b).map((l) => [l.session, l.allowance]));
+  t('AC5: a review seat a Go subscription ran records that subscription\'s allowance, no Codex one', j(v['v-1']), j({ 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: null, at: 2 }] }));
+  t('AC5: a review seat a Claude login ran records no other allowance', v['v-2'], null);
+}
 t('AC5: a Codex start records its own subscription\'s allowance', j([g['g-3']?.runner, g['g-3']?.subscription, g['g-3']?.allowance?.codex?.[0]?.name]), j(['codex', 'codex-a', 'codex-a']));
 t('AC5: a Claude-only session records no other allowance', g['g-4']?.allowance, null);
 
