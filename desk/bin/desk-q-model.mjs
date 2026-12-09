@@ -1107,18 +1107,32 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
     const made = conflictTriesMade(t.fix_tries);
     if (u.call === 'conflict' && made < FIX_TRIES_MAX) return merging([`merge conflict with ${ctx.base ?? 'its base'}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
   }
-  // Held as BASE RED at its head (fix-tries.mjs againstBase, kept as base_red): its red checks fail as its
+  // Held as BASE RED at its head (fix-tries.mjs againstBase, kept as base_red) while its red checks are what
+  // holds it (a conflict or any other step of the person's still is theirs): they fail as its
   // base does, so it waits on the base's repair, after which the pass updates it from the base, and is not
-  // the person's (DS-1514 AC1). needs-you's one base red item names it where the base's red is theirs.
+  // the person's. needs-you's one base red item names it where the base's red is theirs.
   const b = t.base_red;
-  if (b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head) {
+  if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head) {
     return merging(['base red', WARN], [` · ${b.checks.join(', ')} red as ${ctx.base ?? 'its base'} is, held until it is repaired, then updated from it`, null]);
   }
-  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u)}`, null]);
+  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
-// Why the pass left a PR in draft, short enough for a row, then what to do.
-function draftWhy(u) {
+// A draft's step (undraft.mjs undraftCall's action) as drawn while its base is red: a red check that §4
+// Required checks does not name may be red only because the base is, so the step never offers letting it
+// through under §4 Advisory checks. It says to fix it on the PR or wait for the repair, after which the
+// pass updates the PR from the base. `redBase`: the red base's name, or falsy while it is not red, when
+// the action is given back as it is.
+const ADVISORY_STEP = /^list (.+) under §4 Advisory checks \(\/desk-setup\) to let (#\d+) through without (?:it|them), or fix (it|them) on #\d+: .*$/;
+export function advisoryWhileBaseRed(action, redBase) {
+  const m = redBase ? ADVISORY_STEP.exec(String(action ?? '')) : null;
+  if (!m) return action;
+  return `fix ${m[1]} on ${m[2]}, or wait: ${redBase} is red, so ${m[3]} may be red only because ${redBase} is; once ${redBase} is repaired, the pass updates ${m[2]} from it`;
+}
+
+// Why the pass left a PR in draft, short enough for a row, then what to do. `redBase` as
+// advisoryWhileBaseRed takes it.
+function draftWhy(u, redBase = null) {
   const why = String(u?.why ?? '');
   const dirty = /not clean \(([^)]*)\)/.exec(why);
   if (dirty) {
@@ -1128,7 +1142,7 @@ function draftWhy(u) {
   if (/Clean review verdict is not set/.test(why)) return 'review verdict unreadable: set §4 Clean review verdict';
   if (/clean and green/.test(why)) return 'clean and green: undraft it';
   if (!u) return 'undraft it once it is reviewed';
-  return `${why.replace(/^its? /, '')}: ${u.action ?? 'settle it'}`;
+  return `${why.replace(/^its? /, '')}: ${advisoryWhileBaseRed(u.action, redBase) ?? 'settle it'}`;
 }
 
 // Whether following holds from `from` reaches `key`: a cycle, at any depth, that nothing releases.

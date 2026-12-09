@@ -5238,6 +5238,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     put(word, { port, beat: 1, ...(baseRed ? { batch: { base_red: { branch: 'main', check: 'tests', since: minsAgo(30) } } } : {}), tickets: {
       'D-1': { ...draftPr(91, fails(own), advisory(91, own)), base_red: { class: 'base red', head: 'h91', merge_base: 'm', checks: own, cleared: [], latest: own, since: minsAgo(20), held: true } },
       'D-2': draftPr(92, fails(own), advisory(92, own)),
+      'D-3': { ...draftPr(93, fails(own), { call: 'person', why: 'it has a merge conflict with its base', action: 'resolve the conflict on #93' }), base_red: { class: 'base red', head: 'h93', merge_base: 'm', checks: own, cleared: [], since: minsAgo(20), held: true } },
     } });
     if (baseRed) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-red.json'), JSON.stringify({ branch: 'main', since: minsAgo(30), at: minsAgo(1), checks: [{ name: 'tests' }] }));
     return N.collect({ word, reads: { ...STUB, baseState: () => () => 'fail' } }).items;
@@ -5245,10 +5246,13 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const red = world('red1514', 4514, true);
   t('DS-1514 AC1 a draft held as BASE RED is not on needs-you', red.some((i) => i.t.key === 'D-1'), false);
   t('DS-1514 AC1 nor is a base red item, as its checks run the check the merge driver holds the base on', red.filter((i) => i.kind === 'base-red').length, 0);
+  t('DS-1514 AC1 a held draft whose step is the person\'s (a conflict) is still listed', red.some((i) => i.t.key === 'D-3'), true);
   const d2 = red.find((i) => i.t.key === 'D-2');
   t('DS-1514 AC3 while the base is red, a draft red on checks no §4 Required check names is not offered §4 Advisory checks', `${/Advisory/.test(d2?.need ?? '')} ${/or wait: main is red/.test(d2?.need ?? '')}`, 'false true');
   const green = world('green1514', 4515, false);
   t('DS-1514 AC3 on a green base the offer stands as before', /under §4 Advisory checks/.test(green.find((i) => i.t.key === 'D-2')?.need ?? ''), true);
+  const row = (word) => JSON.stringify(N.needsCount(loadRepos(Date.now(), word).find((r) => r.slug === `acme__${word}` && r.batch == null)).rows.filter((x) => x.t?.key === 'D-2'));
+  t('DS-1514 AC3 nor does desk-q\'s needs-you row while the base is red, which it offers on a green base', `${/Advisory/.test(row('red1514'))} ${/or wait: main is red/.test(row('red1514'))} ${/Advisory/.test(row('green1514'))}`, 'false true true');
 }
 
 // ---- DS-1184 AC5: a feature base with no CI on its head is one item, while the driver's record is current

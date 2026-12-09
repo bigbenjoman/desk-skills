@@ -277,7 +277,7 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
   // failure-class.mjs baseSplit's reads for one head. Each job is read by its own name, else, where that
   // reads nothing, as the job a caller runs (calledJob): base-tests.yml's `base tests / tests` is
   // tests.yml's `tests`, which the base runs under that name, so a PR red on it while the base is red
-  // is read against the base's own run of `tests` (DS-1514).
+  // is read against the base's own run of `tests`.
   const forHead = (head) => ({
     mergeBase: () => mergeBaseOf(head),
     atMergeBase: orCalled((name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; }),

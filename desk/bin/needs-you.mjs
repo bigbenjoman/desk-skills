@@ -335,6 +335,7 @@ import {
   BATCH_MERGES,
   HOLD_CAVEAT,
   JIRA_CATEGORY,
+  advisoryWhileBaseRed,
   andList,
   batchMerging,
   behindPrs,
@@ -1102,18 +1103,9 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
   return `${n} is a draft: ${plainWords(why.replace(/^its? /, ''))}. ${capital(plainWords(whileBaseRed(r, u.action) ?? 'settle it'))}; the next pass then picks it up.`;
 }
 
-// A draft's step (undraft.mjs undraftCall's action) as drawn now: while its base is red (the batch's
-// recorded base_red, or the merge driver's live record), a red check that §4 Required checks does not name
-// may be red only because the base is, so the step never offers letting it through under §4 Advisory
-// checks: it says to fix it on the PR or wait for the base's repair, after which the pass updates the PR
-// from the base (DS-1514 AC3).
-const ADVISORY_STEP = /^list (.+) under §4 Advisory checks \(\/desk-setup\) to let (#\d+) through without (?:it|them), or fix (it|them) on #\d+: .*$/;
-function whileBaseRed(r, action) {
-  const m = ADVISORY_STEP.exec(String(action ?? ''));
-  if (!m || !(r.q?.base_red || (r.stateDir && liveBaseRed(r.stateDir)))) return action;
-  const base = baseOf(r);
-  return `fix ${m[1]} on ${m[2]}, or wait: ${base} is red, so ${m[3]} may be red only because ${base} is; once ${base} is repaired, the pass updates ${m[2]} from it`;
-}
+// A draft's step as drawn now: while its base is red (the batch's recorded base_red, or the merge
+// driver's live record), desk-q-model.mjs advisoryWhileBaseRed.
+const whileBaseRed = (r, action) => advisoryWhileBaseRed(action, (r.q?.base_red || (r.stateDir && liveBaseRed(r.stateDir))) ? baseOf(r) : null);
 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
 // first, so the need names it, or the check desk ran and why it failed.
@@ -1990,7 +1982,7 @@ const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
   // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
   // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`) tests the base itself, so
-  // it is red in the driver's spell and is the driver's too (DS-1514).
+  // it is red in the driver's spell and is the driver's too.
   const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
   const driver = { has: (name) => driverNames.has(name) || (driverNames.size > 0 && calledJob(name) != null) };
   const tickets = Object.values(r.q?.tickets ?? {});
