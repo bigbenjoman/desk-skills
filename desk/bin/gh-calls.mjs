@@ -550,6 +550,8 @@ async function heldFor(args, env) {
 }
 // Writes the refusal hold (gh-budget.mjs holdFromRefusal) for a call GitHub refused for its rate limit, as
 // its stderr or its `gh api -i` head shows (refusedBy). -> whether it was a refusal. Never throws.
+// DESK_GH_REFUSAL_RESET (epoch seconds) is a test's fixed reset for a refusal that carried none, with no
+// jitter, so a suite's hold ends at the same time on every run (the same-tree replay compares it).
 async function refusalAnswer(args, { stderr, head, env }) {
   try {
     const B = await import('./gh-budget.mjs');
@@ -557,8 +559,9 @@ async function refusalAnswer(args, { stderr, head, env }) {
     const refused = B.refusedBy({ stderr, head: split?.head ?? null, body: split?.body ?? '' });
     if (!refused) return false;
     const S = await import('./mirror/store.mjs');
-    B.holdFromRefusal(identityOf(env), { ...refused, resource: refused.resource ?? bucketOf(args) },
-      { root: S.mirrorRoot(env), why: `a ${env.DESK_GH_ROLE || 'interactive'} \`gh ${commandOf(args)}\` was refused as rate limited` });
+    const fixed = refused.reset == null && /^\d+$/.test(env.DESK_GH_REFUSAL_RESET ?? '') ? Number(env.DESK_GH_REFUSAL_RESET) : null;
+    B.holdFromRefusal(identityOf(env), { ...refused, reset: fixed ?? refused.reset, resource: refused.resource ?? bucketOf(args) },
+      { root: S.mirrorRoot(env), ...(fixed != null && { jitter: 0 }), why: `a ${env.DESK_GH_ROLE || 'interactive'} \`gh ${commandOf(args)}\` was refused as rate limited` });
     return true;
   } catch { return false; }
 }
