@@ -2847,7 +2847,7 @@ function personHoldItems(batches, now = Date.now()) {
     const p = r.q.person_use;
     const h = Math.round(((now - Date.parse(p.since)) / 3_600_000) * 10) / 10;
     return { r, dir: standingDir(r), t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
-      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${p.floor ?? 1} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
+      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${Math.max(p.floor ?? 1, Number.isInteger(p.fit) ? p.fit : 0)} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
       putOffNeed: `"you're using this computer" on since ${episodeOf(slug, live.filter((b) => b.slug === slug)) ?? p.since}, past person-use-max-h`,
       note: 'The floor comes back once the mode has gone off and on again.',
       actions: [['done', 'once the baseline is raised or the mode is off, the next pass reads it again and drops this item; done records nothing'], ['not-now']],

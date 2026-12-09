@@ -195,22 +195,24 @@ const PS = [
 t('issue-1587 AC4 / DS-1064 AC4 the mode line, with cloud-able tickets waiting', modeLine(1, { cloud: true }), 'you\'re using this computer: local cap 1, cloud first');
 t('DS-1064 AC3 with none waiting, it does not say cloud first', modeLine(1), 'you\'re using this computer: local cap 1');
 {
-  // The pass's hold once the batch's own local workers fill the floor while it still had ticket slots.
+  // The pass's hold once the person-use cap leaves the batch no room while it still had ticket slots.
   const s = (person, more = {}) => ({ spawned: 0, eligible: 1, machine: { room: 1 }, repo: { room: 1 }, concurrency: 3, person, ...more });
-  const held = holdOf(s({ floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z', slots: 2 }));
+  const held = holdOf(s({ cap: 1, room: 0, used: 1, busy: 1, since: '2026-11-28T08:00:00.000Z', slots: 2 }));
   t('DS-1064 AC1 the pass records the person using this computer as the hold, since when, and the command that lifts it',
     [held?.cause, held?.scope, held?.numbers, held?.action?.cmd, heldText(held)],
-    ['person', 'batch', { floor: 1, used: 1, since: '2026-11-28T08:00:00.000Z' }, 'desk-env machine set person-use=off',
+    ['person', 'batch', { cap: 1, used: 1, busy: 1, since: '2026-11-28T08:00:00.000Z' }, 'desk-env machine set person-use=off',
       'you\'re using this computer: its local cap of 1 is held by this batch\'s 1 local worker(s)']);
-  t('DS-1064 not with room under the floor, nor with the mode off', [holdOf(s({ floor: 2, used: 1, slots: 2 })), holdOf(s(null))], [null, null]);
+  t('DS-1504 the hold gives the cap the pass applied and the workers on the computer holding it',
+    heldText(holdOf(s({ cap: 4, room: 0, used: 1, busy: 4, slots: 2 }))), 'you\'re using this computer: its local cap of 4 is held by 4 local worker(s) on it, 1 of them this batch\'s');
+  t('DS-1064 not with room under the cap, nor with the mode off', [holdOf(s({ cap: 2, room: 1, used: 1, slots: 2 })), holdOf(s(null))], [null, null]);
   // Turning the mode off would start nothing here, so the hold that binds is said instead.
   t('DS-1064 not with no ticket slot left before the floor, and not over a full machine or repo cap',
-    [holdOf(s({ floor: 1, used: 3, slots: 0 })), holdOf(s({ floor: 1, used: 1, slots: 2 }, { machine: { room: 0, line: 'm' } }))?.cause,
-      holdOf(s({ floor: 1, used: 1, slots: 2 }, { repo: { room: 0, line: 'r' } }))?.cause].map(String), ['null', 'machine', 'repo-cap']);
+    [holdOf(s({ cap: 1, room: 0, used: 3, slots: 0 })), holdOf(s({ cap: 1, room: 0, used: 1, slots: 2 }, { machine: { room: 0, line: 'm' } }))?.cause,
+      holdOf(s({ cap: 1, room: 0, used: 1, slots: 2 }, { repo: { room: 0, line: 'r' } }))?.cause].map(String), ['null', 'machine', 'repo-cap']);
   // An audit counts toward the floor but not the batch's own count (as does a borrowed slot over it): the
   // slots the pass gave decide, not the worker count.
   t('DS-1064 a worker count of 2 with a ticket and an audit running and a slot left: still the person hold',
-    holdOf(s({ floor: 1, used: 2, slots: 1 }, { concurrency: 2 }))?.cause, 'person');
+    holdOf(s({ cap: 1, room: 0, used: 2, slots: 1 }, { concurrency: 2 }))?.cause, 'person');
 }
 
 // DS-1063 person-use-max-h: past it, the mode stays on from its `since` but is lifted, so the cap returns.

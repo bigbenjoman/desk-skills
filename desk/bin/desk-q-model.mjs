@@ -4033,7 +4033,7 @@ function holdCopy(h, g, now = Date.now()) {
     case 'person': {
       const n = h.numbers ?? {}, at = timeOf(n.since);
       const held = at == null ? '' : ` since ${clock(at)} (${since(Math.max(0, now - at))})`;
-      return { what: `you're using this computer${held}, so its local cap is ${n.floor ?? 1} and this batch's local workers fill it.`, grey: true,
+      return { what: `you're using this computer${held}, so its local cap is ${n.cap ?? n.floor ?? 1} and ${(n.busy ?? n.used) > n.used ? 'the local workers on it' : 'this batch\'s local workers'} fill it.`, grey: true,
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };

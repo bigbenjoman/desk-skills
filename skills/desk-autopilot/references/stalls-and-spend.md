@@ -277,8 +277,11 @@ under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-
 after your CPU use, counted against every local worker on the computer. It never goes under
 `person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
 `cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
-`desk-env machine set person-use-floor=<n>`. The floor is each batch's: only that batch's own local
-workers count against it, so another repo's or batch's running workers never hold it. No running
+`desk-env machine set person-use-floor=<n>`. The cap and the floor are the computer's, counted against
+every local worker on it where the machine profile sets a worker cap, so several batches' floors never
+add up past it. Each batch still keeps one
+local worker of its own (none with a floor of 0), counted against only that batch's own local
+workers, so another repo's or batch's running workers never hold every slot. No running
 worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
 every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
 once it runs. Input idle for longer turns the

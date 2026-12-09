@@ -534,11 +534,11 @@ export function holdOf(s) {
   if (s.machine.room <= 0) return h('machine', 'machine', { numbers: { room: s.machine.room }, detail: s.machine.line });
   if (s.repoUnlocked) return h('repo-cap', 'repo', { numbers: { unlocked: true }, detail: s.repoLine });
   if (s.repo.room <= 0) return h('repo-cap', 'repo', { numbers: { room: s.repo.room }, detail: s.repo.line });
-  // Only where the floor is what binds: the batch's own workers fill it, and the slots the pass gave new
-  // tickets before the floor (`slots`, borrowed ones included) are not all gone.
+  // Only where the person-use cap is what binds: it left the batch no room (`room`), and the slots the
+  // pass gave new tickets before it (`slots`, borrowed ones included) are not all gone.
   const p = s.person;
-  if (p && p.used >= p.floor && p.slots > 0) {
-    return h('person', 'batch', { numbers: { floor: p.floor, used: p.used, since: p.since ?? null },
+  if (p && p.room <= 0 && p.slots > 0) {
+    return h('person', 'batch', { numbers: { cap: p.cap, used: p.used, busy: p.busy ?? p.used, since: p.since ?? null },
       action: { text: 'turn person-use off on this computer', cmd: PERSON_OFF } });
   }
   if (s.concurrency <= 0) {
@@ -563,7 +563,10 @@ export function heldText(hold) {
     case 'machine': return `the machine budget: ${hold.detail}`;
     case 'repo-cap': return `the repo's shared cap: ${hold.detail}`;
     case 'concurrency': return `the batch's worker count is ${hold.numbers.concurrency}`;
-    case 'person': return `you're using this computer: its local cap of ${hold.numbers.floor} is held by this batch's ${hold.numbers.used} local worker(s)`;
+    case 'person': {
+      const n = hold.numbers, busy = n.busy ?? n.used;
+      return `you're using this computer: its local cap of ${n.cap ?? n.floor} is held by ${busy === n.used ? `this batch's ${n.used} local worker(s)` : `${busy} local worker(s) on it, ${n.used} of them this batch's`}`;
+    }
     default: return hold.detail;
   }
 }

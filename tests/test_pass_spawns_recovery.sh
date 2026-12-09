@@ -369,6 +369,15 @@ check "DS-1504 AC1 AC4 light use with memory to spare: all three start, not the 
 pl_machine 2; pu_pass
 check "DS-1504 AC5 person-use-floor changed mid-episode is written to the record desk-q reads" '[ "$(bfield person_use.floor)" = 2 ] && [ "$(bfield person_use.on)" = true ]'
 for k in PL-1 PL-2 PL-3; do q set "$k" state=done session_id=null; done
+# With a machine cap the floor is the computer's: under heavy use (the IDE holds all 16 GB, so nothing
+# fits) the sibling batch's running X-9 holds one of the floor's 2, so this batch starts one, not two.
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n| `autopilot-concurrency` | `8 / 8` | test |\n| `memory-gb` | `16` | test |\n| `cpu-cores` | `16` | test |\n| `person-baseline-gb` | `1` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-floor` | `2` | test |\n' > "$T/machine-pu.md"
+printf '  100     1 16777216 10.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
+for k in PK-1 PK-2 PK-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+q set-batch person_use=null; pu_pass
+check "DS-1504 AC1 with a machine cap the floors of two batches do not add up: the sibling's running worker holds one of the floor's 2" \
+  '[ "$(x1field X-9 state)" = "\"running\"" ] && [ $(( $(spawns_of PK-1) + $(spawns_of PK-2) + $(spawns_of PK-3) )) = 1 ] && [ "$(bfield person_use.fit)" = 0 ]'
+for k in PK-1 PK-2 PK-3; do q set "$k" state=done session_id=null; done
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"

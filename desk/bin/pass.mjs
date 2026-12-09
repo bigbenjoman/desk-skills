@@ -5698,10 +5698,13 @@ const PERSON = (() => {
   const maxH = was?.lifted && was.since === since ? (was.max_h ?? PERSON.rows?.maxH) : PERSON.rows?.maxH;
   const fit = PERSON.cap?.fit ?? null;
   const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, fit, ...(lifted ? { lifted, why, max_h: maxH } : {}) } : null;
+  // A fit that drops is written at once; one that rises by a single worker is not, so a reading at a
+  // boundary does not rewrite the record every pass.
+  const fitMoved = Number.isInteger(was?.fit) && Number.isInteger(fit) ? fit < was.fit || fit >= was.fit + 2 : (was?.fit ?? null) !== fit;
   // Written when the mode, when it went calm, its lift, its floor or what fits beside the person changes:
   // not every pass's reading.
   const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null)
-    || (was?.lifted ?? false) !== (lifted ?? false) || (on && ((was?.floor ?? null) !== stored.floor || (was?.fit ?? null) !== fit));
+    || (was?.lifted ?? false) !== (lifted ?? false) || (on && ((was?.floor ?? null) !== stored.floor || fitMoved));
   if (!DRY && changed) q('set-batch', `person_use=${stored ? JSON.stringify(stored) : 'null'}`);
   // While on, the mode's line is said with the workers holding the floor (PERSON_ROOM, below).
   if (!on && was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
@@ -6064,11 +6067,12 @@ let gateConflict = null;
 // machine budget and the repo's shared §3b cap bind it as they bind every worker, counted as wanting
 // its one slot even where no ticket wants one.
 // While the person uses this computer, the local cap is what this computer still fits beside their use
-// (useCap's fit), counted against every local worker on it (machineBudget's count, or this batch's with
-// no machine cap), and never under person-use-floor for each batch, counted against this batch's own
-// local workers only (its running local tickets and base conflict fix, and the blind audits and shadow
-// reviews its own passes spawned, which run in its state folder), so one repo's or batch's workers
-// never stall another's floor: a running worker over it is left running, and no new one starts,
+// (useCap's fit), never under person-use-floor, counted against every local worker on it (machineBudget's
+// count, or this batch's with no machine cap), so the floors of several batches never add up past it.
+// Each batch still keeps one local worker of its own (none with a floor of 0), counted against this
+// batch's own local workers only (its running local tickets and base conflict fix, and the blind audits
+// and shadow reviews its own passes spawned, which run in its state folder), so one repo's or batch's
+// workers never stall another's: a running worker over it is left running, and no new one starts,
 // a new ticket's (localSlots), an epic review or promotion check try's, a blind audit's or a shadow
 // review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
 // The floor holds no near-done work and no batch unblocker: a resume, a handoff and the base sync's fix
@@ -6076,10 +6080,9 @@ let gateConflict = null;
 const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filter((i) => i.state === 'running').length; } catch { return 0; } })()
   + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG, STATE); } catch { return 0; } })();
 const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
-const PERSON_FIT = PERSON.cap?.fit ?? null;
 const PERSON_BUSY = MACHINE_CAP != null && Number.isInteger(machineAll) ? machineAll : PERSON_USED;
 const PERSON_ROOM = PERSON.on
-  ? Math.max(0, PERSON.rows.floor - PERSON_USED, PERSON_FIT == null ? 0 : PERSON_FIT - PERSON_BUSY) : Infinity;
+  ? Math.max(0, PERSON.cap.cap - PERSON_BUSY, Math.min(PERSON.rows.floor, 1) - PERSON_USED) : Infinity;
 // "cloud first" only while cloud-able tickets wait to start.
 const PERSON_LINE = PERSON.on ? personModeLine(PERSON.cap.cap, { cloud: spawnableCloud.length > 0 }) : null;
 if (PERSON.on) {
@@ -10649,7 +10652,7 @@ runPhase({
 const HOLD = holdOf({
   spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
   lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
-  person: PERSON.on ? { floor: PERSON.rows.floor, used: PERSON_USED, since: PERSON.next.since, slots: ticketSlots } : null,
+  person: PERSON.on ? { cap: PERSON.cap.cap, room: PERSON_ROOM, used: PERSON_USED, busy: PERSON_BUSY, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
 });
