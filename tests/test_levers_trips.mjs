@@ -206,14 +206,16 @@ writeFileSync(join(s3, 'post-merge.jsonl'), jsonl([
 const offArm = { ...onTicket(A3, 'M-0', 'memory'), levers: { set: [], arms: { memory: 'off' }, trial_ids: { memory: `${A3}/memory/initial` }, fp: {}, block: null, at: at(-100) } };
 run(A3, queueOf(offArm, onTicket(A3, 'M-1', 'memory', { state: 'done', merged_at: at(-40) })));
 t('AC3 memory is held on the revert of a ticket on its arm, not the off arm\'s', [stateIn(A3, 'memory'), heldOf(A3).map((e) => [e.reason_code, e.ticket, e.evidence_line])], ['trial', [['post_merge_revert', 'M-1', 3]]]);
-t('DS-1437 AC6 a post-merge revert of a ticket on start-text\'s diet arm trips it, recorded for Ben\'s call, and one on config does not', (() => {
+t('DS-1437 AC6 a post-merge revert of a ticket on start-text\'s diet arm reverts it at once and records the trip, and one on config does not', (() => {
   const A = 'acme__starttext';
   const s = repo(A);
   writeFileSync(join(s, 'post-merge.jsonl'), jsonl([{ kind: 'revert', ticket: 'S-0', pr: 20, at: at(-20) }, { kind: 'revert', ticket: 'S-1', pr: 21, at: at(-19) }]));
   const config = { ...onTicket(A, 'S-0', 'start-text', { state: 'done', merged_at: at(-40) }), levers: { set: ['start-text'], arms: { 'start-text': 'config' }, trial_ids: { 'start-text': `${A}/start-text/initial` }, fp: {}, block: null, at: at(-100) } };
-  run(A, queueOf(config, onTicket(A, 'S-1', 'start-text', { state: 'done', merged_at: at(-40) })));
-  return [onArmOf('start-text'), heldOf(A).map((e) => [e.lever, e.reason_code, e.ticket, e.evidence_line])];
-})(), ['diet', [['start-text', 'post_merge_revert', 'S-1', 2]]]);
+  const { line } = run(A, queueOf(config, onTicket(A, 'S-1', 'start-text', { state: 'done', merged_at: at(-40) })));
+  const trips = eventsOf(A, 'trip').map((e) => [e.lever, e.from, e.to, e.reason_code, e.ticket, e.evidence_line]);
+  return [onArmOf('start-text'), stateIn(A, 'start-text'), trips, heldOf(A).length, /start-text trial → reverted/.test(line ?? '')];
+})(), ['diet', 'reverted', [['start-text', 'trial', 'reverted', 'post_merge_revert', 'S-1', 2]], 0, true]);
+t('DS-1437 AC6 the hard post-merge revert is start-text\'s own: memory\'s still holds', REGISTRY.memory.trips.find((x) => x.id === 'post-merge-revert').hard ?? false, false);
 t('AC3 one revert holds every lever its ticket was on', (() => {
   const A = 'acme__twolevers';
   const s = repo(A);

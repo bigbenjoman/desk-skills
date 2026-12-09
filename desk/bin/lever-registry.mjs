@@ -62,6 +62,10 @@ const RAMPS = Object.freeze({
 // Hard trips: a condition that reverts the lever in that repo within one pass, with no statistics.
 // `step` names the lever's own command, whose non-zero exit on an on-arm start is a trip.
 export const POST_MERGE_REVERT = Object.freeze({ id: 'post-merge-revert', when: 'a post-merge revert is recorded for a ticket on the lever\'s arm' });
+// A trip declared `hard: true` reverts its lever on one event, as `audit-p0` does, rather than holding
+// it for the person's call (levers-trips.mjs tripEvents). start-text's post-merge revert is one (DS-1437
+// AC6): its diet arm only drops desk text a worker reads, so turning it off costs nothing.
+const POST_MERGE_REVERT_HARD = Object.freeze({ ...POST_MERGE_REVERT, hard: true });
 // A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
 export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
@@ -198,7 +202,7 @@ export const ENTRIES = Object.freeze({
   'start-text': {
     layer: 'low-risk', trialled: true, values: ['config', 'diet'], baseline: 'config',
     mechanism: metric('desk text bytes loaded per start', 0.1),
-    trips: [POST_MERGE_REVERT],
+    trips: [POST_MERGE_REVERT_HARD],
     code: [code('desk/bin/spawn-worker.sh', 'start text')],
     preconditions: [],
   },
