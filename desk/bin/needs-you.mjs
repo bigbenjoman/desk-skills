@@ -249,7 +249,6 @@ import {
   repoBatchKeys,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
-import { MACOS_WORKFLOW, macosWait, macosWaitText } from './maintenance.mjs';
 import { saveAnswer } from './briefing.mjs';
 import {
   outOrNull,
@@ -465,6 +464,11 @@ import {
   readRearm,
 } from './loop-tick.mjs';
 import { LEASE_KINDS } from './machine.mjs';
+import {
+  MACOS_WORKFLOW,
+  macosWait,
+  macosWaitText,
+} from './maintenance.mjs';
 import {
   CONTRACT_KEYS,
   byRoot,

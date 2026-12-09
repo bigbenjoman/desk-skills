@@ -74,7 +74,6 @@ import {
   stoppedAt,
   weighedGB,
 } from './borrow.mjs';
-import { macosWait, macosWaitText } from './maintenance.mjs';
 import {
   newBuild,
   oneBuild,
@@ -318,6 +317,10 @@ import {
   RULES,
   homePinnedLinesOn,
 } from './machine.mjs';
+import {
+  macosWait,
+  macosWaitText,
+} from './maintenance.mjs';
 import {
   latest as latestMerge,
   readLog as readMergeLog,
