@@ -302,7 +302,7 @@ function* afterSetup(s, pick, setup, placed) {
   if (t.db_wait && !s.dry) yield set(key, 'db_wait=null');
   // Its design found nowhere, or no browser to render it: no worker starts to build from a guess.
   const designPark = [...setup.out.matchAll(/\[setup-worktree\] design-park=(.+)/g)].pop()?.[1]?.trim();
-  if (designPark) return yield { type: 'park-ask', key, line: designPark };
+  if (designPark) return yield { type: 'park-ask', key, line: designPark, design: true };
   return yield { type: 'start', key, how: 'local', pick, setup, place: placed };
 }
 

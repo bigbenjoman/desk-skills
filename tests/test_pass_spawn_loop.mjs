@@ -115,8 +115,9 @@ const { threw, calls } = withNoIo(() => {
     // DS-1291 AC7, AC8: a design setup could not ready parks the ticket with its question, and no worker starts.
     const designSetup = { ...SET_UP, out: '[setup-worktree] worktree=/wt/A\n[setup-worktree] design-park=design not rendered, so no worker was spawned to build A from a guess: no browser\n' };
     const parkedOnDesign = step(snap(ticket('A')), { setup: designSetup });
+    // Marked as a design park, so the pass refreshes a GitHub issue's ticket file before parking on it.
     t('DS-1291 AC7 a design setup could not ready parks with its question, and no worker starts', j([parkedOnDesign.verdict, types(parkedOnDesign.actions).includes('start')]),
-      j([{ type: 'park-ask', key: 'A', line: 'design not rendered, so no worker was spawned to build A from a guess: no browser' }, false]));
+      j([{ type: 'park-ask', key: 'A', line: 'design not rendered, so no worker was spawned to build A from a guess: no browser', design: true }, false]));
   }
 
   // AC4: a file at its per-file budget once tickets started earlier this pass are counted.
