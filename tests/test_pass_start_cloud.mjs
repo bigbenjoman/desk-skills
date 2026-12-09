@@ -14,6 +14,7 @@ import {
   sendCloudFix,
   spawnCloud,
 } from '../desk/bin/pass/start-cloud.mjs';
+import { applySet } from '../desk/bin/queue-writer.mjs';
 import { scratch } from './scratch.mjs';
 import {
   chmodSync,
@@ -109,6 +110,7 @@ const cloudCtx = (state, extra = {}) => {
     cloudEtaOf: () => null,
     cloudSpawned: 0,
     fallbackCloudFailed: null,
+    envOutage: () => false,
     ...extra,
   };
   return { ctx, rec };
@@ -172,6 +174,46 @@ calls();
   ]));
   t('AC2 and the context records why for the rest of the pass', ctx.fallbackCloudFailed?.why.startsWith('a cloud start on claude spare failed ('), true);
   t('AC2 it is not parked or counted', `${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0');
+  calls();
+}
+
+// DS-1427 AC4: a cloud start that fails on an environment outage (pass.mjs envOutage) is not parked as a question:
+// the ticket is put back as it was read, so the pass a probe start succeeds starts it again.
+{
+  const { ctx, rec } = cloudCtx(stateDir(), { envOutage: (key, o) => { rec.asked = [key, o.stage]; return true; } });
+  writeFileSync(join(ctx.state, 'tickets', 'K-4.md'), '# K-4\n');
+  process.env.FAKE_CLAUDE = 'refuse';
+  const k4 = { key: 'K-4', branch: 'task/K-4-x', state: 'triaged', pinned: 'login-trust:main' };
+  spawnCloud(ctx, k4, pick);
+  delete process.env.FAKE_CLAUDE;
+  t('DS-1427 AC4 the outage is asked about for the ticket', j(rec.asked), j(['K-4', null]));
+  t('DS-1427 AC4 it is not parked', ctx.report.parked.length, 0);
+  t('DS-1427 AC4 its running fields are put back as they were', at(rec.q.at(-1)), j(['set', 'K-4', 'state=triaged', 'stage=null', 'location=auto', 'cloud=null', 'session_id=null', 'port=null',
+    'result=null', 'draft_pr=null', 'spawn_failed=null', 'images_uploaded=null', 'images_reported=null', 'images_dir=null', 'progress_at=null',
+    'progress_sha=null', 'output_at=null', 'pinned=login-trust:main']));
+  // The queue writer takes the put-back after the running write (a ticket with no location stored once
+  // left one at location=null, which it refuses whole, so the ticket stayed running).
+  const running = rec.running.find(([key]) => key === 'K-4')[1];
+  const written = { ...k4 };
+  applySet(written, ['state=running', ...running, 'progress_at=null', 'progress_sha=null', 'output_at=null']);
+  applySet(written, rec.q.at(-1).slice(2));
+  t('DS-1427 AC4 the queue writer takes it: back to triaged, unplaced, its pin kept', j([written.state, written.location ?? null, written.cloud, written.pinned]), j(['triaged', null, null, 'login-trust:main']));
+  t('DS-1427 AC4 and it is not counted as started', ctx.cloudSpawned, 0);
+  calls();
+}
+// DS-1427 AC4: a handoff's cloud start held so keeps its handoff and names its stage.
+{
+  const handoff = { at: '2026-12-08T14:00:00.000Z', stage: '7' };
+  const { ctx, rec } = cloudCtx(stateDir(), { envOutage: (key, o) => { rec.asked = [key, o.stage]; return true; } });
+  writeFileSync(join(ctx.state, 'tickets', 'K-5.md'), '# K-5\n');
+  mkdirSync(join(ctx.state, 'handoffs'), { recursive: true });
+  writeFileSync(join(ctx.state, 'handoffs', 'K-5.json'), j({ ticket: 'K-5', criteria: ['AC1: it works'] }));
+  process.env.FAKE_CLAUDE = 'refuse';
+  spawnCloud(ctx, { key: 'K-5', branch: 'task/K-5-x', state: 'triaged', handoff_stage: 7, handoff }, pick, { handoff: true });
+  delete process.env.FAKE_CLAUDE;
+  t('DS-1427 AC4 a handoff held names its stage', j(rec.asked), j(['K-5', '7']));
+  t('DS-1427 AC4 and keeps its handoff', rec.q.at(-1).includes(`handoff=${j(handoff)}`), true);
+  t('DS-1427 AC4 and is not parked', ctx.report.parked.length, 0);
   calls();
 }
 
