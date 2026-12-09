@@ -878,7 +878,7 @@ has('#819 a failed read keeps the collector\'s state and says so', skill, 'If th
 has('#819 Check before posting lists it', skill, 'each PR whose state could not be\n  read again when its line was written');
 has('#819 only in a repo the GitHub collector was allowed to read', skill, 'Read only in a repo the GitHub collector read (its\n  `read-own-work` `yes`, or `ask` and the user agreed)');
 has('#819 and never in any other repo', skill, 'Never read a PR in any other repo: its\n  state stays as its source gave it.');
-has('#1471 step 3 sends each ticket to be read again, DS-1507 and each release claim to the collector\'s first release', skill, '**Read each ticket again as you write its bullet, with every PR naming its key, and name the\n  first release the collector gave before any release claim**: `references/current-state.md` says how.');
+has('#1471 step 3 sends each ticket to be read again, DS-1507 and each release claim to the collector\'s first release', skill, '**Read each ticket again as you write its bullet, with every PR naming its key, and give a\n  release claim the collector\'s first release**: `references/current-state.md` says how.');
 has('#1471 one no read settled goes under Check before posting', skill, 'each ticket or deploy claim no read settled.');
 has('#1647 items are built by outcome, not ticket', skill, 'then build **one item per outcome**, not per ticket or source');
 has('#1647 substantive work is every item that changed something', skill, '**Substantive work**: every item that changed something, biggest first');
