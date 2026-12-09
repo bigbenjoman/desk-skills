@@ -297,6 +297,8 @@ import {
   defaultOf,
   fallbackOf,
   goModelCommand,
+  groupByAccount,
+  loginAccount,
   loginLabelOf,
   migrateLogins,
   multiAccount,
@@ -3281,6 +3283,23 @@ const holdOut = (repos, l, now) => ((h) => (h ? { at: h.resets_at ?? null, type:
 // A configured repo's name as desk-q shows it: its queue's name, else its slug's repo part.
 const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? shortName(String(slug));
 
+// A login row's account (logins.mjs loginAccount, from accountOf's cached read).
+const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email ?? x.login.account ?? null);
+// Claude rows' holds reported under their account: two logins signed in to one account share its
+// limits, so a hold on either is the account's, and each row gets `account` and, with none of its own,
+// the first hold among its account's logins, `login` naming the login it was recorded on.
+//   -> `rows`, each with `account` set and `out` filled
+function holdsByAccount(rows) {
+  for (const g of groupByAccount(rows, rowAccount)) {
+    const held = g.items.find((x) => x.out);
+    for (const x of g.items) {
+      x.account = { key: g.key, email: g.email, unknown: g.unknown, label: g.label };
+      if (!x.out && held) x.out = { ...held.out, login: held.login.name };
+    }
+  }
+  return rows;
+}
+
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
 // one); `workers` is null for Codex, whose calls desk does not count per login; `check` is the account
@@ -3307,6 +3326,7 @@ function usageTable(repos, now, checked = null) {
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
+  holdsByAccount(claude);
   for (const x of claude) x.limit = limitOf(x, now);
   const follows = followsDefault(uses);
   const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
@@ -6495,6 +6515,6 @@ export const forgetLogins = () => { lastLogins = null; };
 // What the screen draws with, beside what is exported where it is defined.
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
+  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };

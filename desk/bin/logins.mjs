@@ -568,6 +568,30 @@ export function claudeAccount(l) {
   return { email: text(a?.emailAddress), plan: text(a?.planDisplayName) };
 }
 
+// The account a login spends, as grouping reads it: two logins signed in to one account share that
+// account's limits, so readings, holds and the logins check group them by it. Its email is the one its
+// folder records (a Claude login's .claude.json, else its pin; a Codex login's auth.json; an OpenCode Go
+// row's own cell), lower-cased, unless the caller passes the one it read (`email`). A login whose
+// account cannot be read stands as its own account, marked account unknown.
+//   -> { key, email, unknown, label }
+export const ACCOUNT_UNKNOWN = 'account unknown';
+const recordedEmail = (l) => (l.tool === GO ? l.account : l.tool === 'codex' ? codexAccount(l).email : claudeAccount(l).email ?? l.account) ?? null;
+export function loginAccount(l, email = recordedEmail(l)) {
+  const e = typeof email === 'string' && email.trim() ? email.trim().toLowerCase() : null;
+  return e ? { key: e, email: e, unknown: false, label: e } : { key: `${l.tool}:${l.dir}`, email: null, unknown: true, label: `${l.name} (${ACCOUNT_UNKNOWN})` };
+}
+// `items` grouped by the account each spends, in the order each account is first met: `accountOfItem`
+// gives an item's loginAccount.  -> [{ key, email, unknown, label, items }]
+export function groupByAccount(items, accountOfItem) {
+  const groups = new Map();
+  for (const it of items) {
+    const a = accountOfItem(it);
+    if (!groups.has(a.key)) groups.set(a.key, { ...a, items: [] });
+    groups.get(a.key).items.push(it);
+  }
+  return [...groups.values()];
+}
+
 // Folders under a tool's logins folder that no login in `listed` points at and `removed` does not name.
 export function unlistedFolders(tool, listed, removed = []) {
   const root = loginsFolder(tool);
@@ -678,7 +702,19 @@ export function checkLogins(subs, { tools = TOOLS, ...opts } = {}) {
     }
   }
   const logins = sortLogins(checked);
-  return { exists: subs.exists, errors: subs.errors, logins, usable: logins.filter(isUsable) };
+  const interactive = interactiveAccount();
+  return { exists: subs.exists, errors: subs.errors, logins, usable: logins.filter(isUsable), interactive, shared: sharedWithInteractive(logins, interactive) };
+}
+// The interactive login's account: the one ~/.claude (Claude Code with CLAUDE_CONFIG_DIR unset) is
+// signed in to, read from its .claude.json even in multi-account mode, where the check skips ~/.claude.
+//   -> loginAccount's { key, email, unknown, label }
+export const interactiveAccount = () => { const d = defaultLogin('claude'); return loginAccount(d, claudeAccount(d).email); };
+// Each Claude worker login (its own folder, not turned off) signed in to the interactive login's
+// account, by checkLogins' liveEmail: the two share one account's limits.  -> [{ tool, name, account }]
+export function sharedWithInteractive(logins, interactive) {
+  if (interactive.unknown) return [];
+  return logins.filter((l) => l.tool === 'claude' && l.configDir && l.rule !== 'off' && l.liveEmail?.toLowerCase() === interactive.email)
+    .map((l) => ({ tool: l.tool, name: l.name, account: interactive.email }));
 }
 export const isUsable = (l) => l.state === 'signed in' && (l.rule === 'in rotation' || l.rule === 'standby');
 
@@ -1251,6 +1287,13 @@ const fileHead = (subs, path) => [
 ];
 const tableLines = (subs, path, head, body) => [...fileHead(subs, path), ...columns(head, body)];
 
+// checkLogins' `shared` as lines: each worker login on the interactive login's account, or that none is.
+export function sharedLines(r) {
+  if (r.interactive.unknown) return ["the interactive login's account (~/.claude) could not be read, so no worker login was checked against it"];
+  if (!r.shared.length) return [`no worker login shares an account with the interactive login (${r.interactive.email})`];
+  return r.shared.map((s) => `${s.tool} ${s.name} shares ${s.account} with the interactive login (~/.claude): work on either spends that one account's limits`);
+}
+
 // `fallbackAt`, config §3b "Switch to the fallback login at %", goes beside the fallback's rule.
 export function checkLines(r, path, { fallbackAt = null } = {}) {
   const head = ['TOOL', 'NAME', 'FOLDER', 'STATE', 'ACCOUNT', 'PLAN', 'RULE'];
@@ -1268,6 +1311,7 @@ export function checkLines(r, path, { fallbackAt = null } = {}) {
   const found = r.logins.filter((l) => l.source === 'found');
   if (found.length && !r.exists) notes.push(`found ${found.map((l) => `${l.tool} ${l.name}`).join(', ')}: no rule until one is set (desk-env logins set <tool> <name> unused)`);
   if (found.length && r.exists) notes.push(`found ${found.map((l) => `${l.tool} ${l.name}`).join(', ')}, not in the file: unused`);
+  if (r.interactive) notes.push(...sharedLines(r));
   return [
     ...tableLines(r, path, head, body),
     ...(notes.length ? ['', ...notes] : []),

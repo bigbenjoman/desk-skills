@@ -364,5 +364,15 @@ t('the readings command runs, saying when there is no Go subscription', `${cli.s
 // AC6: the bench gate reads the ledger per model as before, a subscription's tag changing nothing.
 t('DS-1276 AC6 the bench gate counts every line of the model, tagged or not', Q.goUse(goLines, goAccount, 15, now).windows.map((w) => w.pct).join(','), '110,60,50');
 
+// DS-1450: the account a reading belongs to, beside the per-login key the ledger keeps.
+t('DS-1450 AC5 a Claude login whose account cannot be read is its own account, marked', claudeAccount.account, `${claudeAccount.login.name} (account unknown)`);
+const twoDir = join(T, 'home', '.claude-logins', 'two');
+mkdirSync(twoDir, { recursive: true });
+writeFileSync(join(twoDir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'Me@X.io' } }));
+writeFileSync(join(T, 'home', '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'me@x.io' } }));
+const onTwo = Q.accountFor('claude', { CLAUDE_CONFIG_DIR: twoDir }), onDefault = Q.accountFor('claude', {});
+t('DS-1450 two logins on one account: each reading belongs to that account, the ledger key stays the login', `${onTwo.account} ${onDefault.account} ${onTwo.key === onDefault.key}`, 'me@x.io me@x.io false');
+t('DS-1450 an OpenCode Go model keeps no login account', 'account' in goAccount, false);
+
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }
 console.log('all bench quota checks passed');

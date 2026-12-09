@@ -26,7 +26,7 @@ import { benchGoKeyFile, machineValue } from './desk-env.mjs';
 import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError as settingError } from './machine.mjs';
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { defaultLogin, login as makeLogin } from './logins.mjs';
+import { defaultLogin, loginAccount, login as makeLogin } from './logins.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
@@ -75,7 +75,10 @@ export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
 
 // The account a run spends: the Claude login its environment points at, the signed-in Codex login, one
 // OpenCode Go model's allowance (Go limits each model on its own), or another provider as a whole.
-//   -> { vendor, label, login, key, name } (an OpenCode Go account: { vendor, label, model, key, name })
+// `account` is the account a Claude or Codex reading belongs to (logins.mjs loginAccount): the lower-cased
+// email the login is signed in to, or the login marked account unknown; two logins on one account share
+// it. `key` stays the login, as the ledger records it.
+//   -> { vendor, label, login, key, account, name } (an OpenCode Go account: { vendor, label, model, key, name })
 export function accountFor(vendor, env = process.env, arm = null) {
   if (vendor === GO) return { vendor, label: 'OpenCode Go', model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `OpenCode Go model ${arm?.model}` };
   if (!metered(vendor)) return { vendor, label: vendor, key: vendor, name: `provider ${vendor}` };
@@ -83,7 +86,7 @@ export function accountFor(vendor, env = process.env, arm = null) {
     ? (env.CODEX_HOME ? makeLogin({ tool: 'codex', name: basename(resolve(env.CODEX_HOME)), folder: env.CODEX_HOME, rule: null, source: 'env' }) : defaultLogin('codex'))
     : loginOf(env.CLAUDE_CONFIG_DIR || null);
   const label = vendor === 'codex' ? 'Codex' : 'Claude';
-  return { vendor, label, login: l, key: `${vendor}:${l.dir}`, name: `${label} login ${l.name}` };
+  return { vendor, label, login: l, key: `${vendor}:${l.dir}`, account: loginAccount(l).label, name: `${label} login ${l.name}` };
 }
 
 // The refusal for an arm on a provider other than Claude or Codex that carries no runner of its own:
