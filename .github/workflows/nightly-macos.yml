@@ -3,11 +3,14 @@ name: macOS
 # The full suite on macOS under the system /bin/bash (3.2.57), the bash every Mac running desk has, on
 # main's head four times a day. Pull requests run every suite they reach on Linux only (tests.yml), so
 # this catches what only macOS or bash 3.2 shows: a BSD tool's flags, a bash 4 feature at run time.
+# A scheduled run tests the newest main commit whose `tests` check passed (tests/ci_main_red.mjs
+# nightly-target), not main's head, so the auto-release (desk/bin/maintenance.mjs) finds one commit
+# that passed both; each shard job's name ends `on <sha>`, the commit it tested.
 # Every job here, like tests.yml, runs
 # Node 24, the version desk runs on. It is not a required check: no job is
 # named `tests`, so nothing here writes a check the merge gate counts. A scheduled run tests main's
-# head only when it is not the commit the lane last tested, green or red (tests/ci_main_red.mjs
-# nightly-due); a dispatch always tests it. One run per push would ask for more macOS runner-hours a
+# pick only when it is not the commit the lane last tested, green or red (tests/ci_main_red.mjs
+# nightly-due); a dispatch always tests its own head. One run per push would ask for more macOS runner-hours a
 # day than the repo's 5 runners give.
 # ci-main-red.yml opens an issue while it is red, cancelled or stale, naming the commits since the last green run.
 on:
@@ -36,6 +39,7 @@ jobs:
       contents: read
     outputs:
       due: ${{ steps.due.outputs.due }}
+      sha: ${{ steps.target.outputs.sha }}
       matrix: ${{ steps.shards.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
@@ -44,14 +48,24 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Pick the commit
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-target --head "$GITHUB_SHA" --github-output
+          else echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"; fi
       - name: Due
         id: due
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
+          TARGET: ${{ steps.target.outputs.sha }}
         run: |
-          if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-due --head "$GITHUB_SHA" --github-output
+          if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-due --head "$TARGET" --github-output
           else echo due=true >> "$GITHUB_OUTPUT"; fi
       - name: Plan the shards
         id: shards
@@ -62,7 +76,7 @@ jobs:
         run: node tests/plan_shards.mjs --shards 4 --jobs 2 --github-output
 
   shard:
-    name: macOS shard ${{ matrix.shard }}/${{ matrix.of }}
+    name: macOS shard ${{ matrix.shard }}/${{ matrix.of }} on ${{ needs.plan.outputs.sha }}
     needs: plan
     if: needs.plan.outputs.due == 'true'
     runs-on: macos-latest
@@ -73,6 +87,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       # Node 24, Python, jq, and the system /bin/bash first on PATH.
       - uses: ./.github/actions/macos-setup

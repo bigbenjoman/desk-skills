@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
+import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, nightlyTarget, testedOf, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
 import { scratch } from './scratch.mjs';
 import { parseWorkflow, mapping, keyOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 
@@ -112,9 +112,23 @@ t('DS-1308 AC1 a dispatch tests the head it ran on', nightlyDue([sched('success'
 t('DS-1308 AC1 no run yet: due', nightlyDue([], HEAD), true);
 t('DS-1308 AC1 no head given: due', nightlyDue([sched('success', 1, HEAD)], ''), true);
 
+// DS-1494 AC2: a scheduled run tests the newest main commit whose tests run passed, and its shards say which.
+const P1 = '1111111111111111111111111111111111111111';
+t('DS-1494 AC2 the target is the newest commit whose tests run passed', nightlyTarget([{ conclusion: 'cancelled', headSha: 'c0' }, { conclusion: 'success', headSha: P1 }, { conclusion: 'success', headSha: 'old' }], HEAD), P1);
+t('DS-1494 AC2 none passed: main\'s head', nightlyTarget([{ conclusion: 'failure', headSha: 'f0' }], HEAD), HEAD);
+t('DS-1494 AC2 the tested commit is read from the shard job\'s name', testedOf({ headSha: HEAD }, [{ name: PLAN_JOB }, { name: `macOS shard 1/4 on ${P1}` }]), P1);
+t('DS-1494 AC2 a run from before names none: its head', testedOf({ headSha: HEAD }, [{ name: PLAN_JOB }, { name: 'macOS shard 1/4' }]), HEAD);
+t('DS-1494 AC2 the pick a run on a newer head tested: not due', nightlyDue([{ ...sched('success', 6, HEAD), tested: P1 }], P1), false);
+t('DS-1494 AC2 a new pick: due', nightlyDue([{ ...sched('success', 6, HEAD), tested: P1 }], HEAD), true);
+
 // The schedule's slots in a day: at most 4, about 6 h apart.
 const WF = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8'));
 const triggers = mapping(WF.on.block);
+{
+  const shard = WF.jobs.find((j) => j.id === 'shard');
+  const text = shard?.block?.map((l) => l.text).join('\n') ?? readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8');
+  t('DS-1494 AC2 each shard checks out the plan\'s pick and names it', [/name: macOS shard \$\{\{ matrix\.shard \}\}\/\$\{\{ matrix\.of \}\} on \$\{\{ needs\.plan\.outputs\.sha \}\}/.test(text), /ref: \$\{\{ needs\.plan\.outputs\.sha \}\}/.test(text)].join(), 'true,true');
+}
 const crons = (triggers.schedule?.block ?? []).map(keyOf).filter((kv) => kv?.key === 'cron').map((kv) => unquote(kv.value).split(/\s+/));
 const hoursOf = (f) => (f.startsWith('*/') ? Array.from({ length: Math.ceil(24 / Number(f.slice(2))) }, (_, i) => i * Number(f.slice(2))) : f.split(',').map(Number));
 const slots = crons.flatMap(([min, hr, dom, mon, dow]) => (dom === '*' && mon === '*' && dow === '*' ? hoursOf(hr).map((h) => h * 60 + Number(min)) : [NaN])).sort((a, b) => a - b);
@@ -285,6 +299,13 @@ exit 0
   t('DS-1308 AC2 nightly-due: main is the commit last tested, skip', cli(['nightly-due', '--head', 'ddddddd', '--github-output']).out.trim(), 'due=false');
   t('nightly-due: writes the output', readFileSync(join(T, 'out'), 'utf8'), 'due=false\n');
   t('DS-1308 AC1 nightly-due: main moved, run it', cli(['nightly-due', '--head', 'eeeeeee']).out.trim(), 'due=true');
+  // runs-tests.yml.json: the newest completed tests push run, then one that passed.
+  const testsRuns = readFileSync(join(T, 'runs-tests.yml.json'), 'utf8');
+  put('runs-tests.yml.json', [{ databaseId: 41, conclusion: 'cancelled', event: 'push', url: 'u41', headSha: 'eeeeeee', createdAt: live(1) }, { databaseId: 40, conclusion: 'success', event: 'push', url: 'u40', headSha: 'ddddddd', createdAt: live(2) }]);
+  const tgt = cli(['nightly-target', '--head', 'fffffff', '--github-output']);
+  t('DS-1494 AC2 nightly-target: the newest commit whose tests push run passed', `${tgt.out.trim()} ${readFileSync(join(T, 'out'), 'utf8').trim().split('\n').pop()}`, 'sha=ddddddd sha=ddddddd');
+  t('DS-1494 AC2 nightly-target: reads main\'s completed tests push runs', tgt.gh.some((l) => l.startsWith('run list --workflow tests.yml --branch main --status completed --event push')), true);
+  writeFileSync(join(T, 'runs-tests.yml.json'), testsRuns);
   // Newest first: a run replaced before its shards started, then a red run whose shards ran, on main's head.
   put('runs-nightly-macos.yml.json', [
     { databaseId: 13, conclusion: 'cancelled', event: 'schedule', url: 'u13', headSha: 'eeeeeee', createdAt: live(1) },
