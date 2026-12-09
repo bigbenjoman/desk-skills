@@ -11,8 +11,8 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const KEYWORD = String.raw`(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)`;
-const REF = String.raw`(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+|gh-\d+)`;
-const JOIN = String.raw`(?::\s*|\s+)`;
+export const REF = String.raw`(?:https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+|(?:[\w.-]+/[\w.-]+)?#\d+|gh-\d+)`;
+export const JOIN = String.raw`(?::\s*|\s+)`;
 // A keyword directly before a reference, as GitHub reads it.
 const USE = new RegExp(String.raw`(?<![\w/#-])${KEYWORD}${JOIN}${REF}(?![\w-])`, 'gi');
 // A line that says only which issues the PR closes, after any list or quote marker and bold. A task
@@ -22,7 +22,7 @@ const MARKER = /^\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)?/;
 // it, "and" with spaces on both sides, or spaces alone. Never two optional runs of spaces side by
 // side, and never an "and" a reference could also start with ("and-co/web#2"): either lets V8 try
 // every reading of a long line of references that ends in prose, which doubles with each one.
-const GAP = String.raw`(?:\s*[,&]\s*|\s+and\s+|\s+)`;
+export const GAP = String.raw`(?:\s*[,&]\s*|\s+and\s+|\s+)`;
 const ONLY = new RegExp(String.raw`^${KEYWORD}${JOIN}${REF}(?:${GAP}(?:${KEYWORD}${JOIN})?${REF})*\s*\.?$`, 'i');
 
 // Whether `line` says only that the PR closes the issues it names.

@@ -95,7 +95,7 @@ import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
   coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
-import { KEYWORD as CLOSING } from './closing-keywords.mjs';
+import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
@@ -314,18 +314,23 @@ const prsNamingKey = (repo, states, key) => {
 // ticket it delivers on. A plain bullet is not one: a list of tickets a PR cites reads the same.
 const TASK_ITEM = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s/;
 // A closing keyword (close, fix, resolve, any form) and the run of ticket keys or issue references
-// right after it, joined as GitHub reads a list of them ("Closes A-1, A-2 and #3").
-const REF_RUN = new RegExp(String.raw`(?<![\w/#-])${CLOSING}(?::\s*|\s+)((?:[A-Za-z][\w]*-\d+|(?:[\w.-]+/[\w.-]+)?#\d+)(?:(?:\s*[,&]\s*|\s+and\s+|\s+)(?:[A-Za-z][\w]*-\d+|(?:[\w.-]+/[\w.-]+)?#\d+))*)`, 'gi');
+// right after it, joined as closing-keywords.mjs reads a list of them, and by a serial ", and" too
+// ("Closes A-1, A-2, and #3"). A gap branch that fails before a key falls to the next, bounded.
+const ITEM = String.raw`(?:[A-Za-z]\w*-\d+|${REF})`;
+const ITEM_GAP = String.raw`(?:${GAP}|\s*,\s*and\s+)`;
+const REF_RUN = new RegExp(String.raw`(?<![\w/#-])${CLOSING}${JOIN}(${ITEM}(?:${ITEM_GAP}${ITEM})*)`, 'gi');
+// `line` without the markdown a key can be wrapped in: a link's text kept, bold and code marks dropped.
+const plain = (line) => line.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace(/\*\*|__|`/g, '');
 // Whether PR body `body` lists the ticket `names` matches as one it delivers: on a task-list line, or
 // right after a closing keyword. A key it only cites in prose, or in a plain list, is not.
 export const bodyDelivers = (body, names) => String(body ?? '').split(/\r?\n/).some((line) =>
-  names.test(line) && (TASK_ITEM.test(line) || [...line.matchAll(REF_RUN)].some((m) => names.test(m[1]))));
+  names.test(line) && (TASK_ITEM.test(line) || [...plain(line).matchAll(REF_RUN)].some((m) => names.test(m[1]))));
 // The PRs naming ticket `key` that an account other than desk's opened (`logins`, the §1 GitHub handle
 // and its review account, comma-joined), open or merged: one naming it in its title or head branch, or
 // an open one listing it in its body as one it delivers (an epic roll-up: bodyDelivers). [{ number,
 // author, state }], or null when GitHub cannot be read. With desk's account unset no PR can be told
 // apart from its own: none is read. A PR that only mentions it in its body, citing it, is not taken as
-// its work (DS-1433).
+// its work.
 function othersPrs(key) {
   const logins = E.verdictLogins();
   if (!String(logins ?? '').trim()) return [];
