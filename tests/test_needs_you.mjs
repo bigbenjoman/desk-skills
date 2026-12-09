@@ -5339,7 +5339,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   // DS-1460 AC2: one the merge driver merges by itself (§3 grants it, a merge into main deploys nothing),
   // fenced or not, is no needs-you item: nothing in it waits on what only the person has.
   for (const [name, port, fence] of [['adopt1460', 7460, {}], ['bare1460', 7461, { fence: false }]]) {
-    put(name, { port, beat: 1, merge: 'yes', deploysProd: 'no', localReview: '/desk-review', batch: { ticketless_prs: [{ ...rec, pr: 80, ...fence }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+    put(name, { port, beat: 1, supervised: true, merge: 'yes', deploysProd: 'no', localReview: '/desk-review', batch: { ticketless_prs: [{ ...rec, pr: 80, ...fence }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
     const c = N.collect({ word: name });
     t(`DS-1460 AC2 a ${fence.fence === false ? 'fence-less' : 'fenced'} PR the merge driver merges under §3's grant is no needs-you item`, c.items.filter((i) => i.kind === 'ticketless').length, 0);
     t(`DS-1460 AC2 and it is shown as moving without you, so one held red or unreviewed stays in sight`, c.moving.filter((m) => m.key === 'ticketless:80').map((m) => m.pr).join(), '80');
@@ -5386,9 +5386,18 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     { supervised: true, approved: { merge: true }, tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
   t('DS-1482 and once that batch is handed over, its loop merges it: no item',
     `${e6.items.filter((i) => i.kind === 'ticketless').length} ${e6.moving.filter((m) => m.key === 'ticketless:12').length}`, '0 1');
-  const e4 = empty1482('both1482', 7485, granted1482, { tickets: {} }, [{ ...rec, pr: 12 }]);
-  t('DS-1482 where the standing batch records it too, its loop merges it: no item',
+  const e4 = empty1482('both1482', 7485, { ...granted1482, supervised: true }, { tickets: {} }, [{ ...rec, pr: 12 }]);
+  t('DS-1482 where the standing batch, handed over, records it too, its loop merges it: no item',
     `${e4.items.filter((i) => i.kind === 'ticketless').length} ${e4.moving.filter((m) => m.key === 'ticketless:12').length}`, '0 1');
+  // The sweep judges the standing batch as it judges a named one: one never handed over runs no loop.
+  const e7 = empty1482('standoff1482', 7488, granted1482, { tickets: {} }, [{ ...rec, pr: 12 }]);
+  const e7Item = e7.items.find((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12');
+  t('DS-1482 where only a standing batch not handed over records it with the empty batch, it is listed, naming the standing batch',
+    `${e7.items.filter((i) => i.kind === 'ticketless').length} ${e7.moving.filter((m) => m.key === 'ticketless:12').length} ${/it skips (the standing batch|batch E-1): not handed over/.test(e7Item?.need ?? '')}`, '1 0 true');
+  put('standalone1482', { port: 7489, beat: 1, ...granted1482, batch: { ticketless_prs: [{ ...rec, pr: 13 }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+  t('DS-1482 a standing batch not handed over that alone records a PR lists it, naming the standing batch',
+    N.collect({ word: 'standalone1482' }).items.find((i) => i.kind === 'ticketless')?.need,
+    'PR #13 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but no batch the merge driver sweeps records it (it skips the standing batch: not handed over (queue.mjs set-batch supervised=true)), so no batch\'s loop merges it: review it, then merge or close it yourself');
   // Scoped to the empty batch alone, the standing batch that records the same PR still counts.
   const e4b = N.collect({ word: 'both1482:E-1' });
   t('DS-1482 a view scoped to the empty batch reads the standing batch\'s record too: no item',
