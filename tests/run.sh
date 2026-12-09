@@ -127,6 +127,9 @@ unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not
 # a DESK_* name: suites see no DESK_* variable but the ones suite_env.sh keeps (test_run_env.sh).
 export REPO_TPL_ROOT="$OUT/tpl"
+# Every node process the run's suites start shares one V8 compile cache, so each of desk's modules
+# compiles once per run rather than once per process. A suite or script that sets its own keeps it.
+export NODE_COMPILE_CACHE="$OUT/node-compile-cache"
 pids=""
 # A stopped run stops its suites first: each job passes the TERM on to its suite and waits for it, and
 # this waits for every job, so a lock held around run.sh is not released while a suite still runs.

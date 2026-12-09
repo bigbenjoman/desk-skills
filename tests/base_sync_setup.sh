@@ -89,9 +89,26 @@ EOF
   [ "$perm" = unset ] && grep -v batch-base-push "$C/config.md" > "$C/c" && command cat "$C/c" > "$C/config.md"
   export DESK_CONFIG="$C/config.md" DESK_AUTOPILOT_STATE="$C/state" DESK_QUEUE="$C/queue.json" DESK_WORKTREES_DIR="$C/wt"
   cd "$C/repo" || exit 1
+  seed_queue "${3:-feat/x}"
+}
+# seed_queue <base, or ->: the queue and state fresh starts from. queue.mjs builds them once per base
+# (init, set-batch, add, set: about a CPU second, every case), and every later case copies that build
+# with the first case's folder renamed to its own in each file.
+seed_queue(){
+  local snap="$T/queue-seed-${1//\//_}" f s from
+  if [ -f "$snap.case" ]; then
+    from=$(command cat "$snap.case")
+    while IFS= read -r f; do
+      mkdir -p "$(dirname "$C/${f#"$snap"/}")"
+      s=$(command cat "$f"; printf x); s=${s%x}
+      printf '%s' "${s//"$from"/$C}" > "$C/${f#"$snap"/}"
+    done < <(find "$snap" -type f)
+    return
+  fi
   node "$B/queue.mjs" init t >/dev/null
-  [ "${3:-feat/x}" = - ] || node "$B/queue.mjs" set-batch "base=${3:-feat/x}" >/dev/null
+  [ "$1" = - ] || node "$B/queue.mjs" set-batch "base=$1" >/dev/null
   node "$B/queue.mjs" add T-1 >/dev/null; node "$B/queue.mjs" set T-1 state=triaged branch=feat/T-1 >/dev/null
+  mkdir -p "$snap" && cp -R "$C/state" "$snap/state" && cp "$C/queue.json" "$snap/queue.json" && printf '%s' "$C" > "$snap.case"
 }
 # feature: plan-batch seeded the batch in feature mode (the queue's epic has a filed spine).
 feature(){ node "$B/queue.mjs" set-batch epic=E-1 feature=true >/dev/null; echo '{"epic":"E-1","spine":"T-0"}' > "$C/state/feature.json"; }
