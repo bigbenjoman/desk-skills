@@ -101,7 +101,7 @@ jobs:
       # reads no status. The checks above, the bash 3.2 plan and scan below and the CPU budgets are untouched.
       # A push replays every pass suite against the same tree, which takes too long for one shard's
       # timeout, so it is split into test_compare_pass_full_1..3.sh (tests/compare_pass_full.sh), each with
-      # a shard of its own, and the push plans 8 shards so the other suites keep 5.
+      # a shard of its own, and a push that runs them plans 8 shards so the other suites keep 5.
       - name: Plan the shards
         id: shards
         env:
@@ -113,7 +113,8 @@ jobs:
           DESK_APP_ID: ${{ vars.DESK_APP_ID }}
           DESK_APP_BOT_ID: ${{ vars.DESK_APP_BOT_ID }}
         run: |
-          set -- --alone 'test_compare_pass_full_1.sh test_compare_pass_full_2.sh test_compare_pass_full_3.sh' --shards 8
+          set -- --alone 'test_compare_pass_full_1.sh test_compare_pass_full_2.sh test_compare_pass_full_3.sh'
+          case " $SUITES " in *" test_compare_pass_full_1.sh "*) set -- "$@" --shards 8 ;; esac
           [ "$EVENT" != pull_request ] || set -- --local-gate "$HEAD_SHA"
           node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output "$@"
       # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless a pull request

@@ -574,6 +574,13 @@ check "with PASS_CMP_JOBS=2 at most two suite replays run at once, and all four 
 touch "$T/mark"
 out=$(bash "$S/compare_pass.sh" --suite test_pass_other_repo.sh "$SRC" "$SRC" 2>"$T/err"); rc=$?
 check "DS-920 AC1 test_pass_other_repo.sh against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [1-9][0-9]* pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"'
+# The whole replay's parts (test_compare_pass_full_<k>.sh): skipped, each still checks that the parts
+# hold every pass suite once, so tests/run.sh, which fails a suite that ran no check, passes it.
+for k in 1 2 3; do
+  out=$(PASS_CMP_FULL=0 bash "$S/test_compare_pass_full_$k.sh" 2>&1); rc=$?
+  check "a skipped part $k of the whole replay passes with one check, the parts holding every pass suite once" \
+    '[ $rc = 0 ] && echo "$out" | grep -q "^ok   the 3 parts hold every pass suite once, and part $k holds [1-9]" && echo "$out" | grep -q "^SKIP DS-763 AC4 the pass shell suites of part $k of 3" && echo "$out" | grep -qx "1 checks passed, 0 failed"'
+done
 check "DS-963 AC6 the same-tree replay replays the base and caches nothing" 'replayed && ! find "$CD" -newer "$T/mark" -name "*.tar" | grep -q .'
 
 echo "$PASS checks passed, $FAIL failed"
