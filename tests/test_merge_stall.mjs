@@ -39,6 +39,9 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const seen = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [n, { head: HEAD, since: NOW - 2 * STALL_MS }]));
   const r = mergeStalls({ tickets: notReady, seen, now: NOW, green });
   t('a draft, a blocked, a red, a merged PR and a status of another PR are no stall and are dropped', j([r.stalls.length, Object.keys(r.seen).length]), j([0, 0]));
+  const states = ['CLEAN', 'HAS_HOOKS', 'UNSTABLE', 'BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT', 'UNKNOWN', null];
+  const kept = mergeStalls({ tickets: states.map((m, i) => ready(`M-${i}`, 100 + i, { mergeState: m })), now: NOW, green });
+  t('every merge state GitHub sets: only CLEAN, HAS_HOOKS and UNSTABLE are ready', j(Object.keys(kept.seen).map((n) => states[n - 100])), j(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']));
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {
