@@ -15,7 +15,7 @@ import {
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
-import { limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
+import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -114,18 +114,19 @@ const fbIn = { state: 'signed in', email: 'Spare@Example.com' };
   t('AC3 and nothing holds', `${moving.usageHold} ${moving.usageStop}`, 'null false');
 }
 
-// DS-1448 AC5: a limit naming a model-scoped type keeps that type and its model family on the hold. No
-// such event has been recorded, so it is the shape of a recorded rejection with that type in it; the
-// overage window (tests/fixtures/usage-windows-overage.jsonl) and a type desk has never seen name no model.
+// DS-1448 AC5: a limit naming a model-scoped type keeps that type on the hold, and limitModel names its
+// model family, which the pass records beside it (test_pass_workers_kills.sh). No such event has been
+// recorded, so it is the shape of a recorded rejection with that type in it; the overage window
+// (tests/fixtures/usage-windows-overage.jsonl) and a type desk has never seen name no model.
 {
   const rejected = (type) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1900000000, rateLimitType: type } });
   const holdOn = (type) => {
     const { ctx } = fakeCtx({}, { logPreflight: () => {}, onRepoLogin: () => true, fallBackMidPass: () => false, usageHold: null, usageStop: false,
       probeOnce: () => ({ limit: usageLimit(rejected(type)).last }) });
     preflightHitLimit(ctx, { key: 'ABC-5' }, {}, repo);
-    return [ctx.usageHold.type, ctx.usageHold.model ?? null];
+    return [ctx.usageHold.type, limitModel(ctx.usageHold.type)];
   };
-  t('DS-1448 AC5 a model-scoped limit keeps its type and model family on the hold', j(holdOn('seven_day_opus')), j(['seven_day_opus', 'opus']));
+  t('DS-1448 AC5 a model-scoped limit keeps its type on the hold, which names its model family', j(holdOn('seven_day_opus')), j(['seven_day_opus', 'opus']));
   t('DS-1448 AC5 the overage window names no model', j(holdOn('seven_day_overage_included')), j(['seven_day_overage_included', null]));
   t('DS-1448 AC5 nor does a type desk has never seen', j(holdOn('lunar_cycle')), j(['lunar_cycle', null]));
   t('DS-1448 AC6 the weekly limit holds as it always did', j(holdOn('seven_day')), j(['seven_day', null]));

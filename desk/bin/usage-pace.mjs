@@ -109,7 +109,9 @@ export const newestUsage = ({ dirs = stateDirs(), files = [probeLog()], now = Da
 //   -> { five_hour, seven_day, at, none: [window], others?: { [window]: { utilization, resetsAt } } }
 export function newestReading({ dirs = stateDirs(), files = [], login = null, now = Date.now(), recent = RECENT_MS } = {}) {
   const best = { five_hour: null, seven_day: null }, from = {}, others = {}, othersFrom = {};
-  let newest = null, newestAt = -Infinity;
+  // An event of other windows alone never decides the 5-hour and 7-day ones: `newest` is the newest
+  // with either, as before; `latest` the newest of any, for the others.
+  let newest = null, newestAt = -Infinity, latest = null, latestAt = -Infinity;
   const mine = login?.configDir ?? null;
   const paths = files.map((path) => ({ path }));
   for (const dir of dirs) {
@@ -122,7 +124,8 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
     if (!st.isFile() || now - st.mtimeMs > recent) continue;
     if (dir && logLoginDir(dir, name) !== mine) continue;
     for (const e of eventsOf(path, st)) {
-      if (st.mtimeMs >= newestAt) { newest = e; newestAt = st.mtimeMs; }
+      if ((e.five_hour || e.seven_day) && st.mtimeMs >= newestAt) { newest = e; newestAt = st.mtimeMs; }
+      if (st.mtimeMs >= latestAt) { latest = e; latestAt = st.mtimeMs; }
       for (const k of WINDOWS) {
         const w = e[k];
         if (w && (from[k] === undefined || st.mtimeMs >= from[k])) {
@@ -138,7 +141,7 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
   saveDiskCache(now);
   const none = newest ? WINDOWS.filter((k) => !newest.named.includes(k)) : [];
   for (const k of none) { best[k] = null; delete from[k]; }
-  for (const k of Object.keys(others)) if (!newest.named.includes(k)) { delete others[k]; delete othersFrom[k]; }
+  for (const k of Object.keys(others)) if (!latest.named.includes(k)) { delete others[k]; delete othersFrom[k]; }
   const at = [...Object.values(from), ...Object.values(othersFrom)];
   return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
 }

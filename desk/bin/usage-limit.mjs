@@ -23,8 +23,7 @@ function modelAnswered(line) {
 
 // -> { limits: [{ kind: 'limit', type, resetsAt, resumed }], unrecognised: [snippet],
 //      last: <the latest limit> | { kind: 'unrecognised' } | null }
-// `type` is the event's rateLimitType (`five_hour`, `seven_day`, …), or `unknown` where it names none,
-// with `model`, its model family (limitModel), on a model-scoped one.
+// `type` is the event's rateLimitType (`five_hour`, `seven_day`, …), or `unknown` where it names none.
 // `resetsAt` is epoch seconds, or null where the limit carries no reset time. A limit has `resumed`
 // once the model answered again after it. `last` is the latest usage-limit event of either kind, the
 // one that describes the worker now; `limits` lists every recognised one, so each resume can be
@@ -34,8 +33,7 @@ export function usageLimit(text) {
   const unrecognised = [];
   let last = null;
   const reached = (type, resetsAt) => {
-    const model = limitModel(type);
-    last = { kind: 'limit', type: type || 'unknown', ...(model ? { model } : {}), resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt : null, resumed: false };
+    last = { kind: 'limit', type: type || 'unknown', resetsAt: Number.isFinite(resetsAt) && resetsAt > 0 ? resetsAt : null, resumed: false };
     limits.push(last);
   };
   for (const line of String(text ?? '').split('\n')) {

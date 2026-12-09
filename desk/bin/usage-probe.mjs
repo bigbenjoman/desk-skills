@@ -70,20 +70,18 @@ const WINDOW_LONG_NAMES = { five_hour: '5-hour', seven_day: '7-day' };
 function windowText(k, reading, now) {
   const label = WINDOW_LABELS[k], w = reading[k];
   if (reading.none.includes(k)) return `no ${WINDOW_LONG_NAMES[k]} window`;
-  if (!w) return `${label} no reading`;
-  const { reset, pct } = windowUse(w, now);
-  return `${label} ${pct}%, ${reset ? 'reset' : 'resets'} ${resetText(w.resetsAt)}`;
+  return w ? useText(label, w, now) : `${label} no reading`;
 }
-// Every other window the reading keeps (a model's, the overage one, one desk has no name for) follows
-// under its own key.
-function otherText(k, w, now) {
+// A window's use and reset under `name`. Every other window the reading keeps (a model's, the overage
+// one, one desk has no name for) follows the two under its own key.
+function useText(name, w, now) {
   const { reset, pct } = windowUse(w, now);
-  return `${k} ${pct}%, ${reset ? 'reset' : 'resets'} ${resetText(w.resetsAt)}`;
+  return `${name} ${pct}%, ${reset ? 'reset' : 'resets'} ${resetText(w.resetsAt)}`;
 }
 export function readingsText(rows, now) {
   const width = Math.max(...rows.map((r) => r.login.name.length));
   return rows.map(({ login, reading }) => `${login.name.padEnd(width)}  ${reading.at == null ? 'no reading'
-    : [...WINDOWS.map((k) => windowText(k, reading, now)), ...Object.entries(reading.others ?? {}).map(([k, w]) => otherText(k, w, now))].join(' · ')}`).join('\n');
+    : [...WINDOWS.map((k) => windowText(k, reading, now)), ...Object.entries(reading.others ?? {}).map(([k, w]) => useText(k, w, now))].join(' · ')}`).join('\n');
 }
 
 // A Codex login's line: its name and plan as its logs record it, each window's use and reset, a window

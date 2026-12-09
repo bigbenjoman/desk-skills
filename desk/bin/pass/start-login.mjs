@@ -17,7 +17,7 @@ import { loginUnusable } from '../fallback-login.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
 import { accountOf, goModelCommand, isGoModel, numbered, signInCommand, subTitle } from '../logins.mjs';
-import { limitModel, limitName } from '../usage-limit.mjs';
+import { limitName } from '../usage-limit.mjs';
 import { join } from 'node:path';
 
 // The variables a spawn on the login in `dir` takes.
@@ -235,8 +235,7 @@ export function preflightHitLimit(ctx, t, cost, login) {
   }
   const l = ctx.probeOnce(login).limit ?? { type: 'unknown', resetsAt: null };
   if (ctx.fallBackMidPass(l)) return true;
-  const model = limitModel(l.type);
-  ctx.usageHold ??= { type: l.type, ...(model ? { model } : {}), resetsAt: l.resetsAt, preflight: t.key };
+  ctx.usageHold ??= { type: l.type, resetsAt: l.resetsAt, preflight: t.key };
   ctx.usageHold.preflight ??= t.key;
   ctx.usageHold.login ??= login;
   ctx.usageStop = true;

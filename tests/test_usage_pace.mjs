@@ -117,6 +117,10 @@ t('DS-409 and weekly pacing still reads its 7-day window', JSON.stringify(P.newe
   t('DS-1448 AC1 unit: and listed among the windows the event names', JSON.stringify(P.windowEvents(JSON.stringify(ev))[0].named), JSON.stringify(['seven_day', 'seven_day_overage_included', 'seven_day_opus', 'lunar_cycle']));
   log(B, 'B-1', [overage, plain]);
   t('DS-1448 a window the newest recorded event leaves out is not an older event\'s', JSON.stringify([reading().seven_day?.utilization, reading().others ?? null]), '[0.5,null]');
+  const onlyOther = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day_overage_included: { utilization: 0.6, resetsAt: 1796637600 } } } };
+  log(B, 'B-1', [plain, JSON.stringify(onlyOther)]);
+  t('DS-1448 a newest event of other windows alone leaves the 7-day reading and its none as they were', JSON.stringify([reading().seven_day?.utilization, reading().none, reading().others]),
+    JSON.stringify([0.5, ['five_hour'], { seven_day_overage_included: { utilization: 0.6, resetsAt: 1796637600 } }]));
   log(B, 'B-1', [both(win(0.2, 4 * HOUR), win(0.4, 2 * DAY))]);
   t('DS-1448 AC6 unit: a reading of the two windows alone is the shape it always was', JSON.stringify(Object.keys(reading())), '["five_hour","seven_day","at","none"]');
 }
