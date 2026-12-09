@@ -5741,8 +5741,11 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   t('DS-1140 AC1 desk-q counts it once', N.needsCount(loadRepos().find((r) => r.name === 'deadroot')).items.filter((s) => s.item.kind === 'dead-root').length, 1);
   t('DS-1140 AC1 done records nothing, and says when it goes', N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'done' }).ok, true);
   // not-now is kept for the root while it stays dead, in the standing batch's register, so the list and the
-  // count both leave it out, even once the free command for a held ticket reads differently.
-  N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'not-now' });
+  // count both leave it out, even once the free command for a held ticket reads differently. It holds
+  // tickets, so the not-now names its owner (DS-1112), and without one nothing is recorded.
+  t('DS-1140 not-now on a dead root with no owner is refused, as on any item holding tickets',
+    /it holds 3 tickets, so putting it off names who owns it/.test(N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'not-now' }).line), true);
+  t('DS-1140 not-now on a dead root naming its owner is recorded', N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'not-now', text: 'Ben Lavender' }).ok, true);
   const q =queueOf('deadroot'); q.tickets['DR-2'].held_outside = null; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__deadroot', 'queue.json'), JSON.stringify(q));
   t('DS-1140 not-now on a dead root holds in the list and the count',
     `${N.collect({ word: 'deadroot' }).items.some((i) => i.kind === 'dead-root')} ${N.needsCount(loadRepos().find((r) => r.name === 'deadroot')).items.some((s) => s.item.kind === 'dead-root')}`, 'false false');
