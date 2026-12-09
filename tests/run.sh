@@ -119,7 +119,7 @@ real_root=$(DESK_WSL_CONF="${TEST_REAL_WSL_CONF:-}" node -e 'import(process.argv
 [ -n "$real_root" ] || real_root=/mnt/
 unset TEST_REAL_WSL_CONF
 kept_path=; old_ifs=$IFS; IFS=:; set -f
-for d in $PATH; do case "${d%/}/" in "$real_root"*) ;; *) kept_path="$kept_path${kept_path:+:}$d" ;; esac; done
+for d in $PATH; do case "${d%/}/" in "$real_root"[A-Za-z]/*) ;; *) kept_path="$kept_path${kept_path:+:}$d" ;; esac; done
 set +f; IFS=$old_ifs
 mkdir -p "$OUT/automount" || exit 1
 printf '[automount]\nroot = %s/automount/\n' "$OUT" >"$OUT/wsl.conf"

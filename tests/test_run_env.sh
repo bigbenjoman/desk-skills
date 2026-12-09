@@ -150,29 +150,35 @@ mkdir -p "$(dirname "$DD")" "$REAL/c/Windows/System32"
 printf '#!/bin/sh\necho ran >> "%s/desktop.ran"\n' "$T" > "$DD"; chmod +x "$DD"
 printf '[automount]\nroot = %s\n' "$REAL" > "$T/real-wsl.conf"
 : > "$PROBE_WSL"
-out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" PATH="$REAL/c/Windows/System32:$PATH" bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" PATH="$REAL/c/Windows/System32:$REAL/data/bin:$PATH" bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
 check "DS-1497 run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 w=$(cat "$PROBE_WSL")
 croot=$(printf '%s\n' "$w" | sed -n 's/^confroot=//p')
 check "DS-1497 AC1 every suite runs as off WSL (DESK_WSL=0)" 'printf "%s\n" "$w" | grep -qx "wsl=0"'
 check "DS-1497 AC1 its DESK_WSL_CONF names an automount root of the run's own, not the real one" \
   'case "$croot" in */automount/) ! printf "%s" "$croot" | grep -qF "$REAL" ;; *) false ;; esac'
-check "DS-1497 AC1 its PATH has no entry under the real automount root" '! printf "%s\n" "$w" | grep "^path=" | grep -qF "$REAL"'
+check "DS-1497 AC1 its PATH has no entry on a Windows drive under the real automount root" '! printf "%s\n" "$w" | grep "^path=" | grep -qF "$REAL/c/"'
+check "DS-1497 AC1 a PATH entry under the real root that is no drive (a Linux mount) is kept" 'printf "%s\n" "$w" | grep "^path=" | grep -qF "$REAL/data/bin"'
+# An automount root of / (drives at /c/) still leaves the Linux PATH whole.
+printf '[automount]\nroot = /\n' > "$T/root-wsl.conf"; : > "$PROBE_WSL"
+out=$(TEST_REAL_WSL_CONF="$T/root-wsl.conf" bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+check "DS-1497 AC1 with the automount root at /, run.sh still runs its suites" '[ $rc -eq 0 ] && grep -q "^path=.*/usr/bin" "$PROBE_WSL"'
 check "DS-1497 AC1 the guard is set: a file of the suite's own, and the real root" \
   'printf "%s\n" "$w" | grep -q "^guard=.*\.windows$" && printf "%s\n" "$w" | grep -qx "root=$REAL/"'
 # A suite that points DESK_WSL_CONF back at the real root and asks for Docker Desktop, as health.mjs does.
 cat > "$R/tests/test_realwin.mjs" <<'EOF'
+(await import('node:fs')).appendFileSync(process.env.PROBE_RUNS, 'run\n');
 const { windowsPath } = await import(new URL('../desk/bin/wsl-tools.mjs', import.meta.url));
 const exe = windowsPath('Docker Desktop.exe', { env: { DESK_WSL_CONF: process.env.PROBE_REAL_CONF } });
 if (exe) (await import('node:child_process')).spawnSync(exe);
 console.log('ok asked for Docker Desktop');
 EOF
-rm -f "$T/desktop.ran"
-out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" PROBE_REAL_CONF="$T/real-wsl.conf" bash "$R/tests/run.sh" test_realwin.mjs 2>&1); rc=$?
+rm -f "$T/desktop.ran" "$T/realwin.runs"
+out=$(PROBE_RUNS="$T/realwin.runs" TEST_REAL_WSL_CONF="$T/real-wsl.conf" PROBE_REAL_CONF="$T/real-wsl.conf" bash "$R/tests/run.sh" test_realwin.mjs 2>&1); rc=$?
 check "DS-1497 AC1 a suite reaching a program under the real automount root fails, naming it" \
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qF "FAIL the suite reached a real Windows program under the automount root $REAL/: $DD"'
 check "DS-1497 AC1 and the program is not started" '[ ! -e "$T/desktop.ran" ]'
-check "DS-1497 AC1 a guard failure is not retried" '! printf "%s\n" "$out" | grep -q "^retried:"'
+check "DS-1497 AC1 a guard failure is not retried: the suite ran once" '[ "$(wc -l < "$T/realwin.runs" | tr -d " ")" = 1 ] && ! printf "%s\n" "$out" | grep -qx -- "-- first run"'
 rm -f "$R/tests/test_realwin.mjs"
 
 echo "run env: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
