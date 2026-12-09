@@ -884,11 +884,11 @@ export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
 const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
-// A held head's check state (DS-1503), read as the fix tries read it (evaluateGate): { state, names, text }
+// A held head's check state (DS-1503), from prNeed's own read of its checks (evaluateGate, as the fix
+// tries read them), so the hold and the red route never disagree on what is red: { state, names, text }
 // with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
 // those still to finish) or `missing` (text: why it is not green, a required check that never reported).
-export function heldChecks(ps, ctx = NOBODY) {
-  const gate = evaluateGate(ps?.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps?.untriggered ?? {} });
+export function heldChecks(gate) {
   const red = [...new Set(gate.failing.map((f) => f.name))];
   if (red.length) return { state: 'failing', names: red, text: null };
   if (gate.state === 'pass') return { state: 'green', names: [], text: null };
@@ -918,11 +918,16 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
   // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
   // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
+  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
+  // A required check its workflow never runs on this base the pass records as ps.untriggered.
+  const checks = ps.checks ?? [];
+  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
+  const red = [...new Set(gate.failing.map((f) => f.name))];
   const hold = parseHoldNote(t.merge_blocked);
-  const held = hold && { ...hold, checks: heldChecks(ps, ctx) };
+  const held = hold && { ...hold, checks: heldChecks(gate) };
   if (held && !(held.checks.state === 'failing' && triesLeft)) {
     const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
-    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [' · settle it, then merge it', null]);
+    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [tail ? ' · settle it; merge it once its checks are green' : ' · settle it, then merge it', null]);
     if (holdConfigGap(hold)) return needs({ code: 'hold', ...held }, [`merge hold with no check desk runs: ${hold.why}`, WARN], ...(tail ? [tail] : []), [' · give the hold a check (/desk-update)', null]);
     return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [tail ? ' · take that step; merge it once its checks are green' : ' · take that step, then merge it', null]);
   }
@@ -945,11 +950,6 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     if (made >= FIX_TRIES_MAX) return needs({ code: 'conflict', base: ctx.base }, [`still in conflict with ${ctx.base} after ${FIX_TRIES_MAX} fix tries`, FAIL]);
     return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
   }
-  const checks = ps.checks ?? [];
-  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
-  // A required check its workflow never runs on this base the pass records as ps.untriggered.
-  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
-  const red = [...new Set(gate.failing.map((f) => f.name))];
   if (red.length) {
     // Red only on an outside reviewer's gate while that reviewer is down: nothing failed and nothing is
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
