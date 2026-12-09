@@ -780,6 +780,21 @@ t('DS-1227 AC3 AC4 DS-1280 AC4 a monthly reading: 7 DAY n/a, MONTH its use and i
 t('DS-1227 AC4 100% and a weekday still fit the 7 DAY column', cells(drawn('full', { ...WEEKLY, seven_day: { utilization: 1, resetsAt: at(27, 6, 0) } })), three('31% 14:05', '100% Tue 06:00', 'n/a'));
 t('DS-1227 AC5 DS-1280 AC4 no reading: no data in the windows it has', cells(drawn('none', { five_hour: null, seven_day: null, at: null, none: [] })), three('no data', 'no data', 'n/a'));
 t('DS-1227 AC5 DS-1280 AC4 no limit for the window: n/a', cells(drawn('nolimit', { ...WEEKLY, none: ['seven_day'] })), three('31% 14:05', 'n/a', 'n/a'));
+// DS-1448: every other window a Claude reading keeps gets a line under its row, from the SUBSCRIPTION
+// column, under its own key: the overage window as recorded (tests/fixtures/usage-windows-overage.jsonl),
+// a model's own and one desk has no name for.
+const OTHERS = { seven_day_overage_included: { utilization: 0.5, resetsAt: at(27, 6, 0) }, seven_day_opus: { utilization: 1, resetsAt: at(27, 6, 0) }, lunar_cycle: { utilization: 0.07, resetsAt: at(27, 6, 0) } };
+const claudeSub = (name, reading, more = {}) => ({ tool: 'claude', login: login(name), plan: 'Pro', reading, workers: null, check: null, use: { pinned: [] }, multi: false, ...more });
+const under = (x) => M.otherLines(x, FIXED);
+const j = JSON.stringify;
+t('DS-1448 AC1 AC2 AC3 the model, overage and unknown windows each get a line under the row, under its own key', j(under(claudeSub('more', { ...WEEKLY, others: OTHERS })).map((l) => l.line)),
+  j(['     seven_day_overage_included 50% Tue 06:00', '     seven_day_opus 100% Tue 06:00', '     lunar_cycle 7% Tue 06:00']));
+t('DS-1448 AC1 each fits a narrow terminal: under 50 columns', Math.max(...under(claudeSub('more', { ...WEEKLY, others: OTHERS })).map((l) => l.line.length)) < 50, true);
+t('DS-1448 AC1 and the row itself is as it was', drawn('more', { ...WEEKLY, others: OTHERS }), drawn('more', WEEKLY));
+t('DS-1448 a model window at 100% is amber', under(claudeSub('more', { ...WEEKLY, others: OTHERS }))[1].segs.find(([s]) => s === '100%')?.[1], '38;5;180');
+t('DS-1448 a login set off reads grey', under(claudeSub('more', { ...WEEKLY, others: OTHERS }, { login: { ...login('more'), rule: 'off' } }))[1].segs.find(([s]) => s === '100%')?.[1], M.GREY);
+t('DS-1448 a row desk won\'t use shows no other windows', under(claudeSub('more', { ...WEEKLY, others: OTHERS }, { check: { state: 'signed out' } })).length, 0);
+t('DS-1448 AC6 a reading of the two windows alone has no line under its row', under(claudeSub('week', WEEKLY)).length, 0);
 // DS-1280 AC5: an OpenCode Go reading at 100% is amber, in colour.
 const goRow = (reading) => M.loginRow({ tool: 'opencode-go', login: { tool: 'opencode-go', name: 'gmail', dir: join(T, 'gmail.key'), account: 'ben@x.io', rule: 'unused' },
   plan: 'Go Plus', model: 'opencode-go/kimi-k3.1-pro', reading, workers: null, check: null, use: { pinned: [] }, pins: { coding: [], reviews: [] }, n: 6 }, FIXED);
