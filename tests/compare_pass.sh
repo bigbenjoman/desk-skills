@@ -14,7 +14,7 @@
 #   PASS_CMP_SERIAL=1 bash tests/compare_pass.sh ...            run the trees and suites one after the
 #                                                               other rather than side by side
 #   PASS_CMP_JOBS=6 bash tests/compare_pass.sh ...              side by side, at most 6 suite replays at
-#                                                               once (default twice the CPUs, at least 4)
+#                                                               once (default: no limit)
 #   PASS_CMP_RETRY=0 bash tests/compare_pass.sh ...             list what differs without replaying it again
 # A suite that lists a difference is replayed once more on both trees. A difference that one replay
 # lists and the other does not is printed as flaked and fails nothing; one both list fails.
@@ -92,16 +92,15 @@ run(){ echo "compare_pass: $2 on the $1${3:+ $3}" >&2
     "$SH" "tests/$2" > "$W/$REC/$1/$2.log" 2>&1 < /dev/null)
   echo $? > "$W/st/$1/$2"
   mkdir -p "$W/$REC/$1/$2"; }
-# Each tree's replay of one suite runs beside the other's, and at most $maxjobs suite replays run at once:
-# every suite of both trees at once (34 on a 4-CPU runner) stretches each suite's run many times over,
-# and the pass's wall-clock windows (a worker log written in the last two minutes, a lock waited for a
-# few seconds) then fall differently on the two trees.
+# Each tree's replay of one suite runs beside the other's, and with PASS_CMP_JOBS set, at most that many
+# suite replays run at once. Every suite of both trees at once (34 on a 4-CPU runner) stretches each
+# suite's run many times over, so the pass's wall-clock windows (a worker log written in the last two
+# minutes, a lock waited for a few seconds) can fall differently on the two trees, which the second
+# replay of a suite that differed settles. A cap is not the default: the suites spend much of their time
+# waiting, so on main's 4-CPU shard a cap of 8 ran the whole replay past the job's 40 minutes, where
+# no cap takes about 28.
 maxjobs=${PASS_CMP_JOBS:-}
-case "$maxjobs" in ''|*[!0-9]*|0)
-  maxjobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
-  case "$maxjobs" in ''|*[!0-9]*) maxjobs=2 ;; esac
-  maxjobs=$((maxjobs * 2)); [ "$maxjobs" -ge 4 ] || maxjobs=4 ;;
-esac
+case "$maxjobs" in ''|*[!0-9]*|0) maxjobs=100000 ;; esac
 # Stopped, it ends each suite it started and everything under it before the scratch dir goes: a
 # suite started with & ignores SIGINT.
 tree_kill(){ local c; for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p { print $1 }'); do tree_kill "$c"; done
