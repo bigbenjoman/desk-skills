@@ -96,13 +96,15 @@ async function record(argv) {
 
 // An ISO time, a time to the minute in UTC as the pass prints one, or epoch seconds or milliseconds;
 // or an elapsed time as worker-cost.mjs wallTime ("0m 01s", "2h 05m") or gate.mjs prints one
-// ("2h 5m", "15d 12h", or under an hour a bare "4m"), or the pass's word form ("red for 487 minutes"),
-// which two runs a second apart print differently.
-const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{4}-\d\d-\d\d \d\d:\d\d UTC\b|\b1\d{9}(?:\d{3})?\b|\b\d+d \d\d?h\b|\b\d+h \d\d?m\b|\b\d+m \d\ds\b|\b\d+m\b(?! \d)|\b\d+ minutes?\b/g;
+// ("2h 5m", "15d 12h", or under an hour a bare "4m"), the pass's word form ("red for 487 minutes"),
+// or an age in seconds alone ("started 154s ago", usage-probe.mjs), which two runs a second apart
+// print differently.
+const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)?|\b\d{4}-\d\d-\d\d \d\d:\d\d UTC\b|\b1\d{9}(?:\d{3})?\b|\b\d+d \d\d?h\b|\b\d+h \d\d?m\b|\b\d+m \d\ds\b|\b\d+m\b(?! \d)|\b\d+ minutes?\b|\b\d+s(?= ago\b)/g;
 const SPAN = /^(\d+)([dhm]) (\d\d?)([hms])$/;
 // gate.mjs since's span under an hour, or the pass's word form: whole minutes alone ("0m", "59m", "487 minutes").
 const MINUTES = /^(\d+)(?:m| minutes?)$/;
-const isSpan = (t) => SPAN.test(t) || MINUTES.test(t);
+const SECONDS = /^(\d+)s$/;
+const isSpan = (t) => SPAN.test(t) || MINUTES.test(t) || SECONDS.test(t);
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 // A scratch dir a run made: in a suite's own temporary directory under tests/run.sh's run dir
 // (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's
@@ -251,7 +253,7 @@ const SLACK = 15_000;
 // An elapsed wall time reads as its length in ms, which is matched as a time is, within the slack.
 const UNIT = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 const spanMs = (m) => Number(m[1]) * UNIT[m[2]] + Number(m[3]) * UNIT[m[4]];
-const ms = (t) => { const m = SPAN.exec(t), mm = MINUTES.exec(t); return m ? spanMs(m) : mm ? Number(mm[1]) * UNIT.m : /^\d+$/.test(t) ? Number(t) * (t.length === 10 ? 1000 : 1) : Date.parse(t.replace(/ (\d\d:\d\d) UTC$/, 'T$1Z')); };
+const ms = (t) => { const m = SPAN.exec(t), mm = MINUTES.exec(t), ss = SECONDS.exec(t); return m ? spanMs(m) : mm ? Number(mm[1]) * UNIT.m : ss ? Number(ss[1]) * UNIT.s : /^\d+$/.test(t) ? Number(t) * (t.length === 10 ? 1000 : 1) : Date.parse(t.replace(/ (\d\d:\d\d) UTC$/, 'T$1Z')); };
 // A time printed to the minute is up to a minute short of the time it stands for, as an elapsed time
 // is up to one of its smaller unit short: a minute for "2h 05m", an hour for "15d 12h".
 const slack = (t) => { const m = SPAN.exec(t); return SLACK + (/ UTC$/.test(t) || MINUTES.test(t) ? 60_000 : m ? UNIT[m[4]] : 0); };
@@ -274,6 +276,8 @@ function clock(recs) {
   const end = (n) => recs.get(n)?.ended;
   return {
     start: (n) => recs.get(n)?.started,
+    // How long run n took, start to end; NaN where it is not known.
+    took: (n) => (recs.get(n)?.ended ?? NaN) - (recs.get(n)?.started ?? NaN),
     // Where t falls among the runs: `in n` while run n ran, `before n` after run n - 1 ended and before
     // run n started, the time the suite spends between two passes.
     slots(t) {
@@ -311,8 +315,10 @@ function sameTime(a, b, run, cb, ch) {
   for (const s of cb.slots(ta)) if (slotsH.has(s) && Number(s.split(' ')[1]) <= run) return true;
   for (const j of new Set([run, ...cb.around(ta), ...ch.around(tb)])) {
     if (j > run) continue;
-    const sb = cb.start(j), sh = ch.start(j);
-    if (sb != null && sh != null && Math.abs((ta - sb) - (tb - sh)) <= within) return true;
+    // A run that took longer on one tree reached a time it worked out from now up to that much later
+    // into the run, as a pass slowed by a loaded machine does: its offset is matched within that too.
+    const sb = cb.start(j), sh = ch.start(j), lag = Math.abs(cb.took(j) - ch.took(j));
+    if (sb != null && sh != null && Math.abs((ta - sb) - (tb - sh)) <= within + (Number.isFinite(lag) ? lag : 0)) return true;
   }
   return false;
 }

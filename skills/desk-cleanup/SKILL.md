@@ -81,7 +81,8 @@ not a default to override; there is no flag for it.
 The sweep runs **first** because everything below keys off ticket state, and a PR can be merged
 while the tracker still says §4 Review state — that drift is exactly what the sweep fixes.
 
-Only two steps change anything on disk: the sweep (the tracker) and worktrees. Memory (5) changes no
+Only three steps change anything: the sweep (the tracker), worktrees, and the finished design refs on
+origin (3b). Memory (5) changes no
 disk state but can stop or restart a live process, so it is approval-gated the same way. Everything
 else reports.
 
@@ -137,7 +138,7 @@ commands that step names.
 |---|---|---|
 | 1 | Tracker sweep | `references/step-1-tracker-sweep.md` |
 | 2 | Worktrees whose work has landed, and orphaned worktree directories | `references/step-2-worktrees.md` |
-| 3 | Local branches with no worktree (report) | `references/step-3-branches.md` |
+| 3 | Local branches with no worktree (report), and finished design refs on origin (3b) | `references/step-3-branches.md` |
 | 4 | Open PRs, and the ready-to-merge report | `references/step-4-open-prs.md` |
 | 5 | Memory | `references/step-5-memory.md` |
 | 6 | Report only | `references/step-6-report-only.md` |
@@ -178,6 +179,7 @@ worktrees  : <path> · <branch> · PR #<n> MERGED · <squash|rebase|merge> confi
              restore `git worktree add <path> <branch>`
 orphans    : <dir> · no registry entry · diff clean · untracked superseded  [rm -rf]
 branches   : <branch> · PR #<n> MERGED · <method> confirmed · tip <sha>      [report only]
+design refs: <ref> · final commit <sha> · <tickets> · <why>      [delete on origin]
 update     : PR #<n> · behind <n> · <state>          [update-branch | DIRTY: to clearance]
 ready      : PR #<n> · required checks green (<names>) · no CHANGES_REQUESTED · CLEAN     [not merged here]
 memory     : <proc> <rss> · port <n> · <TICKET> · in-flight? <signal> · session <pid>  [stop | restart on <port>]
