@@ -166,6 +166,7 @@ export function judgeDesignRefs({ refs, rows, reverted = null, jira = null, now 
       return { ...r, action: 'skip', quiet: true, why: scope === 'queue' ? 'no queue holds its tickets: desk-cleanup judges it' : `${r.tickets.filter((k) => rows.has(k)).join(', ')} in a batch: the autopilot pass judges it` };
     }
     if (!r.tickets.length) return { ...r, action: 'keep', quiet: false, why: 'its source.json lists no ticket' };
+    if (r.unrecorded) return { ...r, action: 'keep', quiet: false, why: 'its history holds a copy migrated with no source.json, which cannot show its design is done' };
     for (const k of r.tickets) {
       if (!per.has(k)) per.set(k, queueFinish(k, rows.get(k), reverted));
       if (per.get(k).jira) want.add(k);

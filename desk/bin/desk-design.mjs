@@ -41,6 +41,10 @@
 //   node desk-design.mjs fetch [<FOLDER> ...]
 //       unpacks each published design (every one without a folder) into <design dir>/<FOLDER>/ of
 //       this checkout, which git ignores; exit 3 when origin cannot be reached
+//   node desk-design.mjs migrate
+//       moves the design folders the repo's branches track onto design refs, then opens a PR per
+//       branch deleting those confirmed on origin (design-migrate.mjs says how); exit 3, changing
+//       nothing, when the repo's visibility cannot be read or origin cannot be reached
 //   node desk-design.mjs status <saved dir | artifact URL> --version <v>
 //       exit 0 when the saved copy is that version, 3 when the artifact has moved on
 //   node desk-design.mjs check  <KEY | ticket file> [--key <K>]
@@ -77,7 +81,7 @@
 // `--boards` binds to the `--key` before it; a key with none uses every board. compare's
 // `--boards` names the boards to shoot, every board without it. A board is named by its title, which
 // may hold commas, or its file name; a name matching no board exits 2. Usage errors exit 2.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -90,7 +94,7 @@ import { isEpic } from './desk-q-eta.mjs';
 import { excludeFromGit } from './git-exclude.mjs';
 import { parseCapture } from './stitch-boards.mjs';
 
-const safeId = (s) => E.SAFE_ID.test(String(s ?? '')) && !String(s).includes('..');
+export const safeId = (s) => E.SAFE_ID.test(String(s ?? '')) && !String(s).includes('..');
 const fail = (msg, code = 2) => { const e = new Error(msg); e.code = code; throw e; };
 
 // ---- the canvas ------------------------------------------------------------------------------
@@ -799,19 +803,23 @@ export function unbound(url) {
 // One page at a width, loaded and settled with its fonts ready. A request to the design tool's host
 // is refused before it leaves the machine. `bad` lists every file that failed to load, named
 // relative to `origin` where it is served from there.
-async function openAt(browser, url, width, { height, origin, artifact }) {
+// With `offline`, every request to another host is refused too, and listed in `blocked` rather than
+// `bad`: what is checked is the folder's own files.
+async function openAt(browser, url, width, { height, origin, artifact, offline = false }) {
   const page = await browser.newPage({ viewport: { width, height } });
-  const bad = [];
+  const bad = []; const blocked = [];
   const name = (u) => (origin && u.startsWith(origin) ? decodeURIComponent(u.slice(origin.length).replace(/[?#].*$/, '')) : u);
+  const elsewhere = (u) => /^(?:https?|wss?):$/.test(u.protocol) && !u.href.startsWith(origin) && !callsHome(u.href, artifact);
+  if (offline) await page.route(elsewhere, (r) => { blocked.push(r.request().url()); return r.abort(); });
   await page.route((u) => callsHome(u.href, artifact), (r) => {
     bad.push(`${r.request().url()} (a request to the design tool's host, which a saved canvas must not make)`);
     return r.abort();
   });
-  page.on('requestfailed', (r) => { if (!callsHome(r.url(), artifact) && !unbound(r.url())) bad.push(`${name(r.url())} (${r.failure()?.errorText ?? 'failed'})`); });
+  page.on('requestfailed', (r) => { if (!callsHome(r.url(), artifact) && !unbound(r.url()) && !blocked.includes(r.url())) bad.push(`${name(r.url())} (${r.failure()?.errorText ?? 'failed'})`); });
   page.on('response', (r) => { if (r.status() >= 400 && !/\/favicon\.ico$/.test(r.url()) && !unbound(r.url())) bad.push(`${name(r.url())} (HTTP ${r.status()})`); });
   await page.goto(url, { waitUntil: 'networkidle' });
   await page.evaluate(() => document.fonts.ready.then(() => true));
-  return { page, bad };
+  return { page, bad, blocked };
 }
 
 // A board's file, relative to the saved folder: exit 2 when it names none inside the folder, 4
@@ -851,6 +859,10 @@ function clearRenders(dir, ...records) {
   if (!readdirSync(out).length) rmSync(out, { recursive: true });
 }
 
+// Whether a loaded page shows anything: some text, or an element with a size.
+const painted = (page) => page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
+  || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
+
 // Renders each board from disk, at the width it was drawn for and at each of `widths`, all or
 // nothing: a board that fails to load a file, or paints nothing, fails the render naming the board
 // and the file, and no image is written. The images replace whatever screens/ held, beside a
@@ -881,9 +893,7 @@ export async function render(dir, { chromium, widths = [], now = new Date().toIS
       const rel = pages.get(shot.screen);
       const { page, bad } = await openAt(browser, servedAt(origin, rel), shot.width, { height, origin, artifact: source.url });
       if (bad.length) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px could not load ${[...new Set(bad)].join(', ')}`, 4);
-      const painted = await page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
-        || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
-      if (!painted) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px painted nothing`, 4);
+      if (!(await painted(page))) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px painted nothing`, 4);
       // Animations and the caret are stilled, so the same design renders the same bytes each time.
       images.push({ ...shot, png: await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' }) });
       await page.close();
@@ -905,6 +915,52 @@ export async function render(dir, { chromium, widths = [], now = new Date().toIS
   };
   writeFileSync(join(out, 'screens.json'), `${JSON.stringify(screens, null, 2)}\n`);
   return screens;
+}
+
+// Whether a design folder renders from its own files alone: each board (a deck's index.html, a
+// single page's pages, or every HTML file of a folder with no canvas, deck or page) loaded with every
+// request to another host refused. A file the folder lacks, a board that fails to load, or one that
+// paints nothing although nothing it asked for was refused, fails it. Writes nothing.
+// -> {ok: true, pages} | {ok: false, why}. Exit 6 as render when there is no browser.
+export async function checkCopy(dir, { chromium, height = 900 }) {
+  const source = readJson(join(dir, 'source.json'));
+  let shape = null;
+  try { shape = collect(dir); } catch { /* no canvas, deck or page: its HTML files are its pages */ }
+  if (shape?.missing.length) return { ok: false, why: `missing ${shape.missing.join(', ')}` };
+  let pages;
+  if (shape?.canvas) {
+    const boards = parseBoards(readJson(join(dir, shape.canvas)) ?? {});
+    try { pages = boards.map((b) => ({ rel: boardFile(dir, shape.home, b, 'missing'), width: Number.isFinite(b.width) ? b.width : PAGE_WIDTH })); }
+    catch (e) { return { ok: false, why: e.message }; }
+  } else if (shape?.deck) {
+    // A deck is read through the index.html save writes beside it: without one it shows nothing.
+    if (!existsSync(join(dir, 'index.html'))) return { ok: false, why: 'missing index.html, the page that shows the deck' };
+    pages = [{ rel: 'index.html', width: SLIDE_W }];
+  }
+  else {
+    const html = walkFiles(dir).filter((f) => /\.html?$/i.test(f));
+    pages = (shape ? html.filter((f) => dirname(f) === shape.home) : html).map((rel) => ({ rel, width: PAGE_WIDTH }));
+  }
+  if (!pages.length) return { ok: true, pages: 0 };
+  const { server, origin } = await serve(dir);
+  let browser = null;
+  try {
+    browser = await launch(chromium, source?.url ?? dir);
+    for (const p of pages) {
+      let opened;
+      try { opened = await openAt(browser, servedAt(origin, p.rel), p.width, { height, origin, artifact: source?.url, offline: true }); }
+      catch (e) { return { ok: false, why: `${p.rel} did not load (${String(e?.message ?? e).split('\n')[0]})` }; }
+      const { page, bad, blocked } = opened;
+      if (bad.length) return { ok: false, why: `${p.rel} could not load ${[...new Set(bad)].join(', ')}` };
+      const shows = await painted(page);
+      await page.close();
+      if (!shows && !blocked.length) return { ok: false, why: `${p.rel} painted nothing` };
+    }
+  } finally {
+    await browser?.close();
+    server.close();
+  }
+  return { ok: true, pages: pages.length };
 }
 
 // ---- compare (each board beside its Storybook story) ---------------------------------------------
@@ -1134,15 +1190,23 @@ export function propose(src, { root, dir, ref, worktrees }) {
 
 // Designs live on refs no ordinary clone or fetch downloads, one ref per saved folder, one commit per
 // save. A worktree unpacks them into the design directory, which git ignores.
-const DESIGN_REFS = 'refs/desk/designs/';
+export const DESIGN_REFS = 'refs/desk/designs/';
+// The trailer on a design commit migrate made from a copy with no source.json, which cannot show its
+// design is done: a ref whose history holds one is `unrecorded` (designsOnRefs).
+export const UNRECORDED_TRAILER = 'Desk-Unrecorded: yes';
 
-const NET_TIMEOUT = 60_000;
-const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
+export const NET_TIMEOUT = 60_000;
+export const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
   encoding, input: input == null ? undefined : Buffer.from(input), timeout, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 30, env: env ? { ...process.env, ...env } : process.env,
 });
-const gitOut = (root, args, o) => gitRaw(root, args, o).trim();
-const gitErr = (e) => String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
-const withTempIndex = (fn) => {
+export const gitOut = (root, args, o) => gitRaw(root, args, o).trim();
+// git's reason: a remote's own message (a hook's refusal) where there is one, else git's last line.
+export const gitErr = (e) => {
+  const all = String(e?.stderr || e?.message || e).trim().split('\n');
+  const remote = all.filter((l) => l.startsWith('remote: ')).map((l) => l.slice(8).trim()).filter(Boolean);
+  return remote.length ? remote.join('; ') : all.pop();
+};
+export const withTempIndex = (fn) => {
   const tmp = mkdtempSync(join(tmpdir(), 'desk-design-index-'));
   try { return fn({ GIT_INDEX_FILE: join(tmp, 'index') }); } finally { rmSync(tmp, { recursive: true, force: true }); }
 };
@@ -1222,17 +1286,23 @@ export function fetchDesignRefs(root, { remote = 'origin' } = {}) {
   catch (e) { return { ok: false, remote: true, error: gitErr(e) }; }
 }
 
-// The designs this clone holds on refs/desk/designs/*: [{name, ref, sha, path, url, version, tickets}],
-// `path` where it unpacks under <dir>, `sha` the ref's commit and `tickets` the keys its source.json lists.
-export function designsOnRefs(root, dir) {
+// The designs this clone holds on refs/desk/designs/*: [{name, ref, sha, path, url, version, tickets,
+// unrecorded}], `path` where it unpacks under <dir>, `sha` the ref's commit, `tickets` the keys its
+// source.json lists and `unrecorded` whether its history holds a copy migrate published with no
+// source.json (UNRECORDED_TRAILER), or could not be read. Only those with a source.json URL, unless
+// `any` (a folder migrate published with no source.json is on a ref too).
+export function designsOnRefs(root, dir, { any = false } = {}) {
   let refs = [];
   try { refs = gitOut(root, ['for-each-ref', '--format=%(refname) %(objectname)', DESIGN_REFS]).split('\n').filter(Boolean); } catch { return []; }
+  const unrecordedAt = (sha) => {
+    try { return !!gitOut(root, ['log', '-1', '--format=%H', '-F', `--grep=${UNRECORDED_TRAILER}`, sha]); } catch { return true; }
+  };
   return refs.map((l) => {
     const [ref, sha] = l.split(' ');
     const name = ref.slice(DESIGN_REFS.length); const s = sourceAt(root, sha);
     const tickets = [...new Set((Array.isArray(s?.tickets) ? s.tickets : []).map((t) => (typeof t === 'string' ? t : t?.key)).filter(Boolean))];
-    return { name, ref, sha, path: `${join(dir, name)}/`, url: s?.url, version: s?.version, tickets };
-  }).filter((d) => d.url && safeId(d.name));
+    return { name, ref, sha, path: `${join(dir, name)}/`, url: s?.url, version: s?.version, tickets, unrecorded: unrecordedAt(sha) };
+  }).filter((d) => (any || d.url) && safeId(d.name));
 }
 
 // What the readers check a ticket against: origin's design refs fetched first, then read from this
@@ -1744,7 +1814,7 @@ if (isMain) {
       const f = fetchDesignRefs(root);
       if (!f.ok) { console.log(`offline: could not fetch the design refs from origin (${f.error}); the designs this clone already holds are unchanged`); process.exit(3); }
       const names = [target, ...rest].filter(Boolean);
-      const all = names.length ? names : designsOnRefs(root, dir).map((d) => d.name);
+      const all = names.length ? names : designsOnRefs(root, dir, { any: true }).map((d) => d.name);
       if (!all.length) console.log('none: origin has no published designs');
       for (const name of all) {
         const u = unpackDesign(root, dir, name);
@@ -1813,8 +1883,12 @@ if (isMain) {
       if (!source) fail(`no source.json in ${target}: save the canvas first (desk-design save)`);
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
+    } else if (cmd === 'migrate') {
+      // Its own process: design-migrate.mjs imports this module, which is still evaluating here.
+      const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'design-migrate.mjs')], { stdio: 'inherit' });
+      process.exit(r.status ?? 2);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|migrate|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);
