@@ -415,7 +415,14 @@ new_worker; win_pass M-62 3.1
 check "DS-1467 AC3 a second reading in a row over 2G lifts the hold, and the pass spawns as the reservations and the ladder allow" '[ "$(field M-62 state)" = "\"running\"" ] && memlist | jq -e "select(.key == \"worker M-62\")" >/dev/null && echo "$out" | grep -qF "Windows free memory: 3.1G, over 2G for 2 readings in a row, so its hold on spawns is lifted"'
 new_worker; win_pass M-63 fail
 check "DS-1467 AC4 on WSL a Windows reading that fails spawns as before, and the log says the figure could not be read" '[ "$(field M-63 state)" = "\"running\"" ] && echo "$out" | grep -qF "Windows free memory: could not be read (exit 1), so it holds no spawn this pass"'
-export DESK_CONFIG="$T/config.md"; rm -f "$T/winfree.calls"; new_worker
+# A harm line beside a Windows reading under 2G: the harm signal names the hold, and the reading is said too.
+harm win
+win_pass M-65 1.1
+check "DS-1467 AC1 with a harm signal standing too, the log still names Windows free memory with the reading" '[ "$(field M-65 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "memory harm: SWAP-GROWING" && echo "$out" | grep -qF "memory: Windows free memory is 1.1G, under 2G on this WSL host, which holds spawns too"'
+rm -f "$T/state-win/mem-harm.json"
+# Off WSL: the config's WSL row says no, so the kernel of the host the suite runs on does not decide.
+awk '{ print } /Worktrees directory/ { print "| Running on WSL? | `no` |" }' "$T/config.md" > "$T/config-nowsl.md"
+export DESK_CONFIG="$T/config-nowsl.md"; rm -f "$T/winfree.calls"; new_worker
 AUTOPILOT_MIN_AVAIL_GB=0.01 spawn_one M-64
 check "DS-1467 AC5 off WSL no Windows reading is attempted and spawning is unchanged" '[ "$(field M-64 state)" = "\"running\"" ] && [ ! -e "$T/winfree.calls" ] && ! echo "$out" | grep -q "Windows free memory"'
 rm -f "$T/stub/powershell.exe"; export DESK_CONFIG="$T/config.md"

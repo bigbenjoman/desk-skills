@@ -1969,8 +1969,8 @@ export const reclaimLogFile = () => RC.reclaimLogPath(HOME);
 // figure VMMEM-HIGH is judged on, by the watch (harmSample) and the pass's release (vmmemNow) alike.
 const vmmemOf = (m) => ({ usedGiB: m ? (m.MemTotal - m.MemFree) / GiB : NaN, grantGiB: m ? m.MemTotal / GiB : NaN });
 export const vmmemNow = () => ({ ...vmmemOf(linuxMeminfo()), rssGiB: rssGiB() });
-// Windows' own free memory, which on a WSL host can run out while the VM is still under its grant
-// (DS-1467: 0.3G free on 8 Dec with vmmem under the VMMEM-HIGH line, then /mnt/c failed with EIO).
+// Windows' own free memory, which on a WSL host can run out while the VM is still under its grant,
+// and then the /mnt/c mount fails and every session on it stops.
 // Read through powershell.exe as { gib, why }: gib null where it cannot be read, `why` saying how.
 export const WIN_FREE_FLOOR_GIB = 2;
 export const WIN_FREE_CLEAR_READINGS = 2;

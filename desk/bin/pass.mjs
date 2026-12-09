@@ -4817,7 +4817,7 @@ const VMMEM = (() => {
 })();
 report.recovered.push(...VMMEM.lines);
 const HARM = HARM_HELD.filter((h) => (h.signal !== 'TMPFS-HIGH' || TMPFS.over) && (h.signal !== 'VMMEM-HIGH' || VMMEM.over));
-// DS-1467: on WSL, Windows' own free memory under 2G holds spawns too, whatever vmmem reads, under the
+// On WSL, Windows' own free memory under 2G holds spawns too, whatever vmmem reads, under the
 // same switches as the harm signals; once held, two readings in a row back over 2G lift it
 // (desk-env.mjs windowsFreeStep). Off WSL nothing is read. The count between passes is kept in STATE.
 const WIN_FREE_FILE = join(STATE, 'windows-free.json');
@@ -4830,6 +4830,8 @@ const WINFREE = (() => {
   return step;
 })();
 if (WINFREE.line) report.recovered.push(WINFREE.line);
+// A harm signal names the hold below; the Windows reading that holds as well is said beside it.
+if (WINFREE.hold && HARM.length) report.recovered.push(`${WINFREE.hold}, which holds spawns too`);
 const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : WINFREE.hold;
 const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0 || !!WINFREE.hold);
 // The disk the worktrees live on, or /tmp, full or out of inodes (fix-tries.mjs hostFull): read from the
