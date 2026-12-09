@@ -7,9 +7,10 @@
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
-import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
-import { keyPrefixesIn, isSecret } from '../env-secrets.mjs';
+import { readFileSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { join, dirname, basename, resolve, isAbsolute } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
 // Sessions kept in the file, newest last; an older one is read again only if its log is still there.
@@ -79,45 +80,135 @@ export function callLabel(name, input) {
 // Where each key in stream-json text was printed: the tool call whose result (or own input) held it,
 // the worker's own text, or a log line of no message. -> [{ prefixes, source }], one per source in the
 // order first seen. A result whose call was in an earlier read (a resumed session) is named by its id.
+// A file read's output that held a key (a Read call, or a Bash command that prints one file: fileRead)
+// also carries each file read under that source, the prefixes its output held and that output itself
+// (`files`: [{ file, prefixes, output }]), for committedFile. `output` holds key material: it is for
+// committedFile's comparison only, and scanSession keeps none of it.
 export function transcriptSources(text) {
   const calls = new Map();
+  const reads = new Map();
+  const files = new Map();
   const found = new Map();
+  let cwd = null;
   const note = (source, strings) => {
     const prefixes = [...new Set(strings.flatMap(keyPrefixesIn))];
-    if (!prefixes.length) return;
+    if (!prefixes.length) return prefixes;
     const was = found.get(source) ?? [];
     found.set(source, [...new Set([...was, ...prefixes])]);
+    return prefixes;
   };
   const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue;
     let o;
     try { o = JSON.parse(line); } catch { note('a log line that is not JSON', [line]); continue; }
+    if (o?.type === 'system' && typeof o.cwd === 'string') cwd = o.cwd;
     const content = Array.isArray(o?.message?.content) ? o.message.content : [];
-    for (const c of content) if (c?.type === 'tool_use' && c.id) calls.set(c.id, callLabel(c.name, c.input));
+    for (const c of content) {
+      if (c?.type !== 'tool_use' || !c.id) continue;
+      calls.set(c.id, callLabel(c.name, c.input));
+      const file = fileRead(c.name, c.input, cwd);
+      if (file) reads.set(c.id, file);
+    }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.
     const results = content.filter((c) => c?.type === 'tool_result');
     const callOf = (id) => calls.get(id) ?? `a tool call (${id || 'no id'}) from an earlier part of the log`;
     for (const c of content) {
       if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input));
-      else if (c?.type === 'tool_result') note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content));
+      else if (c?.type === 'tool_result') {
+        const source = `the output of ${callOf(c.tool_use_id)}`;
+        const out = strings(c.content);
+        const held = note(source, out);
+        // Two files can share a label (callLabel hides long path parts), so each is kept with its own keys.
+        if (held.length && reads.has(c.tool_use_id)) {
+          const byFile = files.get(source) ?? new Map();
+          const file = reads.get(c.tool_use_id);
+          const was = byFile.get(file) ?? { prefixes: [], output: '' };
+          byFile.set(file, { prefixes: [...new Set([...was.prefixes, ...held])], output: `${was.output}\n${out.join('\n')}` });
+          files.set(source, byFile);
+        }
+      }
       else if (o.type === 'assistant') note('the worker\'s own text', strings(c));
       else note(`a ${o.type || 'log'} message`, strings(c));
     }
     const rest = { ...o, message: o.message ? { ...o.message, content: undefined } : undefined };
     note(results.length === 1 ? `the output of ${callOf(results[0].tool_use_id)}` : `a ${o.type || 'log'} line`, strings(rest));
   }
-  return [...found].map(([source, prefixes]) => ({ prefixes, source }));
+  return [...found].map(([source, prefixes]) => ({ prefixes, source,
+    ...(files.has(source) ? { files: [...files.get(source)].map(([file, f]) => ({ file, ...f })) } : {}) }));
+}
+
+// The one file a tool call prints, as an absolute path, else null: a Read call's file_path, or a Bash
+// command that is one plain read of one file (`cat f`, `head -n 40 f`, `tail -20 f`, `sed -n '1,9p' f`,
+// `nl f`) with no pipe, redirect, substitution or second command. A relative path is the session's
+// working directory's (its init line's cwd); with none known it is not taken.
+// Each reader, and whether its -n and -c take a value (head and tail; sed's -n takes none).
+const READERS = { cat: false, nl: false, head: true, tail: true, sed: false };
+const VALUED = /^-[nc]$/;
+export function fileRead(name, input, cwd = null) {
+  const abs = (f) => (isAbsolute(f) ? f : cwd ? resolve(cwd, f) : null);
+  if (name === 'Read') return typeof input?.file_path === 'string' && input.file_path ? abs(input.file_path) : null;
+  if (name !== 'Bash' || typeof input?.command !== 'string') return null;
+  const command = input.command.trim();
+  if (/[|;&<>`$()\n\\]/.test(command)) return null;
+  const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+  const [cmd, ...args] = words;
+  if (!Object.hasOwn(READERS, cmd)) return null;
+  const operands = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (READERS[cmd] && VALUED.test(a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    operands.push(a.replace(/^(['"])(.*)\1$/, '$2'));
+  }
+  // sed's first operand is its script, not a file.
+  const paths = cmd === 'sed' ? operands.slice(1) : operands;
+  return paths.length === 1 && paths[0] ? abs(paths[0]) : null;
+}
+
+// Whether `file` is committed in its git repository holding the key that was read from it: a regular
+// file whose bytes now equal its blob at HEAD, a blob that holds each kind of key `prefixes` names, and
+// in that blob too every word of `output` (what the read printed) that names a key (keyWordsIn: a
+// `glpat-` token whole, though `-` and `_` cut its body into short runs) and every base64 run of 16 or
+// more characters in it (a PEM key's body). So a file whose key was swapped for another of the same kind, read, then put
+// back is not taken for committed: only the key that was printed is. The path and its repo's config are the worker's, so
+// git only reads, and runs nothing that config could name: `cat-file blob` runs no filter or textconv,
+// fsmonitor and hooks are off, and no transport may start (GIT_ALLOW_PROTOCOL, which a repo's
+// protocol.*.allow cannot widen), so a partial clone's lazy fetch of a missing blob fails rather than
+// run its remote's uploadpack or sshCommand. A file gone, a symlink, untracked, changed since its last
+// commit or outside a repo is not.
+const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never'];
+const GIT_READ_ENV = { GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
+const MATERIAL = /[A-Za-z0-9+/]{16,}/g;
+export function committedFile(file, prefixes = [], output = '') {
+  if (typeof file !== 'string' || !file.startsWith('/')) return false;
+  try {
+    if (!lstatSync(file).isFile()) return false;
+    const head = spawnSync('git', [...GIT_READ, '-C', dirname(file), 'cat-file', 'blob', `HEAD:./${basename(file)}`],
+      { timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
+    if (head.status !== 0 || !head.stdout?.length || !head.stdout.equals(readFileSync(file))) return false;
+    const blob = head.stdout.toString('utf8');
+    const held = keyPrefixesIn(blob);
+    const material = [...keyWordsIn(output), ...(String(output).match(MATERIAL) ?? [])];
+    return prefixes.every((p) => held.includes(p)) && material.every((m) => blob.includes(m));
+  } catch { return false; }
 }
 
 // The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
 // printed where `sources` (transcriptSources) says: the first few, then how many more.
 const SOURCES_SHOWN = 5;
 const quoted = (ps) => ps.map((p) => `"${p}"`).join(', ');
+// A source read from a file committed in the repo (`committed`) says so, and when every source is one
+// the ask says the key is committed in the repo, not leaked to the worker.
+const COMMITTED = ', a file committed in the repo at this content';
 export const securityText = (session, key, prefixes, sources = []) => {
-  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source} (${quoted(s.prefixes)})`);
+  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${s.committed ? COMMITTED : ''} (${quoted(s.prefixes)})`);
   const more = sources.length > SOURCES_SHOWN ? `; and ${sources.length - SOURCES_SHOWN} more` : '';
-  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : ''} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+  const printed = shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : '';
+  if (sources.length && sources.every((s) => s.committed)) {
+    return `Security: worker session ${session} (${key}) read a key committed in the repo, starting ${quoted(prefixes)}.${printed} It is committed in the repo, not leaked to the worker: if it is a real key, rotate it and take it out of the repo.`;
+  }
+  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
 };
 
 function readFrom(path, from) {
@@ -147,7 +238,16 @@ export function scanSession({ stateDir, key, session, log, ask }) {
   } catch { return null; }
   if (read.size === Number(seen[session]?.bytes)) return null;
   const prefixes = transcriptKeys(read.text);
-  const sources = prefixes.length ? transcriptSources(read.text) : [];
+  // A source is committed only when every file read under it is, each holding the keys it printed. Every
+  // file read is checked, each read of it once.
+  const checked = new Map();
+  const committed = ({ file, prefixes: ps, output }) => {
+    const id = JSON.stringify([file, ps, output]);
+    if (!checked.has(id)) checked.set(id, committedFile(file, ps, output));
+    return checked.get(id);
+  };
+  const sources = (prefixes.length ? transcriptSources(read.text) : [])
+    .map(({ files, ...s }) => (files?.length && files.every(committed) ? { ...s, committed: true } : s));
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) ask(text);
   delete seen[session];

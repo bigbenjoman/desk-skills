@@ -13,7 +13,7 @@
 // promotion PR needs the base to hold a commit the default branch lacks, which openingCommit pushes.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseFixKey, runBin, commandPrefix, configValues, isNone, parseCommandItem } from './desk-env.mjs';
@@ -22,10 +22,14 @@ import { runItem } from './baseline.mjs';
 import { execGit } from './remote-git.mjs';
 import { hookEnvFailure, refusalLine } from './push-retry.mjs';
 import { globToRegExp } from './gate.mjs';
+import { quarantined } from './base-quarantine.mjs';
 
-const git = (cwd, args) => {
-  try { return { ok: true, out: execGit('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; }
-  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
+// git in `cwd`, held to the shared remote bound (remote-git.mjs). `hookless` runs no hook whatever the
+// checkout's config says, and `env` replaces the pass's environment for the call.
+export const git = (cwd, args, { hookless = false, env } = {}) => {
+  const a = ['-C', cwd, ...(hookless ? ['-c', 'core.hooksPath=/dev/null'] : []), ...args];
+  try { return { ok: true, out: execGit('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) }).trim() }; }
+  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.stopped ? { stopped: true } : {}) }; }
 };
 const firstLine = (s) => String(s).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 
@@ -68,15 +72,45 @@ export function seedEnvFiles({ main, path }) {
 // nowhere to sync it. Neither of those is ever touched. One made on the branch by an earlier pass is
 // still reused: it is known by its path. Either way it gets the env files it lacks, and the keys are
 // taken out of those it has (seedEnvFiles).
-// -> { ok: true, path, made, env: { copied, missing } } | { ok: false, path, why }
-export function ensureBaseWorktree({ main, worktrees, base }) {
+// While the repository's git stop is set (base-quarantine.mjs), nothing is made or reused, and no git runs.
+// -> { ok: true, path, made, env: { copied, missing } } | { ok: false, path, why, stopped? }
+export function ensureBaseWorktree({ main, worktrees, base, state = null }) {
+  const stop = quarantined(state);
+  if (stop) return { ok: false, path: baseWorktreePath(worktrees, base), why: stop, stopped: true };
   const r = baseWorktree({ main, worktrees, base });
-  return r.ok ? { ...r, env: seedEnvFiles({ main, path: r.path }) } : r;
+  if (r.ok) return { ...r, env: seedEnvFiles({ main, path: r.path }) };
+  // A stop set after the check above reaches the git calls it makes as execGit's refusal: still `stopped`.
+  return r.stopped || quarantined(state) ? { ...r, stopped: true } : r;
+}
+// A reused base worktree's `.git` is to be the pointer file `git worktree add` wrote: naming a gitdir in
+// this repository's `<common>/worktrees/`, whose `commondir` names that common directory. A format or
+// codegen command can repoint it (base-format.mjs), and where that could not be put back, every git call
+// there (the sync's fetch, with the pass's environment) would run a repository the command made. Read from
+// the files alone, no git call in `path`. -> null, or { why, stopped? } for what is wrong (`stopped` where
+// the git stop refused the one git call it makes, in `main`)
+function ownPointer(main, path, real) {
+  const c = git(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!c.ok || !c.out) return { why: `could not read where the repository of ${main} is`, stopped: c.stopped };
+  const common = real(resolve(main, c.out));
+  const wrong = pointerWrong(path, common, real);
+  return wrong ? { why: wrong } : null;
+}
+function pointerWrong(path, common, real) {
+  const p = join(path, '.git');
+  try {
+    if (!lstatSync(p).isFile()) return `${p} is not the pointer file git writes for a worktree`;
+    const named = /^gitdir: (.+)$/m.exec(readFileSync(p, 'utf8'))?.[1]?.trim();
+    const admin = named ? real(resolve(path, named)) : null;
+    if (!admin || dirname(admin) !== real(join(common, 'worktrees'))) return `${p} names ${named ?? 'no gitdir'}, not a worktree of ${common}`;
+    const cd = readFileSync(join(admin, 'commondir'), 'utf8').trim();
+    if (real(resolve(admin, cd)) !== common) return `${join(admin, 'commondir')} names ${cd}, not ${common}`;
+  } catch (e) { return `could not read ${p}: ${e.message}`; }
+  return null;
 }
 function baseWorktree({ main, worktrees, base }) {
   const path = baseWorktreePath(worktrees, base);
   const list = git(main, ['worktree', 'list', '--porcelain']);
-  if (!list.ok) return { ok: false, path, why: `could not list worktrees: ${firstLine(list.out)}` };
+  if (!list.ok) return { ok: false, path, why: `could not list worktrees: ${firstLine(list.out)}`, stopped: list.stopped };
   // git lists the real path (/private/var on macOS for a /var path), so compare real paths.
   const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
   const mine = list.out.split('\n\n').map((b) => ({
@@ -84,19 +118,22 @@ function baseWorktree({ main, worktrees, base }) {
     branch: /^branch refs\/heads\/(.+)$/m.exec(b)?.[1],
     detached: /^detached$/m.test(b),
   })).find((w) => w.dir && real(w.dir) === real(path));
-  if (mine && (mine.detached || mine.branch === base)) return { ok: true, path, made: false };
+  if (mine && (mine.detached || mine.branch === base)) {
+    const bad = ownPointer(main, path, real);
+    return bad ? { ok: false, path, why: `${bad.why}, so desk runs no git there: move ${path} aside so the base worktree can be made again`, stopped: bad.stopped } : { ok: true, path, made: false };
+  }
   if (mine) return { ok: false, path, why: `${path} has ${mine.branch ?? 'another branch'} checked out, not ${base}: move it aside so the base worktree can be made` };
   if (existsSync(path)) return { ok: false, path, why: `${path} exists but is not a worktree of ${main}: move it aside so the base worktree can be made` };
   const fetched = git(main, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`]);
-  if (!fetched.ok) return { ok: false, path, why: `could not fetch ${base} from origin: ${firstLine(fetched.out)}` };
+  if (!fetched.ok) return { ok: false, path, why: `could not fetch ${base} from origin: ${firstLine(fetched.out)}`, stopped: fetched.stopped };
   const add = git(main, ['worktree', 'add', '-q', '--detach', path, `origin/${base}`]);
-  if (!add.ok) return { ok: false, path, why: `git worktree add for ${base} failed: ${firstLine(add.out)}` };
+  if (!add.ok) return { ok: false, path, why: `git worktree add for ${base} failed: ${firstLine(add.out)}`, stopped: add.stopped };
   return { ok: true, path, made: true };
 }
 
 // A plain `[rejected]` is git refusing a non-fast-forward; a hook or branch protection says
 // `[remote rejected]`, which a retry cannot fix.
-const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.test(out);
+export const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.test(out);
 
 // Merges origin/<branch> into <base> in the base worktree and pushes. `push` is false when the
 // permission row does not allow it, and `dry` only probes: neither changes anything.
@@ -107,16 +144,17 @@ const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.tes
 // Bring the base worktree to origin's base, with origin's <branch> fetched beside it: a reason it could
 // not, or null. Anything of its own the worktree holds is not this script's to push. `fetched`: the
 // caller has just fetched both.
-const fetchBoth = (path, base, branch) => git(path, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${branch}:refs/remotes/origin/${branch}`]);
-const fetchFailed = (base, branch, f) => `could not fetch ${base} and ${branch} from origin: ${firstLine(f.out)}`;
-function catchUp(path, base, branch, { fetched = false } = {}) {
-  const f = fetched ? { ok: true } : fetchBoth(path, base, branch);
+// With no <branch>, only the base is fetched; `opts` are git's (hookless, env).
+const fetchBoth = (path, base, branch, opts) => git(path, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, ...(branch ? [`refs/heads/${branch}:refs/remotes/origin/${branch}`] : [])], opts);
+const fetchFailed = (base, branch, f) => `could not fetch ${branch ? `${base} and ${branch}` : base} from origin: ${firstLine(f.out)}`;
+export function catchUp(path, base, branch, { fetched = false, ...opts } = {}) {
+  const f = fetched ? { ok: true } : fetchBoth(path, base, branch, opts);
   if (!f.ok) return fetchFailed(base, branch, f);
-  const dirty = git(path, ['status', '--porcelain']);
+  const dirty = git(path, ['status', '--porcelain'], opts);
   if (!dirty.ok || dirty.out) return `the base worktree ${path} has uncommitted changes: commit or discard them there`;
-  const ahead = git(path, ['rev-list', '--count', `origin/${base}..HEAD`]);
+  const ahead = git(path, ['rev-list', '--count', `origin/${base}..HEAD`], opts);
   if (ahead.out !== '0') return `the base worktree ${path} holds ${ahead.out} commit(s) origin's ${base} does not: push or drop them there`;
-  const ff = git(path, ['merge', '-q', '--ff-only', `origin/${base}`]);
+  const ff = git(path, ['merge', '-q', '--ff-only', `origin/${base}`], opts);
   return ff.ok ? null : `could not fast-forward ${path} to origin/${base}: ${firstLine(ff.out)}`;
 }
 
@@ -143,7 +181,7 @@ function goneFromOrigin(path, base, branch) {
 
 const CHECK_TIMEOUT_MS = 300_000;
 // The end of a check's output, short enough to quote in a report line or keep on the queue.
-const checkQuote = (out) => String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-10).join('\n').slice(-800);
+export const checkQuote = (out) => String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-10).join('\n').slice(-800);
 
 // §4 Merged-tree check as a function of a worktree: null while it passes, else { command, output }.
 // null with the row unset or `none`.
@@ -275,8 +313,11 @@ const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
 // { ok: true, merged: 0, pushed: false, dry: true, recreate: { last, at } }. One whose last known
 // head is not in <branch> is never recreated: { ok: false, reason: 'missing', why, last }. A refused
 // recreation is { ok: false, reason: 'push', why, recreate: { last, at } }.
-export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT }) {
+export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT, state = null }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
+  // The repository's git stop (base-quarantine.mjs): no fetch, merge or push runs while it is set.
+  const stop = quarantined(state);
+  if (stop) return { ...fail(stop), stopped: true };
   const f = fetchBoth(path, base, branch);
   if (f.ok) return syncPresent({ path, base, branch, push, dry, check, slot, fetched: true });
   const gone = goneFromOrigin(path, base, branch);

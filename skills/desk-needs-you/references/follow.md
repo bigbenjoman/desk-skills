@@ -14,7 +14,8 @@ read beyond the script:
   read it with `gh pr view <n> --repo <owner/name> --json body,statusCheckRollup`. Where it names no
   PR number, no step is covered by the PR.
 - **You can run it**: where its row is `yes`, or it names no row and the step only reads (a page
-  loads, a record exists), run it with the tools this session has (the signed-in browser, `gh`, the
+  loads, a record exists), past desk's own setup for the read (installing a desk release, starting a
+  session or a pass), run it with the tools this session has (the signed-in browser, `gh`, the
   repo's own scripts) and note what it showed.
 - **Anything else stays the user's**: a row short of `yes` is never run, and a step that failed when
   you ran it is theirs too, with what you saw.
