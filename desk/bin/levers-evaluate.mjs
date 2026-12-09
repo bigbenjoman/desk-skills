@@ -593,7 +593,7 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
     const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value);
     const est = stat(have);
     if (est == null) return { ...none, status: 'no_data' };
-    const sprt = sprtView(guardSprt(have, g, boundary.shared));
+    const sprt = sprtView(guardTest(rows, name, boundary.shared));
     // A ratio over an off arm with none to divide by has no figure yet: too early, unless its test crossed.
     if (!Number.isFinite(est)) return { ...none, sprt, status: sprt.crossed ? 'breached' : 'too_early' };
     const worse = g.kind === 'diff' ? (d) => d < g.margin : (d) => d > g.margin;
