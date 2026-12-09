@@ -122,14 +122,19 @@ export function windowOf(rel, rows, now) {
   return { closed: tickets.length >= WINDOW_TICKETS || now - Date.parse(rel.at) >= WINDOW_HOURS * HOUR_MS, tickets };
 }
 
-// Every change of the live desk, oldest first: each recorded install (readReleases) and each rollback
-// that made a release live again (the watch state's `rollbacks`), as { at, to }.
-export const liveChanges = (recs, rollbacks = []) => [...recs, ...rollbacks]
-  .filter((r) => r?.to && Number.isFinite(Date.parse(r.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+// Every change of the live desk, oldest first, as { at (ms), to }: each recorded install (readReleases)
+// and each rollback that made a release live again (the watch state's `rollbacks`), led by the first
+// recorded install's `from`, live since before any record (install.sh records no first install).
+export function liveChanges(recs, rollbacks = []) {
+  const changes = [...recs, ...rollbacks].map((r) => ({ at: Date.parse(r?.at), to: r?.to, from: r?.from }))
+    .filter((r) => r.to && Number.isFinite(r.at)).sort((a, b) => a.at - b.at);
+  const first = changes.find((r) => r.from);
+  return [...(first ? [{ at: -Infinity, to: first.from }] : []), ...changes.map(({ at, to }) => ({ at, to }))];
+}
 // When release `commit` was live, as [from, to] spans in ms: from each change to it to the change after,
 // else still live; one unbounded span where `changes` (liveChanges) records none to it.
 export function liveSpans(changes, commit) {
-  const spans = changes.flatMap((r, i) => (r.to === commit ? [[Date.parse(r.at), i + 1 < changes.length ? Date.parse(changes[i + 1].at) : Infinity]] : []));
+  const spans = changes.flatMap((r, i) => (r.to === commit ? [[r.at, i + 1 < changes.length ? changes[i + 1].at : Infinity]] : []));
   return spans.length ? spans : [[-Infinity, Infinity]];
 }
 // `rows` with each one's parked_hours what its release could have caused: its time parked in an error
@@ -309,8 +314,10 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, home =
   const earlier = s.pinned?.tripped === tripped ? s.pinned.pr ?? null : null;
   if (pinned) {
     s.pinned = { commit: pinned, tripped, pr: pr.ok ? pr.pr : earlier, at: new Date(now).toISOString() };
-    // install.sh records no move back, so the watch records when the pinned release went live again.
-    s.rollbacks = [...(s.rollbacks ?? []), { at: s.pinned.at, to: pinned }];
+    // install.sh records no move back, so the watch records when the pinned release went live again: no
+    // earlier than any change already recorded, as an install this pass made is timed after its `now`.
+    const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
+    s.rollbacks = [...(s.rollbacks ?? []), { at: new Date(last).toISOString(), to: pinned }];
   }
   writeWatch(dir, s);
   holdOpen(dir, now, home);

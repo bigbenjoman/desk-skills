@@ -79,7 +79,10 @@ t('DS-1471 AC2: an error-class park is the release\'s; holds, waits on a person,
 
 const I = Date.parse('2026-12-08T12:00:00Z');
 const recs1 = [{ at: iso(I - 96 * H), from: 'f'.repeat(40), to: P, merges: 1 }, { at: iso(I), from: P, to: R, merges: 3 }, { at: iso(I + 50 * H), from: R, to: 'c'.repeat(40), merges: 1 }];
-t('DS-1471 AC1 liveSpans: from a release\'s install to the next install recorded', [liveSpans(recs1, R), liveSpans(recs1, 'c'.repeat(40))[0][1], liveSpans(recs1, 'd'.repeat(40))], [[[I, I + 50 * H]], Infinity, [[-Infinity, Infinity]]]);
+const live1 = liveChanges(recs1);
+t('DS-1471 AC1 liveSpans: from a release\'s install to the next install recorded', [liveSpans(live1, R), liveSpans(live1, 'c'.repeat(40))[0][1], liveSpans(live1, 'd'.repeat(40))], [[[I, I + 50 * H]], Infinity, [[-Infinity, Infinity]]]);
+t('DS-1471 AC1 liveSpans: the first recorded install\'s predecessor was live until it', liveSpans(live1, 'f'.repeat(40)), [[-Infinity, I - 96 * H]]);
+t('DS-1471 AC1 liveSpans: rolled back to, that predecessor keeps its first tenure too', liveSpans(liveChanges([recs1[1]], [{ at: iso(I + 10 * H), to: P }]), P), [[-Infinity, I], [I + 10 * H, Infinity]]);
 // A rollback to P at I + 10h, then an install of 'c' at I + 50h: P was live again between them.
 const changes1 = liveChanges(recs1, [{ at: iso(I + 10 * H), to: P }]);
 t('DS-1471 AC1 liveSpans: a rollback makes the release it pins live again until the next change', [liveSpans(changes1, P), liveSpans(changes1, R)], [[[I - 96 * H, I], [I + 10 * H, I + 50 * H]], [[I, I + 10 * H]]]);
@@ -89,7 +92,7 @@ const st1 = stuckState('ac1-stuck', [
   // waiting the whole time R was live
   ['W-2', 'park: hold (dependency wait)', I - 100 * H, I + 20 * H], ['W-2', 'park: question (missing decision)', I + H, I + 30 * H], ['W-2', 'usage', I + 2 * H, I + 4 * H], ['W-2', 'person-wait', I + 3 * H, I + 6 * H],
 ]);
-const ch1 = chargedRows([row(R, { key: 'W-1', admitted_at: iso(I - 200 * H) }), row(R, { key: 'W-2', admitted_at: iso(I - 200 * H) })], recs1, readerOf(st1, I + 70 * H), I + 70 * H);
+const ch1 = chargedRows([row(R, { key: 'W-1', admitted_at: iso(I - 200 * H) }), row(R, { key: 'W-2', admitted_at: iso(I - 200 * H) })], live1, readerOf(st1, I + 70 * H), I + 70 * H);
 t('DS-1471 AC1: a ticket admitted before the release is charged only the time parked while it was live', ch1[0].parked_hours, 5);
 t('DS-1471 AC2: time in a waiting class is not charged', ch1[1].parked_hours, 0);
 const stRb = stuckState('ac1-rollback', [['W-3', 'park: question (application defect)', I - 2 * H, I + 20 * H]]);
@@ -130,7 +133,7 @@ const raw4 = rows4.map((r) => ({ ...r, parked_hours: readerOf(st4, at4)(r, Date.
 const avg = (side) => side.reduce((n, r) => n + r.parked_hours, 0) / side.length;
 const rawRatio = avg(raw4.filter((r) => r.start_records[0].desk_commit === R)) / avg(raw4.filter((r) => r.start_records[0].desk_commit === P));
 t('DS-1471 AC4 replay: counted the old way, every hour from admission averaged, it is the 1.53x that tripped', [rawRatio.toFixed(2), figures(raw4.filter((r) => r.start_records[0].desk_commit === R)).error_parks], ['1.53', { 'application defect': 1 }]);
-c = compare(recs1[1], chargedRows(rows4, recs1, readerOf(st4, at4), at4));
+c = compare(recs1[1], chargedRows(rows4, live1, readerOf(st4, at4), at4));
 t('DS-1471 AC4 replay: charged only what the release could cause, it does not trip', [c.trips, c.now.parked_hours, c.before.parked_hours, c.now.error_parks], [[], 0, 8.5, {}]);
 t('DS-1471 AC5: the figures name the tickets on each side', [c.now.keys.length, c.now.keys.includes('o__app DS-1082'), c.before.keys.includes('o__app B-0')], [10, true, true]);
 
@@ -224,6 +227,16 @@ t('DS-1471 AC1 state: the rollback is kept as the pinned release going live agai
 t('AC2 lines: the pass says what it did', ['tripped', 'pinned the previous release', 'opened revert PR #77', 'raised a needs-you item'].filter((s) => !out.lines.some((l) => l.includes(s))), []);
 out = watchRelease({ dir: f.dir, src: f.src, at: new Date(T0 + 4 * H), rowsFor: tripRows, home: f.home, state: f.state, restart: () => [] });
 t('AC2 once: a later pass raises nothing more', [out.lines, readAsks(f.state).length], [[], 1]);
+
+// The auto-release installs C after the pass's clock was read, then the watch rolls back in the same pass:
+// the rollback is timed no earlier than that install, so the pinned release is live after it.
+const g2 = fixture('ds1471-same-pass');
+const C2 = 'c'.repeat(40);
+recordRelease(g2.dir, { at: T0, from: g2.p, to: g2.r, merges: 2 }, g2.home);
+recordRelease(g2.dir, { at: T0 + 2 * H + 60_000, from: g2.r, to: C2, merges: 1 }, g2.home);
+watchRelease({ dir: g2.dir, src: g2.src, at: new Date(T0 + 2 * H), rowsFor: () => [...many(10, g2.p), row(g2.r, { reverts: 1 }), ...many(9, g2.r)], home: g2.home, state: g2.state, restart: () => [] });
+const live2 = liveChanges(readReleases(g2.dir), readWatch(g2.dir).rollbacks);
+t('DS-1471 AC1 rollback: one made in the pass that installed a later release is timed after that install', [readWatch(g2.dir).rollbacks?.[0]?.at, liveSpans(live2, g2.p).at(-1), liveSpans(live2, C2)], [iso(T0 + 2 * H + 60_000), [T0 + 2 * H + 60_000, Infinity], [[T0 + 2 * H + 60_000, T0 + 2 * H + 60_000]]]);
 
 // The pin holds the auto-release until main carries the revert, and lifts on a PR closed unmerged.
 process.env.GH_VIEW = join(f.base, 'view.json');
