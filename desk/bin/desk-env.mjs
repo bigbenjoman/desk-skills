@@ -1414,6 +1414,14 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
+// §3b Cloud sessions fetch design refs (DS-1290): `yes` or `no` as set, else the schema's `unknown`,
+// so an unset or unreadable row keeps design tickets out of the cloud. `get cloud-design-fetch` reads it.
+function cloudDesignFetchFrom() {
+  const own = configValueFrom(parseConfig(), 'cloud-design-fetch');
+  const v = String(own.value ?? '').trim().toLowerCase();
+  if (v === 'yes' || v === 'no') return { ...own, value: v };
+  return { value: rowDefault('cloud-design-fetch'), source: own.value == null ? 'default' : own.source, fromRow: own.fromRow };
+}
 export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
@@ -3217,7 +3225,7 @@ function permRow(id) {
 // default-branch honours a batch's base (inherited as DESK_DEFAULT_BRANCH), so a worker that asks for
 // <default> gets the branch its batch targets, not the config row.
 export function rowValue(id, rows = CONFIG_ROWS) {
-  const r = id === 'default-branch' ? defaultBranchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
+  const r = id === 'default-branch' ? defaultBranchFrom() : id === 'cloud-design-fetch' ? cloudDesignFetchFrom() : id === 'suite-weight' ? suiteWeightFrom(parseConfig()) : configValueFrom(parseConfig(), id, rows);
   return { ...r, value: expandHome(r.value) ?? null };
 }
 // A declared row's value, read as `get --json` reads it, so an unread row (§4 People's) reads too; null unset.
