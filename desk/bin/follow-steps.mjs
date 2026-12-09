@@ -102,11 +102,15 @@ const HUMAN = /\b(?:log(?:ged)?[ -]?in|sign(?:ed)?[ -]?(?:in|off)|browser|screen
 // (the, this, its, a, no, any, a PR's) "merge commit's", "merge queue run" or "merge queue's", and "merge
 // conflicts" ending its clause or before a preposition ("no merge conflicts on PR #81"). Resolving them,
 // "then merge queue's branch" or merging "conflict fixes" is a write.
-const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)(?:(?<!\b(?:the|this|its|an?|no|any|pr['’]s)\s+)merg(?:e[sd]?|ing)(?!-base\b)|merg(?:e[sd]?|ing)(?!-base\b|[\s-]+(?:commit(?:['’]s|s['’])|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?(?=\s*(?:[.,;:!?)]|$)|\s+(?:on|in|with|for|from|between|and|or)\b))))|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+const WRITE = /\b(?:revert|reset|push|force[ -]?push|(?<!\b(?:after|since|once|before|until|following|post|pre)[\s-]+(?:(?:the|this|its|it|pr|a)\s+)?)(?:(?<!\b(?:the|this|its|an?|no|any|pr['’]s)\s+)merg(?:e[sd]?|ing)(?!-base\b)|merg(?:e[sd]?|ing)(?!-base\b|[\s-]+(?:commit(?:['’]s|s['’])|queue(?:['’]s|\s+(?:runs?|checks?)\b)|conflicts?(?=\s*(?:[.,;:!?)]|$)|\s+(?:on|in|with|for|from|between|and|or)\b))))|resolve|rebase|deploy\w*|migrat\w*|provision\w*|apply|delete|remove|rm|drop|insert|update|upsert|truncate|alter|create|edit|post(?![-\w])|send|close|move|release(?!['’]s\b)|install|dispatch|re-?run|restart|start|stop|psql|curl)\b|(?:^|\s)--(?:apply|write|fix|force|yes|commit|execute|live)\b/i;
+// Desk's own setup a session does itself, which is no write: installing a desk release, starting a
+// session or a pass.
+const DESK_OWN = /\binstall\s+(?:(?:a|the|this|that|its)\s+)?(?:(?:new|latest|next|installed)\s+)?desk(?:-skills)?\s+(?:release|update|version)\b|\bstart\s+(?:(?:a|the|another)\s+)?(?:new\s+)?(?:claude(?:\.ai)?\s+)?(?:(?:cloud|desk|headless|interactive)\s+)?(?:session|pass)\b/gi;
 // A command a session can run (a backtick span, a desk script, gh) or a record it can read.
-const COMMAND = /`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
+const COMMAND =/`[^`]+`|\b(?:node|bash|gh|git|desk-[\w-]+)\s+\S|\.(?:mjs|sh|py)\b/i;
 // Who can do follow item `steps`: 'agent' where every step names something desk or a session can run
-// or read (a command, a record, a PR's checks) and none needs a human or changes anything, else
+// or read (a command, a record, a PR's checks) and none needs a human or changes anything but desk's
+// own setup (DESK_OWN), else
 // 'person'. A step a review typed ops or person, one carrying a §4 Person-step label (`labels`) or one
 // naming a §3 row is a person's.
 export function followWho(steps, labels = []) {
@@ -115,7 +119,7 @@ export function followWho(steps, labels = []) {
     if (s?.row) return false;
     const kind = followKind(s, labels);
     if (kind === 'person') return false;
-    const rest = namesReport(text) ? withoutReports(text) : text;
+    const rest = (namesReport(text) ? withoutReports(text) : text).replace(DESK_OWN, ' ');
     // A runnable step too: followKind's ELSEWHERE leaves out some writes (a merge, an update).
     if (HUMAN.test(rest) || WRITE.test(rest)) return false;
     return kind === 'runnable' || COMMAND.test(text) || CI.test(rest) || DESK.test(rest);
