@@ -8,10 +8,11 @@
 // i into shard i mod n, so the n longest suites land in different shards. A shard predicts its
 // slowest lane, which is no more than the even split over every lane plus the longest single suite.
 // A suite with no recorded duration (one added since) is planned at the 75th percentile of the
-// recorded ones.
+// recorded ones. A suite named with --alone gets one of the n shards to itself, numbered after the
+// others: one that cannot share a runner and still finish inside the job's timeout.
 //
 // CLI (from anywhere in the repo):
-//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites '<test_a.sh ...>'] [--local-gate <sha>] [--json | --github-output]
+//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites '<test_a.sh ...>'] [--alone '<test_a.sh ...>'] [--local-gate <sha>] [--json | --github-output]
 //     plans the named suites (every suite without --suites) into at most n shards (SHARDS without
 //     --shards) of j lanes each (1 without --jobs), from the durations in <file> where it can be read
 //     (else the committed file, saying so), and prints each shard's suites and predicted minutes;
@@ -61,11 +62,14 @@ export function longestFirst(suites, seconds) {
 }
 
 // -> { shards: [{ shard, suites, seconds }], lanes, total, longest, guess, unknown }
-export function plan(suites, seconds, n, jobs = 1) {
+export function plan(suites, seconds, n, jobs = 1, alone = []) {
   const { order, cost, guess, known } = longestFirst(suites, seconds);
-  const count = Math.max(0, Math.min(Math.floor(n) || 1, order.length));
-  const lanes = Array.from({ length: count * Math.max(1, Math.floor(jobs) || 1) }, () => ({ suites: [], seconds: 0 }));
-  for (const s of order) {
+  const solo = order.filter((s) => alone.includes(s));
+  const rest = order.filter((s) => !alone.includes(s));
+  const count = Math.min(Math.max(1, (Math.floor(n) || 1) - solo.length), rest.length);
+  const each = Math.max(1, Math.floor(jobs) || 1);
+  const lanes = Array.from({ length: count * each }, () => ({ suites: [], seconds: 0 }));
+  for (const s of rest) {
     // Between equal times the lane with fewer suites, so suites recorded at 0 s still fill every shard.
     const least = lanes.reduce((m, x) => (x.seconds < m.seconds || (x.seconds === m.seconds && x.suites.length < m.suites.length) ? x : m));
     least.suites.push(s);
@@ -75,8 +79,9 @@ export function plan(suites, seconds, n, jobs = 1) {
     const mine = lanes.filter((_, l) => l % count === i);
     return { shard: i + 1, suites: mine.flatMap((x) => x.suites).sort(), seconds: Math.max(...mine.map((x) => x.seconds)) };
   });
+  shards.push(...solo.map((s, i) => ({ shard: count + i + 1, suites: [s], seconds: cost(s) })));
   const total = order.reduce((sum, s) => sum + cost(s), 0);
-  return { shards, lanes: lanes.length, total, longest: order.length ? cost(order[0]) : 0, guess, unknown: order.filter((s) => !known(s)).sort() };
+  return { shards, lanes: shards.length * each, total, longest: order.length ? cost(order[0]) : 0, guess, unknown: order.filter((s) => !known(s)).sort() };
 }
 
 export const matrix = (p) => ({ include: p.shards.map((x) => ({ shard: x.shard, of: p.shards.length, suites: x.suites.join(' '), hook: x.shard === 1 })) });
@@ -246,7 +251,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const n = args.includes('--shards') ? Number(opt('--shards')) : SHARDS;
   const j = args.includes('--jobs') ? Number(opt('--jobs')) : 1;
-  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites \'<suite> ...\'] [--local-gate <sha>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record < log'); process.exit(2); }
+  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites \'<suite> ...\'] [--alone \'<suite> ...\'] [--local-gate <sha>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record < log'); process.exit(2); }
   const names = args.includes('--suites') ? (opt('--suites') ?? '').split(/\s+/).filter(Boolean).map((s) => s.replace(/^.*\//, '')) : all.map((s) => s.file);
   const bad = names.filter((s) => !all.some((x) => x.file === s));
   if (bad.length) { console.error(`not a suite: ${bad.join(' ')}`); process.exit(2); }
@@ -264,7 +269,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     if (!run.length) { run = names; local = []; gate.why = 'every chosen suite passed locally, so all run rather than none'; }
     gateLine = local.length ? `passed locally (${gate.why}), so left out: ${local.join(' ')}` : `every chosen suite runs: ${gate.why}`;
   }
-  const p = plan(run, d.seconds, n, j);
+  const alone = (opt('--alone') ?? '').split(/\s+/).filter(Boolean);
+  const p = plan(run, d.seconds, n, j, alone);
   if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, local, matrix: matrix(p) }, null, 2));
   else console.log(`planned from ${d.from}${gateLine ? `\n${gateLine}` : ''}\n${describe(p)}`);
   if (args.includes('--github-output')) {
