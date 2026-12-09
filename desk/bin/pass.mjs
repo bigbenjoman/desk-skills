@@ -328,7 +328,6 @@ import {
   andList,
   groupsNow,
   keysOf,
-  prWhy,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import {
@@ -470,8 +469,14 @@ import {
   untriggeredChecks,
   workflowsCache,
 } from './gate.mjs';
-import { parkJitter } from './gh-budget.mjs';
-import { ghCallPath } from './gh-calls.mjs';
+import {
+  holdWhy,
+  parkJitter,
+} from './gh-budget.mjs';
+import {
+  ghCallPath,
+  identityOf,
+} from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
@@ -1243,8 +1248,12 @@ import {
 } from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
 import {
+  DEAD_ROOTS_ROW,
   buildGraph,
   compareLine,
+  deadLines,
+  deadRootsMode,
+  graphOptions,
   loadBatches,
   reportCycles,
 } from './wait-graph.mjs';
@@ -3333,6 +3342,18 @@ runClears(false);
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
 // The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
 const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
+const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
+// The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
+function passGraph(q) {
+  const { batches, unread } = loadBatches({ own: { repo: E.repoSlug(), batch: E.batchName(), stateDir: STATE, q } });
+  return { graph: buildGraph(batches, graphOptions()), unread };
+}
+// Built once for this step's edge-owner reads.
+let reconcileGraph = null;
+const edgeGraph = () => (reconcileGraph ??= passGraph(queue()).graph);
+// Who moves a held ticket's blocker next, for reconcile and the outside holds; null where the graph could
+// not be built, and the step then keeps the hold.
+const edgeOwner = (a) => { try { return edgeGraph().ownerFrom(STATE, a.blocker); } catch { return null; } };
 // §4 Ticket key pattern as a regex source, null where the row is none, TODO or blank: it is then no pattern.
 const ticketPatternRow = () => { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; };
 // The standing line of each failed ticket the step retries or has raised, said in place of the pass's
@@ -3465,7 +3486,7 @@ if (anyRule(RECONCILE_MODES)) {
       }
       const putOffs = putOffsHere();
       const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
-      return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
+      return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, putOffDir: STATE, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
@@ -3491,6 +3512,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { return issueOf(JSON.parse(r.out)); } catch { return null; }
       },
       wait: (a) => { sayWaitOnce(a.cause, a.line); },
+      'edge-owner': edgeOwner,
       contains: (a) => headContains((args) => shOut('git', ['-C', MAIN, ...args], { fresh: true }), a),
       evidence: (a, s) => {
         const t = s.tickets[a.key];
@@ -7475,10 +7497,11 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 const inOtherRepo = (key) => { const a = E.repoPlacement(triageRec(key)?.repository); return !!a && !a.unknown; };
 runSteps({
   name: 'outside holds',
-  snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), q: queue() }),
+  snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), q: queue(), deadRoots: DEAD_ROOTS }),
   decide: decideOutsideHolds,
   handlers: {
     ...EPIC_HANDLERS,
+    'edge-owner': edgeOwner,
     'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW }),
     'other-repo': (a) => inOtherRepo(a.key),
     landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
@@ -7876,7 +7899,9 @@ runSteps({
     park: (a) => { q('park', a.key, a.question); const t = qNow.tickets[a.key]; if (t) Object.assign(t, { state: 'parked', park: { question: a.question } }); },
     'read-pr': (a) => {
       const s = prStatusReads[a.pr] ?? readPrStatus(a.pr);
-      if (s) prStatusReads[a.pr] = s;
+      // A failed read while GitHub's budget holds reads (a refusal's hold: gh-budget.mjs holdWhy) stops this pass's reads.
+      if (!s) { const why = holdWhy({ identity: identityOf(process.env) }); return why ? { held: why } : null; }
+      prStatusReads[a.pr] = s;
       return s && withErrors(withUntriggered(withHistory(confirmedStatus(s, a.was), a.was)), a.was);
     },
     'pr-status': (a) => q('set', a.key, `pr_status=${JSON.stringify(a.status)}`),
@@ -10093,12 +10118,10 @@ runPhase({
 // each cycle once, recorded as reported once the verdict is printed.
 let cycleReport = null;
 try {
-  const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
-  let person = null;
-  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-  const graph = buildGraph(graphBatches, { person, prWhy });
-  const l = compareLine(graph, heldRoots(qEnd, needsYou), STATE);
+  const { graph, unread } = passGraph(qEnd);
+  const l =compareLine(graph, heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
+  lines.push(...deadLines(graph, STATE, DEAD_ROOTS, { file: join(STATE, 'wait-graph-dead.json'), dry: DRY }));
   cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
   lines.push(...cycleReport.lines);
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }

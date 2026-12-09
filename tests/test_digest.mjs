@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileS
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine } from '../desk/bin/digest.mjs';
+import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine, putOffList } from '../desk/bin/digest.mjs';
 import { baseFailingText } from '../desk/bin/desk-q.mjs';
 import { jiraSearch } from '../desk/bin/jira-search.mjs';
 import { addPutOff, putOffEntry } from '../desk/bin/not-now.mjs';
@@ -27,6 +27,8 @@ t('just past a slot, it is that slot', latestSlot(DEFAULT_TIMES, at('2026-10-22'
 const root = scratch('desk-digest-');
 // Each repo's Jira check reads its desk config from here: none, unless a test writes one.
 process.env.DESK_CONFIG_ROOT = join(root, 'cfg');
+// needs-you's put-off items (checkin's putOffs) load every batch under DESK_HOME: none, never this machine's.
+process.env.DESK_HOME = join(root, 'home');
 const repo = (slug, tickets, decisions = []) => {
   const state = join(root, 'state', slug);
   mkdirSync(join(state, 'triage'), { recursive: true });
@@ -139,7 +141,48 @@ const r6 = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-25', '17:01'),
 const page6 = readFileSync(r6.page, 'utf8');
 t('DS-143 AC6 a put-off question is not asked', page6.includes('`P-1` (parked)') || page6.includes('`P-2` (parked)'), false);
 t('DS-143 AC6 it is listed once under Put off', page6.includes('### Put off') && page6.split('\n').filter((l) => l.startsWith('- `P-1`, `P-2`: Rotate the prod DB password?')).length, 1);
-t('DS-1110 each ticket on the same words has its own date and its own ask-again', ['P-1', 'P-2'].map((k) => page6.includes(`  \`${k}\`, put off on 2026-10-21 by Ben; ask it now: \`node ${join(BIN, 'digest.mjs')} ask-again acme__p ${k}\``)).join(' '), 'true true');
+t('DS-1110 each ticket on the same words has its own date and its own ask-again', ['P-1', 'P-2'].map((k) => page6.includes(`  \`${k}\`, put off on 2026-10-21 by Ben, 4 days ago; ask it now: \`node ${join(BIN, 'digest.mjs')} ask-again acme__p ${k}\``)).join(' '), 'true true');
+t('DS-1113 AC1 a put-off says how long ago and how many tickets it holds', page6.split('\n').some((l) => l.startsWith('- `P-1`, `P-2`: Rotate the prod DB password? 0 tickets held behind it;')), true);
+t('DS-1113 AC1 and each ticket on it says its age', page6.includes('  `P-1`, put off on 2026-10-21 by Ben, 4 days ago; ask it now:'), true);
+
+// DS-1113 AC1: 14 put-offs of mixed kinds (12 parked tickets' questions and two needs-you items) list
+// the 10 that hold the most, each with its age and held count, and a +4 line.
+{
+  const tickets = {};
+  for (let i = 1; i <= 12; i++) {
+    const k = `M-${String(i).padStart(2, '0')}`;
+    tickets[k] = { key: k, state: 'parked', park: { question: `Which copy for ${k}?` } };
+  }
+  // M-12 holds three tickets, M-11 one (and that one holds another, so two).
+  const held = (k, by) => ({ key: k, state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
+  Object.assign(tickets, { 'W-1': held('W-1', 'M-12'), 'W-2': held('W-2', 'M-12'), 'W-3': held('W-3', 'M-12'), 'W-4': held('W-4', 'M-11'), 'W-5': held('W-5', 'W-4') });
+  const M = repo('acme__many', tickets);
+  for (let i = 1; i <= 12; i++) {
+    const k = `M-${String(i).padStart(2, '0')}`;
+    addPutOff(putOffEntry({ question: `Which copy for ${k}?`, ticket: k, inputs: {}, by: 'Ben', at: `2026-10-${String(i).padStart(2, '0')}T09:00:00.000Z`, days: 3650 }), M.state);
+  }
+  const items = [
+    { key: 'OPS-7', kind: 'step', need: 'Run the staging migration', at: '2026-10-20T09:00:00.000Z', by: 'Ben', held: 5 },
+    { key: 'base-push', kind: 'base-push', need: 'Push the batch base', at: '2026-10-24T09:00:00.000Z', by: null, held: 0 },
+    // needs-you's own row for a parked ticket the page already lists as a question: not listed twice.
+    { key: 'M-01', kind: 'parked', need: 'Which copy for M-01?', at: '2026-10-01T09:00:00.000Z', by: 'Ben', held: 0, row: true },
+  ];
+  const rM = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-27', '17:01'), dir: join(root, 'digest-many'), list: [M], bin: BIN, self: 'acme__many',
+    putOffs: () => new Map([[M.state, items]]) });
+  const pageM = readFileSync(rM.page, 'utf8').split('\n');
+  const section = pageM.slice(pageM.indexOf('### Put off') + 2);
+  const listed = section.slice(0, section.indexOf('')).filter((l) => l.startsWith('- '));
+  t('DS-1113 AC1 ten put-offs are listed, then a +4 line', `${listed.length} ${listed.at(-1)}`, '11 - +4 more, each holding no more tickets than those above: desk-q lists every one under Put off');
+  t('DS-1113 AC1 most held first, then longest put off', listed.slice(0, 5).map((l) => /^- `([^`]+)`/.exec(l)[1]).join(' '), 'OPS-7 M-12 M-11 M-01 M-02');
+  t('DS-1113 AC1 a needs-you item says its kind, age and held count, with no ask-again',
+    `${listed[0]} ${pageM[pageM.indexOf(listed[0]) + 1].includes('ask-again')}`, '- `OPS-7` (step): Run the staging migration Put off on 2026-10-20 by Ben, 7 days ago; 5 tickets held behind it; asked again when its inputs change. false');
+  t('DS-1113 AC1 a parked ticket says its age and held count', listed[1], '- `M-12`: Which copy for M-12? Put off on 2026-10-12 by Ben, 15 days ago; 3 tickets held behind it; asked again when its inputs change.');
+  t('DS-1113 AC1 the headline counts all 14 put off', readFileSync(rM.page, 'utf8').includes('; 14 put off'), true);
+  // A repo-level item keyed to a listed ticket (a dropped-blocker link) is its own put-off; only a ticket row is dropped.
+  const link = { key: 'M-02', kind: 'link', need: 'Drop the link to X-9', at: '2026-10-05T09:00:00.000Z', by: 'Ben', held: 0 };
+  t('DS-1113 AC1 a link put off on a listed ticket is still listed, its ticket row is not',
+    putOffList(M, undefined, new Set(), [link, { ...link, kind: 'parked', row: true }]).filter((p) => p.tickets.includes('M-02')).map((p) => p.kind ?? 'question').join(), 'question,link');
+}
 t('DS-143 AC7 changed inputs are asked, saying what changed', page6.includes('`P-3` (parked): Which plan tier? (Changed since Ben put it off on 2026-10-21: pr 1 → 2.)'), true);
 t('DS-143 AC2 a check made instead of asking is listed with what it showed', page6.includes('### Checked instead of asking') && page6.includes('`P-4`: Is the DNS record in? Checked dig +short api.acme.dev: 203.0.113.7'), true);
 t('DS-143 the push counts the questions and checks, not the put-off ones', r6.push?.text.includes('1 question(s), 0 decision(s), 1 check(s)'), true);
