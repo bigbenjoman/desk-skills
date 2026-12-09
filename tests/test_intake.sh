@@ -55,6 +55,7 @@ ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSU
 | Triage concurrency | \`1\` | \`${TRIAGE_K:-TODO}\` |
 | Batches run by | \`supervisor\` | \`${RUN_BY:-supervisor}\` |
 ${WORKER_LOC:+| Worker location | \`local\` | \`$WORKER_LOC\` |
+}${CLOUD_ENV:+| Cloud environment | \`none\` | \`$CLOUD_ENV\` |
 }${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |
 }${DEAD_ROOTS:+| Wait graph: dead roots | \`shadow\` | \`$DEAD_ROOTS\` |}
 EOF
@@ -700,14 +701,17 @@ check "#824 desk-admit says the session that runs the batch admits with --sessio
 out=$(admit H-7 --session); rc=$?
 check "#877 with --session, the session that runs the batch admits into it" '[ $rc -ne 11 ] && [ "$(qget tickets.H-7.state)" = triaged ] && [ "$(qget supervised)" = false ] && grep -q "^admitted H-7 by hand into batch s1" <<< "$out"'
 check "#877 and says its own next pass picks it up, not the supervisor" 'grep -q "^this session.s next pass picks up H-7$" <<< "$out" && ! grep -q "supervisor.s next tick" <<< "$out"'
-# A mid-batch admit says where each ticket runs, as the batch plan does, where workers run in the cloud.
-WORKER_LOC=cloud; config yes '`none`'
+# A mid-batch admit says where each ticket runs, as the batch plan does, where workers run in the cloud:
+# in the repo's own environment, on a CLI whose --help lists --environment (DS-1480).
+WORKER_LOC=cloud; CLOUD_ENV='widgets (env_01Widgets)'; config yes '`none`'
+printf '#!/bin/sh\n[ "$1" = --help ] && echo "  --environment <environment_id>  Create a cloud session in this environment"\n' > "$T/fakes/claude"; chmod +x "$T/fakes/claude"
 printf '{"version":1,"batch":"s1","supervised":false,"tickets":{"P":{"key":"P","state":"running"}}}\n' > "$DESK_QUEUE"
 rec H-21 A '"needs_local":false,"needs_db":false,"renders":false'; rec H-22 A '"needs_local":false,"needs_db":true,"renders":false'
 out=$(admit H-21 H-22 --session); rc=$?
 check "#1000 a mid-batch admit into a cloud batch says each ticket runs in the cloud" '[ $rc -ne 11 ] && grep -q "^admitted H-21 by hand into batch s1 .*; runs: cloud$" <<< "$out"'
-check "#1000 or locally, with why" 'grep -q "^admitted H-22 by hand into batch s1 .*; runs: local — it needs a local database$" <<< "$out"'
-WORKER_LOC=; config yes '`none`'
+check "#1000 or locally, with why" 'grep -q "^admitted H-22 by hand into batch s1 .*; runs: local — it needs a database, and cloud environment widgets provides no database (config §3b \"Cloud environment\")$" <<< "$out"'
+rm -f "$T/fakes/claude"
+WORKER_LOC=; CLOUD_ENV=; config yes '`none`'
 printf '{"version":1,"batch":"s1","supervised":false,"tickets":{"P":{"key":"P","state":"running"}}}\n' > "$DESK_QUEUE"
 rec H-23 A
 out=$(admit H-23 --session)
