@@ -314,6 +314,7 @@ import {
 import {
   auditOutcome,
   logBreaks,
+  logWrittenAt,
 } from './desk-q-audit.mjs';
 import {
   MERGED_WINDOW,
@@ -2659,7 +2660,12 @@ const ADVANCE_HANDLERS = {
     try { return prOwner(a.pr); } catch { return null; }
   },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
-  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr, { finished: finishedAt(a.key) }), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
+  'pr-conflict': (a, s) => {
+    let unread = false;
+    const v = confirmedStatus(readPrStatus(a.pr, { finished: finishedAt(a.key), unread: () => { unread = true; } }), s.t?.pr_status);
+    if (unread) return { unread: true };
+    return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null;
+  },
   done: (a, s) => (PR_TICK.delete(Number(a.pr)), recordDone(CTX, s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets })),
   'then-stage': (a, s) => thenStage(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, stage: a.stage, line: a.line }),
   'settle-links': (a, s) => settleLinks(s.t, s.log.path),
@@ -7577,11 +7583,10 @@ const prUnread = new Set();
 // review threads (PR_FINGERPRINTS): the tick's may predate a reply, which a thread read from its
 // fingerprint would miss, then resolve the thread.
 // When ticket `key`'s worker finished, for a `finished` read: its log's last write, else 0 (unknown:
-// any copy fresh enough is taken, as before).
-function finishedAt(key) {
-  try { return statSync(join(STATE, 'logs', `${key}.log`)).mtimeMs; } catch { return 0; }
-}
-function readPrStatus(n, { finished = null } = {}) {
+// any copy fresh enough is taken).
+function finishedAt(key) { return logWrittenAt(STATE, key) ?? 0; }
+// `unread` is called where the mirror's copy is unread, so a caller can tell that from a failed read.
+function readPrStatus(n, { finished = null, unread = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
   if (finished != null) PR_TICK.delete(Number(n));
   let v = PR_TICK.get(Number(n));
@@ -7589,7 +7594,7 @@ function readPrStatus(n, { finished = null } = {}) {
   let live = false;
   if (!v) {
     const m = mirrorPrRead(GH_REPO, n, { since: finished });
-    if (m.source === 'unread') return null;
+    if (m.source === 'unread') { unread?.(); return null; }
     if (m.source === 'mirror') v = m.view;
     else {
       // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
