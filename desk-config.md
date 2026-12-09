@@ -182,6 +182,7 @@ Skip the whole round (write `no`) when §4 Tracker is `none`.
 | `pr-conflict-reviewed` | Resolve a merge conflict on your PR a reviewer has commented on | `ask` | `TODO` |
 | `ci-rerun` | Re-run a completed CI run that was cancelled or hit a known flake | `yes` | `TODO` |
 | `codex-review` | Send diffs to OpenAI Codex for cross-vendor refutation | `yes` | `TODO` |
+| `opencode-go` | The OpenCode Go models that may be sent repo content (a worker, a review, a bench arm), one span each as `<model> <region> zero-retention`, the region `eu` or `us`; `no` sends nothing | `no` | `TODO` |
 | `ci-protection` | Change branch protection, rulesets or the default workflow token (`/desk-ci protection restore`, `pin`, `token`), after showing the exact change | `ask` | `TODO` |
 | `gh-close-linked-issue` | Close a GitHub issue in this repo that your tickets' web links name, with a comment naming them and their PRs, once every ticket linking it is done | `yes` | `TODO` |
 | `gh-issue-close` | Close the GitHub issue a ticket works from (§4 Tracker `none`) once its PR has merged and its `Closes #<n>` did not close it (a merge into another base, a squash that dropped the keyword), with a "Merged in #<pr>" comment | `yes` | `TODO` |
