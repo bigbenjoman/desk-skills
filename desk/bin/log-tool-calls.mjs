@@ -6,6 +6,7 @@
 //   bashCalls(text)    -> [{ line, session, command, exit }], every Bash call with a result, 0 when it
 //                         did not error, null when it was refused
 //   codexCalls(text)   -> bashCalls narrowed to the review's desk-codex finder and refuter calls
+//   codexReviews(text) -> [{ seat, login }], each Codex review call, desk-codex's or codex-exec.mjs review's
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
@@ -105,5 +106,17 @@ export function waitCalls(text) {
 }
 
 // A review's call through desk-codex for a finder or a refutation, any path before it.
-const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?:\s|$)/;
+const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?=\s|$)/;
 export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command));
+
+// Every Codex review call a log shows, through desk-codex (the codex lever) or codex-exec.mjs review
+// (any path before either), in order: its seat (`finder` or `refuter`; a codex-exec call is a refuter
+// when its prompt asks to refute a finding) and the Codex login it ran on where its output names one
+// (desk-codex's `on Codex login <name>`), else null.  -> [{ seat, login }]
+const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
+const CODEX_LOGIN = /desk-codex: .*?\bon Codex login (\S+)/;
+export const codexReviews = (text) => outcomes(text).filter((o) => o.tool === 'Bash').flatMap(({ input, body }) => {
+  const cmd = String(input?.command ?? '');
+  const seat = CODEX_CALL.exec(cmd)?.[0].trim().split(/\s+/).at(-1) ?? (CODEX_EXEC_REVIEW.test(cmd) ? (/Refute this/.test(cmd) ? 'refuter' : 'finder') : null);
+  return seat ? [{ seat, login: CODEX_LOGIN.exec(body ?? '')?.[1] ?? null }] : [];
+});

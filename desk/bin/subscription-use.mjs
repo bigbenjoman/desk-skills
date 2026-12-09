@@ -7,13 +7,13 @@
 // folder, and to the login whose folder it was read from. Reading every transcript takes seconds, so
 // cost-cache.mjs reads this in the background and keeps it in use.json; desk-q only reads that file.
 import { readFileSync, statSync } from 'node:fs';
-import { basename, dirname, relative, sep } from 'node:path';
-import { callerOf, textOf, transcripts, requestOf, requestUsd, worktreeDirs } from './cache-report.mjs';
+import { dirname } from 'node:path';
+import { addRequestTokens, isSubagentFile, sessionOfFile, transcriptCaller, transcripts, requestOf, requestUsd, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { codexLogins, logText, rolloutLogs } from './codex-usage.mjs';
 import { configuredRepos, repoDirs, subscriptionsPath } from './desk-env.mjs';
 import { isDir, readSubscriptions } from './logins.mjs';
-import { codexPrices } from './worker-cost.mjs';
+import { TOKEN_KINDS, codexPrices } from './worker-cost.mjs';
 
 // Every configured repo's folders: its primary checkout and its worktrees folder.  -> [{ slug, dirs }]
 export const repoPlaces = (root) => configuredRepos(root).map(({ slug }) => {
@@ -35,13 +35,6 @@ export function monthWindow(now) {
 
 const lines = (text) => String(text).split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
 
-// The session a transcript under a projects folder belongs to: <project>/<id>.jsonl is session <id>,
-// and a subagent's transcript under <project>/<id>/ is its session's too.
-export function sessionOfFile(projects, file) {
-  const parts = relative(projects, file).split(sep);
-  return parts.length === 2 ? basename(parts[1], '.jsonl') : parts[1] ?? null;
-}
-
 // Each Claude request in the window across `dirs` ([{ dir: <login folder>, projects }]), counted once by
 // request id, keeping its largest output: -> [{ login, cwd, r, session, caller }]. `caller` is
 // cache-report.mjs callerOf's, read from a session's own transcript (`worktrees` the folders workers
@@ -55,11 +48,8 @@ export function claudeRequests(dirs, { from, to }, worktrees = []) {
       try { text = readFileSync(file, 'utf8'); } catch { continue; }
       const all = lines(text);
       const fileCwd = all.find((d) => d.cwd)?.cwd ?? '';
-      const session = sessionOfFile(projects, file);
-      const own = relative(projects, file).split(sep).length === 2;
-      const main = all.filter((d) => !d.isSidechain);
-      const first = main.find((d) => d.type === 'user' && textOf(d.message?.content));
-      const caller = own ? callerOf({ prompt: textOf(first?.message?.content), cwd: fileCwd, entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees) : null;
+      const session = sessionOfFile(file);
+      const caller = isSubagentFile(file) ? null : transcriptCaller(all, worktrees);
       for (const d of all) {
         const r = requestOf(d);
         if (!r || !(r.at >= from && r.at < to)) continue;
@@ -81,9 +71,9 @@ export function sessionTokens(reqs, places) {
   const out = {};
   for (const { cwd, r, session, caller } of reqs) {
     if (!session) continue;
-    const s = (out[session] ??= { slug: repoOfCwd(cwd, places), caller: null, input: 0, output: 0, cache_read: 0, cache_write: 0 });
+    const s = (out[session] ??= { slug: repoOfCwd(cwd, places), caller: null, ...Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])) });
     if (caller) s.caller = caller;
-    s.input += r.uncached; s.output += r.output; s.cache_read += r.read; s.cache_write += r.w1h + r.w5m;
+    addRequestTokens(s, r);
   }
   for (const s of Object.values(out)) s.caller ??= 'other';
   return out;

@@ -10188,9 +10188,10 @@ if (!DRY && ledgerOn()) {
     ...(RECORD.on ? { ledger_legacy: LEDGER_LEGACY } : {}) };
   // What each ask's steps cost in tokens, each step once its figures can be read (ask-ledger.mjs measure).
   lines.push(...measureAsks(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
-  // Each ended worker session's usage line, once (usage-ledger.mjs recordSessions).
-  lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
 }
+// Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
+// (usage-ledger.mjs recordSessions).
+if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);

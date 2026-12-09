@@ -42,7 +42,6 @@ const VALID = {
   ask_answered: { ask: 'DS-1:2026-11-20T10:00:00Z', by: 'person', session: null, latency_s: 90 },
   ask_acted: { ask: 'DS-1:2026-11-20T10:00:00Z', round: 1 },
   ask_tokens: { ask: 'DS-1:2026-11-20T10:00:00Z', step: 'raise', source: 'log', input: 1, output: 2, cache_read: 3, cache_write: 4, usd: 0.01, complete: true, approx: null },
-  session_usage: { run: 's-1@2026-11-20T10:00:00Z', session: 's-1', tokens: { input: 1, output: 2, cache_read: 3, cache_write: 4 } },
   finished: { pr: 12, fields: null },
   failed: { subtype: 'crash' },
   requeued: {},
