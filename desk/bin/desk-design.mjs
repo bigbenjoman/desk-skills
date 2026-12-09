@@ -52,8 +52,13 @@
 //       this checkout or on the base, else its snapshot; what a worker reads instead of the link.
 //       Exit 1 when any has no copy
 //   node desk-design.mjs snapshots <KEY | ticket file> [--key <K>]
-//       one `<url>\t<snapshot folder, or ->` line per Claude Design artifact the Design section links,
-//       found by URL in this state's designs/ and, in a named batch, the repo state's
+//       one `<url>\t<snapshot folder, or ->\t<saved folder, or ->` line per Claude Design artifact the
+//       Design section links: the snapshot found by URL in this state's designs/ and, in a named
+//       batch, the repo state's; the folder it is saved under on the base or published to
+//   node desk-design.mjs prepare <KEY | ticket file> [--key <K>]
+//       readies a worker's worktree: unpacks each published design the ticket links and renders each
+//       copy's boards at their drawn widths (under the browser lock). Exit 5, with a `park:` line,
+//       when a linked design has no copy anywhere or no browser can render it
 //   node desk-design.mjs render <saved dir> [--widths <w,w>]
 //       renders each board once, at the width it was drawn for, and at each --widths width (labelled
 //       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
@@ -77,7 +82,7 @@
 // `--boards` binds to the `--key` before it; a key with none uses every board. compare's
 // `--boards` names the boards to shoot, every board without it. A board is named by its title, which
 // may hold commas, or its file name; a name matching no board exits 2. Usage errors exit 2.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -1241,6 +1246,14 @@ export function publishedDesigns(root, dir) {
   return { designs: designsOnRefs(root, dir), offline: !f.ok && f.remote, error: f.ok ? null : f.error };
 }
 
+// publishedDesigns for a reader of ticket <text>, or null when the ticket links no claude.ai artifact or
+// the repo saves none, so a ticket with no design never reaches origin.
+export function refsFor(text, root, dir) {
+  if (!root || !dir) return null;
+  const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  return claudeDesignLinks(designSection(plain)).length || linkedArtifacts(plain).length ? publishedDesigns(root, dir) : null;
+}
+
 const offlineNote = (refs) => `design: could not fetch the design refs from origin (${refs.error}), so this read what this machine holds: the design refs as last fetched and the local snapshot`;
 
 // Which of two source.json records is the newer: by version where both read as numbers or both as
@@ -1380,14 +1393,15 @@ export function usesNoBoard(section, url, key) {
 }
 
 // What a lane D worker can build from: {ref, canvases: [{url, saved, snapshot}], artifacts, figma}. A
-// canvas is readable when it is saved under <dir> on <ref> (the batch's base) or snapshotted under
-// <state>; with no <dir> (the repo saves none) only a snapshot is. An artifact ticket <key> uses no
-// board from (usesNoBoard) is left out: nothing in it needs reading. `artifacts` is the same for each
-// claude.ai artifact the ticket links outside its Design section (linkedArtifacts).
-export function designFact(text, { root, dir, ref, state, key }) {
+// canvas is readable when it is published on a design ref (<refs>, from publishedDesigns), saved under
+// <dir> on <ref> (the batch's base) or snapshotted under <state>; with no <dir> (the repo saves none)
+// only a snapshot is. `saved` is the folder it is read from in a worktree. An artifact ticket <key>
+// uses no board from (usesNoBoard) is left out: nothing in it needs reading. `artifacts` is the same
+// for each claude.ai artifact the ticket links outside its Design section (linkedArtifacts).
+export function designFact(text, { root, dir, ref, state, key, refs }) {
   const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
   const section = designSection(plain);
-  const saved = dir ? savedAt(root, dir, ref) : [];
+  const saved = dir ? [...(refs?.designs ?? []), ...savedAt(root, dir, ref)] : [];
   const readable = (url) => ({ url, saved: saved.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? null, snapshot: snapshotOf(state, url) });
   return {
     ref,
@@ -1481,6 +1495,46 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
     findings.push(snap ? { severity: 'advisory', message: `${message}; it is snapshotted at ${snap}, so the worker saves it from there` } : { severity: 'blocking', message });
   }
   return findings;
+}
+
+// A local worker's worktree <root>, made ready for ticket <issue> before the worker starts: each
+// published design it links unpacked into <dir>/ (readCopies), and each design copy in the worktree
+// rendered by <renderDir>(abs folder) -> {code, out}, once per board at its drawn width, unless its
+// screens are already of that version. -> {fetched, rendered, warnings, park}: `park` is the question
+// when a linked design has no copy anywhere, or no browser can render one (renderDir's exit 6), and
+// the worker must not build from a guess.
+export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
+  const key = issue.key;
+  const text = String(issue.text ?? issue.fields?.description ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  const parent = issue.fields?.parent;
+  const epic = parent && isEpic(parent.fields?.issuetype) ? parent.key : null;
+  const warnings = [];
+  const copies = readCopies(text, { root, dir, ref, state, refs, warn: (m) => warnings.push(m) });
+  const out = { fetched: copies.filter((c) => c.ref).map((c) => `${c.copy} from ${c.ref}`), rendered: [], warnings, park: null };
+  const missing = copies.filter((c) => !c.copy);
+  if (missing.length) {
+    const looked = `${DESIGN_REFS}${epic ?? key}`;
+    const why = [refs?.error ? `fetching the design refs failed: ${refs.error}` : null, ...warnings].filter(Boolean).join('; ') || `origin's design refs hold no copy of it (${refs ? 'fetched' : 'not read'})`;
+    out.park = `design not found, so no worker was spawned to build ${key} from a guess: it links ${missing.map((c) => c.url).join(', ')}, which is on no design ref (looked for ${looked}), in no copy tracked on ${ref} and in no snapshot on this computer; ${why}. Publish it (desk-design publish) or snapshot it (/desk-admit ${key}), then requeue ${key}`;
+    return out;
+  }
+  const seen = new Set();
+  for (const c of copies) {
+    const abs = isAbsolute(c.copy) ? null : join(root, c.copy);
+    if (!abs || seen.has(abs) || !['canvas', 'page'].includes(kindAt(abs))) continue;
+    seen.add(abs);
+    const version = readJson(join(abs, 'source.json'))?.version;
+    if (version != null && String(renderedScreens(abs)?.version) === String(version)) continue;
+    const r = renderDir(abs);
+    if (r.code === 0) { out.rendered.push(c.copy); continue; }
+    const said = String(r.out ?? '').trim().split('\n').filter(Boolean).pop()?.replace(/^desk-design: /, '').replace(/; until then park.*$/, '') ?? `exit ${r.code}`;
+    if (r.code === 6) {
+      out.park = `design not rendered, so no worker was spawned to build ${key} from a guess: ${said}. Its Claude Design link is ${c.url}. Once a browser is installed, requeue ${key}`;
+      return out;
+    }
+    warnings.push(`design: ${c.copy} was not rendered (${said}), so the worker renders it`);
+  }
+  return out;
 }
 
 function loadIssue(arg, keyOpt) {
@@ -1767,7 +1821,32 @@ if (isMain) {
     } else if (cmd === 'snapshots') {
       if (!target) fail('usage: desk-design snapshots <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
-      for (const s of designFact(issue.text ?? issue.fields?.description, { state: E.stateDir(), key: issue.key }).canvases) console.log(`${s.url}\t${s.snapshot ?? '-'}`);
+      const text = issue.text ?? issue.fields?.description;
+      // The folder a canvas is saved or published in, where this checkout can tell; else snapshots only.
+      let fact = null;
+      try {
+        const root = toplevel(); const dir = designDir();
+        fact = designFact(text, { root, dir, ref: baseRef(root), state: E.stateDir(), key: issue.key, refs: refsFor(text, root, dir) });
+      } catch { fact = designFact(text, { state: E.stateDir(), key: issue.key }); }
+      for (const s of fact.canvases) console.log(`${s.url}\t${s.snapshot ?? '-'}\t${s.saved ?? '-'}`);
+    } else if (cmd === 'prepare') {
+      if (!target) fail('usage: desk-design prepare <KEY | ticket file> [--key <K>]');
+      const root = toplevel(); let dir = null;
+      try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
+      if (!dir) { console.log('none: this repo saves no designs'); process.exit(0); }
+      const issue = loadIssue(target, opt(rest, '--key'));
+      const refs = refsFor(issue.text ?? issue.fields?.description, root, dir);
+      // Each render waits for the machine's browser lock, as a worker's would.
+      const renderDir = (abs) => {
+        const r = spawnSync(join(dirname(fileURLToPath(import.meta.url)), 'with-lock.sh'), ['browser', process.execPath, fileURLToPath(import.meta.url), 'render', abs], { encoding: 'utf8' });
+        return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
+      };
+      const r = prepare(issue, { root, dir, ref: baseRef(root), state: E.stateDir(), refs, renderDir });
+      for (const f of r.fetched) console.log(`fetched: ${f}`);
+      for (const p of r.rendered) console.log(`rendered: ${p}`);
+      for (const w of r.warnings) console.log(`warning: ${w}`);
+      if (r.park) { console.log(`park: ${r.park}`); process.exit(5); }
+      if (!r.fetched.length && !r.rendered.length) console.log('ready: nothing to fetch or render');
     } else if (cmd === 'copies') {
       if (!target) fail('usage: desk-design copies <KEY | ticket file> [--key <K>]');
       const issue = loadIssue(target, opt(rest, '--key'));
@@ -1812,7 +1891,7 @@ if (isMain) {
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|prepare|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);

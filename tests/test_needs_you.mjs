@@ -2182,16 +2182,32 @@ t('DS-389 AC7 done checks the copies again, and clears once none is behind', `${
 const ART1 = 'https://claude.ai/design/p/art-one';
 const ART2 = 'https://claude.ai/public/artifacts/spec-two';
 const artPark = (urls) => BS.designPark({ design: { canvases: urls.map((url) => ({ url, saved: null, snapshot: null })) } });
+// DS-1291: R-4's design is published on a design ref only, in na's origin: a local repository, so
+// reading the design refs reaches no network.
+const ART3 = 'https://claude.ai/design/p/art-three';
+const naOrigin = join(T, 'na-origin.git');
+spawnSync('git', ['init', '-q', '--bare', naOrigin]);
+const naPub = join(T, 'na-pub');
+mkdirSync(naPub, { recursive: true });
+spawnSync('git', ['init', '-q', naPub]);
+writeFileSync(join(naPub, 'source.json'), JSON.stringify({ url: ART3, version: '1', kind: 'canvas' }));
+spawnSync('git', ['-C', naPub, 'add', '-A']);
+spawnSync('git', ['-C', naPub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'design']);
+spawnSync('git', ['-C', naPub, 'push', '-q', naOrigin, 'HEAD:refs/desk/designs/R-4']);
 put('na', { port: 5400, beat: 1, supervised: true, tickets: {
   'R-1': parked('A', 40, artPark([ART1])),
   'R-2': parked('A', 30, artPark([ART1, ART2])),
   'R-3': parked('A', 20, 'Which copy?'),
+  'R-4': parked('A', 10, artPark([ART3])),
 } });
+spawnSync('git', ['-C', join(T, 'repos', 'na'), 'remote', 'set-url', 'origin', naOrigin]);
 const na = () => N.collect({ word: 'na' }).items;
 t('issue-1381 AC3 the tickets parked on unread artifacts are one item; another park stays its own', na().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'R-3 parked,artifacts artifacts');
 const naRow = na().find((i) => i.kind === 'artifacts');
 t('issue-1381 AC3 its need lists every artifact with the tickets it holds, and the one admit that reads them all',
   [naRow?.need.startsWith('2 tickets (R-1 and R-2) link 2 claude.ai artifacts no session has read'), naRow?.need.includes(`${ART1} (R-1 and R-2); ${ART2} (R-2)`), naRow?.need.includes('/desk-admit R-1 R-2'), naRow?.actions.map((x) => x[0]).join()].join(), 'true,true,true,done,not-now');
+t('DS-1291 AC1 a design published only on a ref is not listed as unsaved; done sends its ticket back',
+  `${naRow?.need.includes(ART3)} ${naRow?.need.includes('R-4 has a copy of each artifact now, and done sends it back too')}`, 'false true');
 t('issue-1381 AC3 the list shows it as one line', here('list', 'na').out.split('\n').filter((l) => l.startsWith('na artifacts artifacts')).length, 1);
 const naState = join(env.HOME, '.desk-autopilot', 'acme__na');
 mkdirSync(join(naState, 'designs', 'R-1'), { recursive: true });
@@ -2199,6 +2215,7 @@ writeFileSync(join(naState, 'designs', 'R-1', 'source.json'), JSON.stringify({ u
 const naDone = N.record({ word: 'na', ticket: 'artifacts', action: 'done' });
 t('issue-1381 AC3 done requeues each ticket whose artifacts all have a snapshot, and names what is still unread',
   `${naDone.ok} ${['R-1', 'R-2', 'R-3'].map((k) => queueOf('na').tickets[k].state).join()} ${naDone.line.includes(`still no copy of R-2 (${ART2})`)}`, 'false triaged,parked,parked true');
+t('DS-1291 AC1 done requeues a ticket whose design is published on a ref', queueOf('na').tickets['R-4'].state, 'triaged');
 // A copy saved on the base (desk-design save or propose, merged) counts as a snapshot does.
 const naRoot = join(T, 'repos', 'na');
 mkdirSync(join(naRoot, 'docs', 'design', 'R-2'), { recursive: true });

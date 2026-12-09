@@ -37,15 +37,18 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // written before triage asked `needs_local` runs locally, so a ticket is never sent to the cloud on a
 // question nobody answered. `feature` is the ticket's part in a feature batch, when it has one: the
 // spine and a child owning acceptance specs are checked in a local worktree when they finish, so either
-// runs locally. `effort` is whether the effort lever is on.
+// runs locally. `effort` is whether the effort lever is on. `designFetch` is config §3b "Cloud sessions
+// fetch design refs": a ticket linking a design (its record's `design`) runs locally unless it is `yes`.
 //   -> { where: 'local' | 'cloud', why: string | null }
-export function placement(rec, location, { feature = null, effort = false, env = null } = {}) {
+export function placement(rec, location, { feature = null, effort = false, env = null, designFetch = 'unknown' } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
   const need = ticketNeeds(rec);
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
+  const designs = [...(rec?.design?.canvases ?? []), ...(rec?.design?.artifacts ?? [])];
+  if (designs.length && designFetch !== 'yes') why.push(`it links a design, and config §3b "Cloud sessions fetch design refs" is ${designFetch ?? 'unknown'}, not yes, so its design is fetched and rendered on this computer`);
   if (need.browser && !env?.browser) why.push(env ? `it renders, and ${lacks('browser')}` : 'it renders: its screenshots need the browser lock and a local dev server');
   if (need.db && !env?.db) why.push(env ? `it needs a database, and ${lacks('database')}` : 'it needs a local database');
   const missing = need.services.filter((s) => !env?.services?.includes(s));
@@ -354,6 +357,19 @@ const envCheck = (env) => (env ? [`Before anything else, check you are in the \`
 
 const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
 
+// The cloud session has no desk tools, so a design published on a ref (`designs`: [{folder, ref}], under
+// the repo's Design canvases directory `dir`) is fetched and unpacked with git alone, the directory
+// excluded from git first so nothing of it is committed.
+export const designStep = (designs, dir) => (designs?.length && dir ? [
+  `Before you read the ticket's design: it is not on any branch, so fetch it. First add the design directory to this clone's exclude file, so nothing of it is committed: \`printf '%s\\n' '/${dir}/' >> .git/info/exclude\`. Then, for each design:`,
+  ...designs.flatMap((d) => [
+    `- \`git fetch --no-tags origin +${d.ref}:${d.ref}\``,
+    `- \`mkdir -p ${dir}/${d.folder} && git archive ${d.ref} | tar -x -C ${dir}/${d.folder}\``,
+  ]),
+  `Read the design from \`${dir}/\` (\`canvas.json\` names each board and its width), never from the claude.ai link.`,
+  '',
+] : []);
+
 // issue-1974: a cloud session that ends its turn pauses, and nothing wakes it when a background command
 // it left running ends, so it never ends a turn waiting on one.
 export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, in the foreground with a Bash timeout long enough for them, and never end your turn while a background command is still running: nothing wakes this session when it ends. If a command will outlast that, push what you have as WIP first.';
@@ -367,8 +383,9 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
 // release's commit (installed.json): with `review` too, the session first rebuilds its plugin from it
 // (deskPluginStep) and stamps that build's commit. `lfs` is whether the repository keeps files in Git
-// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL).
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false }) {
+// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL). `designs` and `designDir` are
+// designStep's: the published designs the ticket links, which the session fetches before it starts.
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, designs = [], designDir = null }) {
   const built = review ? deskPluginStep(desk) : [];
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
@@ -376,6 +393,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     '',
     ...envCheck(env),
     ...lfsStep(lfs),
+    ...designStep(designs, designDir),
     ...built,
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.

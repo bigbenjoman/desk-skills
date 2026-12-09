@@ -9,7 +9,9 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare } from '../desk/bin/desk-design.mjs';
+import { designGap, designPark } from '../desk/bin/batch-state.mjs';
+import { lintTicket } from '../desk/bin/ticket-lint.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -685,6 +687,48 @@ t('DS-1290 AC13 migrate: a folder the public base tracks is pushed to its ref', 
 put(join(dD, DIR, 'DS-1300/source.json'), '{}'); git(dD, 'add', '-A'); git(dD, 'commit', '-q', '-m', 'tracked');
 git(dD, 'update-ref', 'refs/desk/designs/DS-1300', p4.sha);
 t('DS-1290 fetch: a folder this branch tracks is left alone', `${unpackDesign(dD, DIR, 'DS-1300').state} ${read(join(dD, DIR, 'DS-1300/source.json'))}`, 'tracked {}');
+
+// ---- DS-1291: triage, lint and a worker's worktree read a design published only on a ref ----
+const gRoot = clone('design-g');
+const gRefs = refsFor(onRefs.text, gRoot, DIR);
+t('DS-1291 refsFor: a ticket linking a design reads origin\'s design refs', `${gRefs.offline} ${gRefs.designs.some((d) => d.name === 'DS-1300')}`, 'false true');
+t('DS-1291 refsFor: a ticket linking none never reaches origin', refsFor('## Design\nNo UI.\n', gRoot, DIR), null);
+const gFact = designFact(onRefs.text, { root: gRoot, dir: DIR, ref: 'origin/main', key: 'DS-1301', refs: gRefs });
+t('DS-1291 AC2 triage: a ref-only design is saved, in the folder a worktree holds it in', gFact.canvases.map((c) => c.saved).join(), 'docs/design/DS-1300/');
+t('DS-1291 AC2 triage: so the plan finds no design gap and no unread canvas', `${designGap({ design: gFact })} ${designPark({ design: gFact })}`, 'null null');
+t('DS-1291 AC2 triage: without the refs it is not saved', designFact(onRefs.text, { root: gRoot, dir: DIR, ref: 'origin/main', key: 'DS-1301' }).canvases.map((c) => c.saved).join(), '');
+process.env.DESK_AUTOPILOT_STATE = DSTATE;
+const lintDesign = (root) => lintTicket({ key: 'DS-1301', text: onRefs.text }, { root, dir: DIR, ref: 'origin/main' }).filter((f) => f.rule === 'design' && f.message.includes('refs1')).map((f) => f.severity).join();
+t('DS-1291 AC3 lint: a ref-only design is not reported missing', lintDesign(gRoot), '');
+t('DS-1291 AC3 lint: in a clone with no such ref it is', lintDesign(repo('design-lint-none')), 'blocking');
+// AC6: a local worker's worktree holds the published design, and each copy is rendered once, before it starts.
+const hRoot = clone('design-h');
+const renders = [];
+const okRender = (abs) => { renders.push(abs); put(join(abs, 'screens/screens.json'), JSON.stringify({ version: json(join(abs, 'source.json')).version })); return { code: 0, out: '' }; };
+const hIssue = { key: 'DS-1301', text: onRefs.text };
+const h1 = prepare(hIssue, { root: hRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, hRoot, DIR), renderDir: okRender });
+t('DS-1291 AC6 prepare: the published design is unpacked into the worktree\'s design directory', `${h1.fetched.join()} ${json(join(hRoot, DIR, 'DS-1300/source.json')).url} ${h1.park}`, 'docs/design/DS-1300/ from refs/desk/designs/DS-1300 https://claude.ai/design/p/refs1 null');
+t('DS-1291 AC6 prepare: and rendered once', `${h1.rendered.join()} ${renders.join()}`, `docs/design/DS-1300/ ${join(hRoot, DIR, 'DS-1300/')}`);
+t('DS-1291 AC6 prepare: its copy stays out of git status', git(hRoot, 'status', '--porcelain').trim(), '');
+prepare(hIssue, { root: hRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, hRoot, DIR), renderDir: okRender });
+t('DS-1291 AC6 prepare: screens already of its version are not rendered again', renders.length, 1);
+const cliRender = read(BIN);
+t('DS-1291 AC6 prepare renders at each board\'s drawn width: render is run with no --widths, under the browser lock', /\['browser', process\.execPath, fileURLToPath\(import\.meta\.url\), 'render', abs\]/.test(cliRender), true);
+// AC7: no browser parks naming it and the Claude Design link.
+const iRoot = clone('design-i');
+const noBrowserRender = () => ({ code: 6, out: "desk-design: no browser to render the design with: chromium not found. Re-run desk-skills' ./install.sh to install desk's Playwright and its Chromium; until then park naming the missing browser and the Claude Design link https://claude.ai/design/p/refs1, and do not build from a guess\n" });
+const i1 = prepare(hIssue, { root: iRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, iRoot, DIR), renderDir: noBrowserRender });
+t('DS-1291 AC7 prepare: no browser parks, naming it and the Claude Design link', `${i1.park?.startsWith('design not rendered, so no worker was spawned to build DS-1301 from a guess: no browser to render the design with: chromium not found')} ${i1.park?.includes('Its Claude Design link is https://claude.ai/design/p/refs1')} ${i1.park?.includes('until then')}`, 'true true false');
+const iOther = prepare(hIssue, { root: iRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, iRoot, DIR), renderDir: () => ({ code: 4, out: 'desk-design: not rendered: board "A" painted nothing' }) });
+t('DS-1291 prepare: any other render failure is a warning, not a park', `${iOther.park} ${iOther.warnings.some((w) => w.includes('painted nothing'))}`, 'null true');
+// AC8: a design on no ref, in no tracked copy and in no snapshot parks before any build, naming the ref, link and fetch error.
+const nowhere = { key: 'DS-1302', text: '## Design\nhttps://claude.ai/design/p/nowhere\n', fields: { parent: { key: 'DS-1287', fields: { issuetype: { name: 'Epic' } } } } };
+const n1 = prepare(nowhere, { root: iRoot, dir: DIR, ref: 'origin/main', state: join(T, 'design-no-state'), refs: refsFor(nowhere.text, iRoot, DIR), renderDir: okRender });
+t('DS-1291 AC8 prepare: a design found nowhere parks, naming the ref it looked for and the link', `${n1.park?.includes('looked for refs/desk/designs/DS-1287')} ${n1.park?.includes('https://claude.ai/design/p/nowhere')} ${n1.park?.includes("origin's design refs hold no copy of it (fetched)")}`, 'true true true');
+git(iRoot, 'remote', 'set-url', 'origin', join(T, 'no-such-origin.git'));
+const n2 = prepare(nowhere, { root: iRoot, dir: DIR, ref: 'origin/main', state: join(T, 'design-no-state'), refs: refsFor(nowhere.text, iRoot, DIR), renderDir: okRender });
+t('DS-1291 AC8 prepare: offline, the park names the fetch error', n2.park?.includes('fetching the design refs failed: '), true);
+delete process.env.DESK_AUTOPILOT_STATE;
 
 // ---- the command line, reading config §2 Design canvases directory ----
 const r6 = repo('r6');

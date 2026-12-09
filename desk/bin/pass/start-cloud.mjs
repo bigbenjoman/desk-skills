@@ -33,6 +33,7 @@ import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
+import { copiesOf, designDir as deskDesignDir, refsFor } from '../desk-design.mjs';
 import { lfsInUse } from '../lfs.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
@@ -68,6 +69,18 @@ import { join } from 'node:path';
 export function cloudTicketText(ctx, key) {
   const { state: STATE, shOut } = ctx;
   return ticketText(STATE, key, (args) => shOut('desk-jira', args));
+}
+// The designs ticket <text> links that are published on design refs, as cloudPrompt's designStep takes
+// them: {designs: [{folder, ref}], dir}, none where the repo saves none or origin cannot be read.
+export function publishedLinks(root, text, ref) {
+  let dir = null;
+  try { dir = deskDesignDir(); } catch { return { designs: [], dir: null }; }
+  try {
+    const refs = refsFor(text, root, dir);
+    const designs = copiesOf(text, { root, dir, ref, refs }).filter((c) => c.ref)
+      .map((c) => ({ folder: c.ref.split('/').pop(), ref: c.ref }));
+    return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir };
+  } catch { return { designs: [], dir }; }
 }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
@@ -223,9 +236,10 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
+  const { designs, dir: designDir } = f ? { designs: [] } : publishedLinks(MAIN, text, `origin/${DEFAULT_BRANCH}`);
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs });
+      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {

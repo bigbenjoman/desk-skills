@@ -112,6 +112,11 @@ const { threw, calls } = withNoIo(() => {
     t('a setup that worked clears the ticket\'s database wait and starts it', j([sets(cleared.actions), cleared.verdict.how, cleared.verdict.setup.wt]), j([['db_wait=null'], 'local', '/wt/A']));
     t('whyOf keeps the last three failing lines', whyOf('ok\nFAIL: a\nWARNING: b\nfailed c\ncannot lock ref d\n'), 'WARNING: b failed c cannot lock ref d');
     t('whyOf falls back to the tail', whyOf('nothing matched here'), 'nothing matched here');
+    // DS-1291 AC7, AC8: a design setup could not ready parks the ticket with its question, and no worker starts.
+    const designSetup = { ...SET_UP, out: '[setup-worktree] worktree=/wt/A\n[setup-worktree] design-park=design not rendered, so no worker was spawned to build A from a guess: no browser\n' };
+    const parkedOnDesign = step(snap(ticket('A')), { setup: designSetup });
+    t('DS-1291 AC7 a design setup could not ready parks with its question, and no worker starts', j([parkedOnDesign.verdict, types(parkedOnDesign.actions).includes('start')]),
+      j([{ type: 'park-ask', key: 'A', line: 'design not rendered, so no worker was spawned to build A from a guess: no browser' }, false]));
   }
 
   // AC4: a file at its per-file budget once tickets started earlier this pass are counted.
