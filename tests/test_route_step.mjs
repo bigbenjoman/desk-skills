@@ -8,12 +8,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stepRole, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, resolveMention, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleRole, peopleRows, ROLES, ROUTED_FILE, namedOwners, ownersFor, readTicketText, TICKET_ROLE, personAccount } from '../desk/bin/route-step.mjs';
-// The step's first owner, and the owner the ticket's text alone names (no §4 People row to fall back to).
-const ownerFor = (role, text, people, opts) => ownersFor(role, text, people, opts)?.owner ?? null;
-const ticketOwner = (text, role, opts) => ownersFor(role, text, {}, opts)?.owner ?? null;
 import { CONFIG_ROWS } from '../desk/bin/desk-env.mjs';
 import { listCandidates, leftOut, OUTSIDE_WHY } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
+
+// The step's first owner, and the owner the ticket's text alone names (no §4 People row to fall back to).
+const ownerFor = (role, text, people, opts) => ownersFor(role, text, people, opts)?.owner ?? null;
+const ticketOwner = (text, role, opts) => ownersFor(role, text, {}, opts)?.owner ?? null;
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
