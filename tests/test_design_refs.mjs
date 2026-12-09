@@ -53,6 +53,8 @@ let v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf(std), jira:
 t('AC1 every ticket finished past the window and no link: delete', v.action, 'delete');
 t('AC1 the reason names each ticket and when it finished', v.why, `every ticket finished over 14 days ago (DS-10 2026-11-01, DS-11 2026-11-10), and no open ticket links ${URL}`);
 t('AC1 the link search ran for the artifact', j1.asked.includes(URL), true);
+v = one({ refs: [{ ...ref('admin', ['DS-10', 'DS-11']), unrecorded: true }], rows: rowsOf(std), jira: jira() });
+t('a ref holding a copy migrated with no source.json is kept, whatever its tickets', `${v.action} ${v.quiet} ${v.why}`, 'keep false its history holds a copy migrated with no source.json, which cannot show its design is done');
 v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf({ tickets: { 'DS-10': merged('DS-10', 10, RECENT) } }), jira: jira() });
 t('AC1 one finished inside the window keeps it, quietly', `${v.action} ${v.quiet} ${v.why}`, 'keep true DS-10 finished 2026-12-01, inside its 14-day revert window');
 
