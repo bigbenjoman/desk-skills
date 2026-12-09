@@ -2,8 +2,8 @@
 // layer: L2
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
-import { settleModes, releaseLanded, closeSuperseded, linkMirror, adoptPr, headContains, dropWorktree, worktreeRead, removeFinished, supersedingPr, blockedByLines, issueOf,
-  SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, ADOPT_PR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
+import { settleModes, releaseLanded, closeSuperseded, linkMirror, sweepRedo, sweepMarker, adoptPr, headContains, dropWorktree, worktreeRead, removeFinished, supersedingPr,
+  blockedByLines, issueOf, SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, SWEEP_REDO, ADOPT_PR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
 import { dirUsers, usersText } from '../desk/bin/suite-wait.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs';
@@ -27,7 +27,7 @@ const snap = (tickets, more = {}) => ({ tickets, triage: {}, modes: modes('off',
 
 const READS = { landed: { landed: false, onBase: false, open: [] }, 'merged-pr': { pr: null }, tracker: 'indeterminate', evidence: { head: null, base: null },
   'pr-state': { state: 'MERGED', mergedAt: at(-1000) }, worktree: null, issue: null, contains: null, settle: true, note: undefined, wait: undefined, failed: undefined,
-  ledger: undefined };
+  ledger: undefined, 'edge-owner': { owner: 'desk', outside: false } };
 function run(s, answers = {}) {
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -43,7 +43,7 @@ const verbs = (r) => j(r.settles.map((a) => [a.key, a.verb]));
 t('each verb has its own row, unset off', j(settleModes(() => null)), j(Object.fromEntries(SETTLE_ROWS.map((r) => [r, 'off']))));
 t('a row reads off, shadow or on', settleModes((id) => (id === RELEASE_LANDED ? 'Shadow' : 'maybe'))[RELEASE_LANDED], 'shadow');
 t('anything else is off', settleModes(() => 'maybe')[CLOSE_SUPERSEDED], 'off');
-t('every verb has an id, preconditions, act and undo', [releaseLanded, closeSuperseded, linkMirror, adoptPr, dropWorktree].every((v) => SETTLE_ROWS.includes(v.id)
+t('every verb has an id, preconditions, act and undo', [releaseLanded, closeSuperseded, linkMirror, sweepRedo, adoptPr, dropWorktree].every((v) => SETTLE_ROWS.includes(v.id)
   && ['preconditions', 'act', 'undo'].every((k) => typeof v[k] === 'function')), true);
 
 // ---- release a landed hold ----
@@ -92,6 +92,26 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
     j([1, true, 'would release its hold: AB-2, AB-3 landed on main (undo: queue.mjs hold AB-1 AB-2 AB-3)']));
   t('off: the reconcile rule releases it as before', run(snap(s.tickets, { modes: modes('on') })).settles[0].rule, 'reconcile-landed-hold');
   t('off, with reconcile off too: nothing is read', run(snap(s.tickets, { modes: modes('off') })).actions.length, 1);
+
+  // DS-1140: under wait-graph-dead-roots, who moves each landed blocker next decides whether the pass may release it.
+  const owners = (m) => ({ 'edge-owner': (a) => m[a.blocker] ?? { owner: 'desk', outside: false } });
+  const onRow = { ...s, deadRoots: 'on' };
+  const desk = run(onRow);
+  t('DS-1140 AC3 a desk-owned edge whose preconditions hold is released through the settle step', j(desk.settles.map((a) => [a.key, a.verb, a.rule])), j([['AB-1', 'release', RELEASE_LANDED]]));
+  t('DS-1140 AC3 each blocker\'s owner is read', desk.actions.filter((a) => a.type === 'edge-owner').map((a) => a.blocker).join(','), 'AB-2,AB-3');
+  const ben = run(onRow, owners({ 'AB-3': { owner: 'person', outside: false } }));
+  t('DS-1140 AC4 a person-owned edge is never released', verbs(ben), '[]');
+  t('DS-1140 AC4 and the pass says why, once', j(ben.notes.map((n) => n.line)), j(['hold kept: AB-3 is yours to move next in the wait graph, so the pass never releases AB-1 from it']));
+  t('DS-1140 AC4 nor on the next pass', verbs(run({ ...onRow, ledger: ben.ledger }, owners({ 'AB-3': { owner: 'person', outside: false } }))), '[]');
+  t('DS-1140 AC4 nor under the reconcile rule', verbs(run({ ...onRow, modes: modes('on') }, owners({ 'AB-3': { owner: 'person', outside: false } }))), '[]');
+  t('DS-1140 an owner the graph could not read keeps the hold', verbs(run(onRow, { 'edge-owner': null })), '[]');
+  t('DS-1140 an outside blocker assigned to the person that has landed has no move left: released',
+    verbs(run(onRow, owners({ 'AB-3': { owner: 'person', outside: true } }))), j([['AB-1', 'release']]));
+  const shadowEdge = run({ ...s, deadRoots: 'shadow' }, owners({ 'AB-3': { owner: 'person', outside: false } }));
+  t('DS-1140 shadow: the person\'s edge is released as before, and the pass says it would have kept it',
+    j([verbs(shadowEdge), shadowEdge.notes.map((n) => n.line)]),
+    j([j([['AB-1', 'release']]), ['(shadow wait-graph-dead-roots) would keep the hold: AB-3 is yours to move next in the wait graph, so the pass never releases AB-1 from it']]));
+  t('DS-1140 off: no owner is read', run(s).actions.filter((a) => a.type === 'edge-owner').length, 0);
 }
 
 // ---- close a superseded PR ----
@@ -394,6 +414,39 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const refused = mirror(base, undefined, {}, { settle: false });
   t('a refused link is not recorded as desk\'s', Object.keys(refused.ledger.mirrored).length, 0);
   t('what it made is forgotten once its ticket leaves the queue', Object.keys(mirror(base, byKey(queued('AB-9')), { ledger: r.ledger }).ledger.mirrored).length, 0);
+}
+
+// ---- DS-1197 rebuild a conflicting sweep by its recorded command ----
+{
+  const MARK = '<!-- desk-pr:sweep v=1 command="pnpm sort-imports" check="apps/api: pnpm test \\"a b\\"" -->';
+  t('DS-1197 the marker reads its command and check', j(sweepMarker(`## Summary\n\n${MARK}\n\nmore`)), j({ command: 'pnpm sort-imports', check: 'apps/api: pnpm test "a b"' }));
+  t('DS-1197 a body with no marker records none', sweepMarker('## Summary\nnothing'), null);
+  t('DS-1197 nor does an unread body', sweepMarker(null), null);
+  t('DS-1197 a marker inside other text is not one', sweepMarker(`see ${MARK}`), null);
+  t('DS-1197 an empty command is none', sweepMarker('<!-- desk-pr:sweep v=1 command="" check="x" -->'), null);
+  t('DS-1197 a command with no check is none', sweepMarker('<!-- desk-pr:sweep v=1 command="x" -->'), null);
+  t('DS-1197 a command holding a newline is none', sweepMarker('<!-- desk-pr:sweep v=1 command="a\\nb" check="x" -->'), null);
+  t('DS-1197 another version is none', sweepMarker('<!-- desk-pr:sweep v=2 command="a" check="x" -->'), null);
+
+  const HEAD = 'a'.repeat(40);
+  const st = (ticket = {}, pr = {}, more = {}) => ({ ticket: { key: 'AB-1', sweep: true, worktree: '/wt/AB-1', state: 'pr', ...ticket },
+    pr: { number: 10, head: HEAD, branch: 'chore/AB-1-sort', body: MARK, ...pr }, base: 'main', conflict: true, ...more });
+  const why = (s) => { const p = sweepRedo.preconditions(s); return p.ok ? 'ok' : p.why; };
+  t('DS-1197 a sweep PR in conflict recording its command may be rebuilt', why(st()), 'ok');
+  t('DS-1197 a ticket that is no sweep is not', why(st({ sweep: false })), 'AB-1 is not a sweep');
+  t('DS-1197 a PR not in conflict is not', why(st({}, {}, { conflict: false })), 'PR #10 does not conflict with main');
+  t('DS-1197 AC4 a PR recording no command is not', why(st({}, { body: 'plain' })), 'PR #10 records no sweep command and check');
+  t('DS-1197 a PR whose head is unread is not', why(st({}, { head: null })), "PR #10's head could not be read");
+  t('DS-1197 a ticket with a worker running is not', why(st({ state: 'running' })), 'a worker is running on AB-1');
+  t('DS-1197 a ticket with no worktree is not', why(st({ worktree: null })), 'AB-1 has no worktree to rebuild it in');
+  t('DS-1197 a head already rebuilt is not again', why(st({ sweep_redo: { head: HEAD, outcome: 'refused' } })), 'PR #10 was rebuilt at aaaaaaaaa already (refused)');
+  t('DS-1197 a new head is', why(st({ sweep_redo: { head: 'b'.repeat(40), outcome: 'refused' } })), 'ok');
+  t('DS-1197 the act names the worktree, head and both commands', j(sweepRedo.act(st())),
+    j({ verb: 'sweep-redo', pr: 10, branch: 'chore/AB-1-sort', head: HEAD, worktree: '/wt/AB-1', command: 'pnpm sort-imports', check: 'apps/api: pnpm test "a b"' }));
+  t('DS-1197 its undo puts the head back, leased on the pushed one', sweepRedo.undo({ ...st(), pushed: 'c'.repeat(40) }),
+    `git push --force-with-lease=chore/AB-1-sort:${'c'.repeat(40)} origin ${HEAD}:refs/heads/chore/AB-1-sort`);
+  t('DS-1197 its row is a settle row, unset off', settleModes(() => null)[SWEEP_REDO], 'off');
+  t('DS-1197 reconcile runs no sweep rebuild', verbs(run(snap(byKey({ key: 'AB-1', sweep: true, state: 'pr', worktree: '/wt' }), { modes: modes('off', { [SWEEP_REDO]: 'on' }) }))), '[]');
 }
 
 // ---- adopt the containing PR ----

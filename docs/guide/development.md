@@ -140,6 +140,8 @@ The Linux suites run in parallel `shard` jobs (`SHARDS` in `tests/plan_shards.mj
 suite's duration on main's latest push run (its `suite-durations` artifact), or, when none can be
 fetched, the committed `tests/suite_durations.json`, and it says which. Each shard runs three suites
 at once, so it plans six times three lanes; a suite with no duration is planned at the 75th percentile.
+A push gives `test_compare_pass.sh`, which replays every pass suite there, one of the six shards to
+itself (`--alone`): beside other suites it no longer finishes inside the shard's timeout.
 On a pull request it leaves out the suites a `desk/local-gate` status on the head (`desk/bin/local-gate.mjs`)
 says passed on the tree CI checked out, and names them as passed locally. The status names a suite by
 its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Local gate attestation

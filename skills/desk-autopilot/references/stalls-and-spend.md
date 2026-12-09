@@ -362,7 +362,11 @@ ended, is no writer's. A merged ticket's session on that watch with no push is e
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
-not end it. Its done records them so none is asked about twice. The item is regrouped every pass,
+not end it. Each session is named with the account (login email) it ran on, since claude.ai/code
+shows a session only to that account. Its done records them so none is asked about twice, and so
+does its gone, for sessions that no longer show anywhere. Archiving is housekeeping, so the item is
+never counted as needing you and never pushed: it is listed under `For your information` (desk-q's
+group of that name) until done or gone clears it. The item is regrouped every pass,
 so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
 cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
