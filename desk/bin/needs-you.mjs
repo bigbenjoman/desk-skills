@@ -523,6 +523,7 @@ import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
 import { prsNaming } from './recoveries.mjs';
+import { stallOf } from './repo-stall.mjs';
 import {
   check as templatesCheck,
   readRecord as templatesRecord,
@@ -2724,6 +2725,34 @@ const stalledItems = (batches, now = Date.now()) => batches
     actions: [['done', 'once a pass runs again this item leaves the list; done records nothing'], ['not-now']],
     since: b.last } }));
 
+// ---- a batch stopped with nobody told (repo-stall.mjs, DS-1462): one item a cause -------------------
+// A health check holding every spawn for 10 minutes, a supervisor-run batch not ticked for 15 though its
+// timer is loaded, one its supervisor ticks and is kept from running a pass for 15 (a refused config row,
+// a held lock, a pass that fails), or passes that started nothing for an hour with tickets ready and a
+// worker slot free: one item, `repo-stalled`
+// (`repo-stalled:<batch>` for a named batch), naming the cause, what desk tried and the one step that
+// fixes it. The supervisor of any repo pushes the same item (supervisor.mjs stalledRepos). Listed from
+// every repo the listing reads, so one repo's listing names another's; a health hold is the repo's, so
+// its batches list it once. done records nothing: the item goes once the cause clears.
+const REPO_STALLED = 'repo-stalled';
+function repoStalledItems(batches, now = Date.now()) {
+  const seen = new Set();
+  return batches.filter((b) => !b.error && b.q).flatMap((b) => {
+    let st;
+    try { st = stallOf({ slug: b.slug, batch: b.batch, state: b.stateDir, queue: b.queuePath, q: b.q, loaded: b.run?.agent === 'loaded', now }); } catch { return []; }
+    if (!st || seen.has(st.key)) return [];
+    seen.add(st.key);
+    const health = st.cause === 'health';
+    return [{ r: b, dir: health ? standingDir(b) : b.stateDir, t: { key: health || b.batch == null ? REPO_STALLED : `${REPO_STALLED}:${b.batch}` }, item: { kind: REPO_STALLED, repoLevel: true,
+      need: st.need, recommendation: st.fix,
+      if_silent: health ? 'every new spawn stays held, and each pass checks again' : 'nothing new starts or merges there',
+      putOffNeed: `${st.key}`,
+      note: `Stopped ${since(now - st.since)} ago.`,
+      actions: [['done', 'once it is fixed this item leaves the list; done records nothing'], ['not-now']],
+      since: st.since } }];
+  });
+}
+
 // ---- the person-use mode held past person-use-max-h (person-use.mjs): one item a repo -------------
 // The pass lifts a mode that has held the local cap at the floor for longer than person-use-max-h, so
 // the repo is not stalled unseen; this item says so, the hours from the mode's `since`, and the two
@@ -3201,7 +3230,7 @@ export function needsCount(r) {
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   const fyi = [];
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...repoStalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking, fyi };
@@ -3345,6 +3374,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     for (const s of reviewerItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3631,7 +3661,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4153,6 +4183,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
     return say(true, 'done, so it is off your list.');
   }
   if (i.kind === STALLED) return say(true, 'noted: this item goes once a pass runs again; done records nothing.');
+  if (i.kind === REPO_STALLED) return say(true, 'noted: this item goes once what stopped the batch clears; done records nothing.');
   if (i.kind === PERSON_HOLD) return say(true, 'noted: the next pass reads the mode again, and this item goes once it is off; done records nothing.');
   if (i.kind === 'dead-root') return say(true, `noted: this item goes once nothing waits on ${i.deadRoot}, or it is no longer post-launch or put off; done records nothing.`);
   if (i.kind === 'base-red') return baseRedDone(i, reads ?? READS, say);

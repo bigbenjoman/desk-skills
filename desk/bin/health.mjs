@@ -45,7 +45,18 @@
 //                                                 and pg_isready asked again until it answers, at most
 //                                                 twice a local calendar day (shared by the repo's
 //                                                 batches), never on a dry run; past that it stays held,
-//                                                 and its one item (`health:<slug>:database`) says so
+//                                                 and its one item (`health:<slug>:database`) says so.
+//                                                 Before that, on any failing run: where `docker ps`
+//                                                 fails without hanging (the docker CLI missing, the
+//                                                 daemon down) on WSL, Docker Desktop is started through
+//                                                 Windows interop (notify.mjs windowsTool, so a moved
+//                                                 automount root still finds it) and `docker ps` asked
+//                                                 again until it answers, at most ENGINE_STARTS_PER_DAY
+//                                                 times a local day; then, with the engine answering, the
+//                                                 §4 Local services are started (`docker compose up -d
+//                                                 --no-recreate --no-deps`, the main checkout's compose
+//                                                 file). What it tried, and how that went, is the
+//                                                 result's `tried`, named in the line, stall and push
 //   reviewer `gh api user` as the account desk    where §4 Gate reviewers names logins: the login read
 //            posts verdicts from (§4 Review       must be one of them. It never holds a spawn: failing,
 //            account's gh config directory, else  it holds review and fix tries on PRs red only on a
@@ -134,6 +145,7 @@ import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHol
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
+import { automountRoot, isWsl, windowsTool } from './notify.mjs';
 import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
@@ -154,6 +166,7 @@ export const CHECKS = Object.freeze([
   { id: 'database', name: 'local database' },
 ]);
 const byId = Object.fromEntries(CHECKS.map((c) => [c.id, c]));
+export const checkName = (id) => byId[id]?.name ?? id;
 const isRemote = (id) => Boolean(byId[id]?.cmd);
 // Failing, these hold no spawn.
 const HOLDS_NO_SPAWN = new Set(['browser']);
@@ -409,7 +422,9 @@ function diskCheck(env) {
 
 // `mayRestart`: this run failing would be the database's DB_RESTART_AFTER-th in a row, with a restart
 // left today. `now` is the run's clock, which a mirror budget figure is judged by.
-async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = Date.now()) {
+// `remedy.engine`: Docker Desktop may be started this run (engineStartsOn, never on a dry run);
+// `remedy.services`: the §4 Local services may be started (never on a dry run).
+async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = Date.now(), remedy = {}) {
   if (id === 'browser') return browserCheck();
   if (id === 'disk') return diskCheck(env);
   // Local: no host to be unreachable, so never retried and never part of the network verdict.
@@ -420,15 +435,36 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = D
     let r = first;
     delete r.kind;
     if (!r.ok && !engine.ok && engine.why === 'timed out') r.engine = await engineName(timeoutMs);
+    const tried = [];
+    const again = async () => { const x = await runCommand(dbCmd(env), timeoutMs); delete x.kind; return x; };
+    // The remedy first: an engine that is down (not hung) on WSL is Docker Desktop not running.
+    let engineUp = engine.ok;
+    if (!r.ok && !engine.ok && engine.why !== 'timed out' && remedy.engine) {
+      const e = await startEngine(env, timeoutMs, retryMs, engine.why);
+      if (e) {
+        tried.push(e.tried);
+        engineUp = e.ok;
+        if (e.ok) r = await again();
+      }
+    }
+    if (!r.ok && engineUp && remedy.services) {
+      const sv = await startServices(env, timeoutMs);
+      if (sv) {
+        tried.push(sv.tried);
+        if (sv.ok) r = await again();
+      }
+    }
+    const withTried = (x) => (tried.length ? { ...x, tried } : x);
     // Only an engine that answers can start the container.
-    if (r.ok || !engine.ok || !mayRestart) return r;
+    if (r.ok || !engineUp || !mayRestart) return withTried(r);
     const started = await runCommand(['docker', 'start', perTicketDb(env).container], timeoutMs);
     for (let i = 0; started.ok && !r.ok && i < DB_RESTART_POLLS; i++) {
       await new Promise((res) => setTimeout(res, retryMs));
-      r = await runCommand(dbCmd(env), timeoutMs);
-      delete r.kind;
+      r = await again();
     }
-    return { ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` };
+    // A restart that brought it back is named by the health line's own note.
+    if (!r.ok) tried.push(started.ok ? `desk started the container ${perTicketDb(env).container} (docker start), and pg_isready still failed` : `docker start ${perTicketDb(env).container} failed: ${started.why}`);
+    return withTried({ ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` });
   }
   // Both tries go through this, so a limit the retry meets is still a limit, not a sign-out.
   const attempt = async () => {
@@ -723,7 +759,7 @@ function deployDraft(branch, d) {
   return { summary: `Deploy failing on ${branch}: ${d.workflow} at ${String(d.sha).slice(0, 9)}`, priority: filingPriority(), workflow: d.workflow, run: d.url, sha: d.sha };
 }
 
-function readRecord(state) {
+export function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
 
@@ -749,12 +785,66 @@ const DB_RESTART_POLLS = 4;
 // The day's restarts, { day, at }, in the repo's own state folder: every batch's pass checks the one
 // container, so they share its allowance.
 const restartsFile = (state) => join(E.repoStateOf(state), 'db-restarts.json');
-function restartsOn(state, day) {
+// The times an allowance was used on local day `day`, from its { day, at } file, and its use now added.
+function usedOn(file, day) {
   try {
-    const r = JSON.parse(readFileSync(restartsFile(state), 'utf8'));
+    const r = JSON.parse(readFileSync(file, 'utf8'));
     return r?.day === day && Array.isArray(r.at) ? r.at : [];
   } catch { return []; }
 }
+function useOne(file, day, used, now) {
+  const at = [...used, new Date(now).toISOString()];
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify({ day, at })}\n`);
+  return at;
+}
+const restartsOn = (state, day) => usedOn(restartsFile(state), day);
+// Docker Desktop, started on WSL where `docker ps` fails without hanging (no docker CLI, which Docker
+// Desktop's WSL integration provides, or no daemon), at most ENGINE_STARTS_PER_DAY times a local day
+// for the repo, then `docker ps` asked every retry delay up to ENGINE_POLLS times. -> null off WSL,
+// else { ok, tried }: ok once docker answers, tried what was done and how it went.
+const ENGINE_STARTS_PER_DAY = 3;
+const ENGINE_POLLS = 12;
+const engineStartsFile = (state) => join(E.repoStateOf(state), 'engine-starts.json');
+export const engineStartsOn = (state, day) => usedOn(engineStartsFile(state), day);
+async function startEngine(env, timeoutMs, retryMs, why) {
+  if (!isWsl(env)) return null;
+  const exe = windowsTool('Docker Desktop.exe', { env });
+  if (!exe) return { ok: false, tried: `docker did not answer (${why}), and Docker Desktop.exe was not found under ${automountRoot(env)}c/ to start it` };
+  try {
+    const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
+    child.on('error', () => { /* the polls below say it did not answer */ });
+    child.unref();
+  } catch (e) { return { ok: false, tried: `docker did not answer (${why}); starting Docker Desktop (${exe}) failed: ${e.message}` }; }
+  let probe = { ok: false, why };
+  let i = 0;
+  for (; i < ENGINE_POLLS && !probe.ok; i++) {
+    await new Promise((res) => setTimeout(res, retryMs));
+    probe = await runCommand(DOCKER_PROBE, timeoutMs);
+  }
+  return probe.ok
+    ? { ok: true, tried: `docker did not answer (${why}), so desk started Docker Desktop (${exe}) through Windows interop, and docker answered after ${i} check(s)` }
+    : { ok: false, tried: `docker did not answer (${why}), so desk started Docker Desktop (${exe}) through Windows interop, and docker still did not answer after ${i} check(s) (${probe.why})` };
+}
+// The §4 Local services, started in the main checkout's compose project, as a worker may start them
+// (worker-settings.mjs): -> null where the row names none, else { ok, tried }.
+export function localServices() {
+  let raw = [];
+  try { raw = [].concat(E.configValues('local-services') ?? []); } catch { return []; }
+  return raw.filter((v) => v && !E.isNone(v)).map((v) => E.parseServicePort(v)).filter((x) => !x.error).map((x) => x.value.service);
+}
+async function startServices(env, timeoutMs) {
+  const services = localServices();
+  if (!services.length) return null;
+  let root = null;
+  try { root = E.repoRoot(); } catch { /* §2 Primary repo root unset */ }
+  const { files } = E.composeStack(root);
+  if (!files) return { ok: false, tried: `the §4 Local services (${services.join(', ')}) were not started: the main checkout has no compose file desk can name` };
+  const r = await runCommand(['docker', 'compose', ...files.flatMap((f) => ['-f', f]), 'up', '-d', '--no-recreate', '--no-deps', ...services], timeoutMs * 3);
+  return r.ok ? { ok: true, tried: `desk started the §4 Local services (${services.join(', ')})` }
+    : { ok: false, tried: `desk could not start the §4 Local services (${services.join(', ')}): ${r.why}` };
+}
+
 // The engine behind a hung `docker ps`, named from the current context, which docker reads locally
 // without asking the engine: OrbStack for its own context, else the context's name.
 async function engineName(timeoutMs) {
@@ -778,8 +868,10 @@ const label = (id) => {
   return `${byId[id].name}${cmd ? ` (${cmd.join(' ')})` : ''}`;
 };
 
-const stallOf = (id, r) => `health: ${label(id)} failed: ${r.why} — fix: ${fixOf(id, r)}; no new worker starts until it passes`;
-const pushOf = (slug, id, r) => ({ key: `health:${slug}:${id}`, text: `desk ${slug}: the ${byId[id].name} check is failing (${r.why}), so no new worker starts. Fix: ${fixOf(id, r)}` });
+// What desk tried for a failing check (its remedy, DS-1462), in one sentence, or ''.
+export const triedOf = (r) => (Array.isArray(r?.tried) && r.tried.length ? `Desk tried: ${r.tried.join('; ')}.` : '');
+const stallOf = (id, r) => `health: ${label(id)} failed: ${r.why} — ${triedOf(r) ? `${triedOf(r)} ` : ''}fix: ${fixOf(id, r)}; no new worker starts until it passes`;
+const pushOf = (slug, id, r) => ({ key: `health:${slug}:${id}`, text: `desk ${slug}: the ${byId[id].name} check is failing (${r.why}), so no new worker starts.${triedOf(r) ? ` ${triedOf(r)}` : ''} Fix: ${fixOf(id, r)}` });
 
 // A local check found failing outside the checks, as worktree setup not reaching Postgres: recorded
 // as failing in <state>/health.json, so the next pass runs the checks afresh rather than reusing a
@@ -789,8 +881,12 @@ export function markFailed(id, why, { state = E.stateDir(), slug = E.repoSlug(),
   const r = { ok: false, why };
   const failing = [...new Set([...(prev.failing ?? []), id])];
   const streak = { ...(prev.streak ?? {}), [id]: { kind: 'auth', n: (prev.streak?.[id]?.n ?? 0) + 1 } };
+  const at = new Date(now).toISOString();
+  const since = { ...(prev.since ?? {}), [id]: prev.since?.[id] ?? at };
+  const holding = [...new Set([...(prev.holding ?? []), id])];
+  const fixes = { ...(prev.fixes ?? {}), [id]: fixOf(id, r) };
   mkdirSync(state, { recursive: true });
-  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at: new Date(now).toISOString(), results: { ...(prev.results ?? {}), [id]: r }, failing, streak }, null, 2)}\n`);
+  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at, results: { ...(prev.results ?? {}), [id]: r }, failing, holding, since, fixes, streak }, null, 2)}\n`);
   return {
     line: `health: ${failing.length} check(s) failing — ${failing.join(', ')} — holding new spawns (${id} failed during worktree setup)`,
     stall: stallOf(id, r),
@@ -927,6 +1023,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const dbRun = (prev?.streak?.database?.n ?? (prev?.failing?.includes('database') ? 1 : 0)) + 1;
   const restartDue = dbRun >= DB_RESTART_AFTER && !env.AUTOPILOT_DRY_RUN;
   let restartedNow = false;
+  const engineStarts = engineStartsOn(state, today);
+  const remedy = { engine: !env.AUTOPILOT_DRY_RUN && engineStarts.length < ENGINE_STARTS_PER_DAY, services: !env.AUTOPILOT_DRY_RUN };
   if (reused) {
     ({ results, at, logins: loginResults = {} } = prev);
     reviewer = reviewerWanted ? prev.reviewer : null;
@@ -948,7 +1046,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const deployAge = now - Date.parse(prev?.deploy?.checked ?? '');
     const deployKept = deployAge >= 0 && deployAge < DEPLOY_TTL_MS ? prev.deploy : null;
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
-      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now))),
+      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now, remedy))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
       repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
@@ -960,15 +1058,18 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     runner = runnerAnswered ? ranRunner : keepLast(ranRunner, heldRunner);
     deploy = deployKept ?? keepLast(ranDeploy, prev?.deploy);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
+    const db = results.database;
+    if (db?.tried?.some((t) => t.includes('Docker Desktop ('))) useOne(engineStartsFile(state), today, engineStarts, now);
     // Past the day's allowance, any failing run is capped, the first of a new outage too, so its one
     // item says so.
-    const db = results.database;
     if (db?.restart) {
-      restarts.push(new Date(now).toISOString());
+      restarts.splice(0, restarts.length, ...useOne(restartsFile(state), today, restarts, now));
       restartedNow = true;
-      mkdirSync(dirname(restartsFile(state)), { recursive: true });
-      writeFileSync(restartsFile(state), `${JSON.stringify({ day: today, at: restarts })}\n`);
     } else if (db && !db.ok && !db.engine && restarts.length >= DB_RESTARTS_PER_DAY) db.capped = true;
+    // What desk tried stays named while the check keeps failing, though the day's allowance is used up
+    // and this run tried nothing.
+    const was = prev?.results?.database;
+    if (db && !db.ok && !db.tried?.length && was?.ok === false && was.tried?.length) results.database = { ...db, tried: was.tried };
     loginResults = Object.fromEntries(others.map((l, i) => [loginKey(l), ranLogins[i]]));
     // Once the rest have answered, as a real call waits on its session and would hold their timers.
     const real = (key, login, r) => {
@@ -1039,7 +1140,10 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
     // When the GitHub login check last ran, which ghKept reads.
     const gh = !wanted.includes('gh') ? {} : waiting.has('gh') ? { gh_at: prev?.gh_at, gh_identity: prev?.gh_identity } : { gh_at: at, gh_identity: identityOf(env) };
-    writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    // Since when each check holding spawns has failed, and its fix, for needs-you's item (repo-stall.mjs).
+    const since = Object.fromEntries(holding.map((id) => [id, prev?.since?.[id] && prev?.failing?.includes(id) ? prev.since[id] : at]));
+    const fixes = Object.fromEntries(holding.map((id) => [id, fixOf(id, results[id])]));
+    writeJsonAtomic(healthFile(state), { at, results, failing, holding, since, fixes, streak, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {
@@ -1074,6 +1178,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const how = results.database.restart === 'started' ? `started the container ${container}` : `could not start the container ${container} (${results.database.restart})`;
     notes.push(`${how}, restart ${restarts.length} of ${DB_RESTARTS_PER_DAY} today${results.database.ok ? '' : '; it is not answering yet'}`);
   }
+  if (!reused && triedOf(results.database)) notes.push(triedOf(results.database).replace(/\.$/, ''));
   const capped = failing.includes('database') && results.database.capped;
   if (capped) notes.push(`the container ${container} was restarted ${DB_RESTARTS_PER_DAY} times today, its limit, so it is not restarted again until tomorrow`);
   if (recovered.length) notes.push(`recovered: ${recovered.join(', ')}`);

@@ -795,16 +795,8 @@ if (mode === 'triage') {
   // stays denied above: another session may be using it.
   let ROOT = null;
   try { ROOT = E.repoRoot(); } catch { /* §2 Primary repo root unset */ }
-  // Compose's own lookup order. A `-f` turns off the override file compose merges in by itself, so
-  // that goes in as a second `-f`; a stack chosen by COMPOSE_FILE in the checkout's .env cannot be
-  // reproduced by name, so it gets nothing.
-  const inRoot = (names) => (ROOT ? names.map((f) => `${ROOT}/${f}`).find((f) => existsSync(f)) : undefined);
-  let composeEnv = '';
-  try { composeEnv = ROOT ? readFileSync(`${ROOT}/.env`, 'utf8') : ''; } catch { /* no .env */ }
-  const stackByEnv = /^\s*(export\s+)?COMPOSE_FILE\s*=/m.test(composeEnv);
-  const base = inRoot(['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']);
-  const override = base && inRoot(['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml']);
-  const composeFile = !stackByEnv && base ? [base, override].filter(Boolean).join(' -f ') : null;
+  const { files: stack, byEnv: stackByEnv } = E.composeStack(ROOT);
+  const composeFile = stack ? stack.join(' -f ') : null;
   const services = [];
   for (const raw of cfgList('local-services')) {
     const item = E.parseServicePort(raw);

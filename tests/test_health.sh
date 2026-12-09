@@ -556,6 +556,8 @@ echo "\$@" >> "$T/calls.docker"
 [ "\$1 \$2" = "context show" ] && { cat "$T/ctx.docker" 2>/dev/null || echo orbstack; exit 0; }
 m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
 [ "\$m" = hang ] && { sleep 30; exit 0; }
+[ "\$m" = nodaemon ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1; }
+[ "\$1" = compose ] && { echo ok > "$T/mode.docker"; exit 0; }
 [ "\$1" = ps ] && exit 0
 [ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
 case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
@@ -638,9 +640,50 @@ check "DS-1128 a dry-run pass starts nothing"                     '[ "$(starts)"
 rm -f "$T/state/health.json"
 mode docker stuck; pj; pj
 check "DS-1128 started but not answering: still held"            '[ "$(starts)" = 4 ] && [ "$(field H-42 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out"'
+check "DS-1462 AC2 the restart is named in what desk tried"     'grep -qF "Desk tried: desk started the container acme-pg (docker start), and pg_isready still failed." <<< "$out"'
 mode docker ok; pj
 q set H-42 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+
+# ---- DS-1462 AC1: a remedy first. On WSL, docker not answering (no daemon) starts Docker Desktop through
+# interop, found under the automount root wsl.conf moved, not on PATH; with the engine up and the
+# database still down, the §4 Local services are started. What it tried is named and recorded.
+: > "$T/calls.docker"
+mkdir -p "$T/win/c/Program Files/Docker/Docker"
+printf '[boot]\nsystemd=true\n[automount]\nroot = %s/win\n' "$T" > "$T/wsl.conf"
+DD="$T/win/c/Program Files/Docker/Docker/Docker Desktop.exe"
+printf '#!/bin/sh\necho started >> "%s/calls.desktop"\necho down > "%s/mode.docker"\n' "$T" "$T" > "$DD"; chmod +x "$DD"
+printf 'services: {}\n' > "$T/repo/compose.yaml"
+EXTRA='| Local services | `search :8108` |' DBROW="postgres container acme-pg" config yes yes
+q add H-43; q set H-43 state=triaged branch=fix/H-43
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1462 AC1/AC4 Docker Desktop is started through interop, under the moved automount root" '[ "$(calls desktop)" = 1 ]'
+check "DS-1462 AC1 then the §4 Local services, from the main checkout compose file" 'grep -qxF "compose -f $T/repo/compose.yaml up -d --no-recreate --no-deps search" "$T/calls.docker"'
+check "DS-1462 AC1 the remedy works: the ticket spawns that pass" '[ "$(field H-43 state)" = running ] && grep -q "health: all checks pass" <<< "$out"'
+check "DS-1462 AC1 the health line records what desk tried and how it went" 'grep -qF "Desk tried: docker did not answer (Cannot connect to the Docker daemon" <<< "$out" && grep -qF "so desk started Docker Desktop ($DD) through Windows interop, and docker answered after " <<< "$out" && grep -qF " check(s); desk started the §4 Local services (search)" <<< "$out"'
+check "DS-1462 AC1 and health.json keeps it" 'grep -qF "desk started the §4 Local services (search)" "$T/state/health.json"'
+q set H-43 state=done
+rm -f "$DD" "$T/state/health.json"
+q add H-44; q set H-44 state=triaged branch=fix/H-44
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1462 AC1 no Docker Desktop to start: held, the item says what desk tried" '[ "$(field H-44 state)" = triaged ] && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Desk tried: docker did not answer"*"Docker Desktop.exe was not found under $T/win/c/ to start it"* ]]'
+check "DS-1462 AC2 the record holds since when it holds spawns, and its fix" 'node -e "const h = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); process.exit(h.holding.includes(\"database\") && h.since.database && /start Docker/.test(h.fixes.database) ? 0 : 1)" "$T/state/health.json"'
+first=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).since.database)' "$T/state/health.json")
+tried=$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).results.database.tried))' "$T/state/health.json")
+DESK_WSL=0 pj
+check "DS-1462 AC2 a later failing pass keeps the time of the first failure" '[ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).since.database)" "$T/state/health.json")" = "$first" ]'
+check "DS-1462 AC1 off WSL, Docker Desktop is never tried: what desk tried stays the first pass's" '[ "$(calls desktop)" = 1 ] && [ "$(node -e "console.log(JSON.stringify(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).results.database.tried))" "$T/state/health.json")" = "$tried" ]'
+check "DS-1462 AC2 a later pass that tries nothing still names what desk tried" 'grep -qF "Docker Desktop.exe was not found under $T/win/c/ to start it" <<< "$out"'
+mode docker ok; pj
+q set H-44 state=done
+: > "$T/calls.docker"; rm -f "$T/state/health.json"
+mode docker down; AUTOPILOT_DRY_RUN=1 pj
+check "DS-1462 AC1 a dry-run pass starts no §4 Local services" '[ -s "$T/calls.docker" ] && ! grep -q "^compose" "$T/calls.docker"'
+mode docker ok; pj
+rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
+DBROW="postgres container acme-pg" config yes yes
 
 # AC3/AC4: health passes, then setup itself fails.
 q add H-8; q set H-8 state=triaged branch=fix/H-8

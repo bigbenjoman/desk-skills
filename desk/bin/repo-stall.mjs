@@ -1,0 +1,228 @@
+// A batch that has stopped moving with nobody told (DS-1462): one item, the same in needs-you and in the
+// push, naming why, what desk tried and the one step that fixes it. Read from the batch's files alone,
+// so any repo's supervisor tick, and desk-q, finds it for every repo (findStalls) and pushes it once
+// for the machine (pushStalls): one stalled repo is never silent while another runs.
+//
+// Its cause, the first that holds:
+//   health    a health check holding every new spawn (health.mjs `holding`) has failed for HEALTH_HOLD_MS
+//             (10 minutes) since its first failing pass (`since`), in a health record written in the last
+//             HEALTH_FRESH_MS: keyed as the health check's own push, `health:<slug>:<id>`, so a person
+//             told by the repo's own pass is not told again
+//   silent    a batch handed to the supervisor whose timer is loaded has not been ticked for SILENT_MS
+//             (15 minutes): its heartbeat is that old and no longer reads live (borrow.mjs stoppedAt: a
+//             pass given a hard limit, or a next tick it recorded, keeps it live longer), and the
+//             supervisor's own record of the last tick it finished there (lastTick) is that old too, or
+//             missing, or its next tick recorded there is PASS_GRACE_MS overdue (tickLive)
+//   no-pass   the same batch with that heartbeat, which its supervisor does still tick: each tick is
+//             kept from running a pass, and its record says by what (`held`: a config row the check
+//             before a pass refuses, a run that holds the batch's lock, or a pass that refuses or
+//             fails). A stopped heartbeat alone never says the supervisor stopped: only a pass and an
+//             idle tick write one
+//   no-start  its passes have started nothing for NO_START_MS (60 minutes), each with work ready and a
+//             worker slot free (passes.jsonl; a merge is not a start, and a pass whose every slot was
+//             taken by a running worker had nothing it could start, so it ends the run as a start
+//             does), workers running or not, while passes still run (its heartbeat reads live, or its
+//             last pass is under LIVE_MS old): a batch whose passes have stopped is not this cause, as
+//             desk-q's no-progress note requires a live batch too
+//   stallOf({ slug, batch, state, queue, q, loaded, now }) -> null, or { key, cause, since, need, fix },
+//             with `told` on a no-pass cause whose own push the batch's supervisor has shown
+import { lastBeat, LIVE_MS, liveBeat, otherQueues, PASS_GRACE_MS, stoppedAt } from './borrow.mjs';
+import * as E from './desk-env.mjs';
+import { writeTextAtomic } from './dir-lock.mjs';
+import {
+  checkName,
+  HEALTH_TTL_MS,
+  readRecord,
+  triedOf,
+} from './health.mjs';
+import { supervisorLoaded } from './run-by.mjs';
+import {
+  diagnose,
+  ready,
+  recentLines,
+} from './stall-sentinel.mjs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+export const HEALTH_HOLD_MS = 10 * 60 * 1000;
+// A health record older than this was left by passes that stopped: it says nothing of the check now.
+export const HEALTH_FRESH_MS = 2 * HEALTH_TTL_MS;
+export const SILENT_MS = 15 * 60 * 1000;
+export const NO_START_MS = 60 * 60 * 1000;
+
+const utc = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+const mins = (ms) => `${Math.round(ms / 60000)} min`;
+
+// The supervisor's record of the last tick it finished for a batch, <batch state>/supervisor.ticked:
+// { at, next, held }, written by every tick that reaches the batch and does not crash there, whatever it
+// then ran (supervisor.mjs intervalRound). `next` is when its next tick is due (the installed interval
+// on from `at`), so a supervisor installed with a long --interval still reads as ticking between ticks
+// (tickLive), as a heartbeat's recorded next pass keeps it live (borrow.mjs stoppedAt). `held` is null,
+// or why that tick ran no pass:
+//   { by: 'config', rows: [each refused row's line], told }   the config check before a pass refused a row
+//   { by: 'lock', pid }                                       a run still going holds the batch's lock
+//   { by: 'pass', why, told }                                 the pass refused or failed
+// `told`: whether the supervisor's own push of that cause has been shown to the person.
+// Advisory, as the heartbeat is: a failed write is ignored.
+export const tickFile = (state) => join(state, 'supervisor.ticked');
+export function noteTick(state, held = null, now = Date.now(), next = null) {
+  const due = Number.isFinite(next) ? { next: new Date(next).toISOString() } : {};
+  try { writeTextAtomic(tickFile(state), `${JSON.stringify({ at: new Date(now).toISOString(), ...due, held })}\n`); } catch { /* advisory */ }
+}
+// -> { at: epoch ms, next: epoch ms or null, held }, or null with no record that can be read.
+export function lastTick(state) {
+  try {
+    const t = JSON.parse(readFileSync(tickFile(state), 'utf8'));
+    const at = Date.parse(t?.at ?? '');
+    const next = Date.parse(t?.next ?? '');
+    return Number.isFinite(at) ? { at, next: Number.isFinite(next) ? next : null, held: t.held && typeof t.held === 'object' ? t.held : null } : null;
+  } catch { return null; }
+}
+// Whether the supervisor still reads as ticking a batch: its last tick is under SILENT_MS old, or the
+// next tick it recorded is not yet PASS_GRACE_MS overdue (a tick runs late, as a pass does).
+export const tickLive = (tick, now = Date.now()) => tick != null
+  && now < Math.max(tick.at + SILENT_MS, Number.isFinite(tick.next) ? tick.next + PASS_GRACE_MS : -Infinity);
+
+// What kept a tick from running a pass, in the item's words: -> { why, tried, fix }.
+function heldWords(held, slug) {
+  const log = `desk-q ${slug} supervisor`;
+  if (held.by === 'config') {
+    const rows = (Array.isArray(held.rows) ? held.rows : []).map(String);
+    const one = rows.length === 1;
+    return {
+      why: `its config check refuses ${one ? 'a row' : `${rows.length || 'some'} rows`}, and no pass runs until ${one ? 'it is' : 'they are'} fixed${rows.length ? ` (${rows.join('; ')})` : ''}`,
+      tried: 'it changes no config row itself',
+      fix: `fix ${one ? 'that row' : 'those rows'} in the repo's desk config (/desk-setup); the next tick then runs a pass`,
+    };
+  }
+  if (held.by === 'lock') {
+    return {
+      why: `a run still going (pid ${held.pid ?? '?'}) holds its lock, so each tick skips it`,
+      tried: 'each tick leaves a batch alone while a run holds its lock',
+      fix: `see what that run is doing: ${log}`,
+    };
+  }
+  if (held.by === 'pass') {
+    return {
+      why: `its pass refuses or fails (${String(held.why ?? '').trim() || 'no reason recorded'})`,
+      tried: 'each tick only starts the pass again',
+      fix: `read why in the supervisor's log: ${log}`,
+    };
+  }
+  return { why: 'each tick ends without running one', tried: 'each tick only tries again', fix: `read why in the supervisor's log: ${log}` };
+}
+
+// Every worker slot the pass ran under was taken by a running worker, so it had none to start a ticket in.
+const slotsFull = (l) => {
+  const cap = l?.cap?.effective == null ? NaN : Number(l.cap.effective);
+  const n = Number(l?.running) || 0;
+  return n > 0 && Number.isFinite(cap) && n >= cap;
+};
+
+// The run of passes ending at the last line, each with work ready, a worker slot free and nothing
+// started, oldest first.
+export function noStartRun(lines) {
+  const run = [];
+  for (let i = lines.length - 1; i >= 0 && ready(lines[i]) && !slotsFull(lines[i]) && !(Number(lines[i]?.spawned) > 0); i -= 1) run.unshift(lines[i]);
+  return run.length ? { since: run[0].at, lines: run } : null;
+}
+
+export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
+  health = readRecord(state), beat = lastBeat(state, queue), tick = lastTick(state), lines = null } = {}) {
+  const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
+  const tag = `${slug}${batch ? `:${batch}` : ''}`;
+  // health: the oldest check holding spawns past HEALTH_HOLD_MS, in a record a pass wrote lately.
+  const age = now - Date.parse(health?.at ?? '');
+  const fresh = age >= 0 && age < HEALTH_FRESH_MS;
+  const held = (fresh && Array.isArray(health?.holding) ? health.holding : [])
+    .map((id) => ({ id, since: Date.parse(health.since?.[id] ?? '') }))
+    .filter((h) => Number.isFinite(h.since) && now - h.since >= HEALTH_HOLD_MS)
+    .sort((a, c) => a.since - c.since)[0];
+  if (held) {
+    const r = health.results?.[held.id] ?? {};
+    const fix = health.fixes?.[held.id] ?? 'see the health line in desk-q';
+    return {
+      key: `health:${slug}:${held.id}`, cause: 'health', since: held.since, fix,
+      need: `${where}: the ${checkName(held.id)} health check has failed since ${utc(held.since)} (${r.why ?? 'failing'}), so no new worker starts there. ${triedOf(r) || 'Desk tried nothing: it has no remedy for this check.'} Fix: ${fix}`,
+    };
+  }
+  // A handed-over batch under a loaded timer whose heartbeat has stopped. Only a pass and an idle tick
+  // write one, so that alone does not say the supervisor stopped: its own record of its last tick does.
+  const stale = q?.supervised === true && loaded && beat && now - beat.at >= SILENT_MS && now >= stoppedAt(beat);
+  const ticking = tickLive(tick, now);
+  // silent: the supervisor should be ticking it and is not.
+  if (stale && !ticking) {
+    const last = Math.max(beat.at, tick?.at ?? -Infinity);
+    const fix = `check the supervisor: desk-q ${slug} supervisor`;
+    return {
+      key: `stalled:${tag}:silent`, cause: 'silent', since: last, fix,
+      need: `${where}: its supervisor has not ticked it since ${utc(last)} (${mins(now - last)} ago) though its timer is loaded, so nothing new starts or merges there. Desk tried nothing: the supervisor that would is the one not ticking. Fix: ${fix}`,
+    };
+  }
+  // no-pass: the supervisor ticks it, and each tick is kept from running a pass.
+  if (stale && tick.held) {
+    const w = heldWords(tick.held, slug);
+    return {
+      key: `stalled:${tag}:no-pass`, cause: 'no-pass', since: beat.at, fix: w.fix, told: tick.held.told === true,
+      need: `${where}: its supervisor ticks it, but no pass has run there since ${utc(beat.at)} (${mins(now - beat.at)} ago): ${w.why}. So nothing new starts or merges there. Desk tried nothing: ${w.tried}. Fix: ${w.fix}`,
+    };
+  }
+  // no-start: passes run, and start nothing with work ready.
+  const run = noStartRun(lines ?? recentLines(state));
+  const since = run ? Date.parse(run.since) : NaN;
+  const lastAt = run ? Date.parse(run.lines.at(-1)?.at ?? '') : NaN;
+  const running = liveBeat(beat, now) || (Number.isFinite(lastAt) && now - lastAt < LIVE_MS);
+  if (run && running && Number.isFinite(since) && now - since >= NO_START_MS) {
+    const d = diagnose(run, { now: new Date(now).toISOString() });
+    const holds = d.holds.map((x) => `${x.key} ${x.reason}`).join('; ') || `${run.lines.at(-1).eligible ?? 0} eligible, no hold recorded`;
+    const fix = `see what holds them: desk-q ${slug}`;
+    return {
+      key: `stalled:${tag}:no-start`, cause: 'no-start', since, fix,
+      need: `${where}: passes have started nothing since ${utc(since)} (${mins(now - since)}) with work ready on every one: ${holds}. Fix: ${fix}`,
+    };
+  }
+  return null;
+}
+
+const notifiedIn = (state) => {
+  try { return JSON.parse(readFileSync(join(state, 'supervisor.json'), 'utf8')).notified ?? []; } catch { return []; }
+};
+
+// Every configured repo's batches read for a stall, each key once: [{ ...stallOf, told }]. `told`: a
+// health key one of that repo's own supervisors has sent (its batch's supervisor.json notified list),
+// or a no-pass cause whose own push that batch's supervisor has shown (its tick record's `told`).
+// A repo's timer is asked about once, and only for a batch handed to the supervisor.
+export function findStalls({ now = Date.now(), queues = otherQueues({}), loadedOf = supervisorLoaded } = {}) {
+  const loaded = new Map();
+  const isLoaded = (slug) => (loaded.has(slug) ? loaded.get(slug) : loaded.set(slug, !!loadedOf(slug)).get(slug));
+  const found = [];
+  for (const o of queues) {
+    if (o.error) continue;
+    const { state, queue } = E.batchPaths(o.slug, o.batch);
+    const st = stallOf({ slug: o.slug, batch: o.batch, state, queue, q: o.q, loaded: o.q.supervised === true && isLoaded(o.slug), now });
+    if (!st || found.some((f) => f.key === st.key)) continue;
+    const told = st.told === true || st.cause === 'health' && queues.some((b) => b.slug === o.slug && !b.error && notifiedIn(E.batchPaths(b.slug, b.batch).state).includes(st.key));
+    found.push({ ...st, told });
+  }
+  return found;
+}
+
+// The stalls in `found` not yet pushed on this machine, pushed through `push(fresh) -> [keys shown]`,
+// and recorded in ~/.desk-autopilot/stall-pushed.json once shown (one no notifier could show is tried
+// again next run). Keys whose stall has cleared are dropped from the record, so the same cause coming
+// back is told again. -> the keys shown now.
+export const stallPushedFile = () => join(E.HOME, '.desk-autopilot', 'stall-pushed.json');
+export function pushStalls(found, push) {
+  let had = [];
+  try { had = JSON.parse(readFileSync(stallPushedFile(), 'utf8')).keys ?? []; } catch { /* none recorded */ }
+  const live = new Set(found.map((f) => f.key));
+  const kept = had.filter((k) => live.has(k));
+  const fresh = found.filter((f) => !f.told && !kept.includes(f.key));
+  const shown = fresh.length ? push(fresh) ?? [] : [];
+  const keys = [...kept, ...shown.filter((k) => !kept.includes(k))];
+  if (keys.length !== had.length || keys.some((k) => !had.includes(k))) {
+    mkdirSync(dirname(stallPushedFile()), { recursive: true });
+    writeFileSync(stallPushedFile(), `${JSON.stringify({ keys }, null, 2)}\n`);
+  }
+  return shown;
+}
