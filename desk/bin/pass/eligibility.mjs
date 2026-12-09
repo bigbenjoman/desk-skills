@@ -23,6 +23,7 @@ import { parseBudget } from '../desk-env.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { borrowPlan, machineBudget, repoBudget } from '../borrow.mjs';
 import { memBudget } from '../mem-lease.mjs';
+import { FIRST_TIERS } from '../spawn-order.mjs';
 import { readyToStart, say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
 
 const stall = (line) => ({ type: 'stall', line });
@@ -37,7 +38,13 @@ const goesFirst = (r) => toResume(r) || toHandoff(r);
 // row goes ahead of those, so resumes taking every freed slot in turn never starve it. An expedited
 // ticket (config §3b Expedite label, queue-writer.mjs toExpedited) goes ahead of all of them, a ticket the
 // user placed included; expedited tickets keep their queue order, the order they were admitted in.
-const rankOf = (r) => (r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
+// A ticket that unblocks desk's own release, merging or health goes ahead of all of those, and a fix try
+// on its own PR ahead of every resume, handoff and new start not fronted (`firsts`, pass/budget.mjs
+// firstsOf), each of those two kinds highest priority first.
+const rankOf = (r, firsts = {}) => (firsts[r.key]?.tier === FIRST_TIERS.desk ? 5 : r.expedited ? 4 : frontFirst(r) ? 3
+  : firsts[r.key]?.tier === FIRST_TIERS.finishing ? 2 : goesFirst(r) ? 1 : 0);
+const inTierOrder = (firsts = {}) => (a, b) => rankOf(b, firsts) - rankOf(a, firsts)
+  || (firsts[a.key] && firsts[b.key] && firsts[a.key].tier === firsts[b.key].tier ? firsts[a.key].rank - firsts[b.key].rank : 0);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;
@@ -57,7 +64,8 @@ function budgetOf(budget) {
 // The candidates this pass may start, in the order they start, what holds every spawn, and the report's
 // lines on why any is not starting. Snapshot:
 //   tickets       the queue's tickets, in queue order
-//   budget        the batch budget as read (budgetOf)
+//   firsts        { [key]: { tier, rank } } for each ticket that goes first (pass/budget.mjs firstsOf)
+//   budget       the batch budget as read (budgetOf)
 //   modelsBad     why config §3b "Worker models" does not read, or null
 //   checkin       checkinTimes's {ok, why}
 //   health        health.mjs's {stalls, holding, budgetHold}: budgetHold (null, or { text, ... }) holds
@@ -112,7 +120,7 @@ export function* decideEligibility(s) {
   // A worker stopped for a planned reboot is held until it may resume.
   const rebootWaits = [];
   for (const r of eligibleBase) if (r.resume === 'reboot' && (yield { type: 'reboot-wait', key: r.key })) rebootWaits.push(r);
-  const eligible = eligibleBase.filter((r) => !finished.has(r) && !rebootWaits.includes(r)).sort((a, b) => rankOf(b) - rankOf(a));
+  const eligible = eligibleBase.filter((r) => !finished.has(r) && !rebootWaits.includes(r)).sort(inTierOrder(s.firsts));
   const g = s.spawnGrant;
   if (!g.may && eligible.length) {
     yield stall(`not spawning ${eligible.length} ticket(s): config §3 ${g.key} is "${g.perm}"` +

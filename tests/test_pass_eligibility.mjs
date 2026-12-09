@@ -541,5 +541,16 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   t('DS-208 AC4 a base fix ended mid-pass earns no extra slot', j([before.slots, before.plainSlots, ended.slots, ended.plain]), j([2, 1, 1, 1]));
 }
 
+// ---- DS-1496: desk's own fixes, then PRs that only need finishing, go first ----
+{
+  const tickets = byKey(triaged('N'), triaged('P', { placed: true }), triaged('R', { resume: 'pending' }), triaged('F3'), triaged('F1'),
+    triaged('X', { expedited: true }), triaged('D'));
+  const firsts = { F3: { tier: 1, rank: 2 }, F1: { tier: 1, rank: 0 }, D: { tier: 2, rank: 1 } };
+  t('DS-1496 AC2 a ticket that unblocks desk goes ahead of every other, an expedited one included', keys(eligibility(snap(tickets, { firsts })).spawnable)[0], 'D');
+  t('DS-1496 AC1 fix tries on their own PRs go ahead of a resume, a placed and a new ticket, highest priority first',
+    keys(eligibility(snap(tickets, { firsts })).spawnable).join(), 'D,X,F1,F3,R,N,P');
+  t('DS-1496 with no firsts the order is as before', keys(eligibility(snap(tickets)).spawnable).join(), 'X,R,N,P,F3,F1,D');
+}
+
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
 process.exit(fails ? 1 : 0);

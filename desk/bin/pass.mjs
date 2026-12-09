@@ -726,6 +726,8 @@ import {
   collisionHolds,
   configuredPlaces,
   countElsewhere,
+  firstTierOf,
+  firstsOf,
   placesFor,
   priorityRankOf,
 } from './pass/budget.mjs';
@@ -5581,7 +5583,7 @@ let ELIGIBILITY = null;
 runSteps({
   name: 'eligibility',
   snapshot: () => ({
-    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
+    tickets: fresh.tickets, firsts: firstsOf(CTX, heldRankOf), budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
@@ -7263,7 +7265,7 @@ const priorityHeldBy = (t, ahead) => {
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
   const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: (k) => budgetFiles(CTX, k),
-    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon, sweep: isSweepKey }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
+    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon, sweep: isSweepKey, tier: (k) => firstTierOf(CTX, k) }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
   weighed.add(t.key);
   setHolds(t, holds);
   for (const l of lapsed) sayWait('priority', priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));

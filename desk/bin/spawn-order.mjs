@@ -141,13 +141,32 @@ export const unstarted = (t) => ['queued', 'triaged', 'parked'].includes(t.state
 // A ticket the re-sort may move: unstarted, nobody placed it, and not expedited (config §3b Expedite
 // label: it keeps its place at the front, queue-writer.mjs toExpedited).
 export const resortable = (t) => unstarted(t) && !t.placed && !t.expedited;
+
+// ---- what goes first: desk's own health, then PRs that only need finishing ---------------------------
+// A ticket whose own open PR waits on a fix try (a conflict, checks or review fix): its work is out, and
+// it needs only finishing.
+export const finishingTry = (t) => Boolean(t?.fix && !t.fix.finished && t.fix.pr != null);
+// A ticket that unblocks desk's own release, merging or health, read only in desk's own repo (`own`): a
+// release, merge-driver or health Jira component, or a P0 or P1 whose summary names the release or merge path.
+const DESK_COMPONENT = /^(release|merge[- ]?driver|health)$/i;
+const DESK_PATH = /\b(release|merge[- ](driver|path|queue)|merging)\b/i;
+export const unblocksDesk = (rec, own) => !!own && (
+  (Array.isArray(rec?.components) && rec.components.some((c) => DESK_COMPONENT.test(String(c).trim())))
+  || (/^p[01]$/i.test(String(rec?.priority ?? '').trim()) && DESK_PATH.test(String(rec?.summary ?? ''))));
+// Which tier a ticket starts in, highest first: 2 unblocks desk, 1 a fix try on its own PR, 0 the rest.
+export const FIRST_TIERS = Object.freeze({ desk: 2, finishing: 1, none: 0 });
+export const firstTier = (t, rec, own) => (unblocksDesk(rec, own) ? FIRST_TIERS.desk : finishingTry(t) ? FIRST_TIERS.finishing : FIRST_TIERS.none);
+// Why a ticket in a tier went ahead, as the re-sort's `moved` and desk-q say it.
+const TIER_WHY = { [FIRST_TIERS.desk]: 'unblocks desk', [FIRST_TIERS.finishing]: 'finishes its PR' };
 // With `rank(key)` (priorityRank: lower is higher priority) and `priority` strict or soft, a higher
 // priority starts first within each kind's list, before SPAWN_ORDER_RULE: the per-person constraint on
 // the throughput order (§3b "Queue order: priority"). At `off`, or without `rank`, priority is not read.
 // `rank` is inherited through blocker links (inheritedRank) before it is read.
 // A sweep (`sweep(key)`) shares no file for gating, either way: it gates only what it blocks through
 // blocker links.
-export function resortQueue(tickets, { scope, fileCount, cloud = () => false, rank: own = null, priority = 'off', sweep = () => false }) {
+// `tier(key)` (firstTier) goes before all of that: a higher tier starts first within each kind's list,
+// and within a tier above none the higher priority starts first whatever `priority` says.
+export function resortQueue(tickets, { scope, fileCount, cloud = () => false, rank: own = null, priority = 'off', sweep = () => false, tier = () => FIRST_TIERS.none }) {
   const rank = own && inheritedRank(tickets, own);
   const open = tickets.filter(unstarted);
   const movable = open.filter(resortable);
@@ -164,12 +183,13 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
   }
   const was = new Map(movable.map((t, i) => [t.key, i]));
   const ranked = rank && priority !== 'off';
-  const rankOf = (k) => (ranked ? rank(k) : 0);
+  const tierOf = new Map(movable.map((t) => [t.key, tier(t.key)]));
+  const rankOf = (k) => (ranked || (rank && tierOf.get(k) > FIRST_TIERS.none) ? rank(k) : 0);
   const throughput = bySpawnOrder(gates, (r) => fileCount(r.ticket), (r) => was.get(r.ticket));
   const kind = new Map(movable.map((t) => [t.key, !!cloud(t)]));
   const sortKind = (c) => {
     const list = movable.filter((t) => kind.get(t.key) === c).map((t) => ({ ticket: t.key }));
-    const sorted = list.sort((a, b) => rankOf(a.ticket) - rankOf(b.ticket) || throughput(a, b));
+    const sorted = list.sort((a, b) => tierOf.get(b.ticket) - tierOf.get(a.ticket) || rankOf(a.ticket) - rankOf(b.ticket) || throughput(a, b));
     return blockersFirst(sorted.map((r) => r.ticket), (k) => blockersOf(byKey[k]).filter((p) => kind.get(p) === c));
   };
   const lists = { true: sortKind(true), false: sortKind(false) };
@@ -180,7 +200,8 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
     const passed = order.filter((o) => kind.get(o) === kind.get(k) && was.get(o) < was.get(k) && now.get(o) > now.get(k));
     if (!passed.length) continue;
     const tie = passed.find((o) => gates[o] === gates[k] && shared(k, o).length);
-    const why = passed.some((o) => rankOf(o) > rankOf(k)) ? 'higher priority' : tie ? `clears ${chainName(shared(k, tie)[0])} chain` : gates[k] > 0 ? `gates ${gates[k]}` : 'fills an idle slot';
+    const why = passed.some((o) => tierOf.get(o) < tierOf.get(k)) ? TIER_WHY[tierOf.get(k)]
+      : passed.some((o) => rankOf(o) > rankOf(k)) ? 'higher priority' : tie ? `clears ${chainName(shared(k, tie)[0])} chain` : gates[k] > 0 ? `gates ${gates[k]}` : 'fills an idle slot';
     moved.push({ key: k, why });
   }
   return { order, gates, moved, changed: moved.length > 0 };
@@ -252,20 +273,20 @@ const laidKeys = (tickets, order) => laidOrder({ tickets: Object.fromEntries(tic
 // the moves already taken. -> resortQueue's result for the queue with those tickets let go, plus
 // `placedMoved`: [{ key, from, to, gainH }], `from` and `to` its
 // 1-based place among the unfinished tickets before and after, `gainH` the hours its own move saved.
-// `cloud`, `rank`, `priority` and `sweep` are resortQueue's, so a placed ticket let go moves only among the
+// `cloud`, `rank`, `priority`, `sweep` and `tier` are resortQueue's, so a placed ticket let go moves only among the
 // places of its own kind, and lands behind every higher priority as an unplaced one does.
-export function placedMoves(tickets, { scope, fileCount, cloud, rank = null, priority = 'off', sweep = () => false, finish, thresholdH, finished = () => false }) {
+export function placedMoves(tickets, { scope, fileCount, cloud, rank = null, priority = 'off', sweep = () => false, tier = () => FIRST_TIERS.none, finish, thresholdH, finished = () => false }) {
   const byKey = new Map(tickets.map((t) => [t.key, t]));
   const openKeys = (ts, order) => laidKeys(ts, order).filter((k) => unstarted(byKey.get(k)));
   const as = (released) => tickets.map((t) => (released.has(t.key) ? { ...t, placed: false } : t));
   let released = new Set();
-  let best = resortQueue(tickets, { scope, fileCount, cloud, rank, priority, sweep });
+  let best = resortQueue(tickets, { scope, fileCount, cloud, rank, priority, sweep, tier });
   let bestH = finish(openKeys(tickets, best.order));
   const gains = [];
   for (const t of tickets.filter((x) => unstarted(x) && x.placed)) {
     const trial = new Set([...released, t.key]);
     const view = as(trial);
-    const r = resortQueue(view, { scope, fileCount, cloud, rank, priority, sweep });
+    const r = resortQueue(view, { scope, fileCount, cloud, rank, priority, sweep, tier });
     const h = finish(openKeys(view, r.order));
     if (bestH - h > thresholdH) {
       gains.push({ key: t.key, gainH: bestH - h });
@@ -362,6 +383,7 @@ export function inheritedRank(tickets, rank) {
 //            a park or an open question, nor colliding with a running ticket. Soft only
 //   released h -> whether `key`'s hold behind h has lapsed (timedPriorityHold). Soft only
 //   sweep    h -> whether h is a sweep (isSweep), which holds no ticket
+//   tier     k -> its firstTier: a ticket in a lower tier never holds one in a higher
 // strict: any higher ticket waiting holds it. soft: one only where it would lose time, so `key` may
 // take a slot that would otherwise sit idle: the higher ones that may still start this pass hold it only
 // when they would need its slot, and one held anyway only where it may start soon and `key` shares a
@@ -369,9 +391,9 @@ export function inheritedRank(tickets, rank) {
 // spawn without taking a slot, so the caller tries `key` again once every pending one has been tried
 // (its pending then empty).
 // -> { key: the higher ticket, why, defer? } or null
-export function priorityHold(key, { mode, rank, waiting, pending = new Set(), free = 1, files, blocks = () => false, soon = () => true, released = () => false, sweep = () => false }) {
+export function priorityHold(key, { mode, rank, waiting, pending = new Set(), free = 1, files, blocks = () => false, soon = () => true, released = () => false, sweep = () => false, tier = () => FIRST_TIERS.none }) {
   if (mode === 'off') return null;
-  const higher = [...waiting].filter((h) => h !== key && rank(h) < rank(key) && !blocks(key, h) && !sweep(h) && (mode === 'strict' || !released(h)));
+  const higher = [...waiting].filter((h) => h !== key && rank(h) < rank(key) && tier(h) >= tier(key) && !blocks(key, h) && !sweep(h) && (mode === 'strict' || !released(h)));
   if (!higher.length) return null;
   if (mode === 'strict') return { key: higher[0], why: 'strict: a lower priority never starts first' };
   const before = higher.filter((h) => pending.has(h));

@@ -5,6 +5,7 @@
 // the context; the memo maps below are kept per context.
 import { batchLabel } from '../borrow.mjs';
 import { holdOn } from '../call-login.mjs';
+import { DESK_SOURCE_REPO } from '../cloud-worker.mjs';
 import { loweredBy } from '../conflict-record.mjs';
 import {
   MIN_HISTORY,
@@ -22,6 +23,8 @@ import {
 import { collisionFiles } from '../scope-report.mjs';
 import {
   FALLBACK_SLOT_HOURS,
+  FIRST_TIERS,
+  firstTier,
   isSweep,
   moveThresholdMin,
   movesPlaced,
@@ -66,6 +69,18 @@ export const priorityRankOf = (ctx, k) => {
   if (!rankOfKey.has(k)) rankOfKey.set(k, priorityRank(ctx.triageRec(k), ctx.priorityOrder));
   return rankOfKey.get(k);
 };
+
+// The tier a ticket starts in (spawn-order.mjs firstTier): desk's own health first, read only in desk's
+// own repo, then a fix try on its own PR.
+export const firstTierOf = (ctx, k) => {
+  const t = ctx.fresh.tickets[k];
+  return t ? firstTier(t, ctx.triageRec(k), ctx.budgetSlug === DESK_SOURCE_REPO.replace('/', '__')) : FIRST_TIERS.none;
+};
+// Each queue ticket above the lowest tier, as { [key]: { tier, rank } }, `rank` its priority (`rankOf`):
+// what spawn eligibility (pass/eligibility.mjs) reads to put them first.
+export const firstsOf = (ctx, rankOf) => Object.fromEntries(Object.keys(ctx.fresh.tickets)
+  .map((k) => [k, firstTierOf(ctx, k)]).filter(([, tier]) => tier > FIRST_TIERS.none)
+  .map(([k, tier]) => [k, { tier, rank: rankOf(k) }]));
 
 // The tickets running in this repo's other batches, and those handed off there while they could start
 // (handoffCanStart, under that batch's own usage hold), into ctx.elsewhereRunning; a queue that does not
@@ -165,7 +180,7 @@ export const placesFor = (ctx, f) => {
 // -> spawn-order.mjs resortQueue's result, with `placedMoved` (none when placed tickets stay put).
 export function RESORT(ctx) {
   const { E, fresh, triageRec, state: STATE, concurrency, elsewhereRunning, configOr, PRIORITY, isSweepKey } = ctx;
-  const resortOpts = { scope: (k) => budgetFiles(ctx, k), fileCount: (k) => plannedFiles(triageRec(k)), cloud: startsInCloud, rank: (k) => priorityRankOf(ctx, k), priority: PRIORITY.mode, sweep: isSweepKey };
+  const resortOpts = { scope: (k) => budgetFiles(ctx, k), fileCount: (k) => plannedFiles(triageRec(k)), cloud: startsInCloud, rank: (k) => priorityRankOf(ctx, k), priority: PRIORITY.mode, sweep: isSweepKey, tier: (k) => firstTierOf(ctx, k) };
   if (!movesPlaced(configOr('placed-order'))) return { ...resortQueue(Object.values(fresh.tickets), resortOpts), placedMoved: [] };
   const now = Date.now();
   const history = (() => { try { return recentHistory(readHistory(STATE) ?? [], now); } catch { return []; } })();
