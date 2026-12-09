@@ -195,6 +195,45 @@ for (const [name, approval, want] of [
   if (refusalsOf(out)[0] !== want) console.log(`     why: ${ledger(out).filter((x) => x.kind === 'refusal').map((x) => x.why).join('; ')}`);
 }
 {
+  // DS-1452: an OpenCode Go route runs only on a model this repo's config §3 opencode-go row names,
+  // whatever the approval grants. Both arms are on Go here; the plan and approval are otherwise whole.
+  const { parseConfigFile } = await import(join(BIN, 'desk-env.mjs'));
+  const configOf = (name, cell) => {
+    const f = join(dir, `go-${name}.md`);
+    writeFileSync(f, cell == null ? '# no §3\n' : `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`);
+    return parseConfigFile(f);
+  };
+  const GA = 'opencode-go/model-a@claude-code:high';
+  const GB = 'opencode-go/model-b@claude-code:high';
+  const goRow = (attempt) => ({ ...row(attempt), recommendations: { fallback: GA, control: { route: GA, reason: 'order' }, jev: { status: 'recommended', route: GB, reason: 'rule' } } });
+  const goAudit = writeJson(join(dir, 'go-audit.json'), [goRow('sh-a'), goRow('sh-b')]);
+  const goPilot = (over = {}) => {
+    const out = join(dir, `pilot-${++n}`);
+    const { plan } = prepare({ spec: writeJson(join(dir, `spec-${n}.json`), SPEC), tasks: tasksFile, out, audit: goAudit });
+    const base = approvalFor(plan);
+    writeJson(P.approvalPath(out), { ...base, routes: [GA, GB], providers: { 'opencode-go': base.providers[PROV] }, accounts: { 'opencode-go': base.accounts[PROV] }, ...over });
+    return out;
+  };
+  const NONE = 'config §3 opencode-go names no OpenCode Go model, so no repo content may be sent to OpenCode Go';
+  const whys = (out) => ledger(out).filter((x) => x.kind === 'refusal').map((x) => x.why);
+  for (const [name, config, want, why] of [
+    ['the row unset', configOf('unset', null), 'opencode_go_not_granted', NONE],
+    ['the row `no`', configOf('no', '`no`'), 'opencode_go_not_granted', NONE],
+    ['a row naming another model only', configOf('other', '`other us zero-retention`'), 'opencode_go_not_granted', /does not name model-[ab] \(it names other\)/],
+  ]) {
+    clearProvider();
+    const out = goPilot();
+    const r = run(out, { config });
+    t(`DS-1452 AC1/AC3 ${name} refuses a paid OpenCode Go attempt before any request, naming the row`,
+      [r.records.length, refusalsOf(out), refusedFirst(out), providerRequests().length, typeof why === 'string' ? whys(out)[0] === why : why.test(whys(out)[0] ?? '')], [0, [want], true, 0, true]);
+  }
+  clearProvider();
+  // With both models named, the row lets the attempt on to the next gate (here an unsupported adapter).
+  const out = goPilot({ adapters: { worker: 'no-such', scorer: 'fixture-scorer' } });
+  run(out, { config: configOf('both', '`model-a eu zero-retention` `model-b us zero-retention`') });
+  t('DS-1452 AC2 a row naming both models lets a paid OpenCode Go attempt past its gate', [refusalsOf(out), providerRequests().length], [['adapter_unsupported'], 0]);
+}
+{
   clearProvider();
   const { out } = pilot();
   const r = run(out, { meter: () => ({ used_usd: 0.4, cap_usd: 5, overage: false }) });
