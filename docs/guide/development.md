@@ -140,6 +140,8 @@ The Linux suites run in parallel `shard` jobs (`SHARDS` in `tests/plan_shards.mj
 suite's duration on main's latest push run (its `suite-durations` artifact), or, when none can be
 fetched, the committed `tests/suite_durations.json`, and it says which. Each shard runs three suites
 at once, so it plans six times three lanes; a suite with no duration is planned at the 75th percentile.
+A push gives `test_compare_pass.sh`, which replays every pass suite there, one of the six shards to
+itself (`--alone`): beside other suites it no longer finishes inside the shard's timeout.
 On a pull request it leaves out the suites a `desk/local-gate` status on the head (`desk/bin/local-gate.mjs`)
 says passed on the tree CI checked out, and names them as passed locally. The status names a suite by
 its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Local gate attestation
@@ -153,7 +155,7 @@ failed shard's suites. To refresh the committed durations from a green run on ma
 
 Every suite has a CPU-second budget in CI: 30 for a `.mjs` suite and 150 for any other, or the N of a
 `# budget: N <ticket>` line (`//` in `.mjs`) in its first ten lines, which `test_lint.sh` requires to
-name a ticket and caps at 1700. A suite that does more on a main push than on a pull request (as
+name a ticket and caps at 600. A suite that does more on a main push than on a pull request (as
 `test_compare_pass.sh` replays every pass suite there) writes `# budget: N (main M) <ticket>`: N on a
 pull request, M on a main push or a local run, and the cap holds N only. A suite over its budget prints a `::warning::`; on a pull request it
 fails the run from the date `BUDGETS_FAIL_FROM` in `tests/run.sh` gives. A push to main never fails on

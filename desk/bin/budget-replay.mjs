@@ -36,9 +36,25 @@
 // and judged. With --apply and that verdict, the lever is turned on in each configured repo with a
 // replayed ticket (desk-env.mjs addRepoLever) and the change logged in its decision log; otherwise it
 // stays off and the report says why. With --post the report goes on that GitHub issue as a comment.
+//
+// Its call-log mode replays a GitHub refusal episode from the gh call log (gh-calls.mjs) under the
+// refusal hold (gh-budget.mjs holdFromRefusal), and says how many calls would still have gone after the
+// first refusal:
+//
+//   node budget-replay.mjs calls <day.jsonl>… [--from <iso>] [--to <iso>] [--refused-at <iso>] [--json]
+//
+// The first refusal is the first record marked `refused` (or answered 403 or 429), else, for a log from
+// before the wrapper marked them, the first failed API call at or after --refused-at, taken from budget.log.
+// From it until the hold would end, every call by the refused identity is replayed: a read (`read`, else
+// read from its command) by a worker or a background process is held, and anything else (a write, the
+// mirror's or the person's own call) still goes. Two kinds are counted apart from those sent: `api
+// rate_limit`, which GitHub does not count, as free; and a worker's or background process's `api graphql`
+// logged with no `read` field, whose query the log lost, as unknown, judged from its caller's own source:
+// a caller with no GraphQL mutation in it only reads, so its calls are held, and the rest stay unknown,
+// named with the caller's mutation sites.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
@@ -46,6 +62,8 @@ import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, tryS
 import { resultOf } from './bench-replay.mjs';
 import { diagnose } from './diagnose.mjs';
 import { quantile } from './quantile.mjs';
+import { holdsRead } from './gh-calls.mjs';
+import { refusalUntil, REFUSAL_JITTER_MS } from './gh-budget.mjs';
 
 const USAGE = 'usage: budget-replay.mjs --out <dir> [--archive <queue.archive.json>]… [--misses <review-misses.jsonl>]… [--escalate] [--post <owner/name>#<n>] [--apply]';
 export const LEVER = 'progress-budget';
@@ -372,6 +390,111 @@ export function renderReport({ rows, m, decision, ran = {}, sources = [], unread
   return `${out.join('\n')}\n`;
 }
 
+// ---- the call-log replay ------------------------------------------------------------------------
+const CALLS_USAGE = 'usage: budget-replay.mjs calls <day.jsonl>… [--from <iso>] [--to <iso>] [--refused-at <iso>] [--json]';
+export function parseCallArgs(argv) {
+  const o = { files: [], from: null, to: null, refusedAt: null, json: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--json') { o.json = true; continue; }
+    if (['--from', '--to', '--refused-at'].includes(a)) {
+      const v = argv[++i];
+      if (v == null || !Number.isFinite(Date.parse(v))) throw new Error(`${a} takes a time (ISO 8601), not ${v ?? 'nothing'}\n${CALLS_USAGE}`);
+      o[a === '--from' ? 'from' : a === '--to' ? 'to' : 'refusedAt'] = v;
+      continue;
+    }
+    if (a.startsWith('-')) throw new Error(`unknown argument ${a}\n${CALLS_USAGE}`);
+    o.files.push(resolve(a));
+  }
+  if (!o.files.length) throw new Error(`no call log named\n${CALLS_USAGE}`);
+  return o;
+}
+// Every record of each call log file, in time order, within [from, to) where given; torn lines skipped.
+export function readCallLog(files, { from = null, to = null } = {}) {
+  const lo = from ? Date.parse(from) : -Infinity, hi = to ? Date.parse(to) : Infinity;
+  const out = [];
+  for (const f of files) {
+    for (const l of String(readText(f) ?? '').split('\n')) {
+      let r;
+      try { r = JSON.parse(l); } catch { continue; }
+      const at = Date.parse(r?.at);
+      if (Number.isFinite(at) && at >= lo && at < hi) out.push(r);
+    }
+  }
+  return out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+const isRefused = (r) => r?.refused === true || r?.status === 403 || r?.status === 429;
+const isApi = (r) => r?.api === 'rest' || r?.api === 'graphql';
+// Whether call record `r` is a read the refusal hold holds, by the wrapper's own rule (gh-calls.mjs
+// holdsRead): its logged `read` where it has one (false for a write and for a confirming read), else its
+// command read as isRead does, a `gh api` path as a GET.
+export const holdsCall = (r) => holdsRead({ role: r?.role, args: String(r?.cmd ?? '').split(' ').filter(Boolean), read: typeof r?.read === 'boolean' ? r.read : undefined });
+// `gh api rate_limit`: GitHub does not count it and answers it on an empty bucket, so it is free, neither
+// sent against the budget nor held.
+export const isFreeCall = (r) => r?.cmd === 'api rate_limit';
+// A worker's or background process's `api graphql` the log cannot class: logged with no `read` field (a log
+// from before the wrapper wrote one), so its query, the only thing that tells a read from a write, is lost.
+export const isUnknownCall = (r) => r?.cmd === 'api graphql' && typeof r?.read !== 'boolean'
+  && holdsRead({ role: r?.role, args: ['api', 'graphql'], read: true });
+// The GraphQL mutations a caller's own source sends: lines outside a comment spelling `mutation(` or
+// `mutation {`, as a query passed to `gh api graphql` does (pass.mjs's thread reply and resolve, the merge
+// driver's resolve). -> the count, or null where `caller` (a file name as callerOf logs it) is not a file in
+// `dir`, desk's bin folder, so it cannot be judged.
+const BIN = dirname(fileURLToPath(import.meta.url));
+const MUTATION_SITE = /(?<![_A-Za-z])mutation\s*[({]/;
+const COMMENT_LINE = /^\s*(?:\/\/|#|\*|\/\*)/;
+export function mutationSites(caller, { dir = BIN } = {}) {
+  if (!caller || /[/\\]/.test(caller) || caller.startsWith('.')) return null;
+  const text = readText(join(dir, caller));
+  return text == null ? null : text.split('\n').filter((l) => !COMMENT_LINE.test(l) && MUTATION_SITE.test(l)).length;
+}
+// The episode in `records` (readCallLog's) replayed under the refusal hold. The hold starts at the first
+// refusal (isRefused, else the first failed API call at or after `refusedAt`) and lasts until its reset,
+// which the log does not hold, so until the next :05 past the hour plus the whole jitter (the longest it
+// can be). -> { refusal: record | null, until (ms), identity, after, free, unknown, unknownBy, sent, held }:
+// `after` the calls the log has from the refusal's identity after it and before the hold ends; `free` its
+// `api rate_limit` calls (isFreeCall); `unknown` the `api graphql` calls it cannot class (isUnknownCall)
+// from a caller with a mutation site, or whose source cannot be read, and `unknownBy` those by caller with
+// its mutation sites ([{ caller, n, sites }]); `held` those the hold holds, with the unclassed GraphQL calls
+// of a caller with no mutation site, which only reads; `sent` the rest, still going under the hold. A held
+// record (the old empty-bucket hold) was never sent, and is in none of them.
+export function replayCalls(records, { refusedAt = null, binDir = BIN } = {}) {
+  const lo = refusedAt ? Date.parse(refusedAt) : null;
+  const i = records.findIndex((r) => isRefused(r) || (lo != null && Date.parse(r.at) >= lo && isApi(r) && r.exit !== 0 && !r.held));
+  if (i < 0) return { refusal: null, until: null, identity: null, after: [], free: [], unknown: [], unknownBy: [], sent: [], held: [] };
+  const refusal = records[i], at = Date.parse(refusal.at);
+  const until = refusalUntil({ reset: null, now: at, jitter: 1 }).until;
+  const after = records.slice(i + 1).filter((r) => r.identity === refusal.identity && isApi(r) && !r.held && Date.parse(r.at) < until);
+  const sites = new Map();
+  const siteOf = (c) => { if (!sites.has(c)) sites.set(c, mutationSites(c, { dir: binDir })); return sites.get(c); };
+  const free = [], unknown = [], sent = [], held = [];
+  for (const r of after) {
+    if (isFreeCall(r)) free.push(r);
+    else if (isUnknownCall(r)) (siteOf(r.caller) === 0 ? held : unknown).push(r);
+    else (holdsCall(r) ? held : sent).push(r);
+  }
+  const unknownBy = [...unknown.reduce((m, r) => m.set(r.caller ?? 'unknown', (m.get(r.caller ?? 'unknown') ?? 0) + 1), new Map())]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([caller, n]) => ({ caller, n, sites: siteOf(caller) }));
+  return { refusal, until, identity: refusal.identity, after, free, unknown, unknownBy, sent, held };
+}
+// The replay's report lines: the refusal, the hold, and the calls after it that the log sent and that the
+// hold would still send, by caller.
+export function callReplayLines(x) {
+  if (!x.refusal) return ['No refusal in the call log replayed: no record is marked refused or answered 403 or 429, and no --refused-at was given or no API call failed after it.'];
+  const by = (rs) => [...rs.reduce((m, r) => m.set(r.caller ?? 'unknown', (m.get(r.caller ?? 'unknown') ?? 0) + 1), new Map())]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([c, n]) => `  ${n}  ${c}`);
+  return [
+    `First refusal: ${x.refusal.at}, \`gh ${x.refusal.cmd}\` by ${x.refusal.caller ?? 'unknown'} (${x.refusal.role ?? 'unknown'}), for ${x.identity}.`,
+    `The hold would last until ${new Date(x.until).toISOString()} (the next :05 past the hour plus the whole ${REFUSAL_JITTER_MS / 1000}s jitter: the log holds no reset).`,
+    '', `Calls the log has after the refusal, before the hold ends: ${x.after.length}`, ...by(x.after),
+    '', `Calls still sent under the hold (writes, and the mirror's and the person's own): ${x.sent.length}`, ...by(x.sent),
+    '', `Free calls, not counted as sent (\`api rate_limit\`, which GitHub does not count): ${x.free.length}`, ...by(x.free),
+    '', `GraphQL calls the log cannot class (\`api graphql\` logged with no query or read field), not counted as sent: ${x.unknown.length}`,
+    ...x.unknownBy.map((u) => `  ${u.n}  ${u.caller}: ${u.sites == null ? 'its source is not in desk\'s bin folder, so not judged' : `${u.sites} GraphQL mutation site${u.sites === 1 ? '' : 's'} in it, so some may be writes`}`),
+    '', `Reads the hold holds: ${x.held.length}${(() => { const n = x.held.filter(isUnknownCall).length; return n ? ` (${n} of them unclassed \`api graphql\` calls from callers with no mutation site, so reads)` : ''; })()}`,
+  ];
+}
+
 // ---- running it --------------------------------------------------------------------------------
 // The default inputs: every batch of every configured repo, its archive and its review misses, and the
 // repo each of those files belongs to.
@@ -461,7 +584,17 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 
-if (isMain) {
+if (isMain && process.argv[2] === 'calls') {
+  try {
+    const o = parseCallArgs(process.argv.slice(3));
+    const x = replayCalls(readCallLog(o.files, o), o);
+    if (o.json) console.log(JSON.stringify({ refusal: x.refusal, until: x.until && new Date(x.until).toISOString(), identity: x.identity, after: x.after.length, sent: x.sent.length, free: x.free.length, unknown: x.unknown.length, unknown_by: x.unknownBy, held: x.held.length }, null, 2));
+    else console.log(callReplayLines(x).join('\n'));
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
+} else if (isMain) {
   try {
     const { path, text } = await runReplay(parseArgs(process.argv.slice(2)), { log: (m) => console.error(m) });
     process.stdout.write(text);

@@ -6,7 +6,8 @@ import { isHeld, spinePark, leftPark } from './batch-state.mjs';
 import { UNREADABLE } from './clears-when.mjs';
 
 export const MASTER_ROW = 'auto-reconcile';
-export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry', 'reconcile-put-off-cleared']);
+export const KEYED_WAITS = 'reconcile-keyed-waits';
+export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry', KEYED_WAITS, 'reconcile-put-off-cleared']);
 const RANK = { off: 0, shadow: 1, on: 2 };
 const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
 // Each of `rules`' modes, from `read(rowId)`: the lower of the master row `masterRow` (unset is off) and

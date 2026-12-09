@@ -38,7 +38,7 @@ done
 # the suite would be held to the default budget instead of its own.
 # shellcheck source=suite_env.sh
 . "$S/suite_env.sh"
-BUDGET_CAP=1700
+BUDGET_CAP=600
 budget_problem(){ local l n
   l=$(head -n 10 "$1" | grep -m 1 -E '^(#|//) budget:') || {
     l=$(grep -n -m 1 -E '^(#|//) budget:' "$1") && echo "its budget line is on line ${l%%:*}, past the first ten lines budget_of reads: ${l#*:}"
@@ -53,20 +53,20 @@ budget_problem(){ local l n
 # The check itself, on fixture suites, then on every tracked suite.
 BT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")"; trap 'rm -rf "$BT"' EXIT
 printf '#!/usr/bin/env bash\n# budget: 200\n' > "$BT/test_nokey.sh"
-printf '// suite: x\n// budget: 1800 DS-1 compare_pass\n' > "$BT/test_over.mjs"
+printf '// suite: x\n// budget: 700 DS-1 compare_pass\n' > "$BT/test_over.mjs"
 printf '#!/usr/bin/env bash\n# budget: 400 DS-12 the stub server\n' > "$BT/test_fine.sh"
 printf '#!/usr/bin/env bash\n# budget: lots DS-12\n' > "$BT/test_nonumber.sh"
 case "$(budget_problem "$BT/test_nokey.sh")" in *"names no ticket key"*) ok "budget: a line with no ticket key is refused" ;; *) bad "budget: a line with no ticket key is not refused" ;; esac
 case "$(budget_problem "$BT/test_over.mjs")" in *"over the cap of $BUDGET_CAP"*) ok "budget: a budget over the cap is refused" ;; *) bad "budget: a budget over the cap is not refused" ;; esac
 case "$(budget_problem "$BT/test_nonumber.sh")" in *"no whole number"*) ok "budget: a line with no number is refused" ;; *) bad "budget: a line with no number is not refused" ;; esac
 [ -z "$(budget_problem "$BT/test_fine.sh")" ] && ok "budget: a keyed line under the cap passes" || bad "budget: a keyed line under the cap is refused"
-printf '#!/usr/bin/env bash\n# budget: 60 (main 2500) DS-942 the full replay\n' > "$BT/test_main.sh"
-printf '#!/usr/bin/env bash\n# budget: 1800 (main 2500) DS-942\n' > "$BT/test_main_over.sh"
+printf '#!/usr/bin/env bash\n# budget: 60 (main 1500) DS-942 the full replay\n' > "$BT/test_main.sh"
+printf '#!/usr/bin/env bash\n# budget: 700 (main 1500) DS-942\n' > "$BT/test_main_over.sh"
 printf '#!/usr/bin/env bash\n# budget: 60 (main lots) DS-942\n' > "$BT/test_main_nonumber.sh"
 for e in pull_request push ''; do
   [ -z "$(GITHUB_EVENT_NAME="$e" budget_problem "$BT/test_main.sh")" ] && ok "DS-942 AC1 budget ($e): a main figure over the cap passes, the cap holding the pull-request figure" || bad "DS-942 AC1 budget ($e): a main figure over the cap is refused"
 done
-case "$(budget_problem "$BT/test_main_over.sh")" in *"budget of 1800 CPU seconds is over the cap of $BUDGET_CAP"*) ok "DS-942 AC2 budget: a pull-request figure over the cap is refused beside a main one" ;; *) bad "DS-942 AC2 budget: a pull-request figure over the cap is not refused beside a main one" ;; esac
+case "$(budget_problem "$BT/test_main_over.sh")" in *"budget of 700 CPU seconds is over the cap of $BUDGET_CAP"*) ok "DS-942 AC2 budget: a pull-request figure over the cap is refused beside a main one" ;; *) bad "DS-942 AC2 budget: a pull-request figure over the cap is not refused beside a main one" ;; esac
 case "$(budget_problem "$BT/test_main_nonumber.sh")" in *"main figure is no whole number"*) ok "DS-942 budget: a main figure that is no number is refused" ;; *) bad "DS-942 budget: a main figure that is no number is not refused" ;; esac
 printf '#!/usr/bin/env bash\n#\n#\n#\n#\n#\n#\n#\n#\n#\n# budget: 60 DS-942\n' > "$BT/test_late.sh"
 case "$(budget_problem "$BT/test_late.sh")" in *"on line 11, past the first ten lines"*) ok "issue-1598 budget: a budget line past the first ten lines is refused" ;; *) bad "issue-1598 budget: a budget line past the first ten lines is not refused" ;; esac

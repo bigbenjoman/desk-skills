@@ -424,6 +424,11 @@ check "a test pass can turn the checks off"                 'out=$(AUTOPILOT_HEA
 # The real supervisor and its notifier, running the real pass, as on macOS: its notifier is the stub osascript.
 q set-batch supervised=true
 q add H-5; q set H-5 state=triaged branch=fix/H-5
+# The rate-limit cases above had GitHub refuse gh through desk's wrapper, which holds the identity's
+# background reads until the hour turns (gh-budget.mjs holdFromRefusal, DS-1394), and the supervisor's
+# gh is a background read: under that hold its sign-in check reads as the limit, not a sign-out.
+check "DS-1394 the rate-limit cases above left a refusal hold" '[ -f "$T/desk/state/github/budget-hold.json" ]'
+rm -f "$T/desk/state/github/budget-hold.json"
 rm -f "$T/state/health.json" "$T/notify.calls"
 mode gh out
 sup(){ DESK_PLATFORM=darwin node "$B/supervisor.mjs" tick --foreground >/dev/null 2>&1; }

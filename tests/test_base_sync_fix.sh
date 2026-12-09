@@ -232,7 +232,7 @@ check "DS-1034 AC1 a sync conflict with nothing to spawn and a live sibling batc
 rm -f "$SIB"
 
 # DS-1061: with person-use on and its floor full (a floor of 0), the sync's conflict fix still starts.
-# Feature mode holds every new ticket here anyway, so the floor holding one is test_pass_spawns.sh's.
+# Feature mode holds every new ticket here anyway, so the floor holding one is test_pass_spawns_recovery.sh's.
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n| `person-baseline-gb` | `1` | test |\n| `person-use-gb` | `2` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-cpu` | `8` | test |\n| `person-use-floor` | `0` | test |\n' > "$T/machine-pu.md"
 printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
 # Input 30 s ago turns the mode on, so this computer's own idle time never decides it.
