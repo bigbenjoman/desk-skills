@@ -162,10 +162,12 @@ t('AC3: a retired folder on a docs branch does not hold the branch', rq.branches
 t('AC12: a docs PR whose folders all equal the default branch\'s, published, is closed', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 22), true);
 const sameTip = git(Q, 'rev-parse', 'refs/desk/designs/SAME');
 t('a copy with no source.json stays in the ref\'s history, the recorded version its tip', `${JSON.parse(git(Q, 'show', `${sameTip}:source.json`)).url} ${git(Q, 'log', '--format=%T', sameTip).split('\n').includes(git(Q, 'rev-parse', `origin/docs/design-UNREC:${DIR}/SAME`))} ${rq.branches.delete.includes('docs/design-UNREC')}`, 'https://claude.ai/design/p/SAME true true');
-const sameRecord = JSON.parse(git(Q, 'show', `origin/main:${DIR}/SAME/source.json`));
-const sameAtTip = JSON.parse(git(Q, 'show', `${sameTip}:source.json`));
-t('AC2: a branch copy with no source.json is the ref\'s newest, with the recorded source.json added', `${git(Q, 'show', `${sameTip}:board.html`)} ${JSON.stringify({ ...sameAtTip, tickets: sameRecord.tickets }) === JSON.stringify(sameRecord)}`, '<p>changed</p> true');
-t('a ref holding a copy with no source.json lists no tickets at its tip, so the design ref sweep keeps it', `${sameRecord.tickets.length} ${designsOnRefs(Q, DIR).find((d) => d.name === 'SAME')?.tickets.length} ${git(Q, 'log', '-1', '--format=%s', sameTip).includes('tickets cleared (DS-1)')}`, '1 0 true');
+t('AC2: a branch copy with no source.json is the ref\'s newest, with the recorded source.json added', `${git(Q, 'show', `${sameTip}:board.html`)} ${git(Q, 'rev-parse', `${sameTip}:source.json`) === git(Q, 'rev-parse', `origin/main:${DIR}/SAME/source.json`)}`, '<p>changed</p> true');
+const onRefs = (n) => designsOnRefs(Q, DIR, { any: true }).find((d) => d.name === n);
+t('a ref holding a copy with no source.json reads as unrecorded, keeping its tickets; one without does not', `${onRefs('SAME')?.unrecorded} ${onRefs('SAME')?.tickets.join()} ${onRefs('AGED')?.unrecorded}`, 'true DS-1 false');
+// A later version saved on top keeps the history, so the ref still reads as unrecorded.
+git(Q, 'update-ref', 'refs/desk/designs/SAME', git(Q, 'commit-tree', git(Q, 'rev-parse', `${sameTip}^{tree}`), '-p', sameTip, '-m', 'design: SAME, version 2'));
+t('a version saved on top of an unrecorded copy still reads as unrecorded', onRefs('SAME')?.unrecorded, true);
 t('C1: a base copy on the ref is deleted from that base', rq.prs.find((p) => p.base === 'feat/B')?.deleted.join(' '), 'AGED BONLY GONE SAME');
 // A ref already newer than the default branch's copy.
 const R = join(T, 'r.git');

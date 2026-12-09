@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DESIGN_REFS, NET_TIMEOUT, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 
 export const RETIRE_DAYS = 14;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
@@ -175,8 +175,6 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const copies = [...new Map(f.copies.map((c) => [c.tree, c])).values()]
       .sort((a, b) => compareVersions(a.source, b.source) || RANK[a.kind] - RANK[b.kind]);
     let failed = null;
-    // Whether a copy with no source.json was added to the ref's history.
-    let unrecorded = false;
     // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
     const keptOf = new Map();
     // The newest recorded version on the ref (its source.json) and its tree: a copy with no source.json
@@ -203,8 +201,10 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       if (held?.url && c.source?.url && canonicalUrl(held.url) !== canonicalUrl(c.source.url)) { failed = `${refName} already holds ${held.url}, another design`; break; }
       // A version newer than this copy, saved since, stays the newest.
       if (held && c.source && compareVersions(held, c.source) > 0) continue;
-      tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : ''}`]);
-      if (c.source) { held = c.source; heldTree = kept; } else unrecorded = true;
+      // A copy with no source.json cannot show its design is done: its commit carries the trailer the
+      // design ref sweep reads, in the history every later version keeps, to keep the ref.
+      tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : `\n\n${UNRECORDED_TRAILER}`}`]);
+      if (c.source) { held = c.source; heldTree = kept; }
     }
     for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
     if (failed) { keep(failed); continue; }
@@ -215,17 +215,6 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
       const tree = git(root, ['mktree', '-z'], { input: `${[...entries, record].join('\0')}\0` });
       tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, its source.json (version ${held.version ?? '?'}) added${held.url ? `\n\n${held.url}` : ''}`]);
-    }
-    // The design ref sweep deletes a ref, history and all, once every ticket its tip's source.json lists
-    // has finished. A copy with no source.json cannot show its design is done, so once one is in the
-    // history the tip lists no tickets, which the sweep keeps; the commit message names the ones removed.
-    const tipSource = unrecorded ? sourceIn(root, tip) : null;
-    if (Array.isArray(tipSource?.tickets) && tipSource.tickets.length) {
-      const blob = git(root, ['hash-object', '-w', '--stdin'], { input: `${JSON.stringify({ ...tipSource, tickets: [] }, null, 2)}\n` });
-      const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
-      const tree = git(root, ['mktree', '-z'], { input: `${[...entries, `100644 blob ${blob}\tsource.json`].join('\0')}\0` });
-      const listed = tipSource.tickets.map((t) => (typeof t === 'string' ? t : t?.key)).filter(Boolean).join(', ');
-      tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, its tickets cleared (${listed}): a migrated copy has no source.json, so its design is not known to be done`]);
     }
     if (tip !== start) {
       try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${tip}:${refName}`], { timeout: NET_TIMEOUT }); }

@@ -1191,6 +1191,9 @@ export function propose(src, { root, dir, ref, worktrees }) {
 // Designs live on refs no ordinary clone or fetch downloads, one ref per saved folder, one commit per
 // save. A worktree unpacks them into the design directory, which git ignores.
 export const DESIGN_REFS = 'refs/desk/designs/';
+// The trailer on a design commit migrate made from a copy with no source.json, which cannot show its
+// design is done: a ref whose history holds one is `unrecorded` (designsOnRefs).
+export const UNRECORDED_TRAILER = 'Desk-Unrecorded: yes';
 
 export const NET_TIMEOUT = 60_000;
 export const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
@@ -1283,18 +1286,22 @@ export function fetchDesignRefs(root, { remote = 'origin' } = {}) {
   catch (e) { return { ok: false, remote: true, error: gitErr(e) }; }
 }
 
-// The designs this clone holds on refs/desk/designs/*: [{name, ref, sha, path, url, version, tickets}],
-// `path` where it unpacks under <dir>, `sha` the ref's commit and `tickets` the keys its source.json lists.
-// Only those with a source.json URL, unless `any` (a folder migrate published with no source.json is
-// on a ref too).
+// The designs this clone holds on refs/desk/designs/*: [{name, ref, sha, path, url, version, tickets,
+// unrecorded}], `path` where it unpacks under <dir>, `sha` the ref's commit, `tickets` the keys its
+// source.json lists and `unrecorded` whether its history holds a copy migrate published with no
+// source.json (UNRECORDED_TRAILER), or could not be read. Only those with a source.json URL, unless
+// `any` (a folder migrate published with no source.json is on a ref too).
 export function designsOnRefs(root, dir, { any = false } = {}) {
   let refs = [];
   try { refs = gitOut(root, ['for-each-ref', '--format=%(refname) %(objectname)', DESIGN_REFS]).split('\n').filter(Boolean); } catch { return []; }
+  const unrecordedAt = (sha) => {
+    try { return !!gitOut(root, ['log', '-1', '--format=%H', '-F', `--grep=${UNRECORDED_TRAILER}`, sha]); } catch { return true; }
+  };
   return refs.map((l) => {
     const [ref, sha] = l.split(' ');
     const name = ref.slice(DESIGN_REFS.length); const s = sourceAt(root, sha);
     const tickets = [...new Set((Array.isArray(s?.tickets) ? s.tickets : []).map((t) => (typeof t === 'string' ? t : t?.key)).filter(Boolean))];
-    return { name, ref, sha, path: `${join(dir, name)}/`, url: s?.url, version: s?.version, tickets };
+    return { name, ref, sha, path: `${join(dir, name)}/`, url: s?.url, version: s?.version, tickets, unrecorded: unrecordedAt(sha) };
   }).filter((d) => (any || d.url) && safeId(d.name));
 }
 
