@@ -121,6 +121,16 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const parkedLinks = advance(snap(ticket('D'), logOf('D', DONE, [said(DONE), RESULT])), { 'settle-links': [{ why: 'no grant', link: null }] });
   t('links a DONE worker asked for that were not made go to park-links', j(parkedLinks.at(-1)), j({ type: 'park-links', key: 'D', needs: [{ why: 'no grant', link: null }], pr: '12' }));
 }
+// DS-1468 AC2: a DONE that names no PR, or names it pr=#n, is still recorded on its PR.
+{
+  const bare = 'AUTOPILOT_DONE: jira=Done';
+  const onBranch = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': (a) => (a.branch === 'fix/D' ? '34' : '') });
+  t('DS-1468 AC2 a DONE naming no PR is recorded on the PR its branch has open', onBranch.find((a) => a.type === 'done')?.pr, '34');
+  const none = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '' });
+  t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', onBranch && none.find((a) => a.type === 'done')?.pr, null);
+  const hashed = 'AUTOPILOT_DONE: pr=#56 jira=Done';
+  t('DS-1468 AC2 a DONE naming pr=#n is recorded on #n', advance(snap(ticket('D'), logOf('D', hashed, [said(hashed), RESULT]))).find((a) => a.type === 'done')?.pr, '56');
+}
 
 // issue-1549: a follow_on= that is not the JSON array is repaired where it lists names, and recorded on
 // the ticket where it does not, never dropped without a word.

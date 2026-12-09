@@ -559,8 +559,9 @@ else
 fi
 GREEN_HOLD_SECS="${MERGE_DRIVER_GREEN_SECS:-60}"
 
-# The id -> (branch, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
-# A recorded branch is matched exactly; only an id with none falls back to the bounded regex.
+# The id -> (branch, PRs, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
+# A recorded branch is matched exactly, as is any PR number the ticket records (result.pr, cloud.pr,
+# draft_pr); in a merged list only an id with no branch falls back to the bounded regex.
 ticket_map(){   # ticket_map <key>...
   node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" "$@" <<'NODE'
 import { readFileSync } from 'node:fs';
@@ -569,7 +570,8 @@ const [mod, qf, ...keys] = process.argv.slice(2);
 const { keyPattern } = await import(pathToFileURL(mod).href);
 let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')).tickets || {}; } catch { /* no queue: regex only */ }
-console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', re: keyPattern(k) }))));
+const prsOf = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
+console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', prs: prsOf(q[k]), re: keyPattern(k) }))));
 NODE
 }
 # prs <state> [<key>...] -> lines `<number>\t<isDraft>\t<key>\t<base>` for the batch's PRs (or those
@@ -607,11 +609,15 @@ prs(){
   fi
   # PRS_RAW: where the list is kept, with each PR's head and checks, for pr_state.
   [ -z "${PRS_RAW:-}" ] || printf '%s' "$raw" > "$PRS_RAW"
+  # An open PR whose title or head names a key is the key's whatever branch it records (DS-1468: a cloud
+  # PR's head is not the branch the queue held, and was never merged). A PR on a recorded branch, or
+  # recorded on a ticket, is that ticket's before any key its title merely names.
   printf '%s' "$raw" \
-    | jq -r --argjson m "$map" --arg base "$base" --arg any "$any" '
+    | jq -r --argjson m "$map" --arg base "$base" --arg any "$any" --arg open "$([ "$st" = open ] && echo 1)" '
         .[] | select($base == "" or .baseRefName == $base) | . as $p
-        | [ $m[] | .re as $re | select((.branch != "" and $p.headRefName == .branch)
-                          or ((.branch == "" or $any != "") and (($p.title + " " + $p.headRefName) | test($re)))) | .key ] as $k
+        | [ $m[] | select((.branch != "" and $p.headRefName == .branch) or ((.prs // []) | index($p.number))) | .key ] as $own
+        | [ $m[] | .re as $re | select((.branch == "" or $any != "" or $open != "") and (($p.title + " " + $p.headRefName) | test($re))) | .key ] as $named
+        | ($own + $named) as $k
         | select(($k | length) > 0)
         | "\($p.number)\t\($p.isDraft)\t\($k[0])\t\($p.baseRefName)"' 2>/dev/null | sort -n
 }

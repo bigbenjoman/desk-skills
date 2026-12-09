@@ -1,0 +1,63 @@
+// suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
+// layer: L1
+import { mergeStalls, stallFinding, STALL_MS } from '../desk/bin/pass/merge-stall.mjs';
+import { applySet } from '../desk/bin/queue-writer.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const NOW = Date.parse('2026-12-09T12:00:00.000Z');
+const HEAD = 'a'.repeat(40);
+const green = (s) => s.checks.every((c) => c.conclusion === 'success');
+const ready = (key, pr, fields = {}) => ({ key, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: false, mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'test', conclusion: 'success' }], ...fields } });
+const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
+
+// ---- AC3: first seen, then 15 minutes on ----------------------------------------------------------
+{
+  const first = mergeStalls({ tickets: [ready('DS-1', 2363)], now: NOW, green });
+  t('AC3 a ready PR first seen is kept from now, and is no stall yet', j([first.seen[2363], first.stalls.length]), j([{ head: HEAD, since: NOW }, 0]));
+  const later = NOW + STALL_MS;
+  const log = [`${hhmm(NOW - 60_000)} #2363 draft (still reviewing)`, `${hhmm(later - 1000)} no ready PR changed for 3 loop(s) in a row: next look in 600s`];
+  const r = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log, now: later, green });
+  t('AC3 15 minutes clean and green with no merge or hold is a stall', j(r.stalls.map((x) => [x.key, x.pr, x.since])), j([['DS-1', 2363, NOW]]));
+  t('AC3 the stall names what the driver last logged of the PR', r.stalls[0]?.last, log[0]);
+  const f = stallFinding(r.stalls[0], 15);
+  t('AC3 the finding is serious and names the PR and the driver\'s last line', f.what.startsWith('serious: ready PR #2363 (DS-1)') && f.evidence.some((e) => e.includes('draft (still reviewing)')), true);
+  const held = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [...log, `${hhmm(later - 500)} #2363 HELD by §4 Merge holds — a person merges it`], now: later, green });
+  t('AC3 a hold the driver logged since it went ready is no stall', held.stalls.length, 0);
+  const oldHold = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [`${hhmm(NOW - 120_000)} #2363 HELD by §4 Merge holds`], now: later, green });
+  t('AC3 a hold logged before it went ready does not account for it', oldHold.stalls.length, 1);
+  const moved = mergeStalls({ tickets: [ready('DS-1', 2363, { head: 'b'.repeat(40) })], seen: first.seen, now: later, green });
+  t('AC3 a new head starts the 15 minutes again', j([moved.stalls.length, moved.seen[2363].since]), j([0, later]));
+}
+// ---- what is not ready is never kept --------------------------------------------------------------
+{
+  const notReady = [
+    ready('A', 1, { isDraft: true }), ready('B', 2, { mergeState: 'BLOCKED' }), ready('C', 3, { checks: [{ name: 'test', conclusion: 'failure' }] }),
+    { ...ready('D', 4), merged_at: '2026-12-09T11:00:00Z' }, ready('E', 5, { state: 'MERGED' }), { ...ready('F', 6), result: { pr: 7 } },
+  ];
+  const seen = Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [n, { head: HEAD, since: NOW - 2 * STALL_MS }]));
+  const r = mergeStalls({ tickets: notReady, seen, now: NOW, green });
+  t('a draft, a blocked, a red, a merged PR and a status of another PR are no stall and are dropped', j([r.stalls.length, Object.keys(r.seen).length]), j([0, 0]));
+}
+// ---- AC2: result.pr on a done ticket --------------------------------------------------------------
+{
+  const cloud = { key: 'DS-2', state: 'running', cloud: { pr: 2376 }, result: null };
+  applySet(cloud, ['state=done', 'result.summary=cloud session opened its PR']);
+  t('AC2 a ticket recorded done with its PR only under cloud.pr gets it in result.pr', cloud.result.pr, 2376);
+  const draft = { key: 'DS-3', state: 'parked', draft_pr: 2379, result: null };
+  applySet(draft, ['state=done']);
+  t('AC2 one with its PR only in draft_pr gets it in result.pr', draft.result.pr, 2379);
+  const by = { key: 'DS-4', state: 'parked', draft_pr: 9, cloud: { pr: 9 }, result: { pr: 9 } };
+  applySet(by, ['state=done', 'result.pr=null', 'draft_pr=null', 'done_by={"pr":10,"why":"x"}']);
+  t('AC2 a ticket done by another PR keeps none of its own', by.result.pr, null);
+  const own = { key: 'DS-5', state: 'running', cloud: { pr: 1 }, result: null };
+  applySet(own, ['state=done', 'result.pr=2']);
+  t('AC2 a PR the write names is kept', own.result.pr, 2);
+  const notDone = { key: 'DS-6', state: 'running', cloud: { pr: 3 }, result: null };
+  applySet(notDone, ['state=triaged']);
+  t('AC2 a ticket not done is left alone', notDone.result, null);
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');
