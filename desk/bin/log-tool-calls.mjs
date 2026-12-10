@@ -5,9 +5,11 @@
 //   toolOutcomes(text) -> [{ line, session, tool, input, denied, exit, text }]
 //   bashCalls(text)    -> [{ line, session, command, exit }], every Bash call with a result, 0 when it
 //                         did not error, null when it was refused
-//   codexCalls(text)   -> bashCalls narrowed to the review's desk-codex finder and refuter calls
+//   codexCalls(text)   -> bashCalls narrowed to the review's Codex seat calls: desk-codex finder and
+//                         refuter, and codex-exec.mjs review
 //   codexReviews(text) -> [{ seat, vendor, login, n }], each Codex review call, desk-codex's or codex-exec.mjs review's
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
+//   deskReads(text)    -> [{ session, bytes }], per start, the desk skill file bytes Read before its first edit
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
 export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('\n') : '');
@@ -83,6 +85,39 @@ export function bashCalls(text) {
   });
 }
 
+// The tools that write files.
+export const WRITE_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+// Per start (one per init event, in order), the bytes of desk skill files (a path under a
+// `skills/desk-<name>/` directory outside the start's own working directory, so a desk-skills
+// worktree's sources do not count) the worker Read before its first write, counted from each Read's
+// result text: [{ session, bytes }].
+const DESK_SKILL_FILE = /\/skills\/desk-[^/]+\//;
+const isDeskSkillFile = (path, cwd) => DESK_SKILL_FILE.test(path) && !(cwd && path.startsWith(`${cwd.replace(/\/$/, '')}/`));
+export function deskReads(text) {
+  const out = [];
+  const reads = new Map();
+  let cur = null;
+  for (const raw of String(text ?? '').split('\n')) {
+    let d;
+    try { d = JSON.parse(raw); } catch { continue; }
+    if (d?.type === 'system' && d.subtype === 'init') { cur = { session: d.session_id ?? null, cwd: d.cwd ?? null, bytes: 0, edited: false }; out.push(cur); continue; }
+    if (!cur || cur.edited) continue;
+    if (d?.type === 'assistant') {
+      for (const c of d.message?.content ?? []) {
+        if (c?.type !== 'tool_use') continue;
+        if (WRITE_TOOLS.includes(c.name)) { cur.edited = true; break; }
+        if (c.name === 'Read' && isDeskSkillFile(String(c.input?.file_path ?? ''), cur.cwd)) reads.set(c.id, cur);
+      }
+    } else {
+      for (const { id, failed, text: body } of resultsIn(d)) {
+        if (reads.get(id) === cur && !failed) cur.bytes += Buffer.byteLength(body);
+      }
+    }
+  }
+  return out.map(({ session, bytes }) => ({ session, bytes }));
+}
+
 // The calls a worker spends waiting on its own suite or the test lock, so a report can count them per
 // session: `desk-wait` (desk-wait.mjs, any path before it), `ps` or `tail` (a Bash call that
 // starts with one), or `TaskStop` (the tool, or the KillShell and KillBash it replaced). In order, once
@@ -105,9 +140,11 @@ export function waitCalls(text) {
   return out;
 }
 
-// A review's call through desk-codex for a finder or a refutation, any path before it.
+// A review's Codex seat call, any path before it: through desk-codex for a finder or a refutation
+// (the codex lever on), or through codex-exec.mjs review (off), so both arms count their dead seats.
 const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?=\s|$)/;
-export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command));
+const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
+export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command) || CODEX_EXEC_REVIEW.test(c.command));
 
 // Every Codex review call a log shows, through desk-codex (the codex lever) or codex-exec.mjs review
 // (any path before either), in order: its seat (`finder` or `refuter`; a codex-exec call is a refuter
@@ -116,7 +153,6 @@ export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.tes
 // ran on where its output names one (`on Codex login <name>`), else null; and the number of the
 // subscription it ran on where its output names one (`on subscription #<n> …`, codex-login.mjs
 // reviewerLabel), else null.  -> [{ seat, vendor, login, n }]
-const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
 const CODEX_LOGIN = /desk-codex: .*?\bon Codex login (\S+)/;
 const CODEX_VENDOR = /desk-codex: vendor (\S+)/;
 const CODEX_SUB = /desk-codex: .*?\bon subscription #(\d+)\b/;

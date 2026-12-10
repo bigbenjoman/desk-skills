@@ -96,7 +96,7 @@ import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue
   coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
 import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
-import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
+import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
 import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
@@ -310,21 +310,29 @@ const prsNamingKey = (repo, states, key) => {
   const names = new RegExp(keyPattern(key));
   return prsIn(repo, states)?.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)) ?? null;
 };
-// A task-list item ("- [ ] KEY", "* [x] KEY"), after any quote markers: a line an epic roll-up lists a
-// ticket it delivers on. A plain bullet is not one: a list of tickets a PR cites reads the same.
-const TASK_ITEM = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s/;
 // A closing keyword (close, fix, resolve, any form) and the run of ticket keys or issue references
 // right after it, joined as closing-keywords.mjs reads a list of them, and by a serial ", and" too
-// ("Closes A-1, A-2, and #3"). A gap branch that fails before a key falls to the next, bounded.
+// ("Closes A-1, A-2, and #3"). A gap branch that fails before a key falls to the next, bounded. The
+// keyword reaches its first key across a line break, as GitHub reads it; the run never crosses one, so
+// a key that opens the next line is not taken into it.
 const ITEM = String.raw`(?:[A-Za-z]\w*-\d+|${REF})`;
-const ITEM_GAP = String.raw`(?:${GAP}|\s*,\s*and\s+)`;
+const ITEM_GAP = String.raw`(?:${GAP}|\s*,\s*and\s+)`.replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`);
 const REF_RUN = new RegExp(String.raw`(?<![\w/#-])${CLOSING}${JOIN}(${ITEM}(?:${ITEM_GAP}${ITEM})*)`, 'gi');
-// `line` without the markdown a key can be wrapped in: a link's text kept, bold and code marks dropped.
-const plain = (line) => line.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace(/\*\*|__|`/g, '');
-// Whether PR body `body` lists the ticket `names` matches as one it delivers: on a task-list line, or
-// right after a closing keyword. A key it only cites in prose, or in a plain list, is not.
-export const bodyDelivers = (body, names) => String(body ?? '').split(/\r?\n/).some((line) =>
-  names.test(line) && (TASK_ITEM.test(line) || [...plain(line).matchAll(REF_RUN)].some((m) => names.test(m[1]))));
+// `text` without the markdown a key can be wrapped in: a link's text kept, bold and code marks dropped.
+const plain = (text) => text.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace(/\*\*|__|`/g, '');
+// A task-list item ("- [ ] KEY", "* [x] KEY thing"), after any quote markers, whose subject is a ticket
+// key or issue reference (captured): a line an epic roll-up lists a ticket it delivers on. An item that
+// names a key later on ("- [ ] Investigate crash; see O-10") only cites it, as a plain bullet does.
+// Its spaces never cross a line break: an empty item does not take the key that opens the next line.
+const TASK_SUBJECT = new RegExp(String.raw`^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(${ITEM})(?![\w-])`
+  .replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`), 'gim');
+// Whether PR body `body` lists the ticket `names` matches as one it delivers: as the subject of a
+// task-list line, or right after a closing keyword, which reads across a line break as GitHub's grammar
+// does ("Closes\nO-10"). A key it only cites in prose, in a plain list or later on a task line, is not.
+export const bodyDelivers = (body, names) => {
+  const text = plain(String(body ?? ''));
+  return [...text.matchAll(TASK_SUBJECT), ...text.matchAll(REF_RUN)].some((m) => names.test(m[1]));
+};
 // The PRs naming ticket `key` that an account other than desk's opened (`logins`, the §1 GitHub handle
 // and its review account, comma-joined), open or merged: one naming it in its title or head branch, or
 // an open one listing it in its body as one it delivers (an epic roll-up: bodyDelivers). [{ number,
@@ -1275,8 +1283,10 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, assigned, ...extra });
   // Starting a standing batch has no plan approval, so it needs what standing intake needs.
   const mayStart = E.permission('autopilot-workers') === 'yes';
-  // Where §3b Batches run by is `session`, no supervisor runs a standing batch (placeOne `bySession`).
-  const bySession = runBySetting().value === 'session';
+  // Where §3b Batches run by is `session`, or unset where no supervisor can run, no supervisor runs a
+  // standing batch (placeOne `bySession`).
+  const bySession = runByValue() === 'session';
+  const rowIs = runBySetting().unset ? 'is not set, and no supervisor can run on this computer' : 'is session';
   // The tickets refused as unrun, put on needs-you once at the end.
   const unrunKeys = [];
   // Why the tickets have nowhere to go, or null: nothing is triaged for a batch they cannot join.
@@ -1286,7 +1296,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       : `batch ${b.batch ?? '?'} runs on base ${b.base}: run /desk-autopilot for these in a session`),
     session: () => `batch ${b.batch ?? '?'} is run by a session, not the supervisor: send these tickets to that session (ListAgents names it) and let it admit them with node ${join(HERE, 'intake.mjs')} admit ${keys.join(' ')} --session, or, if this session is the one that runs it, run that yourself`,
     free: () => `no batch is live, and starting one without a plan approval needs config §3 ${E.permissionKey('autopilot-workers')} to be "yes" (it is "${E.permission('autopilot-workers')}"): run /desk-autopilot ${keys.join(' ')}`,
-    unrun: () => `no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" is session)${b?.batch ? ` and batch ${b.batch} is finished` : ' and no batch is set up'}, so no batch is started for it: if a session runs this repo's batches, admit it from that session with --session; else start /desk-autopilot in a session`,
+    unrun: () => `no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" ${rowIs})${b?.batch ? ` and batch ${b.batch} is finished` : ' and no batch is set up'}, so no batch is started for it: if a session runs this repo's batches, admit it from that session with --session; else start /desk-autopilot in a session`,
   }[code]?.() ?? null);
   const nowhere = (b) => said(closed(b, session) ?? (free(b) && !mayStart && !bySession ? 'free' : null), b);
   let q;
@@ -1588,7 +1598,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       + `Run a pass (node ${join(HERE, 'pass.mjs')} --json${batchArg}), then keep the loop going as /desk-autopilot Stage 4 does, recording each next pass (node ${join(HERE, 'queue.mjs')} next-pass +<seconds>${batchArg})`);
   } else if (ours.length) say(`this session's next pass picks up ${ours.join(' ')}`);
   // No supervisor runs a session-run repo's batches, so nothing is promised of one there.
-  if (theirs && bySession) say(`no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" is session): ${ours.length ? `the other${theirs === 1 ? '' : 's'}` : theirs === 1 ? 'it' : 'they'} ${theirs === 1 ? 'waits' : 'wait'} for a session to run ${theirs === 1 ? 'its' : 'their'} batch (/desk-autopilot)`);
+  if (theirs && bySession) say(`no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" ${rowIs}): ${ours.length ? `the other${theirs === 1 ? '' : 's'}` : theirs === 1 ? 'it' : 'they'} ${theirs === 1 ? 'waits' : 'wait'} for a session to run ${theirs === 1 ? 'its' : 'their'} batch (/desk-autopilot)`);
   else if (theirs) say(`the supervisor's next tick picks ${ours.length ? `up the other${theirs === 1 ? '' : 's'}` : `${theirs === 1 ? 'it' : 'them'} up`}`);
   // Nothing else shows a ticket refused as unrun: it is in no queue, so desk-q has no row for it. Run in
   // the session whose pass wrote the batch's last heartbeat, that session admits it itself, so nothing

@@ -56,11 +56,12 @@ const better = { on: (i) => ({ denials: i % 5 < 2 ? 1 : 0 }), off: () => ({ deni
 
 // A repo's state folder with a findings file for every merged row (bar `noFindings`) and a scanned
 // post-merge.jsonl, as evaluate() is handed it.
-function repo(slug, rows, { noFindings = [], postMerge = true } = {}) {
+// `codex`: the codex seat's figures each round records (findings.mjs `codex`), for a trial the codex lever is in.
+function repo(slug, rows, { noFindings = [], postMerge = true, codex = null } = {}) {
   const state = stateOf(slug);
   mkdirSync(join(state, 'workers'), { recursive: true });
   for (const r of rows) {
-    if (r.merged_at && !noFindings.includes(r.key)) writeFileSync(join(state, 'workers', `${r.key}.findings.jsonl`), `${JSON.stringify({ ticket: r.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0 })}\n`);
+    if (r.merged_at && !noFindings.includes(r.key)) writeFileSync(join(state, 'workers', `${r.key}.findings.jsonl`), `${JSON.stringify({ ticket: r.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0, ...(codex ? { codex } : {}) })}\n`);
   }
   if (postMerge) writeFileSync(join(state, 'post-merge.jsonl'), `${JSON.stringify({ kind: 'scan', at: at(-1), complete: true })}\n`);
   return { slug, name: slug.split('__')[1], state, states: AUTO, rows, batches: [{ name: null, state }] };
@@ -94,7 +95,7 @@ t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status)
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
 t('AC16 it is a transition event with its reason code', [a1t[0].kind, a1t[0].reason_code, a1t[0].actor], ['transition', 'adopt_all_conditions', 'levers-auto']);
-t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, cost_incomplete: 2, fp_reset: 0 }]);
+t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, cost_incomplete: 2, fp_reset: 0 }]);
 const e = a1t[0];
 t('AC11 the line holds n per arm, both estimates with 90% intervals, each guardrail, the commit range, the fingerprint and the reason',
   [e.n.on != null && e.n.off != null, ['est', 'lo90', 'hi90'].every((k) => Number.isFinite(e.mechanism[k])), ['ratio', 'lo90', 'hi90'].every((k) => Number.isFinite(e.cost[k])),
@@ -105,7 +106,7 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
@@ -141,32 +142,34 @@ t('a second evaluation the same day writes nothing more', evalsOf(A1).length, a1
     [landed, tl.decision, tl.reason_code, transitionOf(TL).length, eventsOf(TL, 'needs_you').filter((x) => x.reason_code === 'trip_held').length], [true, 'hold', 'trip_held', 0, 1]);
 }
 
-// ---- DS-1327 AC1: a breach with no upper bound holds a lever, and asks Ben once -------------------------------
+// ---- a signal whose sequential test crosses holds the lever for harm, and asks Ben once ---------------------------
 {
-  // CI reds on the lever's arm against one on the off arm: a ratio over a near-empty denominator, whose bootstrap has no upper bound.
+  // CI reds on the lever's arm against one on the off arm: a ratio over a near-empty denominator, whose test crosses.
   const NB = 'acme__nobound';
   const nbRows = arms(NB, initial(NB), 25, (i) => ({ ...better.on(i), ci_reds: i % 2 ? 3 : 2 }), (i) => ({ denials: 1, ci_reds: i === 0 ? 1 : 0 }));
   const nbRepo = repo(NB, nbRows);
   run([nbRepo]);
   const nb = wrappersRow(NB);
-  const nbItems = () => eventsOf(NB, 'needs_you').filter((x) => x.reason_code === 'revert_held_no_bound');
-  t('DS-1327 AC1 an unbounded breach holds the lever where it is', [nb.decision, nb.reason_code, nb.state, transitionOf(NB).length], ['hold', 'revert_held_no_bound', 'trial', 0]);
-  t('DS-1327 AC1 one needs-you item names the guardrail', nbItems().map((x) => [x.lever, x.guardrail, x.state_id ?? null]), [['wrappers', 'ci-reds', null]]);
+  const nbItems = () => eventsOf(NB, 'needs_you').filter((x) => x.reason_code === 'held_for_harm');
+  const ci = nb.guardrails.find((g) => g.name === 'ci-reds');
+  t('a crossed sequential test holds the lever where it is, for harm', [nb.decision, nb.reason_code, nb.state, transitionOf(NB).length], ['hold', 'held_for_harm', 'trial', 0]);
+  t('the guardrail carries its statistic over its boundary, and reads breached', [ci.sprt?.crossed, ci.sprt?.statistic >= ci.sprt?.boundary, ci.status], [true, true, 'breached']);
+  t('one needs-you item names the guardrail', nbItems().map((x) => [x.lever, x.guardrail, x.state_id ?? null]), [['wrappers', 'ci-reds', null]]);
   run([nbRepo], NOW + DAY);
-  t('DS-1327 AC1 a repeat evaluation asks nothing more', [transitionOf(NB).length, nbItems().length], [0, 1]);
+  t('a repeat evaluation asks nothing more', [transitionOf(NB).length, nbItems().length], [0, 1]);
 }
 
-// ---- AC2: a guardrail breach reverts before the minimum sample ---------------------------------------------------
+// ---- AC2: a crossed test holds before the minimum sample ---------------------------------------------------------
 const A2 = 'acme__breach';
-run([repo(A2, arms(A2, initial(A2), 12, (i) => ({ ...better.on(i), parks: 4, parks_by_class: { 'agent mistake': 3 + (i % 3) } }), (i) => ({ denials: 1, parks: 1, parks_by_class: { 'agent mistake': i % 3 } })))]);
+run([repo(A2, arms(A2, initial(A2), 12, (i) => ({ ...better.on(i), parks: 7, parks_by_class: { 'agent mistake': 6 + (i % 3) } }), (i) => ({ denials: 1, parks: 1, parks_by_class: { 'agent mistake': i % 3 } })))]);
 const a2 = wrappersRow(A2);
 t('AC2 the parks guardrail is breached at 12 per arm', a2.guardrails.find((g) => g.name === 'fix-tries-parks').status, 'breached');
-t('AC2 the lever reverts before the minimum sample', [a2.decision, a2.state, a2.reason_code, transitionOf(A2).map((x) => x.to)], ['revert', 'reverted', 'guardrail_fix_tries_parks', ['reverted']]);
+t('AC2 the lever holds for harm before the minimum sample', [a2.decision, a2.state, a2.reason_code, transitionOf(A2).length], ['hold', 'trial', 'held_for_harm', 0]);
 const A2q = 'acme__quota';
 run([repo(A2q, arms(A2q, initial(A2q), 12, (i) => ({ ...better.on(i), parks_by_class: { quota: 4 } }), () => ({ denials: 1 })))]);
 t('AC2 parks for quota do not count against the guardrail', wrappersRow(A2q).decision, 'hold');
 
-// ---- parked hours per ticket: a lever that otherwise adopts is reverted when its tickets sit stuck longer ----------
+// ---- parked hours per ticket: a lever that otherwise adopts is held when its tickets sit stuck longer ----------
 // Each row's hours come from the repo's stuck-intervals.jsonl (stuck-time.mjs), as a pass records them.
 const stuckRepo = (slug, onHours, offHours) => {
   const rows = arms(slug, initial(slug), 30, better.on, better.off);
@@ -179,7 +182,7 @@ const PH = 'acme__parked';
 run([stuckRepo(PH, 12, 2)]);
 const ph = wrappersRow(PH);
 t('parked hours per ticket six times higher on the lever\'s arm is a breached guardrail', ph.guardrails.find((g) => g.name === 'parked-hours')?.status, 'breached');
-t('and it keeps the lever from adopting: it reverts, naming the guardrail', [ph.decision, ph.reason_code], ['revert', 'guardrail_parked_hours']);
+t('and it keeps the lever from adopting: it holds for harm, naming the guardrail', [ph.decision, ph.reason_code, /parked hours per ticket/.test(ph.reason)], ['hold', 'held_for_harm', true]);
 const PHok = 'acme__parked-even';
 run([stuckRepo(PHok, 2, 2)]);
 t('the same lever with parked hours even across the arms adopts', [wrappersRow(PHok).guardrails.find((g) => g.name === 'parked-hours')?.status, wrappersRow(PHok).decision], ['ok', 'adopt']);
@@ -206,10 +209,10 @@ const archivedRun = (slug, folder, queue, identity = null) => {
   run([{ ...r, batches: [{ name: null, state: stateOf(slug) }, ...done] }]);
   return [wrappersRow(slug).guardrails.find((g) => g.name === 'parked-hours')?.status, wrappersRow(slug).reason_code];
 };
-t('an archived batch\'s tickets carry their parked hours: the lever that raised them reverts', archivedRun('acme__parked-archived', 'F-1', { batch: 'F-1', tickets: {} }), ['breached', 'guardrail_parked_hours']);
-t('so do those of a second batch of that name, archived beside the first under a folder with its time', archivedRun('acme__parked-rearchived', 'F-1.2026-10-30T11-00-00-000Z', { batch: 'F-1', tickets: {} }, { name: 'F-1', created: at(-25) }), ['breached', 'guardrail_parked_hours']);
-t('and those of a batch moved into its slot from the standing one, whose queue keeps the standing name', archivedRun('acme__parked-moved', 'E-1', { batch: '2026-11-01T10:00', epic: 'E-1', tickets: {} }, { name: 'E-1', created: at(-25) }), ['breached', 'guardrail_parked_hours']);
-t('with no identity written, a second archive goes by its folder less the time', archivedRun('acme__parked-rearchived-unnamed', 'F-1.2026-10-30T11-00-00-000Z', { batch: 'OLD', tickets: {} }), ['breached', 'guardrail_parked_hours']);
+t('an archived batch\'s tickets carry their parked hours: the lever that raised them holds', archivedRun('acme__parked-archived', 'F-1', { batch: 'F-1', tickets: {} }), ['breached', 'held_for_harm']);
+t('so do those of a second batch of that name, archived beside the first under a folder with its time', archivedRun('acme__parked-rearchived', 'F-1.2026-10-30T11-00-00-000Z', { batch: 'F-1', tickets: {} }, { name: 'F-1', created: at(-25) }), ['breached', 'held_for_harm']);
+t('and those of a batch moved into its slot from the standing one, whose queue keeps the standing name', archivedRun('acme__parked-moved', 'E-1', { batch: '2026-11-01T10:00', epic: 'E-1', tickets: {} }, { name: 'E-1', created: at(-25) }), ['breached', 'held_for_harm']);
+t('with no identity written, a second archive goes by its folder less the time', archivedRun('acme__parked-rearchived-unnamed', 'F-1.2026-10-30T11-00-00-000Z', { batch: 'OLD', tickets: {} }), ['breached', 'held_for_harm']);
 
 // Two batches of one name, each holding the same ticket: each row counts only its own batch's hours,
 // though the earlier row's admission comes before the later batch's intervals.
@@ -305,9 +308,99 @@ t('an arm with fewer merged tickets than the minimum holds, however many parked'
 }
 {
   const breachedAt = (n) => decide({ state: 'trial', n, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4, mechanism: null, cost: null,
-    guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: -0.1 }] });
+    guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: -0.1,
+      sprt: { kind: 'sprt', rule: 'sprt', statistic: 3.4, boundary: 3.0, crossed: true, at: 'K-9' } }] });
   const r = breachedAt({ on: 5, off: 20, outcomes: { on: 20, off: 20 } });
-  t('a guardrail revert counts and cites every ticket with an outcome, not the merged sample', [r.decision, / at 20 vs 20 tickets with an outcome$/.test(r.reason)], ['revert', true]);
+  t('a hold for harm counts and cites every ticket with an outcome, not the merged sample', [r.decision, r.reason_code, / \(20 vs 20 tickets with an outcome\)$/.test(r.reason)], ['hold', 'held_for_harm', true]);
+  const short = decide({ state: 'trial', n: { on: 5, off: 20, outcomes: { on: 20, off: 20 } }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4, mechanism: null, cost: null,
+    guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: -0.1, sprt: { rule: 'sprt', statistic: 1.2, boundary: 3.0, crossed: false } }] });
+  t('a guardrail past its margin whose test has not crossed does not revert or hold for harm', [short.decision, short.reason_code === 'held_for_harm'], ['hold', false]);
+}
+
+// ---- DS-1453: the sequential stop rule, per signal ---------------------------------------------------------------------
+{
+  const { guardrailEstimates, nonConverged, costEstimate: costOf } = await import('../desk/bin/levers-evaluate.mjs');
+  const { ENTRIES, loadRegistry, LeverRegistryError } = await import('../desk/bin/lever-registry.mjs');
+  let k = 0;
+  const u = (on, o = {}) => ({ slug: 'acme__seq', key: `S-${++k}`, on, admitted_at: at(-20), merged_at: at(-10 + k / 1000), state: 'done', size: 'XS', cost: 10,
+    fix_tries: 0, ci_reds: 0, parks_by_class: {}, ...o });
+  const many = (n, on, f = () => ({})) => Array.from({ length: n }, (_, i) => u(on, f(i)));
+  const signal = (gs, name) => gs.find((g) => g.name === name);
+  const decideOn = (guardrails) => decide({ state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4, mechanism: null, cost: null, guardrails });
+  const WORKER = { model: 'worker' };
+  const FINDER = { model: 'finder' };
+
+  t('AC4 non-converged: more than two model-sensitive tries, an application-defect park, a stuck worker, or a spent budget',
+    [{ model_tries: 3 }, { model_tries: 2, fix_tries: 5 }, { parks_by_class: { 'application defect': 1 } }, { stuck: true }, { budget_spent: true }, {}].map(nonConverged),
+    [true, false, true, true, true, false]);
+
+  // AC4: a band whose control has no non-converged ticket in 120 holds at the routed arm's second.
+  const nz = guardrailEstimates([...many(120, false), ...many(6, true, (i) => (i % 2 ? { stuck: true } : {}))], { seed: 's', minN: 30, lever: WORKER });
+  const nzBand = signal(nz, 'non-convergence-XS');
+  t('AC4 near-zero control: the second non-converged routed ticket crosses, on the count rule', [nzBand?.sprt.rule, nzBand?.sprt.statistic, nzBand?.sprt.boundary, nzBand?.sprt.crossed, nzBand?.status], ['count', 2, 2, true, 'breached']);
+  const nzd = decideOn(nz);
+  t('AC4 and it holds the lever for harm', [nzd.decision, nzd.reason_code, /non-converged tickets per ticket in band XS reads worse.*its 2 non-converged tickets reached 2/.test(nzd.reason)], ['hold', 'held_for_harm', true]);
+  const nz1 = signal(guardrailEstimates([...many(120, false), ...many(6, true, (i) => (i === 1 ? { stuck: true } : {}))], { seed: 's', minN: 30, lever: WORKER }), 'non-convergence-XS');
+  t('AC4 one non-converged routed ticket does not', [nz1.sprt.rule, nz1.sprt.crossed], ['count', false]);
+
+  // AC5: a band whose control has non-converged tickets is tested against it, on the sequential test.
+  const ncOff = (i) => (i % 10 === 0 ? { model_tries: 3 } : {});
+  const sp = signal(guardrailEstimates([...many(100, false, ncOff), ...many(100, true, (i) => (i % 2 ? { model_tries: 4 } : {}))], { seed: 's', minN: 30, lever: WORKER }), 'non-convergence-XS');
+  t('AC5 control with non-converged tickets: the band is tested on the sequential test and crosses', [sp.sprt.rule, sp.sprt.crossed, sp.sprt.statistic >= sp.sprt.boundary], ['sprt', true, true]);
+  const spEven = signal(guardrailEstimates([...many(100, false, ncOff), ...many(100, true, ncOff)], { seed: 's', minN: 30, lever: WORKER }), 'non-convergence-XS');
+  t('AC5 at the control\'s own rate it does not cross', [spEven.sprt.rule, spEven.sprt.crossed, spEven.status], ['sprt', false, 'ok']);
+  t('a lever that does not route the worker model has no band signal', nz.length > 0 && guardrailEstimates(many(10, false).concat(many(10, true)), { seed: 's', minN: 30 }).some((g) => g.name.startsWith('non-convergence')), false);
+
+  // AC6: a Stage 7 lever is weighed on its redo rate, and holds when it crosses.
+  const S7 = loadRegistry({ ...ENTRIES, wrappers: { ...ENTRIES.wrappers, stage: 7 } });
+  t('AC6 a Stage 7 lever carries the redo guardrail; another lever does not', [Object.hasOwn(S7.wrappers.guardrails, 'redo'), Object.hasOwn(REGISTRY.wrappers.guardrails, 'redo')], [true, false]);
+  let stageError = null;
+  try { loadRegistry({ ...ENTRIES, wrappers: { ...ENTRIES.wrappers, stage: 12 } }); } catch (e) { stageError = e instanceof LeverRegistryError; }
+  t('a stage outside 0 to 9 is refused', stageError, true);
+  const names = Object.keys(S7.wrappers.guardrails);
+  const redo = guardrailEstimates([...many(60, false, (i) => ({ stage7_redos: i % 4 === 0 ? 1 : 0 })), ...many(60, true, (i) => ({ stage7_redos: 1 + (i % 2) }))], { seed: 's', minN: 30, names, lever: S7.wrappers });
+  const rd = signal(redo, 'redo');
+  t('AC6 a redo rate past its boundary crosses', [rd?.sprt.crossed, rd?.status], [true, 'breached']);
+  t('AC6 and the lever holds for harm, naming the redo metric', [decideOn(redo).reason_code, /Stage 7 redos per ticket reads worse/.test(decideOn(redo).reason)], ['held_for_harm', true]);
+
+  // AC7: a finder lever is judged on its shadow sample; its review P0/P1 guardrail does not apply.
+  const fRows = (missed) => [...many(40, false, () => ({ review_p0_p1: 2 })), ...many(40, true, (i) => ({ review_p0_p1: 0, shadow_confirmed: 2, shadow_missed: missed(i) }))];
+  const fm = guardrailEstimates(fRows((i) => (i % 2 ? 1 : 0)), { seed: 's', minN: 30, lever: FINDER });
+  t('AC7 a finder lever\'s review P0/P1 guardrail reads not applicable', [signal(fm, 'review-p0-p1')?.status, signal(fm, 'review-p0-p1')?.est], ['not_applicable', null]);
+  t('AC7 its missed confirmed findings cross the binomial boundary', [signal(fm, 'shadow-misses')?.sprt.crossed, signal(fm, 'shadow-misses')?.status], [true, 'breached']);
+  t('AC7 and the lever holds for harm', [decideOn(fm).decision, decideOn(fm).reason_code], ['hold', 'held_for_harm']);
+  // AC8: fewer findings on the finder arm, and no shadow misses past the boundary: the arm scores no better for it.
+  const fc = guardrailEstimates(fRows((i) => (i % 20 === 0 ? 1 : 0)), { seed: 's', minN: 30, lever: FINDER });
+  t('AC8 fewer findings on a finder arm with few shadow misses: no estimate scores the arm on its findings, and the shadow sample has not crossed',
+    [signal(fc, 'review-p0-p1')?.est, signal(fc, 'review-p0-p1')?.status, signal(fc, 'shadow-misses')?.sprt.crossed, signal(fc, 'shadow-misses')?.status], [null, 'not_applicable', false, 'ok']);
+  t('AC8 the same rows on a lever that is not a finder do read its findings', [signal(guardrailEstimates(fRows(() => 0), { seed: 's', minN: 30 }), 'review-p0-p1')?.est, signal(guardrailEstimates(fRows(() => 0), { seed: 's', minN: 30 }), 'shadow-misses')], [0, undefined]);
+  // A finder arm with no shadow sample recorded keeps its review P0/P1 guardrail, so it is never left unguarded.
+  const noShadow = guardrailEstimates([...many(40, false, () => ({ review_p0_p1: 1 })), ...many(40, true, () => ({ review_p0_p1: 3 }))], { seed: 's', minN: 30, lever: FINDER });
+  t('a finder lever with no shadow sample keeps its review P0/P1 guardrail, and it can hold', [signal(noShadow, 'review-p0-p1')?.status, signal(noShadow, 'review-p0-p1')?.sprt.crossed, signal(noShadow, 'shadow-misses')], ['breached', true, undefined]);
+  // A pair trial weighs each of its two levers' own signals.
+  const inPair = guardrailEstimates(fRows((i) => (i % 2 ? 1 : 0)), { seed: 's', minN: 30, lever: [{ model: null }, FINDER] });
+  t('AC7 a pair trial with a finder lever is judged on its shadow sample, its review P0/P1 guardrail not applicable',
+    [signal(inPair, 'review-p0-p1')?.status, signal(inPair, 'shadow-misses')?.sprt.crossed], ['not_applicable', true]);
+  t('AC4 a pair trial with the worker model lever weighs each band', signal(guardrailEstimates([...many(120, false), ...many(6, true, (i) => (i % 2 ? { stuck: true } : {}))], { seed: 's', minN: 30, lever: [{ model: null }, WORKER] }), 'non-convergence-XS')?.sprt.crossed, true);
+  // Each family's 5% is split across its members: six shared guardrails, and here two bands.
+  const { stopBoundary } = await import('../desk/bin/levers-evaluate.mjs');
+  const twoBands = [...many(10, false), ...many(10, true), ...many(10, false, () => ({ size: 'S' })), ...many(10, true, () => ({ size: 'S' }))];
+  const sb = stopBoundary(twoBands, { lever: WORKER });
+  t('AC1 a worker model lever\'s six guardrails share 5%, and its two bands another 5%',
+    [Math.round(6 * Math.exp(-sb.shared) * 1e6) / 1e6, Math.round(2 * Math.exp(-sb.own) * 1e6) / 1e6], [0.05, 0.05]);
+  t('AC6 review-reuse acts at Stage 7 and carries the redo guardrail', [REGISTRY['review-reuse'].stage, Object.hasOwn(REGISTRY['review-reuse'].guardrails, 'redo')], [7, true]);
+
+  // AC9: arms that differ only in band mix, and in the week each ticket came in, cost the same.
+  const bandCost = { XS: 4, S: 10, M: 25, L: 60 };
+  const jit = seededRandom(11);
+  const mixRow = (on, size, week) => ({ slug: 'acme__mix', on, size, admitted_at: at(-7 * week - 1), cost: bandCost[size] * (1 + week * 0.2) * (1 + 0.1 * (jit() - 0.5)) });
+  const mixRows = [
+    ...Array.from({ length: 40 }, (_, i) => mixRow(true, i < 30 ? 'XS' : ['S', 'M', 'L'][i % 3], i % 2)),
+    ...Array.from({ length: 40 }, (_, i) => mixRow(false, i < 30 ? 'L' : ['XS', 'S', 'M'][i % 3], (i + 1) % 2)),
+  ];
+  const mc = costOf(mixRows, { seed: 'mix', scope: 'repo' });
+  const raw = mc.usd_per_admitted.on / mc.usd_per_admitted.off;
+  t('AC9 arms that differ only in band mix: the raw means differ, the cost ratio is 1 within its interval', [raw < 0.5, Math.abs(mc.ratio - 1) < 0.05, mc.lo90 <= 1 && mc.hi90 >= 1], [true, true, true]);
 }
 
 // ---- AC5: the maximum sample -------------------------------------------------------------------------------------------
@@ -324,7 +417,7 @@ run([
 ]);
 t('AC6 the pooled sample counts both repos\' merged tickets', wrappersRow(A6a).n.pooled_on, 45);
 t('AC6 the other repo adopts', wrappersRow(A6a).decision, 'adopt');
-t('AC6 the repo whose acceptance drops in the lever arm reverts', [wrappersRow(A6b).decision, wrappersRow(A6b).reason_code], ['revert', 'guardrail_acceptance']);
+t('AC6 the repo whose acceptance drops in the lever arm holds for harm', [wrappersRow(A6b).decision, wrappersRow(A6b).reason_code, wrappersRow(A6b).guardrails.find((g) => g.name === 'acceptance')?.sprt?.crossed], ['hold', 'held_for_harm', true]);
 
 // A ticket requeued after merging has no outcome until its current round finishes; one merged and never
 // requeued still counts.
@@ -336,7 +429,7 @@ t('a ticket requeued after merging is left out of the arm; the rest still count'
 const A7 = 'acme__twice';
 append(A7, { kind: 'transition', lever: 'wrappers', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds', reason: 'the first revert', eval_id: 'evl_y', evidence_file: 'levers-evidence/evl_y.jsonl', at: at(-40) });
 const back = append(A7, { kind: 'override', lever: 'wrappers', from: 'reverted', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'put back on trial', at: at(-20) });
-run([repo(A7, arms(A7, `${A7}/wrappers/${back.id}`, 12, () => ({ parks_by_class: { 'agent mistake': 4 } }), (i) => ({ parks_by_class: { 'agent mistake': i % 2 } })))]);
+run([repo(A7, arms(A7, `${A7}/wrappers/${back.id}`, 150, () => ({ denials: 1 }), () => ({ denials: 1 })))]);
 t('AC7 the second revert freezes the lever in that repo', [wrappersRow(A7).state, transitionOf(A7).map((x) => x.to)], ['frozen', ['reverted', 'frozen']]);
 const ny = eventsOf(A7, 'needs_you');
 t('AC7 one needs-you item names the lever and the repo', [ny.length, ny[0]?.lever, /wrappers is frozen in twice/.test(ny[0]?.reason ?? '')], [1, 'wrappers', true]);
@@ -414,7 +507,7 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
-t('AC15 its line names what it did', /^levers evaluate: 44 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 48 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -469,6 +562,39 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   t('a parked ticket whose only round was lost, with no findings file, is a gap, not clean', got[2], null);
   t('a carried line does not clear a lost round', got[3], null);
   t('a parked ticket with no rounds and no notes counts none', got[4], 0);
+
+  // DS-1451: the codex seat's figures, summed over the rounds that printed them; none printed is no figure.
+  const seatOf = (o) => ({ codex: o });
+  put('X-1', [line(H1, 1, 'self', seatOf({ runs: 1, p0_p1: 1, unique: 1, confirmed: 3 })), line(H2, 1, 'pr', seatOf({ runs: 1, p0_p1: 0, unique: 1, confirmed: 1 })),
+    line(H2, 2, 'pr', { from: H1, carried: true, ...seatOf({ runs: 1, p0_p1: 5, unique: 5, confirmed: 5 }) })], []);
+  put('X-2', [line(H1, 1)], []);
+  const x = withOutcomes(['X-1', 'X-2'].map((key) => ({ key, batch: 'gaps', state: 'parked', merged_at: null })), [{ name: 'gaps', state: st }]).rows
+    .map((r) => [r.codex_runs, r.codex_p0_p1, r.codex_unique, r.codex_confirmed]);
+  t('DS-1451 AC1 a ticket\'s codex runs, confirmed P0 and P1, unique and confirmed findings are its rounds\' sums, a carried line left out', x[0], [2, 1, 2, 4]);
+  t('DS-1451 AC1 a ticket whose rounds printed none has no codex figure, never 0', x[1], [null, null, null, null]);
+}
+{
+  // DS-1451 AC1: the codex lever's own guardrails read the on arm's rate over the off arm's, worse below 0.8.
+  const { guardrailEstimates, GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
+  const cRow = (on, runs, p0p1, unique, confirmed) => ({ slug: 'acme__c', on, codex_runs: runs, codex_p0_p1: p0p1, codex_unique: unique, codex_confirmed: confirmed });
+  const arm = (on, n, f) => Array.from({ length: n }, (_, i) => cRow(on, ...f(i)));
+  const names = ['codex-p0-p1', 'codex-unique-share'];
+  t('DS-1451 AC1 both are floors at 0.8', names.map((k) => [GUARDS[k].kind, GUARDS[k].below, GUARDS[k].margin]), [['ratio', true, 0.8], ['ratio', true, 0.8]]);
+  const same = [...arm(true, 45, (i) => [2, i % 2, 1, 4]), ...arm(false, 45, (i) => [2, i % 2, 1, 4])];
+  const ok = guardrailEstimates(same, { seed: 's', minN: 40, names });
+  t('DS-1451 AC1 an on arm finding as much as the off arm reads within the limit', ok.map((g) => [g.name, g.est, g.status]), [['codex-p0-p1', 1, 'ok'], ['codex-unique-share', 1, 'ok']]);
+  const fewer = [...arm(true, 45, () => [2, 0, 0, 4]), ...arm(false, 45, () => [2, 2, 2, 4])];
+  const bad = guardrailEstimates(fewer, { seed: 's', minN: 40, names });
+  t('DS-1451 AC1 an on arm whose Codex seat finds and alone finds far less is breached', bad.map((g) => [g.name, g.est, g.status]), [['codex-p0-p1', 0, 'breached'], ['codex-unique-share', 0, 'breached']]);
+  const more = [...arm(true, 45, () => [2, 2, 2, 4]), ...arm(false, 45, (i) => [2, i % 2, i % 2, 4])];
+  t('DS-1451 AC1 one finding more is never worse', guardrailEstimates(more, { seed: 's', minN: 40, names }).map((g) => g.status), ['ok', 'ok']);
+  t('DS-1451 a ticket with no codex figure is left out, not read as 0', guardrailEstimates([...same, ...arm(true, 10, () => [null, null, null, null])], { seed: 's', minN: 40, names }).map((g) => g.est), [1, 1]);
+  // The sequential test counts each rate over its denominator, as the estimate does: half the on arm's
+  // tickets with every codex seat dead (no runs, nothing confirmed), the rest finding as much per run and
+  // alone as the off arm, is no harm, though the on arm finds half as much per ticket.
+  const dead = [...arm(true, 90, (i) => (i % 2 ? [2, 2, 1, 2] : [0, 0, 0, 0])), ...arm(false, 90, () => [2, 2, 2, 4])];
+  t('DS-1451 dead seats on the on arm never cross either guardrail\'s sequential test while its rates hold', guardrailEstimates(dead, { seed: 's', minN: 40, names }).map((g) => [g.name, g.est, g.status, g.sprt?.crossed]),
+    [['codex-p0-p1', 1, 'ok', false], ['codex-unique-share', 1, 'ok', false]]);
 }
 {
   // A red main its workflow has since gone green on is not counted against the ticket.
@@ -514,15 +640,15 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   };
   const TRIPS = 'acme__trips';
   mkdirSync(stateOf(TRIPS), { recursive: true });
-  const list = [entry(A1), entry(A2), entry(TRIPS)];
+  const list = [entry(A1), entry(A5), entry(TRIPS)];
   const dir = join(T, 'digest');
   const dig = (h) => checkin({ times: DEFAULT_TIMES, now: new Date(NOW + h * HOUR), dir, list, bin: BIN, self: A1, promote: () => null, checkJira: () => null });
   const leversOf = (page) => { const s = page.indexOf('## Levers\n'); return s < 0 ? null : page.slice(s, page.indexOf('\n## ', s + 1) < 0 ? undefined : page.indexOf('\n## ', s + 1)).trim().split('\n'); };
 
   const [d1] = decisionsOf(A1);
   t('DS-644 AC3 the adopt is one engineering decision in the repo\'s decisions log', decisionsOf(A1).map((d) => [d.lever, d.category, d.chose, d.lever_event]), [['wrappers', 'engineering', 'on', a1t[0].id]]);
-  const [d2] = decisionsOf(A2);
-  t('DS-644 AC3 a revert is one too, with off chosen', decisionsOf(A2).map((d) => [d.lever, d.category, d.chose]), [['wrappers', 'engineering', 'off']]);
+  const [d2] = decisionsOf(A5);
+  t('DS-644 AC3 a revert is one too, with off chosen', decisionsOf(A5).map((d) => [d.lever, d.category, d.chose]), [['wrappers', 'engineering', 'off']]);
 
   const r1 = await dig(12);
   const p1 = readFileSync(r1.page, 'utf8');
@@ -535,7 +661,7 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   t('DS-644 AC11 the section\'s last line opens the Levers page', l1?.at(-1), `open: file://${join(T, 'home', '.desk-autopilot', 'levers', 'index.html')}`);
   t('DS-644 AC11 and the digest builds the page it links', existsSync(join(T, 'home', '.desk-autopilot', 'levers', 'index.html')), true);
   t('DS-644 a push for lever changes alone counts their repos', /lever change\(s\) across 2 repo\(s\)/.test(r1.push?.text ?? ''), true);
-  t('DS-644 the revert is listed with its reason', l1?.some((l) => l.startsWith('- [ ] reverted wrappers in breach (fix tries and parks per ticket rose past their margin): ')), true);
+  t('DS-644 the revert is listed with its reason', l1?.some((l) => l.startsWith('- [ ] reverted wrappers in maximum (no benefit at maximum sample): ')), true);
 
   t('DS-644 AC2 no lever change since the last digest, no Levers section', leversOf(readFileSync((await dig(36)).page, 'utf8')), null);
 
@@ -550,15 +676,15 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   const n1 = assignPin('NEXT-1', { slug: A1, size: 'S', states: AUTO, frozen: false, random: seededRandom(1), now: new Date(NOW + 42 * HOUR), values });
   t('DS-644 AC4 the next ticket admitted there has it pinned off, with no arm', [n1.assigned, n1.pin.set.includes('wrappers'), Object.hasOwn(n1.pin.arms, 'wrappers')], [true, false, false]);
   t('DS-644 the same decision cannot be overridden twice', override({ slug: A1, id: d1.id, choice: 'on', dir, list }).ok, false);
-  t('DS-644 AC8 overriding the revert on', override({ slug: A2, id: d2.id, choice: 'on', dir, list, now: new Date(NOW + 41 * HOUR) }).ok, true);
-  const n2 = assignPin('NEXT-2', { slug: A2, size: 'S', states: AUTO, frozen: false, random: seededRandom(2), now: new Date(NOW + 42 * HOUR), values });
-  t('DS-644 AC8 the next ticket admitted there has it pinned on and its state reads overridden', [n2.pin.set.includes('wrappers'), Object.hasOwn(n2.pin.arms, 'wrappers'), leverStatesIn(read(A2).events).wrappers.state], [true, false, 'overridden']);
+  t('DS-644 AC8 overriding the revert on', override({ slug: A5, id: d2.id, choice: 'on', dir, list, now: new Date(NOW + 41 * HOUR) }).ok, true);
+  const n2 = assignPin('NEXT-2', { slug: A5, size: 'S', states: AUTO, frozen: false, random: seededRandom(2), now: new Date(NOW + 42 * HOUR), values });
+  t('DS-644 AC8 the next ticket admitted there has it pinned on and its state reads overridden', [n2.pin.set.includes('wrappers'), Object.hasOwn(n2.pin.arms, 'wrappers'), leverStatesIn(read(A5).events).wrappers.state], [true, false, 'overridden']);
 
   const page3 = (await dig(60)).page;
   const l3 = leversOf(readFileSync(page3, 'utf8'));
   t('DS-644 AC9 a hard-trip revert names the trip and the ticket',
     l3?.find((l) => l.includes('in trips')), `- [ ] reverted wrappers in trips on a hard trip, audit-p0 on T-900: its PR #9 was reverted after merging (${join(stateOf(TRIPS), 'post-merge.jsonl')}:3) · id \`${decisionsOf(TRIPS)[0].id}\` · override: \`node ${join(BIN, 'digest.mjs')} override ${TRIPS} ${decisionsOf(TRIPS)[0].id} on\``);
-  t('DS-644 each override is listed too', l3?.filter((l) => l.startsWith('- overridden ')), [`- overridden wrappers off in adopts by ben (decision \`${d1.id}\`)`, `- overridden wrappers on in breach by ben (decision \`${d2.id}\`)`]);
+  t('DS-644 each override is listed too', l3?.filter((l) => l.startsWith('- overridden ')), [`- overridden wrappers off in adopts by ben (decision \`${d1.id}\`)`, `- overridden wrappers on in maximum by ben (decision \`${d2.id}\`)`]);
 
   // A lever log with an unreadable line is one admission would not read, so it takes no override.
   const tripLog = logFile(TRIPS);
@@ -661,17 +787,18 @@ t('the rule: a guardrail only watching does not adopt', decide({ ...base, ...goo
 t('the rule: a lever with no registered minimum never adopts', decide({ ...base, ...good, mechanism: { ...good.mechanism, min_benefit: null, p_benefit: null } }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a breach below the revert floor holds', decide({ ...base, ...good, n: { on: DECISION_RULE.revert_min_per_arm - 1, off: 20 }, guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 1 }] }).reason_code, 'below_min_sample');
 {
-  // DS-1327 AC1: a breach read off an interval with no upper bound holds the lever instead of reverting it.
+  // DS-1453: a guardrail past its margin holds for harm only once its sequential test crosses, bounded or not.
   const n40 = { on: 20, off: 23 };
-  const loose = decide({ ...base, ...good, n: n40, guardrails: [{ name: 'ci-reds', est: 5.75, lo90: 2.1, hi90: null, margin: 1.25, p_worse: 0.95, status: 'breached' }] });
-  t('DS-1327 AC1 a breach with no upper bound holds, naming the guardrail', [loose.decision, loose.to, loose.reason_code, /CI reds|ci reds|ci-reds|5\.75/i.test(loose.reason)], ['hold', null, 'revert_held_no_bound', true]);
-  const firm = decide({ ...base, ...good, n: n40, guardrails: [{ name: 'ci-reds', est: 5.75, lo90: 2.1, hi90: 9.4, margin: 1.25, p_worse: 0.95, status: 'breached' }] });
-  t('DS-1327 AC1 a breach with both bounds still reverts', [firm.decision, firm.to], ['revert', 'reverted']);
-  // A valued lever's lead value is the one holding on an unbounded breach, ahead of another value's adopt, so Ben is asked.
+  const ciReds = (hi90, crossed) => ({ name: 'ci-reds', est: 5.75, lo90: 2.1, hi90, margin: 1.25, p_worse: 0.95, status: 'breached', sprt: { rule: 'sprt', statistic: crossed ? 5.2 : 2.2, boundary: 4.79, crossed } });
+  const loose = decide({ ...base, ...good, n: n40, guardrails: [ciReds(null, true)] });
+  t('a crossed test with no upper bound on the estimate holds for harm, naming the guardrail', [loose.decision, loose.to ?? null, loose.reason_code, /red CI runs|CI|5\.2/i.test(loose.reason)], ['hold', null, 'held_for_harm', true]);
+  const firm = decide({ ...base, ...good, n: n40, guardrails: [ciReds(9.4, false)] });
+  t('a guardrail past its margin whose test has not crossed neither reverts nor adopts', [firm.decision, firm.to ?? null, firm.reason_code === 'held_for_harm'], ['hold', null, false]);
+  // A valued lever's lead value is the one held for harm, ahead of another value's adopt, so Ben is asked.
   const { leadValue } = await import('../desk/bin/levers-evaluate.mjs');
   const adopting = { d: { decision: 'adopt', reason_code: 'adopt_all_conditions' }, mechanism: { est: 0.5 } };
-  t('DS-1327 AC1 a value holding on an unbounded breach leads over another value\'s adopt', leadValue({ a: adopting, b: { d: loose, mechanism: { est: 0.9 } } }), 'b');
-  t('DS-1327 AC1 a value reverting on a bounded breach still leads over it', leadValue({ a: { d: loose, mechanism: { est: 0.9 } }, b: { d: firm, mechanism: { est: 0.8 } } }), 'b');
+  t('a value held for harm leads over another value\'s adopt', leadValue({ a: adopting, b: { d: loose, mechanism: { est: 0.9 } } }), 'b');
+  t('and over a value merely holding', leadValue({ a: { d: firm, mechanism: { est: 0.1 } }, b: { d: loose, mechanism: { est: 0.8 } } }), 'b');
 }
 t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).reason_code, 'freeze');
 
@@ -682,7 +809,8 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   // review-reuse with a minimum set, so its evidence can meet every adopt condition.
   const QR = loadRegistry({ ...ENTRIES, 'review-reuse': { ...ENTRIES['review-reuse'], mechanism: { ...ENTRIES['review-reuse'].mechanism, minimum: 0.3, minimum_set: true } } });
   const byHand = (slug, lever, to, when) => append(slug, { kind: 'override', lever, to, actor: 'ben', reason_code: 'ben_override', reason: `${lever} ${to} by hand`, at: when });
-  const qrow = (slug, key, arm, tid, o = {}) => row(slug, arm, tid, { review_rounds: arm === 'on' ? 1 : 3, pin: { set: arm === 'on' ? key.split('+') : [], arms: { [key]: arm }, trial_ids: { [key]: tid }, fp: null }, ...o });
+  // review-reuse acts at Stage 7, so its rows carry the Stage 7 redos phase0-report counts on every ticket.
+  const qrow = (slug, key, arm, tid, o = {}) => row(slug, arm, tid, { review_rounds: arm === 'on' ? 1 : 3, stage7_redos: 0, pin: { set: arm === 'on' ? key.split('+') : [], arms: { [key]: arm }, trial_ids: { [key]: tid }, fp: null }, ...o });
   const qarms = (slug, key, tid, n) => [...Array.from({ length: n }, () => qrow(slug, key, 'on', tid)), ...Array.from({ length: n }, () => qrow(slug, key, 'off', tid))];
   const evalQ = (repos) => evaluate({ repos, now: NOW, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
   const rowOf = (slug, lever) => evalsOf(slug).filter((x) => x.lever === lever).at(-1);
@@ -781,7 +909,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10, 'review-reuse', 'settled', at(-40));
   const pt = pairTrial({ slug: Q10, events: read(Q10).events, states: AUTO, values: null, registry: QR, now: NOW });
   t('AC10 the repo runs a pair trial of the two', [pt?.key, pt?.state], ['codex+review-reuse', 'trial']);
-  const r10 = repo(Q10, qarms(Q10, pt.key, pt.id, 40));
+  // codex guards its seat's findings (DS-1451), so the pair's rounds record its seat's figures, alike on both arms.
+  const seat = { codex: { runs: 1, p0_p1: 1, unique: 1, confirmed: 2 } };
+  const r10 = repo(Q10, qarms(Q10, pt.key, pt.id, 40), seat);
   evalQ([r10]);
   const q10a = rowOf(Q10, pt.key);
   t('AC10 no audit of the pair yet: it holds', [q10a.decision, q10a.reason_code, eventsOf(Q10, 'pair').length], ['hold', 'audit_missing', 0]);
@@ -789,7 +919,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10b, 'codex', 'adopted', at(-60));
   byHand(Q10b, 'review-reuse', 'settled', at(-40));
   const ptb = pairTrial({ slug: Q10b, events: read(Q10b).events, states: AUTO, values: null, registry: QR, now: NOW });
-  const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40));
+  const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40), seat);
   audit(Q10b, ptb.id);
   evalQ([r10b]);
   const q10 = rowOf(Q10b, ptb.key);
@@ -899,18 +1029,18 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('valued: no value beats the baseline, so it holds on the baseline', [v2.decision, v2.state, v2.reason_code, transitionOf(V2).length], ['hold', 'trial', 'adopt_conditions_unmet', 0]);
   t('valued: and the hold names the value and the baseline', /^(batched|mixed) against one-at-a-time: /.test(v2.reason), true);
   const V3 = 'acme__valued-breach';
-  const parks = (i) => ({ parks: 4, parks_by_class: { 'agent mistake': 3 + (i % 3) } });
+  const parks = (i) => ({ parks: 7, parks_by_class: { 'agent mistake': 6 + (i % 3) } });
   const calm = (i) => ({ parks: 1, parks_by_class: { 'agent mistake': i % 3 } });
   evalV([repo(V3, valueRows(V3, 12, { 'one-at-a-time': calm, batched: calm, mixed: parks }))]);
   const v3 = wrappersRow(V3);
-  t('valued: a guardrail breach on one value reverts the lever to its baseline', [v3.decision, v3.state, v3.value, v3.reason_code], ['revert', 'reverted', 'mixed', 'guardrail_fix_tries_parks']);
-  t('valued: the revert carries no value', transitionOf(V3).map((e) => [e.to, e.value ?? null]), [['reverted', null]]);
-  // A breach on one value reverts the lever, though another value would adopt.
+  t('valued: a crossed test on one value holds the lever for harm, naming that value', [v3.decision, v3.state, v3.value, v3.reason_code], ['hold', 'trial', 'mixed', 'held_for_harm']);
+  t('valued: and moves it nowhere', transitionOf(V3).length, 0);
+  // A value held for harm holds the lever, though another value would adopt.
   const V4 = 'acme__valued-breach-adopt';
   evalV([repo(V4, valueRows(V4, 30, { 'one-at-a-time': calm, batched: (i) => ({ ...better.on(i), ...calm(i) }), mixed: parks }))]);
   const v4 = wrappersRow(V4);
-  t('valued: one value adopts while another breaches, and the breach wins, reverting the lever to its baseline',
-    [v4.values.batched.decision, v4.values.mixed.decision, v4.decision, v4.state, v4.value, transitionOf(V4).map((e) => e.to)], ['adopt', 'revert', 'revert', 'reverted', 'mixed', ['reverted']]);
+  t('valued: one value adopts while another is held for harm, and the hold wins',
+    [v4.values.batched.decision, v4.values.mixed.reason_code, v4.decision, v4.state, v4.value, transitionOf(V4).length], ['adopt', 'held_for_harm', 'hold', 'trial', 'mixed', 0]);
   // Two values weighed at once: each must clear 1 - 0.1 / 2.
   t('valued: with two values beside the baseline, each needs 95%', v1.p_required, 0.95);
   const near = { ...good, mechanism: { ...good.mechanism, p_benefit: 0.92 } };
@@ -971,12 +1101,12 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('the report: pushes and digests per ticket', [rep.batched.pushes_per_ticket, rep.batched.digests_per_ticket, rep['one-at-a-time'].pushes_per_ticket, rep['one-at-a-time'].digests_per_ticket], [0, 1, 1, 1]);
   t('the report: the share of asks defaulted', [rep.batched.defaulted_share, rep['one-at-a-time'].defaulted_share], [0, 0.3333]);
   t('the report: the median answer latency', [rep.batched.median_latency_s, rep['one-at-a-time'].median_latency_s], [5400, 600]);
-  // Two pushed asks a ticket where batched's one ask has a digest push of its own: the guardrail reverts the lever.
+  // Three pushed asks a ticket where batched's one ask has a digest push of its own: the guardrail's test crosses.
   const QA2 = 'acme__qh-noisy';
-  run([qrepo(QA2, 30, { batched: dear, 'one-at-a-time': (i) => ({ ...cheap(i), count: 2 }), mixed: dear })]);
+  run([qrepo(QA2, 30, { batched: dear, 'one-at-a-time': (i) => ({ ...cheap(i), count: 3 }), mixed: dear })]);
   const q2 = qhRow(QA2);
-  t('question handling: an arm with more than 1.25 times batched\'s interruptions reverts the lever', [q2.decision, q2.state, q2.reason_code], ['revert', 'reverted', 'guardrail_interruptions']);
-  t('question handling: and the revert says which guardrail', /^one-at-a-time against batched: interruptions per ticket \(each push, and each digest push shared among the asks it listed\) worse than its margin/.test(q2.reason), true);
+  t('question handling: an arm with three times batched\'s interruptions holds the lever for harm', [q2.decision, q2.state, q2.reason_code], ['hold', 'trial', 'held_for_harm']);
+  t('question handling: and the hold says which guardrail', /^one-at-a-time against batched: interruptions per ticket \(each push, and each digest push shared among the asks it listed\) reads worse on the lever's arm/.test(q2.reason), true);
   // A digest listing counts the share of its push it was written with, and one sent with no push none.
   const QA4 = 'acme__qh-shared';
   run([qrepo(QA4, 30, { batched: (i) => ({ ...dear(i), share: 0.5 }), 'one-at-a-time': cheap, mixed: (i) => ({ ...dear(i), ...(i % 2 === 0 ? { silent: true, push: 1 } : { share: null }) }) })]);
@@ -1066,7 +1196,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('AC2 one with no benefit at the maximum still reverts, for that', [noBenefit.decision, noBenefit.reason_code], ['revert', 'no_benefit_max_sample']);
   t('AC5 a revert reason never says null', /null/.test(noBenefit.reason), false);
   const breach = decide({ ...base, ...good, guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 0.95, est: -0.2, margin: -0.05, lo90: -0.3, hi90: null }] });
-  t('AC5 a breach with a missing bound holds (DS-1327), and reads no figure yet', [breach.decision, /null/.test(breach.reason), /to no figure yet\)/.test(breach.reason)], ['hold', false, true]);
+  t('AC5 a breach with a missing bound and no crossed test holds, and its reason never says null', [breach.decision, /null/.test(breach.reason)], ['hold', false]);
 
   // AC4: a revert logged on a guardrail with no estimate raises one needs-you item, and no longer counts.
   const voidRevert = (slug) => append(slug, { kind: 'transition', lever: 'failure-class', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_review_p0_p1',
@@ -1295,6 +1425,37 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     'wrappers in trialdigest lost 60 of its 70 trial ticket(s) when its code fingerprint changed (whole to part): those run on the old code are left out and its count restarts');
   t('DS-1195 AC5 a reset that keeps at least half a trial\'s tickets has no digest line', changeLine({ ...reset[0], dropped: 35 }), null);
   t('DS-1195 AC5 nor does one recorded before the counts were', changeLine({ ...reset[0], counted: undefined, lever_state: undefined }), null);
+}
+
+// DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
+{
+  const { excludedWhy: why, CLOUD_USAGE_MISSING } = await import('../desk/bin/levers-evaluate.mjs');
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 10, output: 2, cache_read: 30, cache_write: 4, model: 'm', why: null };
+  const cloud = { location: 'cloud', cost: 0, cost_complete: false, tokens: unread };
+  t('DS-1445 AC7 the reason is "cloud usage missing"', CLOUD_USAGE_MISSING, 'cloud usage missing');
+  t('DS-1445 AC7 a cloud ticket with no captured usage is left out, for any lever and for the ticket-wide reading', [why(cloud, 'worker-model', null), why(cloud, null, null)], [CLOUD_USAGE_MISSING, CLOUD_USAGE_MISSING]);
+  t('DS-1445 AC7 a cloud row with no token record at all reads the same', why({ location: 'cloud', cost_complete: false }, 'worker-model', null), CLOUD_USAGE_MISSING);
+  t('DS-1445 a pin mismatch still comes first', why({ ...cloud, pin_mismatch: true }, null, null), 'pin_mismatch');
+  t('DS-1445 a cloud ticket whose usage was captured is not "cloud usage missing"', why({ ...cloud, tokens: read }, null, null), 'cost_incomplete');
+  t('DS-1445 a local ticket is never "cloud usage missing"', [why({ location: 'local', cost: 1, cost_complete: true, tokens: unread }, null, null), why({ location: 'local', cost: 1, cost_complete: false, tokens: unread }, null, null)], [null, 'cost_incomplete']);
+}
+// DS-1437: the start-text lever is weighed on desk text bytes per start (the system prompt, first message,
+// --agents file and desk skill files read before the first edit), over the starts that recorded all four,
+// and its row reports each arm's bytes per start.
+{
+  const { MECHANISMS, startTextReport } = await import('../desk/bin/levers-evaluate.mjs');
+  const s = (sys, prompt, agents, read) => ({ system_bytes: sys, prompt_bytes: prompt, agents_bytes: agents, desk_read_bytes: read });
+  const row = { start_records: [s(1000, 200, 300, 500), s(1000, 100, 300, 100), s(1000, 100, null, 100)] };
+  const m = MECHANISMS['start-text'];
+  t('DS-1437 AC1 the mechanism sums the four figures over the starts that recorded all of them', [m.num(row), m.den(row)], [3500, 2]);
+  const rows = [
+    { lever: 'start-text', arm: 'config', start_records: [s(1000, 200, 300, 1500)] },
+    { lever: 'start-text', arm: 'diet', start_records: [s(1000, 200, 300, 500), s(1000, 200, 300, 300)] },
+    { lever: 'start-text', arm: 'diet', start_records: [] },
+  ];
+  t('DS-1437 AC7 the report gives each arm its tickets, starts and bytes per start',
+    JSON.stringify(startTextReport(rows, null, 'config')), JSON.stringify({ config: { tickets: 1, starts: 1, bytes_per_start: 3000 }, diet: { tickets: 2, starts: 2, bytes_per_start: 1900 } }));
 }
 
 rmSync(T, { recursive: true, force: true });

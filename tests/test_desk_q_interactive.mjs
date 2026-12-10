@@ -1467,7 +1467,7 @@ Sy.output.rows = 120; Sy.output.resize();
 await sleep(20);
 t('DS-215 AC7 the note is magenta, its command bold', lastFrame(Sy).some((l) => l.includes('\x1b[38;5;176m◆ needs you    ') && l.includes('\x1b[1m/desk-needs-you\x1b[22m')), true);
 Sy.ui.finish(0);
-const unsetNote = '4 repos have no "Batches run by" setting, so they run in a session. /desk-setup sets it.';
+const unsetNote = '4 repos have no "Batches run by" setting, so /desk-autopilot hands their batches to the supervisor. /desk-setup sets it.';
 t('DS-215 AC8 4 repos with a batch and no row: one grey note on home, none on a repo screen',
   `${lines(ov.out).filter((l) => l.endsWith(`  setup         ${unsetNote}`)).length} ${W.run('--plain', 'voicepa').out.includes('Batches run by')}`, '1 false');
 process.env.DESK_PLATFORM = 'win32';
@@ -1896,6 +1896,39 @@ t('issue-1519 AC1 a ticket added 8h ago and parked until its requeue a minute ag
   `${cell1519('requeue1519')} ${notesIn(lines(ov1519), 'requeue1519').length}`, '● session · 1m ago 0');
 t('issue-1519 AC4 a ready ticket waiting 8h with no start or merge still reads no progress',
   `${cell1519('stall1519')} | ${notesIn(lines(ov1519), 'stall1519').join(' / ')}`, '▲ no progress 8h 0m | nothing started or merged for 8h 0m. See why: desk-q stall1519');
+// A named batch of repo `name` in its directory `slot`: its queue, and a heartbeat of `beat`'s fields. Returns the queue's path.
+const putBatch = (env, name, slot, queue, beat = { at: minsAgo(1) }) => {
+  const slug = `acme__${name}`, q = join(env.DESK_HOME, 'repos', slug, 'batches', slot, 'queue.json'), s = join(env.HOME, '.desk-autopilot', slug, 'batches', slot, 'orchestrators');
+  mkdirSync(dirname(q), { recursive: true });
+  mkdirSync(s, { recursive: true });
+  writeFileSync(q, JSON.stringify({ version: 1, ...queue, tickets: Object.fromEntries(Object.entries(queue.tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
+  writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch: queue.batch, pid: 1, ...beat }));
+  return q;
+};
+// DS-1513: a repo of several batches is idle only while every batch is, and shows the live state of a
+// batch with work left. Each finished batch's pass is the latest, so it led the merged row before.
+const pass1513 = (progress, at = 1) => ({ at: minsAgo(at), by: 'session', held: null, errors: 0, progress_at: minsAgo(progress) });
+put219('work1513', 6010, { supervised: false, beat: 3, pass: pass1513(30), tickets: { 'WK-1': run215, 'WK-2': ready } });
+putBatch(I.env, 'work1513', 'F-1', { batch: 'F-1', concurrency: 2, pass: pass1513(400), tickets: { 'FA-1': merged1519 } });
+put219('done1513', 6020, { supervised: false, beat: 3, pass: pass1513(100), tickets: { 'DN-1': merged1519 } });
+putBatch(I.env, 'done1513', 'F-2', { batch: 'F-2', concurrency: 2, pass: pass1513(400), tickets: { 'FB-1': merged1519 } });
+// A finished standing batch whose session loop stopped on an idle pass 20 minutes ago, beside a named
+// batch with work whose last pass was 30 minutes ago and whose loop still beats.
+const idle1513 = pass1513(20, 20);
+put219('stop1513', 6030, { supervised: false, beat: 20, pass: { ...idle1513, idle_at: idle1513.at }, tickets: { 'SP-1': merged1519 } });
+putBatch(I.env, 'stop1513', 'F-3', { batch: 'F-3', concurrency: 2, pass: pass1513(30, 30), tickets: { 'SQ-1': run215, 'SQ-2': ready } }, { at: minsAgo(1), pass: minsAgo(30) });
+const repos1513 = Q.loadRepos(NOW).filter((r) => r.repo.endsWith('1513'));
+const ov1513 = Q.overview(repos1513, { now: NOW, avail: 30 });
+const cell1513 = (name) => (rowOf(ov1513, name) ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];
+const head1513 = (name) => lines(Q.repoScreen(Q.repoPlace(repos1513, `acme__${name}`), { now: NOW })).find((l) => l.includes('last pass ')) ?? '';
+t('DS-1513 AC1/AC3 a finished feature batch beside a working standing batch: the repo row and header show the live state, never idle',
+  `${cell1513('work1513')} | ${/idle/.test(head1513('work1513'))} ${/● session/.test(head1513('work1513'))}`, '● session · 3m ago | false true');
+t('DS-1513 AC1 a finished batch whose loop stopped idle beside a working batch still beating: the row and header show the working batch live',
+  `${cell1513('stop1513')} | ${/idle/.test(head1513('stop1513'))} ${/● session/.test(head1513('stop1513'))}`, '● session · 30m ago | false true');
+// The clock form holds only while 100 minutes ago is still today, so a run just after midnight checks the line's shape.
+const today1513 = new Date(NOW - 100 * 60000).toDateString() === new Date(NOW).toDateString();
+t('DS-1513 AC2 every batch finished: idle since the latest of their last-progress times',
+  today1513 ? cell1513('done1513') : /^● idle since \d+ [A-Z][a-z]{2}/.test(cell1513('done1513')), today1513 ? `● idle since ${new Date(NOW - 100 * 60000).toTimeString().slice(0, 5)}` : true);
 t('DS-219 AC2 / DS-1049 AC2 two errored passes in a row: the red band above the header names the repo, the error\'s first line and the command to check it; one does not',
   `${bandAt219('err: the last 2 passes errored: no repo config found for acme/err. Run /desk-autopilot in err to see it.')} ${needs219} ${/err1:/.test(ov219)}`, `0 ${needs219} false`);
 t('DS-219 AC3 a session running passes beside the loaded supervisor: ▲ supervisor + session, and one note with both fixes',
@@ -1972,13 +2005,7 @@ t('DS-219 AC9 the bands and notes are drawn, and every text colour is 4.5:1 or m
 // ---- DS-310: a named batch beside the standing one; DS-357: home and the repo's place add them up
 const W310 = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, forewatt: null, 'yield-index': null, 'gygg-platform': null });
 const ov310a = W310.run('--plain').out;
-const named310 = (dir) => join(dir, 'acme__desk-skills', 'batches', 'X-1');
-const q310 = join(named310(join(W310.env.DESK_HOME, 'repos')), 'queue.json');
-const s310 = named310(join(W310.env.HOME, '.desk-autopilot'));
-mkdirSync(dirname(q310), { recursive: true });
-mkdirSync(join(s310, 'orchestrators'), { recursive: true });
-writeFileSync(q310, JSON.stringify({ version: 1, batch: 'x1', base: 'feat/x', concurrency: 2, tickets: { 'X-2': { key: 'X-2', state: 'running', stage: '3/9' }, 'X-3': { key: 'X-3', state: 'parked', park: { question: 'which copy?' } } } }));
-writeFileSync(join(s310, 'orchestrators', 'q.json'), JSON.stringify({ queue: q310, batch: 'x1', pid: 1, at: clockAgo(3) }));
+putBatch(W310.env, 'desk-skills', 'X-1', { batch: 'x1', base: 'feat/x', concurrency: 2, tickets: { 'X-2': { state: 'running', stage: '3/9' }, 'X-3': { state: 'parked', park: { question: 'which copy?' } } } }, { at: clockAgo(3) });
 // The standing batch's pass a minute before this run, not before the suite began.
 const slug310 = join(W310.env.HOME, '.desk-autopilot', 'acme__desk-skills');
 writeFileSync(join(slug310, 'orchestrators', 'q.json'), JSON.stringify({ queue: join(W310.env.DESK_HOME, 'repos', 'acme__desk-skills', 'queue.json'), batch: 'ds', pid: 1, at: clockAgo(1) }));
@@ -2420,13 +2447,8 @@ const SLOT357 = 'feat-epics-coverage-to-podcasts';
 const ready357 = { state: 'triaged', open_questions: 0 };
 put(I.T, I.env, 'twob', { port: 5700, conc: '2 / 3', beat: 1, queue: { batch: 'tb', concurrency: 2, tickets: {
   'TB-1': { state: 'running', stage: '2/9' }, 'TB-2': ready357, 'TB-3': { state: 'parked', park: { question: 'which copy?' } } } } });
-const q357 = join(I.env.DESK_HOME, 'repos', 'acme__twob', 'batches', SLOT357, 'queue.json');
-const s357 = join(I.env.HOME, '.desk-autopilot', 'acme__twob', 'batches', SLOT357);
-mkdirSync(dirname(q357), { recursive: true });
-mkdirSync(join(s357, 'orchestrators'), { recursive: true });
-writeFileSync(q357, JSON.stringify({ version: 1, batch: 'feat', base: 'feat/epics-coverage-to-podcasts', concurrency: 2, tickets: {
-  'TB-7': { key: 'TB-7', ...ready357 }, 'TB-8': { key: 'TB-8', ...ready357 }, 'TB-9': { key: 'TB-9', state: 'parked', park: { question: 'which word?' } } } }));
-writeFileSync(join(s357, 'orchestrators', 'q.json'), JSON.stringify({ queue: q357, batch: 'feat', pid: 1, at: minsAgo(5) }));
+const q357 = putBatch(I.env, 'twob', SLOT357, { batch: 'feat', base: 'feat/epics-coverage-to-podcasts', concurrency: 2, tickets: {
+  'TB-7': ready357, 'TB-8': ready357, 'TB-9': { state: 'parked', park: { question: 'which word?' } } } }, { at: minsAgo(5) });
 const twob = () => Q.loadRepos(NOW).filter((r) => r.slug === 'acme__twob');
 const badge357 = 'Tickets that need your answer have no date · c: date them as if answered at the next check-in';
 const ov357 = lines(Q.overview(twob(), { now: NOW, avail: 30, width: 120, badge: badge357 }));
@@ -2500,12 +2522,7 @@ const put454 = (name, port, batch, held, quiet, hold) => {
   const pass = { at: minsAgo(1), by: 'session', held, ...(hold ? { hold } : {}), errors: 0, progress_at: minsAgo(quiet) };
   const tickets = { [`${name.toUpperCase()}-${batch ?? 'S'}`]: { state: 'triaged', open_questions: 0 } };
   if (!batch) return put(I.T, I.env, name, { port, conc: '2 / 3', beat: 1, queue: { batch: name, concurrency: 2, pass, tickets } });
-  const q = join(I.env.DESK_HOME, 'repos', `acme__${name}`, 'batches', batch, 'queue.json');
-  const s = join(I.env.HOME, '.desk-autopilot', `acme__${name}`, 'batches', batch, 'orchestrators');
-  mkdirSync(dirname(q), { recursive: true });
-  mkdirSync(s, { recursive: true });
-  writeFileSync(q, JSON.stringify({ version: 1, batch, concurrency: 2, pass, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
-  writeFileSync(join(s, 'q.json'), JSON.stringify({ queue: q, batch, pid: 1, at: minsAgo(1) }));
+  putBatch(I.env, name, batch, { batch, concurrency: 2, pass, tickets });
 };
 // The shared-cap line as each batch's pass writes it: its own batch first, marked "(this pass)".
 const cap454 = (batches, self) => `the repo's shared cap: repo workers: 0 of the §3b cap of 0 running — ${[self, ...batches.filter((b) => b !== self)]

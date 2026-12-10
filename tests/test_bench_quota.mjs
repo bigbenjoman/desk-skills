@@ -39,7 +39,7 @@ const fresh = now - 1000;
 mkdirSync(join(T, 'usage'), { recursive: true });
 const probed = (text) => { writeFileSync(loginProbeLog(join(T, 'usage')), text); return readLoginUsage({ login: null, dir: join(T, 'usage'), now }); };
 const atFresh = (r) => ({ ...r, at: r.at == null ? null : fresh });
-t('a reading is weekly use in percent', JSON.stringify(Q.claudeWeekly(atFresh(probed(event({ utilization: 0.43, resetsAt: reset }))), now)), JSON.stringify({ used: 43, resetsAt: reset, at: fresh }));
+t('a reading is weekly use in percent, with each window it holds', JSON.stringify(Q.claudeWeekly(atFresh(probed(event({ utilization: 0.43, resetsAt: reset }))), now)), JSON.stringify({ used: 43, resetsAt: reset, at: fresh, windows: { five_hour: 2, seven_day: 43 } }));
 t('the last event stands', Q.claudeWeekly(atFresh(probed(`${event({ utilization: 0.4, resetsAt: reset })}\n${event({ utilization: 0.5, resetsAt: reset })}`)), now).used, 50);
 t('no event is no reading, not zero', Q.claudeWeekly(probed('{"type":"result"}'), now).why, 'no weekly reading');
 t('a plan with no weekly window says so', Q.claudeWeekly(probed(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: reset } } } })), now).why, 'its plan logs no weekly window');
@@ -105,12 +105,22 @@ t('an arm with no model spends Claude', Q.armVendor({ model: null }), 'claude');
 
 // The gate: under the cap runs, at the cap stops, under the reserve stops, unreadable stops.
 const reading = (used) => ({ used, resetsAt: reset, at: fresh });
-t('under the cap and over the reserve runs', Q.gate({ account, reading: reading(40), used: 9.9, settings }), null);
-t('at the cap stops', Q.gate({ account, reading: reading(40), used: 10, settings }), "the bench has used 10 of its 10-point cap of Claude login default's weekly allowance this week");
-t('under the reserve stops', Q.gate({ account, reading: reading(80), used: 0, settings }), 'Claude login default has 20% of its weekly allowance left, under the 25% interactive reserve');
-t('at the reserve runs', Q.gate({ account, reading: reading(75), used: 0, settings }), null);
-t('unreadable stops, with its reason', Q.gate({ account, reading: { why: 'no weekly reading' }, used: 0, settings }), 'the Claude quota is unreadable for Claude login default: no weekly reading');
-t('a Codex account says Codex', /^the Codex quota is unreadable/.test(Q.gate({ account: { ...account, vendor: 'codex', label: 'Codex' }, reading: { why: 'x' }, used: 0, settings })), true);
+const gateWhy = (o) => Q.gateGuard(o)?.why ?? null;
+t('under the cap and over the reserve runs', gateWhy({ account, reading: reading(40), used: 9.9, settings }), null);
+t('at the cap stops', gateWhy({ account, reading: reading(40), used: 10, settings }), "the bench has used 10 of its 10-point cap of Claude login default's weekly allowance this week");
+t('under the reserve stops', gateWhy({ account, reading: reading(80), used: 0, settings }), 'Claude login default has 20% of its weekly allowance left, under the 25% interactive reserve');
+t('at the reserve runs', gateWhy({ account, reading: reading(75), used: 0, settings }), null);
+t('unreadable stops, with its reason', gateWhy({ account, reading: { why: 'no weekly reading' }, used: 0, settings }), 'the Claude quota is unreadable for Claude login default: no weekly reading');
+// gateGuard: which guard stops a run, and a run expected to pass the cap or the reserve stops before it.
+t('the guard stopping at the cap is named', Q.gateGuard({ account, reading: reading(40), used: 10, settings })?.guard, 'cap');
+t('the guard stopping under the reserve is named', Q.gateGuard({ account, reading: reading(80), used: 0, settings })?.guard, 'reserve');
+t('a stale reading is the freshness guard', Q.gateGuard({ account, reading: { why: 'its newest weekly reading is 45 minutes old, past the 30-minute freshness window' }, used: 0, settings })?.guard, 'freshness');
+t('a missing reading is the reading guard', Q.gateGuard({ account, reading: { why: 'no weekly reading' }, used: 0, settings })?.guard, 'reading');
+t('a run that would pass the cap stops before it', Q.gateGuard({ account, reading: reading(40), used: 8, settings, next: 3 })?.why, "the bench has used 8 of its 10-point cap of Claude login default's weekly allowance this week, and the next run would take about 3 more");
+t('a run that fits under the cap runs', Q.gateGuard({ account, reading: reading(40), used: 8, settings, next: 2 }), null);
+t('a run that would go under the reserve stops before it', Q.gateGuard({ account, reading: reading(70), used: 0, settings, next: 6 })?.guard, 'reserve');
+t('with no next run expected, the gate is as before', gateWhy({ account, reading: reading(70), used: 9.9, settings }), null);
+t('a Codex account says Codex', /^the Codex quota is unreadable/.test(gateWhy({ account: { ...account, vendor: 'codex', label: 'Codex' }, reading: { why: 'x' }, used: 0, settings })), true);
 
 // Points: the whole rise counts, a reset mid-run counts the new window, the ledger sums one window.
 t('the whole rise is the run\'s points', Q.runPoints(reading(40), reading(43.5)).points, 3.5);
@@ -140,6 +150,9 @@ Q.record({ ...open1, id: 'gone', account: claudeAccount.key, pid: undefined }, l
 stubClaude(`echo '${event({ utilization: 0.41, resetsAt: reset })}'\necho '{"type":"result","is_error":false,"result":"ok"}'`);
 const beside = Q.startRun({ account: claudeAccount, settings, ledger: liveLedger, env: probeEnv, id: 'beside' });
 t('AC1 a run started beside a live bench closes only the gone bench\'s run', JSON.stringify(beside.entry?.closes), '["gone"]');
+// startRun passes the run's expected points to the guard and names the guard that stops it.
+const over = Q.startRun({ account: claudeAccount, settings, ledger: join(T, 'usage', 'next.jsonl'), env: probeEnv, id: 'over', next: 11 });
+t('a run expected to pass the cap is stopped by startRun, naming the cap guard', `${over.guard} ${!over.entry}`, 'cap true');
 
 // AC2: a bench killed mid-run, then restarted for one run, then other work on the account; the next
 // start counts the killed run up to the restarted bench's first reading, not to now.
@@ -166,6 +179,30 @@ const nextEnd = Q.endRun({ account: claudeAccount, settings, ledger: killLedger,
 weeklyAt(75);
 const later = quotaRun('later');
 t('AC2 the killed run counts its 4 points to the next reading, not the 15 to now', `${later.why ?? 'runs'}: ${/the bench has used (\S+) of 10 points this week, weekly use 75%$/.exec(later.line)?.[1]}`, 'runs: 6');
+
+// DS-1448 AC4: the ledger logs every window of the readings before and after a run: the overage window as
+// recorded (tests/fixtures/usage-windows-overage.jsonl), with a model's own and a key desk has never seen
+// added to it, as no event here has carried either.
+{
+  const { readFileSync: readText } = await import('node:fs');
+  const rec = JSON.parse(readText(new URL('./fixtures/usage-windows-overage.jsonl', import.meta.url), 'utf8').split('\n')[0]);
+  const windowsAt = (pct) => {
+    const u = rec.rate_limit_info.unifiedWindows;
+    for (const w of Object.values(u)) w.resetsAt = reset;
+    u.seven_day.utilization = pct / 100;
+    Object.assign(u, { seven_day_opus: { utilization: 0.81, resetsAt: reset }, lunar_cycle: { utilization: 0.07, resetsAt: reset } });
+    stubClaude(`echo '${JSON.stringify(rec)}'\necho '{"type":"result","is_error":false,"result":"ok"}'`);
+  };
+  const winLedger = join(T, 'usage', 'windows.jsonl');
+  windowsAt(30);
+  const w1 = Q.startRun({ account: claudeAccount, settings, ledger: winLedger, env: probeEnv, id: 'w1' });
+  windowsAt(32);
+  Q.endRun({ account: claudeAccount, settings, ledger: winLedger, env: probeEnv, before: w1.before, entry: w1.entry, label: 'w1' });
+  const line = Q.readLedger(winLedger).find((e) => e.id === 'w1');
+  t('DS-1448 AC4 the run\'s line logs every window before and after', JSON.stringify([line?.windows_before, line?.windows_after]),
+    JSON.stringify([{ seven_day: 30, seven_day_overage_included: 50, seven_day_opus: 81, lunar_cycle: 7 }, { seven_day: 32, seven_day_overage_included: 50, seven_day_opus: 81, lunar_cycle: 7 }]));
+  t('DS-1448 AC4 and its points are still the weekly rise', line?.points, 2);
+}
 
 // OpenCode Go: no meter, so the bench's own allowance per model, from what each response reported,
 // against the model's monthly limit in the plan table. The response shape is recorded from Go.

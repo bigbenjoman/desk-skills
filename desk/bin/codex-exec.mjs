@@ -14,7 +14,9 @@
 // `codex exec --sandbox read-only --skip-git-repo-check`, at ~/.codex/config.toml's model and effort,
 // ended at config §3b Codex review's timeout. Stdout is codex's final message alone. Exit: codex's own,
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
-// "timed out"), 127 codex did not start, 1 no final message, 2 usage.
+// "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
+// codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
+// and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -203,9 +205,17 @@ export function reportCall({ code, timedOut, message, tail, error }, { say, time
 async function review(rest) {
   const say = (m) => process.stderr.write(`codex-exec: ${m}\n`);
   const { cd, prompt } = cdAndPrompt(rest, say, () => { say('usage: codex-exec.mjs review [--cd <dir>] <prompt>'); process.exit(2); });
-  let timeout;
-  try { timeout = (await import('./desk-env.mjs')).codexReview().timeout; } catch (e) { say(e.message); process.exit(2); }
-  reportCall(await readOnlyCall({ prompt, cd, timeout }), { say, timeout });
+  let timeout, E;
+  try { E = await import('./desk-env.mjs'); timeout = E.codexReview().timeout; } catch (e) { say(e.message); process.exit(2); }
+  const since = Date.now();
+  const r = await readOnlyCall({ prompt, cd, timeout });
+  const answered = reportCall(r, { say, timeout });
+  // On codex's own model, so nothing to mismatch: recorded so a review with the lever off has the reading too.
+  if (r.error) return;
+  const U = await import('./codex-usage.mjs');
+  const wt = cd ?? process.cwd();
+  U.recordReviewCall({ dir: U.codexHome(), wt, since, answered, say,
+    fields: { role: 'review', checkout: wt, login: null, subscription: null, want: null, want_effort: null } });
 }
 
 if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));

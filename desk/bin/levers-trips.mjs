@@ -2,7 +2,8 @@
 // The levers controller's hard trips: every pass, in a repo whose levers row reads `auto`, a lever
 // that did visible harm on one of its tickets is looked for, with no statistics. One event is too thin to
 // turn a lever off on, so such a trip holds the lever and raises one needs_you item (`trip_held`) naming
-// it; only a confirmed P0, a blind audit's (levers-audit.mjs, trip `audit-p0`), reverts at once. Each
+// it; only a confirmed P0, a blind audit's (levers-audit.mjs, trip `audit-p0`), and a trip the registry
+// declares `hard` for its lever (start-text's post-merge revert) revert at once. Each
 // trip is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
 //
 //   skipped-preflight-failure  a start that skipped its preflight on a matching fingerprint was refused
@@ -22,7 +23,7 @@
 //                              another of the lever's trips counts as a rate (codex's dead seats) is
 //                              left to that trip
 //   codex-dead-seats           more than the trip's rate of the last `calls` desk-codex finder and
-//                              refuter calls across the lever's on-arm tickets died (exit 124 or 75),
+//                              refuter calls across the lever's on-arm tickets died (exit 124, 75 or 77),
 //                              cited at the latest of them
 //
 // A trip counts only for a ticket on the lever's arm in its current state: drawn `on` under the trial
@@ -54,7 +55,7 @@ import { postMergePath } from './post-merge.mjs';
 import { readLogFile } from './harvest.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
 import { WAITING_CLASSES } from './failure-class.mjs';
-import { toolOutcomes, codexCalls } from './log-tool-calls.mjs';
+import { toolOutcomes, codexCalls, WRITE_TOOLS } from './log-tool-calls.mjs';
 import { priorRevertsOf, revertTarget, frozenText } from './levers-evaluate.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
@@ -68,7 +69,6 @@ export const REVERTIBLE = Object.freeze(['trial', 'adopted', 'settled']);
 const HOUR_MS = 3_600_000;
 // The exit a shell gives a command it cannot find.
 const NOT_FOUND = 127;
-const WRITE_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const AGENT_TOOLS = Object.freeze(['Agent', 'Task']);
 const snake = (k) => k.replace(/-/g, '_');
 
@@ -422,9 +422,11 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // Stamped no earlier than what the log already holds (lever-log.mjs stampAfter): a trip read before a
   // levers undo restored the lever, and written after it, would otherwise replay before the restore.
   at = stampAfter(events, at);
-  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`) turns a lever off
-  // on one event. Any other single trip holds the lever and asks Ben, once for each record it cites.
-  if (x.trip !== AUDIT_P0.id) {
+  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`), or a trip the
+  // registry declares `hard` for this lever (start-text's post-merge revert), turns a lever off on one
+  // event. Any other single trip holds the lever and asks Ben, once for each record it cites.
+  const hard = x.trip === AUDIT_P0.id || (registry[x.lever]?.trips ?? []).some((y) => y.id === x.trip && y.hard);
+  if (!hard) {
     if (events.some((y) => heldCites(y, x.lever, x.trip, x.file, x.line))) return [];
     // A rate trip cites the newest call in its window, so each new call would ask again: one ask for each
     // run of the state it was read in.

@@ -1,6 +1,6 @@
 # desk-setup step 1: the cloud environment
 
-Read when §3b Worker location is `cloud`, or the person's answer is switching it to `cloud`. The step
+Read when §3b Worker location is `cloud` (with or without a `local=<n>%` share), or the person's answer is switching it to `cloud`. The step
 table in `../SKILL.md` names this file for it. `$CE` is `node ~/.claude/desk/bin/cloud-env.mjs`, run
 in the repo.
 
@@ -26,7 +26,11 @@ held (`local` for a new config), and you say so.
    The script ends with the `desk plugin desk@desk-skills` block, the same for every repo: it clones
    bigbenjoman/desk-skills (public) and builds the desk plugin at `/opt/desk-skills-marketplace`, the
    path a cloud session can fetch it from. An environment that serves several desk repos holds that
-   block once.
+   block once. After it comes the `desk usage hook <installer>` block: it installs a user-level Stop
+   hook and this computer's public usage key (the private half stays in `cloud-usage-key.json` beside
+   the repo configs), so each desk cloud session pushes its usage, encrypted, to `refs/desk-usage/`,
+   and the pass collects it into the usage ledger and deletes the ref. It is the same for every repo
+   you run from this computer, and is held once; another person sharing the environment adds their own.
 1a. **Each login's default environment.** `claude --cloud` starts in the environment `/remote-env`
    saved for the login it runs under; with none it runs in the Anthropic-hosted Default environment,
    which has no setup script. The claude.ai/code environment selector does not set it, and
@@ -67,7 +71,10 @@ held (`local` for a new config), and you say so.
    saved. It starts a smoke session under the same login that checks the environment, toolchain,
    services, migrate and seed, the dev server, one unit test and one signed-in browser test, as this
    config's §4 rows name them, and reads its results from a scratch branch it then deletes. Show
-   every line it prints. Exit 0: write Worker location `cloud`. Otherwise: keep the row, name each
+   every line it prints. Exit 0: write Worker location `cloud`, or `cloud local=<n>%` where the person
+   wants a share of the cloud-able tickets (n from 1 to 99) kept on this computer, so the levers that
+   need local workers can trial on them (ask: all in the cloud, or a share here, and how much).
+   Otherwise: keep the row, name each
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
    the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
    means the session ran without the script: go back to 1a.

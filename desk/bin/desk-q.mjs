@@ -45,6 +45,9 @@
 //                                        here; it records nothing (whats-new.mjs)
 //   desk-q whats-new on <setting>        turns one on in this computer's machine profile, keeping the
 //                                        previous copy, reads it back and marks it seen
+//   desk-q delta <repo> [--session <id>] one line per change since this caller's last call: a ticket
+//                                        parked, a new needs-you item, a PR turned red or green, a batch
+//                                        gone idle; nothing when nothing changed (desk-q-delta.mjs)
 //   desk-q gate-report [--baseline <from>..<to>] --current <from>..<to> [--cycle <s>] [--json]
 //                                        the Gate 0 to 1 report: test lock wait by caller class and
 //                                        repo, false NOT PROGRESSING flags, and the gate line (gate-report.mjs)
@@ -63,8 +66,9 @@
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
-// status, and changes no config row or approval. The one other write is a repo's <state>/eta.jsonl,
-// which gains a ticket's first ship estimate the first time a live batch's forecast dates it.
+// status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
+// which gains a ticket's first ship estimate the first time a live batch's forecast dates it, and
+// delta's own record of what each caller last saw (<state>/delta/).
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
@@ -145,6 +149,7 @@ import {
   loadOrRefuse,
   logPath,
   loginLabel,
+  macosWaitLines,
   needsList,
   needsText,
   needsYouEnv,
@@ -667,13 +672,15 @@ export function interactive({
     });
   }
 
-  // While desk is installed at another release than this desk-q's, every screen says so under its summary
-  // lines: before the head's first blank line, else at its end. Read on every build, so within one refresh.
+  // While desk is installed at another release than this desk-q's, or has waited on macOS behind main past
+  // MACOS_WAIT_NOTICE_MS, every screen says so under its summary lines: before the head's first blank
+  // line, else at its end. Read on every build, so within one refresh.
   function withRelease(s) {
     try { newer = newerRelease(started); } catch { newer = null; }
-    if (!newer) return s;
+    const wait = macosWaitLines({ width: width() });
+    if (!newer && !wait.length) return s;
     const head = [...s.head], at = head.indexOf('');
-    head.splice(at < 0 ? head.length : at, 0, ...staleReleaseLines(newer, { width: width() }));
+    head.splice(at < 0 ? head.length : at, 0, ...(newer ? staleReleaseLines(newer, { width: width() }) : []), ...wait);
     return { ...s, head };
   }
 
@@ -1688,6 +1695,14 @@ if (isMain && process.argv[2] === 'rollback') {
     console.log(r.text);
     process.exitCode = r.code;
   } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
+} else if (isMain && process.argv[2] === 'delta') {
+  // `desk-q delta <repo>`: only what changed since this caller's last call (desk-q-delta.mjs); nothing
+  // else is printed, so an unchanged queue prints nothing.
+  import('./desk-q-delta.mjs').then((d) => {
+    const r = oneBuild(() => d.deltaCommand(process.argv.slice(2)));
+    if (r.text) console.log(r.text);
+    process.exitCode = r.code;
+  }).catch((e) => { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; });
 } else if (isMain) {
   const argv = process.argv.slice(2);
   try {
@@ -1716,8 +1731,10 @@ if (isMain && process.argv[2] === 'rollback') {
       process.on('SIGHUP', () => ui.finish(129));
     } else {
       // Plain text says the same first, while this desk-q's release is not the installed one.
-      const newer = ['--json', '--help'].some((f) => argv.includes(f)) ? null : newerRelease(startedRelease());
-      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), run(argv)].join('\n'));
+      const notes = !['--json', '--help'].some((f) => argv.includes(f));
+      const newer = notes ? newerRelease(startedRelease()) : null;
+      const wait = notes ? macosWaitLines() : [];
+      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), run(argv)].join('\n'));
     }
   } catch (e) { console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1); }
 }

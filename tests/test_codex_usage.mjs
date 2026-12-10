@@ -126,8 +126,11 @@ t('AC1 a log written last with an older reading does not win', `${read(A).seven_
 rmSync(other);
 rmSync(stale);
 
-// ---- AC7: login B reads only its own folder's logs, though login A's are newer.
-log(B, '09-00-00-b', rollout([{ primary: win(9, 10080, 100), plan: 'prolite' }]), 60);
+// ---- AC7: login B reads only its own folder's logs, though login A's are newer. Signed in: a folder
+// under ~/.codex-logins with no auth.json is no login (DS-1459).
+mkdirSync(B, { recursive: true });
+writeFileSync(join(B, 'auth.json'), '{}');
+log(B,'09-00-00-b', rollout([{ primary: win(9, 10080, 100), plan: 'prolite' }]), 60);
 const b = read(B);
 t('AC7 login B is found under ~/.codex-logins', login(B)?.name, 'b');
 t('AC7 login B\'s reading is its own', `${b.seven_day?.used} ${b.plan} ${b.none.join()}`, '9 prolite five_hour');
@@ -136,6 +139,7 @@ t('AC7 and login A\'s is unchanged by it', read(A).seven_day?.used, 33);
 // ---- AC8: a login with no session logs.
 const N = join(H, '.codex-logins', 'n');
 mkdirSync(N, { recursive: true });
+writeFileSync(join(N, 'auth.json'), '{}');
 const n = read(N);
 t('AC8 a login with no session logs has no reading', `${n.at} ${n.five_hour} ${n.seven_day} ${n.plan}`, 'null null null null');
 t('AC8 and lacks no window', n.none.join(), '');
@@ -157,6 +161,31 @@ const at = (r, pct) => P.codexReadingsText([{ ...r, reading: { ...r.reading, sev
 t('AC10 a window at its limit is printed so', at(lp[0], 100).includes('7d at its limit until '), true);
 t('AC10 a reset passed by print time is printed as no reading',
   P.codexReadingsText([{ ...lp[0], reading: { ...lp[0].reading, five_hour: { used: 50, resetsAt: inHours(-0.1), limited: false } } }], now).includes('5h no reading'), true);
+
+// ---- DS-1451 AC4: a review call's weekly allowance reading, and the model its session log names.
+const tj = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+const W = join(T, 'review-codex');
+const none = C.weeklyAllowance(W, now);
+t('DS-1451 AC4 a folder with no session log has no weekly reading, and says why', `${none.used} ${none.why}`, 'null no Codex session log under it holds a usage reading');
+t('DS-1451 AC4 in words', C.allowanceWords(none), 'no weekly reading (no Codex session log under it holds a usage reading)');
+const call = log(W, '11-00-00-call', [
+  JSON.stringify({ timestamp: iso(0.1), type: 'session_meta', payload: { id: 'R', cwd: T } }),
+  JSON.stringify({ timestamp: iso(0.1), type: 'turn_context', payload: { model: 'gpt-6.1-sol', effort: 'medium' } }),
+].join('\n') + '\n' + rollout([{ primary: win(10, 300, 2), secondary: win(42, 10080, 20), plan: 'pro', hAgo: 0.05 }]).split('\n').slice(2).join('\n'), 1);
+const wk = C.weeklyAllowance(W, now);
+tj('DS-1451 AC4 the weekly window\'s share used and its reset, by window length', [wk.used, wk.resets_at, wk.limited, wk.plan, wk.why], [42, new Date(inHours(20) * 1000).toISOString(), false, 'pro', null]);
+t('DS-1451 AC4 in words', C.allowanceWords(wk), `weekly 42% used, resets ${new Date(inHours(20) * 1000).toISOString()}`);
+const ev = C.reviewCallEvidence({ dir: W, wt: T, since: now - 10 * 60 * 1000, now });
+tj('DS-1451 AC2 the call\'s own session log names the model and effort it ran', [ev.ran.model, ev.ran.effort, ev.ran.why, ev.allowance.used], ['gpt-6.1-sol', 'medium', null, 42]);
+t('DS-1451 a log of another checkout is not the call\'s', C.reviewCallEvidence({ dir: W, wt: H, since: now - 10 * 60 * 1000, now }).ran.model, null);
+t('DS-1451 nor one written before the call began', C.reviewCallEvidence({ dir: W, wt: T, since: now + 60 * 1000, now }).ran.model, null);
+writeFileSync(call, rollout([{ primary: win(10, 300, 2), plan: 'plus' }]));
+stamp(call);
+t('DS-1451 AC4 a plan with no weekly window says so', C.weeklyAllowance(W, now).why, 'its plan has no weekly window');
+tj('DS-1451 CODEX_HOME names the folder a call runs on, else ~/.codex', [C.codexHome({ CODEX_HOME: '/x/c' }), C.codexHome({})], ['/x/c', join(H, '.codex')]);
+const S = join(T, 'review-state');
+tj('DS-1451 AC4 a review call is logged as one JSON line in the state directory', [C.logReviewCall(S, { role: 'finder', allowance: wk }), C.logReviewCall(S, { role: 'refuter' })], [true, true]);
+t('DS-1451 AC4 one line per call', (await import('node:fs')).readFileSync(C.reviewCallsPath(S), 'utf8').trim().split('\n').map((l) => JSON.parse(l).role).join(), 'finder,refuter');
 
 // No Codex folder at all: the readings are the Claude lines alone, as they always were.
 rmSync(join(H, '.codex'), { recursive: true });

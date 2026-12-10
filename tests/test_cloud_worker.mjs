@@ -5,10 +5,10 @@
 // its own (a fake claude that prints the recording, and one that refuses the way --print does), the
 // PR a session opened, the batch report's cloud row, the session's name, and the finished sessions
 // needs-you asks the person to archive.
-import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, inLocalShare, runsText, LOCAL_SHARE_WHY, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
 import { ticketNeeds } from '../desk/bin/ticket-needs.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
@@ -46,6 +46,28 @@ t('AC3 a feature spine or spec owner runs locally, and says so', `${spine.where}
 const leverOnAt = (loc) => { const p = placement(rec({}), loc, { effort: true }); return `${p.where}: ${p.why}`; };
 t('DS-450 AC1 with the effort lever on, a ticket that could run in the cloud runs locally, and says why', leverOnAt('cloud'), `local: ${CLOUD_NO_EFFORT}`);
 t('DS-450 AC5 at local the lever gives no reason to state', leverOnAt('local'), 'local: null');
+
+// ---- DS-1456: a local share of a cloud repo's cloud-able tickets --------------
+const j = (x) => JSON.stringify(x);
+const keys = Array.from({ length: 400 }, (_, i) => `FX-${i + 1}`);
+const shared = (o, share, key) => placement(o, 'cloud', { share, key });
+const drawnLocal = keys.filter((k) => shared(rec({ ticket: k }), 25, k).share).length;
+// The binomial 95% interval of 25% over 400 draws: 100 ± 1.96·√(400·0.25·0.75), so 83 to 117.
+t('DS-1456 AC5 at 25% the share drawn local over 400 keys lies in the binomial 95% interval', drawnLocal >= 83 && drawnLocal <= 117, true);
+const inKey = keys.find((k) => inLocalShare(k, 25));
+const outKey = keys.find((k) => !inLocalShare(k, 25));
+t('DS-1456 AC4 a cloud-able ticket in the share runs locally, saying so', runsText(shared(rec({}), 25, inKey)), `runs: local — ${LOCAL_SHARE_WHY}`);
+t('DS-1456 AC9 the reason is the one the plan prints', LOCAL_SHARE_WHY, 'in the local share (config §3b Worker location)');
+t('DS-1456 AC4 one out of the share runs in the cloud', j(shared(rec({}), 25, outKey)), j({ where: 'cloud', why: null }));
+t('DS-1456 AC6 the draw depends only on the key: the same key lands on the same side again', keys.every((k) => inLocalShare(k, 25) === inLocalShare(String(k), 25)), true);
+t('DS-1456 AC4 a different record for the same key lands on the same side', shared(rec({ lane: 'B', size: 'M' }), 25, inKey).share, true);
+t('DS-1456 AC8 a ticket placement keeps local for its own reason is not counted in the share', j(shared(rec({ renders: true }), 25, inKey)),
+  j({ where: 'local', why: 'it renders: its screenshots need the browser lock and a local dev server' }));
+t('DS-1456 AC8 nor one needing a database', shared(rec({ needs_db: true }), 99, inKey).share, undefined);
+t('DS-1456 the effort lever is no reason of its own: a share ticket stays in the share', placement(rec({}), 'cloud', { share: 25, key: inKey, effort: true }).share, true);
+t('DS-1456 AC3 with no share, placement is as today', j(placement(rec({}), 'cloud', { key: inKey })), j({ where: 'cloud', why: null }));
+t('DS-1456 AC3 at local, a share is never read', j(placement(rec({}), 'local', { share: 25, key: inKey })), j({ where: 'local', why: null }));
+t('DS-1456 no share and no key draws nothing', [inLocalShare(inKey, 0), inLocalShare(null, 50)].join(), 'false,false');
 
 // ---- config §3b "Cloud environment": parsing it, and placement against it ------
 const envOf = (raw) => { try { return JSON.stringify(parseCloudEnv(raw)); } catch (e) { return `refused: ${/is "/.test(e.message)}`; } };
@@ -974,6 +996,121 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   t('issue-1974 AC1 the nudge names the next step: carry on, or push and a draft PR with the blocker', ['carry on', 'open the draft PR', 'the blocker in its body'].every((x) => CLOUD_NUDGE_MSG.includes(x)), true);
   t('issue-1974 AC3 the brief says never to end a turn waiting on a background command', prompt.includes('never end your turn while a background command is still running') && prompt.includes('in the foreground'), true);
   t('issue-1974 AC5 the nudge and the brief line name no repo or person', /widgets|acme|ticket-|@/.test(`${CLOUD_NUDGE_MSG}\n${CLOUD_FOREGROUND}`), false);
+}
+
+// ---- DS-1445 cloud usage: the pass collects the usage hook's refs ----
+{
+  const tq = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+  const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark } = await import('../desk/bin/cloud-usage-hook.mjs');
+  const { collectCloudUsage, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
+  const { readUsageLog, readLines, rollup } = await import('../desk/bin/usage-ledger.mjs');
+  const { noTokens } = await import('../desk/bin/worker-cost.mjs');
+  const U = join(S, 'usage');
+  mkdirSync(U, { recursive: true });
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const origin = join(U, 'origin.git');
+  const main = join(U, 'main');
+  const cloud = join(U, 'cloud');
+  g(U, 'init', '--quiet', '--bare', origin);
+  g(U, 'clone', '--quiet', origin, main);
+  g(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'init');
+  g(main, 'push', '--quiet', 'origin', 'HEAD:main');
+  g(U, 'clone', '--quiet', origin, cloud);
+  const A = newKey();
+  const B = newKey();
+  const keys = join(U, 'keys');
+  mkdirSync(keys);
+  for (const k of [A, B]) writeFileSync(join(keys, `${k.installer}.json`), JSON.stringify({ installer: k.installer, public: k.public }));
+  // A fixture session's transcript on `branch`, its brief naming `installer`.
+  const session = (name, branch, installer, input) => {
+    const p = join(U, `${name}.jsonl`);
+    writeFileSync(p, [
+      { type: 'user', timestamp: '2026-12-09T09:00:00.000Z', message: { role: 'user', content: `Work ticket K-1.\n\n${briefMark({ installer, branch })}` } },
+      { type: 'assistant', requestId: `${name}-r1`, timestamp: '2026-12-09T09:40:00.000Z', message: { model: 'claude-opus-x', usage: { input_tokens: input, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 } } },
+    ].map((d) => JSON.stringify(d)).join('\n'));
+    return p;
+  };
+  const stop = (name, branch, installer, input, at) => runHook({ input: { session_id: name, transcript_path: session(name, branch, installer, input), cwd: cloud }, env: { CLAUDE_CODE_REMOTE: 'true' }, keysDir: keys, now: new Date(at) }).pushed;
+  const usageRefs = () => g(main, 'ls-remote', 'origin', `${USAGE_REF_ROOT}*`).split('\n').filter(Boolean).map((l) => l.split('\t')[1]).sort();
+  const state = join(U, 'state');
+  mkdirSync(state, { recursive: true });
+  const ledger = join(U, 'costs', 'usage.jsonl');
+  const append = (lines) => { mkdirSync(dirname(ledger), { recursive: true }); for (const l of lines) writeFileSync(ledger, `${JSON.stringify(l)}\n`, { flag: 'a' }); };
+  const tickets = { 'K-1': { key: 'K-1', result: { pr: 42 }, login: { name: 'work' } }, 'K-2': { key: 'K-2' } };
+  const NOW = Date.parse('2026-12-09T12:00:00Z');
+  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now });
+  const ended = (k, sess, branch, at = '2026-12-09T10:00:00.000Z') => recordEnded(state, [{ key: k, session: sess, name: null, url: `https://claude.ai/code/${sess}`, branch, head: null, at, via: 'archive', writer: null, unclaimed: null, usage: noTokens(WHY) }], Date.parse(at));
+
+  // Two stops of the K-1 session (the second the newer total), and a ref by installer B on K-2's branch.
+  const r1 = stop('sess-k1', 'feat/K-1-x', A.installer, 100, '2026-12-09T09:41:00.000Z');
+  const r2 = stop('sess-k1', 'feat/K-1-x', A.installer, 150, '2026-12-09T09:45:00.000Z');
+  const rb = stop('sess-k2', 'feat/K-2-y', B.installer, 70, '2026-12-09T09:46:00.000Z');
+  tq('DS-1445 the fixture sessions pushed three usage refs', usageRefs().length, 3);
+  tq('DS-1445 with no ended record missing usage the pass reads nothing, refs left', [collect(A).length, usageRefs().length], [0, 3]);
+  // A session given up on is newest on K-1's branch while its new session still runs: it takes no ref.
+  recordEnded(state, [{ key: 'K-1', session: 'session_k1_old', url: 'u', branch: 'feat/K-1-x', at: '2026-12-09T09:50:00.000Z', via: 'abandoned', writer: { kind: 'cloud', session: 'session_k1' } }], NOW);
+  tq('DS-1445 a session recorded abandoned takes none of its branch\'s refs', [collect(A).length, usageRefs().length, readEnded(state).get('session_k1_old').usage ?? null], [0, 3, null]);
+  ended('K-1', 'session_k1', 'feat/K-1-x');
+  ended('K-2', 'session_k2', 'feat/K-2-y');
+  tq('DS-1445 with no installer key the pass reads nothing, refs left', [collect(null).length, usageRefs().length], [0, 3]);
+  tq('DS-1445 sessions ended over 7 days ago are not read for', collect(A, NOW + 8 * 86_400_000).length, 0);
+  const said = collect(A);
+  const rec = readEnded(state).get('session_k1');
+  tq('DS-1445 AC3 the ended cloud record is filled from the newest ref', [rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.usage.model, rec.usage.why, rec.usage_ref], [150, 20, 300, 40, 'claude-opus-x', null, r2]);
+  const lines = readUsageLog(ledger);
+  tq('DS-1445 AC3 one matching line is appended to the usage ledger', lines.map((l) => [l.ticket, l.session, l.location, l.caller, l.pr, l.login, l.tokens]), [['K-1', 'session_k1', 'cloud', 'worker', 42, 'work', { input: 150, output: 20, cache_read: 300, cache_write: 40 }]]);
+  tq('DS-1445 AC3 the line rolls up under its PR', rollup(readLines(lines), { pr: 42 }).map((r) => [r.ticket, r.sessions, r.unknown]), [['K-1', 1, 0]]);
+  tq('DS-1445 AC3 every one of its branch\'s refs is deleted', usageRefs().filter((r) => r.includes('/feat/K-1-x/')), []);
+  tq('DS-1445 the pass says what it collected', said.some((l) => l.includes('K-1') && l.includes('510 tokens') && l.includes('2 usage ref(s) deleted')), true);
+  tq('DS-1445 AC4 the ref encrypted to another installer\'s key stays in place', usageRefs(), [rb]);
+  tq('DS-1445 AC4 and nothing is recorded from it', [readEnded(state).get('session_k2').usage.input, readUsageLog(ledger).length], [null, 1]);
+  tq('DS-1445 AC4 installer B\'s pass collects its own ref', [collect(B).length, readEnded(state).get('session_k2').usage.input, usageRefs()], [1, 70, []]);
+  tq('DS-1445 r1 was the older stamp of K-1', r1 < r2, true);
+
+  // A ref under A's prefix sealed to another key (a forged or rotated one): left in place, nothing recorded.
+  const C = newKey();
+  const forged = join(keys, 'forged');
+  mkdirSync(forged);
+  writeFileSync(join(forged, `${A.installer}.json`), JSON.stringify({ installer: A.installer, public: C.public }));
+  ended('K-2', 'session_k2b', 'feat/K-2-z', '2026-12-09T11:00:00.000Z');
+  const p = session('sess-k2b', 'feat/K-2-z', A.installer, 9);
+  const skipped = runHook({ input: { session_id: 'x', transcript_path: p, cwd: cloud }, env: { CLAUDE_CODE_REMOTE: 'true' }, keysDir: forged, now: new Date() });
+  tq('DS-1445 a key file that is not the installer\'s own key is refused by the hook', skipped.skipped?.startsWith('no key installed'), true);
+  const { seal, PAYLOAD_FILE } = await import('../desk/bin/cloud-usage-hook.mjs');
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: cloud, input: seal(JSON.stringify({ branch: 'feat/K-2-z', tokens: { input: 1, output: 1, cache_read: 1, cache_write: 1 } }), C.public), encoding: 'utf8' }).trim();
+  const tree = execFileSync('git', ['mktree'], { cwd: cloud, input: `100644 blob ${blob}\t${PAYLOAD_FILE}\n`, encoding: 'utf8' }).trim();
+  const commit = g(cloud, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', 'x');
+  const fref = usageRef({ installer: A.installer, branch: 'feat/K-2-z', stamp: stampOf(new Date('2026-12-09T10:50:00.000Z')) });
+  g(cloud, 'push', '--quiet', 'origin', `${commit}:${fref}`);
+  const fsaid = collect(A);
+  tq('DS-1445 AC4 a ref under this installer that does not open with its key is left, nothing recorded', [usageRefs(), readEnded(state).get('session_k2b').usage.input, readUsageLog(ledger).length], [[fref], null, 2]);
+  tq('DS-1445 AC4 and the pass says so', fsaid.some((l) => l.includes('left in place, nothing recorded')), true);
+
+  // Two sessions on one branch, one after the other: each ref goes to the session whose end it is
+  // stamped by, and a ref stamped after the branch's last end is a session still running, left in place.
+  stop('sess-k3a', 'feat/K-3-w', A.installer, 11, '2026-12-09T09:30:00.000Z');
+  ended('K-3', 'session_k3a', 'feat/K-3-w', '2026-12-09T10:00:00.000Z');
+  const k3b = stop('sess-k3b', 'feat/K-3-w', A.installer, 22, '2026-12-09T10:30:00.000Z');
+  collect(A);
+  tq('DS-1445 the first session on a branch takes only its own ref, the running one\'s is left', [readEnded(state).get('session_k3a').usage.input, usageRefs().filter((r) => r.includes('/feat/K-3-w/'))], [11, [k3b]]);
+  // Its ledger line cannot be written: the record stays missing and the ref in place, for the next pass.
+  ended('K-3', 'session_k3b', 'feat/K-3-w', '2026-12-09T11:00:00.000Z');
+  const failed = collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append: () => { throw new Error('disk full'); }, key: A, now: NOW });
+  tq('DS-1445 a ledger line not written leaves the record missing and the ref in place', [readEnded(state).get('session_k3b').usage.input, usageRefs().includes(k3b), failed.some((l) => l.includes('could not be recorded'))], [null, true, true]);
+  collect(A);
+  tq('DS-1445 the second session on the branch is filled from its own ref, not the first\'s', [readEnded(state).get('session_k3b').usage.input, readEnded(state).get('session_k3a').usage.input, usageRefs().includes(k3b)], [22, 11, false]);
+  tq('DS-1445 each session on the branch has one ledger line', readUsageLog(ledger).filter((l) => l.ticket === 'K-3').map((l) => [l.session, l.tokens.input]), [['session_k3a', 11], ['session_k3b', 22]]);
+  // A ref left over in a filled record's span, from a delete that failed, is deleted without reading it.
+  const left = stop('sess-k3a', 'feat/K-3-w', A.installer, 99, '2026-12-09T09:35:00.000Z');
+  collect(A);
+  tq('DS-1445 a leftover ref in a filled record\'s span is deleted, the record unchanged', [usageRefs().includes(left), readEnded(state).get('session_k3a').usage.input, readUsageLog(ledger).filter((l) => l.ticket === 'K-3').length], [false, 11, 2]);
+
+  // The installer key: made once, chmod 600, read back.
+  const kp = usageKeyPath(join(U, 'config'));
+  tq('DS-1445 no key file reads as none', readUsageKey(kp), null);
+  const k = ensureUsageKey(kp);
+  tq('DS-1445 the key is made once and read back', [ensureUsageKey(kp).installer === k.installer, readUsageKey(kp)?.installer === k.installer], [true, true]);
+  tq('DS-1445 the key file is the owner\'s only', (statSync(kp).mode & 0o777).toString(8), '600');
 }
 
 process.exit(fails ? 1 : 0);

@@ -87,6 +87,9 @@ export function apiRefusal(text) {
 // The limit's window by name ("weekly"), null when the type names none.
 const NAMES = { five_hour: '5-hour', seven_day: 'weekly' };
 export const limitWord = (type) => NAMES[type] ?? (type && type !== 'unknown' ? type.replace(/_/g, ' ') : null);
+// The model family a model-scoped limit names, read from its type alone, as the event carries no other
+// field for it: `seven_day_opus` is opus. Null for any other type, `seven_day_overage_included` included.
+export const limitModel = (type) => /^(?:five_hour|seven_day)_([a-z]+)$/.exec(type ?? '')?.[1] ?? null;
 // The limit by name, as the report and desk-q print it: "the weekly usage limit".
 export function limitName(type) {
   const n = limitWord(type);

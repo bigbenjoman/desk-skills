@@ -20,7 +20,7 @@
 # With the machine profile's job-tokens row on, each suite holds one job token from the machine's
 # budget of test-lock-slots x test-cap while it runs, waiting in order for one (desk/bin/job-token.mjs).
 # A suite that fails is run once more: passing then, the run passes and names it under `flaked:`;
-# failing again, the run fails and prints both runs. test_compare_pass.sh is never retried.
+# failing again, the run fails and prints both runs. test_compare_pass*.sh is never retried.
 # Each report gives the suite's user plus system CPU seconds, and a run that finishes appends one line
 # to ~/.desk-autopilot/test-runs.jsonl ($TEST_RUNS_LOG): its date, suites, job count, wall and CPU
 # seconds, the one-minute load average at its start, its scope (full or changed) and why, the worktree
@@ -109,6 +109,21 @@ export TMPDIR="$OUT/tmp"
 # first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
 mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac # bare-mktemp: probe, a template would pick the directory and hide the answer
 rm -rf "$mt"
+# DS-1497: no suite starts a real Windows program on WSL (Docker Desktop's window kept coming forward
+# as the health suite's fake failing docker made desk start the real one). Every suite runs as off WSL
+# (DESK_WSL=0), with DESK_WSL_CONF naming an automount root of the run's own, and with no PATH entry
+# under the real automount root (/etc/wsl.conf's, or TEST_REAL_WSL_CONF's in test_run_env.sh). A
+# Windows tool desk still finds under the real root (wsl-tools.mjs windowsPath) is not started, and the
+# suite fails: it is named in the suite's DESK_WINDOWS_GUARD file (job, below), never retried.
+real_root=$(DESK_WSL_CONF="${TEST_REAL_WSL_CONF:-}" node -e 'import(process.argv[1]).then((m) => console.log(m.automountRoot()))' "$T/../desk/bin/wsl-tools.mjs" 2>/dev/null)
+[ -n "$real_root" ] || real_root=/mnt/
+unset TEST_REAL_WSL_CONF
+kept_path=; old_ifs=$IFS; IFS=:; set -f
+for d in $PATH; do case "${d%/}/" in "$real_root"[A-Za-z]/*) ;; *) kept_path="$kept_path${kept_path:+:}$d" ;; esac; done
+set +f; IFS=$old_ifs
+mkdir -p "$OUT/automount" || exit 1
+printf '[automount]\nroot = %s/automount/\n' "$OUT" >"$OUT/wsl.conf"
+export PATH="$kept_path" DESK_WSL=0 DESK_WSL_CONF="$OUT/wsl.conf" DESK_WINDOWS_GUARD_ROOT="$real_root"
 # Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
 # (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
 # and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its
@@ -176,10 +191,16 @@ strays() { local left p
     echo "FAIL a merge-driver.sh the suite started outlived it: pid $p, $(ps -o args= -p "$p" 2>/dev/null); stopped. Stop it in an EXIT trap (tests/lib/stray_drivers.sh stop_drivers)"
   done >>"$OUT/$1.out"
   stop_drivers "$OUT/tmp.$1" "$OUTR/s.$1"; return 1; }
+# The DS-1497 guard after each run of suite $1: a Windows tool desk found under the real automount root
+# (named in its DESK_WINDOWS_GUARD file) fails the suite, one FAIL line each, with no retry.
+windows() { [ -s "$OUT/$1.windows" ] || return 0
+  sort -u "$OUT/$1.windows" | while IFS= read -r f; do
+    echo "FAIL the suite reached a real Windows program under the automount root $real_root: $f (desk did not start it). Point DESK_WSL_CONF at an automount root of the suite's own (DS-1497)"
+  done >>"$OUT/$1.out"; return 1; }
 # Runs suite $1 into its own output file, then writes "<exit> <seconds> <CPU ms> <runs> <first exit>
 # <last run's CPU ms>" to its done file, last, so a done file means the output is complete. A suite that
 # fails runs once more, its first output kept as $1.out1, so one flake costs a suite's time rather than a
-# CI rerun; test_compare_pass.sh never does, as it is there to find nondeterminism. The suite replaces
+# CI rerun; test_compare_pass*.sh never does, as it is there to find nondeterminism. The suite replaces
 # its subshell (exec), so with -j above 1 the pid this job waits on and passes a TERM to is the suite's
 # own. The CPU is both runs'. With job tokens on, the job takes its suite's token first, owned by the
 # job's own process (the pid of the sh it execs, whose parent it is), and gives it back once the suite
@@ -191,7 +212,7 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     cpu_now "$1"; cpu0=$cpu; fi
   s=$SECONDS
   mkdir -p "$OUTR/s.$1" && ln -sfn "$OUTR/s.$1" "$OUT/tmp.$1"
-  suite() { export TMPDIR="$OUT/tmp.$1"
+  suite() { export TMPDIR="$OUT/tmp.$1" DESK_WINDOWS_GUARD="$OUT/$1.windows"
     case "${kind[$1]}" in
       hook) exec python3 "${file[$1]}" --self-test ;;
       sh) exec "$SH" "${file[$1]}" ;;
@@ -204,7 +225,8 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     else (suite "$1") >"$OUT/$1.out" 2>&1 & c=$!; wait "$c"; rc=$?; c=
     fi
     strays "$1" || break
-    [ $runs -eq 1 ] && [ "${name[$1]}" != test_compare_pass.sh ] || break
+    windows "$1" || break
+    case "${name[$1]}" in test_compare_pass*.sh) break ;; esac; [ $runs -eq 1 ] || break
     why_failed "$OUT/$1.out" "$rc"; [ -n "$why" ] || break
     mv "$OUT/$1.out" "$OUT/$1.out1"; rc1=$rc; cpu_now "$1"; cpu1=$((cpu - cpu0))
   done
