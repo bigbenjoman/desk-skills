@@ -200,6 +200,8 @@ const BENCH_RULES = Object.freeze({
     'on has the GitHub mirror service (mirror/mirror.mjs) keep every configured repo\'s open PRs on disk; off when unset, so the service stays idle and reads nothing'),
   'github-reserve': onOffRule('github-reserve',
     'on keeps 15% of each GitHub rate-limit bucket for writes and your own sessions: below it the mirror reads each repo at most every 5 minutes and defers display-only refreshes; off when unset, so the mirror reads as usual'),
+  'github-mirror-repo-points': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of GraphQL points an hour, 1 or more',
+    why: 'GraphQL points an hour the GitHub mirror may spend on one repo before it snapshots that repo at most every 10 minutes; a quarter of the hourly limit of the bucket the repo reads from (1,350 of an App installation\'s 5,400) when unset' },
   'github-budget-hold': onOffRule('github-budget-hold',
     'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),

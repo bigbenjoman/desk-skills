@@ -7,7 +7,8 @@
 //   node run-by.mjs offer     /desk-setup §3b: on macOS, or Linux where systemctl --user answers,
 //                             {ask: true, recommended, options}; elsewhere {ask: false, value:
 //                             'session', line}, the value to record and why
-//   node run-by.mjs ensure    the supervisor installed and loaded for this repo, installing it if not:
+//   node run-by.mjs ensure    the supervisor installed and loaded for this repo, installing it if not,
+//                             and rewriting a loaded one whose PATH names a release folder (`rewritten`):
 //                             {ok, installed, error, retry, mirror}, `mirror` the install of the
 //                             computer's one GitHub mirror service once the supervisor is ok
 //                             (DESK_MIRROR_MJS stands in for its script). Exit 0 when ok, 11 otherwise
@@ -19,11 +20,12 @@
 // The supervisor runner, its status reader and turnOn are desk-q's too (`desk-q <repo> supervisor`).
 // DESK_SUPERVISOR_MJS and DESK_PLATFORM stand in for the script and the platform in tests.
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { runOnce } from './build-memo.mjs';
+import { plistPath, readPlist, readUnit, unitPath } from './installed.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const supervisorMjs = () => process.env.DESK_SUPERVISOR_MJS || join(HERE, 'supervisor.mjs');
@@ -127,9 +129,27 @@ export function ensure() {
   const r = ensureSupervisor();
   return r.ok ? { ...r, mirror: mirrorInstall() } : r;
 }
+// The repo's agent as its service or plist holds it ({cwd, env, every}) where its PATH names a release
+// folder (E.namesRelease), which a reinstall renames or prunes; else null.
+export function staleAgent(slug = null) {
+  let p;
+  try {
+    const s = slug ?? E.repoSlug();
+    p = backend() === 'systemd' ? readUnit(readFileSync(unitPath(s, 'service'), 'utf8')) : readPlist(readFileSync(plistPath(s), 'utf8'));
+  } catch { return null; }
+  return E.namesRelease(p.env.PATH) ? p : null;
+}
 function ensureSupervisor() {
   const was = supervisorState();
-  if (was.state === 'loaded') return { ok: true, installed: false, error: null, retry: null };
+  if (was.state === 'loaded') {
+    // A loaded agent whose PATH names a release folder is rewritten with its PATH through ~/.claude/desk/bin.
+    const stale = staleAgent();
+    if (!stale) return { ok: true, installed: false, error: null, retry: null };
+    const r = supervisorRun('install', ['--reload', ...(/^\d+$/.test(was.every ?? '') ? ['--interval', was.every] : [])],
+      { cwd: stale.cwd || undefined, env: { ...process.env, ...stale.env, PATH: E.stablePath(stale.env.PATH) } });
+    return r.code === 0 ? { ok: true, installed: false, rewritten: true, error: null, retry: null }
+      : { ok: true, installed: false, rewritten: false, error: `its PATH names a release folder, and rewriting it failed: ${r.err}`, retry: retryIn() };
+  }
   const i = turnOn(was);
   if (i.code !== 0) return { ok: false, installed: false, error: i.err, retry: retryIn() };
   if (supervisorState().state !== 'loaded') return { ok: false, installed: false, error: `installed, but ${backend()} has not loaded it: ${i.out.join(' ')}`, retry: retryIn() };
