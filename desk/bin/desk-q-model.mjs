@@ -6864,8 +6864,11 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
       return { name: b.name, pass: b.passLine?.running ?? null, older,
         shown: all.filter((x) => of(x) === b && ((runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))) || stoppedSince(x))).length };
     }),
+    // `finished`: the running tickets whose worker said it finished, which the screens show finishing
+    // (holdContext `finished`) and count no worker for.
     batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null,
-      fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)) })),
+      fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)),
+      finished: new Set(Object.values(b.q.tickets ?? {}).filter((t) => t?.state === 'running' && rowStage(b.stateDir, t, null).done === true).map((t) => t.key)) })),
     ready: all.filter((x) => groupOf(x.k) === 'ready').map((x) => ({ key: x.t.key, wait: startWait(of(x), x.t), heldBy: of(x).passLine?.held_by ?? null })),
     finishing: all.filter((x) => x.k === 'finishing').map((x) => ({ key: x.t.key, fix: x.t.fix ?? null })),
     // Each PR in conflict with no conflict try left and none in flight, by the pass's own test
