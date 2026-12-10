@@ -93,6 +93,23 @@ wait limit (hours)" (unset 6, `0` never) the sweep stops waiting for the tickets
 starts at its next free slot, and the pass says so once, naming them and the hours waited. The stall
 sentinel's release does not cut that wait short. A ticket it blocks still lends it its priority.
 
+**Desk's own fixes, then PRs that only need finishing, go first.** In desk's own repo
+(`bigbenjoman/desk-skills`), a ticket whose Jira components (the triage record's `components`) name
+release, merge-driver or health, or a P0 or P1 whose summary names the release or merge path, starts
+ahead of every other ready ticket in the repo, an expedited one included: the repo's slots shared among
+its batches go first to a batch with one ready. Next, ahead of every resume, handoff and new start, an
+expedited one or a start fronted for a free slot included, comes a ticket whose own open PR waits on a
+fix try (a conflict, checks or review fix): its work is out and needs only finishing. An expedited
+ticket's extra slot stays its own. Each of
+those two kinds starts highest §4 Priority first, whatever "Queue order: priority" says, and a ticket in
+neither never holds one in them by priority. Among those of one kind at one priority, an expedited
+ticket, a fronted start held for a slot, then a resume or handoff still go ahead of a new start, so a
+killed fix try waiting to resume is checked against its PR before a fix try not yet started takes the
+slot. The re-sort lays them first too, and desk-q marks them
+`unblocks desk` or `finishes its PR`. A ticket whose PR has been in conflict or failing checks for 2
+hours while its fix try waits to start, or to carry on after its worker stopped, is named on desk-q's
+home tab with that wait.
+
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
 first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited
@@ -107,6 +124,18 @@ behind the expedited ones. One intake or a push hands to the digest instead, or 
 parks on a step that is the person's, is pushed at once rather than left for the next check-in (*The
 check-in digest*). Unset or
 `none`, nothing is expedited.
+
+**A red base's repair goes before everything.** The merge driver merges nothing into a red base until
+its repair lands, so the pass admits the repair expedited whatever §3b "Expedite label" says, laid
+ahead of every other ticket, the expedited and the placed ones included. The re-sort never moves it,
+and the pass starts it first. With no slot left by the batch's own number, the §3b cap, the machine's
+or the repo's budgets, a higher Batch priority's claim or the person-use floor, it takes one slot
+above them all, its own alone; a cloud-able one goes to the cloud while a session is free and takes
+that local slot when none is. The maintenance window, the memory gate, the usage pace and any other
+hold on every spawn still hold it. While it waits to start, the pass keeps why on the batch's red
+record (`base_red.repair_wait`); once it has waited past the pass interval, desk-q draws a red line
+and needs-you lists an item at the top, each naming the repair, how long the base has been red and
+why it has not started.
 
 ### Dependencies from Jira links
 
