@@ -48,6 +48,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as Q from './bench-quota.mjs';
 import { PROBE_ARGS, probeEnv, usageDir } from './usage-probe.mjs';
+import { weightsPath } from './usage-files.mjs';
 import { claudeLogins, loginKey, readRegistry, workerLoginDir } from './claude-logins.mjs';
 import { defaultLogin, loginEnv } from './logins.mjs';
 import { otherQueues } from './borrow.mjs';
@@ -219,7 +220,7 @@ export function fitWeights(chunks) {
   return { models, se, loose, per_chunk: round(ls.x.at(-1)), rms: round(Math.sqrt(ls.rss / y.length), 3), chunks: chunks.length };
 }
 
-export const weightsPath = (dir = usageDir()) => join(dir, 'quota-weights.json');
+export { weightsPath };
 
 // Writes one login's fit into the weights file, keeping every other login's.
 export function writeWeights({ path = weightsPath(), login, run, fit, at = new Date() }) {
