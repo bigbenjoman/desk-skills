@@ -493,6 +493,14 @@ rm -f "$SD/update-count-1940"; touch "$SD/format-sync-1940-$SHA940B" "$SD/update
 q set T-940 "stuck={\"why\":\"still behind main after a try at f940b0000 that did not move it\",\"pr\":1940,\"head\":\"$SHA940B\"}"; fmloop
 check "DS-1503: a PR whose sync try is stuck at its head gives up its turn, and the next PR in order takes it" \
   'echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (the sync try asked at its head will not move it" && echo "$out" | grep -qF "#1941 BEHIND; update already requested at f94100000"'
+# A base's light loop reads the standing batch's queue, whose PRs merge into another base.
+SHA943=f943000000000000000000000000000000000000
+jq --arg a "$SHA943" '. + { "1943": { head: "fix/stray-943", base: "feat/z", sha: $a, state: "open", draft: false, mergeState: "BEHIND", checks: [["test", "SUCCESS", 9090]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mkdir -p "$T/state/merge-driver.lock.d"; echo $$ > "$T/state/merge-driver.lock.d/pid"
+: > "$T/gh.log"; out=$(DESK_CONFIG="$T/config-format.md" MERGE_DRIVER_SWEEP=$$ MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --base feat/z 2>&1)
+rm -rf "$T/state/merge-driver.lock.d"
+check "DS-1555: a PR that takes the turn in another base's light loop leaves the batch's own sync try next" \
+  '[ "$(ups 1943)" = 1 ] && echo "$out" | grep -qF "#1943 BEHIND -> gh pr update-branch" && [ "$(qf T-941 .base_sync.next)" = true ]'
 
 # DS-1503 AC2, fix try 5: §4 Format unset, but §4 Codegen set and a check mapped to codegen under §4
 # "Checks a format or codegen run fixes": the base merge has a fix to run, so the sync try route too.

@@ -1120,10 +1120,11 @@ recheck_mark(){
 
 # sync_turns: once a loop has settled which PR is next in order, each ticket's `base_sync` says whether it
 # is that PR's: an ask made before its PR came next is marked, and one whose PR lost the turn is unmarked.
-# A loop where no PR took the turn changes none.
+# A loop where no PR took the turn changes none, nor does a base's light loop (--base): the queue is the
+# standing batch's, whose PRs merge into another base.
 sync_turns(){
   local k next
-  [ -n "$NEXT_PR" ] && [ -f "$DESK_QUEUE" ] || return 0
+  [ -z "$BASE_ONLY" ] && [ -n "$NEXT_PR" ] && [ -f "$DESK_QUEUE" ] || return 0
   while IFS="$TAB" read -r k next; do
     [ -n "$k" ] || continue
     node "$Q" set "$k" "base_sync.next=$next" >/dev/null 2>&1 </dev/null || log "could not record on $k whether its sync try is the next in order's"
