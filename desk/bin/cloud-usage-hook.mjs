@@ -110,7 +110,8 @@ export function transcriptFiles(path, session = null) {
 }
 // Every request in `files` counted once by its request id, a repeat keeping its largest output, as
 // cache-report.mjs requestOf reads them; a synthetic message is no request.
-//   -> { tokens: { input, output, cache_read, cache_write }, models: { <id>: tokens }, model, requests, subagents, started_at, ended_at }
+//   -> { tokens: { input, output, cache_read, cache_write }, models: { <id>: tokens }, model_tokens: { <id>: { input,
+//        output, cache_read, cache_write } }, model, requests, subagents, started_at, ended_at }
 export function totalUsage(files) {
   const seen = new Map();
   let first = null;
@@ -130,13 +131,17 @@ export function totalUsage(files) {
   }
   const tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   const models = {};
+  const modelTokens = {};
   for (const r of seen.values()) {
     for (const k of Object.keys(tokens)) tokens[k] += r[k];
-    if (r.model) models[r.model] = (models[r.model] ?? 0) + r.input + r.output + r.cache_read + r.cache_write;
+    if (!r.model) continue;
+    models[r.model] = (models[r.model] ?? 0) + r.input + r.output + r.cache_read + r.cache_write;
+    const m = (modelTokens[r.model] ??= { input: 0, output: 0, cache_read: 0, cache_write: 0 });
+    for (const k of Object.keys(m)) m[k] += r[k];
   }
   const model = Object.entries(models).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))[0]?.[0] ?? null;
   const iso = (ms) => (ms == null ? null : new Date(ms).toISOString());
-  return { tokens, models, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
+  return { tokens, models, model_tokens: modelTokens, model, requests: seen.size, subagents: files.length - 1, started_at: iso(first), ended_at: iso(last) };
 }
 
 // ---- the hook --------------------------------------------------------------------------------------

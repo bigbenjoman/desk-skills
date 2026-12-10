@@ -49,6 +49,26 @@ finding, and none at all when the finders return `NO FINDINGS`, which is the com
 there: a review nobody runs because it takes ten minutes catches nothing. §3b Subagents that may run
 without asking (`desk-env get subagents-without-asking`) still applies.
 
+**In an autopilot worker, the `rereview-seats` lever narrows the routed panel.** Once the roles
+above are routed, run
+
+```bash
+desk-env seats --round <n> --panel <role,role,…> --key <full reviewed SHA> [--open <role,…>] [--gaps <n>] [--lines <n> --files <n>]
+```
+
+`--panel` is every routed role, requirements, simplicity and codex included. From round 2, `--open`
+names each seat with an earlier finding still open at this head (carried forward under the round
+rules) and `--gaps` counts the requirement gaps still open; on round 1, `--lines` and `--files` are
+the diff's size, the insertions plus deletions and the files changed that `git diff --shortstat`
+prints over the round's diff command. It prints four lines: `arm:` the ticket's arm, `run:` the
+seats to dispatch, `shadow:` the dropped seats that run anyway this round, in shadow, and `skip:`
+the dropped seats that do not run. On `config`, the arm outside a trial, `run:` is the whole panel.
+Dispatch `run:` and `shadow:` together (Phase 3); a skipped seat is not in the results file. Each
+shadow seat is `"status": "shadow"`: its findings are refuted (Phase 4) and recorded, never counted
+and never reported or posted (Phase 6). The header lists the seats that ran, and adds `· shadow:
+<roles>` when any ran in shadow. A command that fails or is refused runs the whole panel, and the
+header says `seats: whole panel (<the error, one line>)`.
+
 **Domain experts** are why the fleet is not fixed. §4 Review domain experts is one span per rule,
 `` `<glob>: <skill>` ``, e.g. `` `apps/api/trading/**: energy-trader` ``. A matching change gets a
 finder whose first instruction is to invoke that skill with the Skill tool (where the tool lacks it,

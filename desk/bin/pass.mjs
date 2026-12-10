@@ -781,6 +781,10 @@ import {
 } from './pass/liveness.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
+  mergeStalls,
+  stallFinding,
+} from './pass/merge-stall.mjs';
+import {
   decideClaimRelease,
   decideClears,
   decideDateHolds,
@@ -1085,7 +1089,10 @@ import {
   recordMode,
   restoreQueue,
 } from './queue-ledger.mjs';
-import { blockersOf } from './queue-states.mjs';
+import {
+  blockersOf,
+  isBaseRedRepair,
+} from './queue-states.mjs';
 import {
   archivedOf,
   everyTicket,
@@ -1309,7 +1316,10 @@ import {
   probeShared,
   usageDir,
 } from './usage-probe.mjs';
-import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
+import {
+  reclaimBeforeHold,
+  reclaimTick,
+} from './vmmem-reclaim.mjs';
 import {
   DEAD_ROOTS_ROW,
   buildGraph,
@@ -2749,6 +2759,14 @@ const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
   'open-pr': (a) => openPr(a.branch) ?? '',
+  // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
+  // decideAdvance keeps only those naming it first of its family (namedFirst).
+  'open-pr-naming': (a) => {
+    try {
+      return openPrList().prs.filter((p) => prNames(a.key)(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))
+        .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName }));
+    } catch { return []; }
+  },
   note: (a) => { notes.push(a.line); },
   finding: (a) => {
     const { entries, unreadable } = workerFindings([a.raw], { ticket: a.key, source: a.source ?? 'worker' });
@@ -5238,9 +5256,18 @@ const TMPFS = (() => {
 report.recovered.push(...TMPFS.lines);
 // VMMEM-HIGH with the machine profile's WSL reclaim on (vmmem-reclaim.mjs): one reclaim first (none on
 // a dry run), then vmmem read again, and the signal holds only while the VM is still over its line.
-// With the reclaim off, or off WSL, it holds as before.
+// With the reclaim off, or off WSL, it holds as before. With no VMMEM-HIGH held, the pass checks the
+// gap and reclaims when it is due (reclaimTick, none on a dry run), so a batch a session runs gets the
+// reclaim without its `desk-env mem watch` too.
 const VMMEM = (() => {
-  if (!HARM_HELD.some((h) => h.signal === 'VMMEM-HIGH') || !E.wslOrNot()) return { lines: [], over: true };
+  if (!E.wslOrNot()) return { lines: [], over: true };
+  if (!HARM_HELD.some((h) => h.signal === 'VMMEM-HIGH')) {
+    if (DRY) return { lines: [], over: true };
+    try {
+      const line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'pass' });
+      return { lines: line ? [line] : [], over: true };
+    } catch (e) { return { lines: [`VMMEM-RECLAIM: failed (pass): ${String(e?.message ?? e).split('\n')[0]}`], over: true }; }
+  }
   try {
     return reclaimBeforeHold({ settings: E.reclaimSettings(), vmmemShare: E.harmThresholds().vmmemShare, read: E.vmmemNow, file: E.reclaimLogFile(), dry: DRY });
   } catch (e) { return { lines: [`VMMEM-RECLAIM: failed before VMMEM-HIGH holds spawns (${String(e?.message ?? e).split('\n')[0]}), so its hold stands`], over: true }; }
@@ -5820,7 +5847,8 @@ const archiveWaitOf = (t) => (cloudFixOf(t) === 'send' ? null : cloudArchiveWait
 const archiveHereOf = (t) => !!archiveWaitOf(t) && archiveRunsHere(t, { now: PASS_AT, cloudFix: cloudFixOf(t), personUse: PERSON.on });
 const archiveHeld = (t) => !!archiveWaitOf(t) && !archiveHereOf(t);
 const spawnableCloud = spawnable.filter((t) => cloudStartable(t) && !archiveWaitOf(t));
-const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveHeld(t) && (!cloudStartable(t) || LOCAL_SPARE || archiveHereOf(t)));
+// A red base's repair may take a local slot whatever the cloud has (pass/spawn-loop.mjs decideSpawn).
+const spawnableLocal = spawnable.filter((t) => cloudFixOf(t) !== 'send' && !archiveHeld(t) && (!cloudStartable(t) || LOCAL_SPARE || archiveHereOf(t) || isBaseRedRepair(t)));
 // §3b "Cloud sessions at once" (read here, counted below): with this batch's own cloud sessions alone
 // the cloud cannot take every cloud-able ticket, so the rest want local room counted, and the lock that
 // borrowing and a sibling batch's shared cap count it under (cloudOverflow).
@@ -5951,9 +5979,10 @@ const cloudOverflow = LOCAL_SPARE || PERSON.on ? 0 : Math.max(0, spawnableCloud.
 // usage pace holds (`paced`; a fix try it lets start does so within the worker count): it may take one
 // slot above the batch's own number (pass/eligibility.mjs shareOf), and the report says whether it did
 // or what held it.
+// A red base's repair is one too, ahead of the rest, and with no slot left it takes one above every count.
 const EXPEDITE = (() => {
-  const r = eligible.find((t) => t.expedited && (spawnableLocal.includes(t) || !spawnable.includes(t)));
-  return r ? { key: r.key, paced: !!PACED || !spawnable.includes(r) } : null;
+  const r = eligible.find((t) => (t.expedited || isBaseRedRepair(t)) && (spawnableLocal.includes(t) || !spawnable.includes(t)));
+  return r ? { key: r.key, paced: !!PACED || !spawnable.includes(r), ...(isBaseRedRepair(r) ? { repair: true } : {}) } : null;
 })();
 const SLOTS_SNAP = {
   expedite: EXPEDITE,
@@ -6473,7 +6502,7 @@ const triageBrief = (t) => {
 // holds one of the batch's own number; the machine and repo budgets have counted it already. In a batch
 // of 1 it holds the batch's one worker, from the pass that starts it, and no ticket borrows a way round
 // that.
-const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: plainTicketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null, plainSlots });
+const { workers: ticketWorkers, plan: ticketPlan, slots: ticketSlots, plain: plainTicketSlots } = ticketSlotsOf(SLOTS_SNAP, slots, { baseFixLive, baseFixOn: baseFix != null, plainSlots, repair: !!EXPEDITE_SLOT?.repair });
 // The person-use floor (PERSON_ROOM, above) caps the ticket slots too, but not a resume's or a handoff's,
 // nor a fronted start's that takes a pending one's slot in its place (shared.mjs frontSlotLedger).
 // The slots a blind audit or a shadow review may take this pass, counted with `attempts` (reviewRoom): the
@@ -6501,10 +6530,15 @@ const FRONT_SLOTS = frontSlotLedger({ slotless: (x) => cloudFixOf(x) === 'send' 
 const EXTRA_SLOT = Math.max(0, ticketSlots - plainTicketSlots);
 let EXPEDITE_TOOK = false;
 let EXPEDITE_WHY = null;
+// The slots the base sync's fix try took before the spawn loop (set where it starts).
+let BASE_TOOK = 0;
 // The ticket slots `t` may take (ticketsFor), and the new-ticket slots under the person-use floor and a
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
-const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0);
-const localFor = (t) => Math.min(ticketsFor(t), localSlots);
+// A red base's repair also gets back any slot a base worker started before the loop took from it.
+const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0)
+  + (isBaseRedRepair(t) ? BASE_TOOK : 0);
+// A red base's repair is held by neither the person-use floor nor a shadow review's kept slot.
+const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : Math.min(ticketsFor(t), localSlots));
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
 // pass freed an own slot instead).
@@ -6787,11 +6821,14 @@ if (ENV_HOLD) {
   }
 }
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
+const attemptsBeforeBase = attempts;
 if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
 if (baseFixResume && !envStop) await resumeBaseFix(CTX, baseFixResume);
+// The slots those took, which a red base's repair is given back (ticketsFor).
+BASE_TOOK = attempts - attemptsBeforeBase;
 
 // Why a ticket's worktree must not get a worker now, or null. A worktree another process works in (a
 // session fixing the branch by hand) would have the worker reset or push over its work, and the pass
@@ -7291,7 +7328,7 @@ for (const x of Object.values(fresh.tickets)) if (x.priority_holds) setHolds(x, 
 const weighed = new Set();
 const priorityHeldBy = (t, ahead) => {
   // An expedited ticket (config §3b Expedite label) starts ahead of every other candidate: no priority holds it.
-  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || t.expedited || stallReleased(t.key)) return null;
+  if (PRIORITY.mode === 'off' || !unstarted(t) || FRONT_SLOTS.priorityExempt(t) || t.expedited || isBaseRedRepair(t) || stallReleased(t.key)) return null;
   const mine = firstFor[t.key];
   const waiting = Object.values(fresh.tickets).filter((x) => unstarted(x) && !startedNow.has(x.key) && !(mine && heldBehind(x, mine))).map((x) => x.key);
   // The slot it would take, as decideSpawn places it: a cloud-able ticket with the cloud full may still
@@ -7308,6 +7345,8 @@ const priorityHeldBy = (t, ahead) => {
 };
 // Set where the soft deadline stopped the loop below, which the why-idle line names as its reason.
 let softStop = false;
+// What held each red base's repair the loop read and did not start (REPAIR_WAIT, below).
+const REPAIR_HELD = new Map();
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Past the soft deadline no further ticket is started: each start can take a minute and more (its
   // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
@@ -7341,6 +7380,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     if (attempts > attemptsBefore) EXPEDITE_TOOK = true;
     else EXPEDITE_WHY = frontHeldWhy(verdict);
   }
+  if (isBaseRedRepair(t) && verdict?.type !== 'start') REPAIR_HELD.set(t.key, frontHeldWhy(verdict));
   if (verdict?.type === 'skip' && verdict.stop) break;
   FRONT_SLOTS.verdict(t, verdict);
   // Its slots full: a later ticket that starts in a cloud session may still start, on its own limit.
@@ -7541,6 +7581,21 @@ for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
   if (said?.cause) sayWait(said.cause, said.line);
   else if (said) report.advanced.push(said.line);
 }
+// The live red's repair still waiting to start after the loop, and why: { key, since, why, every_ms },
+// kept on the batch's red record (pass/base-gate.mjs), where desk-q and needs-you draw a red line for it
+// once it has waited past the pass interval. since is when it was admitted or last requeued.
+const REPAIR_WAIT = (() => {
+  if (!BASE_RED) return null;
+  const t = Object.values(fresh.tickets).find((x) => isBaseRedRepair(x) && ['queued', 'triaged'].includes(x.state) && !runningKeys.has(x.key));
+  if (!t) return null;
+  const why = REPAIR_HELD.get(t.key)
+    ?? (softStop && spawnable.includes(t) ? 'the pass ran out of time before it reached it' : null)
+    ?? (t.state === 'queued' ? 'it is queued, not yet admitted' : null)
+    ?? ((t.open_questions ?? 0) > 0 ? `it has ${t.open_questions} open question(s)` : null)
+    ?? (spawnable.includes(t) ? null : held ?? (PACED ? PACE_HELD : null))
+    ?? 'the spawn loop did not say why';
+  return { key: t.key, since: t.requeued_at ?? t.added_at ?? PASS_AT, why, every_ms: (Number(installedInterval(E.repoSlug())) || DEFAULT_PASS_INTERVAL_S) * 1000 };
+})();
 for (const x of Object.values(fresh.tickets)) if (x.priority_holds && !weighed.has(x.key)) setHolds(x, releasedHolds(x.priority_holds));
 // The pending handoffs the loop left for want of a slot, by key, each with what holds the slots: the
 // batch's own workers, and where they leave some of its number free, the cap that bound the pass's
@@ -9910,6 +9965,7 @@ let capDropFailed = false;
       liveRepair: !!BASE_RED && baseRedLive(),
       capAsks: capAsksOf(),
       repairWait: BASE_RED && baseRedRepair?.needs ? `${BASE_RED.branch}: RED BASE REPAIR — ${baseRedRepair.off ?? baseRedRepair.line ?? `repair ticket ${baseRedRepair.key} is ${baseRedRepair.state}`}` : null,
+      repairStart: REPAIR_WAIT,
       at: PASS_AT, dry: DRY,
     }),
     decide: decideBaseRed,
@@ -10160,6 +10216,50 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
   const reported = (() => { try { return readQueue(QUEUE_FILE).pass?.merge_gaps ?? []; } catch { return []; } })();
   const l = mergeGapLine(Object.values(qEnd.tickets), Array.isArray(reported) ? reported : []);
   if (l) lines.push(l);
+}
+// A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
+// desk finding, naming what the driver last said of it, and the driver is woken to look again.
+if (!DRY) {
+  const seenFile = join(DRIVER_DIR, 'ready-seen.json');
+  let seen = {};
+  try { seen = JSON.parse(readFileSync(seenFile, 'utf8')) ?? {}; } catch { seen = {}; }
+  let log = [];
+  // The rotated copy first (merge-driver.sh rotate_log), so a hold logged just before a rotation counts.
+  for (const f of ['merge-driver.log.1', 'merge-driver.log']) {
+    try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
+  }
+  log = log.slice(-20000);
+  // The driver's last open-PR list, with each PR's state (merge-driver.sh LIST_RAW).
+  let prs = [];
+  try { prs = JSON.parse(readFileSync(join(DRIVER_DIR, 'open-prs.loop.json'), 'utf8')); } catch { prs = []; }
+  // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
+  // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
+  // no driver keeps a record here.
+  let said = null;
+  try {
+    for (const d of readdirSync(DRIVER_DIR).filter((n) => n.startsWith('said.'))) {
+      said ??= {};
+      for (const f of readdirSync(join(DRIVER_DIR, d)).filter((n) => /^[0-9]+$/.test(n))) {
+        const p = join(DRIVER_DIR, d, f);
+        const at = statSync(p).mtimeMs;
+        if (!(said[f]?.at >= at)) said[f] = { at, lines: readFileSync(p, 'utf8').split('\n').slice(1).filter(Boolean) };
+      }
+    }
+  } catch { /* what was read stands */ }
+  let r = { seen, stalls: [] };
+  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
+  catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
+  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
+  for (const x of r.stalls) {
+    const mins = Math.floor((Date.now() - x.since) / 60000);
+    let logged;
+    try {
+      const fresh = addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE);
+      logged = fresh.length ? 'logged as a serious desk finding' : 'logged as a desk finding already';
+    } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
+    E.wakeMergeDriver(STATE);
+    lines.push(`merge stall: PR #${x.pr} (${x.key}) clean and green for ${mins} minutes with no merge and no hold from the merge driver (${logged}); the driver last logged: ${x.last ?? 'nothing'}; woke it to look again`);
+  }
 }
 
 // ---- ledger difference ---------------------------------------------------------

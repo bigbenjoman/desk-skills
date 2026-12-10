@@ -38,7 +38,7 @@ import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
-import { blockersOf } from './queue-states.mjs';
+import { blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { addAsk } from './asks.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
@@ -1050,8 +1050,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   };
   // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
   // toExpedited), and the pass may start it in one slot above the batch's own number (pass/eligibility.mjs).
+  // A red base's repair goes ahead even of those, label or not.
   const label = expediteLabel(configValue('expedite-label'));
-  const expedite = label && stepLabel(r.labels, [label]) ? `; ${toExpedited(q, key)}` : '';
+  const expedite = isBaseRedRepair(q.tickets[key]) || (label && stepLabel(r.labels, [label])) ? `; ${toExpedited(q, key)}` : '';
   const merges = mergeAfter.length ? `; merges only once ${mergeAfter.join(', ')} ${mergeAfter.length === 1 ? 'is' : 'are'} Done` : '';
   // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
