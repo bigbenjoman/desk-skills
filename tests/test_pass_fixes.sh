@@ -479,15 +479,19 @@ check "#1327 and the pass says why" 'echo "$out" | grep -qF "fix tries: PR #813 
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
 check "#1330 a pass at the same head, its update made, waits for the new head: no second update and no fix try" \
   '! grep -q "^pr update-branch" "$T/gh-calls" && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && echo "$out" | grep -qF "fix tries: PR #813 (FB-4) is out of draft: its branch was updated from main at" && echo "$out" | grep -qF "it waits for the run at its new head, with no re-run and no fix try"'
-# DS-1206: once a held check passes on the base, the pass releases the hold and sends a fix try at the
-# same head, even where §3 pr-update-branch is yes: no branch update.
+# DS-1206: once a held check passes on the base, the pass releases the hold. DS-1514 AC2: where §3
+# pr-update-branch is yes, the PR is then updated from the repaired base, with no fix try; where it is
+# not, the fix try at the same head goes as before, its worker told to merge the repaired base first.
 q set FB-4 base_refresh=null "base_red=$held4"; runs "$MB4" Lint '[{"status":"completed","conclusion":"success"}]'
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-fu.md" node "$B/pass.mjs" 2>&1)
-check "DS-614 AC2 once the job passes on the base, the hold clears and a fix try proceeds as today" \
-  '[ "$(field FB-4 state)" = "\"triaged\"" ] && [ "$(field FB-4 fix.what)" = "\"red: Lint\"" ] && [ "$(field FB-4 fix.class)" = "\"application defect\"" ] && [ "$(field FB-4 base_red | jq -c "[.checks, .cleared]")" = "[[],[\"Lint\"]]" ]'
-check "DS-1206 AC1 the try is at the same head, with no branch update, and the hold no longer holds the PR" \
-  '! grep -q "^pr update-branch 813 " "$T/gh-calls" && [ "$(field FB-4 fix.head)" = "\"$H4\"" ] && [ "$(field FB-4 base_red.held)" = false ]'
+check "DS-1514 AC2 once a held job passes on the base, the hold is released and the PR's branch is updated from the base, with no fix try" \
+  '[ "$(grep -c "^pr update-branch 813 --repo acme/widgets$" "$T/gh-calls")" = 1 ] && [ "$(field FB-4 fix)" = null ] && [ "$(field FB-4 fix_tries)" = null ] && [ "$(field FB-4 base_red | jq -c "[.checks, .cleared, .held]")" = "[[],[\"Lint\"],false]" ]'
 check "DS-1206 AC1 and the pass says it released the hold" 'echo "$out" | grep -qF "base red: released PR #813 (FB-4) from its hold on \"Lint\", which has passed on its base since"'
+q set FB-4 base_refresh=null "base_red=$held4"
+: > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-614 AC2 with no branch update allowed, the hold clears and a fix try proceeds at the same head" \
+  '[ "$(field FB-4 state)" = "\"triaged\"" ] && [ "$(field FB-4 fix.what)" = "\"red: Lint\"" ] && [ "$(field FB-4 fix.class)" = "\"application defect\"" ] && [ "$(field FB-4 fix.head)" = "\"$H4\"" ] && ! grep -q "^pr update-branch 813 " "$T/gh-calls" && [ "$(field FB-4 base_red | jq -c "[.checks, .cleared]")" = "[[],[\"Lint\"]]" ]'
+check "DS-1514 AC2 and its worker is told to merge the repaired base first" '[ "$(field FB-4 fix.base_repaired | jq -c .)" = "[\"Lint\"]" ]'
 H9=8888888888888888888888888888888888888888; TIP9=9999999999999999999999999999999999999999
 stands "$H9" "$TIP9" "$MB"
 q add FB-9; q set FB-9 state=done lane=A branch=fix/FB-9 result.pr=819; fx 819 "$H9" CONFLICTING tests:SUCCESS

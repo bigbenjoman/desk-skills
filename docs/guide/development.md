@@ -24,7 +24,10 @@ still runs it before merge. `related.sh` decides its suites, then takes a test s
 holders: while it waits the wrapper says who holds them, and after `DESK_RELATED_WAIT` seconds (an
 hour by default) it exits 75 having run nothing. A run already inside a slot takes no second one.
 A run whose suites' seconds in `tests/suite_durations.json` total 300 or less asks as a small run; a
-suite with no record, or every suite, makes it large. Where the machine profile's `light-express-lane`
+suite with no record, or every suite, makes it large. With config §4 Large related runs at `ci`
+(`local` when unset), a large run takes the always-run and changed suites, then those claiming a
+changed file directly, then the rest, shortest first in each group, up to 600 recorded seconds (a
+suite with no record counts as 30), and names the others as left for CI. Where the machine profile's `light-express-lane`
 row is `on` (`desk-env machine set light-express-lane=on`; off when unset), a small run that finds
 every light slot it may take held starts at once in the light lock's express lane, one slot of its own
 outside `light-lock-max` (`desk-light.lock.express`), whatever the slot lease kind; its lease log grant

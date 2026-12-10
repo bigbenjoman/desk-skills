@@ -198,7 +198,7 @@ export function overviewSlice(view) {
   return {
     ...head(view, 'overview'),
     status: view.panels.status, line: view.line, verdict: verdictOf(view), cost: view.panels.cost,
-    trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null },
+    trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null, measured: trends.measured ?? null },
     tiles: Object.fromEntries(Object.entries(metrics).map(([k, m]) => [k, tileOf(m)])),
     chart: metrics.cost ? { metric: 'cost', ...overviewChart(view, metrics.cost) } : null,
     change_log: { ...panelHead(log), total: (log.entries ?? []).length, entries: [...(log.entries ?? [])].reverse().slice(0, LAST_CHANGES).map(changeEntry) },

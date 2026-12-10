@@ -148,7 +148,13 @@
 //                                             value (a list row: one span per value), and the row's
 //                                             template subsection or section where the config lacks it; prints
 //                                             ADDED, and a §3 row's perm read back
-//   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
+//   node desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]
+//                                             change one row's value (a list row: one span per value), or add
+//                                             it from the template where the config lacks it, keeping the
+//                                             previous file as config.md.bak; a value the row's form refuses
+//                                             exits 4 naming the form, and nothing is written. Prints SET
+//                                             with the value read back from the file, or UNCHANGED
+//   node desk-env.mjs machine detect        print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
 //                                             write ~/.config/desk/machine.md (only after the user confirms),
@@ -277,7 +283,7 @@ import { benchedModels } from './usage-files.mjs';
 import { PERMISSION_KEYS, CONFIG_ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS } from './config-schema.mjs';
 import {
   DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
-  addTemplateRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
+  addTemplateRow, setConfigRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
   binDir, branchProblem, checkIds, checkSections, commandPrefix, concurrencyLimits, configDrift, configPathHint, configPathOrNull,
   configRepoRoot, configRows, configValue, configValues, configuredRepos, costsPath, credsDir, currentRepo, defaultBranch, deskConfigRoot,
   driftLines, driftValues, fallbackAt, finderModel, forcedIn, forcedLine, getJson, ghRepoSettings, git, gitAuthor, githubGrantDrift,
@@ -871,6 +877,14 @@ try {
       const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos.slice(2), note });
       console.log(`ADDED §${r.section} ${r.label}: ${r.line}`);
       if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
+      break;
+    }
+    case 'row': {
+      if (args[0] !== 'set' || args.length < 3) throw new Error('usage: desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]');
+      const r = setConfigRow({ config: configPathOrNull(), row: args[1], value: args.slice(2) });
+      const spans = (xs) => (xs ? xs.map((x) => `\`${x}\``).join(' ') : '(no row)');
+      if (r.unchanged) { console.log(`UNCHANGED §${r.section} ${r.label}: already ${spans(r.now)}. Nothing written.`); break; }
+      console.log(`SET §${r.section} ${r.label}: ${spans(r.was)} -> ${spans(r.now)} (previous copy: ${r.backup})`);
       break;
     }
     case 'port-in-use':

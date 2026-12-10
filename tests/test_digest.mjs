@@ -4,7 +4,8 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileS
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine, putOffList } from '../desk/bin/digest.mjs';
+import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine, putOffList, idleLevers } from '../desk/bin/digest.mjs';
+import { shownNames } from '../desk/bin/desk-env.mjs';
 import { baseFailingText } from '../desk/bin/desk-q.mjs';
 import { jiraSearch } from '../desk/bin/jira-search.mjs';
 import { addPutOff, putOffEntry } from '../desk/bin/not-now.mjs';
@@ -528,6 +529,31 @@ t('DS-280 AC8 the page\'s count line says so', page11.includes('; 2 merging PR(s
     'feat/x has not synced with main since 2026-11-28 15:02, and it is yours: still in conflict (its base-sync item in /desk-needs-you)');
   t('DS-1186 AC5 a base that syncs has no line', baseSyncLine({}, { tickets: {} }), null);
   t('DS-1186 AC1 desk-q says the same in its note', baseFailingText(failing, '15:02'), 'feat/x has not synced with main since 15:02: conflict fix try 1 of 2 is starting. Nothing to do: the base syncs once the try pushes.');
+}
+
+// DS-1493 AC3: a repo whose levers have stayed pinned with no trial for 7 days is named once, with the
+// setting that starts trials; a repo on auto never is.
+{
+  const cfg = join(root, 'cfg-1493');
+  const conf = (levers) => `# desk config\n\n## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`acme/x\` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | \`none\` | ${levers} |\n`;
+  const pinned = join(cfg, 'repos', A.slug, 'config.md');
+  mkdirSync(dirname(pinned), { recursive: true });
+  writeFileSync(pinned, conf('`progress-budget`'));
+  mkdirSync(join(cfg, 'repos', B.slug), { recursive: true });
+  writeFileSync(join(cfg, 'repos', B.slug, 'config.md'), conf('`auto` `progress-budget`'));
+  const changes = () => [{ kind: 'config', at: '2026-12-02T09:00:00.000Z', row: '§3b Phase 0 levers', from: ['none'], to: ['progress-budget'] }];
+  const run = (now, seen, ch = changes) => idleLevers({ list, seen, now: new Date(now), configRoot: cfg, changes: ch });
+  const six = run('2026-12-08T09:00:00.000Z', {});
+  t('DS-1493 AC3 six days pinned: nothing yet', six.lines.length, 0);
+  const seven = run('2026-12-09T09:00:00.000Z', six.seen);
+  const name = shownNames([A.slug, B.slug])[0];
+  t('DS-1493 AC3 seven days pinned with no trial: said, with the setting and its row', seven.lines.map((l) => l.line).join(' | '),
+    `${name} has had progress-budget on by hand with no lever trial since 2026-12-02: trials start once its Phase 0 levers row (config §3b) names auto, at ${pinned}:11`);
+  t('DS-1493 AC3 listed under Levers, not counted as a lever change', seven.lines.map((l) => `${l.slug} ${l.open}`).join(), 'null false');
+  t('DS-1493 AC3 said once', run('2026-12-10T09:00:00.000Z', seven.seen).lines.length, 0);
+  t('DS-1493 AC3 a repo on auto is never named', Object.keys(seven.seen).join(), A.slug);
+  writeFileSync(pinned, conf('`progress-budget` `codex`'));
+  t('DS-1493 AC3 a changed row is counted afresh', JSON.stringify(run('2026-12-10T09:00:00.000Z', seven.seen, () => []).seen[A.slug]), '{"row":"progress-budget codex","since":"2026-12-10T09:00:00.000Z","said":false}');
 }
 
 rmSync(root, { recursive: true, force: true });
