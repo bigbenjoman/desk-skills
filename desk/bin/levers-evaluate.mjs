@@ -124,6 +124,7 @@ export const MECHANISMS = Object.freeze({
   'handoff-threshold': { num: (r) => r.cost, den: () => 1, merged: true },
   'worker-model': { num: (r) => r.cost, den: () => 1, merged: true },
   'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
+  'rereview-seats': { num: (r) => r.cost, den: () => 1, merged: true },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
@@ -196,14 +197,15 @@ const guardMetric = (name) => GUARDRAILS[name]?.metric ?? (name === 'redo' ? RED
 const metricOf = (g) => g.metric ?? guardMetric(g.name);
 
 // ---- the sequential stop rule (lever-sprt.mjs) -----------------------------------------------------------
-// A finder lever is judged on its shadow sample, and a worker model lever on each band's non-convergence.
+// A lever whose dropped seats run in shadow (the registry's `shadow`: a finder model lever, or
+// rereview-seats) is judged on its shadow sample, and a worker model lever on each band's non-convergence.
 // `lever` is a registry entry, or a pair trial's two.
 const anyLever = (lever, model) => [lever].flat().some((l) => l?.model === model);
-export const isFinder = (lever) => anyLever(lever, 'finder');
+export const isShadowed = (lever) => [lever].flat().some((l) => !!l?.shadow || l?.model === 'finder');
 const isRouted = (lever) => anyLever(lever, 'worker');
-// Whether a finder lever's arm carries a shadow sample: only then is it judged on it, its review P0/P1
+// Whether a shadowed lever's arm carries a shadow sample: only then is it judged on it, its review P0/P1
 // guardrail set aside; with none it keeps that guardrail.
-const onShadow = (rows, lever) => isFinder(lever) && rows.some((r) => r.on && Number.isFinite(r.shadow_confirmed) && Number.isFinite(r.shadow_missed));
+const onShadow = (rows, lever) => isShadowed(lever) && rows.some((r) => r.on && Number.isFinite(r.shadow_confirmed) && Number.isFinite(r.shadow_missed));
 // A ticket's band: its size (XS to XL), or `unsized`.
 export const bandOf = (r) => r.size ?? 'unsized';
 // A ticket that did not converge: more than two model-sensitive fix tries (conflict and the person's own
@@ -218,7 +220,7 @@ const testedGuards = (rows, names, lever) => Object.keys(GUARDS).filter((name) =
 // The signals of a lever's own a trial over `rows` is tested on: its shadow sample and each band.
 const ownCount = (rows, lever) => (onShadow(rows, lever) ? 1 : 0) + (isRouted(lever) ? bandsOf(rows).length : 0);
 // The boundaries a trial over `rows` tests its signals against, each family's ALPHA split across its
-// members: `shared`, the guardrails of `names` it is tested on; `own`, a finder lever's shadow sample and a
+// members: `shared`, the guardrails of `names` it is tested on; `own`, a shadowed lever's shadow sample and a
 // worker model lever's bands. A lever with signals of its own is so bounded by ALPHA per family; its
 // identical-arms hold rate, all signals together, is simulated in tests/test_lever_sprt.mjs.
 export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = null } = {}) => ({
@@ -241,17 +243,19 @@ function guardSprt(rows, g, boundary) {
   });
 }
 
-// A finder lever's shadow-miss signal: rows on its arm carrying `shadow_confirmed` (the confirmed findings
-// its shadow sample found) and `shadow_missed` (how many of them the arm missed).
+// A shadowed lever's shadow-miss signal: rows on its arm carrying `shadow_confirmed` (the confirmed findings
+// its shadow sample found) and `shadow_missed` (how many of them the arm missed), both summed as
+// `confirmed` and `missed` for the Levers page.
 export function shadowSignal(rows, boundary) {
   const k = (r) => r.shadow_missed;
   const n = (r) => r.shadow_confirmed;
   const base = { name: 'shadow-misses', kind: 'sequential', scope: 'repo', metric: SHADOW_MISSES.metric, margin: SHADOW_MISSES.p1, lo90: null, hi90: null, p_worse: null };
   const have = rows.filter((r) => r.on && Number.isFinite(k(r)) && Number.isFinite(n(r)));
   const N = have.reduce((x, r) => x + n(r), 0);
-  if (!N) return { ...base, est: null, status: 'no_data', sprt: null };
+  if (!N) return { ...base, est: null, confirmed: 0, missed: 0, status: 'no_data', sprt: null };
+  const K = have.reduce((x, r) => x + k(r), 0);
   const t = binomialTest(have, { k, n, p0: SHADOW_MISSES.p0, p1: SHADOW_MISSES.p1, boundary });
-  return { ...base, est: r4(have.reduce((x, r) => x + k(r), 0) / N), status: t.crossed ? 'breached' : 'ok', sprt: sprtView(t) };
+  return { ...base, est: r4(K / N), confirmed: N, missed: K, status: t.crossed ? 'breached' : 'ok', sprt: sprtView(t) };
 }
 
 // A worker model lever's non-convergence, one signal per band with tickets on both arms: tested against
@@ -443,6 +447,9 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     const parked = stuckOf(r, Number.isFinite(from) ? from : -Infinity);
     const missing = [];
     let review = 0;
+    // A round that ran seats in shadow (verdict.mjs findingsLine) adds what they confirmed and what of it
+    // the arm's seats missed; with no such round the row carries neither.
+    let shadow = null;
     // The codex seat's figures summed over the rounds that printed them (findings.mjs `codex`); null where
     // none did, so a ticket reviewed before they were printed is no figure, never a seat that found nothing.
     let seat = null;
@@ -456,6 +463,9 @@ export function withOutcomes(rows, batches, now = Date.now()) {
         if (!d || typeof d !== 'object') continue;
         lines.push(d);
         if (!d.carried) review += fin(d.p0) + fin(d.p1);
+        if (!d.carried && Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed)) {
+          shadow = { shadow_confirmed: (shadow?.shadow_confirmed ?? 0) + d.shadow_confirmed, shadow_missed: (shadow?.shadow_missed ?? 0) + d.shadow_missed };
+        }
         if (!d.carried && d.codex && typeof d.codex === 'object') {
           seat ??= { runs: 0, p0_p1: 0, unique: 0, confirmed: 0 };
           for (const k of Object.keys(seat)) seat[k] += fin(d.codex[k]);
@@ -486,7 +496,7 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     }
     else if (r.merged_at) { pm = null; missing.push(recs?.incomplete ? `${postMergePath(state)} (its latest scan is incomplete)` : postMergePath(state)); }
     return { ...r, review_p0_p1: review, post_merge: pm, parked_hours: parked, codex_runs: seat?.runs ?? null, codex_p0_p1: seat?.p0_p1 ?? null,
-      codex_unique: seat?.unique ?? null, codex_confirmed: seat?.confirmed ?? null, ...(missing.length ? { outcome_missing: missing } : {}) };
+      codex_unique: seat?.unique ?? null, codex_confirmed: seat?.confirmed ?? null, ...(shadow ?? {}), ...(missing.length ? { outcome_missing: missing } : {}) };
   });
   return { rows: out, newest: { findings: newestFindings, post_merge: newestScan } };
 }
@@ -628,7 +638,7 @@ export function timeEstimate(rows, { seed, scope }) {
 
 // Each guardrail over one repo's rows: estimate, interval, the probability it is worse than its
 // margin, its sequential test (`sprt`, lever-sprt.mjs) and its status as the Levers view words it: breached
-// once the test has crossed. A finder lever's (`lever`, its registry entry, or a pair trial's two) arm
+// once the test has crossed. A shadowed lever's (`lever`, its registry entry, or a pair trial's two) arm
 // with a shadow sample is judged on its misses in place of its review P0/P1 guardrail; a worker model
 // lever gets each band's non-convergence.
 export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARDRAILS), lever = null }) {

@@ -375,6 +375,7 @@ import {
 import {
   FINISHED,
   blockersOf,
+  repairWaitLine,
 } from './queue-states.mjs';
 import {
   attachArchive,
@@ -1685,16 +1686,21 @@ export function shownRepos(repos, all) {
   return [...live, ...quiet];
 }
 
-// One repo's batches as one: named with the repo, its counts their sums, its last pass the latest,
-// its workers their total within the repo's cap. Each row keeps its batch as `b`, which acts on it.
-// A repo whose only batch is its standing one is that batch. A batch whose queue cannot be read is
-// left out of the sums and kept in `unreadable`; the row is unreadable only when every batch is.
+// One repo's batches as one: named with the repo, its counts their sums, its last pass the latest of
+// a batch with work left (of any batch when none has), so a finished batch's idle or stopped loop
+// never hides one still working, its workers their total within the repo's cap. Each row keeps its
+// batch as `b`, which acts on it. A repo whose only batch is its standing one is that batch. A batch
+// whose queue cannot be read is left out of the sums and kept in `unreadable`; the row is unreadable
+// only when every batch is.
 export function repoRow(bs) {
   if (bs.length === 1 && !bs[0].batch) return bs[0];
-  const ok = bs.filter((b) => !b.error);
-  const lead = (ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
+  const ok = bs.filter((b) => !b.error), working = ok.filter(unfinished);
+  const lead = (working.length ? working : ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
   const tag = (b, xs) => xs.map((x) => ({ ...x, b }));
-  return { ...lead, name: lead.repo, word: lead.repo, id: lead.slug, batch: null, batches: ok,
+  // Idle only with every batch finished, since the latest of them.
+  const sinces = ok.map((b) => b.stall?.idle?.since).filter((s) => s != null);
+  const stall = lead.stall?.idle ? { ...lead.stall, idle: { since: sinces.length ? Math.max(...sinces) : null } } : lead.stall;
+  return { ...lead, name: lead.repo, stall, word: lead.repo, id: lead.slug, batch: null, batches: ok,
     unreadable: ok.length ? bs.filter((b) => b.error) : [], error: ok.length ? null : lead.error,
     rows: ok.flatMap((b) => tag(b, b.rows)), prs: ok.flatMap((b) => tag(b, b.prs)), done: ok.reduce((a, b) => a + b.done, 0),
     triaging: [...new Set(ok.flatMap((b) => b.triaging ?? []))].sort(),
@@ -4238,6 +4244,13 @@ export function baseFailingText(f, when = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
     `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
 }
+// A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
+// nothing into the base until it lands (queue-states.mjs repairWaitLine).
+export function repairWaitNotes(r, now = Date.now()) {
+  const line = repairWaitLine(r.q?.base_red, now);
+  return line ? [{ tag: `▲ ${r.repo}`, sgr: FAIL, text: [[`${r.batch != null ? `${batchName(r)}: ` : ''}${line}`, null]] }] : [];
+}
+
 function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
@@ -4541,7 +4554,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const out = claude?.limit ? claude : null;
   const leases = leaseNotes(repos, now);
   const notes = [...(out ? [defaultOutNote(out, now)] : []), ...leases.warn, ...list.flatMap((r) => (r.unreadable ?? []).map((b) => warnNote(`▲ ${r.name}`, unreadableText(b)))),
-    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
+    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => repairWaitNotes(r, now)), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));

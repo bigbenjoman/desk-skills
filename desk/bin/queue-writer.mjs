@@ -12,7 +12,7 @@ import { lock, unlock } from './dir-lock.mjs';
 import { parkClass } from './failure-class.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import { versionOf, writeQueueFile, mergeQueue, archiveDone, attachArchive, same, LedgerRefusal } from './queue-store.mjs';
-import { STATES, FINISHED, PARK_KINDS, blockersOf } from './queue-states.mjs';
+import { STATES, FINISHED, PARK_KINDS, blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { parkKindOf, bareHold, capacityHold, CAPACITY_PREFIX } from './batch-state.mjs';
 
 export { STATES, FINISHED };
@@ -151,11 +151,12 @@ export function expediteLabel(raw) {
   return !v || /^(none|todo)\b/i.test(v) ? null : v.toLowerCase();
 }
 
-// The unfinished expedited tickets laid first, in the order they hold now; every other ticket keeps its
-// order behind them. -> whether the order changed.
+// The unfinished expedited tickets laid first, in the order they hold now, a red base's repair ahead of
+// the rest; every other ticket keeps its order behind them. -> whether the order changed.
 export function expeditedFirst(q) {
   const keys = Object.keys(q.tickets);
-  const first = keys.filter((k) => q.tickets[k].expedited && !FINISHED.includes(q.tickets[k].state));
+  const open = keys.filter((k) => q.tickets[k].expedited && !FINISHED.includes(q.tickets[k].state));
+  const first = [...open.filter((k) => isBaseRedRepair(q.tickets[k])), ...open.filter((k) => !isBaseRedRepair(q.tickets[k]))];
   const order = [...first, ...keys.filter((k) => !first.includes(k))];
   if (order.every((k, i) => k === keys[i])) return false;
   q.tickets = Object.setPrototypeOf(Object.fromEntries(order.map((k) => [k, q.tickets[k]])), Object.getPrototypeOf(q.tickets));
@@ -168,6 +169,7 @@ export function expeditedFirst(q) {
 export function toExpedited(q, key) {
   q.tickets[key].expedited = true;
   expeditedFirst(q);
+  if (isBaseRedRepair(q.tickets[key])) return `expedited as a red base's repair: position ${position(q, key)} of the spawn order, ahead of every other ticket`;
   return `expedited (config §3b Expedite label): position ${position(q, key)} of the spawn order, ahead of every ticket not expedited`;
 }
 
@@ -225,6 +227,16 @@ export function applySet(t, pairs, now = new Date().toISOString()) {
   if (loc && !sets.some(([k]) => k === 'pinned')) delete t.pinned;
   t.updated_at = now;
   const named = new Set(sets.map(([k]) => k.split('.')[0]));
+  // A ticket recorded done keeps its PR in result.pr, the one field the merge driver and desk-q
+  // read, wherever its writer kept the number (a cloud session's cloud.pr, a draft's draft_pr). Not where
+  // the write sets result or result.pr itself, nor on a ticket done by another's PR, which keeps none.
+  // Never an earlier round's, which a requeue keeps: a cloud PR opened before the ticket's last requeue,
+  // or a PR its last status read shows closed or merged.
+  const before = (at) => !!t.requeued_at && !(Date.parse(at) >= Date.parse(t.requeued_at));
+  const ended = (n) => Number(t.pr_status?.pr) === n && !!t.pr_status?.state && t.pr_status.state !== 'OPEN';
+  const kept = [before(t.cloud?.pr_at) ? null : t.cloud?.pr, t.draft_pr].map(Number).find((n) => Number.isInteger(n) && n > 0 && !ended(n));
+  const writes = (k) => sets.some(([s]) => s === k);
+  if (writes('state') && t.state === 'done' && t.result?.pr == null && kept && !writes('result') && !writes('result.pr') && !t.done_by) setPath(t, 'result.pr', kept);
   if (named.has('park')) return '';
   // `set <KEY> state=triaged` on a bare hold, as desk shows it (bareHoldText), takes its hold's park too.
   if (bare && t.state === 'triaged' && t.park) { t.park = null; return '; its hold is lifted: park=null'; }
