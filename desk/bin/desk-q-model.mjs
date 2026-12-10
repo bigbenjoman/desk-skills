@@ -156,7 +156,6 @@ import {
   costsPath,
   deskConfigRoot,
   fallbackAt,
-  forgetMachineProfile,
   isNone,
   machineProfilePath,
   machineValue,
@@ -171,6 +170,7 @@ import {
   psRows,
   readSubs,
   releaseCommand,
+  rereadChangedMachineProfile,
   repoCheckouts,
   repoClassPerm,
   repoConfigValue,
@@ -1283,7 +1283,7 @@ export { shortName, shownNames } from './desk-env.mjs';
 export const loadRepos = (now = Date.now(), word = null) => oneBuild(() => loadAll(now, word));
 function loadAll(now, word) {
   // A row set since the last load (person-use-floor, the caps) reads as set now.
-  forgetMachineProfile();
+  rereadChangedMachineProfile();
   const claims = repoPortClaims();
   const names = shownNames(claims.map((c) => c.slug));
   const listed = claims.flatMap((c, i) => {
