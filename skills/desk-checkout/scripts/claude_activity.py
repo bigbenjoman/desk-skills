@@ -31,9 +31,10 @@ the current repo's row.
 A session whose transcript was last written to within the current repo's §3b "Check-out: still
 running (minutes)" (read with `desk-env get`; unset is its default, 15) is still running: its block
 says "still running (last activity HH:MM)" and, in place of how it ended, prints its latest replies
-in the window in full, as --session --tail does, so its latest state reaches the draft as work in
-progress. A session cut at a desk-checkout load is never marked: what follows the load is the
-check-out itself.
+up to now in full, as --session --tail does (read past the window's end when it ends before now, a
+check-out written the morning after), so its latest state reaches the draft as work in progress. A
+session that loads the desk-checkout skill from the window's start on is never marked: what follows
+the load is the check-out itself.
 
 Every source and its permission: references/sources.md.
 
@@ -413,11 +414,12 @@ def read_session(path, since, until, drafting_from=None):
             if drafting_from is not None and drafting_from <= when < since and loads_self(entry) \
                     and in_scope(entry.get("cwd")):
                 s["drafted"] = when  # only a load for this check-out, not another repo's
+            if when >= since and loads_self(entry):
+                s["loaded_self"] = True  # a check-out drafted here, in the window or after it: never still running
             if not (since <= when < until):
                 continue
             if loads_self(entry):
                 cut = when
-                s["loaded_self"] = True
                 break  # everything after this is the check-out being drafted
             s["cwd"] = entry.get("cwd") or s["cwd"]
             s["entrypoint"] = entry.get("entrypoint") or s["entrypoint"]
@@ -596,7 +598,9 @@ def still_running_minutes(repo):
 
 
 def mark_running(s, minutes, now):
-    """Set s["running"] to the transcript's last write when it falls within `minutes` of now."""
+    """Set s["running"] to the transcript's last write when it falls within `minutes` of now. A session
+    that loaded the desk-checkout skill from the window's start on is the check-out being drafted, so
+    it is never marked."""
     if not minutes or s["loaded_self"]:
         return
     try:
@@ -608,9 +612,10 @@ def mark_running(s, minutes, now):
 
 
 def print_latest(s, n):
-    """A still-running session's latest replies in the window, in full as --tail prints them."""
-    print(f"latest replies ({min(n, len(s['texts']))}, in full; still running, so this work is in progress, not finished):")
-    for when, text in s["texts"][-n:]:
+    """A still-running session's latest replies up to now, in full as --tail prints them."""
+    texts = s.get("latest") or s["texts"]
+    print(f"latest replies ({min(n, len(texts))}, in full; still running, so this work is in progress, not finished):")
+    for when, text in texts[-n:]:
         print(f"  [{when.astimezone():%H:%M}] {text[:2500]}")
 
 
@@ -666,6 +671,9 @@ def main():
     now = datetime.now().astimezone()
     for s in read:
         mark_running(s, minutes, now)
+        if s["running"] and until <= now:
+            # The window ended before now (a check-out the morning after): its latest replies are read up to now.
+            s["latest"] = read_session(s["path"], since, now + timedelta(seconds=1))["texts"]
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
@@ -733,7 +741,7 @@ def main():
                 print(f"  - {turn['when'].astimezone():%H:%M} asked: {asked}")
                 if turn["reply"]:
                     print(f"    replied: {shorten(turn['reply'], args.reply_chars)}")
-            if s["running"] and s["texts"]:
+            if s["running"] and (s.get("latest") or s["texts"]):
                 print_latest(s, args.tail)
             print()
             continue
@@ -747,7 +755,7 @@ def main():
                 prompts = [prompts[i] for i in picked]
             for p in prompts:
                 print("  - " + shorten(p, args.prompt_chars))
-        if s["running"] and s["texts"]:
+        if s["running"] and (s.get("latest") or s["texts"]):
             print_latest(s, args.tail)
         elif s["texts"]:
             print("ended with: " + shorten(s["texts"][-1][1], 600))

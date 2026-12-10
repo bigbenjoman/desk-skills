@@ -486,8 +486,11 @@ t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing 
     user(at(9), 'Build the APP-610 export screen please'),
     said(at(9, 10), 'EARLIER-REPLY first pass done', [{ name: 'Edit', input: {} }]),
     said(at(11), longReply, [{ name: 'Edit', input: {} }]),
+    said(new Date(Date.now() - 3 * 60000).toISOString(), 'NOW-REPLY still building the export, after the window'),
   ], 2);
   rsession('ssss1717-idle', [user(at(9), 'Fix the APP-620 date picker please'), said(at(9, 30), 'IDLE-END fixed.', [{ name: 'Edit', input: {} }])], 40);
+  // The morning after: a session with work on the day that drafts this check-out now, after the window's end.
+  rsession('uuuu1919-morning', [user(at(15), 'Finish the APP-640 report please'), said(at(15, 10), 'MORNING-END merged.', [{ name: 'Edit', input: {} }]), skillLoad(new Date(Date.now() - 60000).toISOString())], 0);
   rsession('tttt1818-draft', [user(at(16), 'Wrap up APP-630 before the check-out'), said(at(16, 5), 'DRAFT-END done.', [{ name: 'Edit', input: {} }]), skillLoad(at(17))], 0);
   const run = (...args) => spawnSync('python3', ['-B', join(SCRIPTS, 'claude_activity.py'), '--day', DAY, ...args], { cwd: APP, env: renv, encoding: 'utf8' });
   const r = run();
@@ -499,6 +502,9 @@ t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing 
   const lb = r.stdout.slice(r.stdout.indexOf('session rrrr1616'), r.stdout.indexOf('\n## ', r.stdout.indexOf('session rrrr1616')));
   has('DS-1509 AC2 its latest replies are printed in full, not cut at 600', lb, `[${new Date(at(11)).toTimeString().slice(0, 5)}] ${longReply}`);
   has('DS-1509 AC2 its earlier replies too, as --tail does', lb, 'EARLIER-REPLY first pass done');
+  has('DS-1509 AC2 a window that ended before now still reads its replies up to now', lb, 'NOW-REPLY still building the export, after the window');
+  has('DS-1509 the drafting session is never marked though its desk-checkout load is after the window', r.stdout, 'session uuuu1919]');
+  has('DS-1509 and it ends on its own last reply in the window', blockOf(r.stdout, 'uuuu1919'), 'ended with: MORNING-END merged.');
   has('DS-1509 AC3 the block says the work is in progress, not finished', lb, 'still running, so this work is in progress, not finished');
   lacks('DS-1509 AC2 no "ended with" for a session still running', lb, 'ended with:');
   has('DS-1509 a session last written 40 minutes ago is not still running', r.stdout, 'session ssss1717]');
