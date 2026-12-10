@@ -127,7 +127,9 @@ t('AC3 the next build shows alpha\'s supervisor turned off', offFor(second, 'alp
 const Q = await import('../desk/bin/desk-q.mjs');
 const { profileOf, profileLines } = await import('../desk/bin/desk-q-profile.mjs');
 const { savedFrame, savedReads, viewKey } = await import('../desk/bin/desk-q-start.mjs');
-const { holding, readsOut } = await import('../desk/bin/build-memo.mjs');
+const { askedKeys, readsOut } = await import('../desk/bin/build-memo.mjs');
+// Nothing is held: askedKeys lists every read asked while reads are held, and is empty otherwise.
+const holding = () => askedKeys().length > 0;
 // AC2's budget for one view built from a shell; the stubbed commands here cost far less than real ones.
 const BUILD_MS = 1500;
 const registryReads = (cs) => cs.filter((c) => c.startsWith('claude\t')).map((c) => c.split('\t')[1].split(' ')[0]).sort();

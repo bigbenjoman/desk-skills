@@ -44,7 +44,6 @@ export function holdReads({ landed = () => {} } = {}) {
   else held = { answers: new Map(), out: new Map(), gen: 0, asked: new Set(), landed };
 }
 export const releaseReads = () => { held = null; };
-export const holding = () => held != null;
 // Every held answer is stale: the next build that asks one gets it while it is read again.
 export const staleReads = () => { if (held) held.gen += 1; };
 // fn() with nothing held, in a build of its own: for a change about to be made, which must act on

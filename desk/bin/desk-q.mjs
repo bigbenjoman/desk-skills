@@ -74,8 +74,9 @@
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
 // status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
-// which gains a ticket's first ship estimate the first time a live batch's forecast dates it, and
-// delta's own record of what each caller last saw (<state>/delta/).
+// which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
+// delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
+// each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
