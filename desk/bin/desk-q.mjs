@@ -167,6 +167,7 @@ import {
   isWrite,
   itemFor,
   keysBroken,
+  LOCAL_KINDS,
   leversDue,
   loadOrRefuse,
   logPath,
@@ -666,7 +667,7 @@ export function interactive({
         try { markOpened(); } catch (e) { msg = `Could not record that What's new was opened: ${describeCrash(e)}`; }
       }
       const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since });
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o opt in · enter details · ' : ''}${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o opt in · e set a value · enter details · ' : ''}${cmdKeys}` };
     }
     // The Claude usage line is pinned above the keys, not in the header: every repo shown on home,
     // one repo's own, or none for a repo with no batch.
@@ -1347,6 +1348,19 @@ export function interactive({
       if (!done) draw();
     });
   }
+  // e: the command that sets the selected setting, typed after : for the person to finish with its value:
+  // on a repo's screen a repo setting's row in that repo's config, else this computer's machine profile.
+  function editLine(r) {
+    if (!r) return null;
+    const rp = view.kind === 'repo' && r.configRow ? repoOf(view.slug) : null;
+    return rp ? `${rp.repo} set ${r.name} ` : `machine set ${r.name}=`;
+  }
+  // k on a check after merge: the claim command, typed after : for the person to add the session or person.
+  function claimLine(x) {
+    if (!x?.item?.startsWith('follow:')) { msg = 'Select a check after merge first: k claims it for a session or a person.'; return null; }
+    return `${x.word} claim ${x.item} `;
+  }
+  const startCmd = (line) => { cmd = line; msg = ''; return frame(); };
 
   // ---- resolving a needs-you item ----
   // n reads the selected item's options from needs-you.mjs list --json, then opens the options strip,
@@ -1579,7 +1593,7 @@ export function interactive({
       const here = () => { try { return resolveRepo(repos, w) != null; } catch { return false; } };
       if (scope != null && (w == null || !here())) widen(true);
       const v = target(repos, words);
-      if (v.kind === 'supervisor') act(v);
+      if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) act(v);
       else if (v.kind === 'levers') openLevers();
       else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (v.kind === 'resolve') startResolve(v);
@@ -1663,6 +1677,9 @@ export function interactive({
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
+    else if (newsTab() && str === 'e') { const c = editLine(rows[sel]?.setting); if (c) return startCmd(c); }
+    else if (str === 'k' && resolvesHere()) { const c = claimLine(rows[sel]); if (c) return startCmd(c); }
+    else if (str === 's' && view.kind === 'repo' && tab === 'queue') act({ kind: 'supervisor', slug: repoOf(view.slug)?.slug ?? view.slug, op: 'install' });
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }

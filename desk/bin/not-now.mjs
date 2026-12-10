@@ -379,11 +379,11 @@ export function clearPutOff(of, dir = stateDir(), at = new Date().toISOString())
 // A session's claim on a needs-you item (a follow step it runs): an entry of its own key, `<item> claim`,
 // which no question is asked under, so it never reads as put off. Done on the item clears it.
 const claimQuestion = (item) => `${item} claim`;
-export function addClaim({ item, session, ticket = null, at = new Date().toISOString() }, dir = stateDir()) {
+export function addClaim({ item, session = null, person = null, ticket = null, at = new Date().toISOString() }, dir = stateDir()) {
   const question = claimQuestion(item);
-  return addPutOff({ key: questionKey(question), question, ticket, at, claim: { item, session } }, dir);
+  return addPutOff({ key: questionKey(question), question, ticket, at, claim: person ? { item, person } : { item, session } }, dir);
 }
-// The item's claim, { item, session, at }, or null.
+// The item's claim, { item, session, at } (or { item, person, at } for a person's), or null.
 export function claimOf(register, item) {
   const e = register?.ok ? register.entries.get(questionKey(claimQuestion(item))) : null;
   return e?.claim ? { ...e.claim, at: e.at } : null;

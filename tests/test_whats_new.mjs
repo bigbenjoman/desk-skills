@@ -184,7 +184,7 @@ await S.press('7');
 let f = S.frame();
 t("7 opens What's new, its tab after Usage", f[1], "1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage  7 What's new");
 t('its table has the four columns', f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l)), true);
-t('the keys read o opt in · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o opt in · enter details · : command · ? help · q quit");
+t('the keys read o opt in · e set a value · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o opt in · e set a value · enter details · : command · ? help · q quit");
 t('opening it records today', W.readSeen(SEEN).opened, TODAY);
 const first = f.find((l) => l.startsWith('›'));
 t('the first setting is selected', !!first && BEHAVIOURS.some((b) => first.slice(2).startsWith(`${b.name} `)), true);
@@ -204,6 +204,20 @@ t('o: it is marked seen', W.readSeen(SEEN).seen['person-use'], TODAY);
 t('the row stays listed for the rest of the session', S.frame().some((l) => l.slice(2).startsWith('person-use ')), true);
 await S.press('o');
 t('o again: already on', S.frame().includes('person-use is already on here.'), true);
+// DS-1502 AC3: e starts the command that sets the selected machine setting, for the person to finish.
+await S.press('e');
+t('DS-1502 AC3 e types machine set <setting>= after :', S.frame().some((l) => l.startsWith(':machine set person-use=')), true);
+await S.press('maybe');
+await S.press('\r');
+f = await S.until((x) => x.some((l) => l.includes('nothing written')));
+t('DS-1502 AC3 a value the setting does not take is refused naming what it wants, and nothing is written',
+  `${f.some((l) => l.includes('nothing written: `person-use` is "maybe": want on or off'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true on');
+await S.press('e');
+await S.press('off');
+await S.press('\r');
+f = await S.until((x) => x.some((l) => l.trim().startsWith('person-use: off')));
+t('DS-1502 AC3 a value it takes is written, with the previous copy kept, and read back',
+  `${f.join('').replace(/\s+/g, '').includes(`(previouscopy:${env.DESK_MACHINE}.bak)`)} ${f.some((l) => l.trim().startsWith('person-use: off'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true true off');
 S.done();
 // Opening the view knew every setting there is, so the next look lists none of them.
 t('opening it records every setting there is as known', W.readSeen(SEEN).known, BEHAVIOURS.map((b) => b.name));

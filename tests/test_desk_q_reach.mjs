@@ -78,8 +78,11 @@ t('the check fails a writing subcommand nothing reaches, naming it',
 // AC2: what desk-q cannot reach yet waits on the tickets that add its actions.
 t('AC2 each exemption names DS-1498, DS-1501 or DS-1502', [...new Set(Object.values(EXEMPT).map((e) => e.ticket))].every((k) => ['DS-1498', 'DS-1501', 'DS-1502'].includes(k)), true);
 t('AC2 the commands the split tickets name are exempt under them',
-  ['intake.mjs admit', 'queue.mjs requeue', 'queue.mjs park', 'queue.mjs set', 'queue.mjs drop', 'needs-you.mjs claim', 'run-by.mjs ensure'].map((k) => EXEMPT[k]?.ticket ?? null),
-  ['DS-1501', 'DS-1501', 'DS-1501', 'DS-1501', 'DS-1501', 'DS-1502', 'DS-1502']);
+  ['intake.mjs admit', 'queue.mjs requeue', 'queue.mjs park', 'queue.mjs set', 'queue.mjs drop'].map((k) => EXEMPT[k]?.ticket ?? null),
+  ['DS-1501', 'DS-1501', 'DS-1501', 'DS-1501', 'DS-1501']);
+t('the claim, supervisor install, machine value and config row commands are desk-q actions, no longer exempt',
+  ['needs-you.mjs claim', 'run-by.mjs ensure', 'desk-env-cli.mjs machine set', 'desk-env-cli.mjs row set'].map((k) => [Object.hasOwn(EXEMPT, k), ACTIONS.some((a) => a.runs.includes(k))]),
+  [[false, true], [false, true], [false, true], [false, true]]);
 
 // AC3's list: every action is in a group, has a key and says what it does.
 t('AC3 every action is in one of the groups, with a key and what it does',

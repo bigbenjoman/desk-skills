@@ -691,11 +691,11 @@ const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson
   .map((t) => ({ at: t.follow_on_unreadable.at, text: `${t.key}: ${unreadableFollowOn(t.follow_on_unreadable.raw)}` }));
 
 // The batch's follow steps listed in needs-you (followChecks): {key, ticket, text, claim}, `text` from
-// its first check on, `claim` the session checking it or null. One that cannot be read lists none.
+// its first check on, `claim` the session (or person) checking it or null. One that cannot be read lists none.
 export function followsOf(r, register = readRegister(r.state), checks = followChecks) {
   let fs;
   try { fs = checks({ slug: r.slug, stateDir: r.state, q: readJson(r.queue, null) }, register); } catch { return []; }
-  return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? null }));
+  return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
 }
 
 // `putOffs` reads needs-you's put-off items of every batch, by resolved state folder (putOffItemsByState).

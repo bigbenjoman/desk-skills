@@ -21,9 +21,12 @@ export const ACTIONS = Object.freeze([
   { id: 'move-to', group: 'ticket', key: ':<repo> move <KEY> <n>', does: 'move a ticket to position n', runs: ['queue.mjs move'] },
   { id: 'resolve', group: 'ticket', key: 'n', does: 'answer the selected needs-you item with one of its options, or its question in your words', runs: ['needs-you.mjs record'] },
   { id: 'resolve-typed', group: 'ticket', key: ':resolve <repo> <id> <option>', does: 'answer a needs-you item by its id, the option by number or name', runs: ['needs-you.mjs record'] },
+  { id: 'claim', group: 'ticket', key: 'k', does: 'on a Queue, claim the selected check after merge for a session or a person, typed after : (:<repo> claim <item> <session id or person>)', runs: ['needs-you.mjs claim'] },
   // A repo
   { id: 'workers', group: 'repo', key: '+ −', does: "one more or one fewer worker for the batch, on its Queue (:<repo> workers <n> sets a number)", runs: ['queue.mjs set-batch'] },
   { id: 'supervisor', group: 'repo', key: 's', does: "turn the selected repo's supervisor on or off, on Home (:<repo> supervisor on|off)", runs: ['supervisor.mjs install', 'supervisor.mjs uninstall'] },
+  { id: 'supervisor-install', group: 'repo', key: 's', does: "on a repo's Queue, install its supervisor and this computer's GitHub mirror where they are not, or say why not and how to retry (:<repo> supervisor install)", runs: ['run-by.mjs ensure'] },
+  { id: 'set-row', group: 'repo', key: ':<repo> set <row> <value>', does: "change a row of the repo's desk config, or add it, checked against the row's form first and keeping the previous copy as config.md.bak", runs: ['desk-env-cli.mjs row set'] },
   { id: 'repo-subscription', group: 'repo', key: 'enter', does: 'on a repo row on Usage, choose the subscription it runs on; u undoes', runs: ['desk-env-cli.mjs subscription set'] },
   // This computer
   { id: 'usage', group: 'computer', key: '6', does: "open Usage, which checks this computer's logins: an old subscriptions file is migrated, and each signed-in folder is listed, unused", runs: ['desk-env-cli.mjs logins migrate', 'desk-env-cli.mjs logins pin'] },
@@ -32,9 +35,11 @@ export const ACTIONS = Object.freeze([
   { id: 'add', group: 'computer', key: 'a', does: 'on Usage, add a Claude, Codex or OpenCode Go subscription', runs: ['desk-env-cli.mjs subscription add', 'desk-env-cli.mjs logins set', 'desk-env-cli.mjs logins pin', 'desk-env-cli.mjs logins remove'] },
   { id: 'remove', group: 'computer', key: 'x', does: "on Usage, remove the selected subscription from this computer's list, after you confirm", runs: ['desk-env-cli.mjs logins remove', 'desk-env-cli.mjs subscription remove'] },
   { id: 'sign-in', group: 'computer', key: 'y', does: 'on Usage, copy the command that signs the selected login in', runs: [] },
+  { id: 'machine-set', group: 'computer', key: ':machine set <key>=<value>', does: "set a value in this computer's machine profile, such as release-channel or memory-ceiling, keeping the previous copy", runs: ['desk-env-cli.mjs machine set'] },
   { id: 'rollback', group: 'computer', key: 'desk-q rollback <commit>', does: 'in a shell, roll desk back to an earlier release (--unpin follows the channel again)', runs: ['desk-q.mjs rollback'] },
   // A setting
   { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, turn the selected setting on for this computer (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-q.mjs whats-new'] },
+  { id: 'edit', group: 'setting', key: 'e', does: "on What's new, start the command that sets the selected setting, for you to finish with its value: in this computer's machine profile, or on a repo's screen in that repo's config", runs: ['desk-env-cli.mjs machine set', 'desk-env-cli.mjs row set'] },
   { id: 'levers', group: 'setting', key: 'v', does: 'open the Levers page, on Home, rebuilding it first when it is due', runs: [] },
   // Moving around
   { id: 'select', group: 'screen', key: '↑↓', does: 'select a row, or scroll a screen with none', runs: [] },
