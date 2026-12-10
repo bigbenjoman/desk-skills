@@ -578,6 +578,24 @@ writeFileSync(join(CFG0, 'repos', 'acme__app', 'config.md'), template.replace(/(
 const d1y = withCfg(CFG0, '--day', DAY);
 t('DS-1508 AC5 default rows with read-transcripts at its recommended yes: exits 0', d1y.status, 0);
 has('DS-1508 AC5 and the records line is the same', blockOf(d1y.stdout, 'rrrr1616'), `(written ${hm(at(4, 40))})`);
+// Review round 3: a configured repo nested inside the session's own, whose slug sorts after it, is still
+// another repo: the deepest root wins, so its records are counted, not listed.
+const OUTER = join(realpathSync(R), 'outer');
+const nest = probe(`import claude_activity as c
+class Rp:
+  def __init__(s, slug, root): s.slug, s.roots, s.scope = slug, (root,), 'this'
+outer, inner = Rp('a__outer', ${JSON.stringify(OUTER)}), Rp('b__inner', ${JSON.stringify(join(OUTER, 'inner'))})
+c.REPOS = [outer, inner]
+s = {'cwd': ${JSON.stringify(OUTER)}, 'records': {}, 'outside': set()}
+c.note_record(s, 'inner/findings/f.md', 'written', None)
+c.note_record(s, 'notes/own.md', 'written', None)
+print(json.dumps({'listed': sorted(s['records']), 'outside': len(s['outside']),
+  'deep': c.desk_repos.repo_for_path(${JSON.stringify(join(OUTER, 'inner', 'x'))}, c.REPOS, None).slug,
+  'shallow': c.desk_repos.repo_for_path(${JSON.stringify(join(OUTER, 'x'))}, c.REPOS, None).slug}))`);
+t('DS-1508 review a path in a nested configured repo belongs to it, though the outer slug sorts first', nest?.deep, 'b__inner');
+t('DS-1508 review a path in the outer repo outside the nested one stays the outer repo\'s', nest?.shallow, 'a__outer');
+t('DS-1508 review a record in a nested configured repo is never listed to a session in the outer one', JSON.stringify(nest?.listed), JSON.stringify([join(OUTER, 'notes', 'own.md')]));
+t('DS-1508 review it is counted as outside', nest?.outside, 1);
 
 // DS-1509: a session last written to within §3b Check-out: still running (minutes) is still running.
 // Its own HOME, so the sessions above are untouched; acme/app's config holds no such row (defaults only).
