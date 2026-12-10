@@ -589,6 +589,11 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     keys(eligibility(snap(tries, { firsts: { ...same, F2: { tier: 1, rank: 0 } } })).spawnable).join(), 'F2,R,H,F1,N');
   t('DS-1496 fix tries whose priority does not read keep the resume first',
     keys(eligibility(snap(tries, { firsts: Object.fromEntries(Object.keys(same).map((k) => [k, { tier: 1 }])) })).spawnable).join(), 'R,H,F1,F2,N');
+  // DS-1512 beside DS-1496: a red base's repair goes ahead of the first tiers too, since nothing merges
+  // until it lands.
+  const red = byKey(triaged('D'), triaged('F'), triaged('B', { admitted_by: 'base-red' }), triaged('N'));
+  t('DS-1496 a red base\'s repair goes ahead of a ticket that unblocks desk and a fix try',
+    keys(eligibility(snap(red, { firsts: { D: { tier: 2, rank: 0 }, F: { tier: 1, rank: 0 } } })).spawnable).join(), 'B,D,F,N');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
