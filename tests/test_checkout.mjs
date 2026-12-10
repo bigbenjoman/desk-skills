@@ -210,6 +210,10 @@ const session = (id, cwd, entries) => {
   const dir = join(HOME, '.claude', 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${id}.jsonl`), entries.map((e) => JSON.stringify({ cwd, entrypoint: 'cli', ...e })).join('\n'));
+  // DS-1509: a transcript was last written when its last entry was, not when the fixture was made,
+  // so no fixture session reads as still running.
+  const last = Math.max(...entries.map((e) => (e.timestamp ? Date.parse(e.timestamp) : NaN)).filter((n) => !Number.isNaN(n)));
+  if (Number.isFinite(last)) utimesSync(join(dir, `${id}.jsonl`), new Date(last), new Date(last));
   return join(dir, `${id}.jsonl`);
 };
 const user = (ts, text) => ({ type: 'user', timestamp: ts, message: { content: text } });
@@ -499,6 +503,69 @@ const pick = probe(`import claude_activity as c
 s = {'prompts': list('abcde'), 'prompt_work': [0, 5, 1, 5, 9]}
 print(json.dumps([c.picked_prompts(s, 3), c.picked_prompts(s, 8), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api -X GET repos/a/b/pulls -f state=open'}}), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api repos/a/b/pulls/3/comments -f body=x'}}), [c.output_kind({'name': n}) for n in ('mcp__github__create_pull_request', 'mcp__atlassian__createJiraIssue', 'mcp__atlassian__jira_create_issue_link', 'mcp__github__create_issue_comment', 'mcp__linear__create_issue')]]))`);
 t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing or a comment is not a PR opened (its result counts only for an artifact link)', JSON.stringify(pick), JSON.stringify([[1, 3, 4], [0, 1, 2, 3, 4], 'url', 'url', ['pr', 'ticket', 'url', 'url', 'ticket']]));
+
+// DS-1509: a session last written to within §3b Check-out: still running (minutes) is still running.
+// Its own HOME, so the sessions above are untouched; acme/app's config holds no such row (defaults only).
+{
+  const RHOME = join(R, 'home-running');
+  const renv = { ...env, HOME: RHOME };
+  const rsession = (id, entries, minutesAgo) => {
+    const dir = join(RHOME, '.claude', 'projects', APP.replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, `${id}.jsonl`);
+    writeFileSync(f, entries.map((e) => JSON.stringify({ cwd: APP, entrypoint: 'cli', ...e })).join('\n'));
+    const when = new Date(Date.now() - minutesAgo * 60000);
+    utimesSync(f, when, when);
+    return when;
+  };
+  const longReply = `LIVE-REPLY ${'y'.repeat(1200)} LIVE-TAIL`;
+  const live = rsession('rrrr1616-live', [
+    user(at(9), 'Build the APP-610 export screen please'),
+    said(at(9, 10), 'EARLIER-REPLY first pass done', [{ name: 'Edit', input: {} }]),
+    said(at(11), longReply, [{ name: 'Edit', input: {} }]),
+    said(new Date(Date.now() - 3 * 60000).toISOString(), 'NOW-REPLY still building the export, after the window'),
+  ], 2);
+  rsession('ssss1717-idle', [user(at(9), 'Fix the APP-620 date picker please'), said(at(9, 30), 'IDLE-END fixed.', [{ name: 'Edit', input: {} }])], 40);
+  // The morning after: a session with work on the day that drafts this check-out now, after the window's end.
+  rsession('uuuu1919-morning', [user(at(15), 'Finish the APP-640 report please'), said(at(15, 10), 'MORNING-END merged.', [{ name: 'Edit', input: {} }]), skillLoad(new Date(Date.now() - 60000).toISOString())], 0);
+  rsession('tttt1818-draft', [user(at(16), 'Wrap up APP-630 before the check-out'), said(at(16, 5), 'DRAFT-END done.', [{ name: 'Edit', input: {} }]), skillLoad(at(17))], 0);
+  const run = (...args) => spawnSync('python3', ['-B', join(SCRIPTS, 'claude_activity.py'), '--day', DAY, ...args], { cwd: APP, env: renv, encoding: 'utf8' });
+  const r = run();
+  t('DS-1509 AC5 with only default rows the collector exits 0', r.status, 0);
+  t('DS-1509 AC5 and writes no error', r.stderr, '');
+  lacks('DS-1509 AC5 and guesses no value: the row is read, not reported unreadable', r.stdout, 'not read');
+  const hhmm = `${String(live.getHours()).padStart(2, '0')}:${String(live.getMinutes()).padStart(2, '0')}`;
+  has('DS-1509 AC1 a session written to 2 minutes ago is still running, with its last activity', blockOf(r.stdout, 'rrrr1616, still running (last activity ' + hhmm + ')'), 'Build the APP-610 export screen');
+  const lb = r.stdout.slice(r.stdout.indexOf('session rrrr1616'), r.stdout.indexOf('\n## ', r.stdout.indexOf('session rrrr1616')));
+  has('DS-1509 AC2 its latest replies are printed in full, not cut at 600', lb, `[${new Date(at(11)).toTimeString().slice(0, 5)}] ${longReply}`);
+  has('DS-1509 AC2 its earlier replies too, as --tail does', lb, 'EARLIER-REPLY first pass done');
+  has('DS-1509 AC2 a window that ended before now still reads its replies up to now', lb, 'NOW-REPLY still building the export, after the window');
+  has('DS-1509 the drafting session is never marked though its desk-checkout load is after the window', r.stdout, 'session uuuu1919]');
+  has('DS-1509 and it ends on its own last reply in the window', blockOf(r.stdout, 'uuuu1919'), 'ended with: MORNING-END merged.');
+  has('DS-1509 AC3 the block says the work is in progress, not finished', lb, 'still running, so this work is in progress, not finished');
+  lacks('DS-1509 AC2 no "ended with" for a session still running', lb, 'ended with:');
+  has('DS-1509 a session last written 40 minutes ago is not still running', r.stdout, 'session ssss1717]');
+  has('DS-1509 and ends as before', blockOf(r.stdout, 'ssss1717'), 'ended with: IDLE-END fixed.');
+  has('DS-1509 a session cut at its desk-checkout load is never marked, though written just now', r.stdout, 'session tttt1818]');
+  const turnsRun = run('--window-turns', '--turn-threshold', '10').stdout;
+  const tb = turnsRun.slice(turnsRun.indexOf('session rrrr1616'), turnsRun.indexOf('\n## ', turnsRun.indexOf('session rrrr1616')));
+  has('DS-1509 AC2 under --window-turns a still-running session also gets its latest replies in full', tb, longReply);
+  // The row itself: set, 0, not a whole number, and a repo with no desk config.
+  const rowCfg = (v) => { const f = join(R, `running-${v}.md`); writeFileSync(f, ['## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', `| Check-out: still running (minutes) | \`15\` | \`${v}\` |`, ''].join('\n')); return f; };
+  const mins = probe(`import desk_repos, claude_activity as c
+rd = lambda f: c.still_running_minutes(desk_repos.Repo('acme__app', f, {}, {}))
+print(json.dumps([rd(${JSON.stringify(rowCfg('60'))}), rd(${JSON.stringify(rowCfg('0'))}), rd(${JSON.stringify(rowCfg('soon'))}), rd(${JSON.stringify(join(CFG, 'repos', 'acme__app', 'config.md'))}), list(rd(None))[0]]))`);
+  t('DS-1509 AC4 the row is read with desk-env get: set, 0, not a whole number (its default), unset (its default), no config', JSON.stringify(mins), JSON.stringify([[60, ''], [0, ''], [15, ''], [15, ''], null]));
+}
+
+{
+  // SKILL.md is at its size cap, so the rule lives in items.md, which step 3 reads for every item.
+  const it = readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'items.md'), 'utf8');
+  has('DS-1509 AC3 the skill drafts a still-running session as in progress', it, '`WIP` or in progress, never done or finished, unless GitHub or Jira show it so');
+  has('DS-1509 AC3 items.md names the marking and its row', it, '§3b `checkout-still-running` minutes');
+  has('DS-1509 AC3 step 3 reads items.md for every item', readFileSync(join(REPO, 'skills', 'desk-checkout', 'SKILL.md'), 'utf8'), 'ranked and detailed\n   as `references/items.md` says');
+  has('DS-1509 sources.md names the row and its default', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), '§3b **Check-out: still running (minutes)** (default `15`, `0` marks none)');
+}
 
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
 const pr = (repo, number, title, extra = {}) => ({ repository_url: `https://api.github.com/repos/${repo}`, number, title, state: 'open', created_at: before, user: { login: 'me' }, pull_request: {}, ...extra });
