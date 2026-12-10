@@ -555,20 +555,21 @@ async function watchOnce(dir, deps, now) {
   const plan = watchPlan(deps.rows(), deps.flows, prev, at);
   const lines = [];
   if (plan.findings.length) deps.addFindings(plan.findings);
-  for (const x of plan.raise) {
-    let id = null;
-    // A raise of the flow within its window, from a check in another state folder too, updates the
-    // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
-    try { id = deps.ask(x.text, { flow: x.flow, window: parseSpan(deps.flows.find((f) => f.id === x.flow)?.window) ?? WATCH_EVERY_MS }); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
-    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
-    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
-  }
-  // Each item to remove: those of the flows settled now, and those a removal left before.
+  // Each item to remove: those a removal left before, then those of the flows settled now. The old ones
+  // go before any raise, which could otherwise take one over as its flow's kept item.
   const unclear = [];
   const unask = (id, flow) => {
     try { deps.unask(id); return true; } catch (e) { unclear.push(id); lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
   };
   for (const id of prev.unclear) unask(id, 'an earlier flow');
+  for (const x of plan.raise) {
+    let id = null;
+    // A raise of the flow within its window, from a check in another state folder too, updates the
+    // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
+    try { id = deps.ask(x.text, { flow: x.flow, window: parseSpan(deps.flows.find((f) => f.id === x.flow)?.window) ?? WATCH_EVERY_MS, now }); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
+    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
+    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
+  }
   for (const x of plan.clear) {
     const gone = x.ask == null || unask(x.ask, x.flow);
     lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
@@ -613,7 +614,7 @@ export async function liveWatchDeps(E, dir) {
     flows: FLOWS,
     rows: () => check(FLOWS, liveContext(E)),
     addFindings: (entries) => addFindings(entries, dir),
-    ask: (text, { flow = null, window = 0 } = {}) => addAsk(asks, text, Date.now(), { settles: 'promise', flow, window }).id,
+    ask: (text, { flow = null, window = 0, now = Date.now() } = {}) => addAsk(asks, text, now, { settles: 'promise', flow, window }).id,
     unask: (id) => removeAsk(asks, id),
     filedAs: (id) => filedAs(readRuns(dir), id),
     comment: async (ref, body) => {

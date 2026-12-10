@@ -175,6 +175,7 @@ addClaim({ item: "follow:K-14", session: "sid-orch", ticket: "K-14" }, process.a
 claim_of(){ node --input-type=module -e 'const N = await import(process.argv[1]); console.log(N.claimOf(N.readRegister(process.argv[2]), process.argv[3])?.session ?? "none")' "$B/not-now.mjs" "$T/state" "$1"; }
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1552 AC2 a claim holding the archive past 12h is released though its session is active, the reason stated" '[ "$(claim_of follow:K-13)" = none ] && grep -q "follow:K-13: released session sid-orch.s claim: it has held batch claims.s archive past 12h (§3b Release idle claims after (hours)), so needs-you lists the check for you again" <<< "$out"'
+check "DS-1552 AC2 the person is told once, with the reason" '[ "$(grep -c "^PUSH: .*follow:K-13 is yours again: session sid-orch.s claim has held batch claims.s archive past 12h" <<< "$out")" = 1 ]'
 check "DS-1552 AC2 a claim made since the wait began, inside the hours, stays" '[ "$(claim_of follow:K-14)" = sid-orch ] && ! grep -q "follow:K-14: " <<< "$out"'
 
 echo "claims: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

@@ -416,12 +416,15 @@ t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].st
 {
   const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
   const { tryLock, unlock } = await import('../desk/bin/dir-lock.mjs');
+  const { liveWatchDeps, watchPath } = await import('../desk/bin/promises.mjs');
   const A = join(S, 'asks-1552'); mkdirSync(A, { recursive: true });
   const T0 = Date.parse('2026-12-10T10:00:00Z'), H = 3600_000;
   let clock = T0;
   const drows = [{ id: 'd-flow', what: 'd-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 7_200_000, why: null }];
-  const ddeps = { flows: [row('d-flow', { kind: 'file', path: '<state>/d.json' })], rows: () => drows, addFindings: () => {},
-    ask: (text, o) => addAsk(A, text, clock, { settles: 'promise', ...o }).id, unask: () => true, filedAs: () => null, comment: async () => ({ ok: true }) };
+  // The live deps, so their ask and unask are the ones the hourly check runs; only the reads are scratch.
+  const liveOn = async (asks) => ({ ...(await liveWatchDeps({ repoStateOf: () => asks }, S)), flows: [row('d-flow', { kind: 'file', path: '<state>/d.json' })],
+    rows: () => drows, addFindings: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) });
+  const ddeps = await liveOn(A);
   const W1 = join(S, 'watch-1552-a'), W2 = join(S, 'watch-1552-b'), W3 = join(S, 'watch-1552-c');
   for (const d of [W1, W2, W3]) mkdirSync(d, { recursive: true });
   await watchTick(W1, ddeps, { now: clock });
@@ -440,6 +443,14 @@ t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].st
   unlock(held);
   t('DS-1552 AC3 a check started while another holds the watch does not run', [busy.ran, readWatch(W4).checked_at], [false, null]);
   t('DS-1552 AC3 once it is free the check runs', (await watchTick(W4, ddeps, { now: clock })).ran, true);
+  // An item an earlier check failed to remove goes before the raise, so the raise never takes it over.
+  const A2 = join(S, 'asks-1552-stale'), W5 = join(S, 'watch-1552-e');
+  for (const d of [A2, W5]) mkdirSync(d, { recursive: true });
+  const stale = addAsk(A2, 'old stop', T0, { settles: 'promise', flow: 'd-flow', window: H }).id;
+  writeFileSync(watchPath(W5), JSON.stringify({ checked_at: null, open: {}, recovered: [], unclear: [stale] }));
+  await watchTick(W5, await liveOn(A2), { now: T0 + 1000 });
+  const kept = readWatch(W5).open['d-flow'].ask;
+  t('DS-1552 AC3 a raise after a failed removal keeps an item of its own', [kept !== stale, readAsks(A2).map((a) => a.id).join() === String(kept)], [true, true]);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

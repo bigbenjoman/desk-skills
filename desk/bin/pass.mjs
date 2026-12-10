@@ -4622,10 +4622,12 @@ for (const c of CLAIMS.hours > 0 ? claimsIn(REGISTER) : []) {
   const holding = holdingOf(queue(), c.item);
   if (!heldPast(c, holding, CLAIMS.hours)) continue;
   const who = c.session ? `session ${c.session}'s` : `${c.person}'s`;
+  const why = `has held ${holding.flow} past ${CLAIMS.hours}h (§3b ${CLAIM_ROW})`;
   if (!DRY) {
-    try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim has held ${holding.flow} past ${CLAIMS.hours}h, but it could not be released (${e.message}); the next pass tries again`); continue; }
+    try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim ${why}, but it could not be released (${e.message}); the next pass tries again`); continue; }
   }
-  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it has held ${holding.flow} past ${CLAIMS.hours}h (§3b ${CLAIM_ROW}), so needs-you lists the check for you again`);
+  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it ${why}, so needs-you lists the check for you again`);
+  if (!DRY) claimPush.push({ key: `claim:${E.repoSlug()}:${c.item}:${c.at}`, text: `desk ${E.repoSlug()}: ${c.item} is yours again: ${who} claim ${why}` });
 }
 
 // ---- maintenance window ------------------------------------------------------
