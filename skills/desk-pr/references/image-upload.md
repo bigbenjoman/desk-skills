@@ -48,8 +48,10 @@ Playwright reads `PLAYWRIGHT_BROWSERS_PATH` once, on first import.
    **never `networkidle`**, GitHub long-polls and the goto times out.
 3. **Find the new-comment composer by role or placeholder, and focus it first.** GitHub's React PR
    page has no stable id: take the **last** `getByRole('textbox', { name: 'Markdown value' })`, else
-   the last `textarea[placeholder="Leave a comment"]` (review-thread reply boxes are the same kind of
-   textbox, above the composer), and only then `textarea#new_comment_field`, the classic page's id.
+   `textarea#new_comment_field`, the classic page's composer, and only then the last
+   `textarea[placeholder="Leave a comment"]` outside a `form.js-comment-update` (review-thread reply
+   boxes are the same kind of textbox, above the composer). On the classic page that placeholder is
+   the PR description's hidden edit box, which takes no focus: never upload there.
    Never select by the React id (`_r_24_`): it changes on every load. Then `scrollIntoViewIfNeeded()`
    → `click()`, and where the click cannot reach it (another element covers it), `focus()`. A
    composer focused that way takes files by its file input, else a drop or paste, never the

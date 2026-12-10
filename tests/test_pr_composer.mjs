@@ -92,6 +92,32 @@ if (!pw.entry) {
   t('AC2: by the legacy id alone, with no role or placeholder to match', c ? await c.textarea.getAttribute('id') : 'null', 'new_comment_field');
   t('AC2: and still its form\'s file input', c?.input ? await which(c.input) : 'null', 'new');
 
+  // GitHub's page as the live smoke met it on 10 Dec (live-2026-12-10-focused-no-file-control.html,
+  // saved focused, tokens redacted): the classic composer, textarea#new_comment_field with no
+  // placeholder, whose hidden file input is the one its <file-attachment> names. "Leave a comment" is
+  // the placeholder of the PR description's edit box, which GitHub hides until Edit is pressed.
+  const LIVE = 'live-2026-12-10-focused-no-file-control';
+  const DESCRIPTION = '#issue-6903661695-body';
+  await open(LIVE);
+  t('DS-1491 live page: the "Leave a comment" placeholder is on the PR description\'s edit box, not the composer', await page.locator('textarea[placeholder="Leave a comment"]').last().getAttribute('id'), DESCRIPTION.slice(1));
+  // As GitHub's own styles show it: the description's edit form is hidden while it is not being edited.
+  await page.evaluate((sel) => { document.querySelector(sel).closest('form').style.display = 'none'; }, DESCRIPTION);
+  c = await findComposer(page, opts);
+  t('DS-1491 live page: the composer found is textarea#new_comment_field, not the hidden description box', c?.textarea ? await c.textarea.getAttribute('id') : 'null', 'new_comment_field');
+  t('DS-1491 live page: once focused it takes files by its hidden file input, the one its <file-attachment> names', c?.input ? `${c.route} ${await c.input.getAttribute('id')} ${await c.input.evaluate((el) => el.closest('file-attachment')?.getAttribute('input'))}` : `${c?.route ?? 'null'}`, 'input fc-new_comment_field fc-new_comment_field');
+  if (c?.setFiles) {
+    const png = join(T, 'live.png'); writeFileSync(png, 'png');
+    await c.setFiles([png]);
+    t('DS-1491 live page: setFiles puts the file on that input, and none on the description\'s', `${await c.input.evaluate((el) => [...el.files].map((f) => f.name).join(','))} | ${await page.locator('#fc-issue-6903661695-body').evaluate((el) => el.files.length)}`, 'live.png | 0');
+  }
+  // Shown as the fixture holds it, with no styles to hide the description's edit form, it is still never taken.
+  await open(LIVE);
+  c = await findComposer(page, opts);
+  t('DS-1491 live page: with the description\'s edit box shown too, the composer is still #new_comment_field', c?.textarea ? `${await c.textarea.getAttribute('id')} ${c.route}` : 'null', 'new_comment_field input');
+  await page.evaluate(() => document.querySelector('#new_comment_field').remove());
+  c = await findComposer(page, opts);
+  t('DS-1491 live page: and with no composer at all, a textarea in an edit form is never taken for one', c?.textarea ?? null, null);
+
   await open('react-threads');
   c = await findComposer(page, opts);
   t('AC3: with review threads, the bottom new-comment composer is found, not a reply box', c ? `${await c.textarea.getAttribute('id')} ${await which(c.textarea)}` : 'null', '_r_24_ new');
@@ -215,7 +241,7 @@ if (!pw.entry) {
   const t0 = Date.now();
   c = await findComposer(page, opts);
   t('no composer by role, placeholder or legacy id gives no textarea', c?.textarea ?? null, null);
-  t('DS-1491 AC2: and lists each selector it looked for', j((c?.tried ?? []).map((x) => x.looked)), j(['role=textbox[name="Markdown value"]', 'textarea[placeholder="Leave a comment"]', 'textarea#new_comment_field']));
+  t('DS-1491 AC2: and lists each selector it looked for', j((c?.tried ?? []).map((x) => x.looked)), j(['role=textbox[name="Markdown value"]', 'textarea#new_comment_field', 'textarea[placeholder="Leave a comment"]:not(form.js-comment-update textarea)']));
   t('and is said once the wait passes, not later', Date.now() - t0 < opts.wait + 2000, true);
   // A public PR signed out renders, with an empty user-login and a sign-up prompt where the composer
   // was: no composer, and the smoke test says so rather than crash on the textarea it has not got.
@@ -264,6 +290,12 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   t('#1982 AC3: the self-test on the current page exits 0 naming the add-files chooser', `${r.status} ${/selftest: acme\/widgets #7 .*add-files button's file chooser; nothing was uploaded/.test(r.stdout)}`, '0 true');
   r = served('react-drop', SELFTEST);
   t('#1982 AC3: on the new markup it names the drop route, proven by a probe image', `${r.status} ${/selftest: .*a drop on the textarea, .*a one-pixel probe image proved it; nothing was posted/.test(r.stdout)}`, '0 true');
+  // The live page saved its user-login meta with no content; served signed in as octocat.
+  const liveSignedIn = join(T, 'live-signed-in.html');
+  writeFileSync(liveSignedIn, readFileSync(fixture('live-2026-12-10-focused-no-file-control'), 'utf8').replace('<meta name="user-login">', '<meta name="user-login" content="octocat">'));
+  r = served(liveSignedIn, SELFTEST);
+  t('DS-1491: the self-test on the live page exits 0 naming the composer\'s file input', `${r.status} ${/selftest: acme\/widgets #7 .*the composer's file input; nothing was uploaded/.test(r.stdout)}`, '0 true');
+  if (r.status) console.log(r.out);
   r = served('no-composer', SELFTEST);
   t('#1982 AC3: with no composer it exits 7 saying GitHub\'s PR page changed', `${r.status} ${r.stderr.includes(`[upload] ${NO_COMPOSER}`)}`, '7 true');
   r = upload({}, [], ['--selftest', '7', 'extra']);

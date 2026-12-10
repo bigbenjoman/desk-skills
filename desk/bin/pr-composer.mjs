@@ -3,7 +3,7 @@
 //
 // Found by role and placeholder, never by id: the React PR page's textarea id is a useId that
 // changes on every load. The classic page's textarea#new_comment_field is the fallback, for an
-// account still served that page.
+// account still served that page: its hidden file input sits in the <file-attachment> around it.
 //   - Review-thread reply boxes are the same kind of textbox and sit above the composer, so the
 //     composer is the last match.
 //   - The React page renders the file input only once the box is focused, so it is looked for after
@@ -45,8 +45,11 @@ const lower = (x) => `translate(${x}, "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijk
 const names = (x) => ['add files', 'attach', 'upload'].map((w) => `contains(${lower(x)}, "${w}")`).join(' or ');
 const ADD_FILES = `${names('normalize-space(.)')} or ${names('@aria-label')} or ${names('@title')} or .//*[contains(@class, "octicon-paperclip")]`;
 
-// In the order they are preferred; the first that matches anything gives the composer.
-const COMPOSER_SELECTORS = ['role=textbox[name="Markdown value"]', 'textarea[placeholder="Leave a comment"]', 'textarea#new_comment_field'];
+// In the order they are preferred; the first that matches anything gives the composer. The classic
+// page's id comes before the placeholder: there "Leave a comment" is the placeholder of the PR
+// description's edit box (in a form.js-comment-update, hidden until Edit is pressed, so it takes no
+// focus), while the composer, #new_comment_field, has none. An edit form's textarea is never the composer.
+const COMPOSER_SELECTORS = ['role=textbox[name="Markdown value"]', 'textarea#new_comment_field', 'textarea[placeholder="Leave a comment"]:not(form.js-comment-update textarea)'];
 const composerLocators = (page) => [
   page.getByRole('textbox', { name: 'Markdown value', exact: true }),
   page.locator(COMPOSER_SELECTORS[1]),
