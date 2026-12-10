@@ -63,16 +63,16 @@ const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'
 const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
 
 export const FLOWS = Object.freeze([
-  { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
+  { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:86',
     window: '15m', evidence: { kind: 'file', path: '<state>/orchestrators/*.json' }, when: SUPERVISED },
-  { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md:83',
+  { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md:87',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z pass: exit' }, when: PASSING },
-  { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md:65',
+  { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md:69',
     window: '1h', evidence: { kind: 'file', path: '<state>/passes.jsonl' }, when: PASSING },
-  { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:88',
+  { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:92',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
-  { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:88',
+  { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:92',
     window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
   { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md:63',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
@@ -87,9 +87,9 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'file', path: '<autopilot>/maintenance/release.json' }, when: SUPERVISED },
   { id: 'auto-release', what: 'the auto-release installs each commit the macOS lane has passed', source: 'docs/guide/development.md:135',
     window: '2d', evidence: { kind: 'file', path: '<desk>/installed.json' }, ticket: 'DS-1429' },
-  { id: 'release-watch', what: 'the release watch judges each release the auto-release installs', source: 'docs/guide/autopilot.md:107',
+  { id: 'release-watch', what: 'the release watch judges each release the auto-release installs', source: 'docs/guide/autopilot.md:111',
     window: '2d', evidence: { kind: 'file', path: '<autopilot>/maintenance/release-watch.json' }, ticket: 'DS-1429' },
-  { id: 'maintenance-window', what: 'the maintenance window opens each week and updates desk', source: 'docs/guide/autopilot.md:116',
+  { id: 'maintenance-window', what: 'the maintenance window opens each week and updates desk', source: 'docs/guide/autopilot.md:120',
     window: '8d', evidence: { kind: 'log', path: '<autopilot>/maintenance/maintenance.log', pattern: 'window .*(opened|missed)' }, when: { rows: [['maintenance-window', '!none']] } },
   { id: 'graduation', what: 'a new setting on for 7 days on an early computer graduates', source: 'docs/guide/shipping-changes.md:40',
     window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
@@ -107,12 +107,12 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
   { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md:12',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^desk-q audit: (?!did not run)' }, when: PASSING },
-  { id: 'ledger-compare', what: 'each pass compares queue.json with the queue rebuilt from the ledger', source: 'docs/guide/autopilot.md:64',
+  { id: 'ledger-compare', what: 'each pass compares queue.json with the queue rebuilt from the ledger', source: 'docs/guide/autopilot.md:68',
     window: '1h', evidence: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"ledger_diffs":\\d' }, when: { ...PASSING, lever: 'ledger' } },
-  { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md:93',
+  { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md:97',
     window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z batch \\S+ archived: ' },
     trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'archive: batch \\S+ is ready to archive' }, when: SUPERVISED },
-  { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md:122',
+  { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md:126',
     window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
   { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md:127',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
@@ -132,11 +132,11 @@ export const FLOWS = Object.freeze([
   { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md:38',
     window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
   // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
-  { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md:120',
+  { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md:124',
     window: '1h', evidence: { kind: 'file', path: ['<home>/.config/systemd/user/com.desk-skills.supervisor.*.service', '<home>/Library/LaunchAgents/com.desk-skills.supervisor.*.plist'] },
     trigger: INSTALLED, when: SUPERVISED },
   // A driver install.sh left mid-loop, or one an install could not restart, is the tick's to move.
-  { id: 'driver-old-code', what: 'a merge driver still on old code after an install is restarted on the new code once it waits between loops', source: 'docs/guide/autopilot.md:123',
+  { id: 'driver-old-code', what: 'a merge driver still on old code after an install is restarted on the new code once it waits between loops', source: 'docs/guide/autopilot.md:127',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^merge driver for .+: restarted on the new code' },
     trigger: INSTALLED, when: { ...SUPERVISED, last: [['<state>/supervisor.json', 'code.driver.old_code', 'true']] } },
   // merge-driver.log lines carry only a time of day, so both read as the log's last write: this catches
@@ -159,7 +159,7 @@ export const FLOWS = Object.freeze([
   // The record job fails the run when it cannot record, so a green main push run is one whose job recorded.
   { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md:162',
     window: '2d', evidence: { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push', conclusion: 'success' } },
-  { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md:113',
+  { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md:117',
     window: '1h', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: raised a needs-you item: ' },
     trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
   // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
@@ -195,7 +195,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'image upload to PR #\\d+ crashed [^|]*the next pass tries it again' },
     when: { ...SUPERVISED, perm: 'pr-images' } },
   // Logged first, then queue.json: a log newer than every queue is one a pass has not yet rebuilt from.
-  { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md:72',
+  { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md:76',
     window: '1h', evidence: { kind: 'file', path: ['<queue>/queue.json', '<queue>/batches/*/queue.json'] },
     trigger: { kind: 'file', path: '<queue>/ledger/events.jsonl' }, when: { ...PASSING, lever: 'ledger-record' } },
   // The driver moves a ticket it merged (close_merged), or leaves it with why, or holds the move for the
