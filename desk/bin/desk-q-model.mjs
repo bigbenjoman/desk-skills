@@ -105,6 +105,7 @@ import {
   PLAN_FIRST_ROW,
   clearsWhenMaxMs,
   planFirstWaitMs,
+  transcriptOf,
 } from './claims.mjs';
 import {
   claudeLogins,
@@ -353,6 +354,7 @@ import {
   followCheckText,
   itemKey,
   leaseTrialCount,
+  liveClaim,
   macosWaitCount,
   needsCount,
   parkClaim,
@@ -1153,11 +1155,42 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
     const made = conflictTriesMade(t.fix_tries);
     if (u.call === 'conflict' && made < FIX_TRIES_MAX) return merging([`merge conflict with ${ctx.base ?? 'its base'}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
   }
-  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u)}`, null]);
+  // Held as BASE RED at its head (fix-tries.mjs againstBase, kept as base_red) while its red checks are what
+  // holds it (a conflict or any other step of the person's still is theirs): they fail as its
+  // base does, so it waits on the base's repair, after which the pass updates it from the base, and is not
+  // the person's. needs-you's one base red item names it where the base's red is theirs. Only while every
+  // check failing now is one the hold names: beside one that is not, a red check is the PR's own, and the
+  // draft is the person's as before rather than hidden until the base is repaired.
+  const b = t.base_red;
+  const red = failingNow(t);
+  if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
+    return merging(['base red', WARN], [` · ${b.checks.join(', ')} red as ${ctx.base ?? 'its base'} is, held until it is repaired, then updated from it`, null]);
+  }
+  return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
-// Why the pass left a PR in draft, short enough for a row, then what to do.
-function draftWhy(u) {
+// A draft's red checks now, by name: those its undraft call recorded as holding it (undraft.mjs `failing`,
+// the gate's code-red checks, kept by pass/undraft.mjs). Never its PR's raw status: the gate leaves out a
+// red §4 Advisory or Known flaky check, an older failed run a newer one passed and a §4 State check, none of
+// which holds the draft. null for a record kept before `failing` was, which the next pass rewrites: until
+// then, and while it is empty (red on no check a code fix makes green), the draft is the person's as before.
+const failingNow = (t) => (Array.isArray(t.undraft?.failing) ? [...new Set(t.undraft.failing.map((f) => f.name))] : null);
+
+// A draft's step (undraft.mjs undraftCall's action) as drawn while its base is red: a red check that §4
+// Required checks does not name may be red only because the base is, so the step never offers letting it
+// through under §4 Advisory checks. It says to fix it on the PR or wait for the repair, after which the
+// pass updates the PR from the base. `redBase`: the red base's name, or falsy while it is not red, when
+// the action is given back as it is.
+const ADVISORY_STEP = /^list (.+) under §4 Advisory checks \(\/desk-setup\) to let (#\d+) through without (?:it|them), or fix (it|them) on #\d+: .*$/;
+export function advisoryWhileBaseRed(action, redBase) {
+  const m = redBase ? ADVISORY_STEP.exec(String(action ?? '')) : null;
+  if (!m) return action;
+  return `fix ${m[1]} on ${m[2]}, or wait: ${redBase} is red, so ${m[3] === 'it' ? 'it' : 'they'} may be red only because ${redBase} is; once ${redBase} is repaired, the pass updates ${m[2]} from it`;
+}
+
+// Why the pass left a PR in draft, short enough for a row, then what to do. `redBase` as
+// advisoryWhileBaseRed takes it.
+function draftWhy(u, redBase = null) {
   const why = String(u?.why ?? '');
   const dirty = /not clean \(([^)]*)\)/.exec(why);
   if (dirty) {
@@ -1167,7 +1200,7 @@ function draftWhy(u) {
   if (/Clean review verdict is not set/.test(why)) return 'review verdict unreadable: set §4 Clean review verdict';
   if (/clean and green/.test(why)) return 'clean and green: undraft it';
   if (!u) return 'undraft it once it is reviewed';
-  return `${why.replace(/^its? /, '')}: ${u.action ?? 'settle it'}`;
+  return `${why.replace(/^its? /, '')}: ${advisoryWhileBaseRed(u.action, redBase) ?? 'settle it'}`;
 }
 
 // Whether following holds from `from` reaches `key`: a cycle, at any depth, that nothing releases.
@@ -5441,7 +5474,7 @@ const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 const itemWait = (item, now) => (item.since != null ? span(Math.max(0, now - item.since)) : '');
 const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
   const checks = followCheckText(item);
-  const shown = item.claim ? `checking (${item.claim.session}) · ${checks}` : checks;
+  const shown = item.claim ? `checking (${item.claim.session ?? item.claim.person}) · ${checks}` : checks;
   const what = `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}`;
   // Selectable, so n resolves it (enter too, under Needs you): `item` is its needs-you key and `word` the batch it is listed under.
   const row = segRow(`item ${t.key}`, cutRuns([
@@ -6074,10 +6107,23 @@ export function resolveRepo(repos, word) {
 
 const MOVES = ['up', 'down', 'top', 'bottom', 'move'];
 const SHIPS = ['ships', 'when'];
-const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'ships', 'days'];
+const VERBS = ['show', ...MOVES, 'workers', 'supervisor', 'claim', 'set', 'ships', 'days'];
 const isWrite = (v) => v.kind === 'move' || v.kind === 'workers';
+// The changes to this computer, a repo or a follow check that print what they did, read back.
+const LOCAL_KINDS = ['claim', 'machine-set', 'row-set'];
 // A command that prints a line rather than opening a view.
-const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'parks', 'resolve'].includes(v.kind);
+const isCommand = (v) => isWrite(v) || ['supervisor', 'levers', 'parks', 'resolve', ...LOCAL_KINDS].includes(v.kind);
+// Words as values: a run of words from one starting with " to one ending with it is one value, quotes off.
+export function quotedWords(words) {
+  const out = [];
+  let open = null;
+  for (const w of words) {
+    if (open != null) { open.push(w); if (w.endsWith('"')) { out.push(open.join(' ').slice(1, -1)); open = null; } }
+    else if (w.startsWith('"') && !(w.length > 1 && w.endsWith('"'))) open = [w];
+    else out.push(w.length > 1 && w.startsWith('"') && w.endsWith('"') ? w.slice(1, -1) : w);
+  }
+  return open ? [...out, open.join(' ').replace(/^"/, '')] : out;
+}
 // `--days=<n>`'s whole number of days, PARKS_DAYS without it.
 function daysFlag(words) {
   const f = words.find((a) => a.startsWith('--days='));
@@ -6113,6 +6159,14 @@ function target(repos, words) {
     const r = resolveRepo(repos, verb);
     return { kind: 'resolve', slug: r.id, word: r.word, key: keyWord, pick, text: more.join(' ').replace(/^"([\s\S]*)"$/, '$1') };
   }
+  // `machine set <key>=<value>…`: values in this computer's machine profile, through desk-env machine set.
+  if (repoWord.toLowerCase() === 'machine') {
+    const pairs = words.filter((a) => !a.startsWith('--')).slice(2);
+    if (verb?.toLowerCase() !== 'set' || !pairs.length || pairs.some((p) => !/^[^=\s]+=/.test(p))) {
+      throw new Usage('Which value? desk-q machine set <key>=<value>, such as release-channel=early or memory-ceiling=12.');
+    }
+    return { kind: 'machine-set', pairs };
+  }
   // `ships [<repo>]` and `days [<repo>]` read before a repo name, and `<repo> ships` after one.
   if ([...SHIPS, 'days'].includes(repoWord.toLowerCase())) {
     if (keyWord) throw new Usage(`Unknown command "${words.filter((a) => !a.startsWith('--')).join(' ')}". Try desk-q ${repoWord.toLowerCase()} [<repo>].`);
@@ -6125,11 +6179,21 @@ function target(repos, words) {
   if (!VERBS.includes(verb)) throw unknown();
   // The supervisor is the repo's, not its batch's, so a repo with no batch has one too.
   if (verb === 'supervisor') {
-    if (extra.length || (keyWord != null && !['on', 'off'].includes(keyWord.toLowerCase()))) throw new Usage(`On, off or its status? desk-q ${r.repo} supervisor [on|off].`);
+    if (extra.length || (keyWord != null && !['on', 'off', 'install'].includes(keyWord.toLowerCase()))) throw new Usage(`On, off, install or its status? desk-q ${r.repo} supervisor [on|off|install].`);
     return { kind: 'supervisor', slug: r.slug, op: keyWord?.toLowerCase() ?? 'status' };
+  }
+  // A config row is the repo's, so a repo with no batch has them too.
+  if (verb === 'set') {
+    const values = quotedWords(words.filter((a) => !a.startsWith('--')).slice(3));
+    if (!keyWord || !values.length) throw new Usage(`Which row, and what value? desk-q ${r.repo} set <row> <value>: the row as desk-env ids names it, a value with spaces in double quotes, a list row's items one after another.`);
+    return { kind: 'row-set', slug: r.slug, row: keyWord, values };
   }
   if (r.error) throw new Usage(`${r.name}: queue unreadable: ${r.error}`);
   if (!r.q) throw new Usage(`${r.name} has no batch yet.`);
+  if (verb === 'claim') {
+    if (!keyWord || extra.length !== 1) throw new Usage(`Which check, and for whom? desk-q ${r.word} claim <item> <session id or person>.`);
+    return { kind: 'claim', slug: r.id, word: r.word, item: keyWord, who: extra[0] };
+  }
   if (verb === 'workers') {
     if (keyWord == null) throw new Usage(`How many? desk-q ${r.word} workers <n>.`);
     if (extra.length) throw unknown();
@@ -6219,7 +6283,10 @@ function setWorkers(repos, r, word) {
 // One confirmation line, or a Usage refusal that says what to do instead.
 function apply(repos, v) {
   const r = repos.find((x) => x.id === v.slug);
-  if (v.kind === 'supervisor') return supervisor(r, v.op);
+  if (v.kind === 'supervisor') return v.op === 'install' ? supervisorInstall(r) : supervisor(r, v.op);
+  if (v.kind === 'claim') return claimItem(r, v);
+  if (v.kind === 'machine-set') return machineSet(v.pairs);
+  if (v.kind === 'row-set') return rowSet(r, v);
   return v.kind === 'workers' ? setWorkers(repos, r, v.n) : moveTicket(r, v.key, v.verb, v.to);
 }
 
@@ -6289,12 +6356,14 @@ export function resolvePlan(list, { word, key, pick, text = '' }) {
   if (needsText(action) && !text.trim()) return { item, action, needsText: true };
   return { item, action, args: recordArgs(item.batch, item.key, action, text) };
 }
-// needs-you.mjs run to its end: { code, out, err }.
-export function needsYouSync(args) {
+// A desk command run to its end in `at` ({ cwd, env }): { code, out, err }.
+export function nodeSync(script, args, at = { env: process.env }) {
   try {
-    return { code: 0, out: execFileSync(process.execPath, [NEEDS_YOU_MJS, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: needsYouEnv() }), err: '' };
+    return { code: 0, out: execFileSync(process.execPath, [script, ...args], { cwd: at.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env }), err: '' };
   } catch (e) { return { code: e.status ?? 1, out: String(e.stdout ?? ''), err: String(e.stderr ?? e.message) }; }
 }
+// needs-you.mjs run to its end: { code, out, err }.
+export const needsYouSync = (args) => nodeSync(NEEDS_YOU_MJS, args, { env: needsYouEnv() });
 // The needs-you list --json for `word`, unsettled so it reads no GitHub, or a Usage saying why not.
 export function needsList(word, res) {
   try { return JSON.parse(res.out); } catch { throw new Usage(`Could not read ${word}'s needs-you list: ${recordSaid(res)}`); }
@@ -6366,6 +6435,62 @@ function supervisor(r, op) {
   return `${r.name}: supervisor off. No further passes run, and running workers carry on to their end (so does a merge driver it started).`;
 }
 
+// ---- a repo's and this computer's own changes ---------------------------------------------------
+const BIN = dirname(fileURLToPath(import.meta.url));
+export const RUN_BY_MJS = join(BIN, 'run-by.mjs');
+export const DESK_ENV_CLI = join(BIN, 'desk-env-cli.mjs');
+const saidBy = (res) => [String(res.out ?? '').trim(), String(res.err ?? '').trim()].filter(Boolean).join('\n');
+
+// `<repo> supervisor install`: run-by.mjs ensure in the repo's own checkout, which installs and loads its
+// supervisor where it is not (and rewrites a loaded agent whose PATH names a release folder), then this
+// computer's GitHub mirror. A failure is a Usage with the error and the command to retry.
+export function supervisorInstall(r, run = nodeSync) {
+  const { cwd, env } = checkoutOf(r, 'install its supervisor');
+  const again = `desk-q ${r.repo} supervisor install`;
+  const res = run(RUN_BY_MJS, ['ensure'], { cwd, env: { ...env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } });
+  let o = null;
+  try { o = JSON.parse(String(res.out ?? '').trim().split('\n').at(-1)); } catch { /* said below */ }
+  if (!o) throw new Usage(`${r.name}: the supervisor install said nothing readable${saidBy({ err: res.err }) ? `: ${saidBy({ err: res.err })}` : ''}. Retry: ${again}`);
+  if (!o.ok) throw new Usage(`${r.name}: the supervisor could not be installed: ${o.error}. Retry: ${o.retry ?? again}`);
+  const m = o.mirror;
+  const mirror = !m ? '' : m.ok ? ` This computer's GitHub mirror is ${m.installed ? 'installed now' : 'already installed'}.`
+    : ` This computer's GitHub mirror could not be installed: ${m.error}.`;
+  // ensure still answers ok where it could not rewrite a loaded agent whose PATH names a release folder,
+  // with the error beside it: the reload may have left the agent unloaded, so it is a failure here.
+  if (o.error) throw new Usage(`${r.name}: the supervisor is installed, but ${o.error}.${mirror} Retry: ${o.retry ?? again}`);
+  const did = o.installed ? 'supervisor installed and loaded'
+    : o.rewritten ? "the supervisor was already installed, and its agent was rewritten and reloaded with its PATH through desk's own bin folder"
+      : 'the supervisor was already installed and loaded, so nothing changed there';
+  return `${r.name}: ${did}.${mirror}${m && !m.ok ? ` Retry: ${again}` : ''}`;
+}
+
+// `<repo> claim <item> <who>`: needs-you.mjs claim, for the session `who` names where a session of that id
+// has a transcript here, else for a person of that name, then the claim read back from the register.
+export function claimItem(r, v, run = needsYouSync, hasSession = (s) => !!transcriptOf(s)) {
+  const res = run(['claim', v.word, v.item, hasSession(v.who) ? '--by' : '--for', v.who]);
+  if (res.code !== 0) throw new Usage(recordSaid(res));
+  const key = [v.item, `follow:${v.item}`].find((k) => liveClaim(r, k));
+  const c = key ? liveClaim(r, key) : null;
+  return `${recordSaid(res)}\n${c ? `Read back: ${key} is checking (${c.session ?? c.person}), claimed at ${hhmm(Date.parse(c.at))}.` : `Read back: no live claim on ${v.item} found in ${r.name}'s register.`}`;
+}
+
+// `machine set <key>=<value>…`: desk-env machine set, which checks every value first, keeps the profile's
+// previous copy and prints each value read back from the file.
+export function machineSet(pairs, run = nodeSync) {
+  const res = run(DESK_ENV_CLI, ['machine', 'set', ...pairs]);
+  if (res.code !== 0) throw new Usage(saidBy(res) || `desk-env machine set exited ${res.code}. Nothing written.`);
+  return saidBy(res);
+}
+
+// `<repo> set <row> <value>…`: desk-env row set in the repo's own checkout, which checks the value against
+// the row's form, keeps the config's previous copy and prints the value read back from the file.
+export function rowSet(r, v, run = nodeSync) {
+  const res = run(DESK_ENV_CLI, ['row', 'set', v.row, ...v.values], checkoutOf(r, 'change its config'));
+  const said = saidBy(res).replace(/^desk-env row set: /, '');
+  if (res.code !== 0) throw new Usage(`${r.name}: ${said || `desk-env row set exited ${res.code}. Nothing written.`}${/takes one value, not/.test(said) ? `${said.endsWith('.') ? '' : '.'} Put a value with spaces in double quotes.` : ''}`);
+  return `${r.name}: ${said}`;
+}
+
 function checkFlags(argv) {
   const unknown = argv.filter((a) => a.startsWith('--') && !['--plain', '--all', '--help', '--json'].includes(a) && !a.startsWith('--days='));
   if (unknown.length) throw new Usage(`Unknown option ${unknown.join(' ')}. Options: --plain, --all, --json, --days=<n> (parks).`);
@@ -6396,7 +6521,7 @@ function scopeWord(argv) {
   const [first, verb] = argv.filter((a) => !a.startsWith('--'));
   if (argv.includes('--json')) return ['repo', 'ticket'].includes(first?.toLowerCase()) && verb ? verb : null;
   if (first?.toLowerCase() === 'resolve') return verb ?? null;
-  return first && !['costs', ...SHIPS, 'days', 'levers', 'parks'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
+  return first && !['costs', ...SHIPS, 'days', 'levers', 'parks', 'machine'].includes(first.toLowerCase()) && verb !== 'workers' ? first : null;
 }
 
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
@@ -6437,7 +6562,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   if (argv.includes('--help')) return 'usage: desk-q [--plain] [--all] | desk-q [--plain] <repo> [show <KEY>] | desk-q ships|days [<repo>] | desk-q costs [<repo>]\n'
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q resolve <repo> <id> <option> ["<text>"]\n'
-    + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
+    + '       desk-q <repo> supervisor [on|off|install] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
+    + '       desk-q <repo> claim <item> <session id or person> | desk-q <repo> set <row> <value>... | desk-q machine set <key>=<value>...\n'
     + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
     + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
@@ -6449,7 +6575,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
   if (argv.includes('--json')) return jsonCommand(repos, argv, now, costWith);
   const v = target(repos, argv);
   if (v.kind === 'levers') return leversCommand(argv, { now, opener, rebuild, say });
-  if (v.kind === 'supervisor') return apply(repos, v);
+  if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) return apply(repos, v);
   if (v.kind === 'parks') return parksScreen(repos, v.slug, { now, days: v.days });
   if (v.kind === 'resolve') return resolveCommand(v, needsYou);
   if (v.kind === 'overview') return overview(repos, { all: v.all, now });
@@ -6837,5 +6963,5 @@ export const forgetLogins = () => { lastLogins = null; };
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
-  usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
+  usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };

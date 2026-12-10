@@ -719,6 +719,37 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
 }
 
+// DS-1502 AC3: `desk-env row set` changes a row the config has, checked against the row's form first and
+// keeping the previous copy, and adds one the config lacks from the template.
+{
+  const f = join(T, 'set.md');
+  const set = (env, ...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'row', 'set', ...args], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: f, ...env }), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const perm = (id) => execFileSync('node', [BIN, 'perm', id], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: f }) }).trim();
+  writeFileSync(f, conf({ omit: ['pr-ready'] }));
+  const was = readFileSync(f, 'utf8');
+  let s = set({}, 'git-push', 'ask');
+  t('DS-1502 AC3 row set changes a §3 row and prints the value read back from the file, with the backup',
+    `${s.code} ${/^SET §3 git-push: `\w+` -> `ask` \(previous copy: .*set\.md\.bak\)$/.test(s.out)} ${perm('git-push')}`, '0 true ask');
+  t('DS-1502 AC3 the previous copy is the config as it was', readFileSync(`${f}.bak`, 'utf8') === was, true);
+  const now = readFileSync(f, 'utf8');
+  s = set({}, 'git-push', 'maybe');
+  t('DS-1502 AC3 a value the row\'s form refuses is refused naming the form, and nothing is written',
+    `${s.code} ${/nothing written: §3 git-push: "maybe" is not `yes`.* or `no`/.test(s.err)} ${readFileSync(f, 'utf8') === now}`, '4 true true');
+  s = set({}, 'git-push', 'ask');
+  t('DS-1502 AC3 the value the row already holds writes nothing', `${s.code} ${s.out}`, '0 UNCHANGED §3 git-push: already `ask`. Nothing written.');
+  s = set({}, 'pr-ready', 'yes');
+  t('DS-1502 AC3 a row the config lacks is added from the template, and read back',
+    `${s.code} ${/^SET §3 pr-ready: \(no row\) -> `yes`/.test(s.out)} ${perm('pr-ready')} ${readFileSync(`${f}.bak`, 'utf8') === now}`, '0 true yes true');
+  s = set({}, 'default-branch', 'main', 'trunk');
+  t('DS-1502 AC3 a value row given two values is refused', `${s.code} ${/takes one value, not 2/.test(s.err)}`, '4 true');
+  s = set({}, 'handoff-pct', 'lots');
+  t('DS-1502 AC3 a whole-number row refuses a word', `${s.code} ${/nothing written: §2 Handoff at context %: "lots" is not/.test(s.err)}`, '4 true');
+  s = set({}, 'no-such-row', 'x');
+  t('DS-1502 AC3 a row desk does not know is refused', `${s.code} ${/no config row "no-such-row"/.test(s.err)}`, '4 true');
+  s = set({ DESK_AUTOPILOT_WORKER: '1' }, 'git-push', 'yes');
+  t('DS-1502 a worker is refused row set, and nothing is written', `${s.code} ${/refused in an autopilot worker/.test(s.err)} ${perm('git-push')}`, '4 true ask');
+}
+
 // DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
 // table's other rows left out, before the next template heading the config has.
 {
@@ -1067,6 +1098,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-rules-first|3b|Triage rules first', // DS-1136
     "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
+    'related-large-runs|4|Large related runs',
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
     'batch-priority|3b|Batch priority', // #1938
@@ -1158,7 +1190,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
-    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
+    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],

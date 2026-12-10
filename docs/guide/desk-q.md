@@ -29,6 +29,13 @@ then shows what it printed and the ticket's new state:
 On a repo's Queue, `i` admits tickets: type their keys, `tab` to put them at the front, and `enter`
 runs `intake.mjs admit` in the background with its progress shown as it goes.
 
+`k` on a check after merge starts the claim command after `:`. Type a session id or a person's name and
+press Enter, and desk-q shows the claim it reads back. On a repo's Queue, `s` installs the repo's
+supervisor and this computer's GitHub mirror where they are missing. If the install fails, desk-q shows
+the error and the command to retry. On What's new, `e` starts the command that sets the selected
+setting, for you to finish with its value. `desk-env` checks each value against its row's form before
+it writes, and keeps the file's previous copy.
+
 | Tab | Shows |
 |---|---|
 | **Queue** | Each repo's unfinished tickets, grouped by state, in spawn order |
@@ -46,6 +53,10 @@ desk-q storefront               # one repo, by any unique prefix of its name
 desk-q storefront top ABC-763   # move a ticket to the front of the spawn order
 desk-q storefront workers 4     # change the batch's worker count
 desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
+desk-q storefront claim follow:ABC-761 avi   # claim a check after merge for a session or a person
+desk-q storefront supervisor install         # install the supervisor and the GitHub mirror
+desk-q storefront set merge-method squash    # change one row of the repo's config, keeping config.md.bak
+desk-q machine set release-channel=early     # set a value in this computer's machine profile
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
 desk-q --profile home           # how long a view takes to build, and its slowest functions
