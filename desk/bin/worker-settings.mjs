@@ -80,6 +80,7 @@ import { envFileRels, wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
 import { parseRecipe } from './preview-db.mjs';
+import { mergeFixRows } from './config-schema.mjs';
 
 const [mode, ...rest] = process.argv.slice(2);
 const opt = {};
@@ -704,7 +705,12 @@ if (mode === 'triage') {
   deny.push(...['GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'].map((v) => `Bash(*${v}=*)`));
   // Replies go in as PR comments: resolving a thread needs `gh api graphql`, which no worker has.
   if (!grant('pr-reply', bash('gh', ' pr comment'), []) && !selfReview) deny.push(...bash('gh', ' pr comment', ' issue comment'));
-  grant('pr-update-branch', bash('gh', ' pr update-branch'));
+  // Where a base merge has fixes to run (config-schema.mjs mergeFixRows: §4 Format, or §4 Codegen for a
+  // check mapped to codegen), gh pr update-branch is denied whatever §3 says: it merges on GitHub with no
+  // fix run before it (DS-1503 AC2). The worker merges the base itself, runs them and commits their fixes
+  // (worker-contract-stage-3-commands.md), so this is no CONFIG_DENIED line: nothing to park on.
+  if (mergeFixRows((id) => E.configValues(id)).length) deny.push(...bash('gh', ' pr update-branch'));
+  else grant('pr-update-branch', bash('gh', ' pr update-branch'));
   grant('ci-rerun', bash('gh', ' run rerun'));
   if (DISPATCH !== 'yes') denied.push(`${E.permissionKey('worker-workflow-dispatch')} (${setting('worker-workflow-dispatch')})`);
   else if (!DISPATCH_SCRIPT_RULES.length && !EVIDENCE_RULES.length) warns.push(`§3 worker-workflow-dispatch is yes, but ${dispatchRef ? '§4 Worker workflows names no usable workflow' : 'this ticket has no branch of its own to run one on'} — no workflow is allowed`);
