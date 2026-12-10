@@ -513,7 +513,7 @@ q set HO-23 state=triaged; q set HO-22 open_questions=0; q set-batch concurrency
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC6 AC7 once its hold lifts the handoff fills its place again, beside the running worker: the new ticket is held by both" \
   '! spawned HO-23 && echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23 (src/big.ts has 2 running or handed off of its 2: HO-21, HO-22 (handed off))"'
-fbq hod '1'; fbt HO-25 running src/big.ts; q set HO-25 session_id=live-25; fbt HO-26 triaged src/big.ts; usage_hold HO-26
+fbq hod '1'; fbt HO-25 running src/big.ts; q set HO-25 session_id=live-25 "running_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; fbt HO-26 triaged src/big.ts; usage_hold HO-26
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC7 a running worker still fills its place with the batch held on a usage limit" \
   'echo "$out" | grep "^held back by a collision:" | grep -qF "HO-26 (src/big.ts has 1 running of its 1: HO-25)"'
