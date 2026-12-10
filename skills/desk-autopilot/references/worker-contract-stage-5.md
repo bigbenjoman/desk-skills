@@ -51,7 +51,8 @@ open an editor, `git commit --no-edit` first and `--continue` after it. Then:
   fix before you push, as a clean merge can still leave two migrations with one revision number.
 - **A fresh `desk-review` at the new head, before you push**, whenever you resolved a conflict:
   the resolved hunks are in neither side's reviewed diff, even where you took both sides verbatim.
-  Its findings are handled as Stage 4b's are.
+  Its findings are handled as Stage 4b's are, and it is round 1 of a new loop. On an open PR, push
+  first and review the pushed head, so its verdict can be posted (Stage 4 file).
 - **Say it in the PR's Testing**: the files that conflicted, with whose ticket or PR, and how you
   resolved each.
 

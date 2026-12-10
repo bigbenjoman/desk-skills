@@ -173,10 +173,12 @@ finders read-only, and when and how to call `codex`. Read that section before th
   rebase check and `push-retry.mjs` (Stage 5 file), so every round reviews the PR's head and its
   verdict can be posted there. A round over a local commit that never became the head leaves a
   verdict nothing can post. With no PR yet, commit each fix and push at Stage 7.
-- **A review at a new head after a rebase or base merge (§4, Stage 5 file) starts round 1 of a new
+- **The fresh review after a conflict you resolved (§4, Stage 5 file) starts round 1 of a new
   loop**: run it as round 1 with no `since`, so it reads the whole branch, and count the three-round
   ceiling afresh from it. `verdict.mjs` takes it as round 1 at that head, whatever rounds the PR's
-  earlier verdicts name, and those stay at their own heads.
+  earlier verdicts name, and those stay at their own heads. On an open PR, push the resolved head
+  first, as for a fix. A clean rebase or base merge starts no new loop: the next round keeps its
+  number and takes its `since` from `review-range.mjs` (`desk-review`'s fix-range rules).
 - **Round 2, a P0 or P1**: fix it, then run round 3 on the fix range since round 2's reviewed SHA.
 - **Round 3, a P0 or P1**: park, naming each finding and its `file:line`. No fourth round.
   **Where config §3 `autopilot-judgement` is `yes`, do not park: it goes to a fix try.** Carry on
@@ -214,8 +216,9 @@ finders read-only, and when and how to call `codex`. Read that section before th
 
 **Before every push** (where `desk-env review-cmd` prints `/desk-review`, or a `scripts/desk/review-gate.mjs`):
 run desk-review's `bin/verdict.mjs --check <report> <HEAD SHA>`. Exit 1: don't push; review the
-head again; still rejected, park. Exit 2: park. A fix pushed before its round, as above, has no
-report yet: run `--check` on that round's report at the pushed head before you post it instead.
+head again; still rejected, park. Exit 2: park. A fix or resolved head pushed before its round, as
+above, has no report yet: run `--check` on that round's report at the pushed head before you post
+it instead.
 
 **Post the report to your PR** where config §3 `pr-self-review-comment` is `yes` (otherwise park
 with the report). After `gh pr create --draft`, submit it as one `COMMENTED` review. Where the review
