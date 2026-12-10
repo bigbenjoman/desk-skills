@@ -162,25 +162,30 @@ Once the PR is open, the body on GitHub is no longer only yours. CI and bots add
 `gh pr create` (a preview-links table, a coverage summary, a deploy status), and a
 `gh pr edit --body-file` from your local draft deletes them. Nothing puts them back until the next
 push, and a PR can merge in that gap with the section gone. So every edit, whatever prompted it
-(new screenshots, a fix-up after review, a corrected Testing bullet):
+(new screenshots, a fix-up after review, a corrected Testing bullet), use desk's `pr-body.mjs`. It
+needs no shell redirection, so an autopilot worker can run it too:
 
-1. **Fetch the live body immediately before you edit**: `gh pr view <n> --repo <§0 GitHub repo>
-   --json body --jq .body`, saved to the body file. Not the draft you opened the PR with, and not a
-   copy from earlier in the session: CI may have written since.
-2. **Change only desk's section**: the text between `<!-- desk-pr: body -->` and `<!-- desk-pr: end -->`.
-   Everything outside the markers stays byte for byte, including where it sits.
-   - **No markers** (a PR opened before this rule, or by hand): edit the live body in place,
-     changing only the lines you mean to change. Do not wrap text you did not write in desk's
-     markers.
-   - **A marker missing its partner, or either one appearing twice**: do not guess where desk's
-     section ends. Stop and report the body as you found it.
-3. **Run the PR-description checks** on the file (above).
-4. **Fetch the live body once more, just before writing**, and compare everything outside the
-   markers (with no markers, the whole body) with the step 1 copy. Any difference means CI or a bot wrote while you edited, and your
-   file would delete it: go back to step 1 from the new body. Twice in a row: stop and report
-   rather than loop.
-5. **Write it back** with `gh pr edit <n> --repo <§0 GitHub repo> --body-file <path>`. `gh pr edit`
-   has no compare-and-swap, so step 4 narrows the window to seconds; it does not close it.
+1. **Write desk's new section to a file**: the text that goes between `<!-- desk-pr: body -->` and
+   `<!-- desk-pr: end -->`, written with your editor tool, not with `>`.
+2. **Swap it into the live body**: `node ~/.claude/desk/bin/pr-body.mjs swap <n> <section file>
+   <body file> --repo <§0 GitHub repo>`. It reads the body from GitHub at that moment, not your
+   draft or an earlier copy (CI may have written since). It replaces only the text between the
+   markers and writes the whole body to `<body file>`. Everything outside the markers stays byte for
+   byte, including where it sits.
+   - **No markers** (a PR opened before this rule, or by hand): it refuses, exit 2. Read the live
+     body with `gh pr view <n> --repo <§0 GitHub repo> --json body --jq .body`, write it to the body
+     file changing only the lines you mean to change, run the checks (step 3), read the live body
+     once more and compare it with what you started from, then write it with `gh pr edit <n> --repo
+     <§0 GitHub repo> --body-file <body file>`. Do not wrap text you did not write in desk's markers.
+   - **A marker missing its partner, either one appearing twice, or the end before the begin**: it
+     refuses, exit 2. Do not guess where desk's section ends. Stop and report the body as you found it.
+3. **Run the PR-description checks** on the body file (above).
+4. **Write it back**: `node ~/.claude/desk/bin/pr-body.mjs write <n> <body file> --repo <§0 GitHub
+   repo>`. It reads the live body once more and compares everything outside the markers with the
+   body file. A difference means CI or a bot wrote while you edited, and your file would delete it:
+   it exits 3 without writing, so go back to step 2. Twice in a row: stop and report rather than
+   loop. `gh pr edit` has no compare-and-swap, so this check narrows the window to seconds; it does
+   not close it.
 
 The image upload script already edits from the live body and touches only the `_drag <file>_`
 cells, so it needs none of this.

@@ -794,6 +794,16 @@ check "DS-576 AC8 a GH_CONFIG_DIR or gh token prefix is still refused" \
 settings '`bash tests/run.sh`' '' "$(rows3 pr-self-review-comment=no)"
 check "DS-576 AC8 review-post.mjs is refused where §3 pr-self-review-comment is not yes" 'no "node $B/review-post.mjs $RP" "$B/review-post.mjs $RP"'
 
+# DS-1548: a worker refreshes its PR body through pr-body.mjs, under §3 pr-edit: the swap writes the
+# live body to a file with no shell redirect, and every step after it is already allowed.
+PB="$T/repo/pr-body.md"
+settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=yes)"
+check "DS-1548 AC2 pr-body.mjs swap and write are allowed where §3 pr-edit is yes" \
+  'ok "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB --repo acme/widgets" "node $B/pr-body.mjs write 42 $PB --repo acme/widgets"'
+check "DS-1548 AC5 the edit's other steps are allowed too" 'ok "node $B/closing-keywords.mjs $PB" "gh pr view 42 --repo acme/widgets --json body"'
+settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=no)"
+check "DS-1548 AC2 pr-body.mjs is refused where §3 pr-edit is not yes" 'no "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB" "node $B/pr-body.mjs write 42 $PB"'
+
 # issue-1559: desk-review's desk-script calls read `node <desk bin>/<script>`, and a worker resolves
 # <desk bin> to the desk bin path (no CLAUDE_PLUGIN_ROOT in a worker). Each call so resolved is allowed
 # where its row is granted. The `${CLAUDE_PLUGIN_ROOT:-…}` spelling never is: Claude Code refuses a

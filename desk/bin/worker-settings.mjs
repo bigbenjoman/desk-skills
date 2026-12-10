@@ -23,7 +23,8 @@
 //     `git -C <this worktree> <subcommand>`, by the path given or its real path.
 //     `git config`, `git -c`, `git -C` anywhere else, aliases (any unknown subcommand), `git stash`,
 //     `rebase --exec` and `--upload-pack` are refused.
-//   - gh: named read subcommands, plus `pr create --draft`, `pr edit`, `pr comment`, `pr review`,
+//   - gh: named read subcommands, plus `pr create --draft`, `pr edit` (and pr-body.mjs swap and
+//     write, its redirect-free form), `pr comment`, `pr review`,
 //     `pr update-branch`, `run rerun` each only where its §3 row is `yes`, and `workflow run` only as
 //     the exact §4 Worker workflows commands on the ticket's own branch, or through dispatch.mjs,
 //     which holds an entry's `-f key=~<regex>` inputs to their regex. `gh api` (any method) and
@@ -696,7 +697,9 @@ if (mode === 'triage') {
 
   const draftForms = [' pr create --draft', ...(REPO ? [` pr create --repo ${REPO} --draft`] : [])];
   grant('pr-open', bash('gh', ...draftForms), bash('gh', ' pr create'));
-  grant('pr-edit', bash('gh', ' pr edit'));
+  // pr-body.mjs edits the body from the live copy with no shell redirection (desk-pr opening.md).
+  const prBody = BIN_FORMS.flatMap((b) => [`Bash(node ${b}/pr-body.mjs swap *)`, `Bash(node ${b}/pr-body.mjs write *)`]);
+  grant('pr-edit', [...bash('gh', ' pr edit'), ...prBody]);
   // The self-review post is a COMMENTED review; --approve / --request-changes stay denied above.
   // review-post.mjs posts as §4 Review account, setting GH_CONFIG_DIR itself; it refuses a verdict flag.
   const reviewPost = BIN_FORMS.flatMap((b) => [`Bash(${b}/review-post.mjs:*)`, `Bash(node ${b}/review-post.mjs:*)`]);
@@ -829,6 +832,7 @@ if (mode === 'triage') {
       ...bash('git', ' push'),
       ...bash('gh', ' pr create', ' pr edit', ' pr review', ' pr comment', ' issue comment', ' pr update-branch', ' run rerun', ' workflow'),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/evidence.mjs dispatch:*)`),
+      ...BIN_FORMS.map((b) => `Bash(node ${b}/pr-body.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/dispatch.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/preview-db.mjs up:*)`),
       ...bash('desk-jira', ' edit', ' comment', ' create', ' create-batch', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
