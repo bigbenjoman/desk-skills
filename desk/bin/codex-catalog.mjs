@@ -12,11 +12,12 @@
 // `FAIL` naming each role's unlisted model, exit 78. `default` prints nothing where the catalog is unreadable.
 // Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
 import { readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { codexHome } from './codex-usage.mjs';
 
-export const catalogPath = (env = process.env) => join(env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json');
+// In the same folder desk-codex reads each call's session log from, so both name one login.
+export const catalogPath = (env = process.env) => join(codexHome(env), 'models_cache.json');
 
 // -> { path, models: [slug, …] in the catalog's priority order } | { path, unreadable: why }
 export function readCatalog(env = process.env) {
