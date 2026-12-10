@@ -1700,7 +1700,8 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   // different static checks, and whose `tests` logs echo the same summary script.
   {
     const REC = JSON.parse(readFileSync(new URL('./fixtures/ds-1543-aggregate-logs.json', import.meta.url), 'utf8')).prs;
-    const job = (j, name) => ({ name, status: 'completed', conclusion: 'failure', runId: j.runId, jobId: j.jobId, startedAt: j.startedAt, completedAt: j.completedAt, errors: [], log_errors: errorLinesIn(j.log) });
+    // The pass's record of a check (pass/pr-status.mjs statusOfView): its times as `started` and `completed`.
+    const job = (j, name) => ({ name, status: 'completed', conclusion: 'failure', runId: j.runId, jobId: j.jobId, started: j.startedAt, completed: j.completedAt, errors: [], log_errors: errorLinesIn(j.log) });
     const recorded = (n) => ({ s: { pr: Number(n), checks: [job(REC[n].plan, 'plan'), job(REC[n].tests, 'tests')] } });
     const both = [recorded('2457'), recorded('2487')];
     t('DS-1543 AC2 the echoed script line is never the aggregate\'s error line', ['2457', '2487'].map((n) => errorLinesIn(REC[n].tests.log).join('|')).join(' / '), 'plan: failure / plan: failure');
@@ -1709,7 +1710,13 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
     t('DS-1543 AC1 #2457 compares its plan job\'s first error line, not the aggregate\'s', outageText(outageSource(both[0].s.checks[1], both[0].s.checks)), 'static checks: imports (2) failed, in 5.7s');
     t('DS-1543 AC1 #2487 compares its own plan job, which names no line the same', `${outageSource(both[1].s.checks[1], both[1].s.checks).name} ${outageText(outageSource(both[1].s.checks[1], both[1].s.checks))}`, 'plan null');
     t('DS-1543 AC3 no outage is reported for the two PRs', outageChecks(both, { required: ['tests'], advisory: [] }).size, 0);
-    t('DS-1543 AC1 negative: a job that failed in its run after the check started is not what it reports', outageSource({ ...job(REC['2457'].tests, 'tests'), startedAt: '2026-12-10T11:46:40Z' }, both[0].s.checks).name, 'tests');
+    t('DS-1543 AC3 #2487\'s own failure is named: its plan job\'s log names the guide its promise guard failed on', pathsIn(REC['2487'].plan.log).includes('docs/guide/desk-q.md'), true);
+    t('DS-1543 AC1 negative: a job that failed in its run after the check started is not what it reports', outageSource({ ...job(REC['2457'].tests, 'tests'), started: '2026-12-10T11:46:40Z' }, both[0].s.checks).name, 'tests');
+    const rollup = (x) => { const { started, completed, ...rest } = x; return { ...rest, startedAt: started, completedAt: completed }; };
+    t('DS-1543 AC1 the rollup\'s startedAt and completedAt are read too', outageSource(rollup(both[0].s.checks[1]), both[0].s.checks.map(rollup)).name, 'plan');
+    // A red check whose own lines name no earlier failure of its run reports itself, not that failure.
+    const deploy = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'lint'), log_errors: [`Error: lint failed on PR ${pr}`] }, { ...job(REC[n].tests, 'deploy'), log_errors: ['Error: the platform is unavailable, retry later'] }] } });
+    t('DS-1543 AC1 negative: a job its lines do not name is not what a check reports, so its own outage still shows', JSON.stringify(outageChecks([deploy('2457', 2457), deploy('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')?.prs), '[2457,2487]');
     // The same plan error on both PRs is still one: a platform failing in the job the aggregate reports.
     const same = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'plan'), log_errors: ['Error: the platform is unavailable, retry later'] }, job(REC[n].tests, 'tests')] } });
     t('DS-1543 AC1 the plan job\'s same platform line on both PRs is still an outage of the aggregate', JSON.stringify(outageChecks([same('2457', 2457), same('2487', 2487)], { required: ['tests'], advisory: [] }).get('tests')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');

@@ -1044,16 +1044,23 @@ export const outageLine = (text) => normaliseLine(String(text).replace(/https?:\
 const isFailed = (c) => FAILED.has(String(c?.conclusion ?? '').toLowerCase());
 // The job a red check's platform line is read from: the check itself, or, where it is an aggregate job
 // that only reports another (a job of its own run that failed and had completed by the time it started,
-// as a job waiting on it with `needs` does), the first such job to complete. An aggregate's own log is
-// its summary script, the same on every PR, so comparing it would make any red upstream an outage.
-// checks: the PR's latest checks (latestPerCheck).
+// as a job waiting on it with `needs` does, and that its own error lines name), the first such job to
+// complete. An aggregate's own log is its summary script, the same on every PR, so comparing it would
+// make any red upstream an outage. checks: the PR's latest checks (latestPerCheck), with the pass's
+// `started`/`completed` times (pass/pr-status.mjs) or the rollup's `startedAt`/`completedAt`.
+const startedOf = (x) => Date.parse(x?.started ?? x?.startedAt ?? '');
+const completedOf = (x) => Date.parse(x?.completed ?? x?.completedAt ?? '');
 export function outageSource(c, checks) {
-  const start = Date.parse(c?.startedAt ?? '');
+  const start = startedOf(c);
   if (c?.runId == null || Number.isNaN(start)) return c;
-  const done = (x) => Date.parse(x.completedAt ?? '');
+  const own = [...(c.errors ?? []), ...(c.log_errors ?? [])].map(String);
+  const named = (x) => {
+    const re = new RegExp(`(?:^|[^\\w-])${String(x.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^\\w-]|$)`);
+    return own.some((l) => re.test(l));
+  };
   const upstream = (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
-    && isFailed(x) && done(x) <= start);
-  upstream.sort((a, b) => done(a) - done(b) || a.name.localeCompare(b.name));
+    && isFailed(x) && completedOf(x) <= start && named(x));
+  upstream.sort((a, b) => completedOf(a) - completedOf(b) || a.name.localeCompare(b.name));
   return upstream[0] ?? c;
 }
 // Each open PR's red checks that read as their platform's: [{ name, line, text, key, branch, pr, head, run, running }],
