@@ -66,6 +66,10 @@ each signal from its source, never from a session's narration:
   the names vary by project, so read the status). A PR `CLOSED` without merging (the collector's
   `closed unmerged`) is not shipped: it is reported only as a dead end or with what replaced it. An
   `OPEN` PR, draft or not, is `(in review)` or `WIP`, not shipped.
+- **Still running**: work from a session the Claude collector marks `still running (last activity
+  HH:MM)` (§3b `checkout-still-running` minutes: its transcript was written to that recently) is
+  `WIP` or in progress, never done or finished, unless GitHub or Jira show it so. Its latest
+  replies, printed in full, are its state now.
 - **Security, production or launch-blocking** needs a source that says so: a priority or label
   (`security`, `P0`, `P1`, `blocker`), a production deploy or incident, or a launch ticket it blocks.
 - **Unblocked others** needs a named person, team or pipeline that was waiting on it.

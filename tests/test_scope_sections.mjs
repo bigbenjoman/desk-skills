@@ -390,6 +390,11 @@ t('DS-818 addedExports: an arrow with a default that calls, a body on the next l
 
 // ---- this repo -----------------------------------------------------------------------------------
 const real = repoMap(R);
+// DS-1524 AC2: a pull request changing a doc a promised-flows row cites (desk/bin/promises.mjs FLOWS,
+// `source: '<doc> "<phrase>"'`) runs test_promises.mjs, so a broken citation fails that PR, not main.
+const citedDocs = [...new Set([...readFileSync(join(R, 'desk/bin/promises.mjs'), 'utf8').matchAll(/source: '(\S+\.md) "/g)].map((m) => m[1]))];
+t('DS-1524 AC2 the promised flows cite docs', citedDocs.length > 0, true);
+t('DS-1524 AC2 a change to any doc a promised flow cites runs test_promises.mjs', citedDocs.filter((d) => !decide(M(d), real).suites.includes('test_promises.mjs')), []);
 // The real desk-env.mjs (a shebang, imports, import.meta, and top-level await in its CLI block).
 const envReal = readFileSync(join(R, 'desk/bin/desk-env.mjs'), 'utf8');
 t('DS-818 AC2 on the real desk-env.mjs: an export at the end, and one beside oomKills, count', [

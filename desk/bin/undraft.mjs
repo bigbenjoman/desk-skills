@@ -66,8 +66,10 @@ import {
   parseVerdict as gateVerdict,
 } from '../templates/scripts/desk/review-gate.mjs';
 import {
+  ACCEPT_TEXT,
   AGENT_SETTLED,
   GRANTED,
+  HAND_END,
   VIA_NEEDS_YOU,
 } from './accept-gaps.mjs';
 import { pairs } from './desk-env.mjs';
@@ -862,8 +864,10 @@ export function unknownSpell(was, n, head) {
 //   - what desk's own code writes is known by its text (deskPost): a desk marker (the ledger) or a local
 //     review's (a report, which the wrapper sends with its own first line: review-gate.mjs
 //     LOCAL_MARKERS), the undraft comment, the carried-review comment, an acceptance of review gaps (how
-//     accept-gaps.mjs grantComment ends) and a ruling on them recorded through desk-needs-you, which has
-//     a fix try of its own.
+//     accept-gaps.mjs grantComment ends), a ruling on them recorded through desk-needs-you, which has
+//     a fix try of its own, and desk-needs-you's acceptance of a finding as built or hand-off to a
+//     reviewer (feedback-options.mjs: ACCEPT_TEXT, HAND_END). A reply the person posts through it is
+//     their own words, read as theirs.
 // A cloud ticket's session runs outside that wrapper and writes as the login that opened its PR
 // (`session`, pass/shared.mjs sessionLogin: null where that login is the person's too), so on its PR a
 // post by that login is the session's.
@@ -875,7 +879,8 @@ export function unknownSpell(was, n, head) {
 const UNMARKED_WORKER_MS = 24 * 3_600_000;
 const CARRIED = /^The review posted on `[0-9a-f]+` is carried to this head /;
 const deskPost = (body, opener = body.split('\n', 1)[0].trim()) => /^<!--\s*desk/.test(body) || LOCAL_MARKERS.includes(opener) || body.startsWith(UNDRAFT_LEAD)
-  || CARRIED.test(body) || body.endsWith(GRANTED) || body.endsWith(AGENT_SETTLED) || opener.endsWith(`${VIA_NEEDS_YOU}:`);
+  || CARRIED.test(body) || body.endsWith(GRANTED) || body.endsWith(AGENT_SETTLED) || opener.endsWith(`${VIA_NEEDS_YOU}:`)
+  || body.endsWith(ACCEPT_TEXT) || body.endsWith(HAND_END);
 export const redraftAnswered = (t, redrafts) => {
   const last = (redrafts ?? []).at(-1);
   return !!last?.at && [t?.fix, ...(t?.fix_tries ?? [])].some((x) => x?.redraft_at === last.at);
