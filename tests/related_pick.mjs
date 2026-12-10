@@ -1,15 +1,16 @@
-// Which suites a large tests/related.sh run takes where §4 Large related runs is `ci` (DS-1539): the
+// Which suites a large tests/related.sh run takes where §4 Large related runs is `ci`: the
 // always-run suites and the ones the branch changed, whatever their length; then those claiming a changed
 // file directly, then the rest of the scope, shortest first in each group, each taken while the run's
 // recorded seconds stay within the limit. The others are left for CI, which runs them before merge.
 //   node tests/related_pick.mjs <suite_durations.json> <limit seconds> --suites <suite>... --changed <suite>... --direct <suite>...
 // prints two lines, `run=` and `left=`, each the suites in the order --suites gives them.
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { ALWAYS } from './scope_sections.mjs';
+import { readDurations } from './plan_shards.mjs';
 
 // What a suite with no recorded seconds counts as: near the recorded suites' p90 (35 s).
-export const UNRECORDED_S = 30;
+const UNRECORDED_S = 30;
 
 export function pickLarge({ suites, changed = [], direct = [], seconds = {}, limit }) {
   const cost = (s) => (Number.isFinite(seconds[s]) ? seconds[s] : UNRECORDED_S);
@@ -35,8 +36,6 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     else into?.push(a);
   }
   if (!Number.isFinite(Number(limit)) || !lists.suites.length) { console.error('usage: related_pick.mjs <durations> <limit> --suites <suite>... [--changed <suite>...] [--direct <suite>...]'); process.exit(2); }
-  let seconds = {};
-  try { seconds = JSON.parse(readFileSync(file, 'utf8')).seconds ?? {}; } catch { /* none recorded */ }
-  const { run, left } = pickLarge({ ...lists, seconds, limit: Number(limit) });
+  const { run, left } = pickLarge({ ...lists, seconds: readDurations(file), limit: Number(limit) });
   console.log(`run=${run.join(' ')}\nleft=${left.join(' ')}`);
 }

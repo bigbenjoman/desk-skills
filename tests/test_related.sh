@@ -23,9 +23,9 @@ PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
 R="$T/repo"; mkdir -p "$R/tests" "$R/lib" "$R/hooks" "$R/desk/bin"
-cp "$S/related.sh" "$S/run.sh" "$S/suite_env.sh" "$S/scope_sections.mjs" "$S/related_pick.mjs" "$R/tests/"
+cp "$S/related.sh" "$S/run.sh" "$S/suite_env.sh" "$S/scope_sections.mjs" "$S/related_pick.mjs" "$S/plan_shards.mjs" "$R/tests/"
 mkdir -p "$R/tests/lib"; cp "$S/lib/stray_drivers.sh" "$S/lib/automount_path.sh" "$R/tests/lib/"
-cp "$S/../desk/bin/untracked.mjs" "$S/../desk/bin/import-closure.mjs" "$R/desk/bin/"
+cp "$S/../desk/bin/untracked.mjs" "$S/../desk/bin/import-closure.mjs" "$S/../desk/bin/quantile.mjs" "$R/desk/bin/"
 printf 'print("ok attribution hook stub")\n' > "$R/hooks/deny-ai-attribution.py"
 for n in a b c; do
   printf 'echo %s\n' "$n" > "$R/lib/$n.sh"
@@ -172,7 +172,7 @@ check "DS-1364 AC4 a feature base whose merge base with main cannot be read runs
   '[ $rc -eq 0 ] && [ "$(gh_line scope)" = full ] && [[ "$(gh_line reason)" == "the merge base of feat/x with origin/main cannot be read ("*"), so every suite runs" ]]'
 git -C "$R" update-ref refs/remotes/origin/main main
 
-# DS-1539: with §4 Large related runs at ci, a large run takes the always-run suites and the changed
+# With §4 Large related runs at ci, a large run takes the always-run suites and the changed
 # ones, then those claiming a changed file directly, then the rest, shortest first in each group, while
 # its recorded seconds stay within 600; the others are left for CI. The branch changes lib/a.sh and
 # lib/b.sh; with lib/c.sh edited too, test_c.sh claims a changed file, and test_e2e.sh none directly.
@@ -201,6 +201,14 @@ related
 check "DS-1539 AC5 at ci a scope of every suite is limited the same way, an unrecorded suite counting as 30 s" \
   '[ $rc -eq 0 ] && ran a && ran b && ran lint && ran e2e && ! ran c && [[ "$out" == *"stops at 600s of recorded suite time: test_c.sh"* ]] && [ "$(rec scope)" = changed ]'
 git -C "$R" clean -q -f .gitignore
+printf 'echo "ok suite new"\n' > "$R/tests/test_new.sh"; rm "$R/tests/test_b.sh"
+related
+check "DS-1539 AC5 a new untracked suite runs, and one deleted but not staged does not stop the run" '[ $rc -eq 0 ] && ran new && ran a && ran lint && ! ran b && [[ "$out" != *"no such suite"* ]]'
+rm "$R/tests/test_new.sh"; git -C "$R" checkout -q -- tests/test_b.sh
+printf 'x\n' > "$R/.gitignore"; LARGE=CI
+related
+check "DS-1539 AC5 the row's value is read whatever its case, as desk-env checks it" '[ $rc -eq 0 ] && ! ran c && [[ "$out" == *"this run is large"* ]]'
+LARGE=ci; git -C "$R" clean -q -f .gitignore
 git -C "$R" update-index --no-assume-unchanged tests/suite_durations.json; git -C "$R" checkout -q -- tests/suite_durations.json
 (cd "$R" && GITHUB_OUTPUT="$T/gh_near" node tests/scope_sections.mjs --base origin/main --head HEAD --github-output >/dev/null)
 check "DS-1539 AC8 CI's plan carries no changed or direct line" '! grep -qE "^(changed|direct)=" "$T/gh_near"'

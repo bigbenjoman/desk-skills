@@ -99,7 +99,13 @@ if [ -n "$suites" ]; then
   echo "related: a ${size%% *} run (${size#* }, small at ${SMALL_S}s or less)"
 fi
 LARGE_S=600
-if [ -z "$small" ] && [ -n "$picked" ] && [ "$(desk-env get related-large-runs 2>/dev/null)" = ci ]; then
+if [ -z "$small" ] && [ -n "$picked" ] && [ "$(desk-env get related-large-runs 2>/dev/null | tr '[:upper:]' '[:lower:]')" = ci ]; then
+  # Every suite means those on disk, as run.sh finds them: git's list lacks a new untracked one and still
+  # has one deleted but not staged.
+  if [ -z "$suites" ]; then
+    picked=""
+    for f in "$T"/test_*.sh "$T"/test_*.mjs; do [ ! -f "$f" ] || picked="$picked ${f##*/}"; done
+  fi
   # shellcheck disable=SC2086
   if fit=$(node "$T/related_pick.mjs" "$T/suite_durations.json" "$LARGE_S" --suites $picked --changed $changed --direct $direct); then
     left=${fit#*left=}; fit=${fit%%$'\n'*}; fit=${fit#run=}

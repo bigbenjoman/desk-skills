@@ -1067,7 +1067,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-rules-first|3b|Triage rules first', // DS-1136
     "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
-    'related-large-runs|4|Large related runs', // DS-1539
+    'related-large-runs|4|Large related runs',
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
     'batch-priority|3b|Batch priority', // #1938

@@ -1111,18 +1111,18 @@ export function decide(changes, map, { l3Direct = false, byName = false, before 
 }
 
 // The suites nearest a change, for a large tests/related.sh run to take first (tests/related_pick.mjs):
-// `changed`, the ones it adds or edits, and `direct`, those claiming a changed file themselves rather
+// `changed`, the ones it adds or edits (one git does not track yet too), and `direct`, those claiming a changed file themselves rather
 // than through what loads it, read from the base tree (`before`) for a path that is gone.
 export function nearest(changes, map, before = null) {
   const all = map.suites.map((s) => s.file);
-  const edited = new Set(changes.filter((c) => c.status !== 'D' && isSuite(c.path)).map((c) => c.path.slice(6)));
+  const changed = changes.filter((c) => c.status !== 'D' && isSuite(c.path)).map((c) => c.path.slice(6)).sort();
   const direct = new Set();
   for (const { status, path, from } of changes) {
     if (status !== 'D') for (const s of map.direct.get(path) ?? []) direct.add(s);
     const gone = status === 'D' ? path : status === 'R' ? from : null;
     if (gone) for (const s of before?.direct.get(gone) ?? []) direct.add(s);
   }
-  return { changed: all.filter((s) => edited.has(s)), direct: all.filter((s) => direct.has(s)) };
+  return { changed, direct: all.filter((s) => direct.has(s)) };
 }
 
 // What a script loads into its own process (ES imports, static or `import()`, and shell `source` / `.`
