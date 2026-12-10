@@ -10,6 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, committedFile, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { rsaKey, ecKey, edKey, pemOf, opensshPem } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -168,19 +169,39 @@ writeFileSync(leaky, toolUse('toolu_7', 'Bash', { command: `API_SECRET=${PW} nod
 scanSession({ stateDir: state, key: 'AA-67', session: 'cmd2', log: leaky, ask });
 t('the ask holds no credential from the command that printed a key', [asks.at(-1)?.includes('API_SECRET=…'), asks.at(-1)?.includes(PW)], [true, false]);
 
-// DS-1431 AC1 and AC2: a PEM private key block is a key only with 64 or more base64 characters in it.
+// DS-1431 AC1 and AC2, DS-1528 AC1: a PEM private key block is a key only where its body is a whole key
+// that parses. Every body that stands for a real key is generated here, never committed (DS-1528 AC5).
 const pem = (b) => ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ') + `\n${b}\n` + ['-----END', 'RSA PRIVATE KEY-----'].join(' ');
-const keyBody = `MII${body}${body}${body}`.slice(0, 64);
-const bigBody = [keyBody, keyBody, `${keyBody.slice(0, 20)}==`].join('\n');
+const bodyOf = (p) => p.split('\n').slice(1, -1).join('\n');
+const RSA = rsaKey();
+const bigBody = bodyOf(pemOf(RSA, 'pkcs1'));
+const bodyLines = bigBody.split('\n');
+const shapedBody = `MII${body}${body}${body}`.slice(0, 64);
 t('DS-1431 AC1 a placeholder PEM body (CI_PLACEHOLDER) gives nothing', keyPrefixesIn(pem('CI_PLACEHOLDER')), []);
-t('DS-1431 AC1 a PEM body of under 64 base64 characters gives nothing', keyPrefixesIn(pem(keyBody.slice(0, 63))), []);
 t('DS-1431 AC1 an empty PEM block, or a long one of placeholder words, gives nothing',
   [keyPrefixesIn(pem('')), keyPrefixesIn(pem(`${'CI_PLACEHOLDER_'.repeat(10)}`))], [[], []]);
-t('DS-1431 AC2 a PEM body of 64 base64 characters gives private key', keyPrefixesIn(pem(keyBody)), ['private key']);
-t('DS-1431 AC2 a real-sized PEM body, an encrypted one with its headers, one with no END and one written with \\n each give private key',
-  [keyPrefixesIn(pem(bigBody)), keyPrefixesIn(pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,ABCDEF0123456789\n\n${bigBody}`)),
-    keyPrefixesIn(pem(bigBody).split('-----END')[0]), keyPrefixesIn(pem(bigBody).replace(/\n/g, '\\n'))],
+t('DS-1528 AC1 a body of base64 characters that decodes to no key gives nothing, whatever its length',
+  [keyPrefixesIn(pem(shapedBody)), keyPrefixesIn(pem([shapedBody, shapedBody, shapedBody].join('\n'))), keyPrefixesIn(pem('/home/ci/studia/web/desk/bin'.repeat(4)))], [[], [], []]);
+t('DS-1528 AC1 a real key cut short gives nothing, with its END line or without',
+  [keyPrefixesIn(pem(bodyLines.slice(0, 10).join('\n'))), keyPrefixesIn(pem(bodyLines.slice(0, -1).join('\n')).split('-----END')[0]),
+    keyPrefixesIn(pem([...bodyLines.slice(0, 5), '[... 15 lines ...]', ...bodyLines.slice(20)].join('\n')))], [[], [], []]);
+t('DS-1431 AC2 a real PEM body, one with no END, the same with text printed after it and one written with \\n each give private key',
+  [keyPrefixesIn(pem(bigBody)), keyPrefixesIn(pem(bigBody).split('-----END')[0]), keyPrefixesIn(`${pem(bigBody).split('-----END')[0]}exit code 0\nNext, the tests`),
+    keyPrefixesIn(pem(bigBody).replace(/\n/g, '\\n'))],
   [['private key'], ['private key'], ['private key'], ['private key']]);
+const locked = { cipher: 'aes-128-cbc', passphrase: 'x' };
+t('DS-1528 AC1 a passphrase-protected key, PKCS1 and SEC1 with their headers and PKCS8, still gives private key, printed by grep -n too',
+  [pemOf(RSA, 'pkcs1', locked), pemOf(ecKey(), 'sec1', locked), pemOf(RSA, 'pkcs8', locked), pemOf(edKey(), 'pkcs8', locked)]
+    .map((p) => [keyPrefixesIn(p), keyPrefixesIn(p.split('\n').map((l, i) => `certs/k.pem:${i + 1}:${l}`).join('\n'))]),
+  Array(4).fill([['private key'], ['private key']]));
+t('DS-1528 AC1 a passphrase-protected PKCS8 key cut short gives nothing',
+  keyPrefixesIn(pemOf(RSA, 'pkcs8', locked).split('\n').toSpliced(6, 5).join('\n')), []);
+t('DS-1528 AC1 encrypted headers over a placeholder give nothing',
+  keyPrefixesIn(pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${'0123456789ABCDEF'.repeat(2)}\n\nCI_PLACEHOLDER`)), []);
+const ssh = opensshPem();
+t('DS-1528 AC1 an OpenSSH key, which node does not parse, gives private key whole and nothing cut short',
+  [keyPrefixesIn(ssh), keyPrefixesIn(ssh.replace(/\n/g, '\\n')), keyPrefixesIn([...ssh.split('\n').slice(0, 4), ssh.split('\n').at(-1)].join('\n'))],
+  [['private key'], ['private key'], []]);
 t('DS-1431 AC2 a placeholder block before a real one still gives private key', keyPrefixesIn(`${pem('CI_PLACEHOLDER')}\n${pem(bigBody)}`), ['private key']);
 const ciYml = join(state, 'AA-70.log');
 writeFileSync(ciYml, toolUse('toolu_ci', 'Read', { file_path: '/w/.github/workflows/ci.yml' })
@@ -192,7 +213,7 @@ const realPem = join(state, 'AA-71.log');
 writeFileSync(realPem, assistant(pem(bigBody)));
 t('DS-1431 AC2 a session holding a real PEM key still asks, as today',
   [scanSession({ stateDir: state, key: 'AA-71', session: 'pem1', log: realPem, ask })?.prefixes, asks.length,
-    asks.at(-1)?.includes('has a key in its transcript, starting "private key"'), asks.at(-1)?.includes(keyBody.slice(3, 9))],
+    asks.at(-1)?.includes('has a key in its transcript, starting "private key"'), asks.at(-1)?.includes(bodyLines[1].slice(0, 6))],
   [['private key'], before + 1, true, false]);
 
 // DS-1431 AC3: a key read from a file tracked in git at that content is committed in the repo, not leaked.
@@ -226,10 +247,14 @@ t('DS-1431 AC3 a key also read from a file changed since its commit is asked as 
   [true, 1]);
 
 // DS-1431 review: a real key printed with something joined to each body line is still a key.
-const bodyLines = bigBody.split('\n');
 const shapes = [
   ['grep -n', bodyLines.map((l, i) => `certs/k.pem:${i + 2}:${l}`).join('\n')],
   ['a diff removing it', bodyLines.map((l) => `-${l}`).join('\n')],
+  ['a diff adding it', bodyLines.map((l) => `+${l}`).join('\n')],
+  ['a diff adding quoted source lines', bodyLines.map((l) => `+  "${l}\\n" +`).join('\n')],
+  ['one line with spaces for newlines', bodyLines.join(' ')],
+  ['CRLF lines', bodyLines.join('\r\n')],
+  ['JSON with its slashes escaped', bodyLines.join('\\n').replace(/\//g, '\\/')],
   ['Read line numbers', bodyLines.map((l, i) => `     ${i + 2}→${l}`).join('\n')],
   ['quoted source lines', bodyLines.map((l) => `  "${l}\\n" +`).join('\n')],
   ['a double-escaped \\n', bodyLines.join('\\\\n')],
@@ -314,7 +339,7 @@ t('DS-1431 AC2 a real key printed by grep -n with absolute paths still gives pri
 
 // F2: a committed file whose key was swapped for another of the same kind, read, then put back is not
 // committed: the key that was read must be the one in HEAD.
-const otherBody = [`${body}${body}${body}`.slice(0, 64).split('').reverse().join(''), keyBody.split('').reverse().join('')].join('\n');
+const otherBody = bodyOf(pemOf(rsaKey(), 'pkcs1'));
 const swapped = join(repo, 'fixture.pem');
 writeFileSync(swapped, `${pem(otherBody)}\n`);
 g('add', 'fixture.pem');
@@ -327,8 +352,8 @@ writeFileSync(swapLog, toolUse('toolu_s', 'Read', { file_path: swapped }) + resu
 scanSession({ stateDir: state, key: 'AA-75', session: 'rd4', log: swapLog, ask });
 t('DS-1431 AC3 that read is asked as a leak, and the ask holds none of the key',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
-    [bodyLines[0].slice(0, 16), otherBody.slice(0, 16)].some((b) => asks.at(-1)?.includes(b)),
-    readFileSync(keyScanPath(state), 'utf8').includes(bodyLines[0].slice(0, 16))], [true, false, false, false]);
+    [bodyLines[1].slice(0, 16), otherBody.split('\n')[1].slice(0, 16)].some((b) => asks.at(-1)?.includes(b)),
+    readFileSync(keyScanPath(state), 'utf8').includes(bodyLines[1].slice(0, 16))], [true, false, false, false]);
 
 // AC3: a Bash command that prints one file is a file read too.
 t('DS-1431 AC3 fileRead takes one plain read of one file, and nothing else',
@@ -378,6 +403,51 @@ scanSession({ stateDir: state, key: 'AA-78', session: 'rd6', log: tokLog, ask })
 t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
     [leakedTok, fixtureTok, 'Zy8xWv6uTs'].some((x) => asks.at(-1)?.includes(x))], [true, false, false]);
+
+// DS-1528 AC4: each kind of real key, however it is printed, is still named.
+const EC = ecKey();
+const ED = edKey();
+const PK = ['private key'];
+const ACCOUNT = ['private key', 'service account'];
+const numbered = (text, prefix) => text.split('\n').map((l, i) => `${prefix(i + 1)}${l}`).join('\n');
+for (const [name, p] of [['RSA 2048 PKCS1', pemOf(RSA, 'pkcs1')], ['RSA 2048 PKCS8', pemOf(RSA, 'pkcs8')], ['EC P-256 SEC1', pemOf(EC, 'sec1')],
+  ['EC P-256 PKCS8', pemOf(EC, 'pkcs8')], ['Ed25519 PKCS8', pemOf(ED, 'pkcs8')]]) {
+  const escaped = JSON.stringify(p);
+  t(`DS-1528 AC4 an ${name} key printed raw, JSON-escaped once and twice, by grep -n and by Read gives private key`,
+    [p, escaped, JSON.stringify(escaped), numbered(p, (n) => `certs/k.pem:${n}:`), numbered(p, (n) => `     ${n}→`), numbered(p, (n) => `${n}\t`)].map(keyPrefixesIn),
+    Array(6).fill(PK));
+  const account = { type: 'service_account', project_id: 'p', private_key_id: '0a1b', private_key: `${p}\n`, client_email: 'a@p.iam.gserviceaccount.com' };
+  const pretty = JSON.stringify(account, null, 2);
+  const sorted = JSON.stringify(Object.fromEntries(Object.entries(account).sort(([a], [b]) => (a < b ? -1 : 1))));
+  t(`DS-1528 AC4 a service account holding an ${name} key, pretty, on one line, with its type last, JSON-escaped and by grep -n, gives service account too`,
+    [pretty, JSON.stringify(account), sorted, JSON.stringify(pretty), numbered(pretty, (n) => `gcp/sa.json:${n}:`)].map(keyPrefixesIn), Array(5).fill(ACCOUNT));
+}
+// DS-1528 AC2: the type alone, beside a private_key that is no key, or in another object, is no service account.
+const typeOnly = { type: 'service_account', project_id: 'p' };
+t('DS-1528 AC2 a service account type with no private_key, or one holding a placeholder, gives nothing',
+  [keyPrefixesIn(JSON.stringify(typeOnly)), keyPrefixesIn(JSON.stringify({ ...typeOnly, private_key: 'abc' })),
+    keyPrefixesIn(JSON.stringify({ ...typeOnly, private_key: pem('CI_PLACEHOLDER') }))], [[], [], []]);
+t('DS-1528 AC2 a real key outside the service account\'s private_key is a private key only',
+  [keyPrefixesIn(`${JSON.stringify(typeOnly)}\n${pem(bigBody)}`), keyPrefixesIn(JSON.stringify([typeOnly, { private_key: pem(bigBody) }]))], [PK, PK]);
+
+// DS-1528 AC3: what a worker on the scanner prints of its own files is no key: whole, numbered as Read and
+// grep do, as a diff, as an edit's input, and any part of one (sed, head, a Read with an offset).
+const ROOT = join(import.meta.dirname, '..');
+for (const file of ['tests/test_key_scan.mjs', 'desk/bin/env-secrets.mjs', 'desk/bin/pass/key-scan.mjs']) {
+  const src = readFileSync(join(ROOT, file), 'utf8');
+  const lines = src.split('\n');
+  const parts = [src];
+  for (let i = 0; i < lines.length; i += 20) parts.push(lines.slice(i, i + 40).join('\n'));
+  const printed = parts.flatMap((p) => [p, JSON.stringify(p), numbered(p, (n) => `${n}\t`), numbered(p, (n) => `${join(ROOT, file)}:${n}:`),
+    numbered(p, (n) => `${file}-${n}-`), numbered(p, () => '+'), numbered(p, () => '-')]);
+  const matches = lines.filter((l) => /PRIVATE|private|service_account|BEGIN/.test(l));
+  t(`DS-1528 AC3 ${file} read, grepped, diffed or edited gives nothing`,
+    [...new Set([...printed, matches.join('\n'), numbered(matches.join('\n'), (n) => `${file}:${n}:`)].flatMap(keyPrefixesIn))], []);
+}
+// DS-1528 AC5: no tracked file holds a PEM body that is a key.
+const trackedFiles = execFileSync('git', ['-C', ROOT, 'grep', '-lI', '-e', 'PRIVATE KEY-----'], { encoding: 'utf8' }).trim().split('\n');
+t('DS-1528 AC5 no file tracked in this repo holds a private key', [trackedFiles.length > 0,
+  trackedFiles.filter((f) => keyPrefixesIn(readFileSync(join(ROOT, f), 'utf8')).some((p) => ACCOUNT.includes(p)))], [true, []]);
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);

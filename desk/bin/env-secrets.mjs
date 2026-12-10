@@ -21,6 +21,7 @@
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
 import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
+import { createPrivateKey } from 'node:crypto';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeTextAtomic } from './dir-lock.mjs';
@@ -147,39 +148,93 @@ function keyWord(w, strict = false) {
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 
-// Whether free text holds a PEM private key with key material in it: a BEGIN line followed, up to its
-// END line (or the next PEM line, or the text's end), by 64 or more base64 characters in runs of 16 or
-// more. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key. Runs, not whole
-// words, so a key printed with something joined to each line still counts: grep's `file:2:`, a diff's
-// `-`, Read's line numbers, a quoted source line (`"MIIE…\n" +`), an encrypted key's headers. Base64
-// holds no `:` or `-`, so only what follows a line's last one can be key material: a grep prefix's path
-// (`/home/ci/.github/workflows/ci.yml:472:`, `…-473-` for context lines) is never counted, though its
-// letters and `/` are base64's. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
-const PEM_BODY_MIN = 64;
-const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
-const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
-function pemKeyBody(text) {
-  for (const m of text.matchAll(PEM_BEGIN_ALL)) {
-    const after = text.slice(m.index + m[0].length);
-    const end = after.search(/-----(BEGIN|END) /);
-    const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]/);
-    const material = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1));
-    const n = material.flatMap((l) => l.match(BASE64_RUN) ?? []).reduce((sum, r) => sum + r.length, 0);
-    if (n >= PEM_BODY_MIN) return true;
-  }
-  return false;
+// The bytes the base64 lines after a BEGIN line decode to, each line less what printing it joined on: a
+// grep prefix (`ci.yml:472:`, `ci.yml-473-`) or a diff's `-`, all up to the last `:` or `-`, which base64
+// never holds; a Read or `cat -n` line number; the quotes and `+` of a quoted source line (`"MIIE…\n" +`);
+// and a diff's `+`, which is base64's too, so it goes only where the first line has one, as no key does.
+const LINE_NUMBER = /^\s*\d+(?:→|\t|\s*[|│])/;
+function pemBytes(lines) {
+  const body = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1).replace(LINE_NUMBER, '')
+    .replace(/^\s*(?:\+?\s*["'`])?/, '').replace(/["'`].*$/, '').replace(/[^A-Za-z0-9+/=]/g, '')).filter((l) => l && l !== '+');
+  const added = body[0]?.startsWith('+');
+  return Buffer.from(body.map((l) => (added ? l.replace(/^\+/, '') : l)).join(''), 'base64');
 }
+// The ASN.1 SEQUENCE `b` starts with, less whatever follows it (text printed after a key with no END
+// line), or null where `b` starts with none or is shorter than it says it is.
+function derSequence(b) {
+  if (b.length < 8 || b[0] !== 0x30) return null;
+  const k = b[1] & 0x80 ? b[1] & 0x7f : 0;
+  if (k > 4 || b[1] === 0x80) return null;
+  const size = 2 + k + (k ? b.readUIntBE(2, k) : b[1]);
+  return size <= b.length ? b.subarray(0, size) : null;
+}
+// Whether `b` is a whole OpenSSH private key, a format node:crypto does not read: its magic, then a
+// cipher, a KDF, its options, a count of one key, the public key and the private one, each with its length.
+const OPENSSH_MAGIC = 'openssh-key-v1\0';
+function opensshKey(b) {
+  if (b.subarray(0, OPENSSH_MAGIC.length).toString('latin1') !== OPENSSH_MAGIC) return false;
+  let at = OPENSSH_MAGIC.length;
+  const uint = () => { const n = at + 4 <= b.length ? b.readUInt32BE(at) : Infinity; at += 4; return n; };
+  const field = () => { const n = uint(); at += n; return n; };
+  for (let i = 0; i < 3; i++) field();
+  return uint() === 1 && field() > 0 && field() > 0 && at <= b.length;
+}
+// Whether the whole SEQUENCE `der` is the private key `label` names: one node parses, or a PKCS#8 one
+// under a passphrase, which no parser opens without it.
+const LOCKED = 'ENCRYPTED PRIVATE KEY';
+function derKey(label, der) {
+  if (label === LOCKED) return true;
+  const b64 = der.toString('base64').replace(/.{64}(?=.)/g, '$&\n');
+  try { createPrivateKey(`-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`); return true; } catch { return false; }
+}
+// A PKCS#1 or SEC1 key under a passphrase: its two header lines, first after its BEGIN line, and the
+// least its ciphertext can be (an EC P-256 key's is longer). Ciphertext states no length, so one cut
+// short past that is still named.
+const PROC_TYPE = /Proc-Type:\s*4,\s*ENCRYPTED/;
+const DEK_INFO = /DEK-Info:\s*[A-Z0-9-]+,[0-9A-Fa-f]{16}/;
+const CIPHERTEXT_MIN = 48;
+// Each PEM private key free text holds whole, as where its BEGIN line starts and its body ends: a body
+// that decodes to a key (derKey, opensshKey, or ciphertext under its headers), up to its END line, the
+// next PEM line or the text's end. A placeholder, a stub, source text after a quoted BEGIN line and a
+// body cut short are no key. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
+const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
+function privateKeysIn(text) {
+  return [...text.matchAll(PEM_BEGIN_ALL)].flatMap((m) => {
+    const from = m.index + m[0].length;
+    const size = text.slice(from).search(/-----(BEGIN|END) /);
+    const end = size < 0 ? text.length : from + size;
+    const label = m[0].slice('-----BEGIN '.length, -'-----'.length);
+    const lines = text.slice(from, end).replace(/\\+[nr]/g, '\n').replace(/\\+\//g, '/').split(/[\r\n]+/).filter((l) => l.trim());
+    const proc = lines.findIndex((l) => PROC_TYPE.test(l));
+    const headers = (proc === 0 || proc === 1) && DEK_INFO.test(lines[proc + 1] ?? '');
+    const b = pemBytes(headers ? lines.slice(proc + 2) : lines);
+    const der = derSequence(b);
+    const key = headers ? b.length >= CIPHERTEXT_MIN : der ? derKey(label, der) : opensshKey(b);
+    return key ? [{ start: m.index, end }] : [];
+  });
+}
+// Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the
+// same JSON object, with no brace between them.
+const ACCOUNT_KEY = /private_key\\*"\s*:\s*\\*"$/;
+const accountKey = (text, keys) => keys.some(({ start, end }) => {
+  if (!ACCOUNT_KEY.test(text.slice(Math.max(0, start - 80), start))) return false;
+  const from = Math.max(text.lastIndexOf('{', start), text.lastIndexOf('}', start)) + 1;
+  const size = text.slice(end).search(/[{}]/);
+  return SERVICE_ACCOUNT.test(text.slice(from, size < 0 ? undefined : end + size));
+});
 
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
 // hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
-// env file's stray line would not), `private key` for a PEM private key with key material (pemKeyBody) and `service account` for a
-// service account file. Never more of a key than its prefix, so the answer can be shown and logged.
+// env file's stray line would not), `private key` for a whole PEM private key (privateKeysIn) and
+// `service account` for one that is a service account's (accountKey). Never more of a key than its
+// prefix, so the answer can be shown and logged.
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
-  if (pemKeyBody(raw)) out.add('private key');
-  if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
+  const keys = privateKeysIn(raw);
+  if (keys.length) out.add('private key');
+  if (accountKey(raw, keys)) out.add('service account');
   for (const w of words(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);
