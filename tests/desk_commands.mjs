@@ -81,6 +81,9 @@ export const COMMANDS = Object.freeze({
   'desk-findings.mjs': { add: W, step: W, file: W, 'admit-filed': W, status: R },
   'desk-gh.mjs': { read: R, calls: R },
   'desk-q-eta.mjs': { build: W },
+  // bin/desk-q's launcher: draws the last frame early, then hands the whole command line to desk-q.mjs,
+  // whose subcommands carry the writes.
+  'desk-q-launch.mjs': { '': R },
   'desk-q.mjs': { '': W, rollback: W, 'gate-report': R, 'cloud-vs-local': R, 'whats-new': W, audit: R, delta: W },
   'desk-spend.mjs': { reserve: W, settle: W, status: R },
   'desk-wait.mjs': { '': W },
