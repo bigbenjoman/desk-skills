@@ -1,6 +1,11 @@
 // The flows desk promises happen on their own (a timer, a pass step, a graduation, an alert, a reclaim,
 // an install), each with the evidence it leaves when it runs and the window that evidence must appear
-// in, and the one checker that reads them. `desk-env promises` prints the report.
+// in, and the one checker that reads them. `desk-env promises` prints the report; `desk-env promises
+// --watch`, run by the supervisor's tick, checks them hourly and raises and clears what stopped (watchTick).
+//
+// A row's `source` names the doc that promises it and a short phrase quoted from the promising line,
+// `<doc> "<phrase>"` (the doc a path from the repo root), never a line number: an edit above the line
+// leaves the citation good: tests/test_promises.mjs finds each phrase wherever its line has moved to.
 //
 // A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
 //   file      the newest modification time of `path` (a `*` in any part matches any name; `path` may
@@ -31,11 +36,12 @@
 // a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
 // With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
 // time, and only once the trigger is older than the window is its absence broken.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { findingEntry } from './findings-log.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
 import { tailText } from './harvest.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -63,157 +69,157 @@ const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'
 const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
 
 export const FLOWS = Object.freeze([
-  { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:82',
+  { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md "runs a pass at login and every 3 minutes"',
     window: '15m', evidence: { kind: 'file', path: '<state>/orchestrators/*.json' }, when: SUPERVISED },
-  { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md:83',
+  { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md "appends each report to `<state>/supervisor.log`"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z pass: exit' }, when: PASSING },
-  { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md:65',
+  { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md "its line in `passes.jsonl` records both"',
     window: '1h', evidence: { kind: 'file', path: '<state>/passes.jsonl' }, when: PASSING },
-  { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:88',
+  { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md "It keeps the batch\'s merge driver running"',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
     when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
-  { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:88',
+  { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md "sends one desktop notification for each new set of items"',
     window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
-  { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md:63',
+  { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md "a pass\'s `health:`, `usage:` or `maintenance:` line that holds spawns"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
-  { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md:12',
+  { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md "filling free slots"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^free slot: ' },
     when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE, ['<state>/passes.jsonl', 'eligible', '0']] } },
-  { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md:12',
+  { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md "filing its own findings"',
     window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
-  { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/SKILL.md:63',
+  { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/references/check-in-digest.md "Questions and taken calls reach the person at the config §3b"',
     window: '1d', evidence: { kind: 'file', path: '<autopilot>/digest/*.md' } },
-  { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md:135',
+  { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md "The auto-release installs only a commit the macOS"',
     window: '1h', evidence: { kind: 'file', path: '<autopilot>/maintenance/release.json' }, when: SUPERVISED },
-  { id: 'auto-release', what: 'the auto-release installs each commit the macOS lane has passed', source: 'docs/guide/development.md:135',
+  { id: 'auto-release', what: 'the auto-release installs each commit the macOS lane has passed', source: 'docs/guide/development.md "The auto-release installs only a commit the macOS"',
     window: '2d', evidence: { kind: 'file', path: '<desk>/installed.json' }, ticket: 'DS-1429' },
-  { id: 'release-watch', what: 'the release watch judges each release the auto-release installs', source: 'docs/guide/autopilot.md:107',
+  { id: 'release-watch', what: 'the release watch judges each release the auto-release installs', source: 'docs/guide/autopilot.md "stands behind each release the auto-release installs"',
     window: '2d', evidence: { kind: 'file', path: '<autopilot>/maintenance/release-watch.json' }, ticket: 'DS-1429' },
-  { id: 'maintenance-window', what: 'the maintenance window opens each week and updates desk', source: 'docs/guide/autopilot.md:116',
+  { id: 'maintenance-window', what: 'the maintenance window opens each week and updates desk', source: 'skills/desk-autopilot/references/check-in-digest.md "first pass at or after it opens the window"',
     window: '8d', evidence: { kind: 'log', path: '<autopilot>/maintenance/maintenance.log', pattern: 'window .*(opened|missed)' }, when: { rows: [['maintenance-window', '!none']] } },
-  { id: 'graduation', what: 'a new setting on for 7 days on an early computer graduates', source: 'docs/guide/shipping-changes.md:40',
+  { id: 'graduation', what: 'a new setting on for 7 days on an early computer graduates', source: 'docs/guide/shipping-changes.md "**Proven settings graduate.**"',
     window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
-  { id: 'update-check', what: 'the first session each day says when desk-skills has new commits', source: 'docs/guide/install.md:35',
+  { id: 'update-check', what: 'the first session each day says when desk-skills has new commits', source: 'docs/guide/install.md "**`desk-update-check.sh`** (at session start"',
     window: '2d', evidence: { kind: 'file', path: '<desk>/update-check.last' } },
-  { id: 'vmmem-reclaim', what: 'the WSL page-cache reclaim runs when vmmem is 3 GiB over RSS, at most every 5 minutes', source: 'skills/desk-autopilot/references/concurrency-and-memory.md:211',
+  { id: 'vmmem-reclaim', what: 'the WSL page-cache reclaim runs when vmmem is 3 GiB over RSS, at most every 5 minutes', source: 'skills/desk-autopilot/references/concurrency-and-memory.md "whenever vmmem is 3 GiB or more over RSS"',
     window: '1d', evidence: { kind: 'file', path: '<autopilot>/vmmem-reclaim.jsonl' }, when: { wsl: true, machine: ['vmmem-reclaim', 'on'] }, ticket: 'DS-1432' },
-  { id: 'macos-lane', what: 'every 6 hours main\'s head runs every suite on macOS', source: 'docs/guide/development.md:127',
+  { id: 'macos-lane', what: 'every 6 hours main\'s head runs every suite on macOS', source: 'docs/guide/development.md "Every 6 hours main\'s head runs every suite on"',
     window: '12h', evidence: { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, ticket: 'DS-1429' },
-  { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md:134',
+  { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md "an issue labelled `ci-main-red` stays open"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'ci-main-red.yml', repo: '<home-repo>' } },
-  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md:171',
+  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md "the other half of the AWS fallback watchdog"',
     window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: '<home-repo>' } },
-  { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md:177',
+  { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md "`.github/workflows/ci-overflow.yml` sends its"',
     window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
-  { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md:12',
+  { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md "auditing desk-q every"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^desk-q audit: (?!did not run)' }, when: PASSING },
-  { id: 'ledger-compare', what: 'each pass compares queue.json with the queue rebuilt from the ledger', source: 'docs/guide/autopilot.md:64',
+  { id: 'ledger-compare', what: 'each pass compares queue.json with the queue rebuilt from the ledger', source: 'docs/guide/autopilot.md "Each pass then compares queue.json with the queue rebuilt from the log"',
     window: '1h', evidence: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"ledger_diffs":\\d' }, when: { ...PASSING, lever: 'ledger' } },
-  { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md:93',
+  { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md "with no ticket running and no ticket PR open, is archived under"',
     window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z batch \\S+ archived: ' },
     trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'archive: batch \\S+ is ready to archive' }, when: SUPERVISED },
-  { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md:122',
+  { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md "keeps `code` in `<state>/supervisor.json`"',
     window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
-  { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md:127',
+  { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
-  { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md:132',
+  { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md "the first pass after the run finishes requeues it"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
-  { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md:135',
+  { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md "| `pr-images` | `pass.mjs` uploads automatically"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: IMAGES_PLACED },
     trigger: { kind: 'file', path: '<state>/images/*/*' }, when: { ...SUPERVISED, perm: 'pr-images' } },
-  { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md:137',
+  { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md "`pass.mjs` undrafts once the checks in Stage 7 hold"',
     window: '3d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
-  { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md:139',
+  { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md "the merge driver merges on green, pinned to the head"',
     window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
-  { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md:38',
+  { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md "write `.handoffs/<date>.md` once its context passes"',
     window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
   // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
-  { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md:120',
+  { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md "reloads each loaded supervisor agent with the current node"',
     window: '1h', evidence: { kind: 'file', path: ['<home>/.config/systemd/user/com.desk-skills.supervisor.*.service', '<home>/Library/LaunchAgents/com.desk-skills.supervisor.*.plist'] },
     trigger: INSTALLED, when: SUPERVISED },
   // A driver install.sh left mid-loop, or one an install could not restart, is the tick's to move.
-  { id: 'driver-old-code', what: 'a merge driver still on old code after an install is restarted on the new code once it waits between loops', source: 'docs/guide/autopilot.md:123',
+  { id: 'driver-old-code', what: 'a merge driver still on old code after an install is restarted on the new code once it waits between loops', source: 'docs/guide/autopilot.md "restarts a handed-over batch\'s driver on old code"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^merge driver for .+: restarted on the new code' },
     trigger: INSTALLED, when: { ...SUPERVISED, last: [['<state>/supervisor.json', 'code.driver.old_code', 'true']] } },
   // merge-driver.log lines carry only a time of day, so both read as the log's last write: this catches
   // a driver that met red PRs and never weighed a rerun, the way rerun.sh logs each weighing.
-  { id: 'ci-rerun', what: 'the merge driver reruns a red PR\'s completed runs', source: 'skills/desk-autopilot/SKILL.md:131',
+  { id: 'ci-rerun', what: 'the merge driver reruns a red PR\'s completed runs', source: 'skills/desk-autopilot/SKILL.md "the merge driver reruns completed red runs"',
     window: '1d', evidence: { kind: 'log', path: '<state>/merge-driver.log',
       pattern: '#\\d+ (red \\+ completed -> rerun|red, cooling down|red, but \\d+ check\\(s\\) still running|".+" still red after \\d+ reruns|red with nothing a rerun could fix|rerun of .* refused|red at \\S+ on .*(no rerun|rerun as usual)|at \\S+ (waits on an approval|reran its state check))' },
     trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ red at \\S+: ' },
     when: { ...SUPERVISED, perm: 'ci-rerun', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
-  { id: 'epic-close-out', what: 'once an epic\'s last child merges, the epic\'s own criteria are checked', source: 'docs/guide/autopilot.md:28',
+  { id: 'epic-close-out', what: 'once an epic\'s last child merges, the epic\'s own criteria are checked', source: 'docs/guide/autopilot.md "When the last child merges, the epic\'s own criteria are checked"',
     window: '1h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^close-out: ' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
-  { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md:48',
+  { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md "starts a fresh worker at the same stage"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED },
   // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
-  { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md:43',
+  { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md "it tells the session\'s next turn to re-arm the loop"',
     window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
     trigger: { kind: 'log', path: LOOP_TICKS, pattern: '"told_at":"(?<at>[^"]+)"' } },
   // The record job fails the run when it cannot record, so a green main push run is one whose job recorded.
-  { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md:162',
+  { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md "its `record` job opens or comments one issue labelled `ci-slow`"',
     window: '2d', evidence: { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push', conclusion: 'success' } },
-  { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md:113',
+  { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md "A trip pins the previous release"',
     window: '1h', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: raised a needs-you item: ' },
     trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
   // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
-  { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md:98',
+  { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md "red only on these gets the command run once at its head, then the checks re-run"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
-  { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md:99',
+  { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md "a park naming only these gets them run once per head"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .*( ran from the pass\'s clean checkout .*: requeued|did not run|exited -?\\d|stopped before it finished|printed \\d+ bytes|has no record|is no longer in config)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .* started from the pass\'s clean checkout' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['live-reads', '!none']] } },
   // The pass sees changes requested on a green ready PR; the driver holds it (disarming any auto-merge
   // first) or resolves the desk-review threads a clean verdict settles. merge-driver.log lines carry no date.
-  { id: 'merge-feedback-first', what: 'the merge driver holds a PR with review feedback, disarming its auto-merge, and resolves the desk-review threads a clean verdict settles', source: 'skills/desk-autopilot/SKILL.md:140',
+  { id: 'merge-feedback-first', what: 'the merge driver holds a PR with review feedback, disarming its auto-merge, and resolves the desk-review threads a clean verdict settles', source: 'skills/desk-autopilot/SKILL.md "| `merge-feedback-first` | the driver skips a PR with `CHANGES_REQUESTED`"',
     window: '1h', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ (has outstanding review feedback|resolved desk-review thread|could not resolve desk-review thread)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: ': CHANGES REQUESTED — PR #\\d+ is out of draft and green' },
     when: { ...SUPERVISED, perm: 'merge-feedback-first', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
   // "recorded" goes out unindented; "not recorded" is a wait, printed indented under "waiting, ...".
-  { id: 'baseline-checks', what: 'a batch with a base records the base\'s Typecheck and Lint errors before it spawns', source: 'skills/desk-autopilot/SKILL.md:104',
+  { id: 'baseline-checks', what: 'a batch with a base records the base\'s Typecheck and Lint errors before it spawns', source: 'skills/desk-autopilot/SKILL.md "a batch with a base records the base\'s Typecheck and Lint errors before it spawns"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^\\s*baseline: (recorded|not recorded) ' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|.* recreated at )' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
-  { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md:93',
+  { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md "how often a worker a reboot or crash killed is resumed in its own session"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
-  { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md:164',
+  { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
-  { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md:164',
+  { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'image upload to PR #\\d+ crashed [^|]*the next pass tries it again' },
     when: { ...SUPERVISED, perm: 'pr-images' } },
   // Logged first, then queue.json: a log newer than every queue is one a pass has not yet rebuilt from.
-  { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md:72',
+  { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md "queue.json missing, unreadable or behind the log rebuilds it from the log"',
     window: '1h', evidence: { kind: 'file', path: ['<queue>/queue.json', '<queue>/batches/*/queue.json'] },
     trigger: { kind: 'file', path: '<queue>/ledger/events.jsonl' }, when: { ...PASSING, lever: 'ledger-record' } },
   // The driver moves a ticket it merged (close_merged), or leaves it with why, or holds the move for the
   // pass (hold_done), which then makes it (pass/tracker-done.mjs). A failure to move is not the flow:
   // the driver's lines are anchored at the start log() writes, so "NOT merged: … is already claimed" and
   // hold_done's "not moved to X (…), and the hold could not be recorded" are not read as one.
-  { id: 'tracker-done', what: 'a ticket whose last open PR merged is moved to §4 Done state, by the merge driver or else by the pass', source: 'skills/desk-autopilot/SKILL.md:172',
+  { id: 'tracker-done', what: 'a ticket whose last open PR merged is moved to §4 Done state, by the merge driver or else by the pass', source: 'skills/desk-autopilot/SKILL.md "merge driver moves a ticket whose last open PR it merged, the pass the rest"',
     window: '1d', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS],
       pattern: '^(\\S+ )?#\\d+ \\S+ (moved to .+ \\(read back; §3 jira-close-own-merged\\)|already [^:(]+$|left as it is: |not moved to [^(]*: [^(]*, so it is Done once )|PR #\\d+ merged( → tracker: moved it from |, already |, left in |, its Done move left to the Done when step)' },
     trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['tracker', 'jira']], perm: 'jira-close-own-merged' } },
   // A live driver releases a held ticket on its next loop (release_chain); with none, the pass does.
-  { id: 'blocker-release', what: 'a ticket held behind its blocker is let go once the blocker\'s PR merges', source: 'docs/guide/autopilot.md:27',
+  { id: 'blocker-release', what: 'a ticket held behind its blocker is let go once the blocker\'s PR merges', source: 'docs/guide/autopilot.md "a blocked ticket waits until its blocker\'s PR merges"',
     window: '1h', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS], pattern: 'merged:.* -> RELEASED |^released: \\S+, every blocker merged' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^release due: \\S+ \\(every blocker merged' }, when: SUPERVISED },
   // Sent: the pass's line naming the try, its label carrying any escalation (fix-tries.mjs tryLabel). Then
   // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
-  { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md:97',
+  { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
       pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
@@ -233,11 +239,18 @@ export function spanWords(ms) {
   return `${Math.round(ms / DAY)}d`;
 }
 
+// A source citation's doc and quoted phrase -> { doc, phrase }, or null when it is not `<doc> "<phrase>"`.
+export function sourceParts(source) {
+  const m = /^(\S+\.md) "([^"]+)"$/.exec(String(source ?? ''));
+  return m ? { doc: m[1], phrase: m[2] } : null;
+}
+
 // Why a row is malformed, one string each; [] for a good one. The registry's own check.
 export function rowErrors(f) {
   const out = [], ev = f?.evidence ?? {};
   if (!/^[a-z0-9-]+$/.test(f?.id ?? '')) out.push(`id "${f?.id}" is not kebab-case`);
   for (const k of ['what', 'source']) if (!f?.[k]) out.push(`${f?.id}: no ${k}`);
+  if (f?.source && !sourceParts(f.source)) out.push(`${f?.id}: source "${f.source}" is not <doc>.md "<quoted phrase>"`);
   if (parseSpan(f?.window) == null) out.push(`${f?.id}: window "${f?.window}" is not <n>m|h|d`);
   if (!KINDS.includes(ev.kind)) out.push(`${f?.id}: evidence kind "${ev.kind}" is not one of ${KINDS.join(', ')}`);
   const pathErrors = (e, what) => {
@@ -436,20 +449,176 @@ export function reportLines(rows) {
 }
 
 // A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
-// at the same last evidence, so a report run again adds nothing new.
-export function findingsFor(rows, flows, at = new Date().toISOString()) {
+// at the same last evidence, so a report run again adds nothing new. `raised` (the hourly watch's) keys
+// it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
+// it cleared, is a new finding and not one already filed.
+export function findingsFor(rows, flows, at = new Date().toISOString(), { raised = null } = {}) {
   return rows.filter((r) => broken(r) && !r.ticket).map((r) => {
     const f = flows.find((x) => x.id === r.id);
     return findingEntry({
-      id: `promise-${r.id}-${r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
+      id: `promise-${r.id}-${raised ? `raised-${raised}` : r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
       source: 'promises', at,
       finding: {
         what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
         evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source],
         fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
+        label: 'serious',
       },
     });
   });
+}
+
+// ---- the hourly watch ----------------------------------------------------------------------------
+// Once an hour the supervisor's tick runs `desk-env promises --watch` (watchTick) in the repo's standing
+// state folder. Each flow newly broken there gets one needs-you item (an ask in asks.json) and, where no
+// open ticket covers it, one serious desk finding naming the flow, its promise and the evidence missing
+// (findingsFor, keyed by the check that raised it), which the filing step files. promises-watch.json keeps the flows open, so one still
+// broken adds neither again. A flow whose evidence is back (ok with no evidence still owed), or that is no longer owed here (n/a) or
+// no longer registered, has its item removed, and its finding is commented with the time it recovered on
+// the issue or Jira ticket the filing step filed it as: at once where it is filed, else at a later check
+// once it is, for RECOVERY_KEPT_MS. An unread row changes nothing, so a GitHub that does not answer
+// neither raises nor clears a flow.
+export const WATCH_EVERY_MS = HOUR;
+export const RECOVERY_KEPT_MS = 14 * DAY;
+export const watchPath = (dir) => join(dir, 'promises-watch.json');
+
+export function readWatch(dir) {
+  let w = {};
+  try { w = JSON.parse(readFileSync(watchPath(dir), 'utf8')) ?? {}; } catch { /* none yet, or torn: start empty */ }
+  const list = (v) => (Array.isArray(v) ? v : []);
+  return { checked_at: w.checked_at ?? null, open: w.open && typeof w.open === 'object' ? w.open : {}, recovered: list(w.recovered), unclear: list(w.unclear) };
+}
+
+// What is missing, in words: the trigger's why, none found, or the last evidence and the window.
+function missingWords(r, f) {
+  if (f.trigger) return `it was ${r.why}`;
+  return r.state === 'never' ? `no ${evidenceWords(f)} was ever found` : `its evidence (${evidenceWords(f)}) last appeared ${r.last}, outside its ${f.window} window`;
+}
+
+// The needs-you item for broken row `r` of flow `f`, `finding` the id of its desk finding (null where a ticket covers it).
+export const watchAskText = (r, f, finding) => `desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}), but ${missingWords(r, f)}. `
+  + `${r.ticket ? `${r.ticket} is open for it already.` : `Serious desk finding ${finding} records it for filing.`} This item clears by itself once an hourly check sees its evidence again.`;
+
+// The comment on a recovered flow's filed finding: public, so the flow, the state and the times only.
+export const recoveryComment = (x) => (x.state === 'ok'
+  ? `desk's hourly promises check: flow ${x.flow} recovered at ${x.recovered_at}, when its evidence appeared again (seen by the check at ${x.at}). Its needs-you item is cleared.`
+  : `desk's hourly promises check: flow ${x.flow} is no longer owed on this machine as of ${x.at} (${x.why}). Its needs-you item is cleared.`);
+
+// One check's changes, decided from `rows` (check()) and the watch kept before (`prev`), at ISO `at`.
+// -> {open, raise: [{flow, text, finding, again}], findings: [entry], clear: [{flow, ask, state}], recovered: [..]}
+export function watchPlan(rows, flows, prev, at) {
+  const open = { ...prev.open }, raise = [], clear = [], recovered = [], findings = [];
+  for (const r of rows.filter(broken)) {
+    const f = flows.find((x) => x.id === r.id);
+    const was = open[r.id];
+    // Open already, with its item added: nothing to do. Open with none (its add failed): add it now.
+    if (was && was.ask != null) continue;
+    const entry = was ? null : findingsFor([r], flows, at, { raised: at })[0] ?? null;
+    if (entry) findings.push(entry);
+    const finding = was ? was.finding : entry?.id ?? null;
+    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was });
+    open[r.id] = was ?? { since: at, finding, ask: null };
+  }
+  // Settled: the evidence is back (ok with no why: check() gives a why to an ok that only waits inside
+  // a new trigger's window, with no evidence since), or the flow is not owed here, or not registered.
+  const settled = (id) => {
+    const r = rows.find((x) => x.id === id);
+    if (!r) return { state: 'n/a', why: 'it is no longer in the registry' };
+    return (r.state === 'ok' && r.why == null) || r.state === 'n/a' ? r : null;
+  };
+  for (const [id, was] of Object.entries(prev.open)) {
+    const r = settled(id);
+    if (!r) continue;
+    clear.push({ flow: id, ask: was.ask ?? null, state: r.state });
+    delete open[id];
+    if (was.finding) recovered.push({ flow: id, finding: was.finding, state: r.state, why: r.why ?? null, at, recovered_at: r.state === 'ok' ? r.last ?? at : at });
+  }
+  return { open, raise, findings, clear, recovered };
+}
+
+// The hourly check in state folder `dir`, due once WATCH_EVERY_MS has passed since the last.
+// `deps`: rows() (check()'s rows), flows, addFindings(entries), ask(text) -> its id, unask(id),
+// filedAs(findingId) -> the issue or ticket the filing step filed or commented it as, or null, and
+// comment(ref, body) -> {ok, err}. -> {ran, lines}. An item whose add failed is added by the next
+// check, and one whose removal failed is removed by it (`unclear`).
+export async function watchTick(dir, deps, { now = Date.now() } = {}) {
+  const prev = readWatch(dir);
+  if (prev.checked_at && now - Date.parse(prev.checked_at) < WATCH_EVERY_MS) return { ran: false, lines: [] };
+  const at = new Date(now).toISOString();
+  const plan = watchPlan(deps.rows(), deps.flows, prev, at);
+  const lines = [];
+  if (plan.findings.length) deps.addFindings(plan.findings);
+  for (const x of plan.raise) {
+    let id = null;
+    try { id = deps.ask(x.text); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
+    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
+    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
+  }
+  // Each item to remove: those of the flows settled now, and those a removal left before.
+  const unclear = [];
+  const unask = (id, flow) => {
+    try { deps.unask(id); return true; } catch (e) { unclear.push(id); lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
+  };
+  for (const id of prev.unclear) unask(id, 'an earlier flow');
+  for (const x of plan.clear) {
+    const gone = x.ask == null || unask(x.ask, x.flow);
+    lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
+  }
+  // Each recovery waiting on its finding's issue: commented once it is filed, kept till then.
+  const recovered = [];
+  for (const x of [...prev.recovered, ...plan.recovered]) {
+    const ref = deps.filedAs(x.finding);
+    if (!ref) {
+      if (now - Date.parse(x.at) < RECOVERY_KEPT_MS) recovered.push(x);
+      else lines.push(`promises: ${x.flow}: finding ${x.finding} was not filed within ${spanWords(RECOVERY_KEPT_MS)} of recovering, so its recovery is not commented`);
+      continue;
+    }
+    let r;
+    try { r = await deps.comment(ref, recoveryComment(x)); } catch (e) { r = { ok: false, err: e.message }; }
+    const label = refLabel(ref);
+    if (r?.ok) lines.push(`promises: ${x.flow}: commented the recovery on ${label}`);
+    else { recovered.push(x); lines.push(`promises: ${x.flow}: the recovery comment on ${label} failed (${r?.err ?? 'no answer'}); the next check tries again`); }
+  }
+  mkdirSync(dir, { recursive: true });
+  writeJsonAtomic(watchPath(dir), { checked_at: at, open: plan.open, recovered, unclear });
+  return { ran: true, lines };
+}
+
+// The issue or ticket a finding was filed as, or commented on, by the filing step's runs: {tracker,
+// key} for Jira, {repo, number} for GitHub, or null while it waits.
+export function filedAs(runs, findingId) {
+  const r = runs.findLast((x) => (x.kind === 'filed' || x.kind === 'commented') && (x.ids ?? []).includes(findingId));
+  if (!r) return null;
+  if (r.tracker === 'jira' && r.key) return { tracker: 'jira', key: r.key };
+  return r.repo && r.number != null ? { repo: r.repo, number: r.number } : null;
+}
+
+// watchTick's deps on this machine, for the state folder `dir` (desk-env's stateDir): the findings go
+// in its log, the needs-you items in its repo's asks, and a recovery is commented on Jira through
+// desk-jira under §3 jira-comment, or on the home repo's GitHub issue under §3 desk-file-findings yes,
+// as the filing step posts.
+export async function liveWatchDeps(E, dir) {
+  const { addAsk, removeAsk } = await import('./asks.mjs');
+  const asks = E.repoStateOf(dir);
+  return {
+    flows: FLOWS,
+    rows: () => check(FLOWS, liveContext(E)),
+    addFindings: (entries) => addFindings(entries, dir),
+    ask: (text) => addAsk(asks, text).id,
+    unask: (id) => removeAsk(asks, id),
+    filedAs: (id) => filedAs(readRuns(dir), id),
+    comment: async (ref, body) => {
+      const F = await import('./desk-findings.mjs');
+      if (ref.tracker === 'jira') {
+        const { jira } = await F.liveDeps();
+        return jira ? jira.comment(ref.key, body) : { ok: false, err: 'desk files in no Jira project from here now' };
+      }
+      let perm = 'no';
+      try { perm = E.permission(F.PERM); } catch { /* unread row: no */ }
+      if (perm !== 'yes') return { ok: false, err: `config §3 ${F.PERM} is ${perm}, not yes` };
+      return F.ghRun(['issue', 'comment', String(ref.number), '--repo', ref.repo, '--body-file', '-'], body);
+    },
+  };
 }
 
 // The machine and repo the checker reads, built from desk-env: what desk-env promises passes check().

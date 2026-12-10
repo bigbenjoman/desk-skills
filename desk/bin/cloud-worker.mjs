@@ -38,15 +38,23 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // written before triage asked `needs_local` runs locally, so a ticket is never sent to the cloud on a
 // question nobody answered. `feature` is the ticket's part in a feature batch, when it has one: the
 // spine and a child owning acceptance specs are checked in a local worktree when they finish, so either
-// runs locally. `effort` is whether the effort lever is on. `share` is the local share of a
-// `cloud local=<n>%` Worker location (config-schema.mjs parseLocalShare): a ticket with no reason of
-// its own to stay here is drawn into it by its `key` alone (inLocalShare), and runs here with `share` set.
+// runs locally. `effort` is whether the effort lever is on. A session starts only in the repo's own
+// environment (`claude --cloud --environment <env.id>`), so with no id in the row (NO_OWN_ENV), or a CLI
+// whose `claude --help` lists no --environment (`cli` false, cliNamesEnvironment; null is unread), every
+// ticket runs locally: one environment shared by several repos lets each read the others' secrets.
+// `share` is the local share of a `cloud local=<n>%` Worker location (config-schema.mjs
+// parseLocalShare): a ticket with no reason of its own to stay here is drawn into it by its `key` alone
+// (inLocalShare), and runs here with `share` set.
 //   -> { where: 'local' | 'cloud', why: string | null, share?: true }
-export function placement(rec, location, { feature = null, effort = false, env = null, share = 0, key = null } = {}) {
+export const NO_OWN_ENV = 'the repo has no cloud environment of its own: config §3b "Cloud environment" names no environment id';
+export const CLOUD_NO_ENV_FLAG = 'the installed Claude Code CLI cannot name an environment: `claude --help` lists no --environment';
+export function placement(rec, location, { feature = null, effort = false, env = null, cli = null, share = 0, key = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
   const need = ticketNeeds(rec);
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
+  if (!env?.id) why.push(NO_OWN_ENV);
+  if (cli === false) why.push(CLOUD_NO_ENV_FLAG);
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
   if (need.browser && !env?.browser) why.push(env ? `it renders, and ${lacks('browser')}` : 'it renders: its screenshots need the browser lock and a local dev server');
@@ -475,19 +483,25 @@ export function firstRunPrompt(out) {
 // CLI refuses (a non-zero exit) while it carries any of them is made again without the ones its
 // message names, or without all of them where it names none, until one is not refused: each dropped
 // flag is listed in `refused` as { flag, value, message }, and a dropped mode also marks `modeRefused:
-// true`. A start refused with none left returns the first refusal.
+// true`. A start refused with none left returns the first refusal. `environment` is the repo's own
+// environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
+// dropped: a session without it would run in whatever environment the login saved, which may hold
+// another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
+// true`, and is never made again without it.
 //   -> parseCloudStart's result
-export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+  const pinned = environment ? [{ flag: '--environment', value: String(environment) }] : [];
   let extra = [...flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) })),
     ...(mode ? [{ flag: '--permission-mode', value: mode }] : [])];
   const refused = [];
   let first = null;
   for (;;) {
-    const [got, no] = startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, cwd });
+    const [got, no] = startCloudOnce(prompt, { claude, name, extra: [...pinned, ...extra], platform, timeout, env, cwd });
     if (!no) {
       if (!refused.length) return got;
       return { ...got, refused, ...(refused.some((x) => x.flag === '--permission-mode') ? { modeRefused: true } : {}) };
     }
+    if (pinned.length && [pinned[0].flag, pinned[0].value].some((w) => String(got.error).includes(w))) return { ...got, environmentRefused: true, ...(refused.length ? { refused } : {}) };
     first ??= got;
     if (!extra.length) return first;
     const named = extra.filter((x) => String(got.error).includes(x.flag));
@@ -1070,6 +1084,10 @@ export function claudeHelp({ claude = 'claude', timeout = 30_000, env = process.
   const r = spawnSync(claude, ['--help'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   return r.error || r.status ? '' : String(r.stdout ?? '');
 }
+// Whether `claude --help` lists `--environment <environment_id>` (Claude Code 2.1.340), which starts a
+// cloud session in a named environment: without it no session can be kept to the repo's own (placement).
+export const environmentListed = (help) => /(^|\s)--environment(?![\w-])/m.test(String(help ?? ''));
+export const cliNamesEnvironment = (opts = {}) => environmentListed(claudeHelp(opts));
 
 // Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else nothing:
 // no message is sent to a finished session (issue-1965), which is left idle and watched for a push.
