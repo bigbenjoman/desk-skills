@@ -929,6 +929,7 @@ export const ROWS = Object.freeze([
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('checkout-section-share', '3b', 'Check-out section share (%)', 'whole', '30', dflt('30')),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
