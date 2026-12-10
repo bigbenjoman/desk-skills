@@ -182,6 +182,16 @@ t('AC1 --all reads the server too, and prints the same as the files', [upAll.sta
   t('after a change the files are read, and what lands corrects the supervisor', await until(() => changed.shown().includes('WID-8') && !off(changed.shown())), true);
   changed.ui.finish(0);
   t('the files\' commands are not kept as the listing\'s', savedReads('changed from desk-ui').filter((k) => k[0] === 'launchctl'), []);
+
+  // After a change, a listing read before it arrives, then the server stops, with no file changed since.
+  const stopped = open(repo, { refreshMs: 40 });
+  stopped.input.write('-');
+  await until(() => stopped.shown().includes('WID-8'));
+  newer = { repos: listing, at: 2 };
+  await until(() => !stopped.shown().includes('WID-8'));
+  newer = {};
+  t('a server that stops leaves the screen on the files, not its last listing', await until(() => stopped.shown().includes('WID-8')), true);
+  stopped.ui.finish(0);
   writeFileSync(join(SHIMS, 'launchctl'), '#!/bin/sh\n[ -n "$SHIM_LOG" ] && echo "launchctl $*" >> "$SHIM_LOG"\nexit 1\n', { mode: 0o755 });
   writeQueue('acme__widgets', WIDGETS, { supervised: true });
 }

@@ -1709,14 +1709,14 @@ export function interactive({
   input.resume?.();
   output.on?.('resize', draw);
   if (!entered) output.write(ENTER_SCREEN);
-  // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, or
-  // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread, and a
+  // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, a
+  // listing is all the screen holds, or REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread, and a
   // newer listing from the server, marks the held reads stale, so each is read again in the background
   // as the build asks it.
   const fileTick = () => {
     try {
       const stamp = stateStamp();
-      if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
+      if (listed || lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
     } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
   };
   // Read from the server, a tick asks it for any newer listing, one ask at a time; a server that has
