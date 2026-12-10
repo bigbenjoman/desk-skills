@@ -1,0 +1,10 @@
+{
+  "lena-code-reviewer": {
+    "description": "lena-code-reviewer review seat",
+    "prompt": "Review the diff."
+  },
+  "bea-simplicity": {
+    "description": "bea-simplicity review seat",
+    "prompt": "Review the diff."
+  }
+}

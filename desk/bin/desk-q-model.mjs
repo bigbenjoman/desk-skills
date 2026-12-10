@@ -76,9 +76,18 @@ import {
   weighedGB,
 } from './borrow.mjs';
 import {
+  askedKeys,
+  holdReads,
+  namedRead,
   newBuild,
   oneBuild,
+  outOrNull,
+  prefetch,
+  readsLanded,
+  releaseReads,
   remember,
+  runOnce,
+  settle,
 } from './build-memo.mjs';
 import {
   holdOn,
@@ -102,6 +111,7 @@ import {
   loginOf,
   probeLogins,
   readRegistry,
+  readRegistryAsync,
   workLoginDirs,
   workerLoginDir,
 } from './claude-logins.mjs';
@@ -220,6 +230,11 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import {
+  saveReads,
+  savedReads,
+  viewKey,
+} from './desk-q-start.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -397,6 +412,10 @@ import {
   supervisorState as readSupervisorState,
   turnOn,
 } from './run-by.mjs';
+import {
+  holdOf as shadowHoldOf,
+  shadowItems,
+} from './shadow-review.mjs';
 import {
   TARGETS,
   shipTimes,
@@ -708,8 +727,11 @@ function holdContext(r) {
   let keys;
   const afterKinds = (t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(r.slug, [r.q])), rec: triageOf(r, t.key),
     stepLabels: personStepLabels(r.slug), inputLabels: personInputLabels(r.slug) });
+  // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
+  let shadow;
+  const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1009,6 +1031,13 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
       : passed === checks.length ? (passed === 1 ? '1 check passed' : `all ${passed} checks passed`)
         : `${passed} check${passed === 1 ? '' : 's'} passed`;
     const all = [[lead, ...others].join(', '), advisory ? WARN : GOOD];
+    // Held by the repo's shadow review (shadow-review.mjs heldBy): the merge driver waits on it, so the
+    // row says what holds it and for how long rather than promising the next pass.
+    const shadow = ctx.shadowHold?.(ps.pr ?? t.result?.pr);
+    if (shadow) {
+      const waited = Number.isFinite(Date.parse(shadow.since ?? '')) ? ` ${span(Math.max(0, (now ?? Date.now()) - Date.parse(shadow.since)))}` : '';
+      return merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]);
+    }
     // Its files under §4 Merge holds (ownHolds): the driver leaves the merge to a person, which the row's
     // tail names (prSegs), so it promises no merge by itself.
     if (ownHolds(t).length && (ctx.merges || ctx.batchMerges)) return merging(all, [' · waits for a person to merge it', null]);
@@ -1255,8 +1284,9 @@ function rowStage(stateDir, t, last) {
 }
 
 // The session registry (claude-logins.mjs readRegistry), read once a build, as desk-q audit reads it,
-// and its live session ids, null when it cannot be read.
-const registryRead = () => remember(['desk-q registry'], readRegistry);
+// and its live session ids, null when it cannot be read. While reads are held, the last one landed,
+// unread until the first lands (build-memo.mjs heldRead).
+const registryRead = namedRead('desk-q registry', readRegistry, () => readRegistryAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 const liveSessions = () => {
   const g = registryRead();
@@ -4953,9 +4983,11 @@ export function startHold(r, t) {
 // lever is read as the pass's leverFor reads it: the ticket's pin, else its repo's row; an unreadable
 // pin or row reads as off. An unreadable archive list reads as none archived. Its worktree is read as
 // the pass reads it (unpushedIn), so a conflict-only try the pass sends to its live session on a PR
-// built here is not shown waiting on that session's archive.
+// built here is not shown waiting on that session's archive. Held, it reads as git could not say until
+// the read lands.
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
-  try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
+  const out = outOrNull(runOnce('git', ['-C', t.worktree, ...args]));
+  return out == null ? { ok: false, out: '' } : { ok: true, out };
 } });
 export function archiveSession(r, t, now = Date.now()) {
   let effort = false;
@@ -6289,6 +6321,33 @@ function scopeWord(argv) {
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
 export const run = (argv, opts) => oneBuild(() => runView(argv, opts));
 
+// Whether the words name a view that writes nothing, so it may be built again once its reads land:
+// home, a repo, a ticket, the Timeline, By day, and --json's home, repo, ticket and usage.
+export function settles(argv) {
+  if (argv.includes('--help')) return false;
+  const [first, verb, key] = argv.filter((a) => !a.startsWith('--')).map((w) => w.toLowerCase());
+  if (argv.includes('--json')) return ['home', 'repo', 'ticket', 'usage'].includes(first);
+  if (!first) return true;
+  if (['costs', 'levers', 'parks', 'resolve'].includes(first)) return false;
+  if ([...SHIPS, 'days'].includes(first)) return true;
+  return !verb || (verb === 'show' && key != null) || [...SHIPS, 'days'].includes(verb);
+}
+
+// run()'s output with no process started while it builds: the commands the view's last build asked
+// (desk-q-start.mjs) start at once, and the view is built once they land, again for any it asks that
+// had not (build-memo.mjs settle). Only for a view that settles.
+export async function settledRun(argv, opts) {
+  const key = viewKey(argv);
+  holdReads();
+  try {
+    prefetch(savedReads(key));
+    await readsLanded();
+    const out = await settle(() => run(argv, opts));
+    saveReads(key, askedKeys());
+    return out;
+  } finally { releaseReads(); }
+}
+
 // The cost cache's check, as the open screen runs it: Costs, plain or --json, starts a reading when a
 // supplier is due, so a person who never opens the screen still gets one. Never waits, never fails.
 export const costCheck = (costWith, now) => { try { costWith({ now }); } catch { /* the next run tries again */ } };
@@ -6300,7 +6359,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
     + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
-    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
+    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
+    + '       desk-q --profile home | <repo> | <repo> show <KEY> | ships|days [<repo>] | --json home|repo|ticket|usage ...';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);

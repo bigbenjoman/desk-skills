@@ -49,6 +49,11 @@
 // rather than run on the baseline; one the row names is left out of the pin, with a warning, since the
 // row names no value.
 //
+// A low-risk lever's values it names `after_evaluation` (lever-registry.mjs) are drawn only once it has an
+// evaluation on record in the repo (its lever-evals.jsonl): until then each ticket is drawn one of its
+// other values, its block sized by those alone, and the assign event names the held values under
+// `held` with why. A levers row naming a valued lever with a `row_value` pins it on that value.
+//
 // A value naming an endpoint model (bench-gate.mjs) is drawn only once its bench row has passed: until
 // then no ticket is drawn on it, and a lever with no other value to draw puts every ticket on its off
 // arm. One that has passed but whose allowance guard says the window is spent, or whose endpoint a
@@ -71,11 +76,12 @@
 //                                          since it was drawn, recording it on the pin (rollbackPin)
 import { randomBytes } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
-import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, inBand } from './lever-registry.mjs';
-import { appendWith, isStateChange, read, spendsNeedsYou } from './lever-log.mjs';
+import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand } from './lever-registry.mjs';
+import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches, repoTickets } from './batches.mjs';
@@ -479,18 +485,21 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
 
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.
 // `cloudShare` names the levers it draws none of because it runs in the cloud share (ticketValues).
-function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, cloudShare = [], trial }) {
+function draw({ slug, key, size, events, states, frozen, values, random, now, registry, inFlight = [], gate = () => null, evaluated = () => true, cloudShare = [], trial }) {
   const byLever = leverStatesIn(events, registry);
   const set = [];
   const arms = {};
   const trialIds = {};
   const leverValues = {};
   const fallbacks = {};
+  const held = {};
   // The valued levers drawn in a block here: they size the block, and each member of the block joined
-  // must hold one of their values.
+  // must hold one of their values. A value held back until the lever has an evaluation is not drawn.
   const auto = (name) => states[name] === 'auto' && preconditions(name, values, registry).eligible;
   const valuedTrials = Object.keys(registry).filter((n) => isValued(registry[n]) && registry[n].layer === 'low-risk' && registry[n].trialled && auto(n) && byLever[n].state === 'trial');
-  const perBlock = blockSizeOf(valuedTrials.map((n) => registry[n]));
+  const heldOf = Object.fromEntries(valuedTrials.map((n) => [n, heldValues(registry[n], evaluated(n))]));
+  const drawnValues = (n) => registry[n].values.filter((v) => !heldOf[n]?.values.includes(v));
+  const perBlock = blockSizeOf(valuedTrials.map((n) => ({ values: drawnValues(n) })));
   const fits = (e) => valuedTrials.every((n) => registry[n].values.includes(e.arms?.[n]));
   const b = frozen ? { id: null, members: [] } : nextBlock(slug, key, size, events.filter((e) => e.kind === 'assign'), perBlock, fits);
   let blocked = false;
@@ -500,8 +509,11 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   const roomFor = (l) => (factorialRoom ??= capRoom(inFlight, registry, l.ramp.cap, FACTORIAL_KEY));
   for (const name of Object.keys(registry)) {
     const row = states[name];
-    // The row names no value, so it cannot pin a lever with more than two arms.
-    if (row === 'pinned' && isValued(registry[name])) { refused.push(name); continue; }
+    // The row names no value, so it pins a lever with more than two arms only on its row_value.
+    if (row === 'pinned' && isValued(registry[name])) {
+      if (registry[name].row_value) { set.push(name); leverValues[name] = registry[name].row_value; } else refused.push(name);
+      continue;
+    }
     if (row === 'pinned') { set.push(name); continue; }
     if (!auto(name)) continue;
     const l = registry[name];
@@ -546,8 +558,9 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
       // A lever held for harm (harmHeld) draws no arm until Ben answers the hold.
       if (harmHeld(events, { key: name }, byLever)) continue;
       blocked = true;
-      arms[name] = blockedArm(name, b.members, random, isValued(l) ? l.values : ON_OFF, perBlock);
+      arms[name] = blockedArm(name, b.members, random, isValued(l) ? drawnValues(name) : ON_OFF, perBlock);
       trialIds[name] = trialId(slug, name, s);
+      if (heldOf[name]) held[name] = heldOf[name];
       if (isValued(l)) leverValues[name] = arms[name];
       if (armOn(l, arms[name])) set.push(name);
     } else if (inHoldback(s, l, now.getTime())) {
@@ -582,14 +595,15 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
   const drawn = Object.keys(arms).length;
   // Each model the gate turned the ticket off, said in the reason and kept as `fallbacks`.
   const fell = Object.entries(fallbacks);
-  const fellText = fell.map(([n, f]) => `; ${n} runs on ${registry[n].baseline} instead of ${f.value}: ${f.why}`).join('')
+  const fellText = Object.values(held).map((h) => `; ${h.why}`).join('')
+    + fell.map(([n, f]) => `; ${n} runs on ${registry[n].baseline} instead of ${f.value}: ${f.why}`).join('')
     + (cloudShare.length ? `; ${cloudShare.join(', ')} drew none: runs in the cloud share` : '')
     + Object.entries(qd.barred).map(([n, id]) => `; ${n} drew none: the ${REVIEW_LEVER} trial ${id} is open, and pins the review model until it adopts or stops`).join('');
   const event = {
     kind: 'assign', actor: ACTOR, reason_code: 'assigned_at_admission', at,
     reason: `${frozen ? `${key} was admitted while trials were frozen: kept levers only, no arm`
       : `${key} drew ${drawn ? Object.entries(arms).map(([n, a]) => `${n} ${a}`).join(', ') : 'no arm'} at admission`}${fellText}`,
-    ticket: key, size, block, arms, trial_ids: trialIds, set, ...valued, ...(fell.length ? { fallbacks } : {}),
+    ticket: key, size, block, arms, trial_ids: trialIds, set, ...valued, ...(fell.length ? { fallbacks } : {}), ...(Object.keys(held).length ? { held } : {}),
     ...(Object.keys(qd.barred).length ? { barred: qd.barred } : {}),
   };
   return { pin, event, refused };
@@ -617,11 +631,12 @@ function ticketValues(values, runs) {
 // `trial` is the quality-risk levers the row enrols (desk-env leverStates `trial`).
 export function assignPin(key, {
   size = null, slug, states, trial, frozen, random = systemRandom,
-  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null, runs = null,
+  now = new Date(), registry = REGISTRY, values = null, inFlight = null, merged = null, gate = null, evaluated = null, runs = null,
 } = {}) {
   if (states === undefined) { const row = leverStates({}); states = row.states; trial ??= row.trial; }
-  // A lever with more than two arms is never pinned by the row, which names no value for it.
-  const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]));
+  // A lever with more than two arms is never pinned by the row, which names no value for it, but on
+  // its row_value.
+  const rowRefused = Object.keys(states).filter((n) => states[n] === 'pinned' && isValued(registry[n]) && !registry[n].row_value);
   const refusedText = (names) => (names.length ? `levers: the levers row names ${names.join(', ')}, which ha${names.length === 1 ? 's' : 've'} more than two arms and no value the row can give, so ${key} is not pinned with ${names.length === 1 ? 'it' : 'them'}; leave ${names.length === 1 ? 'it' : 'them'} to auto` : null);
   const rowPin = () => pinAtAdmission({ on: Object.keys(states).filter((n) => states[n] === 'pinned' && !rowRefused.includes(n)) }, now);
   if (!Object.values(states).includes('auto')) return { pin: rowPin(), assigned: false, warning: refusedText(rowRefused) };
@@ -632,6 +647,9 @@ export function assignPin(key, {
     if (frozen === undefined) frozen = leversFrozen();
     values ??= repoValues();
     gate ??= endpointGate({ now: now.getTime(), endpointWhy: (v) => workerEndpoint(v).why ?? null });
+    // Whether a lever has an evaluation on record in the repo, read from its state folder at each draw.
+    const state = dirname(logFile(slug));
+    evaluated ??= (lever) => leverEvaluated(state, lever);
     // The repo's tickets, read under the lever log's lock with the draw, so two admissions at once
     // count each other's pins once each is saved, and each other's draws not yet saved (pendingPins).
     const tickets = () => {
@@ -667,7 +685,7 @@ export function assignPin(key, {
       const t = tickets();
       const pending = t.saved ? pendingPins(log.events, { saved: t.saved, merged: t.merged, key, now: now.getTime() }) : [];
       try {
-        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values: dealt.values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate, trial,
+        result = draw({ slug, key, size: blockSize(size), events: log.events, states, frozen: !!frozen, values: dealt.values, random, now, registry, inFlight: [...t.inFlight, ...pending], gate, evaluated, trial,
           cloudShare: dealt.cloud ? Object.keys(registry).filter((n) => states[n] === 'auto' && preconditions(n, values, registry).eligible && !preconditions(n, dealt.values, registry).eligible) : [] });
       } catch (e) {
         if (!(e instanceof ValueMissing)) throw e;
