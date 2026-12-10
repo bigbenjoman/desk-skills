@@ -18,8 +18,8 @@ the same `needs-you.mjs record` the skill uses, logged as yours.
 press Enter, and desk-q shows the claim it reads back. On a repo's Queue, `s` installs the repo's
 supervisor and this computer's GitHub mirror where they are missing. If the install fails, desk-q shows
 the error and the command to retry. On What's new, `e` starts the command that sets the selected
-setting, for you to finish with its value. Each value is checked against its row's form first, and the
-file's previous copy is kept.
+setting, for you to finish with its value. `desk-env` checks each value against its row's form before
+it writes, and keeps the file's previous copy.
 
 | Tab | Shows |
 |---|---|
