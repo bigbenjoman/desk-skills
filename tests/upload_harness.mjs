@@ -24,7 +24,7 @@ export function uploadSandbox(T, { user }) {
     const r = spawnSync('node', [join(BIN, 'upload-images.mjs'), ...argv, ...args], { cwd: T, encoding: 'utf8', timeout: 90000, env: {
       ...process.env, HOME: join(T, 'home'), PATH: `${join(T, 'fakes')}:${process.env.PATH}`, DESK_HOME: deskHome,
       DESK_UPLOAD_APPROVED: '1', DESK_BROWSER_PROFILE: join(T, 'profile'), DESK_GH_REPO: 'acme/widgets',
-      DESK_REPO_OVERRIDE: 'acme/widgets', DESK_CONFIG_ROOT: join(T, 'cfg'), ...env,
+      DESK_REPO_OVERRIDE: 'acme/widgets', DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_AUTOPILOT_STATE: join(T, 'state'), ...env,
     } });
     return { ...r, ms: Date.now() - start, out: `${r.stdout}${r.stderr}` };
   };

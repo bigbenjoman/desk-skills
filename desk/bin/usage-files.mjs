@@ -18,6 +18,8 @@ export const providersPath = (dir = usageDir()) => join(dir, 'bench-providers.js
 // The bench results file: one line per report written, machine-wide, which the levers gate reads
 // (bench-gate.mjs) to tell whether an endpoint model has passed the bench.
 export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
+// The quota calibration runner's weights file, which the local Trends page's usage-limit cards read.
+export const weightsPath = (dir = usageDir()) => join(dir, 'quota-weights.json');
 
 // The bench's OpenCode Go key file (the providers file's opencode-go key_file, relative to that file),
 // or null.

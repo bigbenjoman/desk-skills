@@ -8,7 +8,8 @@
 // token-log.mjs roundLine), so the token log can read it: v, at (when the session ended), repo, batch
 // (null for a repo's standing batch), ticket, session, round (its log's round, the current log one past
 // those moved aside), caller, model, `tokens` { input (fresh input only), output, cache_read,
-// cache_write } with `models` (its tokens by model id, where the log says), or null tokens with `why`
+// cache_write } with `models` (its tokens by model id, where the log says) and `model_tokens` (each
+// model's tokens by kind, worker-cost.mjs modelTokens, which the quota figures weigh), or null tokens with `why`
 // where the session's log has no result event, never zero, and usd (its session's total_cost_usd,
 // notional on a subscription), preflight_usd and ms, as worker-cost.mjs reads them. Beside those:
 //   id             the line's own id: its ticket, its run and a hash of what it read
@@ -74,6 +75,7 @@ import {
   logUsage,
   logRound,
   logTokenUse,
+  modelTokens,
   preflightUsage,
   tokenRecord,
   tokenTotal,
@@ -154,7 +156,7 @@ export function runFacts(logText, { experts = [] } = {}) {
   return {
     session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
-    reviews: codex, models: use?.models ?? null,
+    reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText),
     usd: usage ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
     windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
@@ -235,7 +237,7 @@ export function sessionLine({ repo, batch, t, f, file, round = null, rec, login,
     caller: CALLER, start: startKind(startStage), start_stage: startStage, stage: f.stage, finders: f.finders,
     model: f.model ?? (rec?.model && rec.model !== 'default' ? rec.model : null), effort: text(rec?.effort) ?? f.effort,
     runner, subscription: text(rec?.subscription), login: login?.name ?? null, account: login?.account ?? null,
-    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), why: f.tokens ? null : NO_RESULT_WHY,
+    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), ...(f.model_tokens ? { model_tokens: f.model_tokens } : {}), why: f.tokens ? null : NO_RESULT_WHY,
     usd: f.usd, preflight_usd: f.preflight_usd, ms: f.ms, windows: f.windows,
     arms: arm.arms, arm_applied: arm.applied, arm_why: arm.why,
     escalated: !!rec?.escalate, escalation: text(rec?.escalate), stopped_mid: f.stopped_mid,

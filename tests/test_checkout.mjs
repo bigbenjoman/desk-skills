@@ -298,6 +298,39 @@ has('claude: a repo whose read-transcripts is no is withheld', co, '(1 session w
 lacks('claude: and none of it shows', co, 'OTH-7');
 has('claude: the drafting session up to the skill load', co, 'APP-40');
 lacks('claude: and nothing after it', co, 'SECRET-AFTER');
+// DS-1511: the section share, read from config §3b through desk-env. acme__app's config holds only the
+// rows it needs, so the row is unset and its schema default, 30%, applies. This check-out's sessions
+// (aaaa 2, eeee 1, ffff 1, dddd 1 tool calls; the not-work bbbb is not counted) sum to 5: 30% of 5 is 1.5,
+// so an item needs 2.
+has('DS-1511 AC5 with default rows the share is the declared default, named as such', co,
+  "section share: 30% (config §3b Check-out section share, unset, its default) of this check-out's work in the window, 5 (the sum of its sessions' work: lines), is 2; an item whose sessions' work sums to 2 or more gets a section, every other item one bullet");
+lacks('DS-1511 AC5 and no row error', co, 'section share: not read');
+{
+  const cfgFile = join(CFG, 'repos', 'acme__app', 'config.md');
+  const saved = readFileSync(cfgFile, 'utf8');
+  const withShare = (v) => writeFileSync(cfgFile, `${saved}\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Check-out section share (%) | \`${v}\` |\n`);
+  withShare('50');
+  const set = script('claude_activity.py', '--day', DAY);
+  t('DS-1511 AC4 a set row still exits 0', set.status, 0);
+  has('DS-1511 AC4 a set share is read from the config', set.stdout, 'section share: 50% (config §3b Check-out section share, set) of this check-out\'s work in the window, 5 (the sum of its sessions\' work: lines), is 3;');
+  withShare('0');
+  has('DS-1511 AC2 a share of 0 gives no item a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: 0% (config §3b Check-out section share, set); 0% turns sections off, so every item keeps one bullet');
+  withShare('lots');
+  has('DS-1511 a share that is not a whole number is named by desk-env\'s own message, and no item gets a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read ("lots" is not a whole number); every item keeps one bullet');
+  withShare('150');
+  has('DS-1511 a share over 100 is named, never clamped', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read (checkout-section-share reads 150, over 100); every item keeps one bullet');
+  writeFileSync(cfgFile, saved);
+}
+{
+  const items = readFileSync(join(REPO, 'skills/desk-checkout/references/items.md'), 'utf8');
+  const skillText = readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8');
+  has('DS-1511 AC1 the largest work gets a section', items, '## The largest work gets a section');
+  has('DS-1511 AC1 the share is a config read', items, 'read with `desk-env get checkout-section-share`');
+  for (const part of ['a **lead line**', '**Decisions**', '**Measured**: what was measured, each figure with its sample size', '**Next**: what happens next']) has(`DS-1511 AC1 a section has ${part}`, items, part);
+  has('DS-1511 AC2 below the share an item keeps one bullet', items, 'keeps the one-bullet form');
+  has('DS-1511 AC3 a section follows the sensitivity rules', items, 'A section follows the same rules as any other item, the sensitivity rules\nbelow included');
+  has('DS-1511 AC1 SKILL.md sends substantive work to items.md, where the section rule is', skillText, 'biggest first, ranked and detailed\n   as `references/items.md` says.');
+}
 const tail = script('claude_activity.py', '--day', DAY, '--session', 'aaaa', '--tail', '1').stdout;
 has('claude: --session prints the last replies in full', tail, 'Opened https://github.com/acme/app/pull/345 for APP-12.');
 lacks('claude: only the last n', tail, 'Fixed it.');
