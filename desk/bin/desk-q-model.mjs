@@ -1126,14 +1126,10 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
-// A draft's red checks now: those its undraft call recorded as holding it (undraft.mjs `failing`) and
-// those failing on its PR's status, by name, less the §4 State checks it recorded beside them (`state`),
-// which are no code's to fix.
-const failingNow = (t) => {
-  const state = new Set((t.undraft?.state ?? []).map((f) => f.name));
-  return [...new Set([...(t.undraft?.failing ?? []).map((f) => f.name),
-    ...(prStatusOf(t)?.checks ?? []).filter((c) => FAILED.has(c.conclusion)).map((c) => c.name)])].filter((n) => !state.has(n));
-};
+// A draft's red checks now, by name: those its undraft call recorded as holding it (undraft.mjs `failing`,
+// the gate's code-red checks). Never its PR's raw status: the gate leaves out a red §4 Advisory or Known
+// flaky check, an older failed run a newer one passed and a §4 State check, none of which holds the draft.
+const failingNow = (t) => [...new Set((t.undraft?.failing ?? []).map((f) => f.name))];
 
 // A draft's step (undraft.mjs undraftCall's action) as drawn while its base is red: a red check that §4
 // Required checks does not name may be red only because the base is, so the step never offers letting it
