@@ -99,11 +99,8 @@ they skipped: for an `ask` row, ask the user once, then re-run that collector wi
 the flag the note names. With `read-slack-public` alone, use `slack_search_public` and search only
 channels.
 
-**When the Claude summary isn't enough.** A session's `ended with` line is truncated. For the
-two or three sessions that carry the day's main items, read their last replies in full:
-`python3 $S/claude_activity.py --day $D --session <8-char id> --tail 4`. The conclusion
-is usually there: the root cause, the status or the drafted announcement. Skip it for
-small sessions.
+**When the Claude summary isn't enough** (`ended with` is cut short), read in full the last
+replies of the two or three sessions behind the main items: `references/sources.md`.
 
 **Connectors.** They're deferred tools, so search with a required term: `+gmail`, `+calendar`,
 `+slack`. A role with no tool name containing its term is missing: `references/connectors.md` says
@@ -166,8 +163,8 @@ For each item, settle:
   posting** as read earlier in the run. Read only in a repo the GitHub collector read (its
   `read-own-work` `yes`, or `ask` and the user agreed). Never read a PR in any other repo: its
   state stays as its source gave it.
-  **Read each ticket again as you write its bullet, with every PR naming its key, and the latest
-  deploy before any deploy claim**: `references/current-state.md` says how.
+  **Read each ticket again as you write its bullet, with every PR naming its key, and give a
+  release claim the collector's first release**: `references/current-state.md` says how.
   **A setting, config row or other change that is not a PR is read from its source too**, before
   its line says when it was made, starts or takes effect: the config file (`desk-env get <id>`,
   and its git log for when it changed), the settings file, or the tracker. A session's narration of
@@ -188,8 +185,8 @@ Then sort:
 2. **Substantive work**: every item that changed something, biggest first, ranked and detailed
    as `references/items.md` says.
 3. **Asks**: approvals, decisions, budget caps. Each as `@Name`, what, and why now.
-4. **Ticket housekeeping**: roll up into one line, e.g. "Raised 20 tickets from the
-   production-readiness audit and triaged them". Don't list twenty keys.
+4. **Ticket housekeeping**: one line, e.g. "Triaged 20 tickets". Tickets a session created are its
+   output, under 2 (`references/items.md`).
 5. **Side projects**: a short paragraph at the end, only if there was real progress.
 
 **Leave out:**
@@ -203,9 +200,10 @@ Then sort:
   (`read-slack-public`, or `read-slack-own` for a DM or private channel) is not `yes`; an `ask` row
   bars it only once the user says no to the read (**Permissions**, step 2).
 - Claude Code housekeeping: auth errors, `/login`, model switching, context-size prompts.
-- Anything sensitive, from any source (meeting notes, DMs, private channels, transcripts): HR,
-  pay, probation, investor terms, individual performance, personal matters, customer or user
-  personal data, credentials. A team channel is read widely; write as if the whole company will.
+- Work that is itself sensitive, from any source (meeting notes, DMs, private channels,
+  transcripts): HR, pay, probation, investor terms, individual performance, personal matters. A
+  sensitive detail in reportable work (a figure, a credential, a person's data) drops only that
+  detail, never the item: `references/items.md`. Write as if the whole company reads it.
 - Other people's words from a DM or private channel. State only what the user themselves
   committed to, asked for or agreed, never quote the other side.
 
@@ -267,8 +265,9 @@ says, and give the path. Under it, briefly:
   run"), each ticket or deploy claim no read settled. Each count or figure in the post, with the query and window behind it, so the user can
   check it ("27 merged: merged PRs since yesterday 19:02, from the GitHub collector"). Then each meeting left out for want of
   attendance evidence (step 3), one question each: "Were you in <meeting> (<time>)? It has no
-  line until you say so".
-- **Left out**: the out-of-scope or sensitive items you dropped, one line each.
+  line until you say so". Then each top-third session left out (`references/items.md`).
+- **Left out**: the out-of-scope or sensitive items you dropped, one line each, and each detail cut
+  from an item, naming only the detail.
 - **Missing sources**: any role with no connector or no permission, and the fix: for a missing
   connector, the one **Connectors** (step 2) gives; for a permission, the §3 row to set to `yes`
   with `/desk-setup` ("Slack: §3 read-slack-public is no; set it to yes with /desk-setup").

@@ -55,7 +55,9 @@
 //     once its Jira ticket was edited (intake.mjs readmit);
 //   - then, where config §3 sentry-read is `yes`, runs the Sentry watcher (sentry-watch.mjs) at most
 //     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
-//     one investigator at a time, or hands the issue to the check-in digest; its lines follow intake's;
+//     one investigator at a time, or hands the issue to the check-in digest; each tick, whatever
+//     sentry-read says now, it records what each investigator found and stops one past its time; its
+//     lines follow intake's;
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -1190,11 +1192,12 @@ function runReadmit() {
   return intakeLines('readmit', 'readmit failed');
 }
 
-// The Sentry watcher (sentry-watch.mjs), where §3 sentry-read is `yes`: the lines for the report,
-// empty when no poll was due. Each Sentry call has its own minute; this bounds the whole poll.
+// The Sentry watcher (sentry-watch.mjs), where §3 sentry-read is `yes` or it has a register, whose
+// investigators it settles whatever the grant says now: the lines for the report, empty when nothing
+// was due. Each Sentry call has its own minute; this bounds the whole poll.
 const SENTRY_TIMEOUT_MS = 5 * 60 * 1000;
 function runSentryWatch() {
-  if (E.permission('sentry-read') !== 'yes') return [];
+  if (E.permission('sentry-read') !== 'yes' && !existsSync(join(E.stateDir(), 'sentry.json'))) return [];
   const r = spawnSync(process.execPath, [join(HERE, 'sentry-watch.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: SENTRY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
     return [`sentry: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];

@@ -151,6 +151,8 @@ const REPO_PATH = (p) => typeof p === 'string' && !!p && !/[\r\n]/.test(p) && !p
 const CODEX_ROLES = ['finder', 'refuter']
 const CODEX_FAULT_MAX = 400
 const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
+// The model a codex role's calls ran, as `desk-codex: ran <model> at <effort>` names it.
+const CODEX_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 // With more than one Codex login, the logins the calls ran on, as `desk-codex: on Codex login <name>` names them.
 // A found login is named after its folder, so a name is any text on one line with no edge spaces.
 const codexLogins = (s) => typeof s === 'string' && s.split(', ').every((n) => n && n === n.trim() && !/[\u0000-\u001f]/.test(n))
@@ -302,11 +304,25 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'fault'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'ran', 'fault'], 'codex')
     // A configured model the reviews subscription would not serve (desk-codex exit 78, DS-1474): the
     // fault line desk-codex printed, so a verdict that ran same-vendor for it says why.
     if ('fault' in r.codex && !(ONE_LINE(r.codex.fault) && r.codex.fault.length <= CODEX_FAULT_MAX)) no(`codex.fault is the configuration fault desk-codex printed, on one line, within ${CODEX_FAULT_MAX} characters`)
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
+    if ('ran' in r.codex) {
+      keysOf(r.codex.ran, CODEX_ROLES, 'codex.ran')
+      for (const [role, model] of Object.entries(r.codex.ran)) {
+        // null: its calls printed "ran a model codex did not report", so there is no model to compare.
+        if (model === null) continue
+        if (!CODEX_MODEL.test(String(model))) no(`codex.ran.${role} is the model desk-codex printed its ${role} calls ran ("desk-codex: ran <model> at <effort>")`)
+        // A call on another model than the row names has failed (desk-codex exit 77): never a clean seat.
+        const want = role in r.codex ? String(r.codex[role]).split(':')[0] : null
+        if (!want || model === want) continue
+        const why = `codex.ran.${role} is ${model}, not ${want}, the model config §3b Codex review names for the ${role}, so its calls failed (desk-codex exit 77)`
+        if (role === 'finder' && [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran')) no(`${why}: the codex seat is "status": "died", with the reason desk-codex printed`)
+        if (role === 'refuter' && r.findings?.some?.((f) => f?.refuted_by === 'codex')) no(`${why}: no finding is refuted by codex; those it answered are UNREFUTED`)
+      }
+    }
     if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
     if ('subscription' in r.codex && !SUBSCRIPTION.test(String(r.codex.subscription))) no('codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
@@ -317,6 +333,11 @@ export function tally(r) {
     // before desk-codex named subscriptions has none a worker could truthfully add.
     const desk = CODEX_ROLES.some((role) => role in r.codex)
     if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => (s.vendor === 'codex' || s.role === 'codex') && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
+    // So is the model each role's calls on Codex ran, which the record names (DS-1451 AC2): a finder seat
+    // that ran there, and a refuter that refuted a finding. null where codex reported none.
+    const onCodex = { finder: [...seats.values()].some((s) => s.role === 'codex' && (s.vendor ?? 'codex') === 'codex' && s.status === 'ran'),
+      refuter: !!r.findings?.some?.((f) => f?.refuted_by === 'codex') }
+    if (desk && !r[SAVED_ROUND]) for (const role of CODEX_ROLES) if (onCodex[role] && role in r.codex && !(r.codex.ran && role in r.codex.ran)) no(`codex.ran.${role} is required where the ${role} ran on Codex through desk-codex: add the model its calls printed ("desk-codex: ran <model> at <effort>"), or null where they printed "ran a model codex did not report"`)
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -447,7 +468,16 @@ export function tally(r) {
     .map((s) => s.role)
   const refuters = [...new Set(r.findings.filter((f) => f.severity !== 'PREMISE' && f.refuted_by != null).map((f) => f.refuted_by))]
   const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING).length
-  return { sha, round: r.round, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
+  // The codex seat's own figures, which the codex lever's guardrails weigh: whether it ran, its CONFIRMED
+  // P0 and P1 findings, and of the round's CONFIRMED findings, how many are its and raised by no other
+  // seat (none of theirs is a DUPLICATE of it; one of its own that is a DUPLICATE is not its).
+  const confirmed = r.findings.filter((f) => f.severity !== 'PREMISE' && f.result === 'CONFIRMED')
+  const echoed = new Set(r.findings.filter((f) => f.result === 'DUPLICATE' && f.seat !== 'codex').map((f) => f.duplicate_of))
+  const codexFound = confirmed.filter((f) => f.seat === 'codex')
+  const codexSeat = { runs: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') ? 1 : 0,
+    p0_p1: codexFound.filter((f) => f.severity === 'P0' || f.severity === 'P1').length,
+    unique: codexFound.filter((f) => !echoed.has(f.id)).length, confirmed: confirmed.length }
+  return { sha, round: r.round, codexSeat, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
@@ -600,6 +630,7 @@ const codexRuns = (t) => {
   const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
   const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
     + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
+    + (Object.values(t.codex?.ran ?? {}).some((m) => m != null) ? ` · ran ${[...new Set(Object.values(t.codex.ran).filter((m) => m != null))].join(', ')}` : '')
   const fault = t.codex?.fault ? ` · codex not run: ${t.codex.fault.trim().replace(/^(?:desk-codex: )?config fault: /, 'config fault: ').replace(/`/g, "'")}` : ''
   return `${runs.length ? ` · codex ${runs.join(', ')}${on}` : on}${fault}`
 }
@@ -616,12 +647,13 @@ const REVIEWERS = ['self', 'pr', 'audit']
 
 // The round's findings as one marker line the pass records in the ticket's findings file: the counts
 // the verdict attests, how many of them the round then fixed, whether it carried a clean review past a
-// base move (a targeted round), and who refuted (claude, codex, mixed, or null with nothing refuted).
+// base move (a targeted round), who refuted (claude, codex, mixed, or null with nothing refuted), and the
+// codex seat's figures (tally's codexSeat).
 export function findingsLine(r, reviewer) {
   if (!REVIEWERS.includes(reviewer)) no(`--reviewer must be one of ${REVIEWERS.join(', ')}`)
   const t = tally(r)
   return `AUTOPILOT_FINDINGS: ${JSON.stringify({ round: t.round, reviewer, head: t.sha, p0: t.n.p0, p1: t.n.p1, p2: t.n.p2,
-    fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor })}`
+    fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor, codex: t.codexSeat })}`
 }
 
 // The PR body's section for the carried findings, file:line each, or '' when none are carried.
