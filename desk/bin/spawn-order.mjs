@@ -1,7 +1,7 @@
 // The order a batch's tickets start in, and the sentences that state it. plan-batch seeds the queue in
 // this order and prints the rule above it; the skills' generated text (tests/prose_facts.mjs) reads the
 // same sentences from here, so the rule is written once, beside the comparator that applies it.
-import { blockersOf } from './queue-states.mjs';
+import { blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { laidOrder } from './queue-writer.mjs';
 
 export const SPAWN_ORDER_RULE = 'Blockers start first, then the tickets that gate the most others (directly or through any chain of holds), then the fewest planned files, then the order named.';
@@ -138,9 +138,9 @@ export const chainName = (f) => {
 // -> { order: those tickets' keys in their new order, gates, moved: [{ key, why }] for each that overtook
 //    another, changed }
 export const unstarted = (t) => ['queued', 'triaged', 'parked'].includes(t.state) && !t.spawned_at;
-// A ticket the re-sort may move: unstarted, nobody placed it, and not expedited (config §3b Expedite
-// label: it keeps its place at the front, queue-writer.mjs toExpedited).
-export const resortable = (t) => unstarted(t) && !t.placed && !t.expedited;
+// A ticket the re-sort may move: unstarted, nobody placed it, and neither expedited (config §3b Expedite
+// label: it keeps its place at the front, queue-writer.mjs toExpedited) nor a red base's repair.
+export const resortable = (t) => unstarted(t) && !t.placed && !t.expedited && !isBaseRedRepair(t);
 // With `rank(key)` (priorityRank: lower is higher priority) and `priority` strict or soft, a higher
 // priority starts first within each kind's list, before SPAWN_ORDER_RULE: the per-person constraint on
 // the throughput order (§3b "Queue order: priority"). At `off`, or without `rank`, priority is not read.
