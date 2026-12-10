@@ -225,6 +225,16 @@ export function applySet(t, pairs, now = new Date().toISOString()) {
   if (loc && !sets.some(([k]) => k === 'pinned')) delete t.pinned;
   t.updated_at = now;
   const named = new Set(sets.map(([k]) => k.split('.')[0]));
+  // A ticket recorded done keeps its PR in result.pr, the one field the merge driver and desk-q
+  // read, wherever its writer kept the number (a cloud session's cloud.pr, a draft's draft_pr). Not where
+  // the write sets result or result.pr itself, nor on a ticket done by another's PR, which keeps none.
+  // Never an earlier round's, which a requeue keeps: a cloud PR opened before the ticket's last requeue,
+  // or a PR its last status read shows closed or merged.
+  const before = (at) => !!t.requeued_at && !(Date.parse(at) >= Date.parse(t.requeued_at));
+  const ended = (n) => Number(t.pr_status?.pr) === n && !!t.pr_status?.state && t.pr_status.state !== 'OPEN';
+  const kept = [before(t.cloud?.pr_at) ? null : t.cloud?.pr, t.draft_pr].map(Number).find((n) => Number.isInteger(n) && n > 0 && !ended(n));
+  const writes = (k) => sets.some(([s]) => s === k);
+  if (writes('state') && t.state === 'done' && t.result?.pr == null && kept && !writes('result') && !writes('result.pr') && !t.done_by) setPath(t, 'result.pr', kept);
   if (named.has('park')) return '';
   // `set <KEY> state=triaged` on a bare hold, as desk shows it (bareHoldText), takes its hold's park too.
   if (bare && t.state === 'triaged' && t.park) { t.park = null; return '; its hold is lifted: park=null'; }
