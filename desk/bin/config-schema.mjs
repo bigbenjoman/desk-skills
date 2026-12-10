@@ -241,18 +241,23 @@ function workerLocationOf(raw) {
   throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
-// Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
-// provides, `<name>` or `<name>: <provides>`, each provided thing `db`, `browser` or
-// `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none` or unset is no
-// environment: placement keeps every ticket that needs any of them local.
-//   -> { name, db, browser, services: [name] } | null, or throws DeskConfigError
+// Config §3b "Cloud environment": the claude.ai/code environment this repo's cloud sessions run in and
+// what it provides, `<name> (<id>): <provides>`, the id and the provides each optional: `<id>` is the
+// environment's `env_…` id, which `claude --cloud --environment` takes, and each provided thing is `db`,
+// `browser` or `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none`
+// or unset is no environment: placement keeps every ticket that needs any of them local, and with no
+// id every ticket (cloud-worker.mjs placement), so no session runs in an environment another repo shares.
+//   -> { name, id, db, browser, services: [name] } | null (id null where the row names none), or throws DeskConfigError
+export const CLOUD_ENV_ID = /^env_[A-Za-z0-9_-]+$/;
 export function parseCloudEnv(raw) {
   const v = String(raw ?? '').trim();
   if (!v || isNone(v) || /^todo$/i.test(v)) return null;
-  const m = /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name>: db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name> (<env_… id>): db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const withId = /^([^:()]+?)\s*\(([^()]*)\)(?::\s+(.*))?$/.exec(v);
+  if (withId && !CLOUD_ENV_ID.test(withId[2].trim())) throw bad(`\`(${withId[2]})\` is not an environment id`);
+  const m = withId ? [null, withId[1], withId[3]] : /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
   if (!m) throw bad('it names no environment');
-  const env = { name: m[1].trim(), db: false, browser: false, services: [] };
+  const env = { name: m[1].trim(), id: withId ? withId[2].trim() : null, db: false, browser: false, services: [] };
   for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
     const s = /^services:(.+)$/i.exec(word);
     if (/^db$/i.test(word)) env.db = true;
@@ -328,10 +333,11 @@ export function parseWorkerEffort(items) {
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
 // the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
 // is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+// A model of `default` is null: codex is passed no model and runs at its login's own default.
 //   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
-export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
+export const CODEX_DEFAULTS = Object.freeze({ finder: { model: null, effort: 'medium' }, refuter: { model: null, effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
@@ -356,7 +362,7 @@ export function parseCodexReview(items) {
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
-    out[key] = { model, effort };
+    out[key] = { model: model === 'default' ? null : model, effort };
   }
   out.risky ??= out.finder.effort;
   return out;
@@ -873,7 +879,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
-  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
@@ -899,7 +905,7 @@ export const ROWS = Object.freeze([
   v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
-  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=default:medium refuter=default:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),

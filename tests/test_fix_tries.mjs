@@ -1198,7 +1198,10 @@ t('#925 with no review of the bot\'s at the head it waits, naming the bot', `${w
   const huge = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, `p0=1 ${'x'.repeat(25000)}`)])));
   t('a body past any review\'s length is cut, and the brief says where to read it', [huge?.fix.threads.at(-1).text.endsWith(' …'), fixBrief(tk({ fix: huge.fix })).includes('read it in full with gh pr view 697 --json reviews')].join(), 'true,true');
   const spentLong = verdictTry(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback' }] }), extRed, extCtx(extPl([bot(HEAD, 'p0=1\n- P0 src/a.ts:1 one')])));
-  t('out of tries, the stuck reason names the body, not its text', /agent-pullbot's review body: P0 src\/a\.ts:1 one; agent-pullbot's review body$/.test(spentLong?.why ?? ''), true);
+  t('out of tries, the stuck reason names the body\'s findings, and not the body by its label (DS-1521)', / — agent-pullbot's review body: P0 src\/a\.ts:1 one$/.test(spentLong?.why ?? ''), true);
+  // DS-1521 AC1: a body listing no finding is quoted, never named by its label alone.
+  const spentWait = verdictTry(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback' }] }), extRed, extCtx(extPl([bot(HEAD, 'p0=1\nWaiting on @carol\'s full review round before this can merge.')])));
+  t('DS-1521 AC1 out of tries, a body with no finding listed is quoted in the stuck reason', spentWait?.why, 'review feedback still open after 1 fix try: agent-pullbot\'s review body — "p0=1 Waiting on @carol\'s full review round before this can merge."');
 }
 t('#737 the try is marked for the outside reviewer', JSON.stringify(ex737?.fix.external), JSON.stringify({ login: 'agent-pullbot', check: '🔐 Review gate' }));
 t('#737 its brief names that reviewer and asks for no desk review', fixBrief(tk({ fix: ex737.fix })).includes("Post no desk review on this PR: agent-pullbot's next review of the head you push is what the check reads."), true);

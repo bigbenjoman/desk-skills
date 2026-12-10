@@ -25,7 +25,7 @@ import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
   ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, workerLocalShare, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver, LOCAL_SHARE } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, handOver, cliNamesEnvironment, LOCAL_SHARE } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
@@ -136,11 +136,14 @@ const admissionPin = (key, size, runs = null) => {
   return pin;
 };
 // The placement options of ticket `key` of queue `q` at Worker location `location`, but the effort lever:
-// its part in a feature batch, §3b "Cloud environment" and the local share of a `cloud local=<n>%` row.
+// its part in a feature batch, §3b "Cloud environment", whether the installed CLI can name that
+// environment (cliNamesEnvironment, read only where the row names an id) and the local share of a
+// `cloud local=<n>%` row.
 function placeOpts(q, key, location) {
   const cloud = location === 'cloud';
+  const env = cloud ? cloudEnvironment() : null;
   return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    env: cloud ? cloudEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
 }
 // Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the

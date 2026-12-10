@@ -437,11 +437,61 @@ say('reply', result(GOOD));
   rmSync(QUEUE);
 }
 
+// DS-1481: with cross-vendor reviews on the codex lever, a Codex review model the login's catalog (the
+// recorded one, tests/fixtures/codex_models_cache.json) does not list refuses the spawn before any call.
+{
+  const codexStub = join(T, 'stub', 'codex');
+  writeFileSync(codexStub, `#!/usr/bin/env bash\necho codex >> "${T}/codex-calls"\n`);
+  chmodSync(codexStub, 0o755);
+  const codexHome = join(T, 'codex-home');
+  mkdirSync(codexHome, { recursive: true });
+  const cache = join(codexHome, 'models_cache.json');
+  cpSync(join(root, 'tests', 'fixtures', 'codex_models_cache.json'), cache);
+  const codexCfg = (name, row) => {
+    const p = config(name, '`codex`', `| Codex review | \`none\` | \`${row}\` |\n`);
+    writeFileSync(p, readFileSync(p, 'utf8').replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |'));
+    return p;
+  };
+  const TEMPLATE = codexCfg('codex-template', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
+  const LISTED = codexCfg('codex-listed', 'finder=gpt-5.6-sol:medium refuter=default:low timeout=600');
+  const codexEnv = { CODEX_HOME: codexHome, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-1481 AC1 a Codex review model the catalog omits refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
+  t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review)`)), [true, true]);
+  // A ticket that codes on a Codex subscription is refused the same way, before its Codex coding
+  // worker's own preflight (codex-worker.mjs) makes any call.
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE, AUTOPILOT_CODEX_HOME: codexHome, AUTOPILOT_CODEX_SUB: 'pro' });
+  t('DS-1481 AC1 a ticket coding on a Codex subscription is refused too, before its Codex worker\'s preflight runs', [r.status, existsSync(join(T, 'codex-calls')), /runner=codex/.test(r.out), /refusing to spawn/.test(r.out), r.out.includes('CODEXCAT FAIL     (config §3b Codex review (codex-models) finder model gpt-6.1-sol')], [1, false, false, true, true]);
+  const codexOk = result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK'));
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: LISTED });
+  t('DS-1481 AC2 models the catalog lists pass the Codex check', [r.status, r.passed, /CODEXCAT ok {7}\(finder gpt-5\.6-sol, refuter default\)/.test(r.out)], [0, true, true]);
+  rmSync(cache);
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-1481 AC3 an unreadable catalog is said, and the spawn goes ahead at the login\'s default', [r.status, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true]);
+  // With the preflight lever on, a start that skips on a passed fingerprint still says it.
+  const SKIP_CFG = codexCfg('codex-skip', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
+  writeFileSync(SKIP_CFG, readFileSync(SKIP_CFG, 'utf8').replace('| Phase 0 levers | `none` | `codex` |', '| Phase 0 levers | `none` | `preflight` `codex` |'));
+  rmSync(record, { force: true });
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: SKIP_CFG });
+  t('DS-1481 AC3 with the preflight lever on, a full preflight passes and is recorded', [r.status, r.passed, r.skipped], [0, true, false]);
+  r = preflight({ ...codexEnv, DESK_CONFIG: SKIP_CFG });
+  t('DS-1481 AC3 a skipped preflight says the catalog is unreadable too', [r.status, r.skipped, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true, true]);
+  rmSync(record, { force: true });
+  rmSync(join(T, 'reply.first'), { force: true });
+}
+
 // DS-1474 AC1 AC2: with cross-vendor reviews (codex-review yes, codex installed, the codex lever on), the
 // preflight probes each §3b Codex review model through desk-codex, and a model the subscription refuses
 // fails the spawn as a configuration fault naming the setting and the role. A fake codex answers as
-// $T/codex-mode says; preflight-lever off, so every preflight runs.
+// $T/codex-mode says; preflight-lever off, so every preflight runs. The login's catalog lists every
+// model named here, so DS-1481's catalog check passes them on to the probe.
 {
+  const catHome = join(T, 'codex-home-1474');
+  mkdirSync(catHome, { recursive: true });
+  writeFileSync(join(catHome, 'models_cache.json'), JSON.stringify({ models: ['m-find', 'm-ref', 'm-other'].map((slug) => ({ slug })) }));
   const CROSS = join(T, 'cross.md');
   writeFileSync(CROSS, readFileSync(OFF, 'utf8')
     .replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |')
@@ -460,7 +510,7 @@ esac
 `);
   chmodSync(join(T, 'stub', 'codex'), 0o755);
   say('reply', result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK')));
-  const probed = (m) => { say('codex-mode', m); rmSync(join(T, 'codex-calls'), { force: true }); rmSync(join(T, 'state', 'codex-probe.json'), { force: true }); return preflight({ DESK_CONFIG: CROSS, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') }); };
+  const probed = (m) => { say('codex-mode', m); rmSync(join(T, 'codex-calls'), { force: true }); rmSync(join(T, 'state', 'codex-probe.json'), { force: true }); return preflight({ CODEX_HOME: catHome, DESK_CONFIG: CROSS, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') }); };
   const codexCalls = () => (existsSync(join(T, 'codex-calls')) ? readFileSync(join(T, 'codex-calls'), 'utf8').trim().split('\n').sort() : []);
   r = probed('ok');
   t('DS-1474 AC1 the preflight probes each configured codex review model, and passes', [r.status, r.passed, codexCalls(), /CODEXM probe +ok/.test(r.out)], [0, true, ['m-find', 'm-ref'], true]);
@@ -475,7 +525,7 @@ esac
   writeFileSync(CROSS_ON, readFileSync(CROSS, 'utf8').replace('| `none` | `codex` |', '| `none` | `preflight` `codex` |'));
   rmSync(record, { force: true });
   say('codex-mode', 'ok');
-  const onLever = (cfg) => preflight({ DESK_CONFIG: cfg, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') });
+  const onLever = (cfg) => preflight({ CODEX_HOME: catHome, DESK_CONFIG: cfg, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') });
   r = onLever(CROSS_ON);
   t('DS-1474 AC1 preflight lever on: the first preflight probes the models and passes', [r.status, r.passed, r.skipped], [0, true, false]);
   t('DS-1474 the same row again: skipped on its fingerprint', onLever(CROSS_ON).skipped, true);

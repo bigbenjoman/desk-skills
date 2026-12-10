@@ -237,6 +237,22 @@ const hc = Object.values(hres).find((x) => x.arm.startsWith('codex'));
 t('AC2 a hung Codex side is ended at the bench timeout', `${hc?.status} ${hc?.why}`, 'failed timed out after 2s');
 t('AC2 well before the hidden-test ceiling', (Date.now() - start) < 60000, true);
 
+// DS-1481 AC4: a Codex side whose model the login's catalog does not list (the recorded catalog,
+// tests/fixtures/codex_models_cache.json) is refused before any call, and the other sides run.
+const oneFile = join(setDir, 'one.json');
+writeFileSync(oneFile, JSON.stringify({ tasks: [task('nofix', 'nofix: leave it')] }));
+writeFileSync(join(codexHome, 'models_cache.json'), readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'codex_models_cache.json')));
+const unlisted = join(dir, 'out-unlisted');
+r = run(['--tasks', oneFile, '--max-budget-usd', '1', '--out', unlisted, '--seed', '1']);
+const ures = JSON.parse(readFileSync(join(unlisted, 'run.json'), 'utf8'));
+const uruns = Object.fromEntries(ures.tasks[0].runs.map((x) => [x.arm, x]));
+t('DS-1481 AC4 no Codex call ran', calls('codex').length, 0);
+t('DS-1481 AC4 each Codex side is not run, naming its model and the models the login offers', ['codex-medium', 'codex-high'].map((a) => `${uruns[a].status}: ${uruns[a].why}`).join(' | '),
+  ['codex-medium', 'codex-high'].map((a) => `not run: stopped: bench arm ${a}'s model ${CODEX_MODEL} is not in this Codex login's catalog (${join(codexHome, 'models_cache.json')}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review`).join(' | '));
+t('DS-1481 AC4 the bench goes on with its other sides', [r.status, uruns['opus-medium'].status, uruns.sonnet.status].join(), '0,rejected,rejected');
+t('DS-1481 AC4 run.json records each stop', ures.arm_stops.map((s) => s.arm).sort().join(), 'codex-high,codex-medium');
+rmSync(join(codexHome, 'models_cache.json'));
+
 // The Fable side and the usage-credit gate.
 const event = (info) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: info });
 const ORG_OFF = { overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false };

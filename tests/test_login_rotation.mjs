@@ -54,6 +54,7 @@ writeFileSync(join(W, 'stub', 'claude'), `#!/bin/sh
 d="\${CLAUDE_CONFIG_DIR:-${H}/.claude}"
 case "$1" in
   agents) echo '[]' ;;
+  --help) echo '  --environment <environment_id>  Create a cloud session in this environment' ;;
   auth) echo "$d" >> "${AUTHS}"
     if grep -qx "$d" "${SIGNED_OUT}" 2>/dev/null; then echo '{"loggedIn":false}'; exit 1; fi
     printf '{"loggedIn":true,"email":"%s@example.com"}\\n' "$(cat "$d/.account" 2>/dev/null || basename "$d")" ;;
@@ -86,6 +87,8 @@ const writeConfig = (sub, to = config, levers = false, pacing = 'off', switchAt 
   '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${join(W, 'repo')}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, '',
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |', '',
   '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', `| Usage pacing headroom (points) | \`5\` | \`${pacing}\` |`,
+  // DS-1480: a cloud session starts only in the repo's own environment, named by its id.
+  '| Cloud environment | `none` | `widgets (env_01Widgets)` |',
   ...(sub ? [`| Subscription | \`default\` | \`${sub}\` |`] : []), ...(levers ? ['| Phase 0 levers | `auto` | `auto` |'] : []),
   ...(switchAt ? [`| Switch to the fallback login at % | \`100\` | \`${switchAt}\` |`] : []), '',
 ].join('\n'));

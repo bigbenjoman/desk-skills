@@ -17,7 +17,7 @@ import { automountRoot, onPath, windowsPath } from './wsl-tools.mjs';
 // Whether this is WSL, as desk-env reads it (its machine row, else the kernel).
 export function isWsl(env = process.env) {
   if (env.DESK_WSL != null && env.DESK_WSL !== '') return env.DESK_WSL === '1';
-  return E.wslOrNot();
+  return E.wslOrNot(env);
 }
 export { automountRoot } from './wsl-tools.mjs';
 // A Windows tool's path under WSL (wsl-tools.mjs windowsPath). Off WSL, null.
