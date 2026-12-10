@@ -2038,10 +2038,16 @@ function baseRedItems(r, baseState = null) {
   // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
   // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`, by the callers the
   // repo's workflow files name) tests the base itself, so it is red in the driver's spell and is the
-  // driver's too. Any other ` / ` check, such as `security / tests`, is the PR's own.
+  // driver's too, but only where the job it runs is one the driver holds: with only `tests` held,
+  // `base tests / plan` is the PR's. Any other ` / ` check, such as `security / tests`, is the PR's own.
   const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
   let callers = null;
-  const driver = { has: (name) => driverNames.has(name) || (driverNames.size > 0 && calledJob(name, callers ??= workflowCallers(repoWorkflows(r))) != null) };
+  const driver = { has: (name) => {
+    if (driverNames.has(name)) return true;
+    if (!driverNames.size) return false;
+    const job = calledJob(name, callers ??= workflowCallers(repoWorkflows(r)));
+    return job != null && driverNames.has(job);
+  } };
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
   // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
