@@ -194,6 +194,16 @@ S721=$(old_branch fix/T-721); S722=$(old_branch fix/T-722); st_prs 721 T-721 "$S
 stloop any "T-721 T-722"; stloop any "T-721 T-722"
 check "DS-1527 AC2 of two green PRs behind a newer base, only the next in order is updated" \
   '[ -z "$(merged)" ] && [ "$(updates 721)" = 1 ] && [ "$(updates 722)" = 0 ] && echo "$out" | grep -q "#722 green at ${S722:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#721 is first)"'
+# A PR green but for a §4 Known flaky check, waived after its two reruns, takes its turn as a green one does.
+c=$(cat "$T/config-any.md"); c=${c/'| `ci-rerun` | Rerun CI | `yes` | `no` |'/'| `ci-rerun` | Rerun CI | `yes` | `yes` |'}
+printf '%s\n| Known flaky checks | `e2e: e2e/**` |\n' "$c" > "$T/config-flaky.md"
+S723=$(old_branch fix/T-723); st_prs 723 T-723 "$S723"
+jq '."723".checks = [["test", "SUCCESS", 9701], ["e2e", "FAILURE", 9723]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+for f in reruns reruns-ok; do printf 'e2e\ne2e\n' > "$SD/$f-723-$S723"; done
+main_change README.md
+stloop flaky T-723; stloop flaky T-723
+check "DS-1527 AC2 a PR green but for a waived flaky check, behind a newer base, is updated in its turn" \
+  '[ -z "$(merged)" ] && [ "$(updates 723)" = 1 ] && echo "$out" | grep -q "#723 green at ${S723:0:9}, but main changed README.md since its checks ran at .* -> gh pr update-branch"'
 
 # AC1's exemption: the scope command says the base change reaches none of the suites.
 S713=$(old_branch fix/T-713); st_prs 713 T-713 "$S713"

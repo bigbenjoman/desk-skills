@@ -2274,7 +2274,8 @@ EOF_RESOLVE
   fi
 
   # Past every hold that waits on someone else: it is the loop's next in order unless an earlier PR is.
-  next_in_order "$n" "$key" "$g" || true
+  # A waived head takes its turn as a green one does.
+  next_in_order "$n" "$key" "$g" "$waived" || true
 
   # Green now. It must still be green at the same head on a later loop before it merges.
   green_at=$(awk -v s="$sha" '$1 == s { print $2 }' "$SD/green-$n" 2>/dev/null)
