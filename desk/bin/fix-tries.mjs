@@ -50,8 +50,12 @@ import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/revi
 import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { MERGE_FIX_TEXT } from './config-schema.mjs';
 import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
+
+// What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
+// mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
+// suite, and a `desk-env <command>` in its code reads to tests/scope_sections.mjs as one it may run.
+const MERGE_FIX_TEXT = 'run each item `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what they change in a commit of its own';
 
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.

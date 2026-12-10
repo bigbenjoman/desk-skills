@@ -607,8 +607,6 @@ export function mergeFixRows(read) {
   if (get('codegen-cmd').length && parseFixChecks(get('fix-checks')).checks.some((c) => c.fix === 'codegen')) rows.push('codegen-cmd');
   return rows;
 }
-// What a worker is told to run after it merges the base in, before it pushes (mergeFixRows' rows).
-export const MERGE_FIX_TEXT = 'run each item `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what they change in a commit of its own';
 
 // §4 Live reads items: `<name>: <command>`, as parseOperatorChecks reads them, where the name is a file
 // name too, so it holds no path. A paid call carries both its £ caps after the name, as
