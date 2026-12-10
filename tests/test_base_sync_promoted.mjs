@@ -23,10 +23,9 @@ const commitAt = (cwd, msg, iso) => execFileSync('git', ['-C', cwd, 'commit', '-
   { env: { ...process.env, GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso }, stdio: 'ignore' });
 
 const MERGED_AT = '2026-12-08T10:00:00Z';
-const PR = { pr: 4067, mergedAt: MERGED_AT };
 // SV-4153's shape: feat/x built on origin (two commits before the merge), squash-merged into main by
 // PR 4067, and origin's feat/x then reset to main. The base worktree still holds feat/x's old history,
-// plus a commit at `extra` when given. -> { path, origin, head }
+// plus a commit at `extra` when given, never pushed. -> { path, origin, head, pr }, `pr` the lookup's answer
 function promotedFeature({ extra = null } = {}) {
   const d = scratch('promoted-');
   const origin = join(d, 'origin.git');
@@ -41,12 +40,13 @@ function promotedFeature({ extra = null } = {}) {
   commitAt(path, 'feature one', '2026-12-01T09:00:00Z');
   commitAt(path, 'feature two', '2026-12-02T09:00:00Z');
   git(path, 'push', '-q', 'origin', 'HEAD:refs/heads/feat/x');
+  const pr = { pr: 4067, mergedAt: MERGED_AT, head: git(path, 'rev-parse', 'HEAD') };
   // The squash merge onto main, then origin's feat/x put back at main.
   commitAt(dev, 'Feature x (#4067)', MERGED_AT);
   git(dev, 'push', '-q', 'origin', 'HEAD:main');
   git(dev, 'push', '-q', '-f', 'origin', 'HEAD:refs/heads/feat/x');
   if (extra) commitAt(path, 'after the merge', extra);
-  return { path, origin, head: git(path, 'rev-parse', 'HEAD') };
+  return { path, origin, head: git(path, 'rev-parse', 'HEAD'), pr };
 }
 const sync = (f, more = {}) => syncBase({ path: f.path, base: 'feat/x', branch: 'main', push: true, ...more });
 const backupRef = (f) => `refs/desk/base-backup/base-feat-x/${f.head.slice(0, 12)}`;
@@ -54,7 +54,7 @@ const backupRef = (f) => `refs/desk/base-backup/base-feat-x/${f.head.slice(0, 12
 // AC1: every commit the worktree holds is older than the promotion's merge: saved, moved, synced.
 {
   const f = promotedFeature();
-  const r = sync(f, { promoted: () => PR });
+  const r = sync(f, { promoted: () => f.pr });
   t('AC1 a squash-merged feature whose branch was reset to main syncs on its own', r.ok, true);
   t('AC1 it says what it set aside', JSON.stringify(r.promoted), JSON.stringify({ ref: backupRef(f), sha: f.head, count: 2, pr: 4067, merged_at: MERGED_AT }));
   t('AC1 the commits are saved on the backup ref', tryGit(f.path, 'rev-parse', backupRef(f)), f.head);
@@ -66,11 +66,21 @@ const backupRef = (f) => `refs/desk/base-backup/base-feat-x/${f.head.slice(0, 12
 // AC2: a commit newer than that merge is work no PR carries: the person's, named.
 {
   const f = promotedFeature({ extra: '2026-12-09T09:00:00Z' });
-  const r = sync(f, { promoted: () => PR });
+  const r = sync(f, { promoted: () => f.pr });
   t('AC2 a commit after the merge still stops the sync', `${r.ok} ${r.reason}`, 'false error');
   t('AC2 it names the newer commit, and only it', new RegExp(`holds 3 commit\\(s\\) origin's feat/x does not: push or drop them there; PR #4067 merged feat/x into main at ${MERGED_AT}, and 1 of them are newer than that merge: ${f.head.slice(0, 12)} after the merge$`).test(r.why), true);
   t('AC2 the worktree is left as it was', git(f.path, 'rev-parse', 'HEAD'), f.head);
   t('AC2 no backup ref is written', tryGit(f.path, 'rev-parse', '--verify', '-q', backupRef(f)), null);
+}
+// Older than the merge but never pushed: not in the PR's head, so no PR carries it.
+{
+  const f = promotedFeature({ extra: '2026-12-03T09:00:00Z' });
+  const r = sync(f, { promoted: () => f.pr });
+  t('an unpushed commit older than the merge still stops the sync, named alone', new RegExp(`push or drop them there; PR #4067 merged feat/x into main at ${MERGED_AT}, and 1 of them are not in its head ${f.pr.head.slice(0, 12)}: ${f.head.slice(0, 12)} after the merge$`).test(r.why), true);
+  t('and moves nothing', [git(f.path, 'rev-parse', 'HEAD') === f.head, tryGit(f.path, 'rev-parse', '--verify', '-q', backupRef(f))].join(), 'true,');
+  const gone = sync(f, { promoted: () => ({ ...f.pr, head: 'f'.repeat(40) }) });
+  t('a PR head the worktree does not hold proves nothing', [/but its head ffffffffffff is not in the worktree, so whether it carries them cannot be told: /.test(gone.why), git(f.path, 'rev-parse', 'HEAD') === f.head].join(), 'true,true');
+  t('nor does a lookup that gave no head', /but its head \(unread\) is not in the worktree/.test(sync(f, { promoted: () => ({ pr: 4067, mergedAt: MERGED_AT }) }).why), true);
 }
 {
   const f = promotedFeature();
@@ -82,7 +92,7 @@ const backupRef = (f) => `refs/desk/base-backup/base-feat-x/${f.head.slice(0, 12
   const thrown = sync(f, { promoted: () => { throw new Error('gh missing'); } });
   t('a lookup that throws reads as unread', /could not be read \(gh missing\)$/.test(thrown.why), true);
   t('without the lookup the line is as before', sync(f).why, `the base worktree ${f.path} holds 2 commit(s) origin's feat/x does not: push or drop them there`);
-  const dry = sync(f, { promoted: () => PR, dry: true });
+  const dry = sync(f, { promoted: () => f.pr, dry: true });
   t('a dry run says what it would set aside', [dry.ok, dry.dry, dry.promoted?.dry, dry.promoted?.count].join(), 'true,true,true,2');
   t('a dry run moves nothing and writes no ref', [git(f.path, 'rev-parse', 'HEAD') === f.head, tryGit(f.path, 'rev-parse', '--verify', '-q', backupRef(f))].join(), 'true,');
 }

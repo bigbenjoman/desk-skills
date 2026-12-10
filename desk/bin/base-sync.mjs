@@ -151,7 +151,7 @@ const fetchBoth = (path, base, branch, opts) => git(path, ['fetch', '-q', 'origi
 const fetchFailed = (base, branch, f) => `could not fetch ${branch ? `${base} and ${branch}` : base} from origin: ${firstLine(f.out)}`;
 export const catchUp = (path, base, branch, opts = {}) => catchUpWith(path, base, branch, opts).why;
 // catchUp, and what a merged promotion let it set aside: { why, promoted? }. `promoted` (opts) is a
-// function giving the newest PR from <base> into <branch> that has merged: { pr, mergedAt }, null with
+// function giving the newest PR from <base> into <branch> that has merged: { pr, mergedAt, head }, null with
 // none, or { error } unread. It is asked only when the worktree holds commits origin's base does not.
 function catchUpWith(path, base, branch, { fetched = false, promoted = null, dry = false, ...opts } = {}) {
   const f = fetched ? { ok: true } : fetchBoth(path, base, branch, opts);
@@ -174,8 +174,9 @@ function catchUpWith(path, base, branch, { fetched = false, promoted = null, dry
 // The commits the base worktree holds beyond origin's base, set aside when a merged PR from <base> into
 // <branch> already carries them: a feature promoted by a squash or rebase merge, then origin's base reset
 // to <branch>, leaves the worktree holding the history the merge folded in. They are carried when that
-// merge is newer than every one of them (by commit time, merge commits included); any newer than it is
-// work no PR carries, which stays the person's. Saved on a ref, then the worktree is put at origin's base.
+// merge is newer than every one of them (by commit time, merge commits included) and each is in the PR's
+// head; any newer, or not in that head (never pushed), is work no PR carries, which stays the person's.
+// Saved on a ref, then the worktree is put at origin's base. `promoted()` gives { pr, mergedAt, head }.
 //   -> { saved: { ref, sha, count, pr, merged_at, dry? } } | { note } for the person's line
 function promotedWork(path, base, branch, promoted, { dry, opts }) {
   const log = git(path, ['log', '--format=%H %ct %s', `origin/${base}..HEAD`], opts);
@@ -192,6 +193,14 @@ function promotedWork(path, base, branch, promoted, { dry, opts }) {
   if (m?.pr == null || !Number.isFinite(at)) return { note: `; no merged PR from ${base} into ${branch} carries them: ${named(commits)}` };
   const newer = commits.filter((c) => !Number.isFinite(c.t) || c.t * 1000 > at);
   if (newer.length) return { note: `; PR #${m.pr} merged ${base} into ${branch} at ${m.mergedAt}, and ${newer.length} of them are newer than that merge: ${named(newer)}` };
+  const merged = `; PR #${m.pr} merged ${base} into ${branch} at ${m.mergedAt}`;
+  const head = /^[0-9a-f]{40,64}$/.test(m.head ?? '') && git(path, ['cat-file', '-e', `${m.head}^{commit}`], opts).ok ? m.head : null;
+  if (!head) return { note: `${merged}, but its head ${m.head ? String(m.head).slice(0, 12) : '(unread)'} is not in the worktree, so whether it carries them cannot be told: ${named(commits)}` };
+  const outside = git(path, ['rev-list', `origin/${base}..HEAD`, `^${head}`], opts);
+  if (!outside.ok) return { note: `${merged}, but which of them its head ${head.slice(0, 12)} holds could not be read: ${firstLine(outside.out)}` };
+  const notIn = new Set(outside.out.split('\n').filter(Boolean));
+  const unpushed = commits.filter((c) => notIn.has(c.sha));
+  if (unpushed.length) return { note: `${merged}, and ${unpushed.length} of them are not in its head ${head.slice(0, 12)}: ${named(unpushed)}` };
   const sha = git(path, ['rev-parse', 'HEAD'], opts).out;
   const ref = `refs/desk/base-backup/${baseFixKey(base)}/${sha.slice(0, 12)}`;
   const saved = { ref, sha, count: commits.length, pr: m.pr, merged_at: m.mergedAt };

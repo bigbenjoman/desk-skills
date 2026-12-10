@@ -6648,21 +6648,21 @@ function promotionRed(qx, v) {
   return failing.length ? failing : null;
 }
 
-// A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
-// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
-// promotionOpens before it (sh answers the second read from the first, unless a push came between).
 // The newest PR from the base into the default branch that has merged, for a base worktree holding
-// commits origin's base does not (base-sync.mjs promotedWork): { pr, mergedAt }, null with none, or
+// commits origin's base does not (base-sync.mjs promotedWork): { pr, mergedAt, head }, null with none, or
 // { error } where GitHub could not be read. Asked of GitHub only then, never on a sync that needs nothing.
 function mergedPromotion() {
-  const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'merged', '--limit', '50', '--json', 'number,mergedAt']);
+  const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'merged', '--limit', '50', '--json', 'number,mergedAt,headRefOid']);
   if (!r.ok) return { error: String(r.out).split('\n').map((l) => l.trim()).find(Boolean) ?? 'gh pr list failed' };
   let list;
   try { list = JSON.parse(r.out); } catch { return { error: 'gh pr list printed no JSON' }; }
   const newest = (Array.isArray(list) ? list : []).filter((p) => p?.number != null && Number.isFinite(Date.parse(p.mergedAt ?? '')))
     .sort((x, y) => Date.parse(y.mergedAt) - Date.parse(x.mergedAt))[0];
-  return newest ? { pr: newest.number, mergedAt: newest.mergedAt } : null;
+  return newest ? { pr: newest.number, mergedAt: newest.mergedAt, head: newest.headRefOid ?? null } : null;
 }
+// A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
+// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
+// promotionOpens before it (sh answers the second read from the first, unless a push came between).
 function promotionMerge(pr) {
   const raw = sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   try { return JSON.parse(raw); } catch { return null; }
