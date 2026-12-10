@@ -1513,6 +1513,23 @@ export function releaseDirOf(bin, home = deskHome()) {
   try { releases = join(realpathSync(home), 'releases'); } catch { return null; }
   return dirname(dirname(bin)) === releases && basename(bin) === 'bin' ? dirname(bin) : null;
 }
+// A PATH folder inside a release folder's bin (<DESK_HOME>/releases/<name>/bin[/…]) named through the
+// stable <DESK_HOME>/bin, which follows the installed release; any other folder as it is.
+function stableFolder(dir, home) {
+  let real = home;
+  try { real = realpathSync(home); } catch { /* the path as given */ }
+  for (const root of new Set([home, real])) {
+    const releases = `${join(root, 'releases')}/`;
+    if (!dir.startsWith(releases)) continue;
+    const [name, bin, ...rest] = dir.slice(releases.length).split('/');
+    if (name && bin === 'bin') return join(home, 'bin', ...rest);
+  }
+  return dir;
+}
+// PATH as a supervisor or service unit keeps it: no folder named by its release folder, which a
+// reinstall renames or prunes. namesRelease: whether `path` has such a folder.
+export const stablePath = (path, home = deskHome()) => [...new Set(String(path ?? '').split(':').filter(Boolean).map((d) => stableFolder(d, home)))].join(':');
+export const namesRelease = (path, home = deskHome()) => String(path ?? '').split(':').some((d) => d && stableFolder(d, home) !== d);
 // Batch state is per repo, so autopilot can run in two repos at once without sharing a queue. A repo
 // holds its standing batch at these paths and each named batch (DESK_BATCH, an epic key) nested under
 // them in `batches/<name>/`, so a reader that takes each top-level state folder for a repo slug never

@@ -438,9 +438,10 @@ export function refusedLine(stderr) {
 export const manyRequests = (args) => (args[0] === 'api' ? args.includes('--paginate') : commandOf(args) === 'run view');
 // Of those, the one gh asks a question for on a terminal: a `gh run view` naming no run or job id.
 export const promptsOnTerminal = (args) => args[0] !== 'api' && !args.some((a) => /^\d+$/.test(a));
-// The lines GH_DEBUG adds to stderr without its HTTP detail ("* Request at|to|took …"), and of them the
-// requests to the API: a run's log is fetched from a storage URL the API redirects to, which costs nothing.
-const DEBUG_LINE = /^(?:\* Request (?:at|to|took)\b|[<>] )/;
+// The lines GH_DEBUG adds to stderr without its HTTP detail ("* Request at|to|took …"), and the echo of
+// each git command gh runs ("[git remote -v]"), and of them the requests to the API: a run's log is
+// fetched from a storage URL the API redirects to, which costs nothing.
+const DEBUG_LINE = /^(?:\* Request (?:at|to|took)\b|[<>] |\[git(?:\.exe)?(?: .*)?\]\r?$)/;
 const API_REQUEST = /^\* Request to https?:\/\/(?:api\.[^/\s]+|[^/\s]+\/api\/(?:v3|graphql))/;
 // A stderr line filter for a call run with GH_DEBUG: push(text) -> the text to pass on, end() -> what is
 // left, requests() -> the API requests named. `strip` false passes debug lines on too (the caller set
