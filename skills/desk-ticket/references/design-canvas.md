@@ -90,12 +90,14 @@ It writes `screens/<board>@<width>.png` for each width in §5 Breakpoints and ea
 and lists them in the README, each width labelled `drawn` or `interpolated` (no board was drawn at
 it). Exit 4 names a board and the file it could not load, and writes no image: save that file too.
 Commit the folder, screens included, on the ticket's branch. `save` writes a `.gitignore` there
-listing each binary file it copied (fonts, and images under `assets/`), with an `untracked:` line
-apiece, so `git add` leaves them out: some repos' CI refuses binary files outside their asset
-folders. Everything else goes in: `canvas.json`, the boards, stylesheets, scripts, `source.json`,
-the README, the `.gitignore` and the `screens/` images. The screens stand in for the boards in
-another checkout, which lacks those fonts and images, so render only where `save` ran. A binary an
-earlier save committed stays tracked until you `git rm --cached` it. Then make the
+listing each binary file it copied (fonts, images and other media, wherever they sit), with an
+`untracked:` line apiece, so `git add` leaves them out: some repos' CI refuses binary files outside
+their asset folders. Everything else goes in: `canvas.json`, the boards, stylesheets, scripts,
+`source.json`, the README, the `.gitignore` and the `screens/` images. Another checkout of the
+committed folder lacks those binaries, so `render` and `compare` first copy them back from the
+artifact's snapshot under `$DESK_STATE/designs/` when it holds the saved version, and exit 4 naming
+them when none does: snapshot the artifact again and save it in that checkout. A binary an earlier
+save committed stays tracked until you `git rm --cached` it. Then make the
 ticket's Design section carry both the artifact URL and the repo path (the `design:` line it prints),
 via `desk-jira edit` under §3 `jira-edit`.
 

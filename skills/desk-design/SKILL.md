@@ -92,7 +92,8 @@ node ~/.claude/desk/bin/desk-design.mjs save $DESK_STATE/designs/<TICKET> --key 
 
 then step 5, and commit the folder, screens included, on that branch. The binary files `save` copied
 (fonts, images) stay out: it lists each in the folder's `.gitignore` and prints an `untracked:` line
-for it (`design-canvas.md` in `desk-ticket` says why). An `unshared:` line means
+for it, and `render` and `compare` in another checkout copy them back from the snapshot
+(`design-canvas.md` in `desk-ticket` says why and how). An `unshared:` line means
 the artifact is not shared with the organisation, and a `check:` line means its sharing could not be
 read: tell the user, with the way to share it that the line names.
 

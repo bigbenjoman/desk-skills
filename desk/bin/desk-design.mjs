@@ -45,7 +45,9 @@
 //       renders every board at config §5 Breakpoints (default 390 768 1024 1280 1440) and at its own
 //       width into <dir>/screens/<board>@<width>.png, and lists them in the README; exit 4 (nothing
 //       written) when a board fails to load a file, asks claude.ai for one, or renders blank, 6 when
-//       Playwright is missing
+//       Playwright is missing. A binary file the folder's .gitignore lists and this checkout lacks
+//       is first copied back from the artifact's snapshot of that version; exit 4 when none holds it.
+//       compare does the same
 //   node desk-design.mjs attach <saved dir> --key <K>
 //       attaches one screen per board of <K>'s, at the width it was drawn for, to the Jira ticket <K>
 //       as design-<folder>@<board>@<width>.png, then deletes the ones an earlier attach of the same
@@ -506,6 +508,9 @@ export function designDir() {
   return rel;
 }
 
+// Outside a repo desk knows there is no state folder, so no snapshot to restore from.
+const stateOrNull = () => { try { return E.stateDir(); } catch { return null; } };
+
 const toplevel = () => {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { return fail('not inside a git checkout: run it from the worktree the canvas is committed in'); }
@@ -605,6 +610,26 @@ export function writeIgnore(dest, files) {
     '',
   ].join('\n'));
   return binaries;
+}
+
+// A checkout that did not run save lacks the binary files its .gitignore lists. render and compare
+// copy them back from the artifact's snapshot under <state>/designs/ when it holds the saved
+// version, and exit 4 naming them when it does not. Returns the files copied.
+export function restoreBinaries(dir, { state } = {}) {
+  const at = join(dir, '.gitignore');
+  const listed = existsSync(at) && readFileSync(at, 'utf8').startsWith(IGNORE_HEAD) ? new Set(readFileSync(at, 'utf8').split('\n')) : new Set();
+  const source = readJson(join(dir, 'source.json'));
+  const lacking = (source?.files ?? []).filter((f) => listed.has(ignoreLine(f)) && !existsSync(join(dir, f)));
+  if (!lacking.length) return [];
+  const snap = state && source?.url ? snapshotOf(state, source.url) : null;
+  const same = !!snap && String(readJson(join(snap, 'source.json'))?.version) === String(source.version);
+  const copyFrom = same ? collect(snap).copyFrom : {};
+  const from = (f) => join(snap, copyFrom[f] ?? f);
+  if (!same || !lacking.every((f) => existsSync(from(f)))) {
+    fail(`${dir} lacks ${lacking.join(', ')}, which save keeps out of the commit, and no snapshot of version ${source.version} under ${state ? join(state, 'designs') : 'the state folder'} holds them: snapshot the artifact again and save it in this checkout (desk-design save)`, 4);
+  }
+  for (const f of lacking) { mkdirSync(dirname(join(dir, f)), { recursive: true }); copyFileSync(from(f), join(dir, f)); }
+  return lacking;
 }
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
@@ -834,9 +859,10 @@ const servedAt = (origin, rel) => origin + rel.split(sep).map(encodeURIComponent
 // Renders every board from disk, all or nothing: a board that fails to load a file, or paints
 // nothing, fails the render naming the board and the file, and no image is written.
 // `chromium` is Playwright's.
-export async function render(dir, { chromium, bps = breakpoints(), now = new Date().toISOString(), height = 900 }) {
+export async function render(dir, { chromium, state, bps = breakpoints(), now = new Date().toISOString(), height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source?.url) fail(`no saved canvas at ${dir}: render a folder desk-design save wrote`);
+  restoreBinaries(dir, { state });
   const { canvas, deck, home, files, remote } = collect(dir);
   if (deck) fail(`${dir} is a Slides deck, drawn at a fixed 1920×1080: open its index.html rather than rendering it`);
   // A single-page artifact's pages render at every breakpoint, with no width of their own.
@@ -938,9 +964,10 @@ async function storybookAt(target) {
 // board no story matches is listed, not shot. A board that fails to load a file, or a story that
 // shows Storybook's error screen, fails the run and writes nothing. Requests a story makes that fail
 // are returned as notes: a story may load what its mocks do not serve.
-export async function compare(dir, { chromium, storybook, out, widths = breakpoints(), boards = [], height = 900 }) {
+export async function compare(dir, { chromium, state, storybook, out, widths = breakpoints(), boards = [], height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source?.url) fail(`no saved canvas at ${dir}: compare a folder desk-design save wrote`);
+  restoreBinaries(dir, { state });
   const { canvas, home } = collect(dir);
   if (!canvas) fail(`${dir} is a single page with no boards: compare it with the build by hand`);
   const all = parseBoards(readJson(join(dir, canvas)) ?? {});
@@ -1475,7 +1502,7 @@ if (isMain) {
       process.exit(copies.some((c) => !c.copy) ? 1 : 0);
     } else if (cmd === 'render') {
       if (!target) fail('usage: desk-design render <saved dir>');
-      const s = await render(resolve(target), { chromium: await playwrightChromium() });
+      const s = await render(resolve(target), { chromium: await playwrightChromium(), state: stateOrNull() });
       console.log(`rendered: ${join(target, 'screens')}/ (${s.screens.images.length} images, version ${s.version})`);
       for (const w of s.screens.widths) {
         console.log(`  ${w.width}px ${w.label}${w.breakpoint ? '' : ' (not a breakpoint)'}${w.boards.length ? `: ${w.boards.join(', ')}` : ''}`);
@@ -1485,7 +1512,7 @@ if (isMain) {
       if (!target || !storybook || !out) fail('usage: desk-design compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>]');
       // Playwright loads at launch, so a --boards name matching no board exits 2 even with none installed.
       const chromium = { launch: async (...a) => (await playwrightChromium()).launch(...a) };
-      const r = await compare(resolve(target), { chromium, storybook: resolve(storybook), out: resolve(out), boards: opt(rest, '--boards') ?? [] });
+      const r = await compare(resolve(target), { chromium, state: stateOrNull(), storybook: resolve(storybook), out: resolve(out), boards: opt(rest, '--boards') ?? [] });
       for (const p of r.pairs) {
         console.log(`pair: ${p.board} = story ${p.story.id} (${p.by === 'story' ? 'its id or title and name' : 'its title'} matches the board)`);
         for (const s of p.shots) console.log(`  ${s.width}px${s.drawn ? ' (drawn)' : ''}: ${s.canvas} ${s.built}`);

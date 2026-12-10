@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, restoreBinaries } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -252,6 +252,21 @@ t('DS-1547 AC2 commit: the text files are', committed1547.join(' '),
 t('DS-1547 AC4 status: the binaries are ignored, nothing else is left over', git1547('status', '--porcelain', '--ignored').trim(),
   `!! ${sv1547.path}project/fonts/\n!! ${sv1547.path}project/img/`);
 t('DS-1547 save: a re-save that copies no binary removes the .gitignore it wrote', `${c.untracked.length} ${existsSync(join(r1, DIR, 'DS-50/.gitignore'))}`, '0 false');
+// Another checkout of the commit lacks the binaries: render and compare copy them back from the snapshot.
+const clone1547 = join(T, 'r1547-clone');
+execFileSync('git', ['clone', '-q', r1547, clone1547]);
+const cloned1547 = join(clone1547, sv1547.path);
+t('DS-1547 clone: the binaries are not in another checkout', ['project/fonts/Inter.woff2', 'project/img/logo.png'].map((f) => existsSync(join(cloned1547, f))).join(' '), 'false false');
+const st1547 = join(T, 'st1547');
+const lacks1547 = (e) => `${e.code}:${e.message.includes('which save keeps out of the commit')}`;
+t('DS-1547 render: restores before it launches a browser', await render(cloned1547, { chromium: null, state: st1547, bps: [] }).then(() => 'no error', lacks1547), '4:true');
+t('DS-1547 compare: restores before it reads the build', await compare(cloned1547, { chromium: null, state: st1547, storybook: join(T, 'nothing'), out: join(T, 'shots-1547') }).then(() => 'no error', lacks1547), '4:true');
+t('DS-1547 restore: no snapshot of the saved version exits 4 naming the files', throws(() => restoreBinaries(cloned1547, { state: st1547 })).startsWith(`4:${cloned1547} lacks project/fonts/Inter.woff2, project/img/logo.png, which save keeps out of the commit`), true);
+cpSync(s1547, join(st1547, 'designs/DS-1547'), { recursive: true });
+put(join(st1547, 'designs/DS-1547/source.json'), JSON.stringify({ url: URL1, version: '1' }));
+t('DS-1547 restore: copied back from the snapshot of that version', restoreBinaries(cloned1547, { state: st1547 }).join(' '), 'project/fonts/Inter.woff2 project/img/logo.png');
+t('DS-1547 restore: the bytes are the snapshot\'s, and git still leaves them out', `${read(join(cloned1547, 'project/fonts/Inter.woff2'))} ${execFileSync('git', ['-C', clone1547, 'status', '--porcelain'], { encoding: 'utf8' }).trim() || 'clean'}`, 'FONT clean');
+t('DS-1547 restore: nothing to do once they are there', restoreBinaries(cloned1547, { state: st1547 }).length, 0);
 
 // ---- check (the lint finding) ----
 // checkTicket reads the base from the environment, so pin it: a runner inside a feature batch
