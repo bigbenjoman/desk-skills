@@ -8,7 +8,8 @@
 //   workers     the workers shown running (local and cloud) equal the live worker sessions (the
 //               registry's sessions of running tickets and the base conflict fix, and each running
 //               ticket whose log was written in the last 2 minutes, as the pass reads it) plus the cloud
-//               sessions in use; skipped when the registry cannot be read
+//               sessions in use, leaving out a ticket whose worker said it finished, which desk-q shows
+//               finishing while its session exits; skipped when the registry cannot be read
 //   pass-running  the audited batch's local workers shown running equal its last pass's `running`
 //               (passes.jsonl), which counts every local ticket recorded running; a row that went
 //               finishing as the pass ran counts on both sides, and so does a worker stopped since
@@ -143,12 +144,14 @@ export function homeNeedsOf({ head, rows, foot }) {
 
 // The live sessions of a place's batches: each running ticket that holds a worker (workerLive) and
 // each batch's base conflict fix that does (baseFixLive). A batch's `fresh` holds the keys of its
-// running tickets whose log was written in the last FRESH_LOG_MS.
+// running tickets whose log was written in the last FRESH_LOG_MS, and its `finished` those whose worker
+// said it finished (its log's last marker, desk-q-model.mjs rowStage `done`): desk-q shows such a row
+// finishing and counts no worker for it while its session exits, so neither does this.
 export function liveWorkers(batches, liveSids) {
   let local = 0, cloud = 0;
   for (const b of batches) {
     for (const t of b.tickets ?? []) {
-      if (t?.state !== 'running' || !workerLive(t, liveSids, !!b.fresh?.has(t.key))) continue;
+      if (t?.state !== 'running' || b.finished?.has(t.key) || !workerLive(t, liveSids, !!b.fresh?.has(t.key))) continue;
       if (runsInCloud(t)) cloud += 1; else local += 1;
     }
     if (baseFixLive(b, liveSids)) local += 1;
