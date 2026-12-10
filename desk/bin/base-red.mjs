@@ -20,7 +20,7 @@
 //       It names too the ticket of an open PR the pass follows for this spell (<state>/base-red-follow.json).
 //
 // The record, <state>/base-red.json:
-//   { branch, sha, checks: [{ name, sha, url, files?, jobs? }], merges: [{ pr, ticket, sha, at }], repair_key, since, at, no_work? }
+//   { branch, sha, checks: [{ name, sha, url, files?, jobs?, lines? }], merges: [{ pr, ticket, sha, at }], repair_key, since, at, no_work? }
 // A check's `jobs` are the other jobs of its failed run that failed: for a summary check, the jobs under it.
 // `no_work`, where present, is the passes of a red check that tested nothing (baseState), so it stays red.
 // `merges` are the last MERGES_SHOWN merges the merge log holds for the repo by `--by` since the driver last
@@ -95,6 +95,20 @@ export function failingFiles(log) {
   for (const line of log.replace(ANSI, '').split('\n')) if (/\bFAIL\b/.test(line)) for (const m of line.matchAll(TEST_FILE)) out.add(m[1]);
   return [...out];
 }
+// The FAIL lines themselves, for the person: at most FAIL_LINES of them, each without the log's timestamp.
+export const FAIL_LINES = 3;
+const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s+/;
+export function failingLines(log) {
+  if (typeof log !== 'string') return [];
+  const out = [];
+  for (const line of log.replace(ANSI, '').split('\n')) {
+    const l = line.replace(STAMP, '').trim();
+    if (/\bFAIL\b/.test(l) && TEST_FILE.test(l) && !out.includes(l)) out.push(l.slice(0, 240));
+    TEST_FILE.lastIndex = 0;
+    if (out.length >= FAIL_LINES) break;
+  }
+  return out;
+}
 const short = (sha) => String(sha ?? '?').slice(0, 12);
 
 export function readBaseRed(state) {
@@ -144,7 +158,8 @@ export function readBaseNow({ repo, branch, checks = configChecks(branch).checks
 // pass), and a completed skipped run of it is no work whatever read.work says. A pass that did nothing is passed over, as a run still going is, and the walk reads on down;
 // where it finds no run that counts, the check stays red as `was` had it, and the answer carries
 // `no_work`, the passes passed over ({ name, sha, url }). read.files(url), where given, names the test
-// files a failing run's log shows, kept on its check as `files` for the next read.work. read.jobs(url),
+// files a failing run's log shows, kept on its check as `files` for the next read.work, and read.lines(url)
+// its FAIL lines, kept as `lines` for the person (failingLines). read.jobs(url),
 // where given, names the other failed jobs of the run, kept on its check as `jobs`.
 // A cancelled run is no read of its check, so the walk passes over it. A check `was` holds red whose only
 // completed runs in the walk were cancelled stays red as `was` had it: its newest run that was not
@@ -188,7 +203,8 @@ export function baseState({ required, branch, read, was = null }) {
         const prev = wasRed.get(name);
         const files = !read.files ? null : prev && prev.url === url && Array.isArray(prev.files) ? prev.files : read.files(url);
         const jobs = !read.jobs ? null : prev && prev.url === url && Array.isArray(prev.jobs) ? prev.jobs : read.jobs(url);
-        red.push({ name, sha: c.sha, url, ...(Array.isArray(files) ? { files } : {}), ...(Array.isArray(jobs) ? { jobs } : {}) });
+        const lines = !read.lines ? null : prev && prev.url === url && Array.isArray(prev.lines) ? prev.lines : read.lines(url);
+        red.push({ name, sha: c.sha, url, ...(Array.isArray(files) ? { files } : {}), ...(Array.isArray(jobs) ? { jobs } : {}), ...(Array.isArray(lines) && lines.length ? { lines } : {}) });
       }
     }
     if (!left.size || !c.parent || i === WALK - 1) break;
@@ -440,7 +456,13 @@ export function nextRecord(was, s, { branch, merges, at }) {
 // the base still red is followed by one more, keyed from its merge time (baseRedKey(branch, merged_at)),
 // once a failed run on a commit that holds its merge shows the red outlived it; each repair merged keys
 // the next. Past REPAIR_CAP repairs of the base merged within REPAIR_CAP_MS, any spell's, no further one
-// starts, the first of a new spell included.
+// starts, the first of a new spell included. The cap is per failure (redSignature): a repair counts only
+// where the red it was admitted for failed the same way as the red now, so a new failure on the same
+// check starts a repair whatever came before. A check whose log or jobs were not read (no `files` or no
+// `jobs` list: a read that found none keeps an empty one, and a check with no Actions run is never read)
+// has `?` for what was not read, which matches anything on that check only: the repairs of that check
+// count, never one of another check. A repair row with no `red_sig` was admitted before rows kept one:
+// its failure is unknown, so it does not count.
 export const REPAIR_CAP = 2;
 export const REPAIR_CAP_MS = 24 * 3600e3;
 // The repair the spell of red record `r` is on. row(key): its queue row, null for none (or one closed
@@ -449,7 +471,27 @@ export const REPAIR_CAP_MS = 24 * 3600e3;
 // of this base merged, any spell's ([{ key, merged_at }]).
 // -> { key, after }  the repair to work on or admit (`after` the merged repair it follows: { key, row }, or null)
 //    { wait, last, merge?, why? }  no repair yet: the red run is from before `last` merged ('before'), or unread
-//    { cap, last, key }  no repair: `cap` the repairs merged within the window, `key` the one the line names
+//    { cap, last, key }  no repair: `cap` the repairs of this same failure merged within the window, `key` the one the line names
+// A red's failure signature: per red check, `<name>|<jobs>|<files>`, the failed jobs of its run and the
+// test files its log failed on (failingFiles), each sorted and comma-joined, so two reads of the same
+// failure give the same one; UNREAD (`?`) for a list that was not read. The repair admitted for a red keeps
+// it on its row (`red_sig`).
+export const UNREAD = '?';
+const listOf = (v) => (Array.isArray(v) ? [...v].sort().join(',') : UNREAD);
+export const redSignature = (r) => (r?.checks ?? []).filter(Boolean).map((c) => [c.name, listOf(c.jobs), listOf(c.files)].join('|')).sort();
+// The `queue.mjs set` pair that stores red `r`'s signature on its repair's row.
+export const redSigField = (r) => `red_sig=${JSON.stringify(redSignature(r))}`;
+// Whether merged repair `m` was of the failure red `r` fails on: the same checks, each with the same jobs
+// and files, where a part either side did not read (UNREAD) matches any.
+const parts = (e) => { const [name, ...rest] = String(e).split('|'); return { name, rest }; };
+export function sameFailure(m, r) {
+  if (!Array.isArray(m?.red_sig)) return false;
+  const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const was = m.red_sig.map(parts).sort(byName), now = redSignature(r).map(parts).sort(byName);
+  if (was.length !== now.length) return false;
+  return now.every((n, i) => n.name === was[i].name && n.rest.length === was[i].rest.length
+    && n.rest.every((v, j) => v === UNREAD || was[i].rest[j] === UNREAD || v === was[i].rest[j]));
+}
 export function repairAfter(r, { row, contains, merged = [], now = Date.now() }) {
   let key = r.repair_key, last = null;
   const seen = new Set();
@@ -463,7 +505,7 @@ export function repairAfter(r, { row, contains, merged = [], now = Date.now() })
     const c = contains(last.row) ?? {};
     if (c.holds !== true) return { wait: c.holds === false ? 'before' : 'unread', last, merge: c.merge ?? null, why: c.why ?? null };
   }
-  const cap = merged.filter((m) => now - Date.parse(m.merged_at) < REPAIR_CAP_MS);
+  const cap = merged.filter((m) => now - Date.parse(m.merged_at) < REPAIR_CAP_MS && sameFailure(m, r));
   if (cap.length >= REPAIR_CAP) return { cap, last, key: last?.key ?? key };
   return { key, after: last };
 }
@@ -503,6 +545,7 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
     commit,
     work: read.work,
     files: read.files,
+    lines: read.lines,
     jobs: read.jobs,
     waiting: read.waiting,
     runs: (sha) => {
@@ -540,14 +583,19 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
     cache, run, COMMIT_JQ);
   // A GitHub Actions job's log, by the job id in its check run's URL (`…/actions/runs/<run>/job/<job>`); null unread.
   // One GitHub failed is kept failed in `cache` (unlessFailed), so it is not asked for again.
+  // The last log read is kept, so a failing check's test files and FAIL lines (files, lines) are one download.
+  let lastLog = null;
   const jobLog = (url) => {
     const id = jobIdFrom(url);
     if (!id) return null;
-    return unlessFailed(cache, `job-log:${id}`, () => {
+    if (lastLog?.id === id) return lastLog.log;
+    const log = unlessFailed(cache, `job-log:${id}`, () => {
       const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
       if (r?.error) return undefined;
       return r?.status !== 0 ? (unreadFailure(r?.status, r?.stderr) ? undefined : null) : String(r.stdout ?? '');
     });
+    lastLog = { id, log };
+    return log;
   };
   // The push workflow runs on `sha` (to `branch`, where given) as [{ id, status, conclusion }]; null unread, as is more than a page.
   const pushRuns = (sha) => condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,
@@ -570,6 +618,7 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
       return v;
     },
     files: (url) => { const log = jobLog(url); return log == null ? null : failingFiles(log); },
+    lines: (url) => { const log = jobLog(url); return log == null ? null : failingLines(log); },
     // The failed jobs of a check's run (`…/actions/runs/<run>/job/<job>`), its own job left out; null unread.
     jobs: (url) => {
       const id = runIdFrom(url);

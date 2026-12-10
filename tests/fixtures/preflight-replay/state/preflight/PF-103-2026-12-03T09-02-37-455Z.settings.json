@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Edit(//fake/worktrees/PF-103/**)",
+      "Write(//fake/worktrees/PF-103/**)",
+      "Read(//fake/home/.desk-autopilot/acme__widgets/batches/b1/**)",
+      "Bash(python3:*)",
+      "Bash(desk-jira:*)"
+    ],
+    "deny": [
+      "Edit(//fake/repos/widgets/**)",
+      "Write(//fake/repos/widgets/**)",
+      "Bash(git stash:*)",
+      "Bash(git -c:*)",
+      "Bash(touch:*)",
+      "Bash(codex:*)"
+    ]
+  }
+}

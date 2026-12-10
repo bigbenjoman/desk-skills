@@ -51,7 +51,9 @@ const config = (name, row) => {
 `);
   return p;
 };
-const AUTO = config('auto', '`auto`');
+// The quality-risk levers are enrolled by name (DS-1454 AC10): `auto` alone draws none of them.
+const AUTO = config('auto', '`auto` `trial:codex` `trial:review-reuse` `trial:effort` `trial:finder-model` `trial:worker-model` `trial:rereview-seats`');
+const AUTO_ONLY = config('auto-only', '`auto`');
 const ROW = config('row', '`preflight`');
 Object.assign(process.env, {
   HOME: join(T, 'home'), DESK_CONFIG: AUTO, DESK_HOME: join(T, 'deskhome'), DESK_REPO_OVERRIDE: 'acme/widgets',
@@ -179,7 +181,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('a valued lever off here: the on/off blocks stay four, the complete one never reopened', withInactive.map((p) => p.block), [...Array(4).fill('valued-inactive/S/1'), ...Array(4).fill('valued-inactive/S/2'), ...Array(2).fill('valued-inactive/S/3')]);
   t('a valued lever off here: the on/off draws are those of a registry without it', JSON.stringify(withInactive.map(({ arms, set }) => ({ arms, set }))), JSON.stringify(drawsIn('valued-inactive-plain', REGISTRY).map(({ arms, set }) => ({ arms, set }))));
   byHand('valued-off', 'wrappers', 'reverted', daysAgo(1));
-  const off = assignPin('O-1', { slug: 'valued-off', size: 'S', random: seededRandom(1), now: NOW, registry: reg }).pin;
+  // A key of its own: O-1 was admitted in this repo above, and a key admitted again keeps its draw (DS-1454).
+  const off = assignPin('O-3', { slug: 'valued-off', size: 'S', random: seededRandom(1), now: NOW, registry: reg }).pin;
   t('reverted: the ticket runs the baseline with no arm', [off.values.wrappers, off.arms.wrappers ?? null, off.set.includes('wrappers')], ['one-at-a-time', null, false]);
 }
 
@@ -198,11 +201,12 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const { pin, assigned } = assignPin('P-1', { slug: 'ac3', size: 'M', random: seededRandom(3), now: NOW });
   t('AC3 assigned', assigned, true);
   t('AC3 the pin holds the set, the arms, the trial ids, the values, the fingerprints, the block and the time', Object.keys(pin), ['set', 'arms', 'trial_ids', 'values', 'fp', 'block', 'at']);
-  // A quality-risk lever on trial too: with nothing else in flight the cap leaves it the off arm.
-  const onTrial = [...TRIAL, ...VALUED, ...QUALITY].sort();
+  // A quality-risk lever on trial too: with nothing else in flight the cap leaves it the off arm. While
+  // the codex trial runs, no worker model lever is drawn at all (DS-1454 AC3).
+  const onTrial = [...TRIAL, ...VALUED, ...QUALITY.filter((l) => l !== 'worker-model')].sort();
   t('AC3 an arm per lever on trial', Object.keys(pin.arms).sort(), onTrial);
   t('AC3 a trial id per lever on trial', Object.keys(pin.trial_ids).sort(), onTrial);
-  t('AC3 a quality-risk lever is drawn off while it would be the only ticket in flight, a model lever on its baseline', QUALITY.map((l) => pin.arms[l]), QUALITY.map((l) => REGISTRY[l].baseline ?? 'off'));
+  t('AC3 a quality-risk lever is drawn off while it would be the only ticket in flight, a model lever on its baseline', QUALITY.map((l) => pin.arms[l] ?? null), QUALITY.map((l) => (l === 'worker-model' ? null : REGISTRY[l].baseline ?? 'off')));
   t('AC3 the trial id names the repo, the lever and the trial', pin.trial_ids.wrappers, 'ac3/wrappers/initial');
   t('AC3 a fingerprint entry per registry lever', Object.keys(pin.fp).sort(), Object.keys(REGISTRY).sort());
   t('AC3 the time it was pinned', pin.at, NOW.toISOString());
@@ -487,7 +491,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const fm = admitQ('ds1000', 300, { prefix: 'FM' });
   const fmEvents = read('ds1000', { kinds: ['assign'] }).events;
   // Exclusive: a ticket drawn on for one quality-risk trial has no arm in the others (AC1 above).
-  const QR = ['codex', 'review-reuse', 'effort', 'finder-model', 'worker-model'];
+  // worker-model is not drawn here: the codex trial runs (DS-1454 AC3); it is drawn below where codex is off.
+  const QR = ['codex', 'review-reuse', 'effort', 'finder-model', 'rereview-seats'];
   const isOn = (l, a) => armOn(REGISTRY[l], a);
   const offArm = (l) => (REGISTRY[l].values ? REGISTRY[l].baseline : 'off');
   const onOther = (e) => QR.some((l) => l !== 'finder-model' && isOn(l, e.arms[l]));
@@ -501,9 +506,12 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1036 AC3 drawn on, finder-model carries sonnet or haiku, and both are drawn', [...new Set(onFm.map((e) => e.arms['finder-model']))].sort(), ['haiku', 'sonnet']);
   t('DS-1036 AC3 its pin\'s value is the model it drew, config where it drew none', fm.every((p) => p.values?.['finder-model'] === (isOn('finder-model', p.arms['finder-model']) ? p.arms['finder-model'] : 'config')), true);
   t('DS-1000 AC5 some tickets draw it on, and carry no other quality-risk lever', fm.some((p) => p.set.includes('finder-model')) && fm.filter((p) => p.set.includes('finder-model')).every((p) => quality(p).join() === 'finder-model'), true);
-  const onWm = fmEvents.filter((e) => isOn('worker-model', e.arms['worker-model']));
+  t('DS-1454 AC3 with codex on trial, no ticket draws a worker-model arm, and each assign event names the codex trial', [fm.every((p) => p.arms['worker-model'] == null && !p.set.includes('worker-model')), fmEvents.every((e) => e.barred?.['worker-model'] === 'ds1000/codex/initial' && /worker-model drew none: the codex trial ds1000\/codex\/initial is open/.test(e.reason))], [true, true]);
+  only('ds1000-wm', 'review-reuse', 'effort', 'worker-model');
+  const wm = admitQ('ds1000-wm', 300, { prefix: 'WM' });
+  const onWm = read('ds1000-wm', { kinds: ['assign'] }).events.filter((e) => isOn('worker-model', e.arms['worker-model']));
   t('DS-1036 AC2 drawn on for worker-model, the assign event names sonnet, the model it drew, in its arms and values', onWm.length > 0 && onWm.every((e) => e.arms['worker-model'] === 'sonnet' && e.values['worker-model'] === 'sonnet' && e.set.includes('worker-model')), true);
-  t('DS-1036 AC2 and carries no other quality-risk lever', fm.filter((p) => p.set.includes('worker-model')).every((p) => quality(p).join() === 'worker-model'), true);
+  t('DS-1036 AC2 and carries no other quality-risk lever', wm.filter((p) => p.set.includes('worker-model')).every((p) => quality(p).join() === 'worker-model'), true);
   only('ds1000-same', 'finder-model');
   const same = admitQ('ds1000-same', 150, { values: { ...LOCAL, 'worker-finder-model': 'sonnet' }, prefix: 'FS' });
   t('DS-1036 finder= already sonnet, one of its models: no ticket on a finder-model trial', same.every((p) => !p.set.includes('finder-model') && p.arms['finder-model'] == null), true);
@@ -582,7 +590,8 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   let r = node([join(BIN, 'queue.mjs'), 'admit', 'Q-1', '--by', 'intake']);
   t('admit in an auto repo succeeds', r.status, 0);
   const pin = queue().tickets['Q-1']?.levers;
-  t('admit pins the ticket with its trial arms', Object.keys(pin?.arms ?? {}).sort(), [...TRIAL, ...VALUED, ...QUALITY].sort());
+  const DRAWN = [...TRIAL, ...VALUED, ...QUALITY.filter((l) => l !== 'worker-model')];
+  t('admit pins the ticket with its trial arms', Object.keys(pin?.arms ?? {}).sort(), DRAWN.sort());
   t('admit: the block is the repo\'s, by triage size', pin?.block, 'acme__widgets/S/1');
   const logged = read('acme__widgets', { kinds: ['assign'] }).events;
   t('admit writes the assign event', logged.map((e) => [e.ticket, e.block]), [['Q-1', 'acme__widgets/S/1']]);
@@ -595,11 +604,39 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   q.tickets['Q-3'] = { key: 'Q-3', state: 'queued' };
   writeFileSync(QUEUE, JSON.stringify(q));
   r = node([join(BIN, 'levers-auto.mjs'), 'assign', 'Q-3']);
-  t('assign pins a queued ticket that has none', [r.status, Object.keys(queue().tickets['Q-3']?.levers?.arms ?? {}).length], [0, TRIAL.length + VALUED.length + QUALITY.length]);
+  t('assign pins a queued ticket that has none', [r.status, Object.keys(queue().tickets['Q-3']?.levers?.arms ?? {}).length], [0, DRAWN.length]);
   r = node([join(BIN, 'levers-auto.mjs'), 'assign', 'Q-9']);
   t('assign on a ticket not in the queue fails, naming it', [r.status, /no such ticket in the queue: Q-9/.test(r.stderr)], [1, true]);
   r = node([join(BIN, 'queue.mjs'), 'add', 'Q-4', 'Story', 'A'], { DESK_CONFIG: ROW });
   t('add in a repo with no auto pins the row', queue().tickets['Q-4']?.levers?.set, ['preflight']);
+
+  // DS-1454 AC8: a lever held for harm rolls back the tickets in flight on its arm at their next start
+  // (spawn-worker.sh runs `levers-auto.mjs rollback` before it reads the pin); AC9: any other hold does not.
+  // admit draws from the system's random source, so with three trial levers one draw in eight has none
+  // on (and one in eight none off): Q-1 is set on its first trial lever and off its second, so the cases
+  // below are always met.
+  const [onLever, offLever] = TRIAL;
+  {
+    const q1 = queue();
+    const lv = q1.tickets['Q-1'].levers;
+    lv.arms = { ...lv.arms, [onLever]: 'on', [offLever]: 'off' };
+    lv.set = [...new Set([...(lv.set ?? []).filter((l) => l !== offLever), onLever])];
+    writeFileSync(QUEUE, JSON.stringify(q1));
+  }
+  const drawn = queue().tickets['Q-1'].levers;
+  append('acme__widgets', { kind: 'needs_you', lever: onLever, actor: 'levers-evaluate', reason_code: 'trip_held', reason: 'held for your call', state_id: null, at: NOW.toISOString() });
+  r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);
+  t('DS-1454 AC9 a trip held for Ben\'s call leaves the pin unchanged', [r.status, JSON.stringify(queue().tickets['Q-1'].levers) === JSON.stringify(drawn), r.stdout], [0, true, '']);
+  append('acme__widgets', { kind: 'needs_you', lever: onLever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  append('acme__widgets', { kind: 'needs_you', lever: offLever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);
+  const rolled = queue().tickets['Q-1'].levers;
+  t('DS-1454 AC8 held for harm: the next start runs the ticket off the lever, its draw kept', [r.status, rolled.set.includes(onLever), rolled.arms[onLever]], [0, false, 'on']);
+  t('DS-1454 AC8 the rollback is recorded on the ticket, and said', [rolled.rollbacks?.[onLever]?.arm, rolled.rollbacks?.[onLever]?.to, rolled.rollbacks?.[onLever]?.reason_code, rolled.rollbacks?.[onLever]?.guardrail, r.stdout.includes(`Q-1 rolled back off ${onLever}: on -> off`)], ['on', 'off', 'held_for_harm', 'ci-reds', true]);
+  t('DS-1454 AC8 a ticket on the held lever\'s off arm is not rolled back', rolled.rollbacks?.[offLever] ?? null, null);
+  r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);
+  t('DS-1454 AC8 a later start leaves the rolled-back pin as it is', [r.status, JSON.stringify(queue().tickets['Q-1'].levers) === JSON.stringify(rolled), r.stdout], [0, true, '']);
+  t('DS-1454 lever-pin env reads the rolled-back set', node([join(BIN, 'lever-pin.mjs'), 'env', 'Q-1']).stdout.trim().split(' ').includes(onLever), false);
 }
 
 // ---- DS-1038: an endpoint model is drawn only once its bench row passes ---------------------------
@@ -718,6 +755,169 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const handEvent = read('ds1038-hand', { kinds: ['assign'] }).events.at(-1);
   t('DS-1038 set by hand to it with no passing row: on the baseline, not carried', [hand.pin.values['worker-model'], hand.pin.set.includes('worker-model')], ['config', false]);
   t('DS-1038 and the assign record says it waits on the bench', handEvent.reason.endsWith(`; worker-model runs on config instead of ${EP}: waiting on the bench: no bench report has run ${EP}`), true);
+}
+
+// ---- DS-1441: the preflight lever's haiku value is drawn only once the lever has an evaluation on
+// record in the repo; until then its tickets draw config or fingerprint, and the assign record says why.
+{
+  const local = { 'worker-location': 'local', ledger: 'off' };
+  const pins = (slug, n, seed) => { const random = seededRandom(seed); return Array.from({ length: n }, (_, i) => assignPin(`${slug}-${i + 1}`, { slug, size: 'S', random, now: NOW, values: local }).pin); };
+  const before = pins('pf-new', 8, 41);
+  t('DS-1441 AC5 with no evaluation on record, no ticket is drawn haiku', before.some((p) => p.arms.preflight === 'haiku' || p.values?.preflight === 'haiku'), false);
+  t('DS-1441 AC5 each draws config or fingerprint, two of each in a block of four', ['config', 'fingerprint'].map((v) => before.filter((p) => p.arms.preflight === v).length), [4, 4]);
+  t('DS-1441 AC5 fingerprint is in the set, config is not', before.every((p) => p.set.includes('preflight') === (p.arms.preflight === 'fingerprint') && p.values.preflight === p.arms.preflight), true);
+  const firstAssign = read('pf-new', { kinds: ['assign'] }).events[0];
+  t('DS-1441 AC5 the assign record names the held value and why', [firstAssign.held?.preflight?.values, firstAssign.reason.includes('; haiku is not drawn until preflight has an evaluation on record in this repo')], [['haiku'], true]);
+  // Rows that only say why it was not weighed are no evaluation.
+  const stateOf = (slug) => dirname(logFile(slug));
+  const evals = (slug, rows) => { mkdirSync(stateOf(slug), { recursive: true }); appendFileSync(join(stateOf(slug), 'lever-evals.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join('')); };
+  evals('pf-unweighed', [{ lever: 'preflight', reason_code: 'not_evaluated', decision: 'hold' }, { lever: 'memory', reason_code: 'below_min_sample', decision: 'hold' }]);
+  t('DS-1441 AC5 a not_evaluated row, or another lever\'s, is no evaluation', pins('pf-unweighed', 8, 43).some((p) => p.arms.preflight === 'haiku'), false);
+  evals('pf-weighed', [{ lever: 'preflight', reason_code: 'below_min_sample', decision: 'hold' }]);
+  const after = pins('pf-weighed', 12, 47);
+  t('DS-1441 with an evaluation on record, haiku is drawn: each value four times in a block of twelve', ['config', 'fingerprint', 'haiku'].map((v) => after.filter((p) => p.arms.preflight === v).length), [4, 4, 4]);
+  t('DS-1441 a ticket drawn on haiku carries preflight=haiku and the lever on', after.filter((p) => p.arms.preflight === 'haiku').every((p) => p.values.preflight === 'haiku' && p.set.includes('preflight')), true);
+  t('DS-1441 and its assign records hold nothing back', read('pf-weighed', { kinds: ['assign'] }).events.some((e) => e.held), false);
+  // A levers row naming preflight pins it on fingerprint, beside auto or alone.
+  const autoPinned = assignPin('PF-ROW-1', { slug: 'pf-row', size: 'S', random: seededRandom(5), now: NOW, values: local, states: AUTO_PIN_STATES });
+  t('DS-1441 a row naming preflight beside auto pins it on fingerprint, with no warning', [autoPinned.pin.set.includes('preflight'), autoPinned.pin.values?.preflight, autoPinned.pin.arms.preflight ?? null, autoPinned.warning], [true, 'fingerprint', null, null]);
+  const rowOnly = assignPin('PF-ROW-2', { slug: 'pf-row', size: 'S', now: NOW, values: local, states: ROW_STATES });
+  t('DS-1441 a row naming it alone keeps it in the set, with no warning', [rowOnly.pin.set.includes('preflight'), rowOnly.warning], [true, null]);
+  // A log event from when it had two arms reads as its on arm's value.
+  append('pf-legacy', { kind: 'transition', lever: 'preflight', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions', reason: 'test', eval_id: 'evl_pf', evidence_file: 'levers-evidence/evl_pf.jsonl', at: daysAgo(60) });
+  t('DS-1441 an adopt from when it had two arms is kept on fingerprint', leverStatesIn(read('pf-legacy').events).preflight.value, 'fingerprint');
+  const legacy = assignPin('PF-LEG-1', { slug: 'pf-legacy', size: 'S', random: seededRandom(3), now: NOW, values: local });
+  t('DS-1441 so its tickets run on fingerprint, not a refused draw', [legacy.assigned, legacy.pin.values?.preflight, legacy.pin.set.includes('preflight')], [true, 'fingerprint', true]);
+}
+
+// ---- DS-1454: draw rules -----------------------------------------------------------------------------
+{
+  const LOCAL = { 'worker-location': 'local' };
+  const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
+  const only = (slug, ...levers) => { for (const l of QUALITY) if (!levers.includes(l)) byHand(slug, l, 'off', daysAgo(2)); };
+  const admit = (slug, n, { prefix, size = 'S', inFlight = IDLE, registry = REGISTRY, random = seededRandom(54), merged = [], frozen = null }) =>
+    Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size, random, now: NOW, inFlight, merged, values: LOCAL, registry, frozen }).pin);
+  const keys = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
+
+  // AC1: the instrument rule. With finder-model and worker-model both on trial, no ticket carries an arm
+  // of each, whichever it was drawn on, and each kind's off arm is still drawn.
+  only('i1', 'finder-model', 'worker-model');
+  const i1 = admit('i1', 400, { prefix: 'I' });
+  const has = (p, l) => p.arms[l] != null;
+  t('AC1 no ticket carries a finder-model arm beside a worker-model arm', i1.filter((p) => has(p, 'finder-model') && has(p, 'worker-model')).length, 0);
+  t('AC1 each lever is drawn on, and off, on some tickets', ['finder-model', 'worker-model'].map((l) => [i1.some((p) => armOn(REGISTRY[l], p.arms[l])), i1.some((p) => p.arms[l] === 'config')]), [[true, true], [true, true]]);
+
+  // AC3: with codex on trial beside worker-model, no ticket draws a worker-model arm, and the reason says why.
+  only('i3', 'codex', 'worker-model');
+  const i3 = admit('i3', 100, { prefix: 'C' });
+  const i3e = read('i3', { kinds: ['assign'] }).events;
+  t('AC3 codex on trial: no worker-model arm is drawn', i3.some((p) => has(p, 'worker-model') || p.set.includes('worker-model')), false);
+  t('AC3 the reason names the codex trial', i3e.every((e) => e.reason.includes('worker-model drew none: the codex trial i3/codex/initial is open')), true);
+  t('AC3 codex itself is still drawn', i3.some((p) => p.set.includes('codex')), true);
+
+  // AC4: a lever declaring the factorial layer draws beside an exclusive quality-risk arm, both recorded,
+  // under the factorial layer's own in-flight cap.
+  const fac = loadRegistry({ ...ENTRIES, memory: { ...ENTRIES.memory, layer: 'factorial' } });
+  only('f4', 'codex');
+  const f4 = admit('f4', 300, { prefix: 'F', registry: fac });
+  const both = f4.filter((p) => p.set.includes('codex') && p.set.includes('memory'));
+  t('AC4 a ticket carrying the codex arm can draw the factorial arm too', both.length > 0, true);
+  t('AC4 both arms are recorded on the pin and the assign event', [both.every((p) => p.arms.codex === 'on' && p.arms.memory === 'on' && p.trial_ids.memory === 'f4/memory/initial'),
+    read('f4', { kinds: ['assign'] }).events.every((e) => ['on', 'off'].includes(e.arms.memory))], [true, true]);
+  const fShare = f4.filter((p) => p.arms.memory === 'on').length / f4.length;
+  t(`AC4 drawn on for about half of the tickets, independently of codex (${fShare})`, fShare > 0.4 && fShare < 0.6, true);
+  const factorialFull = Array.from({ length: 10 }, (_, i) => ({ set: [], arms: i < 3 ? { memory: 'on' } : {} }));
+  const f4full = admit('f4', 100, { prefix: 'FF', registry: fac, inFlight: factorialFull });
+  t('AC4 3 of 10 in flight carry the factorial lever: its own cap draws it on for none', f4full.some((p) => p.arms.memory === 'on'), false);
+  t('AC4 that cap leaves the quality-risk layer drawing', f4full.some((p) => p.set.includes('codex')), true);
+  const qualityFull = Array.from({ length: 10 }, (_, i) => ({ set: [], arms: i < 3 ? { codex: 'on' } : {} }));
+  const f4q = admit('f4', 100, { prefix: 'FQ', registry: fac, inFlight: qualityFull });
+  t('AC4 the quality-risk cap full: none carries codex, the factorial lever is still drawn', [f4q.some((p) => p.set.includes('codex')), f4q.some((p) => p.arms.memory === 'on')], [false, true]);
+
+  // AC5: a band-scoped lever with a fixed share: only tickets in its band draw it, at that share, under the cap.
+  const band = loadRegistry({ ...ENTRIES, 'review-reuse': { ...ENTRIES['review-reuse'], bands: ['S'], share: 0.25 } });
+  only('b5', 'review-reuse');
+  const b5s = admit('b5', 400, { prefix: 'BS', registry: band });
+  const b5m = admit('b5', 100, { prefix: 'BM', size: 'M', registry: band });
+  const b5u = admit('b5', 50, { prefix: 'BU', size: null, registry: band });
+  const b5share = b5s.filter((p) => p.set.includes('review-reuse')).length / b5s.length;
+  t(`AC5 tickets in its band draw it at its share (${b5share})`, b5share > 0.18 && b5share < 0.32 && b5s.every((p) => ['on', 'off'].includes(p.arms['review-reuse'])), true);
+  t('AC5 tickets outside its band draw no arm of it', [...b5m, ...b5u].some((p) => p.arms['review-reuse'] != null || p.set.includes('review-reuse')), false);
+  const b5full = admit('b5', 100, { prefix: 'BF', registry: band, inFlight: qualityFull });
+  t('AC5 the in-flight cap still applies', b5full.some((p) => p.set.includes('review-reuse')), false);
+  // With every band ticket merged, its carriers are past step_after: a lever with no fixed share ramps there.
+  admit('b5', 1, { prefix: 'BX', registry: band, merged: keys('BS', 400) });
+  t('AC5 a fixed share does not ramp, its carriers merged past step_after', read('b5').events.some((e) => e.kind === 'ramp'), false);
+  only('b5r', 'review-reuse');
+  admit('b5r', 300, { prefix: 'R' });
+  admit('b5r', 1, { prefix: 'RX', merged: keys('R', 300) });
+  t('AC5 the same lever with no fixed share ramps there', read('b5r').events.some((e) => e.kind === 'ramp'), true);
+
+  // A lever held for harm draws no ticket on from the hold until Ben answers it, so no ticket admitted
+  // after the hold carries its arm and then rolls back off it.
+  only('h8', 'codex');
+  t('a lever on trial is drawn on before a hold for harm', admit('h8', 40, { prefix: 'HB' }).some((p) => p.set.includes('codex')), true);
+  append('h8', { kind: 'needs_you', lever: 'codex', actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  t('held for harm: no ticket admitted after the hold draws it', admit('h8', 60, { prefix: 'HA' }).some((p) => p.arms.codex != null || p.set.includes('codex')), false);
+  append('h8', { kind: 'override', lever: 'codex', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'keep testing codex', at: NOW.toISOString() });
+  t('Ben answers the hold, keeping it on trial: it is drawn on again', admit('h8', 60, { prefix: 'HK' }).some((p) => p.set.includes('codex')), true);
+  const facH = loadRegistry({ ...ENTRIES, memory: { ...ENTRIES.memory, layer: 'factorial' } });
+  only('h8f');
+  append('h8f', { kind: 'needs_you', lever: 'memory', actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  const hold = (slug, lever, stateId = null) => append(slug, { kind: 'needs_you', lever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: stateId, at: NOW.toISOString() });
+  const LOW = TRIAL[0];
+  t(`a low-risk lever on trial (${LOW}) is drawn before a hold for harm`, admit('h8l', 20, { prefix: 'LB' }).some((p) => p.arms[LOW] != null), true);
+  hold('h8l', LOW);
+  t(`a low-risk lever held for harm draws no arm after the hold`, admit('h8l', 30, { prefix: 'LA' }).some((p) => p.arms[LOW] != null || p.set.includes(LOW)), false);
+  byHand('h8a', LOW, 'adopted', daysAgo(1));
+  t('an adopted lever in its holdback draws its adopted arm before a hold for harm', admit('h8a', 40, { prefix: 'AB' }).some((p) => p.arms[LOW] === 'adopted'), true);
+  hold('h8a', LOW, read('h8a').events.find((e) => e.kind === 'override' && e.lever === LOW).id);
+  t('held for harm in its holdback: every ticket after the hold draws the holdback arm', admit('h8a', 40, { prefix: 'AA' }).every((p) => p.arms[LOW] === 'holdback' && !p.set.includes(LOW)), true);
+  only('h8q', 'codex');
+  byHand('h8q', 'codex', 'adopted', daysAgo(1));
+  t('a quality-risk lever adopted in its holdback draws its adopted arm before a hold', admit('h8q', 60, { prefix: 'QB' }).some((p) => p.arms.codex === 'adopted'), true);
+  hold('h8q', 'codex', read('h8q').events.filter((e) => e.kind === 'override' && e.lever === 'codex').at(-1).id);
+  t('held for harm in its holdback: no quality-risk ticket after the hold carries it', admit('h8q', 60, { prefix: 'QA' }).every((p) => p.arms.codex === 'holdback' && !p.set.includes('codex')), true);
+  // Past its holdback, a kept lever is carried with no arm: one held for harm is carried by none.
+  byHand('h8p', LOW, 'adopted', daysAgo(40));
+  t('a lever adopted past its holdback is carried by every ticket before a hold', admit('h8p', 20, { prefix: 'PB' }).every((p) => p.set.includes(LOW) && p.arms[LOW] == null), true);
+  hold('h8p', LOW, read('h8p').events.find((e) => e.kind === 'override' && e.lever === LOW).id);
+  t('held for harm past its holdback: no ticket after the hold carries it', admit('h8p', 20, { prefix: 'PA' }).some((p) => p.set.includes(LOW)), false);
+  t('and under a freeze neither', admit('h8p', 10, { prefix: 'PF', frozen: true }).some((p) => p.set.includes(LOW)), false);
+  only('h8k', 'codex');
+  byHand('h8k', 'codex', 'adopted', daysAgo(40));
+  t('a quality-risk lever kept past its holdback is carried before a hold', admit('h8k', 20, { prefix: 'KB' }).every((p) => p.set.includes('codex')), true);
+  hold('h8k', 'codex', read('h8k').events.filter((e) => e.kind === 'override' && e.lever === 'codex').at(-1).id);
+  t('held for harm past its holdback: no quality-risk ticket after the hold carries it', admit('h8k', 20, { prefix: 'KA' }).some((p) => p.set.includes('codex')), false);
+  only('h8two', 'codex', 'review-reuse');
+  byHand('h8two', 'codex', 'adopted', daysAgo(1));
+  byHand('h8two', 'review-reuse', 'adopted', daysAgo(1));
+  hold('h8two', 'review-reuse', read('h8two').events.filter((e) => e.kind === 'override' && e.lever === 'review-reuse').at(-1).id);
+  t('two kept in holdback, the second held for harm: no ticket carries it', admit('h8two', 60, { prefix: 'TW' }).some((p) => p.set.includes('review-reuse')), false);
+  t('a factorial lever held for harm is drawn off for every ticket', admit('h8f', 60, { prefix: 'HF', registry: facH }).every((p) => p.arms.memory === 'off'), true);
+
+  // AC10: a row reading `auto` alone enrols no quality-risk lever; naming trial:<lever> enrols it.
+  const { leverStates } = await import('../desk/bin/desk-env.mjs');
+  process.env.DESK_CONFIG = AUTO_ONLY;
+  t('AC10 read from the config: `auto` alone enrols none', leverStates({}).trial, []);
+  const a10 = admit('a10', 100, { prefix: 'A' });
+  t('AC10 with `auto` alone no ticket draws or carries a quality-risk arm', a10.some((p) => QUALITY.some((l) => p.arms[l] != null || p.set.includes(l))), false);
+  t('AC10 the low-risk levers are still drawn', a10.every((p) => TRIAL.every((l) => ['on', 'off'].includes(p.arms[l]))), true);
+  process.env.DESK_CONFIG = config('auto-codex', '`auto` `trial:codex`');
+  t('AC10 a row naming trial:codex enrols codex alone', leverStates({}).trial, ['codex']);
+  const a10c = admit('a10', 100, { prefix: 'AC' });
+  t('AC10 and only codex is drawn', [a10c.some((p) => p.set.includes('codex')), a10c.some((p) => QUALITY.some((l) => l !== 'codex' && p.arms[l] != null))], [true, false]);
+  t('AC10 trial: without auto enrols nothing and pins nothing', [leverRow(['trial:codex']).trial, leverRow(['trial:codex']).on, leverRow(['auto trial:nope']).unknown], [[], [], ['nope']]);
+  process.env.DESK_CONFIG = AUTO;
+
+  // AC11: a key admitted again keeps the arms it drew, and no second assign event is written.
+  const first = assignPin('RA-1', { slug: 'r11', size: 'S', random: seededRandom(1), now: NOW, inFlight: IDLE, values: LOCAL }).pin;
+  const again = assignPin('RA-1', { slug: 'r11', size: 'S', random: seededRandom(999), now: NOW, inFlight: IDLE, values: LOCAL }).pin;
+  t('AC11 admitted again, a ticket keeps the arms, trial ids and set it drew', [again.arms, again.trial_ids, again.set], [first.arms, first.trial_ids, first.set]);
+  t('AC11 and no second assign event is written', read('r11', { kinds: ['assign'] }).events.filter((e) => e.ticket === 'RA-1').length, 1);
+  byHand('r11', 'wrappers', 'reverted', daysAgo(0));
+  const after = assignPin('RA-1', { slug: 'r11', size: 'S', random: seededRandom(5), now: NOW, inFlight: IDLE, values: LOCAL }).pin;
+  t('AC11 a trial it drew under has ended since: it is drawn again', [after.arms.wrappers ?? null, read('r11', { kinds: ['assign'] }).events.filter((e) => e.ticket === 'RA-1').length], [null, 2]);
 }
 
 rmSync(T, { recursive: true, force: true });

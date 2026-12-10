@@ -5,7 +5,7 @@
 // its own (a fake claude that prints the recording, and one that refuses the way --print does), the
 // PR a session opened, the batch report's cloud row, the session's name, and the finished sessions
 // needs-you asks the person to archive.
-import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync, statSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { placement, inLocalShare, runsText, LOCAL_SHARE_WHY, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
@@ -20,6 +20,7 @@ import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, staleDeskId, deskPluginStep, DESK_SOURCE_REPO, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
+import { NO_OWN_ENV, environmentListed } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -31,26 +32,38 @@ const S = scratch('desk-cloud-');
 
 // ---- placement (AC3) --------------------------------------------------------
 const rec = (o) => ({ ticket: 'K-1', lane: 'A', renders: false, needs_db: false, needs_local: null, ...o });
+// With no environment row a ticket stays local for want of one (DS-1480), and says why first.
 const at = (o, loc = 'cloud') => { const p = placement(o, loc); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
+const own = parseCloudEnv('widgets (env_01Widgets)');
+const NOENV = `local: ${NO_OWN_ENV}`;
 t('AC3 at local every ticket runs locally, with no reason to give', at(rec({}), 'local'), 'local');
-t('AC3 a ticket that needs nothing local runs in the cloud', at(rec({})), 'cloud');
-t('AC3 one that renders runs locally: the browser lock and a dev server', at(rec({ renders: true })), 'local: it renders: its screenshots need the browser lock and a local dev server');
-t('AC3 a lane D build runs locally', at(rec({ lane: 'D' })).startsWith('local: it renders'), true);
-t('AC3 one that needs a database runs locally', at(rec({ needs_db: true })), 'local: it needs a local database');
+t('AC3 a ticket that needs nothing local runs in the cloud, in the repo\'s own environment', `${placement(rec({}), 'cloud', { env: own }).where}`, 'cloud');
+t('AC3 one that renders runs locally: the browser lock and a dev server', at(rec({ renders: true })), `${NOENV}; it renders: its screenshots need the browser lock and a local dev server`);
+t('AC3 a lane D build runs locally', at(rec({ lane: 'D' })).startsWith(`${NOENV}; it renders`), true);
+t('AC3 one that needs a database runs locally', at(rec({ needs_db: true })), `${NOENV}; it needs a local database`);
 t('AC3 triage\'s own reason (stub binaries) is the plan\'s reason', at(rec({ needs_local: 'its checks run the stub gh and claude binaries in tests/' })),
-  'local: its checks run the stub gh and claude binaries in tests/');
-t('AC3 every reason is given', at(rec({ renders: true, needs_db: true })).split('; ').length, 2);
+  `${NOENV}; its checks run the stub gh and claude binaries in tests/`);
+t('AC3 every reason is given', at(rec({ renders: true, needs_db: true })).split('; ').length, 3);
 t('AC3 a record that never answered needs_local stays local, and says so', at({ ticket: 'K-1', lane: 'A' }).includes('re-run triage.sh'), true);
-const spine = placement(rec({}), 'cloud', { feature: 'it is the feature spine' });
+const spine = placement(rec({}), 'cloud', { feature: 'it is the feature spine', env: own });
 t('AC3 a feature spine or spec owner runs locally, and says so', `${spine.where}: ${spine.why}`, 'local: it is the feature spine');
-const leverOnAt = (loc) => { const p = placement(rec({}), loc, { effort: true }); return `${p.where}: ${p.why}`; };
+const leverOnAt = (loc) => { const p = placement(rec({}), loc, { effort: true, env: own }); return `${p.where}: ${p.why}`; };
 t('DS-450 AC1 with the effort lever on, a ticket that could run in the cloud runs locally, and says why', leverOnAt('cloud'), `local: ${CLOUD_NO_EFFORT}`);
 t('DS-450 AC5 at local the lever gives no reason to state', leverOnAt('local'), 'local: null');
+// DS-1480: a session runs only in the repo's own environment, named by id.
+t('DS-1480 AC2 with the row naming no environment id, a ticket that needs nothing local stays local, and says why',
+  [at(rec({})), runsText(placement(rec({}), 'cloud', { env: parseCloudEnv('widgets') }))].join(' | '), `${NOENV} | runs: local — the repo has no cloud environment of its own: config §3b "Cloud environment" names no environment id`);
+t('DS-1480 AC5 a CLI whose --help lists no --environment keeps it local, and says the CLI cannot name an environment',
+  runsText(placement(rec({}), 'cloud', { env: own, cli: false })), 'runs: local — the installed Claude Code CLI cannot name an environment: `claude --help` lists no --environment');
+t('DS-1480 AC5 one that lists it, or one not read, places it in the cloud', [true, null].map((cli) => placement(rec({}), 'cloud', { env: own, cli }).where).join(), 'cloud,cloud');
+t('DS-1480 AC5 --environment is read from claude --help as an option, not a longer one or prose',
+  [environmentListed('Options:\n  --environment <environment_id>  Create a cloud session in this environment'), environmentListed('  --environment-file <f>'), environmentListed('an environment variable'), environmentListed('')].join(), 'true,false,false,false');
 
 // ---- DS-1456: a local share of a cloud repo's cloud-able tickets --------------
 const j = (x) => JSON.stringify(x);
 const keys = Array.from({ length: 400 }, (_, i) => `FX-${i + 1}`);
-const shared = (o, share, key) => placement(o, 'cloud', { share, key });
+// The repo names its own environment (DS-1480), which provides nothing a ticket needs.
+const shared = (o, share, key) => placement(o, 'cloud', { env: own, share, key });
 const drawnLocal = keys.filter((k) => shared(rec({ ticket: k }), 25, k).share).length;
 // The binomial 95% interval of 25% over 400 draws: 100 ± 1.96·√(400·0.25·0.75), so 83 to 117.
 t('DS-1456 AC5 at 25% the share drawn local over 400 keys lies in the binomial 95% interval', drawnLocal >= 83 && drawnLocal <= 117, true);
@@ -62,33 +75,39 @@ t('DS-1456 AC4 one out of the share runs in the cloud', j(shared(rec({}), 25, ou
 t('DS-1456 AC6 the draw depends only on the key: the same key lands on the same side again', keys.every((k) => inLocalShare(k, 25) === inLocalShare(String(k), 25)), true);
 t('DS-1456 AC4 a different record for the same key lands on the same side', shared(rec({ lane: 'B', size: 'M' }), 25, inKey).share, true);
 t('DS-1456 AC8 a ticket placement keeps local for its own reason is not counted in the share', j(shared(rec({ renders: true }), 25, inKey)),
-  j({ where: 'local', why: 'it renders: its screenshots need the browser lock and a local dev server' }));
+  j({ where: 'local', why: 'it renders, and cloud environment widgets provides no browser (config §3b "Cloud environment")' }));
 t('DS-1456 AC8 nor one needing a database', shared(rec({ needs_db: true }), 99, inKey).share, undefined);
-t('DS-1456 the effort lever is no reason of its own: a share ticket stays in the share', placement(rec({}), 'cloud', { share: 25, key: inKey, effort: true }).share, true);
-t('DS-1456 AC3 with no share, placement is as today', j(placement(rec({}), 'cloud', { key: inKey })), j({ where: 'cloud', why: null }));
+t('DS-1456 the effort lever is no reason of its own: a share ticket stays in the share', placement(rec({}), 'cloud', { env: own, share: 25, key: inKey, effort: true }).share, true);
+t('DS-1456 AC3 with no share, placement is as today', j(placement(rec({}), 'cloud', { env: own, key: inKey })), j({ where: 'cloud', why: null }));
+t('DS-1480 a ticket in the share of a repo with no environment of its own stays local for that, not the share',
+  j(placement(rec({}), 'cloud', { share: 25, key: inKey })), j({ where: 'local', why: NO_OWN_ENV }));
 t('DS-1456 AC3 at local, a share is never read', j(placement(rec({}), 'local', { share: 25, key: inKey })), j({ where: 'local', why: null }));
 t('DS-1456 no share and no key draws nothing', [inLocalShare(inKey, 0), inLocalShare(null, 50)].join(), 'false,false');
 
 // ---- config §3b "Cloud environment": parsing it, and placement against it ------
 const envOf = (raw) => { try { return JSON.stringify(parseCloudEnv(raw)); } catch (e) { return `refused: ${/is "/.test(e.message)}`; } };
 t('issue-1550 AC1 the row reads as the environment and what it provides', envOf('widgets: db browser services:redis,mailpit'),
-  JSON.stringify({ name: 'widgets', db: true, browser: true, services: ['redis', 'mailpit'] }));
-t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', db: false, browser: false, services: [] }));
+  JSON.stringify({ name: 'widgets', id: null, db: true, browser: true, services: ['redis', 'mailpit'] }));
+t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', id: null, db: false, browser: false, services: [] }));
 t('issue-1550 AC3 unset, none and TODO are no environment', [envOf(''), envOf('none'), envOf('TODO'), envOf(null)].join(), 'null,null,null,null');
 t('issue-1550 a word it does not know refuses the row', envOf('widgets: db gpu'), 'refused: true');
+t('DS-1480 AC1 the row reads the environment id beside its name', envOf('widgets (env_01AbC-d_9): db services:redis'),
+  JSON.stringify({ name: 'widgets', id: 'env_01AbC-d_9', db: true, browser: false, services: ['redis'] }));
+t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', db: false, browser: false, services: [] }));
+t('DS-1480 AC1 parentheses that hold no env_ id refuse the row, as does an id after the colon', [envOf('widgets (staging): db'), envOf('widgets ()'), envOf('widgets: db (env_01W)')].join(), 'refused: true,refused: true,refused: true');
 const dbAndBrowser = rec({ renders: true, needs_db: true });
 const atEnv = (o, raw) => { const p = placement(o, 'cloud', { env: parseCloudEnv(raw) }); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
-t('issue-1550 AC1 a ticket that renders and needs a database runs in the cloud where the row provides both', atEnv(dbAndBrowser, 'widgets: db browser'), 'cloud');
+t('issue-1550 AC1 a ticket that renders and needs a database runs in the cloud where the row provides both', atEnv(dbAndBrowser, 'widgets (env_01W): db browser'), 'cloud');
 t('issue-1550 AC3 with the row unset it stays local, as before', atEnv(dbAndBrowser, 'none'), at(dbAndBrowser));
-t('issue-1550 AC1 where the environment lacks one, it stays local naming the row', atEnv(dbAndBrowser, 'widgets: db'),
+t('issue-1550 AC1 where the environment lacks one, it stays local naming the row', atEnv(dbAndBrowser, 'widgets (env_01W): db'),
   'local: it renders, and cloud environment widgets provides no browser (config §3b "Cloud environment")');
-t('issue-1550 AC1 a service the row names runs in the cloud', atEnv(rec({ needs_services: ['redis'] }), 'widgets: services:redis'), 'cloud');
-t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_services: ['redis', 'typesense'] }), 'widgets: services:redis'),
+t('issue-1550 AC1 a service the row names runs in the cloud', atEnv(rec({ needs_services: ['redis'] }), 'widgets (env_01W): services:redis'), 'cloud');
+t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_services: ['redis', 'typesense'] }), 'widgets (env_01W): services:redis'),
   'local: it needs the local service typesense, which cloud environment widgets does not provide (config §3b "Cloud environment")');
-t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets: browser'), 'local: stub binaries');
-t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
+t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets (env_01W): browser'), 'local: stub binaries');
+t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets (env_01W): browser'),
   'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
-t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
+t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), `${NOENV}; a local dev server`);
 t('issue-1550 a lane D ticket needs the browser', ticketNeeds(rec({ lane: 'D' })).browser, true);
 
 // ---- the maintenance window counts only workers on this computer --------------
@@ -322,6 +341,21 @@ const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const
 t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+// DS-1480 AC1: the repo's environment id goes as --environment, before the other flags.
+const envArgs = () => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: 'auto', environment: 'env_01W', timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
+t('DS-1480 AC1 a start given the repo\'s environment id carries --environment with it', envArgs(), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--environment|env_01W|--permission-mode|auto|');
+// A refusal naming the environment is never made again without it, while a refused mode still is.
+const refusesEnv = fake('claude-no-env', `printf x >> "${join(S, 'env-starts.txt')}"\nfor a in "$@"; do [ "$a" = --environment ] && { echo 'Error: environment env_01W not found' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+rmSync(join(S, 'env-starts.txt'), { force: true });
+const envNo = startCloud(prompt, { claude: refusesEnv, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a start whose --environment is refused returns the refusal, marked, after one start', `${envNo.error} ${envNo.environmentRefused} ${!!envNo.session} ${readFileSync(join(S, 'env-starts.txt'), 'utf8')}`, 'Error: environment env_01W not found (exit 1) true false x');
+const envKept = fake('claude-env-kept', `has_env=no; for a in "$@"; do [ "$a" = --environment ] && has_env=yes; [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\necho "$has_env" > "${join(S, 'env-kept.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const keptEnv = startCloud(prompt, { claude: envKept, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a refused mode is dropped and the start made again, still with --environment', `${keptEnv.session} ${keptEnv.modeRefused} ${readFileSync(join(S, 'env-kept.txt'), 'utf8').trim()}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true yes');
+// Only a refusal naming --environment or the id is the environment's: one that merely says "environment" is not.
+const modeWord = fake('claude-mode-word', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available in this environment' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const wordKept = startCloud(prompt, { claude: modeWord, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a refused mode whose message says "environment" is still dropped, not read as the environment refused', `${wordKept.session} ${wordKept.modeRefused} ${wordKept.environmentRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true undefined');
 const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
 t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');
@@ -996,6 +1030,123 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   t('issue-1974 AC1 the nudge names the next step: carry on, or push and a draft PR with the blocker', ['carry on', 'open the draft PR', 'the blocker in its body'].every((x) => CLOUD_NUDGE_MSG.includes(x)), true);
   t('issue-1974 AC3 the brief says never to end a turn waiting on a background command', prompt.includes('never end your turn while a background command is still running') && prompt.includes('in the foreground'), true);
   t('issue-1974 AC5 the nudge and the brief line name no repo or person', /widgets|acme|ticket-|@/.test(`${CLOUD_NUDGE_MSG}\n${CLOUD_FOREGROUND}`), false);
+}
+
+// ---- DS-1445 cloud usage: the pass collects the usage hook's refs ----
+{
+  const tq = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+  const { newKey, runHook, usageRef, stampOf, USAGE_REF_ROOT, briefMark } = await import('../desk/bin/cloud-usage-hook.mjs');
+  const { collectCloudUsage, readUsageKey, ensureUsageKey, usageKeyPath, CLOUD_USAGE_WHY: WHY } = await import('../desk/bin/cloud-worker.mjs');
+  const { readUsageLog, readLines, rollup } = await import('../desk/bin/usage-ledger.mjs');
+  const { noTokens } = await import('../desk/bin/worker-cost.mjs');
+  const U = join(S, 'usage');
+  mkdirSync(U, { recursive: true });
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+  const origin = join(U, 'origin.git');
+  const main = join(U, 'main');
+  const cloud = join(U, 'cloud');
+  g(U, 'init', '--quiet', '--bare', origin);
+  g(U, 'clone', '--quiet', origin, main);
+  g(main, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--quiet', '--allow-empty', '-m', 'init');
+  g(main, 'push', '--quiet', 'origin', 'HEAD:main');
+  g(U, 'clone', '--quiet', origin, cloud);
+  const A = newKey();
+  const B = newKey();
+  const keys = join(U, 'keys');
+  mkdirSync(keys);
+  for (const k of [A, B]) writeFileSync(join(keys, `${k.installer}.json`), JSON.stringify({ installer: k.installer, public: k.public }));
+  // A fixture session's transcript on `branch`, its brief naming `installer`.
+  const session = (name, branch, installer, input) => {
+    const p = join(U, `${name}.jsonl`);
+    writeFileSync(p, [
+      { type: 'user', timestamp: '2026-12-09T09:00:00.000Z', message: { role: 'user', content: `Work ticket K-1.\n\n${briefMark({ installer, branch })}` } },
+      { type: 'assistant', requestId: `${name}-r1`, timestamp: '2026-12-09T09:40:00.000Z', message: { model: 'claude-opus-x', usage: { input_tokens: input, output_tokens: 20, cache_read_input_tokens: 300, cache_creation_input_tokens: 40 } } },
+    ].map((d) => JSON.stringify(d)).join('\n'));
+    return p;
+  };
+  const stop = (name, branch, installer, input, at) => runHook({ input: { session_id: name, transcript_path: session(name, branch, installer, input), cwd: cloud }, env: { CLAUDE_CODE_REMOTE: 'true' }, keysDir: keys, now: new Date(at) }).pushed;
+  const usageRefs = () => g(main, 'ls-remote', 'origin', `${USAGE_REF_ROOT}*`).split('\n').filter(Boolean).map((l) => l.split('\t')[1]).sort();
+  const state = join(U, 'state');
+  mkdirSync(state, { recursive: true });
+  const ledger = join(U, 'costs', 'usage.jsonl');
+  const append = (lines) => { mkdirSync(dirname(ledger), { recursive: true }); for (const l of lines) writeFileSync(ledger, `${JSON.stringify(l)}\n`, { flag: 'a' }); };
+  // As a cloud start records it (start-cloud.mjs): the login only under `cloud.login`.
+  const tickets = { 'K-1': { key: 'K-1', result: { pr: 42 }, cloud: { session: 'session_k1', login: { name: 'work', email: 'Work@Example.com', config_dir: null } } }, 'K-2': { key: 'K-2' } };
+  const NOW = Date.parse('2026-12-09T12:00:00Z');
+  const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now });
+  const ended = (k, sess, branch, at = '2026-12-09T10:00:00.000Z') => recordEnded(state, [{ key: k, session: sess, name: null, url: `https://claude.ai/code/${sess}`, branch, head: null, at, via: 'archive', writer: null, unclaimed: null, usage: noTokens(WHY) }], Date.parse(at));
+
+  // Two stops of the K-1 session (the second the newer total), and a ref by installer B on K-2's branch.
+  const r1 = stop('sess-k1', 'feat/K-1-x', A.installer, 100, '2026-12-09T09:41:00.000Z');
+  const r2 = stop('sess-k1', 'feat/K-1-x', A.installer, 150, '2026-12-09T09:45:00.000Z');
+  const rb = stop('sess-k2', 'feat/K-2-y', B.installer, 70, '2026-12-09T09:46:00.000Z');
+  tq('DS-1445 the fixture sessions pushed three usage refs', usageRefs().length, 3);
+  tq('DS-1445 with no ended record missing usage the pass reads nothing, refs left', [collect(A).length, usageRefs().length], [0, 3]);
+  // A session given up on is newest on K-1's branch while its new session still runs: it takes no ref.
+  recordEnded(state, [{ key: 'K-1', session: 'session_k1_old', url: 'u', branch: 'feat/K-1-x', at: '2026-12-09T09:50:00.000Z', via: 'abandoned', writer: { kind: 'cloud', session: 'session_k1' } }], NOW);
+  tq('DS-1445 a session recorded abandoned takes none of its branch\'s refs', [collect(A).length, usageRefs().length, readEnded(state).get('session_k1_old').usage ?? null], [0, 3, null]);
+  ended('K-1', 'session_k1', 'feat/K-1-x');
+  ended('K-2', 'session_k2', 'feat/K-2-y');
+  tq('DS-1445 with no installer key the pass reads nothing, refs left', [collect(null).length, usageRefs().length], [0, 3]);
+  tq('DS-1445 sessions ended over 7 days ago are not read for', collect(A, NOW + 8 * 86_400_000).length, 0);
+  const said = collect(A);
+  const rec = readEnded(state).get('session_k1');
+  tq('DS-1445 AC3 the ended cloud record is filled from the newest ref', [rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.usage.model, rec.usage.why, rec.usage_ref], [150, 20, 300, 40, 'claude-opus-x', null, r2]);
+  const lines = readUsageLog(ledger);
+  tq('DS-1445 AC3 one matching line is appended to the usage ledger', lines.map((l) => [l.ticket, l.session, l.location, l.caller, l.pr, l.login, l.tokens]), [['K-1', 'session_k1', 'cloud', 'worker', 42, 'work', { input: 150, output: 20, cache_read: 300, cache_write: 40 }]]);
+  tq('DS-1446 the line names its cloud login\'s account, and each model\'s tokens by kind', lines.map((l) => [l.account, l.model_tokens]), [['work@example.com', { 'claude-opus-x': { input: 150, output: 20, cache_read: 300, cache_write: 40 } }]]);
+  tq('DS-1445 AC3 the line rolls up under its PR', rollup(readLines(lines), { pr: 42 }).map((r) => [r.ticket, r.sessions, r.unknown]), [['K-1', 1, 0]]);
+  tq('DS-1445 AC3 every one of its branch\'s refs is deleted', usageRefs().filter((r) => r.includes('/feat/K-1-x/')), []);
+  tq('DS-1445 the pass says what it collected', said.some((l) => l.includes('K-1') && l.includes('510 tokens') && l.includes('2 usage ref(s) deleted')), true);
+  tq('DS-1445 AC4 the ref encrypted to another installer\'s key stays in place', usageRefs(), [rb]);
+  tq('DS-1445 AC4 and nothing is recorded from it', [readEnded(state).get('session_k2').usage.input, readUsageLog(ledger).length], [null, 1]);
+  tq('DS-1445 AC4 installer B\'s pass collects its own ref', [collect(B).length, readEnded(state).get('session_k2').usage.input, usageRefs()], [1, 70, []]);
+  tq('DS-1445 r1 was the older stamp of K-1', r1 < r2, true);
+
+  // A ref under A's prefix sealed to another key (a forged or rotated one): left in place, nothing recorded.
+  const C = newKey();
+  const forged = join(keys, 'forged');
+  mkdirSync(forged);
+  writeFileSync(join(forged, `${A.installer}.json`), JSON.stringify({ installer: A.installer, public: C.public }));
+  ended('K-2', 'session_k2b', 'feat/K-2-z', '2026-12-09T11:00:00.000Z');
+  const p = session('sess-k2b', 'feat/K-2-z', A.installer, 9);
+  const skipped = runHook({ input: { session_id: 'x', transcript_path: p, cwd: cloud }, env: { CLAUDE_CODE_REMOTE: 'true' }, keysDir: forged, now: new Date() });
+  tq('DS-1445 a key file that is not the installer\'s own key is refused by the hook', skipped.skipped?.startsWith('no key installed'), true);
+  const { seal, PAYLOAD_FILE } = await import('../desk/bin/cloud-usage-hook.mjs');
+  const blob = execFileSync('git', ['hash-object', '-w', '--stdin'], { cwd: cloud, input: seal(JSON.stringify({ branch: 'feat/K-2-z', tokens: { input: 1, output: 1, cache_read: 1, cache_write: 1 } }), C.public), encoding: 'utf8' }).trim();
+  const tree = execFileSync('git', ['mktree'], { cwd: cloud, input: `100644 blob ${blob}\t${PAYLOAD_FILE}\n`, encoding: 'utf8' }).trim();
+  const commit = g(cloud, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit-tree', tree, '-m', 'x');
+  const fref = usageRef({ installer: A.installer, branch: 'feat/K-2-z', stamp: stampOf(new Date('2026-12-09T10:50:00.000Z')) });
+  g(cloud, 'push', '--quiet', 'origin', `${commit}:${fref}`);
+  const fsaid = collect(A);
+  tq('DS-1445 AC4 a ref under this installer that does not open with its key is left, nothing recorded', [usageRefs(), readEnded(state).get('session_k2b').usage.input, readUsageLog(ledger).length], [[fref], null, 2]);
+  tq('DS-1445 AC4 and the pass says so', fsaid.some((l) => l.includes('left in place, nothing recorded')), true);
+
+  // Two sessions on one branch, one after the other: each ref goes to the session whose end it is
+  // stamped by, and a ref stamped after the branch's last end is a session still running, left in place.
+  stop('sess-k3a', 'feat/K-3-w', A.installer, 11, '2026-12-09T09:30:00.000Z');
+  ended('K-3', 'session_k3a', 'feat/K-3-w', '2026-12-09T10:00:00.000Z');
+  const k3b = stop('sess-k3b', 'feat/K-3-w', A.installer, 22, '2026-12-09T10:30:00.000Z');
+  collect(A);
+  tq('DS-1445 the first session on a branch takes only its own ref, the running one\'s is left', [readEnded(state).get('session_k3a').usage.input, usageRefs().filter((r) => r.includes('/feat/K-3-w/'))], [11, [k3b]]);
+  // Its ledger line cannot be written: the record stays missing and the ref in place, for the next pass.
+  ended('K-3', 'session_k3b', 'feat/K-3-w', '2026-12-09T11:00:00.000Z');
+  const failed = collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append: () => { throw new Error('disk full'); }, key: A, now: NOW });
+  tq('DS-1445 a ledger line not written leaves the record missing and the ref in place', [readEnded(state).get('session_k3b').usage.input, usageRefs().includes(k3b), failed.some((l) => l.includes('could not be recorded'))], [null, true, true]);
+  collect(A);
+  tq('DS-1445 the second session on the branch is filled from its own ref, not the first\'s', [readEnded(state).get('session_k3b').usage.input, readEnded(state).get('session_k3a').usage.input, usageRefs().includes(k3b)], [22, 11, false]);
+  tq('DS-1445 each session on the branch has one ledger line', readUsageLog(ledger).filter((l) => l.ticket === 'K-3').map((l) => [l.session, l.tokens.input]), [['session_k3a', 11], ['session_k3b', 22]]);
+  // A ref left over in a filled record's span, from a delete that failed, is deleted without reading it.
+  const left = stop('sess-k3a', 'feat/K-3-w', A.installer, 99, '2026-12-09T09:35:00.000Z');
+  collect(A);
+  tq('DS-1445 a leftover ref in a filled record\'s span is deleted, the record unchanged', [usageRefs().includes(left), readEnded(state).get('session_k3a').usage.input, readUsageLog(ledger).filter((l) => l.ticket === 'K-3').length], [false, 11, 2]);
+
+  // The installer key: made once, chmod 600, read back.
+  const kp = usageKeyPath(join(U, 'config'));
+  tq('DS-1445 no key file reads as none', readUsageKey(kp), null);
+  const k = ensureUsageKey(kp);
+  tq('DS-1445 the key is made once and read back', [ensureUsageKey(kp).installer === k.installer, readUsageKey(kp)?.installer === k.installer], [true, true]);
+  tq('DS-1445 the key file is the owner\'s only', (statSync(kp).mode & 0o777).toString(8), '600');
 }
 
 process.exit(fails ? 1 : 0);

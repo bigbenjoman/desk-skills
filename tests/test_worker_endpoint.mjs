@@ -13,11 +13,16 @@ let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const dir = realpathSync(scratch('worker-endpoint-test-'));
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)) delete process.env[k];
-Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage') });
+// The repo's config §3 opencode-go row names the models these starts run on.
+const goConfig = (cell) => `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`;
+const configFile = join(dir, 'config.md');
+writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us zero-retention`'));
+// DESK_OPENCODE_USAGE_URL: each start reads Go's usage meter, and nothing listens there, so none reaches OpenCode.
+Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' });
 mkdirSync(process.env.HOME, { recursive: true });
 const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
-const { goUse, readLedger } = await import('../desk/bin/bench-quota.mjs');
+const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
 const EP = 'opencode-go/kimi-k3.1-pro';
 
@@ -136,9 +141,22 @@ t('DS-1200 AC6 a resume on a folder holding a Claude login is refused before cla
 rmSync(join(s1, '.credentials.json'));
 t('DS-1200 AC4 a resume is refused once the allowance has no room', [await start({ resume: true, settings: { cap: 0.4, reserve: 10 } }), readFileSync(claudeLog, 'utf8') === ran], [1, true]);
 
-// A response with no allowance makes the line unknown, which holds the model's draws.
+// A response with no allowance counts what the others carried (DS-1495); only one the bench cannot read,
+// or a run neither its responses nor the meter can say, makes the line unknown, which holds the model's draws.
 t('ledger line: no response yet counts nothing', ledgerLine({ id: 'x' }, []), { id: 'x', allowance: 0, responses: 0 });
-t('ledger line: a response with no allowance is unknown, with why', ledgerLine({ id: 'x' }, [0.1, null], { ended: 0 }).why, 'response 2 of 2 carries no opencode.allowance');
+t('DS-1495 AC1 ledger line: a response with no allowance counts the rest, with how many carried none', ledgerLine({ id: 'x' }, [0.1, null], { ended: 0 }), { id: 'x', ended: '1970-01-01T00:00:00.000Z', allowance: 0.1, responses: 2, missing: 1 });
+t('ledger line: a response the bench cannot read is unknown, with why', ledgerLine({ id: 'x' }, [0.1, 'x'], { ended: 0 }).why, 'response 2 of 2\'s opencode.allowance is "x", a shape the bench cannot read');
+// AC4: a worker whose responses carried none, or an upstream error cut short, is read from the meter at its
+// end, and the model's next start goes ahead where the windows have room.
+const meterLine = (values, after) => ledgerLine({ id: 'w', account: `opencode-go:${EP}`, limit: 60, at: new Date().toISOString(), meter_before: { monthly: 10, resetsAt: 2e9 } }, values, { ended: Date.now(), meter: () => after });
+t('DS-1495 AC2 ledger line: only nulls at its end is the meter\'s rise times the limit', [meterLine([null, null], { monthly: 11, resetsAt: 2e9 }).allowance, meterLine([null], { monthly: 11, resetsAt: 2e9 }).method], [0.6, 'meter']);
+t('DS-1495 AC2 ledger line: cut short by an upstream error, read from the meter too', meterLine([0.1, { error: 502 }], { monthly: 10, resetsAt: 2e9 }).allowance, 0.1);
+t('DS-1495 ledger line: an error retried past counts the numbers, the meter unread', (({ allowance, errors, method }) => [allowance, errors, method])(meterLine([{ error: 529 }, 0.1], { why: 'never read' })), [0.1, 1, undefined]);
+t('DS-1495 AC3 ledger line: the meter unreadable leaves it unknown, naming settle', /meter cannot be read after it \(OpenCode answered HTTP 500\): settle it with node bench-quota\.mjs settle w <usd>$/.test(meterLine([null], { why: 'OpenCode answered HTTP 500' }).why ?? ''), true);
+const meterLedger = join(dir, 'ledger-meter.jsonl');
+record(meterLine([null], { monthly: 11, resetsAt: 2e9 }), meterLedger);
+record({ ...meterLine([0.1, null], { why: 'never read' }), id: 'w2' }, meterLedger);
+t('DS-1495 AC4 the next start on the model goes ahead where the windows have room', endpointStartWhy(EP, { providers, results, ledger: meterLedger, settings }), null);
 t('ledger line: a line still open carries when its spend was read', ledgerLine({ id: 'x' }, [0.1], { seen: 0 }), { id: 'x', seen: '1970-01-01T00:00:00.000Z', allowance: 0.1, responses: 1 });
 // AC4: a worker running longer than a window still has its spend counted in it, from when it was read.
 const H = 3_600_000;
@@ -187,6 +205,34 @@ t('DS-1277 AC8 and the worker does not start, a resume included', await start({ 
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
+
+// DS-1452: the repo's config §3 opencode-go row decides which OpenCode Go models a start may send its
+// content to, a worker's, a review's (codex-exec.mjs runs it as `run`) and spawn-worker.sh's `deny`.
+const { parseConfigFile } = await import('../desk/bin/desk-env.mjs');
+const configOf = (name, cell) => { const f = join(dir, `${name}.md`); writeFileSync(f, cell == null ? '# no §3\n' : goConfig(cell)); return parseConfigFile(f); };
+const unsetRow = configOf('unset', null);
+const noRow = configOf('no', '`no`');
+const otherOnly = configOf('other-only', '`other us zero-retention`');
+const NONE_NAMED = 'config §3 opencode-go names no OpenCode Go model, so no repo content may be sent to OpenCode Go';
+t('DS-1452 AC1 the row unset refuses a worker start, naming the row', endpointStartWhy(EP, { ...opts, settings, config: unsetRow }), NONE_NAMED);
+t('DS-1452 AC1 the row `no` refuses it too', endpointStartWhy(EP, { ...opts, settings, config: noRow }), NONE_NAMED);
+t('DS-1452 AC1 with no repo config at all, it is refused', /^config §3 opencode-go \(no config at .*\) names no OpenCode Go model/.test(endpointStartWhy(EP, { ...opts, settings, config: parseConfigFile(join(dir, 'missing.md')) }) ?? ''), true);
+t('DS-1452 AC1 the row does not refuse a model on another provider', endpointStartWhy('zai/glm-5', { ...opts, settings, config: noRow }) === NONE_NAMED, false);
+t('DS-1452 AC2 a model the row names, in eu and zero-retention, starts', endpointStartWhy(EP, { ...opts, settings, config: configOf('kimi', '`kimi-k3.1-pro eu zero-retention`') }), null);
+t('DS-1452 AC3 a model the row does not name is refused, naming the model and the row', endpointStartWhy(EP, { ...opts, settings, config: otherOnly }),
+  'config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it');
+t('DS-1452 AC4 a span the row refuses refuses the start, naming the span', /^config §3 opencode-go span `kimi-k3.1-pro asia zero-retention` has region `asia`/.test(endpointStartWhy(EP, { ...opts, settings, config: configOf('asia', '`kimi-k3.1-pro asia zero-retention`') }) ?? ''), true);
+const ledgerAt = readFileSync(ledger, 'utf8');
+const ranAt = readFileSync(claudeLog, 'utf8');
+t('DS-1452 AC1 a worker start under an unset row is refused before claude runs or a ledger line is written',
+  [await start({ session: 's7', configDir: join(dir, 'endpoint', 'DS-9', 's7'), config: unsetRow }), readFileSync(claudeLog, 'utf8') === ranAt, readFileSync(ledger, 'utf8') === ledgerAt], [1, true, true]);
+t('DS-1452 AC3 a worker start on a model the row does not name is refused the same way',
+  [await start({ session: 's8', configDir: join(dir, 'endpoint', 'DS-9', 's8'), config: otherOnly }), readFileSync(claudeLog, 'utf8') === ranAt, readFileSync(ledger, 'utf8') === ledgerAt], [1, true, true]);
+const { spawnSync } = await import('node:child_process');
+const denyRun = (cfg) => spawnSync(process.execPath, [new URL('../desk/bin/worker-endpoint.mjs', import.meta.url).pathname, 'deny', settingsFile, EP], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(dir, `${cfg}.md`) } });
+const denied = denyRun('other-only');
+t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
+  [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
 
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });

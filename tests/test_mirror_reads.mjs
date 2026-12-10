@@ -52,7 +52,7 @@ function fixture(n, { head = `h${n}`, draft = false, merge = 'CLEAN', review = n
     commits: { nodes: [{ commit: { oid: head, committedDate: iso(NOW - 3600000), statusCheckRollup: { state: 'SUCCESS', contexts: { totalCount: cs.length, pageInfo: { hasNextPage: false }, nodes: cs.map((c) => c.node) } } } }] } };
   const live = { number: n, title: `PR ${n}`, headRefOid: head, headRefName: `b${n}`, baseRefName: 'main', isDraft: draft, mergeStateStatus: merge, reviewDecision: review ?? '',
     autoMergeRequest: null, statusCheckRollup: cs.map((c) => c.live) };
-  return { node, live, threads: { data: { repository: { pullRequest: { headRefOid: head, reviewDecision: review, reviews: { nodes: reviews }, reviewThreads: { nodes: threads } } } } } };
+  return { node, live, threads: { data: { repository: { pullRequest: { headRefOid: head, reviewDecision: review, author: { login: 'octo' }, reviews: { nodes: reviews }, reviewThreads: { nodes: threads } } } } } };
 }
 // A mirror root with a daemon running (this process) whose last cycle was `beat` ms ago, the repo
 // reconciled and confirmed whole `synced` ms ago, and each PR stored as `prs` gives them:
@@ -146,12 +146,16 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
     latest: { nodes: [{ author: { login: 'someone' }, body: 'a reply', createdAt: iso(NOW - 3600000) }] } });
   const clean = 'p0=0 p1=0';
   const reviews = [review('R1', 'h6', '<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=h6 p0=0 p1=1 -->'),
-    review('R2', 'h7', '<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=h7 p0=0 p1=0 -->')];
+    review('R2', 'h7', '<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=h7 p0=0 p1=0 -->'),
+    // After that clean verdict: the PR author's own review, never late, and another reviewer's, which is.
+    { ...review('R3', 'h7', 'answered above'), author: { login: 'octo' }, submittedAt: iso(NOW - 1800000) },
+    { ...review('R4', 'h7', 'P1: a late finding at a.js:3'), author: { login: 'codex' }, submittedAt: iso(NOW - 1800000) }];
   const f = fixture(7, { review: 'APPROVED', reviews, threads: [thread('T1', 'R1'), thread('T2', 'R2'), thread('T3', 'R1', true)] });
   const root2 = mirror('threads', { 7: { node: f.node, fetchedAgo: 30000 } });
   const m = RD.threadsRead('acme/widgets', 7, { root: root2, now: NOW, mode: ON });
   t('AC6 the threads read from the mirror settle and hold exactly the threads the live read does',
     readThreads(m.payload, { handle: 'tester', clean }), readThreads(f.threads, { handle: 'tester', clean }));
+  t('AC6 a review after the clean verdict is late from the mirror too, the PR author\'s own never', readThreads(m.payload, { handle: 'tester', clean }).late.map((p) => p.id), ['R4']);
   t('AC6 and give the same review verdict at the head', readVerdict(m.payload, { handle: 'tester', clean }), readVerdict(f.threads, { handle: 'tester', clean }));
 }
 

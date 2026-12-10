@@ -5,9 +5,9 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, PLAN_JOB, shardFindings, suiteIssue } from './ci_main_red.mjs';
+import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, nightlyTarget, testedOf, TESTS_JOB, PLAN_JOB, shardFindings, suiteIssue, fixtureIssue, stampKey, FIXTURE_ISSUE } from './ci_main_red.mjs';
 import { scratch } from './scratch.mjs';
-import { parseWorkflow, mapping, keyOf, unquote } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, keyOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -112,9 +112,30 @@ t('DS-1308 AC1 a dispatch tests the head it ran on', nightlyDue([sched('success'
 t('DS-1308 AC1 no run yet: due', nightlyDue([], HEAD), true);
 t('DS-1308 AC1 no head given: due', nightlyDue([sched('success', 1, HEAD)], ''), true);
 
+// DS-1494 AC2: a scheduled run tests the newest main commit whose tests run passed, and its shards say which.
+const P1 = '1111111111111111111111111111111111111111';
+t('DS-1494 AC2 the target is the newest commit whose tests run passed', nightlyTarget([{ conclusion: 'cancelled', headSha: 'c0' }, { conclusion: 'success', headSha: P1 }, { conclusion: 'success', headSha: 'old' }], HEAD), P1);
+t('DS-1494 AC2 none passed: main\'s head', nightlyTarget([{ conclusion: 'failure', headSha: 'f0' }], HEAD), HEAD);
+t('DS-1494 AC2 a run that failed after its tests job passed counts', nightlyTarget([{ conclusion: 'failure', headSha: 'f1' }, { conclusion: 'success', headSha: 'old' }], HEAD, () => [{ name: TESTS_JOB, conclusion: 'success' }, { name: 'record main', conclusion: 'failure' }]), 'f1');
+t('DS-1494 AC2 a run whose tests job failed does not', nightlyTarget([{ conclusion: 'failure', headSha: 'f1' }, { conclusion: 'success', headSha: 'old' }], HEAD, () => [{ name: TESTS_JOB, conclusion: 'failure' }]), 'old');
+t('DS-1494 AC2 the tested commit is read from the shard job\'s name', testedOf({ headSha: HEAD }, [{ name: PLAN_JOB }, { name: `macOS shard 1/4 on ${P1}` }]), P1);
+t('DS-1494 AC2 a run from before names none: its head', testedOf({ headSha: HEAD }, [{ name: PLAN_JOB }, { name: 'macOS shard 1/4' }]), HEAD);
+t('DS-1494 AC2 the pick a run on a newer head tested: not due', nightlyDue([{ ...sched('success', 6, HEAD), tested: P1 }], P1), false);
+t('DS-1494 AC2 a new pick: due', nightlyDue([{ ...sched('success', 6, HEAD), tested: P1 }], HEAD), true);
+
 // The schedule's slots in a day: at most 4, about 6 h apart.
 const WF = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'nightly-macos.yml'), 'utf8'));
 const triggers = mapping(WF.on.block);
+{
+  // Plan and shards run the plan's pick: the plan checks it out before planning, each shard checks it
+  // out and names it, and the plan exports it.
+  const job = (id) => WF.jobs.find((j) => j.id === id);
+  const refs = (id) => jobSteps(job(id)).filter((st) => st.uses?.value.startsWith('actions/checkout')).map((st) => unquote(mapping(st.with?.block ?? []).ref?.value ?? ''));
+  const names = jobSteps(job('plan')).map((st) => unquote(st.name?.value ?? st.uses?.value ?? ''));
+  t('DS-1494 AC2 the plan exports the pick', unquote(mapping(job('plan').keys.outputs.block).sha?.value ?? ''), '${{ steps.target.outputs.sha }}');
+  t('DS-1494 AC2 the plan plans the pick\'s tree', [refs('plan').at(-1), names.indexOf('Pick the commit') < names.lastIndexOf('actions/checkout@v4'), names.lastIndexOf('actions/checkout@v4') < names.indexOf('Plan the shards')].join(), '${{ steps.target.outputs.sha }},true,true');
+  t('DS-1494 AC2 each shard checks out the pick and names it', `${refs('shard').join()} | ${unquote(job('shard').keys.name.value)}`, '${{ needs.plan.outputs.sha }} | macOS shard ${{ matrix.shard }}/${{ matrix.of }} on ${{ needs.plan.outputs.sha }}');
+}
 const crons = (triggers.schedule?.block ?? []).map(keyOf).filter((kv) => kv?.key === 'cron').map((kv) => unquote(kv.value).split(/\s+/));
 const hoursOf = (f) => (f.startsWith('*/') ? Array.from({ length: Math.ceil(24 / Number(f.slice(2))) }, (_, i) => i * Number(f.slice(2))) : f.split(',').map(Number));
 const slots = crons.flatMap(([min, hr, dom, mon, dow]) => (dom === '*' && mon === '*' && dow === '*' ? hoursOf(hr).map((h) => h * 60 + Number(min)) : [NaN])).sort((a, b) => a - b);
@@ -131,6 +152,8 @@ t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${W
   t('DS-1361 AC1 a completed run starts the alarm only on main', `${run.workflows?.value} ${run.types?.value} ${run.branches?.value}`, '[tests, macOS] [completed] [main]');
   t('DS-1361 AC4 the daily schedule still runs it', `${Object.keys(on).join()} ${(on.schedule?.block ?? []).map(keyOf).map((kv) => kv && unquote(kv.value)).join()}`, "workflow_run,schedule 47 6 * * *");
   const cond = red.jobs.find((j) => j.id === 'track')?.keys.if?.block.map((l) => l.text).join(' ') ?? '';
+  const fstep = (jobSteps(red.jobs.find((j) => j.id === 'track')).find((x) => String(x.run?.value ?? '').includes('fixture-dates'))) ?? {};
+  t('DS-1519 AC3 the daily run opens or extends the fixture-expiry issue, whether or not the alarm step reached GitHub', `${fstep.run?.value} | ${fstep.if?.value}`, "node tests/ci_main_red.mjs fixture-dates | ${{ !cancelled() && github.event_name == 'schedule' }}");
   t('DS-1361 AC2 AC3 the job still keeps only main\'s own push, schedule and dispatch runs', ['github.event_name == \'schedule\'', 'head_branch == \'main\'', 'head_repository.full_name == github.repository', 'event == \'push\'', 'event == \'schedule\'', 'event == \'workflow_dispatch\''].every((s) => cond.includes(s)), true);
 }
 
@@ -143,6 +166,14 @@ t('DS-927 AC8 a slow suite with no open ci-slow issue: create', slowIssue.action
 t('DS-927 AC8 naming the suite, its CPU seconds and its budget', slowIssue.body, '**tests** on main at abcdef0: https://x/runs/9\n\nSuites over their CPU budget:\n- test_a.mjs: 41.250 CPU seconds, budget 30\n');
 t('DS-927 AC9 a flaked suite with an open ci-flaky issue: comment, naming it', [suiteIssue('flaked', ['test_b.sh'], 12, runRef).action, /\n- test_b\.sh\n$/.test(suiteIssue('flaked', ['test_b.sh'], 12, runRef).body)].join(), 'comment,true');
 t('DS-927 AC8 AC9 nothing slow or flaked: no issue', suiteIssue('slow', [], null, runRef), null);
+
+// DS-1519 AC3: the fixture-expiry issue, from what fixture_dates.mjs expiring names.
+const st = (line, ts) => ({ file: 'tests/test_a.mjs', line, ts, what: `comes on ${ts.slice(0, 10)}; its line says why no block reads it on the real clock` });
+const fx = fixtureIssue([st(3, '2020-01-20T00:00:00Z')], null);
+t('DS-1519 AC3 a timestamp going off within 30 days with no issue open: open one naming its file, line and day', [fx.action, fx.body.includes('- `tests/test_a.mjs:3 2020-01-20T00:00:00Z` comes on 2020-01-20')].join(), 'create,true');
+const ext = fixtureIssue([st(3, '2020-01-20T00:00:00Z'), st(9, '2020-01-25T00:00:00Z')], 7, fx.body);
+t('DS-1519 AC3 with one open, extend it with a comment naming only those it does not name yet', [ext.action, ext.body.includes(stampKey(st(9, '2020-01-25T00:00:00Z'))), ext.body.includes('test_a.mjs:3 ')].join(), 'comment,true,false');
+t('DS-1519 AC3 and nothing when it names each already, or none goes off', [fixtureIssue([st(3, '2020-01-20T00:00:00Z')], 7, fx.body), fixtureIssue([], null)].join(), ',');
 
 // End to end with a fake gh: `run list`/`run view`/`issue list` answer from files, everything is logged.
 const T = scratch('desk-ci-red-');
@@ -165,7 +196,7 @@ case "$1 $2" in
 esac
 case "$1 $2" in "api repos/{owner}/{repo}/issues/"*"/comments"*) if [ -f "${T}/comments.txt" ]; then cat "${T}/comments.txt"; fi ;; esac
 case "$1 $2" in "api repos/{owner}/{repo}/issues?labels="*)
-  case "$2" in *ci-slow*) l=ci-slow; f=issues-slow.json ;; *ci-flaky*) l=ci-flaky; f=issues-flaky.json ;; *) l=ci-main-red; f=issues.json ;; esac
+  case "$2" in *fixture-expiry*) l=fixture-expiry; f=issues-fixture.json ;; *ci-slow*) l=ci-slow; f=issues-slow.json ;; *ci-flaky*) l=ci-flaky; f=issues-flaky.json ;; *) l=ci-main-red; f=issues.json ;; esac
   if [ -f "${T}/created-$l.json" ]; then cat "${T}/created-$l.json"; else cat "${T}/$f"; fi ;;
 esac
 exit 0
@@ -176,7 +207,7 @@ exit 0
   // REST (`gh api …/issues`) sees an issue the moment `issue create` makes it; `issue list` answers from
   // search, which lags, so here it never sees one. Each call starts from the issues files alone unless
   // `keep` carries the issues the previous call created.
-  const forget = () => { for (const l of ['ci-main-red', 'ci-slow', 'ci-flaky']) rmSync(join(T, `created-${l}.json`), { force: true }); };
+  const forget = () => { for (const l of ['ci-main-red', 'ci-slow', 'ci-flaky', 'fixture-expiry']) rmSync(join(T, `created-${l}.json`), { force: true }); };
   const cli = (args, env = {}, keep = false) => {
     if (!keep) forget();
     writeFileSync(LOG, '');
@@ -285,6 +316,13 @@ exit 0
   t('DS-1308 AC2 nightly-due: main is the commit last tested, skip', cli(['nightly-due', '--head', 'ddddddd', '--github-output']).out.trim(), 'due=false');
   t('nightly-due: writes the output', readFileSync(join(T, 'out'), 'utf8'), 'due=false\n');
   t('DS-1308 AC1 nightly-due: main moved, run it', cli(['nightly-due', '--head', 'eeeeeee']).out.trim(), 'due=true');
+  // runs-tests.yml.json: the newest completed tests push run, then one that passed.
+  const testsRuns = readFileSync(join(T, 'runs-tests.yml.json'), 'utf8');
+  put('runs-tests.yml.json', [{ databaseId: 41, conclusion: 'cancelled', event: 'push', url: 'u41', headSha: 'eeeeeee', createdAt: live(1) }, { databaseId: 40, conclusion: 'success', event: 'push', url: 'u40', headSha: 'ddddddd', createdAt: live(2) }]);
+  const tgt = cli(['nightly-target', '--head', 'fffffff', '--github-output']);
+  t('DS-1494 AC2 nightly-target: the newest commit whose tests push run passed', `${tgt.out.trim()} ${readFileSync(join(T, 'out'), 'utf8').trim().split('\n').pop()}`, 'sha=ddddddd sha=ddddddd');
+  t('DS-1494 AC2 nightly-target: reads main\'s completed tests push runs', tgt.gh.some((l) => l.startsWith('run list --workflow tests.yml --branch main --status completed --event push')), true);
+  writeFileSync(join(T, 'runs-tests.yml.json'), testsRuns);
   // Newest first: a run replaced before its shards started, then a red run whose shards ran, on main's head.
   put('runs-nightly-macos.yml.json', [
     { databaseId: 13, conclusion: 'cancelled', event: 'schedule', url: 'u13', headSha: 'eeeeeee', createdAt: live(1) },
@@ -373,6 +411,24 @@ exit 0
   writeFileSync(join(RES, 'shard-1.txt'), 'rc=0\nfailed=\nflaked=\nslow=\n');
   writeFileSync(join(RES, 'bash32-1.txt'), 'rc=0\nfailed=\nflaked=\nslow=\n');
   t('DS-927 AC8 AC9 a run with nothing slow or flaked touches no issue', cli(['suites', RES]).gh.filter((l) => /^(issue|label)/.test(l)).length, 0);
+
+  // DS-1519 AC3 fixture-dates: a tree with one reasoned timestamp 10 days out, read at a fixed clock.
+  const FT = join(T, 'tree'); mkdirSync(join(FT, 'tests'), { recursive: true });
+  writeFileSync(join(FT, 'tests', 'test_a.mjs'), "const now = Date.now();\nconst AT = '2020-01-11T00:00:00Z'; // fixture-date-ok: a label\n");
+  const fenv = { FIXTURE_DATES_ROOT: FT, FIXTURE_DATES_NOW: '2020-01-01T00:00:00Z' };
+  put('issues-fixture.json', []);
+  const f1 = cli(['fixture-dates'], fenv);
+  t('DS-1519 AC3 fixture-dates opens a fixture-expiry issue naming it, assigned to the owner', [/^issue create --label fixture-expiry --title fixture timestamps going off within 30 days --body [^]*?- `tests\/test_a\.mjs:2 2020-01-11T00:00:00Z` comes on 2020-01-11/m.test(f1.gh.join('\n')), f1.gh.includes('issue edit 42 --add-assignee owner1')].join(), 'true,true');
+  put('issues-fixture.json', [{ number: 15, body: '' }]);
+  writeFileSync(join(T, 'comments.txt'), 'earlier comment naming nothing\n');
+  const f2 = cli(['fixture-dates'], fenv);
+  t('DS-1519 AC3 with one open that does not name it, fixture-dates extends it with a comment', /^issue comment 15 --body [^]*?test_a\.mjs:2 2020-01-11/m.test(f2.gh.join('\n')), true);
+  writeFileSync(join(T, 'comments.txt'), `${stampKey({ file: 'tests/test_a.mjs', line: 2, ts: '2020-01-11T00:00:00Z' })}\n`);
+  const f3 = cli(['fixture-dates'], fenv);
+  t('DS-1519 AC3 one that names it already is left alone', [f3.gh.some((l) => /^issue (create|comment)/.test(l)), /#15 names each already/.test(f3.out)].join(), 'false,true');
+  const f4 = cli(['fixture-dates'], { ...fenv, FIXTURE_DATES_NOW: '2019-11-01T00:00:00Z' });
+  t('DS-1519 AC3 nothing within 30 days touches no issue', f4.gh.filter((l) => /^(issue|label|api)/.test(l)).length, 0);
+  rmSync(join(T, 'comments.txt'), { force: true });
 } finally { rmSync(T, { recursive: true, force: true }); }
 
 console.log(fails ? `${fails} FAILED` : 'all ok');

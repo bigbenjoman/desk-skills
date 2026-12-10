@@ -45,7 +45,7 @@ const snap = (tk, log, { sessions = [], read = true, upload = true } = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what the pass reads when nothing is there.
 const READS = {
-  'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
+  'open-pr': '', 'open-pr-naming': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
   'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null, 'ask-gate': null,
   'refuse-lease': false, lifted: false, outage: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
   'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
@@ -120,6 +120,28 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-193 AC1 a finished worker with no screenshot records none', j(sets(as)), j([`log_bytes=${logOf('D', DONE, [said(DONE), RESULT]).size}`, 'idle_passes=0', 'images_uploaded=none']));
   const parkedLinks = advance(snap(ticket('D'), logOf('D', DONE, [said(DONE), RESULT])), { 'settle-links': [{ why: 'no grant', link: null }] });
   t('links a DONE worker asked for that were not made go to park-links', j(parkedLinks.at(-1)), j({ type: 'park-links', key: 'D', needs: [{ why: 'no grant', link: null }], pr: '12' }));
+}
+// DS-1468 AC2: a DONE that names no PR, or names it pr=#n, is still recorded on its PR.
+{
+  const bare = 'AUTOPILOT_DONE: jira=Done';
+  const onBranch = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': (a) => (a.branch === 'fix/D' ? '34' : '') });
+  t('DS-1468 AC2 a DONE naming no PR is recorded on the PR its branch has open', onBranch.find((a) => a.type === 'done')?.pr, '34');
+  const none = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '' });
+  t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', none.find((a) => a.type === 'done')?.pr, null);
+  const naming = (key, prs, owner = { pr: '36', branch: 'claude/other-head', author: 'me' }) => advance({ ...snap(ticket(key), logOf(key, bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '', 'open-pr-naming': (a) => (a.key === key ? prs : []), 'pr-owner': owner });
+  const byName = (owner) => naming('D-1', [{ number: 36, title: 'fix(D-1): the thing', headRefName: 'claude/other-head' }], owner);
+  t('DS-1468 AC2 the only open PR naming D, titled fix(E-1): follows D, is not recorded as D\'s', naming('D', [{ number: 37, title: 'fix(E-1): follows D', headRefName: 'claude/e-head' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 the only open PR naming D-1, titled fix(D-9): follows D-1, is not recorded as D-1\'s', naming('D-1', [{ number: 37, title: 'fix(D-9): follows D-1', headRefName: 'claude/d9-head' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 a PR merely mentioning the key does not stop the one naming it first being recorded', naming('D-1', [{ number: 37, title: 'fix(D-9): follows D-1', headRefName: 'claude/d9-head' }, { number: 36, title: 'fix(D-1): the thing', headRefName: 'claude/other-head' }]).find((a) => a.type === 'done')?.pr, '36');
+  t('DS-1468 AC2 two PRs naming the key first record neither', naming('D-1', [{ number: 36, title: 'fix(D-1): a', headRefName: 'x' }, { number: 38, title: 'fix(D-1): b', headRefName: 'y' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 with none on its branch it is recorded on the one open PR naming its key, on whatever head desk opened it', byName({ pr: '36', branch: 'claude/other-head', author: 'me' }).find((a) => a.type === 'done')?.pr, '36');
+  const notMine = byName({ pr: '36', branch: 'claude/other-head', author: 'alice' });
+  t('DS-1468 AC2 one naming its key that another account opened is not recorded, nor parked on', j([notMine.find((a) => a.type === 'done')?.pr, types(notMine).includes('park')]), j([null, false]));
+  t('DS-1468 AC2 one naming its key whose opener could not be read is not recorded', byName(null).find((a) => a.type === 'done')?.pr, null);
+  const theirs = advance({ ...snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '35', 'pr-owner': { pr: '35', branch: 'fix/D', author: 'alice' } });
+  t('DS-1468 AC2 another account\'s PR open on its branch is not recorded, nor parked on', j([theirs.find((a) => a.type === 'done')?.pr, types(theirs).includes('park')]), j([null, false]));
+  const hashed = 'AUTOPILOT_DONE: pr=#56 jira=Done';
+  t('DS-1468 AC2 a DONE naming pr=#n is recorded on #n', advance(snap(ticket('D'), logOf('D', hashed, [said(hashed), RESULT]))).find((a) => a.type === 'done')?.pr, '56');
 }
 
 // issue-1549: a follow_on= that is not the JSON array is repaired where it lists names, and recorded on

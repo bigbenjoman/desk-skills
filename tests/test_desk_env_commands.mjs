@@ -31,7 +31,7 @@ function parity(text, list) {
   ];
 }
 
-t('the switch handles every listed subcommand (50)', DESK_ENV_COMMANDS.length, 50);
+t('the switch handles every listed subcommand (53)', DESK_ENV_COMMANDS.length, 53);
 t('the switch equals DESK_ENV_COMMANDS', parity(source, DESK_ENV_COMMANDS), []);
 const added = source.replace("    case 'uuid':", "    case 'frob':\n      break;\n    case 'uuid':");
 t('a subcommand the list lacks fails, named', parity(added, DESK_ENV_COMMANDS), ['desk-env-cli.mjs handles "frob", which DESK_ENV_COMMANDS lacks']);

@@ -202,6 +202,8 @@ const BENCH_RULES = Object.freeze({
     'on keeps 15% of each GitHub rate-limit bucket for writes and your own sessions: below it the mirror reads each repo at most every 5 minutes and defers display-only refreshes; off when unset, so the mirror reads as usual'),
   'github-mirror-reads': onOffRule('github-mirror-reads',
     'on has the gate, the pass and the merge driver read PRs from the GitHub mirror (mirror/reads.mjs), and live only while the mirror is down; off when unset, so every PR read is live'),
+  'github-mirror-repo-points': { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of GraphQL points an hour, 1 or more',
+    why: 'GraphQL points an hour the GitHub mirror may spend on one repo before it snapshots that repo at most every 10 minutes; a quarter of the hourly limit of the bucket the repo reads from (1,350 of an App installation\'s 5,400) when unset' },
   'github-budget-hold': onOffRule('github-budget-hold',
     'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
@@ -224,13 +226,13 @@ const BENCH_RULES = Object.freeze({
   // The person-in-use rows (person-use.mjs): each unset reads as its default, worked out from the
   // profile's memory-gb and cpu-cores.
   'person-use': onOffRule('person-use',
-    'on drops the local cap to person-use-floor while the person uses this computer, and sends cloud-able tickets only to the cloud; off when unset'),
+    'on lowers the local cap by the workers the person\'s measured use leaves no room for, never under person-use-floor, while the person uses this computer, and sends cloud-able tickets only to the cloud; off when unset'),
   'person-idle-min': { ok: (n) => n > 0, want: 'a number of minutes over 0', why: 'minutes since the last keyboard or mouse input that still read as the person using this computer; 5 when unset' },
   'person-baseline-gb': { ok: (n) => n >= 0, want: 'a number of GB', why: 'GB that processes other than desk workers hold with nobody using this computer' },
   'person-baseline-cpu': { ok: (n) => n >= 0, want: 'a number of CPU cores', why: 'CPU cores that processes other than desk workers keep busy with nobody using this computer' },
   'person-use-gb': { ok: (n) => n > 0, want: 'a number of GB over 0', why: 'GB over person-baseline-gb that reads as the person using this computer' },
   'person-use-cpu': { ok: (n) => n > 0, want: 'a number of CPU cores over 0', why: 'CPU cores over person-baseline-cpu that read as the person using this computer' },
-  'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the local cap while the person uses this computer, for local-only tickets' },
+  'person-use-floor': { ok: (n) => Number.isInteger(n) && n >= 0, want: 'a whole number of local workers', why: 'the least local cap while the person uses this computer, for local-only tickets; half the autopilot-concurrency cap, at least 1, when unset' },
   'person-use-calm-min': { ok: (n) => n >= 0, want: 'a number of minutes', why: 'minutes the person\'s use must stay under the threshold before the local cap comes back' },
   'person-use-max-h': { ok: (n) => n > 0, want: 'a number of hours over 0', why: 'hours the mode may hold the local cap at the floor before the cap comes back anyway and /desk-needs-you names the hold; 2 when unset' },
   // The worker-cap rows (worker-cap.mjs): each unset reads as its default, worked out from the profile.

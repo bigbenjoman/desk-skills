@@ -16,14 +16,21 @@
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
 //                                    snapshot_cost, snapshot_calls, running, synced_at, page,
 //                                    page_successes, snapshot_failures, snapshot_failed_since,
-//                                    snapshot_error, backoff_ms, backoff_until }: list_pending while a
-//                                  changed list has not been snapshotted; `page` the snapshot's page size
+//                                    snapshot_error, backoff_ms, backoff_until, cadence, cadence_ms,
+//                                    spent, over_budget }: list_pending while a
+//                                  changed list has not been snapshotted; `cadence` why the snapshot is
+//                                  due as often as it is, every cadence_ms ('checks running', 'idle', 'no
+//                                  open PRs' or 'over budget'); `spent` [[at, points]] the GraphQL points
+//                                  spent on the repo in the last hour, and over_budget { since, spent,
+//                                  budget } while that is over its budget (mirror.mjs repoBudget); `page` the snapshot's page size
 //                                  where a 5xx or a timeout cut it (mirror.mjs MIN_PAGE), and
 //                                  page_successes the snapshots in a row it has answered since (mirror.mjs
 //                                  PAGE_GROW_AFTER); the snapshot_failures and
 //                                  backoff_* fields while its snapshot is failing (snapshotBackoffMs),
 //                                  gone on the first success
-//   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
+//   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint, full_at } } }:
+//                                  full_at when the PR's checks, reviews and threads were last read
+//                                  rather than kept from the copy before (mirror.mjs FULL_EVERY_MS)
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
 //   <root>/<slug>/seq              the repo's sequence number, bumped on every change to its PRs
@@ -41,9 +48,11 @@ import * as E from '../desk-env.mjs';
 import { alive, withDirLock, writeJsonAtomic, writeTextAtomic } from '../dir-lock.mjs';
 
 // The daemon's cadence: a cycle a minute; a repo's snapshot every cycle while any of its PRs has a
-// check running, else every SNAPSHOT_IDLE_MS or when its open-PR list changes.
+// check running, else every SNAPSHOT_IDLE_MS (SNAPSHOT_EMPTY_MS with no open PR) or when its open-PR list
+// changes.
 export const CYCLE_MS = 60 * 1000;
 export const SNAPSHOT_IDLE_MS = 5 * 60 * 1000;
+export const SNAPSHOT_EMPTY_MS = 30 * 60 * 1000;
 // A stored PR older than this, or one the daemon has not reconciled since it started, reads as stale.
 export const STALE_MS = 3 * CYCLE_MS;
 // After a repo's snapshot fails n times in a row, the next is not tried for 2^n minutes, up to 30.
@@ -266,9 +275,10 @@ export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(
 
 // The mirror's status from disk alone, so it answers at once whether or not a daemon runs: { running,
 // mode ('on', 'off' or 'not running'), heartbeat_at (its last cycle), pid, started_at, why, repos:
-// [{ slug, repo, synced_at, snapshot_at, list_at, seq, requests, snapshot_failing }] }. `synced_at` is
-// when the repo's copy was last confirmed whole: a snapshot, or an unchanged list with no check running.
-// `snapshot_failing` is snapshotFailing's { error, failures, since, next_try_at }, or null.
+// [{ slug, repo, synced_at, snapshot_at, list_at, seq, requests, snapshot_failing, cadence, cadence_ms,
+// over_budget }] }. `synced_at` is when the repo's copy was last confirmed whole: a snapshot, or an
+// unchanged list with no check running. `snapshot_failing` is snapshotFailing's { error, failures, since,
+// next_try_at }, or null; `cadence`, `cadence_ms` and `over_budget` repo.json's, null where it has none.
 export function status({ root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const m = readMirror(root), running = daemonRunning(m, { now, live });
   const asked = readRequests(root);
@@ -277,6 +287,7 @@ export function status({ root = mirrorRoot(), now = Date.now(), live = alive } =
   const repos = dirs.map((slug) => [slug, readRepo(slug, root)]).filter(([, r]) => r).map(([slug, r]) => ({
     slug, repo: r.repo ?? null, synced_at: r.synced_at ?? r.snapshot_at ?? null, snapshot_at: r.snapshot_at ?? null, list_at: r.list_at ?? null,
     seq: readSeq(slug, root), requests: asked.filter((q) => q.slug === slug).length, snapshot_failing: snapshotFailing(r, now),
+    cadence: r.cadence ?? null, cadence_ms: r.cadence_ms ?? null, over_budget: r.over_budget ?? null,
   }));
   const why = running ? null : m ? `no mirror daemon is running; its last heartbeat was ${m.cycle_at}` : 'no mirror daemon has run on this computer';
   return { running, mode: running ? (m.on === false ? 'off' : 'on') : 'not running', heartbeat_at: m?.cycle_at ?? null, pid: m?.pid ?? null, started_at: m?.started_at ?? null, why, repos };

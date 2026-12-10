@@ -6,6 +6,9 @@
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
 count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
 
+Press `?` on any screen for every action desk-q takes and its key, grouped by what it acts on: a
+ticket, a repo, this computer or a setting. `?` or `esc` closes the list.
+
 On a Queue or a ticket's screen, `n` answers the selected needs-you item without leaving desk-q. It
 shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
 type the answer, and `tab` switches between that line and the options. Your choice is recorded by
@@ -19,7 +22,7 @@ the same `needs-you.mjs record` the skill uses, logged as yours.
 | **Epics** | Each epic and the state of its children |
 | **Costs** | This month's charges per repo and supplier (GitHub, Vercel, AWS…) |
 | **Usage** | Every Claude and Codex login on the computer, its plan and how much is used |
-| **What's new** | The behaviour settings shipped since you last looked, what each does, and whether it is on here; `o` turns one on |
+| **What's new** | The behaviour settings shipped since you last looked, then every setting with its value in each repo and where it comes from; `o` switches the selected one on or off, in your machine profile or, on a repo's row, in that repo's config |
 
 ```bash
 desk-q                          # every batch; arrow keys, Enter, Esc, 1-7 for tabs
@@ -30,7 +33,15 @@ desk-q storefront workers 4     # change the batch's worker count
 desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
+desk-q --profile home           # how long a view takes to build, and its slowest functions
 ```
+
+desk-q opens on the screen it last showed in a terminal of that size, then fills in. The slow answers
+(git, the supervisor's state, the Claude session registry) are read in the background and the screen
+redraws as they arrive, so a key press never waits on them. To make that possible it keeps one file,
+`~/.desk-autopilot/machine/desk-q-start.json`, holding that last screen and the commands each view
+asked. If a screen is slow, `desk-q --profile <view>` (`home`, a repo, `<repo> show <KEY>`, or
+`--json home`) builds the view and lists the functions it spent the most time in.
 
 ## More screens
 

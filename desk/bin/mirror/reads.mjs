@@ -156,9 +156,11 @@ export function viewOf(p) {
 // The `gh pr view --json` fields a mirror copy holds.
 export const VIEW_FIELDS = Object.freeze(Object.keys(viewOf({})));
 
-// A stored PR as review-threads.mjs THREADS_QUERY answers it.
+// A stored PR as review-threads.mjs THREADS_QUERY answers it, but for the PR's conversation comments,
+// which the mirror does not hold: readThreads' `late` names none of them here. Only the pass reads `late`
+// (pass/fix-tries.mjs), from its own live read; the merge driver, which reads this, does not.
 export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
-  headRefOid: p.head_sha ?? '', reviewDecision: p.review_decision ?? null,
+  headRefOid: p.head_sha ?? '', reviewDecision: p.review_decision ?? null, author: login(p.author),
   reviews: { nodes: (p.reviews ?? []).map(reviewNode) },
   reviewThreads: { nodes: (p.threads?.list ?? []).map(threadNode) },
 } } } });

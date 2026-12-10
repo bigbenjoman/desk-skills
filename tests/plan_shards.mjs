@@ -9,13 +9,14 @@
 // slowest lane, which is no more than the even split over every lane plus the longest single suite.
 // A suite with no recorded duration (one added since) is planned at the 75th percentile of the
 // recorded ones. A suite named with --alone gets one of the n shards to itself, numbered after the
-// others: one that cannot share a runner and still finish inside the job's timeout.
+// others: one that cannot share a runner and still finish inside the job's timeout. The macOS lane
+// plans from its own recorded timings (--macos), tests/suite_durations_macos.json.
 //
 // CLI (from anywhere in the repo):
-//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites '<test_a.sh ...>'] [--alone '<test_a.sh ...>'] [--local-gate <sha>] [--json | --github-output]
+//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--macos] [--suites '<test_a.sh ...>'] [--alone '<test_a.sh ...>'] [--local-gate <sha>] [--json | --github-output]
 //     plans the named suites (every suite without --suites) into at most n shards (SHARDS without
 //     --shards) of j lanes each (1 without --jobs), from the durations in <file> where it can be read
-//     (else the committed file, saying so), and prints each shard's suites and predicted minutes;
+//     (else the committed file, the macOS one with --macos, saying so), and prints each shard's suites and predicted minutes;
 //     --github-output appends matrix= to $GITHUB_OUTPUT, one entry per shard: { shard, of, suites,
 //     hook }, where hook is the shard that also runs run.sh's attribution hook self-test.
 //     With --local-gate <head sha> (tests.yml passes it on a pull request only), the suites a
@@ -30,12 +31,13 @@
 //   node tests/plan_shards.mjs --merge <dir> --of <n> --out <file>
 //     merges the durations-<k>.json files run.sh wrote (DESK_SUITE_DURATIONS) for shards 1 to n
 //     in <dir> into <file>, as { seconds, cpu }; writes nothing when a shard has none.
-//   gh run view <run id> --log | node tests/plan_shards.mjs --record
-//     refreshes tests/suite_durations.json from a tests run's log: a suite's seconds are its
+//   gh run view <run id> --log | node tests/plan_shards.mjs --record [--macos]
+//     refreshes tests/suite_durations.json (with --macos, tests/suite_durations_macos.json from a
+//     nightly-macos.yml run) from a run's log: a suite's seconds are its
 //     `took: <s> s` line, or, in a log without one, run from its `== <label>` line to the next line
 //     of that job that starts a suite or ends the run.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { basename, join, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { repoMap } from './scope_sections.mjs';
@@ -44,6 +46,7 @@ import { quantile } from '../desk/bin/quantile.mjs';
 // The number of CI runners the suites are spread over; tests/test_plan_shards.mjs holds it to 6 to 8.
 export const SHARDS = 6;
 export const DURATIONS = join(dirname(fileURLToPath(import.meta.url)), 'suite_durations.json');
+export const MACOS_DURATIONS = join(dirname(fileURLToPath(import.meta.url)), 'suite_durations_macos.json');
 // The artifact a push run on main uploads its suites' durations in, and how many runs back to look.
 export const ARTIFACT = 'suite-durations';
 export const FETCH_RUNS = 10;
@@ -103,7 +106,7 @@ export function chooseDurations(file, committed = DURATIONS) {
       if (seconds && typeof seconds === 'object' && Object.keys(seconds).length) return { seconds, from: `main's ${ARTIFACT} artifact (${Object.keys(seconds).length} suites)` };
     } catch { /* not fetched, or unreadable */ }
   }
-  return { seconds: readDurations(committed), from: `the committed tests/suite_durations.json${file ? `: no ${ARTIFACT} artifact from main could be fetched` : ''}` };
+  return { seconds: readDurations(committed), from: `the committed tests/${basename(committed)}${file ? `: no ${ARTIFACT} artifact from main could be fetched` : ''}` };
 }
 
 // Shards 1 to n's durations files in <dir> -> { seconds, cpu }, or { missing: [k] } when any shard has none.
@@ -238,25 +241,26 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const all = repoMap(root).suites;
+  const committed = args.includes('--macos') ? MACOS_DURATIONS : DURATIONS;
   if (args.includes('--record')) {
     const byLabel = new Map(all.map((s) => [s.label, s.file]));
     const got = durationsFromLog(readFileSync(0, 'utf8'), (l) => byLabel.get(l));
     for (const l of got.unmatched) if (l !== 'attribution hook self-test') console.error(`no suite is labelled: ${l}`);
     const files = new Set(all.map((s) => s.file));
-    const merged = { ...readDurations(), ...got.seconds };
+    const merged = { ...readDurations(committed), ...got.seconds };
     const seconds = Object.fromEntries(Object.keys(merged).filter((k) => files.has(k)).sort().map((k) => [k, merged[k]]));
-    writeFileSync(DURATIONS, `${JSON.stringify({ seconds }, null, 2)}\n`);
-    console.log(`recorded ${Object.keys(got.seconds).length} suite(s); ${Object.keys(seconds).length} in ${DURATIONS}`);
+    writeFileSync(committed, `${JSON.stringify({ seconds }, null, 2)}\n`);
+    console.log(`recorded ${Object.keys(got.seconds).length} suite(s); ${Object.keys(seconds).length} in ${committed}`);
     process.exit(0);
   }
   const n = args.includes('--shards') ? Number(opt('--shards')) : SHARDS;
   const j = args.includes('--jobs') ? Number(opt('--jobs')) : 1;
-  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites \'<suite> ...\'] [--alone \'<suite> ...\'] [--local-gate <sha>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record < log'); process.exit(2); }
+  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--macos] [--suites \'<suite> ...\'] [--alone \'<suite> ...\'] [--local-gate <sha>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record [--macos] < log'); process.exit(2); }
   const names = args.includes('--suites') ? (opt('--suites') ?? '').split(/\s+/).filter(Boolean).map((s) => s.replace(/^.*\//, '')) : all.map((s) => s.file);
   const bad = names.filter((s) => !all.some((x) => x.file === s));
   if (bad.length) { console.error(`not a suite: ${bad.join(' ')}`); process.exit(2); }
   if (!names.length) { console.error('no suites to plan'); process.exit(2); }
-  const d = chooseDurations(args.includes('--durations') ? opt('--durations') : null);
+  const d = chooseDurations(args.includes('--durations') ? opt('--durations') : null, committed);
   let run = names; let local = []; let gateLine = null;
   if (args.includes('--local-gate')) {
     const sha = opt('--local-gate') ?? '';

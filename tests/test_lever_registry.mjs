@@ -1,10 +1,11 @@
 // suite: lever registry (each lever's layer, metrics, trips, code and preconditions in one place)
 // layer: L1
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -14,8 +15,13 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
-t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling wrappers');
-t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
+t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
+t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model rereview-seats review-reuse worker-model');
+const rs = REGISTRY['rereview-seats'];
+t('DS-1438 AC1 rereview-seats is a quality-risk lever of three values on trial, config the baseline', `${rs.layer} ${isValued(rs)} ${rs.values.join(',')} ${rs.baseline} ${rs.trialled}`, 'quality-risk true config,narrow,narrow+small config true');
+t('DS-1438 AC1 it trips on a post-merge revert, an audit P0, and its own step failing', rs.trips.map((x) => x.step ? `${x.id}:${x.step}` : x.id).join(' '), 'post-merge-revert own-step-error:desk-env seats audit-p0');
+t('DS-1438 AC1 it is judged on its shadow sample, as the finder model lever is', `${rs.shadow?.metric} | ${REGISTRY['finder-model'].shadow === rs.shadow} | ${REGISTRY.codex.shadow}`, 'confirmed findings the arm missed in its shadow sample | true | undefined');
+t('DS-1438 a shadow key that is not true fails loading', loadError(without('rereview-seats', (e) => { e.shadow = 'yes'; return e; })), 'lever-registry: lever "rereview-seats" has shadow "yes"; want true, or no shadow key');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
@@ -27,6 +33,12 @@ const ht = REGISTRY['handoff-threshold'];
 t('DS-1037 handoff-threshold is a low-risk lever of four values on trial, config the baseline', `${ht.layer} ${isValued(ht)} ${ht.values.join(',')} ${ht.baseline} ${ht.trialled}`, 'low-risk true config,20,30,45 config true');
 t('DS-1037 it is weighed on dollars per ticket, and covers the handoff hook and handoff.mjs', `${ht.mechanism.metric} | ${ht.code.map((c) => c.path).join(' ')}`, 'dollars per ticket | hooks/desk-handoff.py desk/bin/handoff.mjs');
 t('DS-1037 it needs local workers', `${preconditions('handoff-threshold', { 'worker-location': 'local' }).eligible} ${preconditions('handoff-threshold', { 'worker-location': 'cloud' }).eligible}`, 'true false');
+// DS-1437 AC1: the start-text lever.
+const st = REGISTRY['start-text'];
+t('DS-1437 AC1 start-text is a low-risk lever on trial, valued config and diet, config the baseline', `${st.layer} ${st.trialled} ${isValued(st)} ${st.values.join(',')} ${st.baseline}`, 'low-risk true true config,diet config');
+t('DS-1437 AC1 it is weighed on desk text bytes loaded per start, with a set minimum', `${st.mechanism.metric} | ${st.mechanism.direction} | ${st.mechanism.minimum_set} ${st.mechanism.minimum > 0}`, 'desk text bytes loaded per start | down | true true');
+t('DS-1437 AC1 its trip is the post-merge revert', st.trips.map((x) => x.id).join(' '), 'post-merge-revert');
+t('DS-1437 AC1 its code is the start-text part of spawn-worker.sh', st.code.map((c) => `${c.path}:${c.part}`).join(' '), 'desk/bin/spawn-worker.sh:start text');
 t('AC1 the loaded registry is frozen', Object.isFrozen(REGISTRY) && Object.isFrozen(REGISTRY.preflight) && Object.isFrozen(REGISTRY.preflight.code), true);
 
 // AC2: a name in a repo's levers row that the registry does not declare is refused, by name.
@@ -49,7 +61,7 @@ t('AC3 no mechanism at all', loadError(without('codex', (e) => { delete e.mechan
 t('AC3 no code files', loadError(without('preflight', (e) => { delete e.code; return e; })), 'lever-registry: lever "preflight" is missing "code"');
 t('AC3 an empty code list', loadError(without('effort', (e) => { e.code = []; return e; })), 'lever-registry: lever "effort" is missing "code"');
 t('AC3 a code entry with no path', loadError(without('review-reuse', (e) => { e.code = [{ part: 'x' }]; return e; })), 'lever-registry: lever "review-reuse" is missing "code"');
-t('AC3 an unknown layer is refused', loadError(without('memory', (e) => { e.layer = 'medium'; return e; })), 'lever-registry: lever "memory" has layer "medium"; want low-risk or quality-risk');
+t('AC3 an unknown layer is refused', loadError(without('memory', (e) => { e.layer = 'medium'; return e; })), 'lever-registry: lever "memory" has layer "medium"; want low-risk, quality-risk or factorial');
 t('AC3 every declared code file exists', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => !existsSync(join(ROOT, c.path))).map((c) => c.path).join(', '), '');
 
 // AC4: effort needs the local worker location.
@@ -106,10 +118,17 @@ const min = (name) => `${lever(name).mechanism.metric} ${lever(name).mechanism.d
 t('AC5 preflight', min('preflight'), 'preflight dollars per start down 0.3');
 t('AC5 wrappers', min('wrappers'), 'permission denials per start down 0.25');
 t('AC5 memory', min('memory'), 'start bytes down 0.2');
-t('AC5 the other four name a metric with the minimum not yet set', ['failure-class', 'codex', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
-t('AC5 the three set minimums are marked set', ['preflight', 'wrappers', 'memory'].every((n) => lever(n).mechanism.minimum_set === true), true);
+t('AC5 the other three name a metric with the minimum not yet set', ['failure-class', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
+t('DS-1451 AC1 codex: seats died per review, down at least 20%', min('codex'), 'codex seats died per review down 0.2');
+t('AC5 the set minimums are marked set', ['preflight', 'wrappers', 'memory', 'codex'].every((n) => lever(n).mechanism.minimum_set === true), true);
 t('AC5 every lever carries the guardrails', Object.values(REGISTRY).every((l) => Object.keys(GUARDRAILS).every((k) => l.guardrails[k] === GUARDRAILS[k])), true);
-t('AC5 and only question handling has one of its own, and review-reuse, at Stage 7, the redo guardrail', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => `${l.name}:${Object.keys(l.guardrails).filter((k) => !Object.hasOwn(GUARDRAILS, k))}`).join(' '), 'review-reuse:redo question-handling:interruptions');
+t('AC5 and only codex and question handling have their own, and review-reuse, at Stage 7, the redo guardrail', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => `${l.name}:${Object.keys(l.guardrails).filter((k) => !Object.hasOwn(GUARDRAILS, k))}`).join(' '), 'codex:codex-p0-p1,codex-unique-share review-reuse:redo question-handling:interruptions');
+const cg = lever('codex').guardrails;
+t('DS-1451 AC1 codex guards confirmed P0 and P1 findings per Codex run, refused below 0.8 times the off arm\'s',
+  JSON.stringify([cg['codex-p0-p1']?.metric, cg['codex-p0-p1']?.margin]), JSON.stringify(['confirmed P0 and P1 findings per Codex run', { min_rate_ratio: 0.8 }]));
+t('DS-1451 AC1 and the Codex seat\'s unique-finding share, refused below 0.8 times the off arm\'s',
+  JSON.stringify([cg['codex-unique-share']?.metric, cg['codex-unique-share']?.margin]), JSON.stringify(['the Codex seat\'s share of confirmed findings only it raised', { min_rate_ratio: 0.8 }]));
+t('DS-1451 a breach of either has words of its own', ['guardrail_codex_p0_p1', 'guardrail_codex_unique_share'].every((c) => typeof REASON_CODES[c] === 'string'), true);
 t('AC5 acceptance within 5 points', GUARDRAILS.acceptance.margin.max_drop_points, 5);
 t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio, 1.25);
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');
@@ -118,14 +137,14 @@ t('AC5 decision rule', `${DECISION_RULE.probability} ${DECISION_RULE.cost_ratio_
 
 // The rest of each entry: trips and ramps.
 t('every lever reverts on a post-merge revert', Object.values(REGISTRY).every((l) => l.trips.some((x) => x.id === 'post-merge-revert')), true);
-t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => l.name !== 'worker-model').every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
+t('every lever with a step of its own reverts on it failing', Object.values(REGISTRY).filter((l) => !['worker-model', 'start-text'].includes(l.name)).every((l) => l.trips.some((x) => x.id === 'own-step-error' && x.step)), true);
 t('preflight trips on a skipped preflight failing', lever('preflight').trips.some((x) => x.id === 'skipped-preflight-failure'), true);
 t('failure-class trips after 48 hours waiting', lever('failure-class').trips.find((x) => x.id === 'stale-wait')?.hours, 48);
 t('low-risk ramp: a factorial at one half', `${lever('memory').ramp.on_share} ${lever('memory').ramp.exclusive}`, '0.5 false');
 t('quality-risk ramp: 10, 25, 50, capped at 30%, exclusive', `${lever('codex').ramp.ramp.join(',')} ${lever('codex').ramp.cap} ${lever('codex').ramp.exclusive}`, '0.1,0.25,0.5 0.3 true');
 t('quality-risk ramp steps after 15 clean tickets', lever('review-reuse').ramp.step_after, 15);
 const dead = lever('codex').trips.find((x) => x.id === 'codex-dead-seats');
-t('codex trips on dead seats (exit 124 or 75) above 20% of its last 10 calls', JSON.stringify([dead?.exits, dead?.calls, dead?.rate]), '[[124,75],10,0.2]');
+t('codex trips on dead seats (exit 124, 75 or 77, DS-1451\'s model mismatch) above 20% of its last 10 calls', JSON.stringify([dead?.exits, dead?.calls, dead?.rate]), '[[124,75,77],10,0.2]');
 t('every reason code a DS-646 event or row carries is in the list', ['codex_dead_seats', 'ramp_clean', 'audit_missing', 'audits_pending'].every((c) => c in REASON_CODES), true);
 t('every lever holds back 10% for 4 weeks after an adopt', Object.values(REGISTRY).every((l) => l.ramp.holdback === 0.1 && l.ramp.holdback_weeks === 4), true);
 
@@ -160,7 +179,35 @@ t('question handling: an unreadable levers row leaves it ineligible', preconditi
 const ownGuard = (g) => ({ ...ENTRIES, memory: { ...ENTRIES.memory, guardrails: g } });
 t('a guardrail of a lever\'s own may not reuse a shared key', loadError(ownGuard({ acceptance: { metric: 'x', margin: { max_rate_ratio: 1.1 } } })), 'lever-registry: lever "memory" has guardrail "acceptance", which is a shared one');
 t('a guardrail of a lever\'s own needs a margin', loadError(ownGuard({ pings: { metric: 'pings per ticket' } })), 'lever-registry: lever "memory" has guardrail "pings" with no metric or rate-ratio margin');
+t('DS-1451 a floor margin loads between 0 and 1', loadError(ownGuard({ pings: { metric: 'pings per ticket', margin: { min_rate_ratio: 0.9 } } })), 'loaded');
+t('DS-1451 a floor of 1 or more, or a margin naming both a floor and a ceiling, fails loading',
+  [loadError(ownGuard({ pings: { metric: 'p', margin: { min_rate_ratio: 1 } } })), loadError(ownGuard({ pings: { metric: 'p', margin: { min_rate_ratio: 0.8, max_rate_ratio: 1.2 } } }))].every((e) => /has guardrail "pings" with no metric or rate-ratio margin/.test(e)), true);
 t('rows that name nothing fail loading', loadError({ ...ENTRIES, memory: { ...ENTRIES.memory, rows: '' } }), 'lever-registry: lever "memory" is missing "rows"');
+
+// DS-1441: the preflight lever's values, the one a levers row pins, and the one held back until it is evaluated.
+const pf = REGISTRY.preflight;
+t('DS-1441 preflight is a low-risk lever of three values on trial, config the baseline', `${pf.layer} ${isValued(pf)} ${pf.values.join(',')} ${pf.baseline} ${pf.trialled}`, 'low-risk true config,fingerprint,haiku config true');
+t('DS-1441 a levers row naming it pins fingerprint, its on arm from when it had two', pf.row_value, 'fingerprint');
+t('DS-1441 haiku is held back until the lever has an evaluation', pf.after_evaluation.join(','), 'haiku');
+const withPreflight = (more) => ({ ...ENTRIES, preflight: { ...ENTRIES.preflight, ...more } });
+t('DS-1441 AC4 an endpoint model named as a preflight value is refused, naming it', loadError(withPreflight({ values: ['config', 'fingerprint', 'opencode-go/kimi-k3.1-pro'] })),
+  'lever-registry: lever "preflight" has value "opencode-go/kimi-k3.1-pro", an endpoint model; only the worker-model lever runs on an endpoint, and preflight runs on Claude alone');
+t('DS-1441 AC4 so is one held back until an evaluation', /has value "openrouter\/glm-5", an endpoint model/.test(loadError(withPreflight({ values: ['config', 'fingerprint', 'haiku', 'openrouter/glm-5'] }))), true);
+t('DS-1441 AC4 a Claude model is a value as before', loadError(withPreflight({ values: ['config', 'fingerprint', 'haiku', 'sonnet'] })), 'loaded');
+t('DS-1441 a row_value must be one of its values but the baseline', loadError(withPreflight({ row_value: 'config' })), 'lever-registry: lever "preflight" has row_value "config"; want one of its values but the baseline');
+t('DS-1441 after_evaluation names its values but the baseline', loadError(withPreflight({ after_evaluation: ['opus'] })), 'lever-registry: lever "preflight" has "after_evaluation" that is not a list of its values but the baseline');
+t('DS-1441 after_evaluation leaves a value to draw before an evaluation', loadError(withPreflight({ after_evaluation: ['fingerprint', 'haiku'] })), 'lever-registry: lever "preflight" has "after_evaluation" naming every value but the baseline, so none could be drawn before an evaluation');
+t('DS-1441 after_evaluation is the low-risk block draw\'s alone', loadError(withPreflight({ layer: 'quality-risk' })), 'lever-registry: lever "preflight" has "after_evaluation", which only the low-risk block draw reads');
+t('DS-1441 a row naming why a lever was not weighed is no evaluation', evaluatedIn([{ lever: 'preflight', reason_code: 'not_evaluated' }, { lever: 'preflight', reason_code: 'state_unreadable' }, { lever: 'memory', reason_code: 'below_min_sample' }], 'preflight'), false);
+t('DS-1441 a row that weighed it is', evaluatedIn([{ lever: 'preflight', reason_code: 'below_min_sample' }], 'preflight'), true);
+t('DS-1441 a pin from when preflight had two arms reads on as its on arm and off as its baseline', ['on', 'off', 'fingerprint', 'haiku', 'config'].map((a) => `${armOn(pf, a)}/${armOff(pf, a)}`).join(' '), 'true/false false/true true/false true/false false/true');
+const evalDir = scratch('lever-registry-');
+t('DS-1441 a repo with no evaluations file has no evaluation', leverEvaluated(evalDir, 'preflight'), false);
+writeFileSync(evalsFile(evalDir), `${JSON.stringify({ lever: 'memory', reason_code: 'below_min_sample' })}\nnot json\n${JSON.stringify({ lever: 'preflight', reason_code: 'below_min_sample' })}\n`);
+t('DS-1441 one read from the repo\'s lever-evals.jsonl, past a torn line', leverEvaluated(evalDir, 'preflight'), true);
+rmSync(evalDir, { recursive: true, force: true });
+t('DS-1441 AC5 with no evaluation, haiku is held and the reason names the lever', JSON.stringify(heldValues(pf, false)), JSON.stringify({ values: ['haiku'], why: 'haiku is not drawn until preflight has an evaluation on record in this repo' }));
+t('DS-1441 with one, nothing is held', heldValues(pf, true), null);
 
 // A part's fingerprint covers only the lines its markers hold.
 const files = (o) => (p) => (Object.hasOwn(o, p) ? Buffer.from(o[p]) : null);
@@ -180,11 +227,26 @@ t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missin
 const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
 t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
 t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
-t('DS-1065 AC3 the parts declared: the preflight block, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
-  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers, review reuse and seats', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel', 'desk/bin/desk-env-cli.mjs:seats'].sort().join(' '));
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
+
+// DS-1454: a lever may declare the factorial layer, a band scope and a fixed share (at most one half).
+const withEntry = (name, extra) => ({ ...ENTRIES, [name]: { ...ENTRIES[name], ...extra } });
+const fac = loadRegistry(withEntry('memory', { layer: 'factorial' })).memory;
+t('DS-1454 AC4 a lever declaring the factorial layer loads with its own cap and on share', `${fac.layer} ${fac.ramp.cap} ${fac.ramp.on_share} ${fac.ramp.exclusive}`, 'factorial 0.3 0.5 false');
+t('DS-1454 AC4 the factorial layer has its own minimum per arm', DECISION_RULE.min_per_arm.factorial, 40);
+const scoped = loadRegistry(withEntry('review-reuse', { bands: ['XS', 'S'], share: 0.25 }))['review-reuse'];
+t('DS-1454 AC5 a band-scoped lever keeps its bands and share', `${scoped.bands.join(',')} ${scoped.share}`, 'XS,S 0.25');
+t('DS-1454 AC5 unsized is a band', loadError(withEntry('review-reuse', { bands: ['unsized'] })), 'loaded');
+t('DS-1454 AC6 a share above one half is refused, naming the lever', loadError(withEntry('codex', { share: 0.6 })), 'lever-registry: lever "codex" has share 0.6, above 0.5: its off arm would be the smaller');
+t('DS-1454 AC6 one half itself loads', loadError(withEntry('codex', { share: 0.5 })), 'loaded');
+t('DS-1454 a share of nothing is refused', loadError(withEntry('codex', { share: 0 })), 'lever-registry: lever "codex" has share "0"; want a share above 0 and at most 0.5');
+t('DS-1454 a band desk does not size is refused, naming the lever', loadError(withEntry('codex', { bands: ['XXL'] })), 'lever-registry: lever "codex" has "bands" that are not distinct bands from XS, S, M, L, XL, unsized');
+t('DS-1454 a low-risk lever takes no band scope or share', loadError(withEntry('memory', { share: 0.25 })), 'lever-registry: lever "memory" is low-risk and declares a band scope or share; only a quality-risk or factorial lever takes one');
+t('DS-1454 no shipped lever declares a band scope, a share or the factorial layer', Object.values(REGISTRY).some((l) => l.bands || l.share != null || l.layer === 'factorial'), false);
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

@@ -10,6 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnAsync } from './build-memo.mjs';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
 import { CHECK_TIMEOUT_MS, claudeDefaultSubscription, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
@@ -77,9 +78,19 @@ export const loginKey = (l) => (l?.configDir ? String(l.name).replace(/[^A-Za-z0
 // look like "nothing is running".
 //   -> { ok: true, live: [{ ...agent, login, configDir }] } | { ok: false, live: null, why }
 export function readRegistry({ env = process.env } = {}) {
+  return registryOf(runningLogins(env), (l) => spawnSync('claude', ['agents', '--json'], { env: loginEnv(l, env), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] }));
+}
+// readRegistry's answer, every login's `claude agents --json` running at once, none blocking.
+export async function readRegistryAsync({ env = process.env } = {}) {
+  const logins = runningLogins(env);
+  const runs = await Promise.all(logins.map((l) => spawnAsync('claude', ['agents', '--json'], { env: loginEnv(l, env), timeout: CHECK_TIMEOUT_MS })));
+  return registryOf(logins, (l, i) => runs[i]);
+}
+// The registry from each login's run, runOf(login, index), in the logins' order.
+function registryOf(logins, runOf) {
   const live = [];
-  for (const l of runningLogins(env)) {
-    const r = spawnSync('claude', ['agents', '--json'], { env: loginEnv(l, env), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const [i, l] of logins.entries()) {
+    const r = runOf(l, i);
     const at = `the registry of claude login ${l.name} (${l.folder})`;
     if (r.error || r.signal) return { ok: false, live: null, why: `${at}: ${r.error?.code === 'ETIMEDOUT' || r.signal ? `no answer within ${CHECK_TIMEOUT_MS / 1000}s` : r.error.message}` };
     if (r.status !== 0) return { ok: false, live: null, why: `${at}: exited ${r.status}${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n').pop().slice(0, 200)}` : ''}` };

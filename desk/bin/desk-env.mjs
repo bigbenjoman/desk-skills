@@ -47,7 +47,7 @@ import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STAN
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
@@ -400,12 +400,21 @@ const expandSlug = (v, parsed) => {
 // is a hard limit across every repo, so a repo row may set it lower, never higher (machineLimited).
 export const machineProfilePath = () => expandHome(process.env.DESK_MACHINE ?? join(deskConfigRoot(), 'machine.md'));
 let machineCache;
+let machineStamp;
+// The profile file as `<path> <mtime> <size>`, or `<path> -` where it is missing.
+const profileStampNow = () => {
+  const path = machineProfilePath();
+  try { const st = statSync(path); return `${path} ${st.mtimeMs} ${st.size}`; } catch { return `${path} -`; }
+};
 export function machineProfile() {
-  if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
+  if (machineCache === undefined) { machineStamp = profileStampNow(); machineCache = M.readProfile(machineProfilePath()); }
   return machineCache;
 }
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
+// The same, only where the file (or DESK_MACHINE) changed since it was read, so a long-running reader
+// sees a row set since without throwing away a profile nothing has changed.
+export const rereadChangedMachineProfile = () => { if (machineCache !== undefined && profileStampNow() !== machineStamp) machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
 // A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
 // behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
@@ -614,12 +623,18 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
 // migration's write) as <path>.bak-<time>, which no later write overwrites.
 export function writeWithBackup(path, text, { dated = false } = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const had = existsSync(path);
-  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
-  if (had) copyFileSync(path, bak);
+  const bak = keepBackup(path, { dated });
   writeFileSync(path, text);
-  return `wrote ${path}${had ? ` (previous copy: ${bak})` : ''}`;
+  return wroteLine(path, bak);
 }
+// The previous copy of `path` kept, as writeWithBackup keeps it. -> its path, or null with no file yet
+function keepBackup(path, { dated = false } = {}) {
+  if (!existsSync(path)) return null;
+  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
+  copyFileSync(path, bak);
+  return bak;
+}
+const wroteLine = (path, bak) => `wrote ${path}${bak ? ` (previous copy: ${bak})` : ''}`;
 
 // Exact lookup by logical id. Unset (missing row, blank, TODO) is null. The first item only: use
 // configValues for rows that hold a list (Required checks, Env files, several commands).
@@ -789,11 +804,13 @@ export function configValues(id) {
   return configValuesIn(parseConfig(), id);
 }
 
-// A list row's items, lowercased: [] when the row is unset or `none`, and with no config. Read from
-// this repo's config, or from repo `slug`'s (under `root`) where one is given.
+// A list row's items, lowercased: [] when the row is unset or `none`. Read from this repo's config, or
+// from repo `slug`'s (under `root`) where one is given. Throws where the config or the row cannot be read.
+const loweredRow = (id, slug = null, root = deskConfigRoot()) =>
+  [].concat((slug == null ? configValues(id) : repoConfigValues(slug, id, root)) ?? []).filter((v) => v && !isNone(v)).map((v) => String(v).trim().toLowerCase());
+// The same, [] where it cannot be read.
 function labelsRow(id, slug = null, root = deskConfigRoot()) {
-  try { return [].concat((slug == null ? configValues(id) : repoConfigValues(slug, id, root)) ?? []).filter((v) => v && !isNone(v)).map((v) => String(v).trim().toLowerCase()); }
-  catch { return []; }
+  try { return loweredRow(id, slug, root); } catch { return []; }
 }
 // §4 Person-step labels: the labels marking a ticket as a step only the person takes, which holds the
 // merge of a ticket it blocks (batch-state.mjs labelPark, personStep).
@@ -801,6 +818,9 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Priorities only you set, lowercased: [] when unset or `none`. A row that cannot be read throws, so
+// a caller about to file at a priority stops rather than taking one only the person sets.
+export function userOnlyPriorities(slug = null) { return loweredRow('jira-priority-user-only', slug); }
 // §4 Refactor labels: the labels marking a ticket as a refactor, which plan-batch sends from a batch on
 // a base to the standing batch under §3b "Feature main first". Unset is `refactor`; `none` is none.
 export function refactorLabels() {
@@ -1143,6 +1163,20 @@ export const workerLocation = () => parseWorkerLocation(resolve({ id: 'worker-lo
 export const workerLocalShare = () => parseLocalShare(resolve({ id: 'worker-location', fallback: rowDefault('worker-location') }));
 // §3b "Cloud environment" (config-schema.mjs parseCloudEnv): null where unset or `none`.
 export const cloudEnvironment = () => parseCloudEnv(resolve({ id: 'cloud-env', fallback: rowDefault('cloud-env') }));
+// The other configured repos at Worker location `cloud` whose §3b "Cloud environment" names environment
+// `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out case aside,
+// as GitHub names are (slugOf). A repo whose rows do not parse is left out too.
+/** @param {string | null | undefined} id @param {{ self?: string | null, root?: string }} [opts] */
+export function cloudEnvSharers(id, { self, root = deskConfigRoot() } = {}) {
+  if (!id) return [];
+  const me = String(self ?? '').toLowerCase();
+  return configuredRepos(root).filter((r) => String(r.ghRepo).toLowerCase() !== me).flatMap((r) => {
+    try {
+      if (parseWorkerLocation(repoConfigValue(r.slug, 'worker-location', root) ?? 'local') !== 'cloud') return [];
+      return parseCloudEnv(repoConfigValue(r.slug, 'cloud-env', root))?.id === id ? [r.ghRepo] : [];
+    } catch { return []; }
+  });
+}
 // §3b "Cloud sessions at once": how many of a batch's tickets may run in a cloud session together, apart
 // from its local worker slots. A value that is not a whole number starts none, rather than lifting the limit.
 //   -> { n, bad }   bad says why n is 0 for an unreadable row, else null
@@ -1195,18 +1229,20 @@ export function finderModel(env = process.env) {
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
 // `row`; `row` is the row as written, null when unset.
-//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, unknown, invalid }
+//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], unknown, invalid }
 export function leverStates(env = process.env) {
   const pin = env.DESK_LEVERS != null;
   const items = pin ? [env.DESK_LEVERS] : leverItems();
   const r = leverRow(items);
-  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), unknown: r.unknown, invalid: r.invalid };
+  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: pin || r.invalid ? [] : r.trial, unknown: r.unknown, invalid: r.invalid };
 }
 // Each lever's state from a parsed levers row (`leverRow`): `auto: false` reads a pin, where `auto`
 // never applies. `rowStates` is the same for any repo's row items, as the evaluation reads them.
 const statesOfRow = (r, { auto = true } = {}) =>
   Object.fromEntries(LEVERS.map((n) => [n, r.on.includes(n) ? 'pinned' : auto && r.auto && !r.invalid ? 'auto' : 'off']));
 export const rowStates = (items) => statesOfRow(leverRow(items));
+// The quality-risk levers a repo's row enrols in its trials (`trial:<lever>` beside `auto`), as levers-auto.mjs reads them.
+export const rowTrial = (items) => { const r = leverRow(items); return r.invalid ? [] : r.trial; };
 // A slug's name without its owner: the part after the first `__`, or the slug with none.
 export const shortName = (slug) => slug.split('__').slice(1).join('__') || slug;
 // A configured repo's directories from its own config: §2 Repo root, and §2 Worktrees directory, else
@@ -1261,6 +1297,25 @@ export function codexReview() {
 // §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
 export function codexRiskyPaths() {
   try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
+}
+
+// §3 opencode-go in a parsed config (this repo's by default), read by parseOpencodeGo (config-schema.mjs):
+// the OpenCode Go models that may be sent repo content. No config at all reads as the row unset.
+//   -> [{ model, region }], [] unset or `no`; throws DeskConfigError on a span it refuses
+function opencodeGoModels(parsed) {
+  const items = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS['opencode-go'])]?.items;
+  return parseOpencodeGo(!items || unset(items[0]) ? [] : items);
+}
+// Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
+// opencode-go row of `parsed`, or null where the row names it.
+export function goModelWhy(model, parsed = parseConfig()) {
+  const name = String(model).replace(/^opencode-go\//, '');
+  let allowed;
+  try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
+  const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;
+  if (!allowed.length) return `${where} names no OpenCode Go model, so no repo content may be sent to OpenCode Go`;
+  if (allowed.some((a) => a.model === name)) return null;
+  return `${where} does not name ${name} (it names ${allowed.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
@@ -1625,10 +1680,11 @@ export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 export const memoryDir = (root = repoRoot()) => join(HOME, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
 export const pgContainer = () => resolve({ env: 'DESK_PG_CONTAINER', fallback: () => `${basename(repoRoot())}-postgres-1` });
 
-export function isWSL() {
+// WSL sets WSL_DISTRO_NAME in every session it starts; a kernel built for it says microsoft.
+export function isWSL(env = process.env) {
   const cfg = configValue('wsl');
   if (cfg) return /^yes/i.test(cfg);
-  return platform() === 'linux' && /microsoft/i.test(release());
+  return platform() === 'linux' && (!!env.WSL_DISTRO_NAME || /microsoft/i.test(release()));
 }
 
 const DEFAULT_DEV_PORT = Number(rowDefault('dev-port'));
@@ -2042,7 +2098,7 @@ export function localServiceNames(items) {
   }
   return { services, errors };
 }
-export function wslOrNot() { try { return isWSL(); } catch { return false; /* no config here: not known to be WSL */ } }
+export function wslOrNot(env = process.env) { try { return isWSL(env); } catch { return false; /* no config here: not known to be WSL */ } }
 
 // Heavy processes (suites, typecheck, dev servers) counted by argv[0]/argv[1], never `pgrep -f`:
 // a claude worker carries its briefing in argv (which mentions jest, vitest and tsc), and the
@@ -2701,8 +2757,8 @@ export function invalidRows(parsed) {
   for (const e of ROWS) {
     let items;
     if (e.kind === 'perm') {
-      const raw = parsed.sections['3']?.byKey[norm(e.label)]?.value;
-      items = unset(raw) ? null : [raw];
+      const row = parsed.sections['3']?.byKey[norm(e.label)];
+      items = unset(row?.value) ? null : readsAsList(e) ? row.items : [row.value];
     } else if (e.kind === 'table') {
       items = tableItemsIn(parsed, e.id);
     } else {
@@ -3056,6 +3112,23 @@ function setRowValue(config, section, row, value) {
   return true;
 }
 
+// `desk-env repo set`: repo setting `name` (a behaviour registry row kept in repo config) set to on or
+// off in repo `repo`'s config, the previous copy kept as config.md.bak; the row is added from the
+// template where the config has none. `repo` is a slug or a repo's name alone. -> the `wrote` line
+export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
+  let slug;
+  try { slug = repoNamed(repo, 'set', root); } catch (e) { throw new DeskConfigError(e.message.replace(/^desk-env subscription set: /, 'desk-env repo set: ')); }
+  const config = join(root, 'repos', slug, 'config.md');
+  const where = CONFIG_ROWS[name];
+  if (B.behaviourOf(name)?.where !== 'repo' || !where) {
+    throw new DeskConfigError(`desk-env repo set: "${name}" is not a repo setting (repo settings: ${B.BEHAVIOURS.filter((r) => r.where === 'repo').map((r) => r.name).join(', ')})`);
+  }
+  if (!B.ON_OFF.includes(value)) throw new DeskConfigError(`desk-env repo set: \`${name}\` is "${value}": want on or off`);
+  const bak = keepBackup(config);
+  if (!setRowValue(config, where.section, where.row, value)) addTemplateRow({ config, section: where.section, row: where.row, value });
+  return wroteLine(config, bak);
+}
+
 // ---- the repo's subscription ---------------------------------------------------------------
 // Config §3b Subscription: `default` or the email of one of this computer's Claude subscriptions.
 // logins.mjs resolves it (repoSubscription); `L` is that module, imported only when a caller needs it.
@@ -3192,7 +3265,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // or the lever freeze: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -3404,7 +3477,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

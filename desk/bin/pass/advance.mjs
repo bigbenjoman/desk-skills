@@ -66,7 +66,7 @@
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
 import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
-import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
+import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText, namedFirst } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype, startFailure } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
@@ -435,11 +435,31 @@ export function* decideAdvance(s) {
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };
   else if (done) {
-    const pr = /pr=(\d+)/.exec(done)?.[1] ?? null;
+    // A DONE that names no PR (or names it as pr=#n) is recorded on the PR its branch has open, else on
+    // the one open PR whose head, else title, names its key first of the key's family (namedFirst, as the
+    // merge driver reads it), so result.pr, which the merge driver and desk-q read, is never left empty
+    // while its PR is open. A PR that only mentions the key ("fix(DS-9): follows DS-3") is not DS-3's.
+    const marked = /pr=#?(\d+)/.exec(done)?.[1] ?? null;
+    const asPr = (n) => (/^\d+$/.test(String(n ?? '')) ? String(n) : null);
+    let pr = marked, byName = false;
+    if (!pr && t.branch) pr = asPr(yield { type: 'open-pr', key: t.key, branch: t.branch });
+    if (!pr) {
+      const naming = yield { type: 'open-pr-naming', key: t.key };
+      const first = (Array.isArray(naming) ? naming : []).filter((p) => namedFirst(t.key, p));
+      pr = first.length === 1 ? asPr(first[0]?.number) : null;
+      byName = !!pr;
+    }
     // A PR is a ticket's result only on the branch its worker made, opened by desk's account: another
     // person's PR (their epic roll-up, say) taken as one would get desk's fix and review tries pushed to it.
-    const foreign = pr ? notOwnPr(t, yield { type: 'pr-owner', key: t.key, pr }, s.logins) : null;
-    if (foreign) {
+    // One the worker did not report, found open on its branch, is simply not recorded. One found by the key
+    // it names is on a head the worker may not have made (a cloud session's), so it is judged by who opened
+    // it alone, and is not recorded where that could not be read.
+    const owner = pr ? yield { type: 'pr-owner', key: t.key, pr } : null;
+    const foreign = !pr ? null
+      : byName ? (owner?.author ? notOwnPr(t, { ...owner, branch: null }, s.logins) : `who opened PR #${pr} could not be read`)
+      : notOwnPr(t, owner, s.logins);
+    if (foreign && !marked) pr = null;
+    else if (foreign) {
       yield { type: 'decisions', key: t.key, pr: null };
       yield { type: 'park', key: t.key, question: foreignQuestion(pr, foreign) };
       yield say(t.key, 'parked', `${t.key}: its worker reported PR #${pr}, which is not its own (${foreign}): parked, not recorded done`);

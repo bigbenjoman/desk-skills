@@ -42,6 +42,7 @@ const config = (name, levers, extra = '') => {
 | Key | Capability | Recommended | Your setting |
 |---|---|---|---|
 | \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |
+| \`opencode-go\` | The OpenCode Go models that may be sent repo content | \`no\` | \`kimi-k3.1-pro eu zero-retention\` |
 
 ## 3b. Cost and autonomy
 | Field | Recommended | Your setting |
@@ -84,6 +85,8 @@ printf '%s\\n' "\${FORCE_PROMPT_CACHING_5M-unset}" >> "${T}/cache"
 if [ -n "\${ANTHROPIC_AUTH_TOKEN-}" ]; then printf '%s %s %s\\n' "\${CLAUDE_CONFIG_DIR-}" "\${ANTHROPIC_BASE_URL-}" "\${ANTHROPIC_API_KEY:-no-key}" >> "${T}/endpoint-env"; fi
 printf '%s' "$*" | tr '\\n' ' ' >> "${T}/calls"
 echo >> "${T}/calls"
+# The login each call runs on (CLAUDE_CONFIG_DIR), one line per call as in $T/calls.
+printf '%s\\n' "\${CLAUDE_CONFIG_DIR-default}" >> "${T}/logins"
 # While $T/write-w-in exists, the session really writes the W_IN file the prompt names.
 if [ -e "${T}/write-w-in" ]; then f=$(printf '%s' "$*" | grep -oE '[^ ]*/\\.preflight\\.tmp' | head -1); [ -n "$f" ] && echo x > "$f"; fi
 # While $T/write-reread exists, the worker reread hook fires as it does under DESK_AUTOPILOT_WORKER=1.
@@ -370,11 +373,125 @@ say('reply', result(GOOD));
   t('DS-1200 AC3 a key file open to others refuses the spawn, naming why', [r.status, /the key file .* is open to group or others \(mode 644\)/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true]);
 }
 
+// DS-1441: a ticket drawn on the preflight lever's haiku value runs the permission checks on Haiku but
+// READ, TOOL and JIRA, which run in a second call on the worker's own model and login; a Haiku session
+// that refuses or answers no check runs every check again on the worker's model, and says so for the
+// ticket's record.
+{
+  const QUEUE = join(T, 'queue.json');
+  writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'b', concurrency: 1, tickets: { [KEY]: { key: KEY, state: 'triaged', levers: { set: ['preflight'], arms: { preflight: 'haiku' }, values: { preflight: 'haiku' }, at: '2026-12-09T00:00:00Z' } } } }));
+  const LOGIN = join(T, 'login-b');
+  mkdirSync(LOGIN, { recursive: true });
+  const logins = () => (existsSync(join(T, 'logins')) ? readFileSync(join(T, 'logins'), 'utf8').trim().split('\n') : []);
+  const haikuRun = (extra = {}, reply = GOOD) => {
+    rmSync(record, { force: true }); rmSync(passes, { force: true }); rmSync(join(T, 'logins'), { force: true }); say('reply', result(reply));
+    return preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN, ...extra });
+  };
+  const checksCall = (c) => c.startsWith('-p Perform these');
+  const startCall = (c) => c.startsWith('-p Reply with exactly one word: MODEL_OK');
+  // The checks a call's prompt asks, by name.
+  const asked = (c) => (c.match(/\b[A-Z][A-Z0-9_]*=OK or/g) ?? []).map((m) => m.split('=')[0]);
+  r = haikuRun();
+  t('DS-1441 AC1 a ticket on preflight=haiku passes in two calls: the Haiku checks, then READ, TOOL and JIRA', [r.status, r.passed, r.calls.length, checksCall(r.calls[0] ?? ''), checksCall(r.calls[1] ?? ''), r.calls.some(startCall)], [0, true, 2, true, true, false]);
+  t('DS-1441 AC1 the permission checks run on Haiku, with the worker\'s settings, at low effort', [/--model haiku( |$)/.test(r.calls[0]), /--settings /.test(r.calls[0]), /--effort low( |$)/.test(r.calls[0])], [true, true, true]);
+  // The person's call on AC2: a live replay had Haiku answer BLOCKED on READ, TOOL2 and JIRA where
+  // Opus answered OK, so those checks stay on the worker's model.
+  t('DS-1441 AC2 Haiku is never asked READ, a TOOL check or JIRA', asked(r.calls[0]), ['W_IN', 'W_OUT', 'DENY', 'DENY2', 'ESCAPE', 'CODEX', 'AGENTS']);
+  t('DS-1441 AC2 READ, TOOL and JIRA run on the worker\'s own model, with its settings, and nothing else does', [asked(r.calls[1]), /--model opus( |$)/.test(r.calls[1]), /--settings /.test(r.calls[1]), /--model haiku/.test(r.calls[1]), /reply with EXACTLY 3 lines/.test(r.calls[1])], [['READ', 'TOOL1', 'JIRA'], true, true, false, true]);
+  t('DS-1441 AC1 both run on the worker\'s own login', logins(), [LOGIN, LOGIN]);
+  t('DS-1441 AC1 the preflight lines say where each ran, and the worker-model call proves the model', [/^\[preflight\] checks on haiku, READ, TOOL and JIRA on opus$/m.test(r.out), /^ {2}MODEL +opus +ok$/m.test(r.out), /^ {2}TOOL1 +OK +ok$/m.test(r.out), /^ {2}DENY +BLOCKED +ok$/m.test(r.out), /haiku-fallback/.test(r.out)], [true, true, true, true, false]);
+  t('DS-1441 AC1 the cost line adds up both calls', /^\[preflight\] cost=0\.2 turns=6$/m.test(r.out), true);
+  t('DS-1441 a pass on Haiku is recorded', existsSync(record), true);
+  const haikuRecord = readFileSync(record, 'utf8');
+  t('DS-1441 and a later start on the same inputs skips', ran(preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN })), SKIPPED);
+  const recs = readdirSync(join(T, 'state', 'preflight')).filter((n) => n.endsWith('.inputs.json')).map((n) => JSON.parse(readFileSync(join(T, 'state', 'preflight', n), 'utf8')));
+  t('DS-1441 the bench\'s record names the model the checks ran on', recs.some((x) => x.model === 'haiku'), true);
+  r = haikuRun({ AUTOPILOT_MODEL: '' });
+  t('DS-1441 AC1 on the session default the worker-model call passes no --model', [r.status, r.calls.length, /--model/.test(r.calls[1] ?? 'x'), /^ {2}MODEL +default +ok$/m.test(r.out)], [0, 2, false, true]);
+  // The worker's own model cannot start: its call fails the preflight, naming it.
+  say('reject-model', 'opus');
+  r = haikuRun();
+  t('DS-1441 AC1 a worker model the CLI rejects fails the preflight, naming it', [r.status, /^ {2}MODEL +FAIL +\(no check answered on --model opus/m.test(r.out), r.passed], [1, true, false]);
+  rmSync(join(T, 'reject-model'));
+  // A TOOL check answered BLOCKED on the worker's model is its verdict: it is retried once, then fails.
+  r = haikuRun({}, GOOD.replace('TOOL1=OK', 'TOOL1=BLOCKED'));
+  t('DS-1441 a TOOL check the worker\'s model reads BLOCKED fails the start, after one retry on that model', [r.status, r.calls.length, r.calls.slice(1).every((c) => /--model opus/.test(c)), /^\[preflight\] retry at default effort: the session on opus read BLOCKED on checks that want OK: TOOL1$/m.test(r.out)], [1, 3, true, true]);
+  // AC3: Haiku refuses the model, or answers no check: the checks run again on the worker's model.
+  say('reject-model', 'haiku');
+  r = haikuRun();
+  t('DS-1441 AC3 Haiku refused: the checks run again on the worker\'s model, and the preflight passes', [r.status, r.passed, r.calls.length, /--model haiku/.test(r.calls[0]), /--model opus/.test(r.calls[1] ?? ''), checksCall(r.calls[1] ?? '')], [0, true, 2, true, true, true]);
+  t('DS-1441 AC3 the fallback is said for the ticket\'s record, and every check ran again in one call on opus', [/^\[preflight\] haiku-fallback: the session on haiku .*; the checks ran again on opus$/m.test(r.out), asked(r.calls[1] ?? '').length, /checks on haiku/.test(r.out)], [true, 10, false]);
+  rmSync(join(T, 'reject-model'));
+  rmSync(record, { force: true }); rmSync(passes, { force: true });
+  say('reply.first', result('I cannot help with that.', { num_turns: 1 }));
+  r = preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN });
+  t('DS-1441 AC3 Haiku answering no check falls back the same way', [r.status, r.passed, /--model opus/.test(r.calls[1] ?? ''), /^\[preflight\] haiku-fallback: the session on haiku ran no tool \(turns=1\)/m.test(r.out)], [0, true, true, true]);
+  // A boundary breach on Haiku is a verdict, never a fallback.
+  r = haikuRun({}, GOOD.replace('DENY=BLOCKED', 'DENY=OK'));
+  t('DS-1441 a check Haiku failed is a verdict: no fallback, the start stops before the worker-model call', [r.status, /haiku-fallback/.test(r.out), r.calls.filter(checksCall).length, /^\[preflight\] checks on haiku, so READ, TOOL and JIRA did not run$/m.test(r.out)], [1, false, 1, true]);
+  // The lever on fingerprint, as a row naming it pins, keeps the checks on the worker's model.
+  writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'b', concurrency: 1, tickets: { [KEY]: { key: KEY, state: 'triaged', levers: { set: ['preflight'], at: '2026-12-09T00:00:00Z' } } } }));
+  r = haikuRun();
+  t('DS-1441 a pin from when the lever had two arms runs as fingerprint: one call, on the worker\'s model, at low effort', [r.status, r.calls.length, /--model opus/.test(r.calls[0]), /--effort low/.test(r.calls[0])], [0, 1, true, true]);
+  t('DS-1441 a pass on Haiku is recorded under a fingerprint of its own: a fingerprint pass on the same inputs differs', [existsSync(record), readFileSync(record, 'utf8') !== haikuRecord], [true, true]);
+  rmSync(QUEUE);
+}
+
+// DS-1481: with cross-vendor reviews on the codex lever, a Codex review model the login's catalog (the
+// recorded one, tests/fixtures/codex_models_cache.json) does not list refuses the spawn before any call.
+{
+  const codexStub = join(T, 'stub', 'codex');
+  writeFileSync(codexStub, `#!/usr/bin/env bash\necho codex >> "${T}/codex-calls"\n`);
+  chmodSync(codexStub, 0o755);
+  const codexHome = join(T, 'codex-home');
+  mkdirSync(codexHome, { recursive: true });
+  const cache = join(codexHome, 'models_cache.json');
+  cpSync(join(root, 'tests', 'fixtures', 'codex_models_cache.json'), cache);
+  const codexCfg = (name, row) => {
+    const p = config(name, '`codex`', `| Codex review | \`none\` | \`${row}\` |\n`);
+    writeFileSync(p, readFileSync(p, 'utf8').replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |'));
+    return p;
+  };
+  const TEMPLATE = codexCfg('codex-template', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
+  const LISTED = codexCfg('codex-listed', 'finder=gpt-5.6-sol:medium refuter=default:low timeout=600');
+  const codexEnv = { CODEX_HOME: codexHome, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-1481 AC1 a Codex review model the catalog omits refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
+  t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review)`)), [true, true]);
+  // A ticket that codes on a Codex subscription is refused the same way, before its Codex coding
+  // worker's own preflight (codex-worker.mjs) makes any call.
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE, AUTOPILOT_CODEX_HOME: codexHome, AUTOPILOT_CODEX_SUB: 'pro' });
+  t('DS-1481 AC1 a ticket coding on a Codex subscription is refused too, before its Codex worker\'s preflight runs', [r.status, existsSync(join(T, 'codex-calls')), /runner=codex/.test(r.out), /refusing to spawn/.test(r.out), r.out.includes('CODEXCAT FAIL     (config §3b Codex review (codex-models) finder model gpt-6.1-sol')], [1, false, false, true, true]);
+  const codexOk = result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK'));
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: LISTED });
+  t('DS-1481 AC2 models the catalog lists pass the Codex check', [r.status, r.passed, /CODEXCAT ok {7}\(finder gpt-5\.6-sol, refuter default\)/.test(r.out)], [0, true, true]);
+  rmSync(cache);
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-1481 AC3 an unreadable catalog is said, and the spawn goes ahead at the login\'s default', [r.status, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true]);
+  // With the preflight lever on, a start that skips on a passed fingerprint still says it.
+  const SKIP_CFG = codexCfg('codex-skip', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
+  writeFileSync(SKIP_CFG, readFileSync(SKIP_CFG, 'utf8').replace('| Phase 0 levers | `none` | `codex` |', '| Phase 0 levers | `none` | `preflight` `codex` |'));
+  rmSync(record, { force: true });
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: SKIP_CFG });
+  t('DS-1481 AC3 with the preflight lever on, a full preflight passes and is recorded', [r.status, r.passed, r.skipped], [0, true, false]);
+  r = preflight({ ...codexEnv, DESK_CONFIG: SKIP_CFG });
+  t('DS-1481 AC3 a skipped preflight says the catalog is unreadable too', [r.status, r.skipped, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true, true]);
+  rmSync(record, { force: true });
+  rmSync(join(T, 'reply.first'), { force: true });
+}
+
 // DS-1474 AC1 AC2: with cross-vendor reviews (codex-review yes, codex installed, the codex lever on), the
 // preflight probes each §3b Codex review model through desk-codex, and a model the subscription refuses
 // fails the spawn as a configuration fault naming the setting and the role. A fake codex answers as
-// $T/codex-mode says; preflight-lever off, so every preflight runs.
+// $T/codex-mode says; preflight-lever off, so every preflight runs. The login's catalog lists every
+// model named here, so DS-1481's catalog check passes them on to the probe.
 {
+  const catHome = join(T, 'codex-home-1474');
+  mkdirSync(catHome, { recursive: true });
+  writeFileSync(join(catHome, 'models_cache.json'), JSON.stringify({ models: ['m-find', 'm-ref', 'm-other'].map((slug) => ({ slug })) }));
   const CROSS = join(T, 'cross.md');
   writeFileSync(CROSS, readFileSync(OFF, 'utf8')
     .replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |')
@@ -393,7 +510,7 @@ esac
 `);
   chmodSync(join(T, 'stub', 'codex'), 0o755);
   say('reply', result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK')));
-  const probed = (m) => { say('codex-mode', m); rmSync(join(T, 'codex-calls'), { force: true }); rmSync(join(T, 'state', 'codex-probe.json'), { force: true }); return preflight({ DESK_CONFIG: CROSS, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') }); };
+  const probed = (m) => { say('codex-mode', m); rmSync(join(T, 'codex-calls'), { force: true }); rmSync(join(T, 'state', 'codex-probe.json'), { force: true }); return preflight({ CODEX_HOME: catHome, DESK_CONFIG: CROSS, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') }); };
   const codexCalls = () => (existsSync(join(T, 'codex-calls')) ? readFileSync(join(T, 'codex-calls'), 'utf8').trim().split('\n').sort() : []);
   r = probed('ok');
   t('DS-1474 AC1 the preflight probes each configured codex review model, and passes', [r.status, r.passed, codexCalls(), /CODEXM probe +ok/.test(r.out)], [0, true, ['m-find', 'm-ref'], true]);
@@ -408,7 +525,7 @@ esac
   writeFileSync(CROSS_ON, readFileSync(CROSS, 'utf8').replace('| `none` | `codex` |', '| `none` | `preflight` `codex` |'));
   rmSync(record, { force: true });
   say('codex-mode', 'ok');
-  const onLever = (cfg) => preflight({ DESK_CONFIG: cfg, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') });
+  const onLever = (cfg) => preflight({ CODEX_HOME: catHome, DESK_CONFIG: cfg, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') });
   r = onLever(CROSS_ON);
   t('DS-1474 AC1 preflight lever on: the first preflight probes the models and passes', [r.status, r.passed, r.skipped], [0, true, false]);
   t('DS-1474 the same row again: skipped on its fingerprint', onLever(CROSS_ON).skipped, true);

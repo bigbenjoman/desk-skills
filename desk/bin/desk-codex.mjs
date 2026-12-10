@@ -8,7 +8,11 @@
 //
 // Every call is `codex exec --sandbox read-only --skip-git-repo-check` with the model and effort config
 // §3b "Codex review" names for its role, passed on the command line so ~/.codex/config.toml's own
-// model and effort never apply. Where §3b "Codex risky paths" names globs, the finder runs at the row's
+// never apply; a model of `default` is passed as none, so codex runs at the login's own default. Before
+// any call the role's model is checked against the Codex login's catalog (codex-catalog.mjs; the
+// probe checks both roles'): one it does not list is a config fault, said on stderr naming the row, the
+// role, the model and the models the login offers, exit 78. With the catalog unreadable it says so and
+// every role runs at the login's own default model. Where §3b "Codex risky paths" names globs, the finder runs at the row's
 // `risky` effort when the diff from --base's merge base to HEAD in --cd touches one; settings then adds
 // `risky=<the file that chose it>` or `risky=no`, and the finder says which on stderr. Without --base
 // no diff is read and the finder runs at its own effort. Its stdin is /dev/null, so it never waits on a terminal. Stdout is
@@ -16,6 +20,14 @@
 // is dropped. A call still running at the row's timeout is ended, with its process group, and prints
 // `desk-codex: timed out after <n>s` on stderr, exit 124: the review records that seat as died.
 // A worker can pass no codex flag through this: only a role, --cd and the prompt.
+//
+// After each call on Codex it reads the call's own session log in the login's folder and says on stderr
+// `desk-codex: ran <model> at <effort>` (or that codex reported none), which the review records as the
+// model that ran, and `desk-codex: allowance <the login's weekly reading>`. Both go, with the role, the
+// checkout's head and the model configured, in the state directory's codex-review-calls.jsonl
+// (codex-usage.mjs logReviewCall), never into the review's PR text. A call whose log names a model other
+// than the one the row names for its role has failed, whatever it answered: it says so, exit 77, and the
+// review records the seat as died with that reason.
 //
 // With a subscriptions file, each probe runs on the repo's reviews subscription: its reviewer pin in
 // the file's Repos table, else this computer's reviews default, the Codex default (codex-login.mjs),
@@ -47,7 +59,8 @@
 // results file's `codex.fault`, so a verdict that ran same-vendor for it says why.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
-// 76 the review waits for its subscription · 78 a configured model is not servable · 2 usage · 3 lever
+// 76 the review waits for its subscription · 77 codex ran another model than the row names · 78 a
+// configured model the login's catalog does not list, or one codex will not serve · 2 usage · 3 lever
 // off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -61,6 +74,8 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
+import { readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
+import { codexHome, recordReviewCall } from './codex-usage.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -92,7 +107,7 @@ function finderFor(cd, base) {
   return finderRun(cfg, riskyGlobs, files);
 }
 
-const describe = () => { const f = runAt(cfg.finder), r = runAt(cfg.refuter); return `finder ${f.model} at ${f.effort} · refuter ${r.model} at ${r.effort} · timeout ${cfg.timeout}s`; };
+const describe = () => { const f = runAt(cfg.finder), r = runAt(cfg.refuter); return `finder ${shown(f.model)} at ${f.effort} · refuter ${shown(r.model)} at ${r.effort} · timeout ${cfg.timeout}s`; };
 
 // The subscription a review runs on, recorded at its probe for the checkout it runs from, so its finder
 // and refuters stay there when the reviews default changes mid-review; the next review's probe resolves
@@ -142,9 +157,23 @@ const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
 // Go at its subscription's model, named without its `opencode-go/`, with no effort of its own.
 const goModel = (s) => s.model.slice(s.model.indexOf('/') + 1);
 // Codex's `minimal` effort is not one of Claude's, whose lowest is `low`.
-const runAt = (at) => (pick.runner !== 'claude' ? at
+const runAt = (at) => (pick.runner !== 'claude' ? (catalogGone ? { ...at, model: null } : at)
   : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' }
     : { ...at, model: CLAUDE_REVIEW_MODEL, effort: at.effort === 'minimal' ? 'low' : at.effort });
+// A model passed as none (the row's `default`, or any with the catalog unreadable), as settings prints it.
+const shown = (model) => model ?? 'default';
+// Set where the Codex login's catalog is unreadable: every role then runs at the login's own default.
+let catalogGone = false;
+// The models `roles` run at, checked against the Codex login's catalog before any call: one it does
+// not list is a config fault, exit 78; an unreadable catalog is said, and sets catalogGone.
+function vetModels(roles) {
+  if (pick.runner === 'claude') return;
+  const cat = readCatalog(pick.env);
+  if (cat.unreadable) { catalogGone = true; say(`${unreadableLine(cat)}, so codex runs at the login's own default model`); return; }
+  const faults = reviewFaults(cat, cfg, roles);
+  for (const f of faults) say(`config fault: ${f}`);
+  if (faults.length) process.exit(78);
+}
 // The credential a Claude or Go reviewer's tools may not read: the Go subscription's key file and its
 // folder, or the Claude login's own .credentials.json, so no prompt in a reviewed diff can have it
 // quoted into a finding.
@@ -218,6 +247,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
   const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
+  const since = Date.now();
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout })
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
@@ -228,10 +258,24 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
     }
     const refused = [...refusedBefore, ...(refusedModel(r) ? (role === 'probe' ? rolesOn(model) : [role]).map((x) => ({ role: x, model })) : [])];
     if (refused.length) return faultExit(refused);
-    const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${model} at ${effort}`, refuse, tool: tool() });
-    writeRecord(answered);
-    if (answered && role === 'probe') say(describe());
+    const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${shown(model)} at ${effort}`, refuse, tool: tool() });
+    // A role at `default` (model null) names no model, so whatever the login's default is cannot mismatch.
+    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, answered);
+    writeRecord(ok);
+    if (ok && role === 'probe') say(describe());
   });
+}
+
+// A Codex call's evidence, said on stderr and logged in the state directory (codex-usage.mjs
+// recordReviewCall). Where the model it ran is not `want.model`, the one config §3b Codex review names
+// for the role, an answered call has failed: exit 77.   -> whether the call still counts as answered
+function observed(role, want, cd, since, answered) {
+  const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, answered, say,
+    fields: { role, checkout: checkout(), login: onLogin(), subscription: pick.label ?? null, want: want.model, want_effort: want.effort } });
+  if (!mismatch) return answered;
+  say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
+  process.exitCode = 77;
+  return false;
 }
 
 const [role, ...rest] = process.argv.slice(2);
@@ -242,17 +286,20 @@ if (role === 'settings') {
   // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
   // the probe, and settings prints the models the roles run at there.
   const slug = repo();
-  try { const p = codexCallLogin({ slug, held: readHeld(slug) }); if (p.runner === 'claude' && p.sub) pick = p; } catch { /* Codex's settings */ }
+  let codexEnv = process.env;
+  try { const p = codexCallLogin({ slug, held: readHeld(slug) }); if (p.runner === 'claude' && p.sub) pick = p; else codexEnv = p.env ?? codexEnv; } catch { /* Codex's settings */ }
+  if (pick.runner !== 'claude' && readCatalog(codexEnv).unreadable) catalogGone = true;
   const at = runAt(finderFor(cd, base));
   const ref = runAt(cfg.refuter);
   // A model the last probe found not servable, while the row still names it for that role.
   const unservable = pick.runner === 'claude' ? [] : (readRecord()?.refused ?? []).filter((x) => cfg[x?.role]?.model === x.model);
   for (const { role: r, model } of unservable) say(`config fault: config §3b Codex review (codex-models) ${r} model ${model} is not servable on the reviews subscription (its last probe)`);
   const unservableNote = unservable.length ? ` unservable=${unservable.map((x) => `${x.role}:${x.model}`).join(',')}` : '';
-  console.log(`finder=${at.model}:${at.effort} refuter=${ref.model}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}${unservableNote}`);
+  console.log(`finder=${shown(at.model)}:${at.effort} refuter=${shown(ref.model)}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}${unservableNote}`);
 } else if (role === 'probe') {
   cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
   choose(role);
+  vetModels(['finder', 'refuter']);
   const r = readRecord();
   const age = r?.ok === true && (r.login ?? null) === onLogin() && r.models === modelsKey() ? Date.now() - Date.parse(r.at) : NaN;
   if (age >= 0 && age < PROBE_FRESH_MS) {
@@ -260,11 +307,13 @@ if (role === 'settings') {
     say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() && pick.runner === 'codex' ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
     if (pick.label) say(`on subscription ${pick.label}`);
     if (pick.runner === 'claude') say(`vendor ${vendor()}`);
-  } else if (pick.runner !== 'claude' && cfg.finder.model !== cfg.refuter.model) {
+  } else if (pick.runner !== 'claude' && runAt(cfg.finder).model !== runAt(cfg.refuter).model) {
     // The finder's model is proved too, before the refuter's call that answers the probe: only its
-    // refusal counts here, as any other failure shows on the refuter's call as well.
-    readOnlyCall({ prompt: PROBE_PROMPT, model: cfg.finder.model, effort: cfg.finder.effort, env: pick.env, timeout: cfg.timeout })
-      .then((f) => run('probe', PROBE_PROMPT, null, cfg.refuter, null, refusedModel(f) ? [{ role: 'finder', model: cfg.finder.model }] : []));
+    // refusal counts here, as any other failure shows on the refuter's call as well. runAt, so an
+    // unreadable catalog proves the login's default rather than the row's model.
+    const finder = runAt(cfg.finder);
+    readOnlyCall({ prompt: PROBE_PROMPT, model: finder.model, effort: finder.effort, env: pick.env, timeout: cfg.timeout })
+      .then((f) => run('probe', PROBE_PROMPT, null, cfg.refuter, null, refusedModel(f) ? [{ role: 'finder', model: finder.model }] : []));
   } else run('probe', PROBE_PROMPT);
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
@@ -272,10 +321,12 @@ if (role === 'settings') {
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
   choose(role);
+  vetModels([role]);
   run(role, prompt, cd, at, base);
 } else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
   cdDir = cd;
   choose(role);
+  vetModels([role]);
   run(role, prompt, cd);
 } else usage();

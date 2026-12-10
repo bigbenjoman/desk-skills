@@ -1,9 +1,9 @@
 {
   "mode": "warn",
   "counts": {
-    "desk/bin/desk-q-model.mjs": 5604,
-    "desk/bin/desk-q.mjs": 1193,
-    "desk/bin/needs-you.mjs": 3432,
-    "desk/bin/pass.mjs": 10106
+    "desk/bin/desk-q-model.mjs": 6774,
+    "desk/bin/desk-q.mjs": 1903,
+    "desk/bin/needs-you.mjs": 4665,
+    "desk/bin/pass.mjs": 10520
   }
 }

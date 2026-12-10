@@ -56,11 +56,12 @@ const better = { on: (i) => ({ denials: i % 5 < 2 ? 1 : 0 }), off: () => ({ deni
 
 // A repo's state folder with a findings file for every merged row (bar `noFindings`) and a scanned
 // post-merge.jsonl, as evaluate() is handed it.
-function repo(slug, rows, { noFindings = [], postMerge = true } = {}) {
+// `codex`: the codex seat's figures each round records (findings.mjs `codex`), for a trial the codex lever is in.
+function repo(slug, rows, { noFindings = [], postMerge = true, codex = null } = {}) {
   const state = stateOf(slug);
   mkdirSync(join(state, 'workers'), { recursive: true });
   for (const r of rows) {
-    if (r.merged_at && !noFindings.includes(r.key)) writeFileSync(join(state, 'workers', `${r.key}.findings.jsonl`), `${JSON.stringify({ ticket: r.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0 })}\n`);
+    if (r.merged_at && !noFindings.includes(r.key)) writeFileSync(join(state, 'workers', `${r.key}.findings.jsonl`), `${JSON.stringify({ ticket: r.key, round: 1, reviewer: 'self', p0: 0, p1: 0, p2: 0, fixed: 0, ...(codex ? { codex } : {}) })}\n`);
   }
   if (postMerge) writeFileSync(join(state, 'post-merge.jsonl'), `${JSON.stringify({ kind: 'scan', at: at(-1), complete: true })}\n`);
   return { slug, name: slug.split('__')[1], state, states: AUTO, rows, batches: [{ name: null, state }] };
@@ -94,7 +95,7 @@ t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status)
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
 t('AC16 it is a transition event with its reason code', [a1t[0].kind, a1t[0].reason_code, a1t[0].actor], ['transition', 'adopt_all_conditions', 'levers-auto']);
-t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, cost_incomplete: 2, fp_reset: 0 }]);
+t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, cost_incomplete: 2, fp_reset: 0 }]);
 const e = a1t[0];
 t('AC11 the line holds n per arm, both estimates with 90% intervals, each guardrail, the commit range, the fingerprint and the reason',
   [e.n.on != null && e.n.off != null, ['est', 'lo90', 'hi90'].every((k) => Number.isFinite(e.mechanism[k])), ['ratio', 'lo90', 'hi90'].every((k) => Number.isFinite(e.cost[k])),
@@ -105,8 +106,8 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
-t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
+t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
@@ -368,6 +369,10 @@ t('an arm with fewer merged tickets than the minimum holds, however many parked'
   t('AC7 a finder lever\'s review P0/P1 guardrail reads not applicable', [signal(fm, 'review-p0-p1')?.status, signal(fm, 'review-p0-p1')?.est], ['not_applicable', null]);
   t('AC7 its missed confirmed findings cross the binomial boundary', [signal(fm, 'shadow-misses')?.sprt.crossed, signal(fm, 'shadow-misses')?.status], [true, 'breached']);
   t('AC7 and the lever holds for harm', [decideOn(fm).decision, decideOn(fm).reason_code], ['hold', 'held_for_harm']);
+  // DS-1438 AC9: rereview-seats is judged on its shadow sample as a finder lever is, the misses counted for the Levers page.
+  const rr = guardrailEstimates(fRows((i) => (i % 2 ? 1 : 0)), { seed: 's', minN: 30, lever: REGISTRY['rereview-seats'] });
+  t('DS-1438 AC9 rereview-seats: the arm\'s misses cross the boundary, with their count, and review P0/P1 is set aside',
+    [signal(rr, 'shadow-misses')?.status, signal(rr, 'shadow-misses')?.missed, signal(rr, 'shadow-misses')?.confirmed, signal(rr, 'review-p0-p1')?.status], ['breached', 20, 80, 'not_applicable']);
   // AC8: fewer findings on the finder arm, and no shadow misses past the boundary: the arm scores no better for it.
   const fc = guardrailEstimates(fRows((i) => (i % 20 === 0 ? 1 : 0)), { seed: 's', minN: 30, lever: FINDER });
   t('AC8 fewer findings on a finder arm with few shadow misses: no estimate scores the arm on its findings, and the shadow sample has not crossed',
@@ -506,7 +511,9 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
-t('AC15 its line names what it did', /^levers evaluate: 44 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+const unenrolledQ = evalsOf('acme__one').filter((x) => x.layer === 'quality-risk');
+t('DS-1454 AC10 the daily run reads each row\'s trial: items: `auto` alone weighs no quality-risk lever', [unenrolledQ.length > 0, unenrolledQ.every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:'))], [true, true]);
+t('AC15 its line names what it did', /^levers evaluate: 52 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -561,6 +568,45 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   t('a parked ticket whose only round was lost, with no findings file, is a gap, not clean', got[2], null);
   t('a carried line does not clear a lost round', got[3], null);
   t('a parked ticket with no rounds and no notes counts none', got[4], 0);
+  // DS-1438 AC9: each round that ran seats in shadow adds what they confirmed and what of it the arm missed.
+  put('S-1', [line(H1, 1, 'self', { shadow_confirmed: 1, shadow_missed: 1 }), line(H2, 2, 'pr', { shadow_confirmed: 2, shadow_missed: 0 }), line(H2, 2, 'pr', { from: H1, carried: true, shadow_confirmed: 5, shadow_missed: 5 })], []);
+  put('S-2', [line(H1, 1)], []);
+  const sh = withOutcomes(['S-1', 'S-2'].map((key) => ({ key, batch: 'gaps', state: 'parked', merged_at: null })), [{ name: 'gaps', state: st }]).rows;
+  t('DS-1438 AC9 a ticket\'s shadow rounds sum, a carried line left out; one with none carries no shadow figures',
+    sh.map((r) => [r.shadow_confirmed, r.shadow_missed]), [[3, 1], [undefined, undefined]]);
+
+  // DS-1451: the codex seat's figures, summed over the rounds that printed them; none printed is no figure.
+  const seatOf = (o) => ({ codex: o });
+  put('X-1', [line(H1, 1, 'self', seatOf({ runs: 1, p0_p1: 1, unique: 1, confirmed: 3 })), line(H2, 1, 'pr', seatOf({ runs: 1, p0_p1: 0, unique: 1, confirmed: 1 })),
+    line(H2, 2, 'pr', { from: H1, carried: true, ...seatOf({ runs: 1, p0_p1: 5, unique: 5, confirmed: 5 }) })], []);
+  put('X-2', [line(H1, 1)], []);
+  const x = withOutcomes(['X-1', 'X-2'].map((key) => ({ key, batch: 'gaps', state: 'parked', merged_at: null })), [{ name: 'gaps', state: st }]).rows
+    .map((r) => [r.codex_runs, r.codex_p0_p1, r.codex_unique, r.codex_confirmed]);
+  t('DS-1451 AC1 a ticket\'s codex runs, confirmed P0 and P1, unique and confirmed findings are its rounds\' sums, a carried line left out', x[0], [2, 1, 2, 4]);
+  t('DS-1451 AC1 a ticket whose rounds printed none has no codex figure, never 0', x[1], [null, null, null, null]);
+}
+{
+  // DS-1451 AC1: the codex lever's own guardrails read the on arm's rate over the off arm's, worse below 0.8.
+  const { guardrailEstimates, GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
+  const cRow = (on, runs, p0p1, unique, confirmed) => ({ slug: 'acme__c', on, codex_runs: runs, codex_p0_p1: p0p1, codex_unique: unique, codex_confirmed: confirmed });
+  const arm = (on, n, f) => Array.from({ length: n }, (_, i) => cRow(on, ...f(i)));
+  const names = ['codex-p0-p1', 'codex-unique-share'];
+  t('DS-1451 AC1 both are floors at 0.8', names.map((k) => [GUARDS[k].kind, GUARDS[k].below, GUARDS[k].margin]), [['ratio', true, 0.8], ['ratio', true, 0.8]]);
+  const same = [...arm(true, 45, (i) => [2, i % 2, 1, 4]), ...arm(false, 45, (i) => [2, i % 2, 1, 4])];
+  const ok = guardrailEstimates(same, { seed: 's', minN: 40, names });
+  t('DS-1451 AC1 an on arm finding as much as the off arm reads within the limit', ok.map((g) => [g.name, g.est, g.status]), [['codex-p0-p1', 1, 'ok'], ['codex-unique-share', 1, 'ok']]);
+  const fewer = [...arm(true, 45, () => [2, 0, 0, 4]), ...arm(false, 45, () => [2, 2, 2, 4])];
+  const bad = guardrailEstimates(fewer, { seed: 's', minN: 40, names });
+  t('DS-1451 AC1 an on arm whose Codex seat finds and alone finds far less is breached', bad.map((g) => [g.name, g.est, g.status]), [['codex-p0-p1', 0, 'breached'], ['codex-unique-share', 0, 'breached']]);
+  const more = [...arm(true, 45, () => [2, 2, 2, 4]), ...arm(false, 45, (i) => [2, i % 2, i % 2, 4])];
+  t('DS-1451 AC1 one finding more is never worse', guardrailEstimates(more, { seed: 's', minN: 40, names }).map((g) => g.status), ['ok', 'ok']);
+  t('DS-1451 a ticket with no codex figure is left out, not read as 0', guardrailEstimates([...same, ...arm(true, 10, () => [null, null, null, null])], { seed: 's', minN: 40, names }).map((g) => g.est), [1, 1]);
+  // The sequential test counts each rate over its denominator, as the estimate does: half the on arm's
+  // tickets with every codex seat dead (no runs, nothing confirmed), the rest finding as much per run and
+  // alone as the off arm, is no harm, though the on arm finds half as much per ticket.
+  const dead = [...arm(true, 90, (i) => (i % 2 ? [2, 2, 1, 2] : [0, 0, 0, 0])), ...arm(false, 90, () => [2, 2, 2, 4])];
+  t('DS-1451 dead seats on the on arm never cross either guardrail\'s sequential test while its rates hold', guardrailEstimates(dead, { seed: 's', minN: 40, names }).map((g) => [g.name, g.est, g.status, g.sprt?.crossed]),
+    [['codex-p0-p1', 1, 'ok', false], ['codex-unique-share', 1, 'ok', false]]);
 }
 {
   // A red main its workflow has since gone green on is not counted against the ticket.
@@ -875,7 +921,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10, 'review-reuse', 'settled', at(-40));
   const pt = pairTrial({ slug: Q10, events: read(Q10).events, states: AUTO, values: null, registry: QR, now: NOW });
   t('AC10 the repo runs a pair trial of the two', [pt?.key, pt?.state], ['codex+review-reuse', 'trial']);
-  const r10 = repo(Q10, qarms(Q10, pt.key, pt.id, 40));
+  // codex guards its seat's findings (DS-1451), so the pair's rounds record its seat's figures, alike on both arms.
+  const seat = { codex: { runs: 1, p0_p1: 1, unique: 1, confirmed: 2 } };
+  const r10 = repo(Q10, qarms(Q10, pt.key, pt.id, 40), seat);
   evalQ([r10]);
   const q10a = rowOf(Q10, pt.key);
   t('AC10 no audit of the pair yet: it holds', [q10a.decision, q10a.reason_code, eventsOf(Q10, 'pair').length], ['hold', 'audit_missing', 0]);
@@ -883,7 +931,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   byHand(Q10b, 'codex', 'adopted', at(-60));
   byHand(Q10b, 'review-reuse', 'settled', at(-40));
   const ptb = pairTrial({ slug: Q10b, events: read(Q10b).events, states: AUTO, values: null, registry: QR, now: NOW });
-  const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40));
+  const r10b = repo(Q10b, qarms(Q10b, ptb.key, ptb.id, 40), seat);
   audit(Q10b, ptb.id);
   evalQ([r10b]);
   const q10 = rowOf(Q10b, ptb.key);
@@ -1389,6 +1437,124 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     'wrappers in trialdigest lost 60 of its 70 trial ticket(s) when its code fingerprint changed (whole to part): those run on the old code are left out and its count restarts');
   t('DS-1195 AC5 a reset that keeps at least half a trial\'s tickets has no digest line', changeLine({ ...reset[0], dropped: 35 }), null);
   t('DS-1195 AC5 nor does one recorded before the counts were', changeLine({ ...reset[0], counted: undefined, lever_state: undefined }), null);
+}
+
+// ---- DS-1454: the draw rules' evaluation side ----------------------------------------------------------------
+{
+  const { ENTRIES, loadRegistry } = await import('../desk/bin/lever-registry.mjs');
+  const { rollbackPin } = await import('../desk/bin/levers-auto.mjs');
+  const { factorialArms, costEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  // wrappers stood in for a finder model lever: its values a model against `config`, weighed as before.
+  const FIND = loadRegistry({ ...ENTRIES, wrappers: { ...ENTRIES.wrappers, model: 'finder', values: ['config', 'sonnet'], baseline: 'config' } });
+  const ev2 = (repos, registry = FIND) => evaluate({ repos, now: NOW, tz: 'UTC', root: join(T, `pooled-1454-${++seq}`), frozen: false, fingerprints: FP, registry });
+  const finderArms = ['sonnet', 'config'];
+
+  // AC2: a finder lever whose row would adopt is refused while a worker lever's trial is open in the repo.
+  const I2 = 'acme__instrument';
+  const i2rows = arms(I2, initial(I2), 30, better.on, better.off, finderArms);
+  append(I2, { kind: 'assign', actor: 'levers-auto', reason_code: 'assigned_at_admission', reason: 'drew worker-model config', at: at(-25), ticket: 'W-1', arms: { 'worker-model': 'config' }, trial_ids: { 'worker-model': `${I2}/worker-model/initial` }, set: [] });
+  ev2([repo(I2, i2rows)]);
+  const i2 = wrappersRow(I2);
+  t('AC2 a finder lever that would adopt is refused while the worker-model trial is open', [i2.decision, i2.state, i2.reason_code], ['hold', 'trial', 'instrument_trial_open']);
+  t('AC2 the refusal names the open trial', [i2.reason.includes(`the worker-model trial ${I2}/worker-model/initial is open`), i2.next.needs], [true, `the worker-model trial ${I2}/worker-model/initial to adopt or stop`]);
+  t('AC2 nothing is written to the log for it', transitionOf(I2).length, 0);
+  t('AC2 the reason code has its wording', reasonWording('instrument_trial_open') != null, true);
+  const I2b = 'acme__instrumentfree';
+  ev2([repo(I2b, arms(I2b, initial(I2b), 30, better.on, better.off, finderArms))]);
+  t('AC2 with no worker-model ticket drawn the finder lever adopts', wrappersRow(I2b).decision, 'adopt');
+
+  // AC7: a model lever on trial in two repos pools its minimum per arm across both; each repo's guardrails
+  // read its own tickets alone.
+  const P7a = 'acme__poola';
+  const P7b = 'acme__poolb';
+  ev2([repo(P7a, arms(P7a, initial(P7a), 20, better.on, better.off, finderArms)),
+    repo(P7b, arms(P7b, initial(P7b), 20, (i) => ({ ...better.on(i), ci_reds: 3 }), better.off, finderArms))]);
+  const p7a = wrappersRow(P7a);
+  const p7b = wrappersRow(P7b);
+  t('AC7 20 per arm in each repo, 40 pooled: the model lever is past its minimum of 30', [p7a.reason_code !== 'below_min_sample', p7a.n.on, p7a.n.pooled_on], [true, 20, 40]);
+  const ci = (x) => x.guardrails.find((g) => g.name === 'ci-reds');
+  t('AC7 each repo\'s guardrails read its own 40 tickets: the breach in one holds it for harm there alone', [ci(p7a).sprt.checks, ci(p7a).sprt.crossed, ci(p7b).sprt.checks, ci(p7b).sprt.crossed, p7a.reason_code, p7b.reason_code], [40, false, 40, true, 'adopt_conditions_unmet', 'held_for_harm']);
+  const P7c = 'acme__poolc';
+  const P7d = 'acme__poold';
+  ev2([repo(P7c, arms(P7c, initial(P7c), 20, better.on, better.off)), repo(P7d, arms(P7d, initial(P7d), 20, better.on, better.off))], REGISTRY);
+  t('AC7 a lever that is not a model lever still needs its minimum in the repo', wrappersRow(P7c).reason_code, 'below_min_sample');
+
+  // AC8 and AC9: a hold for harm rolls back an in-flight ticket on the lever's arm; any other hold does not.
+  const pin = { set: ['worker-model'], arms: { 'worker-model': 'sonnet' }, trial_ids: { 'worker-model': 'r8/worker-model/initial' }, values: { 'worker-model': 'sonnet' }, fp: {}, block: null, at: at(-3) };
+  const harm = { id: 'h1', kind: 'needs_you', lever: 'worker-model', reason_code: 'held_for_harm', state_id: null, guardrail: 'post-merge', at: at(-1) };
+  const back = rollbackPin(pin, { slug: 'r8', events: [harm], now: new Date(NOW) });
+  t('AC8 held for harm: the ticket starts on the baseline value, off the set', [back.values['worker-model'], back.set], ['config', []]);
+  t('AC8 the rollback is recorded on the ticket, and its draw kept', [back.rollbacks['worker-model'], back.arms['worker-model']], [{ arm: 'sonnet', to: 'config', at: new Date(NOW).toISOString(), reason_code: 'held_for_harm', event_id: 'h1', guardrail: 'post-merge' }, 'sonnet']);
+  t('AC8 a ticket rolled back is not rolled back again', rollbackPin(back, { slug: 'r8', events: [harm] }), null);
+  t('AC8 a ticket on the baseline arm is left as it is', rollbackPin({ ...pin, set: [], arms: { 'worker-model': 'config' }, values: { 'worker-model': 'config' } }, { slug: 'r8', events: [harm] }), null);
+  const heldPin = { set: ['wrappers'], arms: { wrappers: 'adopted' }, trial_ids: { wrappers: 'r8/wrappers/a1' } };
+  const adoptedState = { id: 'a1', kind: 'transition', lever: 'wrappers', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions', at: at(-5) };
+  t('AC8 an adopted lever held for harm rolls back its holdback\'s adopted arm', rollbackPin(heldPin, { slug: 'r8', events: [adoptedState, { ...harm, lever: 'wrappers', state_id: 'a1' }] })?.set, []);
+  for (const code of ['trip_held', 'revert_held_no_bound']) {
+    t(`AC9 held for ${code}: the pin is unchanged`, rollbackPin(pin, { slug: 'r8', events: [{ ...harm, reason_code: code }] }), null);
+  }
+  t('AC8 a hold for harm Ben has answered rolls back no ticket', rollbackPin(pin, { slug: 'r8', events: [harm, { id: 'k1', kind: 'override', lever: 'worker-model', to: 'trial', actor: 'ben', reason_code: 'ben_override', at: at(-0.5) }] }), null);
+  const { pinDisagrees } = await import('../desk/bin/lever-pin.mjs');
+  t('AC8 a start before the rollback, which ran the lever, still agrees with the rolled-back pin', [pinDisagrees(back.set, ['worker-model'], back.rollbacks), pinDisagrees(back.set, [], back.rollbacks)], [false, false]);
+  t('AC8 a start off the pin on another lever still disagrees', pinDisagrees(back.set, ['codex'], back.rollbacks), true);
+  t('AC9 a hold for harm in an earlier run of the lever\'s state does not roll back a ticket drawn under this one', rollbackPin({ ...pin, trial_ids: { 'worker-model': 'r8/worker-model/t2' } }, { slug: 'r8', events: [{ id: 't2', kind: 'override', lever: 'worker-model', to: 'trial', actor: 'ben', reason_code: 'ben_override', at: at(-2) }, harm] }), null);
+
+  // AC10: an evaluation of a repo whose row names no quality-risk lever with trial: enrols none.
+  const E10 = 'acme__unenrolled';
+  const e10 = repo(E10, arms(E10, initial(E10), 5));
+  evaluate({ repos: [{ ...e10, trial: ['codex'] }], now: NOW, tz: 'UTC', root: join(T, 'pooled-1454-e10'), frozen: false, fingerprints: FP });
+  const q10 = evalsOf(E10).filter((x) => x.layer === 'quality-risk');
+  t('AC10 a quality-risk lever the row does not enrol is not weighed, saying so', q10.filter((x) => x.lever !== 'codex').every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:')), true);
+  t('AC10 the one it names is weighed', q10.find((x) => x.lever === 'codex').reason_code, 'below_min_sample');
+
+  // AC12: the cost ratio takes the factorial arms and their interaction with the arm weighed.
+  const FAC = loadRegistry({ ...ENTRIES, memory: { ...ENTRIES.memory, layer: 'factorial' } });
+  t('AC12 a row\'s factorial arms, but the lever weighed', [factorialArms({ pin: { arms: { memory: 'on', wrappers: 'off', codex: 'on' } } }, 'wrappers', FAC), factorialArms({ pin: { arms: { memory: 'on' } } }, 'memory', FAC)], [{ memory: 1 }, {}]);
+  // The arm does nothing; the factorial lever doubles cost, and with the arm on triples it. It is on for
+  // most of the arm's tickets and few of the others', so a fit without its terms reads the arm as dearer.
+  const mix = [];
+  for (let i = 0; i < 80; i++) {
+    const on = i < 40;
+    const f = on ? i % 5 !== 0 : i % 5 === 0;
+    mix.push({ cost: 10 * (f ? (on ? 3 : 2) : 1) * (1 + ((i % 7) - 3) * 0.01), on, repo: 'a', size: 'S', week: 1, factorial: { memory: f ? 1 : 0 } });
+  }
+  const plain = costRatio(mix.map(({ factorial, ...r }) => r));
+  const withTerms = costRatio(mix);
+  t(`AC12 without the factorial terms the arm reads dearer (${plain?.toFixed(2)}); with them and their interaction it reads even (${withTerms?.toFixed(2)})`, [plain > 1.5, Math.abs(withTerms - 1) < 0.05], [true, true]);
+  const viaPins = costEstimate(mix.map((r, i) => ({ cost: r.cost, on: r.on, slug: 'a', size: 'S', admitted_at: at(-10), merged_at: at(-1), key: `X-${i}`, pin: { arms: { wrappers: r.on ? 'on' : 'off', memory: r.factorial.memory ? 'on' : 'off' } } })), { seed: 'ac12', scope: 'repo', lever: 'wrappers', registry: FAC });
+  t('AC12 the evaluation\'s cost estimate reads the factorial arms from each ticket\'s pin', Math.abs(viaPins.ratio - 1) < 0.05, true);
+  t('AC12 a factorial arm no ticket varies on is left out, so the fit stands', Math.abs(costRatio(doubled.map((r) => ({ ...r, factorial: { memory: 1 } }))) - 2) < 0.05, true);
+}
+
+// DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
+{
+  const { excludedWhy: why, CLOUD_USAGE_MISSING } = await import('../desk/bin/levers-evaluate.mjs');
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 10, output: 2, cache_read: 30, cache_write: 4, model: 'm', why: null };
+  const cloud = { location: 'cloud', cost: 0, cost_complete: false, tokens: unread };
+  t('DS-1445 AC7 the reason is "cloud usage missing"', CLOUD_USAGE_MISSING, 'cloud usage missing');
+  t('DS-1445 AC7 a cloud ticket with no captured usage is left out, for any lever and for the ticket-wide reading', [why(cloud, 'worker-model', null), why(cloud, null, null)], [CLOUD_USAGE_MISSING, CLOUD_USAGE_MISSING]);
+  t('DS-1445 AC7 a cloud row with no token record at all reads the same', why({ location: 'cloud', cost_complete: false }, 'worker-model', null), CLOUD_USAGE_MISSING);
+  t('DS-1445 a pin mismatch still comes first', why({ ...cloud, pin_mismatch: true }, null, null), 'pin_mismatch');
+  t('DS-1445 a cloud ticket whose usage was captured is not "cloud usage missing"', why({ ...cloud, tokens: read }, null, null), 'cost_incomplete');
+  t('DS-1445 a local ticket is never "cloud usage missing"', [why({ location: 'local', cost: 1, cost_complete: true, tokens: unread }, null, null), why({ location: 'local', cost: 1, cost_complete: false, tokens: unread }, null, null)], [null, 'cost_incomplete']);
+}
+// DS-1437: the start-text lever is weighed on desk text bytes per start (the system prompt, first message,
+// --agents file and desk skill files read before the first edit), over the starts that recorded all four,
+// and its row reports each arm's bytes per start.
+{
+  const { MECHANISMS, startTextReport } = await import('../desk/bin/levers-evaluate.mjs');
+  const s = (sys, prompt, agents, read) => ({ system_bytes: sys, prompt_bytes: prompt, agents_bytes: agents, desk_read_bytes: read });
+  const row = { start_records: [s(1000, 200, 300, 500), s(1000, 100, 300, 100), s(1000, 100, null, 100)] };
+  const m = MECHANISMS['start-text'];
+  t('DS-1437 AC1 the mechanism sums the four figures over the starts that recorded all of them', [m.num(row), m.den(row)], [3500, 2]);
+  const rows = [
+    { lever: 'start-text', arm: 'config', start_records: [s(1000, 200, 300, 1500)] },
+    { lever: 'start-text', arm: 'diet', start_records: [s(1000, 200, 300, 500), s(1000, 200, 300, 300)] },
+    { lever: 'start-text', arm: 'diet', start_records: [] },
+  ];
+  t('DS-1437 AC7 the report gives each arm its tickets, starts and bytes per start',
+    JSON.stringify(startTextReport(rows, null, 'config')), JSON.stringify({ config: { tickets: 1, starts: 1, bytes_per_start: 3000 }, diet: { tickets: 2, starts: 2, bytes_per_start: 1900 } }));
 }
 
 rmSync(T, { recursive: true, force: true });

@@ -2,8 +2,10 @@
 // The cloud environment a repo at Worker location `cloud` runs in, set up and smoke-tested before the
 // row turns to `cloud` (desk-setup's *Cloud environment* step). claude.ai has no API to create or edit
 // an environment, so this writes and prints what the person pastes, and checks what they made:
-//   cloud-env.mjs script [--write]   the repo's setup script, from what the checkout holds; --write also
-//                                    writes it to cloud-setup.sh in the repo config's folder
+//   cloud-env.mjs script [--write]   the repo's setup script, from what the checkout holds, with the cloud
+//                                    usage hook keyed to this computer's installer key (made on first use,
+//                                    cloud-worker.mjs ensureUsageKey); --write also writes it to
+//                                    cloud-setup.sh in the repo config's folder
 //   cloud-env.mjs hosts              the hosts the repo's env files point at, and the variable names
 //                                    (never values) the dev server and tests read, with §4 Database URL
 //                                    variable's where config §3b "Cloud environment" provides `db`, and
@@ -12,8 +14,10 @@
 //                                    a line; a multi-line quoted value's lines are its own, not names
 //   cloud-env.mjs default-env        whether each login desk starts cloud sessions on (the Subscription
 //                                    login, and the fallback login for a default one) saved a default environment with
-//                                    /remote-env; exit 1 naming any that did not, as its sessions run in Default
-//   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login
+//                                    /remote-env, and its id, which config §3b "Cloud environment" records; exit 1
+//                                    naming any that did not
+//   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login, in the
+//                                    environment config §3b "Cloud environment" names
 //   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
 //                                    the desk plugin, so cloud sessions self-review; --pr opens a PR that
 //                                    enables it, on a branch of its own, never pushing the default branch
@@ -26,10 +30,10 @@
 //                                    refs/desk-usage/ push started any automation. The result is kept as
 //                                    JSON in the repo's state folder
 //
-// The script is repo-agnostic: `claude --cloud` cannot name a hosted environment, so each login saves the
-// environment as its default with /remote-env (default-env checks it), and one environment may still
-// serve several desk repos. So each repo's part is a block between guard lines, self-contained, and
-// several repos' blocks are joined one after another. A block finds its
+// Each desk repo has a claude.ai/code environment of its own, holding only its variables, and every
+// session desk starts for it names that environment (`claude --cloud --environment <id>`, the id from
+// config §3b "Cloud environment"): one environment shared by several repos let each repo's sessions read
+// the others' secrets. So the script holds this repo's block alone, between guard lines. A block finds its
 // checkout by searching for a clone whose origin names the repo: the setup script does not run in the
 // checkout, and CLAUDE_PROJECT_DIR does not point at it. Toolchains are installed directly (n, the bun
 // installer, uv), not through mise, which did not install the pins in the container. Each step is
@@ -37,9 +41,10 @@
 // fails says so and the script goes on: a failing setup script stops the session from starting at all,
 // and the smoke session names what is missing.
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { HOOK_PATH, KEYS_DIR } from './cloud-usage-hook.mjs';
 import { lockfileManager } from './test-scope.mjs';
 import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
@@ -232,13 +237,13 @@ export function repoBlock(ghRepo, steps) {
   ].join('\n');
 }
 
-// What sharing one environment costs: its variables are not scoped to a repo. Said wherever the person
-// sets the environment up (the script's header, `hosts`), so the single environment is taken knowingly.
-export const SHARED_VARS_NOTE = "Every variable set in this environment reaches every desk repo's sessions in it, not only this repo's.";
+// An environment's variables reach every session started in it, so each repo's environment is its own.
+// Said wherever the person sets the environment up (the script's header, `hosts`).
+export const OWN_VARS_NOTE = "Set only this repo's variables in this environment, and use it for no other desk repo: every variable set here reaches every session started in it.";
 
 // The block that builds CLOUD_REVIEW_PLUGIN's marketplace at CLOUD_MARKETPLACE_DIR, the `directory`
 // source a repo's `.claude/settings.json` names (cloud-worker.mjs deskReviewSettings). The same for every
-// repo, under its own guards, so an environment that serves several holds it once. A failed clone or
+// repo, under its own guards. A failed clone or
 // build is said and the script goes on: the session then starts without desk-review. `commit` is the
 // installed release's (installed.json): with a full one the block fetches and builds that commit, so the
 // environment installs the release this computer runs; without one, the default branch's tip.
@@ -263,10 +268,39 @@ export function reviewBlock(commit = null) {
   ].join('\n');
 }
 
+// The block that installs the cloud usage hook (cloud-usage-hook.mjs): the hook's own source at
+// HOOK_PATH, installer `installer`'s public key `pub` under KEYS_DIR, and a user-level Stop hook in
+// $HOME/.claude/settings.json that runs it, added once. Under its installer's own guards, so the blocks of
+// several people sharing one environment sit side by side: each session's brief names whose key its
+// usage goes to. A step that fails is said and the script goes on: the session's usage is then missing.
+export const usageGuard = (installer) => `desk usage hook ${installer}`;
+const HOOK_SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'cloud-usage-hook.mjs');
+export function usageBlock({ installer, pub }, source = readFileSync(HOOK_SOURCE, 'utf8')) {
+  const cmd = `node ${HOOK_PATH}`;
+  const merge = `const fs=require("fs"),f=process.argv[1],c=${JSON.stringify(cmd)};let s={};try{s=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}`
+    + 's.hooks=s.hooks||{};const st=s.hooks.Stop=s.hooks.Stop||[];'
+    + 'if(!st.some((g)=>(g.hooks||[]).some((h)=>h.command===c)))st.push({hooks:[{type:"command",command:c,timeout:60}]});'
+    + 'fs.mkdirSync(require("path").dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+"\\n")';
+  return [
+    guardOpen(usageGuard(installer)),
+    `# Installs desk's cloud usage hook: each desk session's usage, encrypted to installer ${installer}'s key, is pushed to refs/desk-usage/${installer}/ when it stops.`,
+    'desk_usage_hook() {',
+    `  mkdir -p ${q(KEYS_DIR)} || { echo "desk setup: FAILED: could not make ${KEYS_DIR}, so no usage capture" >&2; return 0; }`,
+    `  cat > ${q(HOOK_PATH)} <<'DESK_USAGE_HOOK_EOF'`,
+    source.replace(/\n?$/, ''),
+    'DESK_USAGE_HOOK_EOF',
+    `  printf '%s\\n' ${q(JSON.stringify({ installer, public: pub }))} > ${q(`${KEYS_DIR}/${installer}.json`)}`,
+    `  node -e ${q(merge)} "$HOME/.claude/settings.json" && echo "desk setup: cloud usage hook for installer ${installer}" || echo "desk setup: FAILED: the cloud usage hook in $HOME/.claude/settings.json, so no usage capture" >&2`,
+    '}',
+    '( desk_usage_hook )',
+    guardClose(usageGuard(installer)),
+  ].join('\n');
+}
+
 // The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's,
-// built from `desk`, the installed release's commit.
-export function setupScript(root, ghRepo, { review = false, desk = null } = {}) {
-  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}`;
+// built from `desk`, the installed release's commit; `usage` ({ installer, pub }) adds usageBlock.
+export function setupScript(root, ghRepo, { review = false, desk = null, usage = null } = {}) {
+  return `#!/bin/bash\n# desk cloud environment setup for ${ghRepo}: paste it whole as the setup script of ${ghRepo}'s own environment; on a re-run replace each block between its guard lines, keeping another person's desk usage hook block.\n# ${OWN_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}${usage ? `${usageBlock(usage)}\n` : ''}`;
 }
 
 // Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
@@ -289,10 +323,11 @@ export function reviewCheck(ghRepo, settingsText, openPr = null) {
 }
 
 // ---- each login's default environment -------------------------------------------------------------
-// `claude --cloud` starts in the environment `/remote-env` saved, `remote.defaultEnvironmentId` in the
-// login's user settings.json; with none it runs in the Anthropic-hosted Default environment, which has
-// none of the setup script. The claude.ai/code picker does not set it, and `--environment` refuses a
-// hosted `env_` id, so each login desk starts cloud sessions on saves its own.
+// `claude --cloud` with no `--environment` starts in the environment `/remote-env` saved,
+// `remote.defaultEnvironmentId` in the login's user settings.json; with none it runs in the
+// Anthropic-hosted Default environment, which has none of the setup script. The claude.ai/code picker
+// does not set it. desk names the repo's own environment on every start, so this is where the person
+// reads that environment's id for config §3b "Cloud environment": picked with /remote-env, it is saved here.
 export const defaultEnvironmentOf = (settingsText) => {
   let s;
   try { s = JSON.parse(settingsText ?? 'null'); } catch { return null; }
@@ -618,12 +653,17 @@ export function cloudLoginsOf(r, L) {
 }
 
 const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { return []; } };
+// The environment id config §3b "Cloud environment" names, which the setup starts pass as --environment,
+// or null where it names none or does not parse.
+const ownEnvId = (E) => { try { return E.cloudEnvironment()?.id ?? null; } catch { return null; } };
 
 async function main(cmd, args) {
   if (cmd === 'script') {
     const { ghRepo, root, folder } = await repoContext();
     const { readInstalled } = await import('./installed.mjs');
-    const text = setupScript(root, ghRepo, { review: true, desk: readInstalled()?.commit ?? null });
+    const { ensureUsageKey } = await import('./cloud-worker.mjs');
+    const k = ensureUsageKey();
+    const text = setupScript(root, ghRepo, { review: true, desk: readInstalled()?.commit ?? null, usage: { installer: k.installer, pub: k.public } });
     if (args.includes('--write')) {
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, 'cloud-setup.sh'), text);
@@ -649,7 +689,7 @@ async function main(cmd, args) {
     for (const h of found.hosts) console.log(`HOST ${h.host}\t${h.vars.join(' ')}`);
     if (set) console.log(`SET ${set}`);
     console.log(`VARS ${names.length ? names.join(' ') : '(none)'}`);
-    console.log(`NOTE ${SHARED_VARS_NOTE}`);
+    console.log(`NOTE ${OWN_VARS_NOTE}`);
     return 0;
   }
   if (cmd === 'first-start') {
@@ -658,12 +698,14 @@ async function main(cmd, args) {
     const W = await import('./cloud-worker.mjs');
     const prompt = `desk-setup's first cloud start for ${ghRepo}: reply "ok" and stop. Change nothing.`;
     const name = `${ghRepo.split('/').pop()}-desk-first-start`;
-    console.log(`starting claude --cloud as ${who}`);
-    if (process.stdin.isTTY) return spawnSync('claude', ['--cloud', prompt, '--name', name], { stdio: 'inherit', env }).status ?? 1;
-    const got = W.startCloud(prompt, { env, name });
+    const id = ownEnvId(E);
+    const envArgs = id ? ['--environment', id] : [];
+    console.log(`starting claude --cloud as ${who}${id ? ` in environment ${id}` : ''}`);
+    if (process.stdin.isTTY) return spawnSync('claude', ['--cloud', prompt, '--name', name, ...envArgs], { stdio: 'inherit', env }).status ?? 1;
+    const got = W.startCloud(prompt, { env, name, environment: id });
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
-      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}`);
+      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${id ? ` --environment ${q(id)}` : ''}`);
       return 1;
     }
     console.log(`started: ${got.url}`);
@@ -703,8 +745,8 @@ export async function runSmoke(args = []) {
   }, [...d.toolchain, ...d.other]);
   // Always started in Auto, whatever §3b "Cloud sessions start in Auto" says, so the smoke shows whether
   // claude --cloud honours the flag before the row is relied on.
-  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks, ref }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE, flags: asked });
-  if (got.error) { console.log(`FAIL the smoke session did not start: ${got.error}`); return 1; }
+  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks, ref }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE, flags: asked, environment: ownEnvId(E) });
+  if (got.error) { console.log(`FAIL the smoke session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvId(E)}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`); return 1; }
   if (got.modeRefused) console.log(`NOTE permission-mode: claude --cloud refused --permission-mode ${W.CLOUD_AUTO_MODE}, so the session started without it: ${MODE_DROPDOWN}`);
   const flags = flagResults(asked, got);
   console.log(`smoke session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);

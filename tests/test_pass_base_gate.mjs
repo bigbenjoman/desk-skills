@@ -6,6 +6,8 @@ import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold,
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { repairWaitLine } from '../desk/bin/queue-states.mjs';
+import { BAND, repairWaitNotes } from '../desk/bin/desk-q-model.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -232,6 +234,18 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const repairWait = 'main: RED BASE REPAIR — repair ticket main-red is merged with main still red';
   t('a repair that needs the person is said on each pass after the notice', j(lines(decide({ recorded: rec, at: minsOn(20), repairWait }), 'report')), j([repairWait]));
   t('and not beside the notice, which names it', `${notices(decide({ repairWait })).length} ${lines(decide({ repairWait }), 'report').length}`, '1 0');
+  // DS-1512 AC3: the repair waiting to start is kept on the record; past the pass interval it is a red line
+  // naming the repair, how long the base has been red and why it has not started, in desk-q and needs-you too.
+  const repairStart = { key: 'main-red', since: minsOn(10), why: 'the maintenance window holds every spawn', every_ms: 180000 };
+  const waiting = recordOf(decide({ recorded: rec, at: minsOn(12), repairStart }));
+  t('DS-1512 AC3 the record keeps the repair waiting to start, and why', j(waiting?.repair_wait), j(repairStart));
+  t('DS-1512 AC3 within the pass interval nothing is said', lines(decide({ recorded: waiting, at: minsOn(12), repairStart }), 'report').length, 0);
+  const want = 'main-red, the repair of main, has not started in 5 min, and main has been red for 15 min. Why: the maintenance window holds every spawn.';
+  t('DS-1512 AC3 past it the pass says it, naming the repair, the red and why', j(lines(decide({ recorded: waiting, at: minsOn(15), repairStart }), 'report')), j([`main: RED BASE REPAIR NOT STARTED — ${want}`]));
+  t('DS-1512 AC3 the line desk-q and needs-you draw from the record', repairWaitLine(waiting, Date.parse(minsOn(15))), want);
+  const note = repairWaitNotes({ repo: 'widgets', batch: null, q: { base_red: waiting } }, Date.parse(minsOn(15)));
+  t('DS-1512 AC3 desk-q draws it in red', j([note.length, note[0]?.tag, note[0]?.text[0][0], note[0]?.sgr === BAND.slice('1;7;'.length)]), j([1, '▲ widgets', want, true]));
+  t('DS-1512 AC3 once it starts the record drops it, and nothing is drawn', j([recordOf(decide({ recorded: waiting, at: minsOn(16) }))?.repair_wait, repairWaitLine(recordOf(decide({ recorded: waiting, at: minsOn(16) })), Date.parse(minsOn(16)))]), j([undefined, null]));
   // A repair merged with the base still red moves the spell onto another repair, or a wait, mid-spell.
   const onK = recordOf(decide({ repair: 'main-red' }));
   t('the record keeps the repair the spell is on', onK?.repair, 'main-red');

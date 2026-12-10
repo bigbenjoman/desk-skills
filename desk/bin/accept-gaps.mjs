@@ -120,6 +120,13 @@ export const GRANTED = "Posted by desk under this repo's config §3 accept-revie
 export const AGENT_SETTLED = "Posted by desk: the review recommends accepting this gap and settling it needs no access, money, legal or product call beyond the ticket's text, so desk settled it as recommended (config §3 accept-review-gaps is unset; set it to no to have these come to you).";
 // Whether a comment is one desk posted accepting gaps, under the grant or on its own recommendation.
 export const deskAccepted = (body) => String(body ?? '').includes(GRANTED) || String(body ?? '').includes(AGENT_SETTLED);
+// How the first line ends in the comment desk-needs-you posts for a ruling on a PR's review gaps, the
+// person's own or the decider's take (needs-you.mjs prComment): desk wrote that comment either way.
+export const VIA_NEEDS_YOU = 'recorded through desk-needs-you';
+// How the PR comments desk-needs-you posts on open review feedback end (feedback-options.mjs): accepting a
+// finding with no thread as built, and handing the feedback to a reviewer. Desk wrote each, whoever picked it.
+export const ACCEPT_TEXT = 'Accepted as built: the person read this finding and is keeping the code as it is. Recorded through desk-needs-you.';
+export const HAND_END = 'Handed to you through desk-needs-you: your review settles it.';
 
 // What a gap can name that only the person has, past the ask categories (decisions.mjs askCategoryIn:
 // money, legal, production keys and credentials, customer copy, facts only they hold): access to

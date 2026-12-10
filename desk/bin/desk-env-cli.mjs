@@ -28,8 +28,8 @@
 //   node desk-env.mjs levers [<lever>]        what is on and where each lever's state comes from (pinned,
 //                                             auto or off), the freeze, unknown names; exit 1 on an invalid
 //                                             row; with <lever>, on or off, or a lever with more
-//                                             than two arms' value from the pin (DESK_LEVER_VALUES), off
-//                                             with none. A row unlike the last one the
+//                                             than two arms' value from the pin (DESK_LEVER_VALUES), its
+//                                             row_value where it is on with none, off otherwise. A row unlike the last one the
 //                                             repo's lever log recorded is logged as a row_change. With
 //                                             `auto` in the row, a last `levers: …` line gives each managed
 //                                             lever's state in this repo (lever-changes.mjs summaryLine)
@@ -59,6 +59,10 @@
 //   node desk-env.mjs effort <start>          print the effort a worker session starting there runs at
 //                                             (`default` with the lever off), exit 4 if §3b Worker
 //                                             effort is malformed
+//   node desk-env.mjs seats --round <n> --panel <role,…> --key <sha> [--open <role,…>] [--gaps <n>] [--lines <n> --files <n>]
+//                                             print desk-review's seats for the round under the
+//                                             rereview-seats lever (rereview-seats.mjs): its arm, the
+//                                             seats to run, those in shadow and those skipped; exit 2 on bad args
 //   node desk-env.mjs budget worker|batch     print USD or none; exit 4 if malformed
 //   node desk-env.mjs config                  print what every get (but default-branch), list, perm,
 //                                             perm-or-unset and budget prints, as shell assignments for
@@ -81,7 +85,8 @@
 //                                             printed; exit 4 short of §3 sentry-read (`ask`: --approved, never
 //                                             in an autopilot worker), else curl's own exit
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
-//                                             state and its last run (vmmem-reclaim.mjs)
+//                                             state and its last run (vmmem-reclaim.mjs): NOT RUNNING, with
+//                                             why, when it is on but its heartbeat says it has stalled
 //   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
 //                                             reason=, changed=, workspace= per uncovered workspace, then
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
@@ -170,6 +175,9 @@
 //   node desk-env.mjs machine set <repo behaviour>=<on|off>
 //                                             a repo row of the registry on this machine: every repo whose
 //                                             config leaves that row unset reads this value
+//   node desk-env.mjs repo set <repo> <repo behaviour>=<on|off>
+//                                             that row in one repo's config (its slug, or its name alone),
+//                                             the previous copy kept as config.md.bak; exit 4 when refused
 //   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
 //                                             and the channel when early, as `<setting>  <value>  (default
 //                                             <default>; from <repo config|machine config|early channel>)`
@@ -216,6 +224,11 @@
 //                                             take the preview-build slot for §4 Vercel's team before a push
 //                                             that starts a preview build, waiting up to <s> (default 600)
 //                                             for the one in flight; nothing to take with no team (exit 0)
+//   node desk-env.mjs promises [--json] [--findings] | promises --watch
+//                                             each flow desk promises happens on its own (promises.mjs FLOWS),
+//                                             its last evidence and whether it is inside its window;
+//                                             --findings logs a finding for each broken flow no open
+//                                             ticket covers (refused in a worker)
 //   node desk-env.mjs subscription [--json]   print the Claude subscription this repo's work runs on as
 //                                             SUBSCRIPTION=, LOGIN=, FOLDER=, CONFIG_DIR= and SOURCE=:
 //                                             DESK_SUBSCRIPTION, then its coding pin (`row`: subscriptions.md's
@@ -272,7 +285,7 @@ import {
   lockDir, lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
   readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
-  repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
+  repoSubscriptions, requiredFields, setRepoBehaviour, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
   usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLocalShare, workerLogTail, workerModels, worktreesDir,
@@ -400,13 +413,15 @@ try {
       }
       if (args[0]) {
         // A lever with more than two arms prints the value this ticket's pin gave it, else off, as
-        // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. The registry
-        // imports desk-env.mjs, so it is loaded without await.
+        // desk's own reads take it (lever-pin.mjs leverValueFor): the row names no value. One with a
+        // row_value that is on with no value (the row names it, or a pin from when it had two arms
+        // has it on) prints that. The registry imports desk-env.mjs, so it is loaded without await.
         const value = leverValue(args[0]);
         if (value) { console.log(value); break; }
         import('./lever-registry.mjs').then(({ REGISTRY, isValued }) => {
           const reg = REGISTRY[args[0]];
-          console.log(!isValued(reg) && leverOn(args[0], l) ? 'on' : 'off');
+          const on = leverOn(args[0], l);
+          console.log(!isValued(reg) ? (on ? 'on' : 'off') : on && reg.row_value ? reg.row_value : 'off');
           if (!LEVERS.includes(args[0])) console.error(`desk-env: "${args[0]}" is not a lever desk knows (${known}); read as off`);
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
@@ -675,10 +690,8 @@ try {
           const now = Date.now();
           // A worker queue.mjs stop ended leaves exit 137 that is no OOM; the avail band is the pressure line.
           const stops = stateFolder ? readStops(stateFolder) : null;
-          if (reclaim.on) {
-            const rc = RC.reclaimStep({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile() });
-            if (rc.line) console.log(rc.line);
-          }
+          const reclaimed = RC.reclaimTick({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile(), by: 'watch', everyMs: intervalMs });
+          if (reclaimed) console.log(reclaimed);
           const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
           harm = h.state;
           for (const l of h.lines) console.log(l);
@@ -694,7 +707,7 @@ try {
       }
       else {
         console.log(memStatusLine());
-        if (wslOrNot()) console.log(RC.reclaimStatusLine(reclaimSettings(), RC.lastReclaim(reclaimLogFile())));
+        if (wslOrNot()) console.log(RC.reclaimStatusLine(reclaimSettings(), RC.lastReclaim(reclaimLogFile()), Date.now(), RC.readBeat(reclaimLogFile())));
       }
       break;
     }
@@ -1065,6 +1078,13 @@ try {
       }
       break;
     }
+    case 'repo': {
+      const [sub, slug, pair, ...more] = args;
+      const i = String(pair ?? '').indexOf('=');
+      if (sub !== 'set' || !slug || i <= 0 || more.length) { console.error('usage: desk-env.mjs repo set <repo> <setting>=on|off'); process.exit(2); }
+      console.log(setRepoBehaviour(slug, pair.slice(0, i).trim().toLowerCase(), pair.slice(i + 1).trim()));
+      break;
+    }
     case 'costs': {
       const [sub, ...rest] = args;
       const C = await import('./costs.mjs');
@@ -1378,6 +1398,53 @@ try {
       if (changes.length) { console.log(changes.join('\n')); process.exit(1); }
       break;
     }
+    case 'promises': {
+      // promises [--json] [--findings]: each flow desk promises happens on its own, its last evidence
+      // and whether that is inside its window (promises.mjs). --findings adds a finding to this repo's
+      // findings log for each broken flow no open ticket covers. --watch is the supervisor's hourly
+      // check (promises.mjs watchTick): it prints what it raised and cleared, nothing when not yet due.
+      if (args.some((a) => !['--json', '--findings', '--watch'].includes(a)) || (args.includes('--watch') && args.length > 1)) {
+        console.error('usage: desk-env promises [--json] [--findings] | promises --watch'); process.exit(2);
+      }
+      if ((args.includes('--findings') || args.includes('--watch')) && process.env.DESK_AUTOPILOT_WORKER === '1') {
+        console.error(`desk-env promises ${args[0]}: refused in an autopilot worker; print a DESK_FINDING line for each instead.`);
+        process.exit(4);
+      }
+      const P = await import('./promises.mjs');
+      if (args.includes('--watch')) {
+        const E = await import('./desk-env.mjs');
+        const w = await P.watchTick(stateDir(), await P.liveWatchDeps(E, stateDir()));
+        if (w.lines.length) console.log(w.lines.join('\n'));
+        break;
+      }
+      const rows = P.check(P.FLOWS, P.liveContext(await import('./desk-env.mjs')));
+      const added = args.includes('--findings') ? (await import('./findings-log.mjs')).addFindings(P.findingsFor(rows, P.FLOWS), stateDir()) : [];
+      if (args.includes('--json')) { console.log(JSON.stringify({ flows: rows, findings: added.map((f) => f.id) }, null, 2)); break; }
+      for (const l of P.reportLines(rows)) console.log(l);
+      if (args.includes('--findings')) console.log(`${added.length} finding(s) added to ${stateDir()}/findings.jsonl`);
+      break;
+    }
+    // lever-part: seats start
+    case 'seats': {
+      // desk-review's seats for this round under the rereview-seats lever (rereview-seats.mjs), the
+      // ticket's arm read from its pin: config (the whole panel) where it carries none.
+      const usage = 'usage: desk-env seats --round <n> --panel <role,…> --key <reviewed sha> [--open <role,…>] [--gaps <n>] [--lines <n> --files <n>]';
+      const opt = {};
+      for (let i = 0; i < args.length; i += 2) {
+        const k = /^--(round|panel|key|open|gaps|lines|files)$/.exec(args[i])?.[1];
+        if (!k || args[i + 1] == null || k in opt) { console.error(usage); process.exit(2); }
+        opt[k] = args[i + 1];
+      }
+      const n = (k) => (opt[k] == null ? null : /^\d+$/.test(opt[k]) ? Number(opt[k]) : NaN);
+      const roles = (k) => String(opt[k] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+      const round = n('round');
+      if (!(round >= 1) || !opt.key || !roles('panel').length || [n('gaps'), n('lines'), n('files')].some(Number.isNaN)) { console.error(usage); process.exit(2); }
+      const { seatsLines } = await import('./rereview-seats.mjs');
+      console.log(seatsLines({ arm: leverValue('rereview-seats') ?? 'config', key: `${opt.key}:${round}`, round, panel: roles('panel'),
+        open: roles('open'), gaps: n('gaps') ?? 0, lines: n('lines'), files: n('files') }).join('\n'));
+      break;
+    }
+    // lever-part: seats end
     default:
       console.error(deskEnvUsage());
       process.exit(2);
