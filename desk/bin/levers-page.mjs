@@ -11,6 +11,7 @@ import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
 import { DAY_MS, addDays } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
+import { tilde } from './costs.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { fmtHours as hrs } from './stuck-time.mjs';
@@ -304,8 +305,6 @@ function problemWords(p) {
 }
 const problemBadge = (p) => (p.kind === 'metric' ? `${cap(MET[p.metric]?.short ?? String(p.title ?? p.metric).toLowerCase())} over their limit` : 'A check over its limit');
 
-// The overview's verdict: where testing stands in one sentence naming every problem, then the lever
-// nearest a decision and how many levers are in each state.
 // The verdict card's badges, its problem link and the sentence naming an unreadable file, which the
 // start card shows too.
 function verdictBadges(v, waiting) {
@@ -315,6 +314,8 @@ function verdictBadges(v, waiting) {
 const problemLink = (v) => (v.problem?.kind === 'metric' ? `<div class="acts"><a class="btn out sm" href="trends.html">See ${esc(MET[v.problem.metric]?.short ?? 'it')} by day</a></div>` : '');
 const brokenWords = (l) => `${l.error?.line ? `Line ${esc(l.error.line)} of ` : ''}<span class="mono">${esc(basename(l.error?.file))}</span> can’t be read. Each page says what it left out.`;
 
+// The overview's verdict: where testing stands in one sentence naming every problem, then the lever
+// nearest a decision and how many levers are in each state.
 function verdictCard(s) {
   const v = s.verdict;
   const l = s.line ?? {};
@@ -380,11 +381,11 @@ function startCard(s, repos) {
   const waiting = leverItems(s.waiting?.items);
   const badges = verdictBadges(v, waiting);
   const names = andList(repos.map((r) => r.name));
-  const rows = andList(repos.map((r) => r.row_at ?? r.config));
+  const rows = andList(repos.map((r) => `<span class="mono">${esc(tilde(r.row_at ?? r.config))}</span>`));
   const each = repos.map((r) => `<li><span>${esc(r.name)}: ${esc(rowWords(r))}.</span></li>`).join('');
   const problem = v.problem ? `<p>${esc(cap(problemWords(v.problem)))}.</p>` : '';
   const broken = v.state === 'broken' ? `<p>${brokenWords(s.line ?? {})}</p>` : '';
-  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">No lever trial is running in ${esc(names)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${esc(rows)}.</h2>`
+  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">No lever trial is running in ${esc(names)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows}.</h2>`
     + `${problem}${broken}<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(waiting)}${problemLink(v)}</section>`;
 }
 

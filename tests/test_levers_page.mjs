@@ -350,7 +350,9 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const listed = `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
   t('AC7 empty: three repos, in the view’s order', names.slice().sort().join(), 'ai-agents,desk-skills,studia-web');
   const rows = none.repos.map((r) => r.row_at);
-  t('AC7 empty: says nothing is tested, naming the repos, the setting and each row', /<h2 id="vh">[^<]*<\/h2>/.exec(e)?.[0] ?? e.slice(0, 400), `<h2 id="vh">No lever trial is running in ${listed}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows.slice(0, -1).join(', ')} and ${rows.at(-1)}.</h2>`);
+  const h2 = /<h2 id="vh">([^]*?)<\/h2>/.exec(e)?.[1] ?? e.slice(0, 400);
+  t('AC7 empty: says nothing is tested, naming the repos, the setting and each row', h2.replace(/<[^>]+>/g, ''), `No lever trial is running in ${listed}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows.slice(0, -1).join(', ')} and ${rows.at(-1)}.`);
+  t('AC7 empty: each row set as code', count(h2, /<span class="mono">[^<]+config\.md:\d+<\/span>/g), 3);
   t('AC7 empty: and what each row reads', [...e.matchAll(/<li><span>([^<]*)</g)].map((m) => m[1]).join(' | '), names.map((n) => `${n}: its row reads none.`).join(' | '));
   t('AC7 empty: with no merged ticket, the tiles have no number yet', count(e, /<span class="st s-grey">No number yet<\/span><span class="cmp">No data yet\.<\/span>/g), 4);
 }
@@ -384,7 +386,7 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const names = v.repos.map((r) => r.name);
   const rowAt = { 'desk-skills': `${join(m.configRoot, 'repos', DS, 'config.md')}:11`, 'ai-agents': `${join(m.configRoot, 'repos', 'acme__ai-agents', 'config.md')}:11`, 'studia-web': join(m.configRoot, 'repos', 'acme__studia-web', 'config.md') };
   const at3 = names.map((n) => rowAt[n]);
-  t('DS-1493 AC2 the first line names the repos, the setting and the line of each config to change', /<main[^>]*>\s*<section class="verdict"[^>]*>(?:<div class="top">[^]*?<\/div>)?<h2 id="vh">([^<]*)<\/h2>/.exec(P.renderPages(v)['index.html'])?.[1],
+  t('DS-1493 AC2 the first line names the repos, the setting and the line of each config to change', /<main[^>]*>\s*<section class="verdict"[^>]*>(?:<div class="top">[^]*?<\/div>)?<h2 id="vh">([^]*?)<\/h2>/.exec(P.renderPages(v)['index.html'])?.[1].replace(/<[^>]+>/g, ''),
     `No lever trial is running in ${names.slice(0, -1).join(', ')} and ${names.at(-1)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${at3.slice(0, -1).join(', ')} and ${at3.at(-1)}.`);
   t('DS-1493 AC2 each repo says what its row reads', [...h.matchAll(/<li><span>([^<]*)<\/span><\/li>/g)].map((x) => x[1]).join(' | '),
     names.map((n) => (n === 'desk-skills' ? 'desk-skills: its row names preflight, so that lever is on for every ticket.'
