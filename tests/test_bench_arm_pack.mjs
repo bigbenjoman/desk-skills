@@ -4,10 +4,9 @@
 // Also every runner the bench registers (DS-1544): each, run against stub claude and codex binaries on
 // PATH, must give the command it starts every arm field the run key hashes, and keep the arm's system
 // text as the run's system.md. Desk modules load only once the environment points at scratch.
-import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, chmodSync, readdirSync, statSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, chmodSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -25,8 +24,9 @@ Object.assign(process.env, { HOME: home, DESK_HOME: join(dir, 'desk-home'), DESK
 
 const { buildPack, readPack, parseArgs, PACK_ARM, PACK_HEADING, START_4B_FILES } = await import('../desk/bin/bench-arm-pack.mjs');
 const { runClaude, runKey, promptFor, SYSTEM_FILE, voidStored, VOID } = await import('../desk/bin/bench.mjs');
-const { runCodex, runFable, codexPrompt, CODEX_TASK_HEADING } = await import('../desk/bin/bench-arm3.mjs');
-const { runEndpoint } = await import('../desk/bin/bench-endpoint.mjs');
+const { runCodex, runFable, codexPrompt, CODEX_TASK_HEADING, ARMS: arm3Arms, FABLE_ARM } = await import('../desk/bin/bench-arm3.mjs');
+const { ARMS: arm1Arms } = await import('../desk/bin/bench-arm1.mjs');
+const { runEndpoint, endpointArms } = await import('../desk/bin/bench-endpoint.mjs');
 const { loadRun } = await import('../desk/bin/bench-report.mjs');
 
 // The pack keeps every file under its path, in order, and drops only paragraphs an earlier one holds.
@@ -121,21 +121,26 @@ mkdirSync(dirname(keyFile));
 writeFileSync(keyFile, 'sk-test-endpoint\n');
 chmodSync(keyFile, 0o600);
 
-// Each runner by name: the arm it runs and the binary its command ends in. A runner registered in
-// desk/bin's bench files (an arm's `runner:`, or the bench's default) and missing here fails the walk.
+// Every runner the bench registers, read from the arm tables the bench modules export: an arm's own
+// `runner`, else the bench's default, and an unmetered provider's arm as endpointArms makes it.
+const providersFile = join(dir, 'providers.json');
+writeFileSync(providersFile, JSON.stringify({ providers: { kimi: { base_url: 'http://127.0.0.1:9/anthropic', key_file: keyFile } } }));
+const [epArm] = endpointArms([{ name: 'ep-arm', model: 'kimi/model-under-test' }], providersFile);
+const benchArms = [...arm3Arms, FABLE_ARM, ...arm1Arms, ...o.arms, epArm];
+const registered = new Set(benchArms.map((a) => a.runner ?? runClaude));
+
+// Each runner by name: the arm it runs and the binary its command ends in. One registered above and
+// missing here fails the walk.
 const BRIEF = 'You are working ticket t1 in a sandbox checkout with no desk config. Work the task below directly.';
 const ARM_FIELDS = { effort: 'high', system: BRIEF };
 const RUNNERS = {
   runClaude: { run: runClaude, tool: 'claude', arm: { name: 'claude-arm', model: 'model-under-test' } },
   runCodex: { run: runCodex, tool: 'codex', arm: { name: 'codex-arm', model: 'model-under-test' } },
   runFable: { run: runFable, tool: 'claude', arm: { name: 'fable', model: 'model-under-test' } },
-  runEndpoint: { run: runEndpoint, tool: 'claude', arm: { name: 'ep-arm', model: 'kimi/model-under-test',
-    endpoint: { provider: 'kimi', model: 'model-under-test', baseUrl: 'http://127.0.0.1:9/anthropic', keyFile, headers: {}, sessionHeader: null } } },
+  runEndpoint: { run: runEndpoint, tool: 'claude', arm: { ...epArm, model: 'kimi/model-under-test' } },
 };
-const benchFiles = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-const registered = new Set(readdirSync(benchFiles).filter((f) => /^bench.*\.mjs$/.test(f))
-  .flatMap((f) => [...readFileSync(join(benchFiles, f), 'utf8').matchAll(/runner: (run[A-Z]\w*)|arm\.runner \?\? (run[A-Z]\w*)/g)].map((m) => m[1] ?? m[2])));
-t('AC3 every runner the bench registers is walked', [...registered].sort().join(' '), Object.keys(RUNNERS).sort().join(' '));
+t('AC3 every runner the bench registers is walked', [...registered].map((f) => f.name).sort().join(' '), Object.keys(RUNNERS).sort().join(' '));
+t('AC3 the walk runs the very functions the arms register', [...registered].every((f) => RUNNERS[f.name]?.run === f), true);
 
 // Whether an argument list carries text: in an argument, or in a file an argument names.
 const carries = (args, text) => args.some((x) => x.includes(text) || (x.startsWith('/') && existsSync(x) && statSync(x).isFile() && readFileSync(x, 'utf8') === text));
