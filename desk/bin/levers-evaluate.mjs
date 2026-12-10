@@ -512,9 +512,15 @@ function rowFps(r, lever, map = null) {
   return (starts.length ? starts : p ? [p] : []).map((x) => mapFp(map, lever, x));
 }
 
+// A cloud ticket whose session ended with its usage not captured (cloud-worker.mjs collectCloudUsage):
+// left out of every arm, never counted as zero, ahead of the incomplete cost it also has.
+export const CLOUD_USAGE_MISSING = 'cloud usage missing';
+export const cloudUsageMissing = (r) => r.location === 'cloud' && r.tokens?.input == null;
+
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
 export function excludedWhy(r, lever, fp, map = null) {
   if (r.pin_mismatch) return 'pin_mismatch';
+  if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
   if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
@@ -813,7 +819,7 @@ const shortName = (state, p) => {
   return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : basename(p);
 };
 const excludedCounts = (rows) => {
-  const out = { pin_mismatch: 0, cost_incomplete: 0, fp_reset: 0 };
+  const out = { pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, cost_incomplete: 0, fp_reset: 0 };
   for (const r of rows) if (r.excluded) out[r.excluded] += 1;
   return out;
 };
