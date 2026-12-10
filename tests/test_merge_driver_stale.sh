@@ -111,4 +111,95 @@ check "AC4 on a red main nothing merges, as before" \
   '[ -z "$(merged)" ] && echo "$out" | grep -qF "HOLDING on red main" && [ "$(updates 706)" = 0 ]'
 rm -f "$T/base.json"
 
+# DS-1527: §4 Re-check on a newer base. The suites above run with it `none` (merge_driver_setup.sh's row);
+# these turn it on. A PR's head is committed an hour back, so its checks' merge commit took the base as
+# it stood then, and a base commit made now is one they never saw.
+# st_recheck <name> <from> <row value, or "" for no row>: config-<from>.md with the re-check row so
+st_recheck(){
+  local c; c=$(cat "$T/config-$2.md")
+  if [ -n "$3" ]; then c=${c/'| Re-check on a newer base | `none` |'/"| Re-check on a newer base | $3 |"}
+  else c=${c/$'\n''| Re-check on a newer base | `none` |'/}; fi
+  printf '%s\n' "$c" > "$T/config-$1.md"
+}
+st_recheck any none '`any`'
+st_recheck rdefault none ''
+st_recheck rno no '`any`'
+# The scope command: it says the base change reaches a suite unless it changed docs/ alone.
+cat > "$T/repo/scope.sh" <<'SH'
+#!/bin/sh
+if git diff --name-only "$2" "$4" | grep -qv '^docs/'; then echo '{"suites":["test_lint.sh","test_app.sh"],"always":["test_lint.sh"]}'
+else echo '{"suites":["test_lint.sh"],"always":["test_lint.sh"]}'; fi
+SH
+git -C "$T/repo" add scope.sh; git -C "$T/repo" commit -q -m scope; git -C "$T/repo" push -q origin main
+st_recheck scoped none '`sh scope.sh`'
+OLD="@$(( $(date +%s) - 3600 )) +0000"
+# old_branch <branch>: st_branch from main as it is now, its commit an hour old
+old_branch(){ GIT_COMMITTER_DATE="$OLD" GIT_AUTHOR_DATE="$OLD" st_branch "$1" main; }
+# GitHub's squash of PR $PR into main, made now: gh.onmerge runs it after each merge.
+cat > "$T/onmerge.sh" <<SH
+#!/bin/sh
+b=\$(jq -r --arg n "\$PR" '.[\$n].head' "$T/prs.json")
+git -C "$T/repo" switch -q main && git -C "$T/repo" merge -q --squash "\$b" && git -C "$T/repo" commit -q -m "squash #\$PR" && git -C "$T/repo" push -q origin main
+SH
+# st_prs <n> <key> <sha> …: these open PRs together, each green and its ticket queued
+st_prs(){
+  : > "$T/merges.log"; : > "$T/gh.log"; rm -f "$SD"/green-* "$SD"/updated-*; echo '{}' > "$T/prs.json"
+  while [ $# -ge 3 ]; do
+    jq --arg n "$1" --arg h "fix/$2" --arg s "$3" '.[$n] = { head: $h, base: "main", sha: $s, state: "open", draft: false, checks: [["test", "SUCCESS"]] }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+    q add "$2" Task A; q set "$2" "branch=fix/$2" state=done "result.pr=$1"; shift 3
+  done
+}
+
+# AC2, AC4: two PRs green alone, both branched from the same main. A loop merges one; the second's checks
+# never saw it, so the next loop updates it, and it merges only once green at the head that holds both.
+S711=$(old_branch fix/T-711); S712=$(old_branch fix/T-712)
+st_prs 711 T-711 "$S711" 712 T-712 "$S712"
+echo "sh $T/onmerge.sh" > "$T/gh.onmerge"
+stloop any "T-711 T-712"; stloop any "T-711 T-712"
+check "DS-1527 AC2 of two PRs green against the same main, a loop merges one at a time" '[ "$(merged)" = 711 ] && [ "$(updates 712)" = 0 ]'
+stloop any "T-711 T-712"
+check "DS-1527 AC2 the second, green against the main before the first merged, is updated, not merged" \
+  '[ "$(merged)" = 711 ] && [ "$(updates 711)" = 0 ] && [ "$(updates 712)" = 1 ] && echo "$out" | grep -q "#712 green at ${S712:0:9}, but main changed src-T-711.txt since its checks ran at .* -> gh pr update-branch"'
+check "DS-1527 AC3 the update is recorded on its ticket as its re-check" '[ "$(qf T-712 .recheck.count)" = 1 ] && [ "$(qf T-712 .recheck.head)" = "$S712" ] && [ "$(qf T-712 .recheck.first)" != null ]'
+# GitHub's update: main merged into the branch. Together the two fail.
+git -C "$T/repo" switch -q fix/T-712; git -C "$T/repo" merge -q --no-edit origin/main; git -C "$T/repo" push -q origin fix/T-712
+S712B=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" switch -q main
+jq --arg s "$S712B" '."712".sha = $s | ."712".checks = [["test", "FAILURE"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+stloop any T-712; stloop any T-712
+check "DS-1527 AC4 two PRs that pass alone and fail together: the second, re-checked, never merges red" '[ "$(merged)" = 711 ] && [ "$(updates 712)" = 1 ]'
+jq '."712".checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+stloop any T-712; stloop any T-712
+check "DS-1527 AC1 green at the head holding the newer main, it merges pinned to that head with no second update" \
+  '[ "$(merged)" = "711 712" ] && grep -q "^712 main $S712B$" "$T/merges.log" && [ "$(updates 712)" = 1 ]'
+
+# AC1 by default: with no row, a PR whose base moved since its checks ran is updated too.
+S715=$(old_branch fix/T-715); st_prs 715 T-715 "$S715"; rm -f "$T/gh.onmerge"
+main_change README.md
+stloop rdefault T-715; stloop rdefault T-715
+check "DS-1527 AC1 with the row unset, a base change since its checks ran updates the PR" '[ -z "$(merged)" ] && [ "$(updates 715)" = 1 ]'
+# Under §3 pr-update-branch not yes: noted for a person, not updated.
+S716=$(old_branch fix/T-716); st_prs 716 T-716 "$S716"; main_change README.md
+stloop rno T-716; stloop rno T-716
+check "DS-1527 AC1 where §3 pr-update-branch is not yes, the PR is noted for a person and not updated" \
+  '[ -z "$(merged)" ] && [ "$(updates 716)" = 0 ] && qf T-716 .merge_blocked | grep -q "^stale checks: main changed README.md since #716'"'"'s checks ran at"'
+# The base change came before the head was committed: the checks' merge commit had it, so no re-check.
+# Seconds apart here, so with no slack.
+main_change README.md; S717=$(st_branch fix/T-717 "$M0"); st_pr 717 T-717 "$S717"
+MERGE_DRIVER_RECHECK_SLACK_SECS=0 stloop any T-717; MERGE_DRIVER_RECHECK_SLACK_SECS=0 stloop any T-717
+check "DS-1527 AC1 a base change made before the head was committed is no re-check" '[ "$(merged)" = 717 ] && [ "$(updates 717)" = 0 ]'
+
+# AC1's exemption: the scope command says the base change reaches none of the suites.
+S713=$(old_branch fix/T-713); st_prs 713 T-713 "$S713"
+mkdir -p "$T/repo/docs"; echo note > "$T/repo/docs/guide.md"; git -C "$T/repo" add docs; git -C "$T/repo" commit -q -m docs; git -C "$T/repo" push -q origin main
+stloop scoped T-713; stloop scoped T-713
+check "DS-1527 AC1 a base change no suite reads, by the scope command, merges with no re-check" \
+  '[ "$(merged)" = 713 ] && [ "$(updates 713)" = 0 ] && echo "$out" | grep -q "#713 main changed docs/guide.md since its checks ran at .*, which no suite of its reads"'
+S714=$(old_branch fix/T-714); st_prs 714 T-714 "$S714"; main_change README.md
+stloop scoped T-714; stloop scoped T-714
+check "DS-1527 AC1 a base change the scope command says a suite reads is re-checked" '[ -z "$(merged)" ] && [ "$(updates 714)" = 1 ]'
+# The row none: as before, it merges as it stands (AC4's control: unchecked, the pair above would have merged red).
+st_pr 714 T-714 "$S714"
+stloop none T-714; stloop none T-714
+check "DS-1527 with the row none, a PR behind a newer base merges as it stands" '[ "$(merged)" = 714 ] && [ "$(updates 714)" = 0 ]'
+
 finish stale
