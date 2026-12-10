@@ -140,6 +140,7 @@ t('AC2 and it returns before it on the format route', route.indexOf('if format_r
 t('AC2 the driver records base_sync for the pass', /base_sync=/.test(route), true);
 // A PR no ticket owns has no worker to merge for it, so the route is a ticket's PR's only
 // (test_merge_driver_reruns.sh and test_merge_driver_ticketless.sh run both through the driver).
+t('AC2 the driver asks mergeFixRows rather than copying it', [driver.includes('mergeFixRows((id) => configValues(id))'), driver.includes("grep -qiE ': *codegen *$'"), driver.includes('row_set')].join(' '), 'true false false');
 t('AC2 the format route is for a PR a ticket owns', driver.includes('\nformat_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }\n'), true);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

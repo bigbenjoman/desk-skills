@@ -440,11 +440,16 @@ UPDATE_PERM="$(desk_perm pr-update-branch)"
 # brought into a ticket's branch with gh pr update-branch, which merges on GitHub with no fix run first
 # (DS-1503 AC2). update_branch hands it to the pass's sync try instead, whose worker merges, runs those
 # fixes and commits them before it pushes. Only a ticket's branch has that worker: format_route says
-# which PRs take this route.
+# which PRs take this route. The answer is mergeFixRows' own, so the driver and the pass never disagree.
 FORMAT_SET=""
-row_set(){ case "$(desk_list "$1" 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]')" in ''|none*) return 1 ;; *) return 0 ;; esac; }
-if row_set format-cmd; then FORMAT_SET=1
-elif row_set codegen-cmd && desk_list fix-checks 2>/dev/null | grep -qiE ': *codegen *$'; then FORMAT_SET=1; fi
+if node --input-type=module - "$DESK_ENV_DIR/desk-env.mjs" "$DESK_ENV_DIR/config-schema.mjs" 2>/dev/null <<'NODE'
+import { pathToFileURL } from 'node:url';
+const [envMod, schemaMod] = process.argv.slice(2);
+const { configValues } = await import(pathToFileURL(envMod).href);
+const { mergeFixRows } = await import(pathToFileURL(schemaMod).href);
+process.exit(mergeFixRows((id) => configValues(id)).length ? 0 : 1);
+NODE
+then FORMAT_SET=1; fi
 # Unset, ask and no all leave a hold's check unrun: only `yes` lets the driver run it unattended.
 ROUTINE_PERM="$(desk_perm merge-hold-routine)"
 # Strict unless explicitly relaxed: unset, ask and yes all mean feedback is worked before merging.

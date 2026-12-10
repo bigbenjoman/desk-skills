@@ -495,5 +495,11 @@ check "DS-1503 AC2: §4 Format unset, §4 Codegen set and a check mapped to code
 q set T-942 base_sync=null; rm -f "$SD/update-count-1942" "$SD"/format-sync-1942-*; : > "$T/gh.log"; cgloop config-codegen.md
 check "DS-1503: §4 Codegen set but no check mapped to codegen: nothing for a merge to run, so gh pr update-branch as before" \
   '[ "$(ups 1942)" = 1 ] && [ "$(qf T-942 .base_sync)" = null ]'
+# Fix try 6: the driver asks mergeFixRows itself, so an item parseFixChecks rejects (`Check:codegen`, no
+# space after the colon) maps nothing for the driver either, and it updates as the pass expects.
+cp "$T/config-codegen.md" "$T/config-codegen-nospace.md"; echo '| Checks a format or codegen run fixes | `Check:codegen` |' >> "$T/config-codegen-nospace.md"
+q set T-942 base_sync=null; rm -f "$SD/update-count-1942" "$SD"/format-sync-1942-* "$SD/updated-1942-$SHA942"; : > "$T/gh.log"; cgloop config-codegen-nospace.md
+check "DS-1503: a fix-checks item mergeFixRows rejects (Check:codegen) is no codegen mapping for the driver either: gh pr update-branch, no base_sync" \
+  '[ "$(ups 1942)" = 1 ] && [ "$(qf T-942 .base_sync)" = null ]'
 
 finish reruns
