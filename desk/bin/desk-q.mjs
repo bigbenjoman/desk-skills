@@ -23,6 +23,13 @@
 //   desk-q <repo> move <KEY> <n>         put it at position n of the unfinished tickets
 //   desk-q <repo> workers <n>            the batch's worker count (queue.mjs set-batch), up to the cap
 //   desk-q <repo> supervisor [on|off]    the repo's supervisor: its status, or install or uninstall it
+//   desk-q <repo> supervisor install     run-by.mjs ensure: the supervisor installed and loaded where it is
+//                                        not, then this computer's GitHub mirror; on failure, the retry
+//   desk-q <repo> claim <item> <who>     a check after merge claimed (needs-you.mjs claim) for the session
+//                                        of that id, or with none here, for the person of that name
+//   desk-q <repo> set <row> <value>...   one row of the repo's config changed or added (desk-env row set),
+//                                        checked against its form, the previous copy kept
+//   desk-q machine set <key>=<value>...  values in this computer's machine profile (desk-env machine set)
 //   desk-q resolve <repo> <id> <option> ["<text>"]
 //                                        a needs-you item answered: the option by its number in
 //                                        needs-you.mjs list or its name, recorded by needs-you.mjs record
@@ -73,7 +80,9 @@
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
-// status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
+// status, or with install run-by.mjs ensure, and changes no config row or approval. claim (k on a Queue's
+// check after merge) is needs-you.mjs claim; set and machine set (e on What's new starts one) are
+// desk-env row set and machine set, each keeping the file's previous copy and printing what it read back. The other writes are a repo's <state>/eta.jsonl,
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
 // delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
 // each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
