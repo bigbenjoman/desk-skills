@@ -568,17 +568,20 @@ else
 fi
 GREEN_HOLD_SECS="${MERGE_DRIVER_GREEN_SECS:-60}"
 
-# The id -> (branch, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
-# A recorded branch is matched exactly; only an id with none falls back to the bounded regex.
+# The id -> (branch, PRs, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
+# A recorded branch is matched exactly, as is, in an open list, any PR number the ticket records
+# (result.pr, cloud.pr, draft_pr); in an open list an id none of whose recorded PRs is open falls back to
+# its family's first key in a PR's head or title (prs), and in a merged list one with no branch to the
+# bounded regex.
 ticket_map(){   # ticket_map <key>...
   node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" "$@" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [mod, qf, ...keys] = process.argv.slice(2);
-const { keyPattern } = await import(pathToFileURL(mod).href);
+const { keyPattern, keyFamily, recordedPrs } = await import(pathToFileURL(mod).href);
 let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')).tickets || {}; } catch { /* no queue: regex only */ }
-console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', re: keyPattern(k) }))));
+console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', prs: recordedPrs(q[k]), re: keyPattern(k), fam: keyFamily(k) }))));
 NODE
 }
 # prs <state> [<key>...] -> lines `<number>\t<isDraft>\t<key>\t<base>` for the batch's PRs (or those
@@ -616,11 +619,24 @@ prs(){
   fi
   # PRS_RAW: where the list is kept, with each PR's head and checks, for pr_state.
   [ -z "${PRS_RAW:-}" ] || printf '%s' "$raw" > "$PRS_RAW"
+  # An open PR that names a key none of whose recorded PRs is open is the key's whatever branch it
+  # records, as a cloud session's PR need not be on the branch the queue holds, where the first key of its
+  # family in its head, else in its title, is that key: a PR on fix/T-9, or titled "fix(T-9): follows
+  # T-1", is never T-1's. A ticket whose recorded PR is open keeps that one. A PR on a recorded branch, or
+  # one an open list finds recorded on a ticket, is that ticket's before any key its title merely names; a
+  # merged list matches no recorded number, which may be an earlier round's.
   printf '%s' "$raw" \
-    | jq -r --argjson m "$map" --arg base "$base" --arg any "$any" '
-        .[] | select($base == "" or .baseRefName == $base) | . as $p
-        | [ $m[] | .re as $re | select((.branch != "" and $p.headRefName == .branch)
-                          or ((.branch == "" or $any != "") and (($p.title + " " + $p.headRefName) | test($re)))) | .key ] as $k
+    | jq -r --argjson m "$map" --arg base "$base" --arg any "$any" --arg open "$([ "$st" = open ] && echo 1)" '
+        def first_of($fam; $s): [$s | match($fam; "g") | .string] | .[0];
+        [.[] | .number] as $listed
+        | .[] | select($base == "" or .baseRefName == $base) | . as $p
+        | [ $m[] | select((.branch != "" and $p.headRefName == .branch) or ($open != "" and ((.prs // []) | index($p.number)))) | .key ] as $own
+        | [ $m[] | .re as $re | .key as $key
+            | select(if .branch == "" or $any != "" then (($p.title + " " + $p.headRefName) | test($re))
+                     elif $open != "" and ([(.prs // [])[] | select(. as $n | $listed | index($n))] | length) == 0 and (.fam // "") != ""
+                       then ((first_of(.fam; $p.headRefName) // first_of(.fam; $p.title) // "") | sub("^#"; "issue-")) == $key
+                     else false end) | .key ] as $named
+        | ($own + $named) as $k
         | select(($k | length) > 0)
         | "\($p.number)\t\($p.isDraft)\t\($k[0])\t\($p.baseRefName)"' 2>/dev/null | sort -n
 }

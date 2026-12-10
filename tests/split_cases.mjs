@@ -258,6 +258,8 @@ export const SPLITS = [
       ['issue-1559', 'node ~/.claude/desk/bin/review-post.mjs <n>', 1],
       // trimmed so the core holds the plugin root line under its cap (references/plugin.md has the rest)
       ['issue-1561', 'heading from the results file, tested by', 1],
+      // a seat the rereview-seats lever drops but samples in shadow is recorded `shadow`
+      ['DS-1438', 'each `ran` or `died` (Phase 3).', 1],
     ],
   },
   {

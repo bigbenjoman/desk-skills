@@ -785,6 +785,10 @@ import {
 } from './pass/liveness.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
+  mergeStalls,
+  stallFinding,
+} from './pass/merge-stall.mjs';
+import {
   decideClaimRelease,
   decideClears,
   decideDateHolds,
@@ -2753,6 +2757,14 @@ const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
   'open-pr': (a) => openPr(a.branch) ?? '',
+  // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
+  // decideAdvance keeps only those naming it first of its family (namedFirst).
+  'open-pr-naming': (a) => {
+    try {
+      return openPrList().prs.filter((p) => prNames(a.key)(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)))
+        .map((p) => ({ number: p.number, title: p.title, headRefName: p.headRefName }));
+    } catch { return []; }
+  },
   note: (a) => { notes.push(a.line); },
   finding: (a) => {
     const { entries, unreadable } = workerFindings([a.raw], { ticket: a.key, source: a.source ?? 'worker' });
@@ -10181,6 +10193,50 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
   const reported = (() => { try { return readQueue(QUEUE_FILE).pass?.merge_gaps ?? []; } catch { return []; } })();
   const l = mergeGapLine(Object.values(qEnd.tickets), Array.isArray(reported) ? reported : []);
   if (l) lines.push(l);
+}
+// A ready PR clean and green for 15 minutes that the merge driver neither merged nor held is a serious
+// desk finding, naming what the driver last said of it, and the driver is woken to look again.
+if (!DRY) {
+  const seenFile = join(DRIVER_DIR, 'ready-seen.json');
+  let seen = {};
+  try { seen = JSON.parse(readFileSync(seenFile, 'utf8')) ?? {}; } catch { seen = {}; }
+  let log = [];
+  // The rotated copy first (merge-driver.sh rotate_log), so a hold logged just before a rotation counts.
+  for (const f of ['merge-driver.log.1', 'merge-driver.log']) {
+    try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
+  }
+  log = log.slice(-20000);
+  // The driver's last open-PR list, with each PR's state (merge-driver.sh LIST_RAW).
+  let prs = [];
+  try { prs = JSON.parse(readFileSync(join(DRIVER_DIR, 'open-prs.loop.json'), 'utf8')); } catch { prs = []; }
+  // What the driver said of each PR in the last loop that logged one, repeats it left out of the log
+  // included (merge-driver.sh said, $SAID/<n>: the loop's number, then its lines), and when; null where
+  // no driver keeps a record here.
+  let said = null;
+  try {
+    for (const d of readdirSync(DRIVER_DIR).filter((n) => n.startsWith('said.'))) {
+      said ??= {};
+      for (const f of readdirSync(join(DRIVER_DIR, d)).filter((n) => /^[0-9]+$/.test(n))) {
+        const p = join(DRIVER_DIR, d, f);
+        const at = statSync(p).mtimeMs;
+        if (!(said[f]?.at >= at)) said[f] = { at, lines: readFileSync(p, 'utf8').split('\n').slice(1).filter(Boolean) };
+      }
+    }
+  } catch { /* what was read stands */ }
+  let r = { seen, stalls: [] };
+  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
+  catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
+  try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
+  for (const x of r.stalls) {
+    const mins = Math.floor((Date.now() - x.since) / 60000);
+    let logged;
+    try {
+      const fresh = addFindings([findingEntry({ finding: stallFinding(x, mins), source: 'pass', ticket: x.key, id: `merge-stall-${x.pr}-${x.head.slice(0, 12)}` })], STATE);
+      logged = fresh.length ? 'logged as a serious desk finding' : 'logged as a desk finding already';
+    } catch (e) { logged = `not logged as a desk finding: ${String(e?.message ?? e).split('\n')[0]}`; }
+    E.wakeMergeDriver(STATE);
+    lines.push(`merge stall: PR #${x.pr} (${x.key}) clean and green for ${mins} minutes with no merge and no hold from the merge driver (${logged}); the driver last logged: ${x.last ?? 'nothing'}; woke it to look again`);
+  }
 }
 
 // ---- ledger difference ---------------------------------------------------------
