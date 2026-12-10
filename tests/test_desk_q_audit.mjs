@@ -386,10 +386,13 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   // A batch with workers set to 0: the hold the pass recorded is named before that count, a spawn hold
   // and a collision alike, and a ticket the pass held only on slots shows the count. So does SH-6, which
   // the pass left out of its eligible tickets (linked as blocked by a ticket held behind it) and recorded
-  // no hold on: the count is no hold the pass missed.
+  // no hold on: the count is no hold the pass missed. SH-7 to SH-9 start in a cloud session, with none left
+  // for them (§3b "Cloud sessions at once" 0), so no date is forecast for them either.
   const onFile = (key) => ({ key, with: ['SH-1'], files: ['src/a.ts'], holds: [{ file: 'src/a.ts', k: 1, with: ['SH-1'] }] });
-  const Z = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY, 'SH-3': READY, 'SH-4': READY, 'SH-5': READY, 'SH-6': { ...READY, cycle_link: 'SH-5' } }, concurrency: 0, agents: LIVE, history: 12,
-    line: { held_by: { 'SH-2': 'memory', 'SH-3': 'collision', 'SH-4': 'usage', 'SH-5': 'slots' }, cap: CAP, collisions: [onFile('SH-3')] } });
+  const Z = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY, 'SH-3': READY, 'SH-4': READY, 'SH-5': READY, 'SH-6': { ...READY, cycle_link: 'SH-5' },
+    'SH-7': { ...READY, cloud_ok: true }, 'SH-8': { ...READY, cloud_ok: true }, 'SH-9': { ...READY, cloud_ok: true } }, concurrency: 0, agents: LIVE, history: 12,
+    rows: '| Cloud sessions at once | `4` | `0` |\n',
+    line: { held_by: { 'SH-2': 'memory', 'SH-3': 'collision', 'SH-4': 'usage', 'SH-5': 'slots', 'SH-7': 'memory', 'SH-8': 'collision' }, cap: CAP, collisions: [onFile('SH-3'), onFile('SH-8')] } });
   agree('memory held with workers set to 0', Z, 'SH-2', /waits for memory \(the last pass held it there\)/);
   agree('a collision held with workers set to 0', Z, 'SH-3', /waits for SH-1 \(collides on src\/a\.ts/);
   agree('usage held with workers set to 0', Z, 'SH-4', /waits for the usage limit \(the last pass held/);
@@ -408,6 +411,9 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
     t(`DS-1533 AC1 ${view} with workers set to 0 names the usage hold the pass recorded`, names('SH-4', /waits for the usage/i), true);
     t(`DS-1533 AC1 ${view} with workers set to 0 names the worker count for a ticket held on slots`, names('SH-5', /workers set to 0/i), true);
     t(`DS-1533 AC2 ${view} with workers set to 0 names the worker count for a ticket the pass recorded no hold on`, names('SH-6', /workers set to 0/i), true);
+    t(`DS-1533 AC1 ${view} with workers set to 0 names the memory hold the pass recorded on a cloud start`, names('SH-7', /waits for memory/i), true);
+    t(`DS-1533 AC1 ${view} with workers set to 0 names the collision the pass recorded on a cloud start`, names('SH-8', /waits for SH-1/i), true);
+    t(`DS-1533 AC2 ${view} with workers set to 0 names the cloud session a cloud start the pass recorded no hold on waits for`, names('SH-9', /waits for a cloud session/i), true);
   }
   // A cloud PR's fix try waiting for the person to archive its session, on a full file too: the pass
   // records the collision (tests/test_pass_spawns_files.sh runs that pass), so the views name the file

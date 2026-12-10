@@ -2001,15 +2001,14 @@ const undatedBlockers = (r, F, t) => blockersOf(t).filter((b) => r.q.tickets[b] 
 
 // Why a ticket has no date, short enough for a row.
 function undatedWhy(r, F, x) {
-  // A cloud row needs no worker (startHold): with no cloud session free it says which.
   if (unadmittedKey(x.k)) return 'not admitted: no pass starts it';
-  const cloud = x.k === 'ready' && startsInCloud(x.t) ? startHold(r, x.t) : null;
-  if (cloud?.kind === 'cloud' || cloud?.kind === 'config') return cloud.text;
-  // With workers at 0, a ready ticket names the hold the last pass recorded on it first, as its Queue
-  // row does (startHold): a collision, an archive wait or a spawn hold.
-  const hold = r.workers === 0 && x.k === 'ready' && !startsInCloud(x.t) ? startHold(r, x.t) : null;
-  if (hold && hold.kind !== 'config') return hold.text;
-  if (r.workers === 0 && !startsInCloud(x.t)) return 'workers set to 0: nothing starts';
+  // A ready ticket that starts in a cloud session, which needs no worker, or with workers at 0, names
+  // what holds it as its Queue row does (startHold): the hold the last pass recorded on it, else for a
+  // cloud one the cloud session or config row it waits for, and for a local one the worker count below.
+  const cloud = startsInCloud(x.t);
+  const hold = x.k === 'ready' && (cloud || r.workers === 0) ? startHold(r, x.t) : null;
+  if (hold && (cloud || hold.kind !== 'config')) return hold.text;
+  if (r.workers === 0 && !cloud) return 'workers set to 0: nothing starts';
   // Passes stopped: what each would be doing, without a date.
   if (F.paused && ['ready', 'waiting'].includes(x.k)) return detail(r, x);
   const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx);
