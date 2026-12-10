@@ -240,8 +240,11 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   const wslClip = { ...wsl1492, winTool: (n) => (n === 'clip.exe' ? CLIP : null) };
   t('DS-1492 AC4 on WSL y tries clip.exe first, then wl-copy and xclip', JSON.stringify(Q.copyPlan(wslClip).tries.map(([c]) => c)), JSON.stringify([CLIP, 'wl-copy', 'xclip']));
   const { windowsPath } = await import(pathToFileURL(join(dirname(BIN), 'wsl-tools.mjs')).href);
-  const realClip = (n) => windowsPath(n, { env: wsl1492.env, has: () => false, exists: (f) => f === CLIP });
-  t('DS-1492 AC4 with clip.exe off PATH, y still finds it under the automount root', Q.copyPlan({ ...wsl1492, winTool: realClip }).tries[0]?.[0], CLIP);
+  // An automount root of the suite's own, never the real /mnt/ (DS-1497's guard fails a suite that finds one there).
+  const conf1492 = join(I.T, 'wsl-1492.conf'), ownClip = join(I.T, 'automount-1492', 'c', 'Windows', 'System32', 'clip.exe');
+  writeFileSync(conf1492, `[automount]\nroot = ${join(I.T, 'automount-1492')}/\n`);
+  const realClip = (n) => windowsPath(n, { env: { DESK_WSL_CONF: conf1492 }, has: () => false, exists: (f) => f === ownClip });
+  t('DS-1492 AC4 with clip.exe off PATH, y still finds it under the automount root', Q.copyPlan({ ...wsl1492, winTool: realClip }).tries[0]?.[0], ownClip);
   const ran1492 = [];
   Q.systemCopier('claude', null, { ...wslClip, run: (bin, args, o) => ran1492.push(`${bin} ${o.input}`) });
   t('DS-1492 AC4 on WSL y copies through clip.exe', ran1492.join(' | '), `${CLIP} claude`);
@@ -249,6 +252,8 @@ t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the
   t('DS-1492 AC4 on WSL with no clip.exe either it says so', Q.copierBroken({ ...wsl1492, winTool: () => null }), `${NO_COPY}, nor clip.exe on PATH or under /mnt/c/`);
   t('DS-1492 AC4 xclip on PATH, clip.exe under the automount root, or macOS: nothing to say',
     JSON.stringify([Q.copierBroken({ ...linux, has: (n) => n === 'xclip' }), Q.copierBroken(wslClip), Q.copierBroken({ plat: 'darwin' })]), '[null,null,null]');
+  t('DS-1492 AC4 DESK_PLATFORM stands in for the platform, as everywhere in desk: darwin has nothing to say on any host',
+    JSON.stringify(Q.keysBroken({ env: { DESK_PLATFORM: 'darwin' }, has: () => false })), '[]');
   const raw1492 = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200, broken: Q.keysBroken(linux) });
   t('DS-1492 AC4 Home shows each program that cannot run on a line naming the keys it breaks',
     lines(raw1492).filter((l) => l.includes('✕ keys')).map((l) => l.replace(/^note +/, '').replace(/\s+/g, ' ').trim()).join(' / '),

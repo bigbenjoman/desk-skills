@@ -6618,7 +6618,7 @@ const cmdArg = (s) => (/\s/.test(s) ? s : s.replace(/[&|<>^()]/g, '^$&'));
 // try run in turn until one exits 0; `none` says why there is nothing to try. Under WSL it opens in the
 // Windows default browser: wslview where installed, else cmd.exe's start, found under the automount
 // root when PATH lacks it, given the file's Windows path.
-export function openPlan(target, { plat = process.platform, env = process.env, wsl = plat === 'linux' && isWsl(env), has = onPath,
+export function openPlan(target, { env = process.env, plat = env.DESK_PLATFORM || process.platform, wsl = plat === 'linux' && isWsl(env), has = onPath,
   winTool = (name) => windowsPath(name, { env, has }), winPathOf = (f) => String(spawnSync('wslpath', ['-w', f], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim() || null } = {}) {
   if (plat === 'darwin') return { tries: [['open', [target]]], shown: target };
   if (plat === 'win32') return { tries: [['cmd.exe', ['/c', 'start', '', target]]], shown: target };
@@ -6647,7 +6647,7 @@ export function systemOpener(target, { run = spawnSync, ...deps } = {}) {
 
 // The clipboard commands to try here, in turn: pbcopy on macOS; else clip.exe under WSL (on PATH or
 // under the automount root), then wl-copy and xclip. `none` says why none of them is here to run.
-export function copyPlan({ plat = process.platform, env = process.env, wsl = plat === 'linux' && isWsl(env), has = onPath,
+export function copyPlan({ env = process.env, plat = env.DESK_PLATFORM || process.platform, wsl = plat === 'linux' && isWsl(env), has = onPath,
   winTool = (name) => windowsPath(name, { env, has }) } = {}) {
   if (plat === 'darwin') return { tries: [['pbcopy', []]], none: null };
   const clip = wsl ? winTool('clip.exe') : null;
