@@ -131,8 +131,8 @@ const sec = (h, id) => { const i = h.indexOf(`aria-labelledby="${id}"`); return 
 
 // The page's own script against a stand-in DOM: the elements it reads by id, every data-range button and
 // view, a Copy button per data-copy, a window with a location at `hash` and a localStorage holding
-// `store`, opened at `now`.
-function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true } = {}) {
+// `store`, opened at `now`: the file's fixed NOW2 unless given, so no block reads the real clock (DS-1519).
+function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {}) {
   const script = html.split('<script>').pop().split('</script>')[0];
   const json = html.split('<script type="application/json" id="levers-view">')[1].split('</script>')[0];
   const build = html.split('<script type="application/json" id="levers-build">')[1].split('</script>')[0];
@@ -548,6 +548,16 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('AC10 a check whose test crossed reads breached', [rowOf('accepted').includes('<td class="n">4.50 of 4.09</td>'), rowOf('accepted').includes('Over the limit')].join(' '), 'true true');
   t('AC10 a band\'s count rule reads in tickets', rowOf('band XS').includes('<td class="n">1 of 2 tickets</td>'), true);
   t('AC10 a check that does not apply has no test and says so', [rowOf('Serious review').includes('<td class="n">—</td>'), rowOf('Serious review').includes('Not applicable')].join(' '), 'true true');
+}
+{
+  // DS-1438 AC10: the rereview-seats lever on trial shows its shadow-miss count against the stop boundary.
+  const built = withEval(ev('rereview-seats', { state: 'trial', on: 20, off: 20, guardrails: [
+    { name: 'shadow-misses', kind: 'sequential', status: 'ok', est: 0.125, confirmed: 8, missed: 1, margin: 0.2, sprt: { rule: 'binomial', statistic: 0.41, boundary: 2.94, crossed: false } },
+  ] }));
+  const sec = secOf(P.renderPages(built)['lever-rereview-seats.html'], 'ck');
+  const row = sec.split('<tr>').find((r) => r.includes('Confirmed findings missed')) ?? '';
+  t('DS-1438 AC10 the shadow-miss row shows the misses of the confirmed findings, and its test against the boundary',
+    [row.includes('<td class="n">1 of 8 (13%)</td>'), row.includes('<td class="n">0.41 of 2.94</td>')].join(' '), 'true true');
 }
 {
   const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet:{ tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
