@@ -164,7 +164,7 @@ finders read-only, and when and how to call `codex`. Read that section before th
   reviewed SHA. Say in `AUTOPILOT_DONE` how many rounds ran.
 - **On an open PR (a fix try), push each fix before the round that reviews it** (§4, Stage 5
   file), so its verdict lands at the PR's head; `--check` that round's report at the pushed head
-  before posting. With no PR yet, push at Stage 7.
+  before posting, in place of the pre-push check. With no PR yet, push at Stage 7.
 - **The fresh review after a conflict you resolved (§4, Stage 5 file) is round 1 of a new loop**:
   no `since`, the whole branch, the ceiling counted afresh (`verdict.mjs` takes it so at that head).
   On an open PR, push the resolved head first. A clean rebase or base merge keeps the round number,
