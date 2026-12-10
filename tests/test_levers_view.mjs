@@ -236,7 +236,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // AC9: a ticket whose cost is incomplete is counted out, and its cost never reads 0.
 {
   const ZD = 'acme__studia-zendesk';
-  const v = view(machine({ files: { ...evidence(ZD, [row('ZD-1', 2, { slug: ZD, cost: 0, complete: false })]), ...evidence(DS, [row('DS-1', 2)]) } }));
+  const v = view(machine({ repos: autoRepos, files: { ...evidence(ZD, [row('ZD-1', 2, { slug: ZD, cost: 0, complete: false })]), ...evidence(DS, [row('DS-1', 2)]) } }));
   t('AC9 counted in the exclusions', v.panels.data_quality.excluded.cost_incomplete, 1);
   const zd = v.panels.cost.per_repo.find((r) => r.repo === 'studia-zendesk');
   t('AC9 its repo\'s cost is unknown, not 0', zd.usd_per_admitted, null);
@@ -248,14 +248,14 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
     why(cost.per_repo.find((r) => r.repo === 'studia-zendesk')), why(cost.per_repo.find((r) => r.repo === 'ai-agents')), why(cost.weeks_before[0]), why(cost.this_week),
   ]), '["null:tickets admitted, none with their cost recorded","null:no tickets admitted","null:no tickets admitted","16.8:"]');
   // A week whose only ticket recorded its cost but is left out for a pin mismatch: its cost was recorded.
-  const pm = view(machine({ files: evidence(DS, [{ ...row('DS-1', 2, { cost: 20 }), pin_mismatch: true, excluded: 'pin_mismatch' }]) })).panels.cost.this_week;
+  const pm = view(machine({ repos: autoRepos, files: evidence(DS, [{ ...row('DS-1', 2, { cost: 20 }), pin_mismatch: true, excluded: 'pin_mismatch' }]) })).panels.cost.this_week;
   t('DS-1068 AC7 a week whose costed tickets were all left out says so, not that none recorded a cost', why(pm), 'null:tickets admitted, every one with a cost left out of the figures');
 }
 
 // Each repo's rework share this week, cost-weighted, with its data age.
 {
   const rw = (key, o) => ({ ...row(key, 2, o), rework_share: o.share, rework_cost: o.rework, rework_by_cause: o.causes, rework_by_class: o.classes });
-  const m = machine({ files: evidence(DS, [
+  const m = machine({ repos: autoRepos, files: evidence(DS, [
     rw('DS-1', { cost: 10, share: 0.4, rework: 4, causes: { 'review round': 3, 'CI red': 1 }, classes: { 'application defect': 4 } }),
     rw('DS-2', { cost: 6, share: 0, rework: 0, causes: {}, classes: {} }),
     rw('DS-3', { cost: 5, complete: false, share: null, rework: 0, causes: {}, classes: {} }),
@@ -288,7 +288,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // AC11 and AC12: each trend metric's series, baseline and callouts; no point before desk recorded.
 {
   const rows = Array.from({ length: 30 }, (_, i) => row(`DS-${i + 1}`, i + 1, { cost: 16 + (i % 3) * 0.5, denials: 6, starts: 3, fix: i % 5 === 0 ? 1 : 0 }));
-  const v = view(machine({ files: evidence(DS, rows) }));
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, rows) }));
   const m = v.panels.trends.metrics;
   t('AC11 five metrics, time beside cost and tokens', Object.keys(m).join(','), 'cost,tokens,time,prompts,fixes');
   for (const [k, x] of Object.entries(m)) {
@@ -305,9 +305,9 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC11 prompts per start yesterday', m.prompts.callouts.yesterday, 2);
   // 1 denial in 1,200 starts before levers, 1 in 1,250 last week: both round to 0.0008, but it is 4% fewer.
   const few = BASELINE.replace('374 in all', '1 in all').replace('114 start(s)', '1176 start(s)');
-  const small = view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
+  const small = view(machine({ repos: autoRepos, files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
   t('DS-1068 a small figure is compared with its baseline unrounded', `${small.baseline.value} ${small.callouts.last_week} ${small.callouts.last_week_vs_before_pct}`, '0.0008 0.0008 -4');
-  const vs = (starts) => view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts.callouts;
+  const vs = (starts) => view(machine({ repos: autoRepos, files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts.callouts;
   t('DS-1068 and both sides unrounded: the same rate is no change, a little more is more', `${vs(1200).last_week_vs_before_pct} ${vs(1190).last_week_vs_before_pct} ${vs(1190).to_date_vs_before_pct}`, '0 0.8 0.8');
   t('DS-1068 no point carries its unrounded figure', 'exact' in small.weekly.at(-1), false);
   t('AC11 yesterday\'s cost', m.cost.callouts.yesterday, 16);
@@ -316,7 +316,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC12 desk started recording 30 days ago', m.cost.first_recorded, '2026-10-16');
   t('AC12 months before it are null, never 0', j(m.cost.monthly.slice(0, 9).map((p) => p.value)), j(Array(9).fill(null)));
   t('AC12 October has a point', m.cost.monthly.at(-2).value != null, true);
-  const late = view(machine({ files: evidence(DS, [row('DS-1', 3), row('DS-2', 2)]) })).panels.trends.metrics.cost;
+  const late = view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3), row('DS-2', 2)]) })).panels.trends.metrics.cost;
   t('AC12 a day before the first record is null', late.daily[0].value, null);
   t('AC12 the series carries the first recorded date', late.first_recorded, '2026-11-12');
   t('AC12 a recorded day with no ticket is null too', late.daily.at(-1).value, null);
@@ -441,7 +441,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // The per accepted ticket trends read merged tickets only; the cost panel stays per admitted.
 {
   const rows = [row('DS-1', 10), row('DS-2', 11), row('DS-3', 12, { cost: 0, merged: null }), row('DS-4', 12, { cost: 2, merged: null, fix: 4 })];
-  const v = view(machine({ files: evidence(DS, rows) }));
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, rows) }));
   const m = v.panels.trends.metrics;
   t('merged only: last week\'s cost leaves out tickets not merged', m.cost.callouts.last_week, 16.8);
   t('merged only: and its fix tries', m.fixes.callouts.last_week, 0);
@@ -453,7 +453,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // out only a ticket-wide reason (a pin mismatch, an incomplete cost).
 {
   const rows = [row('DS-1', 2, { cost: 10 }), row('DS-2', 2, { cost: 20 }), row('DS-3', 2, { cost: 30 })];
-  const m = machine({ files: {
+  const m = machine({ repos: autoRepos, files: {
     ...evidence(DS, rows, 'evl_2026-11-14_a.jsonl'),
     // The last file by name, as a lever whose own code changed writes it: every ticket fp_reset.
     ...evidence(DS, rows.map((r) => ({ ...r, excluded: 'fp_reset' })), 'evl_2026-11-14_wrappers.jsonl'),
@@ -467,7 +467,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"cloud usage missing":0,"other":0}');
   t('dedupe: each ticket once', v.panels.data_quality.tickets, 4);
   // An older evaluation's copy sorts after the newer one by name: the newer copy still wins.
-  const m2 = machine({ files: {
+  const m2 = machine({ repos: autoRepos, files: {
     ...evidence(DS, [row('DS-1', 2, { cost: 12 })], 'evl_new.jsonl'),
     ...evidence(DS, [row('DS-1', 2, { cost: 0, complete: false, merged: null })], 'evl_old.jsonl'),
   } });
@@ -481,7 +481,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // the day it finished rather than pulling its admission day up after the fact.
 {
   const slow = { ...row('DS-1', 4, { cost: 40, fix: 2 }), merged_at: iso(1 * DAY) };
-  const v = view(machine({ files: evidence(DS, [slow, row('DS-2', 1, { cost: 10 })]) }));
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, [slow, row('DS-2', 1, { cost: 10 })]) }));
   const m = v.panels.trends.metrics;
   t('merge day: yesterday counts the slow ticket that merged yesterday', m.cost.callouts.yesterday, 25);
   t('merge day: and its fix tries', m.fixes.callouts.yesterday, 1);
@@ -636,7 +636,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     // In the week of 2 Nov, which has a weekly point, so the weeks would mark them if they took them.
     const pr = { kind: 'pr', at: iso(9 * DAY), pr: 9, ticket: 'DS-9', title: 'x', sha: 'a', paths: [] };
     const cfg = { kind: 'config', at: iso(10 * DAY), row: 'Worker models', from: [], to: ['opus'] };
-    const mk = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
+    const mk = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
     t('DS-1068 AC2 the 30 days mark worker-facing PRs and settings changes too', mk.daily.map((x) => `${x.date}:${x.kinds.join()}`).join(), '2026-11-05:config,2026-11-06:pr');
     t('DS-1068 AC6 but the weeks and months do not', `${mk.weekly.length} ${mk.monthly.length}`, '0 0');
   }
@@ -666,7 +666,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const g = [{ name: 'fix_tries_ratio', scope: 'repo', est: 1.9, lo90: 1.3, hi90: 2.6, margin: 1.25, p_worse: 0.95 }];
     const b = S.verdictOf(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers', { guardrails: g })]) } })));
     t('DS-1068 AC3 a breached guardrail is a problem too', j([b.problem?.kind, b.problem?.lever]), '["guardrail","wrappers"]');
-    t('DS-1068 AC3 nothing over its limit, no problem', S.verdictOf(view(machine({ files: evidence(DS, rows.map((r) => ({ ...r, fix_tries: 0 }))) }))).problem, null);
+    t('DS-1068 AC3 nothing over its limit, no problem', S.verdictOf(view(machine({ repos: autoRepos, files: evidence(DS, rows.map((r) => ({ ...r, fix_tries: 0 }))) }))).problem, null);
     const AI = 'acme__ai-agents';
     const old = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${AI}/lever-evals.jsonl`]: jsonl([{ ...evalRow('memory', { on: 29, off: 29 }), repo: AI }]) } }));
     const ov = S.verdictOf(old);
@@ -698,7 +698,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 
   // AC5 and AC7: daily, weekly and monthly points; before data starts, null with a reason, never 0.
   {
-    const v = view(machine({ files: evidence(DS, [row('DS-1', 7), row('DS-2', 3)]) }));
+    const v = view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 7), row('DS-2', 3)]) }));
     const m = S.trendsSlice(v).metrics.cost;
     t('DS-1068 AC5 30 days, 6 weeks, 12 months', `${m.daily.length} ${m.weekly.length} ${m.monthly.length}`, '30 6 12');
     t('DS-1068 AC5 a week before data starts is null with the reason', j(m.weekly[0]), '{"week":"2026-09-28","value":null,"reason":"no data before 8 Nov"}');
@@ -712,12 +712,12 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const o = S.overviewSlice(view(machine(), { changeLogs: logs([e]) })).change_log.entries[0];
     t('DS-1068 AC7 a change with no cost recorded before it is null with a reason', j([o.before.median_usd, o.before.reasons?.median_usd, o.after.reasons?.median_usd ?? null]), '[null,"no merged ticket with its cost recorded",null]');
     t('DS-1068 AC7 and with no PR audited, its findings too', j([o.before.p0, o.before.reasons?.p0]), '[null,"no PR of these tickets audited"]');
-    const zero = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 3, { cost: 0 }), row('DS-2', 3, { cost: 10 }), row('DS-3', 5, { cost: 0 })]) }))).metrics.cost;
+    const zero = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3, { cost: 0 }), row('DS-2', 3, { cost: 10 }), row('DS-3', 5, { cost: 0 })]) }))).metrics.cost;
     const at = (d) => zero.daily.find((p) => p.date === d);
     t('DS-1068 AC7 a merged ticket costing $0 is not averaged in as $0', at('2026-11-12').value, 10);
     t('DS-1068 AC7 a day whose tickets recorded no cost says so', j(at('2026-11-10')), '{"date":"2026-11-10","value":null,"reason":"tickets merged, none with this figure recorded"}');
     t('DS-1068 AC7 a change carries its file count, not its paths', j([o.files, 'paths' in o]), '[1,false]');
-    const out = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 5), row('DS-2', 3, { cost: 0, complete: false })]) }))).metrics.cost;
+    const out = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 5), row('DS-2', 3, { cost: 0, complete: false })]) }))).metrics.cost;
     t('DS-1068 AC7 a day whose merged tickets were all left out says so, not that none merged', j(out.daily.find((p) => p.date === '2026-11-12')), '{"date":"2026-11-12","value":null,"reason":"tickets merged, every one left out of the figures"}');
   }
 
@@ -783,7 +783,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     `${/finish 25% slower than before levers\.<\/h2>/.test(verdict)} ${/nothing (else )?(got|has got) worse|nothing worse/.test(verdict)}`, 'true false');
   const same = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 5.02') } }));
   t('DS-1070 AC6 about the same is not named', `${same.line.time} ${/finish \d+%/.test(renderPage(same))}`, 'same false');
-  const old = view(machine({ files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
+  const old = view(machine({ repos: autoRepos, files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
 
