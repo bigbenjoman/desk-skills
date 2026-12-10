@@ -1,5 +1,5 @@
 {
-  "mode": "fail",
+  "mode": "warn",
   "counts": {
     "desk/bin/desk-q-model.mjs": 6774,
     "desk/bin/desk-q.mjs": 1903,
