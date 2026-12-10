@@ -54,6 +54,15 @@ const field = (as, name) => { const f = sets(as).find((x) => x.startsWith(`${nam
   t('AC1 a §4 People person the park names takes it', field(as, 'park.routed')?.to, 'Joni Park');
 }
 {
+  // A Codex attempt's park is the supervisor's to settle: a role word in a path it quotes is no one's step.
+  const login = { name: 'default', codex: { n: 4, name: 'codexmain', label: '#4 Codex pro' } };
+  const q = "codex patch: SV-20's changes are left uncommitted in /code/infra-worktrees/SV-20; it waits for the supervisor to check and publish them";
+  const as = (park = {}, fields = { login }) => drive(snap(byKey(parked('SV-20', q, park, fields)), { people: { ...PEOPLE, 'infra-owner': 'Joni Park' } }));
+  t('a Codex patch waiting to be published is never routed, whatever its path reads as', j(types(as())), '[]');
+  t('the same words on a Claude worker\'s park are', types(as({}, {})).includes('route'), true);
+  t('one already routed is still settled', types(as({ routed: { to: 'Joni Park', role: 'infra-owner', account: 'acc-joni', ask: q, at: PASS_AT } })).includes('answer'), true);
+}
+{
   const as = drive(snap(byKey(parked('SV-5', 'Which layout? A design call.'))), { assignee: { mine: false } });
   t('AC1 only a ticket assigned to the person is routed', j(types(as)), j(['assignee']));
 }
