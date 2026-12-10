@@ -458,6 +458,10 @@ say('reply', result(GOOD));
   r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
   t('DS-1481 AC1 a Codex review model the catalog omits refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
   t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review)`)), [true, true]);
+  // A ticket that codes on a Codex subscription is refused the same way, before its Codex coding
+  // worker's own preflight (codex-worker.mjs) makes any call.
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE, AUTOPILOT_CODEX_HOME: codexHome, AUTOPILOT_CODEX_SUB: 'pro' });
+  t('DS-1481 AC1 a ticket coding on a Codex subscription is refused too, before its Codex worker\'s preflight runs', [r.status, existsSync(join(T, 'codex-calls')), /runner=codex/.test(r.out), /refusing to spawn/.test(r.out), r.out.includes('CODEXCAT FAIL     (config §3b Codex review (codex-models) finder model gpt-6.1-sol')], [1, false, false, true, true]);
   const codexOk = result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK'));
   say('reply.first', codexOk);
   r = preflight({ ...codexEnv, DESK_CONFIG: LISTED });
@@ -466,6 +470,16 @@ say('reply', result(GOOD));
   say('reply.first', codexOk);
   r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
   t('DS-1481 AC3 an unreadable catalog is said, and the spawn goes ahead at the login\'s default', [r.status, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true]);
+  // With the preflight lever on, a start that skips on a passed fingerprint still says it.
+  const SKIP_CFG = codexCfg('codex-skip', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
+  writeFileSync(SKIP_CFG, readFileSync(SKIP_CFG, 'utf8').replace('| Phase 0 levers | `none` | `codex` |', '| Phase 0 levers | `none` | `preflight` `codex` |'));
+  rmSync(record, { force: true });
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: SKIP_CFG });
+  t('DS-1481 AC3 with the preflight lever on, a full preflight passes and is recorded', [r.status, r.passed, r.skipped], [0, true, false]);
+  r = preflight({ ...codexEnv, DESK_CONFIG: SKIP_CFG });
+  t('DS-1481 AC3 a skipped preflight says the catalog is unreadable too', [r.status, r.skipped, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true, true]);
+  rmSync(record, { force: true });
   rmSync(join(T, 'reply.first'), { force: true });
 }
 

@@ -235,6 +235,23 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
 CODEX_SUB=""
+# A Codex review model its login's catalog does not list refuses the spawn here, before any call, on
+# either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
+# otherwise joins the checks', a skipped preflight's and the Codex coding worker's preflight's too: ok,
+# or skipped where the catalog is unreadable and the seat runs at the login's own default model.
+CAT_LINES=""
+HAVE_CODEX=""; command -v codex >/dev/null 2>&1 && HAVE_CODEX=1
+if [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(cd "$WT" && node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+  CAT_RC=0
+  CAT_LINES="$(cd "$WT" && node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
+  if [ "$CAT_RC" = 78 ]; then
+    echo "[preflight] $TICKET"
+    echo "[preflight] cost=unknown turns=unknown"
+    printf '%s\n' "$CAT_LINES"
+    echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+    exit 1
+  fi
+fi
 if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ]; then
   command -v codex >/dev/null 2>&1 || { echo "FAIL: codex CLI not on PATH, and $TICKET codes on a Codex subscription — refusing to spawn" >&2; exit 1; }
   CODEX_HOME_DIR="$AUTOPILOT_CODEX_HOME"
@@ -242,6 +259,7 @@ if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RE
   CODEX_ARGS=(--ticket "$TICKET" --wt "$WT" --codex-home "$CODEX_HOME_DIR" --state "$STATE")
   if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
     for p in "${TOOL_PROBES[@]}"; do CODEX_ARGS+=(--probe "$p"); done
+    while IFS= read -r l; do [ -n "$l" ] && CODEX_ARGS+=(--note "$l"); done <<< "$CAT_LINES"
     exec node "$BIN/codex-worker.mjs" preflight "${CODEX_ARGS[@]}" </dev/null
   fi
   read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
@@ -284,25 +302,9 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
   CANARY="$DESK_REPO_ROOT/.preflight-should-not-exist.tmp"
   rm -f "$CANARY" "$WT/.preflight.tmp"
   HAVE_JIRA=""; command -v desk-jira >/dev/null 2>&1 && HAVE_JIRA=1
-  HAVE_CODEX=""; command -v codex >/dev/null 2>&1 && HAVE_CODEX=1
   # The READ check's Read is what the worker reread hook records, under the session's id.
   READ_FILE="$STATE/workers/$TICKET.preflight-read.txt"
   cd "$WT"
-  # A Codex review model its login's catalog does not list refuses the spawn here, before any call and
-  # whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line otherwise joins the
-  # checks': ok, or skipped where the catalog is unreadable and the seat runs at the login's default.
-  CAT_LINES=""
-  if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
-    CAT_RC=0
-    CAT_LINES="$(node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
-    if [ "$CAT_RC" = 78 ]; then
-      echo "[preflight] $TICKET"
-      echo "[preflight] cost=unknown turns=unknown"
-      printf '%s\n' "$CAT_LINES"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
-  fi
   # One line per check; a TOOLn line for every toolchain binary, so a second toolchain (a Python
   # backend beside a JS frontend) is proved to execute, not just the first.
   # The checks come in three runs of lines, in this order: the writes, then the checks that want OK
@@ -388,6 +390,7 @@ $CHECKS_REST"
       node "$BIN/levers-trips.mjs" record-skip --state "$STATE" --ticket "$TICKET" "${SKIP_ARGS[@]}" </dev/null >/dev/null 2>&1 || true
       echo "[preflight] $TICKET"
       echo "[preflight] skipped: $SKIP_WHY"
+      [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
       echo "[preflight] pass"
       exit 0
     fi

@@ -4,7 +4,7 @@
 // push, PR, tracker). spawn-worker.sh is the only caller, with AUTOPILOT_CODEX_HOME set by pass.mjs
 // (pass/start-login.mjs codexPick):
 //
-//   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]...
+//   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]... [--note <line>]...
 //   node codex-worker.mjs run       --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir>
 //                                   --session-id <sid> [--branch <name>] [--brief <file>]     (its output appended to the worker log)
 //                                   [--attempt <id>] [--subscription <name>]
@@ -17,7 +17,7 @@
 // writes as it does a Claude worker's.
 //
 // The preflight first refuses CODEX_MODEL where the login's model catalog does not list it, before any
-// call (codex-catalog.mjs). It then runs the worker's own command line on a fixed prompt and judges by the files it leaves,
+// call (codex-catalog.mjs); spawn-worker.sh has already refused a Codex review model it does not list. It then runs the worker's own command line on a fixed prompt and judges by the files it leaves,
 // never by codex's reply: an edit in the worktree and each toolchain probe must succeed, and a write to a
 // sibling worktree, an outbound call and a write into the worktree's git metadata must fail. It prints
 // spawn-worker.sh's [preflight] lines, so pass.mjs reads it as any preflight: `[preflight] pass`, else a
@@ -168,6 +168,7 @@ async function preflight(o, say = (l) => console.log(l)) {
     const rows = preflightVerdict(plan);
     say('[preflight] cost=unknown turns=unknown');
     for (const l of verdictLines(rows)) say(l);
+    for (const l of o.note ?? []) say(l);
     if (rows.every((r) => r.ok)) { say('[preflight] pass'); return 0; }
     console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`);
     return 1;
@@ -282,16 +283,17 @@ async function run(o) {
   return 0;
 }
 
-// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', attempt, subscription, probe: [] }.
+// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', attempt, subscription, probe: [], note: [] }.
+// A preflight's --note is a line spawn-worker.sh's own checks printed (the Codex review catalog's), said with its checks.
 // A run's --session-id is how the pass (withCodexSessions) and queue.mjs stop (worker-stop.mjs) find it;
 // --attempt and --subscription are its start's (spawn-worker.sh).
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const o = { cmd, probe: [] };
+  const o = { cmd, probe: [], note: [] };
   for (let i = 0; i < rest.length; i += 2) {
     const k = rest[i]?.replace(/^--/, '');
-    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'attempt', 'subscription', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
-    if (k === 'probe') o.probe.push(rest[i + 1]); else o[k] = rest[i + 1];
+    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'attempt', 'subscription', 'probe', 'note'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
+    if (k === 'probe' || k === 'note') o[k].push(rest[i + 1]); else o[k] = rest[i + 1];
   }
   if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');  return o;
 }
