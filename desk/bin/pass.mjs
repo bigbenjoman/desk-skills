@@ -498,6 +498,7 @@ import {
 import {
   ghCallPath,
   identityOf,
+  workerPostsMarkedSince,
 } from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
@@ -1194,13 +1195,17 @@ import {
   triagedScope,
 } from './scope-report.mjs';
 import {
+  alreadyFiled as shadowFiledAlready,
   enroll as shadowEnroll,
   followUpVia,
   heldLabel as shadowHeldLabel,
+  nextDue as shadowNextDue,
+  overdue as shadowOverdue,
   readTrial as readShadowTrial,
   runShadows,
   shadowAhead,
   shadowFile,
+  shadowHoldLimit,
   shadowItems,
   shadowOn,
   shadowsRunning,
@@ -1225,7 +1230,7 @@ import {
   releasedHolds,
   resortLine,
   shadowFirstLine,
-  shadowFirstSlots,
+  shadowSlotPlan,
   sweepFiles,
   sweepLapseLine,
   sweepWaitMaxH,
@@ -1463,6 +1468,9 @@ const SHOWN_BIN = E.binDir();
 // The set-up state, queue writers and report sinks every handler reads (pass/ctx.mjs), built once.
 const CTX = passCtx({ state: E.stateDir(), writer: () => QW, run: queueCommand(BIN), flushLines: writeLines });
 const { state: STATE, dry: DRY, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec } = CTX;
+// Since when this machine's workers post marked as workers (gh-calls.mjs workerPost): this pass at the
+// latest, as the wrapper put on PATH above is its workers' too. A dry run reads it and keeps none.
+const POSTS_MARKED_SINCE = workerPostsMarkedSince({ create: !DRY });
 const QUEUE_FILE = E.queueFile();
 // What the ask ledger could not record this pass (ask-ledger.mjs), for the report's end.
 const askLines = [];
@@ -6568,13 +6576,20 @@ const reviewLimit = () => Math.min(reviewSlots(), PRIORITY_ROOM);
 // A shadow review holding a merge (shadow-review.mjs shadowAhead) starts before a new ticket takes a free
 // local slot (DS-1240): new tickets take one fewer than reviewLimit, and the review takes it after the
 // loop. Pacing holds both, so nothing is kept then. Its PR's state is read only where a review is due.
+// Past §3b "Shadow review hold limit" unstarted (SHADOW_OVERDUE) it takes the very next slot that frees:
+// a resume or handoff leaves it one too, and the batch's own number does not bound it (shadowPlan).
+const SHADOW_LIMIT = shadowHoldLimit(E.configValue('shadow-hold-limit'));
 const SHADOW_AHEAD = (() => {
-  if (REPO_SLUG == null || PACE.hold || !spawnableLocal.length) return null;
+  if (REPO_SLUG == null || PACE.hold) return null;
   try {
-    return shadowAhead(shadowItems(REPO_SLUG), { prState: (pr) => sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state', '--jq', '.state'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) || null });
+    const items = shadowItems(REPO_SLUG);
+    if (!spawnableLocal.length && !shadowOverdue(shadowNextDue(items), SHADOW_LIMIT.minutes * 60_000)) return null;
+    return shadowAhead(items, { prState: (pr) => sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state', '--jq', '.state'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) || null });
   } catch { return null; }
 })();
-const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLimit(), SHADOW_AHEAD);
+const SHADOW_OVERDUE = shadowOverdue(SHADOW_AHEAD, SHADOW_LIMIT.minutes * 60_000);
+const shadowPlan = () => shadowSlotPlan({ ahead: SHADOW_AHEAD, overdue: SHADOW_OVERDUE, limit: reviewLimit(), machine: MACHINE.room, repo: REPO.room, person: PERSON_ROOM, priority: PRIORITY_ROOM });
+const localSlots = shadowPlan().newSlots(Math.min(ticketSlots, PERSON_ROOM));
 // Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
@@ -6591,9 +6606,11 @@ let BASE_TOOK = 0;
 // A red base's repair also gets back any slot a base worker started before the loop took from it.
 const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0)
   + (isBaseRedRepair(t) ? BASE_TOOK : 0);
-// A red base's repair is held by neither the person-use floor nor a shadow review's kept slot.
+// A red base's repair is held by neither the person-use floor nor a shadow review's kept slot, an
+// overdue review's held resume slot included.
 const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : Math.min(ticketsFor(t), localSlots));
-const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
+const resumeFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : shadowPlan().resumeSlots(ticketsFor(t)));
+const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: resumeFor(t), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
 // pass freed an own slot instead).
 const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
@@ -8828,11 +8845,13 @@ const faultOf = (f) => {
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
-// Whether a person put a draft back: { hold } as personHold gives it, or { unread } with why the PR's events could not say.
+// Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
+// `marked` is since when this machine's workers post marked as workers, which redraftAsk reads a reason by.
 const draftHold = (t, n) => {
   const ev = shOut('gh', ['api', '--paginate', `repos/${GH_REPO}/issues/${n}/events?per_page=100`, '--jq', REDRAFT_JQ]);
   if (!ev.ok) return { unread: ev.out.split('\n').pop() };
-  return { hold: personHold(t, n, ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; })) };
+  const redrafts = ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; });
+  return { hold: personHold(t, n, redrafts), redrafts, marked: POSTS_MARKED_SINCE };
 };
 const git = (args) => shOut('git', ['-C', MAIN, ...args]);
 const UNDRAFT_HANDLERS = {
@@ -9342,13 +9361,14 @@ if (!DRY) {
 // While the GitHub budget holds spawns (health.mjs budgetHold) neither starts either: both are local workers.
 // Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
-const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
+// A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`).
+const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
   : HEALTH.budgetHold ? HEALTH.budgetHold.text
   : lowMemory || usageStop || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
-  || attempts >= reviewSlots() ? 'no room'
+  || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
-const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= reviewLimit() - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
+const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= shadowPlan().room - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
 if (!DRY) {
   try {
     const au = await runAudits({
@@ -9405,10 +9425,26 @@ if (!DRY) {
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
-        room: reviewRoom,
+        room: () => reviewRoom({ batch: shadowPlan().batchCapped }),
+        holdLimitMs: SHADOW_LIMIT.minutes * 60_000,
+        // A ticket in the tracker, open or filed in the last 14 days, that already links the merged PR
+        // and cites one of the findings' file:line stands as the follow-up (shadow-review.mjs alreadyFiled).
+        filed: (item, findings) => {
+          let tickets = [];
+          if (onJira) {
+            const r = jiraFor(E, GH_REPO)?.recent(14);
+            if (!r?.ok) return null;
+            tickets = r.out;
+          } else {
+            const r = ghFindingsRun(['issue', 'list', '--repo', GH_REPO, '--state', 'all', '--search', `${item.pr} in:body`, '--json', 'number,body,state,createdAt', '--limit', '50']);
+            if (!r.ok) return null;
+            try { tickets = JSON.parse(r.out).filter((i) => i.state === 'OPEN' || Date.now() - Date.parse(i.createdAt) < 14 * 86_400_000).map((i) => ({ key: `#${i.number}`, text: i.body ?? '' })); } catch { return null; }
+          }
+          return shadowFiledAlready(tickets, item, findings, { repo: GH_REPO });
+        },
         // A P0/P1 found on a PR merged before its review was logged: one follow-up in the repo's tracker
         // under §3 jira-create (Jira) or gh-issue-create (GitHub issues) at `yes`; at any other value no one
-        // is here to answer, so it goes on needs-you once.
+        // is here to answer, so it goes on needs-you once, as does one the tracker refused twice.
         followUp: (() => {
           const id = onJira ? 'jira-create' : 'gh-issue-create';
           let grant = 'no';
@@ -9428,9 +9464,13 @@ if (!DRY) {
               const r = ghIssueCreate(ghFindingsRun, GH_REPO, title, body);
               return r.ok ? { ok: true, ref: `#${r.ref}` } : { ok: false, why: `gh issue create: ${r.err}` };
             },
+            // The body names the merged PR's ticket, so desk-jira's lint wants the two linked: the new
+            // ticket is blocked by that one, which is done already, so nothing waits on it.
+            link: (ref, item) => (onJira && /^[A-Z][A-Z0-9]*-\d+$/.test(String(item.ticket ?? '')) ? jiraFor(E, GH_REPO)?.link(ref, 'blocked-by', item.ticket) : null),
           });
         })(),
       });
+      if (SHADOW_LIMIT.bad) out.push(SHADOW_LIMIT.bad);
       if (sr.line) out.push(sr.line);
       const ahead = shadowKept && slotFull.length && sr.started.find((i) => i.key === SHADOW_AHEAD.key && i.pr === SHADOW_AHEAD.pr);
       if (ahead) out.push(shadowFirstLine(ahead, slotFull[0]));

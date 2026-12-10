@@ -624,6 +624,13 @@ const d1q = queueOf('dkr').tickets['D-1'];
 t('DS-1241 AC3 its fix is marked as the decider\'s, and requeued for a worker on the PR', `${d1q.state} ${d1q.fix?.kind} ${d1q.fix?.by} ${d1q.fix?.answer === call1241}`, 'triaged gaps decider true');
 t('DS-1241 AC3 the fix worker\'s briefing and task name it as desk\'s take, not the person\'s ruling', `${fixBrief(d1q).includes("Desk took the review's own recommendation on them for the person, under config §3 autopilot-judgement")} ${fixBrief(d1q).includes('The person has ruled')} ${/carry out the call desk took for the person on the review gaps of PR #81/.test(fixTask(d1q))}`, 'true false true');
 t('DS-1241 AC3 the person\'s own answer still reads as theirs', `${fixBrief(i1q).includes('The person has ruled on them')} ${NY.prComment('x').startsWith("The person's call on this PR's review gaps")}`, 'true true');
+// DS-1490: either comment is one desk wrote, with a fix try of its own, so it is never read as why a PR
+// was put back to draft; the same words in a comment the person wrote themselves are.
+{
+  const { redraftAsk } = await import('../desk/bin/undraft.mjs');
+  const after = (body) => redraftAsk({}, [{ at: '2026-12-09T13:00:00Z', by: 'ben' }], [{ author: { login: 'ben' }, createdAt: '2026-12-09T13:05:00Z', body }], { marked: '2026-12-01T00:00:00Z' })?.why ?? null;
+  t('DS-1490 a gaps ruling desk-needs-you posted after a redraft, the person\'s or the decider\'s, is no reason for the redraft', `${after(NY.prComment('accept AC2'))} ${after(NY.prComment('accept AC2', 'decider'))} ${after('accept AC2')}`, 'null null accept AC2');
+}
 
 // ---- DS-327: a draft whose §4 Check builds build is running, or whose check was re-run after it, is not the person's.
 const flowsRed = [{ name: 'Flows image', status: 'completed', conclusion: 'failure' }, ...passed];
