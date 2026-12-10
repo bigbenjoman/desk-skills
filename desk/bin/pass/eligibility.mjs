@@ -24,6 +24,7 @@ import { keysOf } from '../desk-q-model.mjs';
 import { isBaseRedRepair } from '../queue-states.mjs';
 import { borrowPlan, machineBudget, repoBudget } from '../borrow.mjs';
 import { memBudget } from '../mem-lease.mjs';
+import { FIRST_TIERS } from '../spawn-order.mjs';
 import { readyToStart, say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
 
 const stall = (line) => ({ type: 'stall', line });
@@ -37,9 +38,22 @@ const goesFirst = (r) => toResume(r) || toHandoff(r);
 // But a start fronted in the spawn order and held for a free local slot at FRONT_WAITS_FIRST passes in a
 // row goes ahead of those, so resumes taking every freed slot in turn never starve it. An expedited
 // ticket (config §3b Expedite label, queue-writer.mjs toExpedited) goes ahead of all of them, a ticket the
-// user placed included; expedited tickets keep their queue order, the order they were admitted in. A red
-// base's repair goes ahead of every one: the merge driver merges nothing until it lands.
+// user placed included; expedited tickets keep their queue order, the order they were admitted in.
+// A red base's repair goes ahead of every one, the tiers below included: the merge driver merges nothing
+// until it lands.
+// A ticket that unblocks desk's own release, merging or health goes ahead of all of those, then a fix
+// try on its own PR (`firsts`, pass/budget.mjs firstsOf), each of those two kinds highest priority first.
+// An expedited ticket's extra slot stays its own (pass.mjs ticketsFor). Within one of those two kinds at
+// one priority the order above still holds, so a killed fix try waiting to resume goes ahead of a fix try
+// not yet started: its session is checked against its PR, and ended where the PR closed, before the
+// slots go to new starts.
 const rankOf = (r) => (isBaseRedRepair(r) ? 4 : r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
+const tierOf = (r, firsts) => firsts[r.key]?.tier ?? FIRST_TIERS.none;
+const repairFirst = (a, b) => Number(isBaseRedRepair(b)) - Number(isBaseRedRepair(a));
+const inTierOrder = (firsts = {}) => (a, b) => repairFirst(a, b)
+  || tierOf(b, firsts) - tierOf(a, firsts)
+  || (tierOf(a, firsts) > FIRST_TIERS.none ? firsts[a.key].rank - firsts[b.key].rank : 0)
+  || rankOf(b) - rankOf(a);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;
@@ -59,7 +73,8 @@ function budgetOf(budget) {
 // The candidates this pass may start, in the order they start, what holds every spawn, and the report's
 // lines on why any is not starting. Snapshot:
 //   tickets       the queue's tickets, in queue order
-//   budget        the batch budget as read (budgetOf)
+//   firsts        { [key]: { tier, rank } } for each ticket that goes first (pass/budget.mjs firstsOf)
+//   budget       the batch budget as read (budgetOf)
 //   modelsBad     why config §3b "Worker models" does not read, or null
 //   checkin       checkinTimes's {ok, why}
 //   health        health.mjs's {stalls, holding, budgetHold}: budgetHold (null, or { text, ... }) holds
@@ -114,7 +129,7 @@ export function* decideEligibility(s) {
   // A worker stopped for a planned reboot is held until it may resume.
   const rebootWaits = [];
   for (const r of eligibleBase) if (r.resume === 'reboot' && (yield { type: 'reboot-wait', key: r.key })) rebootWaits.push(r);
-  const eligible = eligibleBase.filter((r) => !finished.has(r) && !rebootWaits.includes(r)).sort((a, b) => rankOf(b) - rankOf(a));
+  const eligible = eligibleBase.filter((r) => !finished.has(r) && !rebootWaits.includes(r)).sort(inTierOrder(s.firsts));
   const g = s.spawnGrant;
   if (!g.may && eligible.length) {
     yield stall(`not spawning ${eligible.length} ticket(s): config §3 ${g.key} is "${g.perm}"` +
@@ -242,7 +257,7 @@ export function decideSlots(s) {
   const mem = memBudget(s.memPool, { wanted });
   const machine = mem.room < workers.room ? mem : workers;
   const repoOf = (n) => repoBudget({
-    batch: s.batch, running: busy, wanted: n, last: s.lastStart, cap: s.cap, batches: s.repoBatches,
+    batch: s.batch, running: busy, wanted: n, last: s.lastStart, urgent: s.urgent ?? 0, cap: s.cap, batches: s.repoBatches,
   });
   const repo = repoOf(wanted);
   // A base conflict fix the sync meets later in the pass wants one slot whether or not a ticket does.
