@@ -231,8 +231,8 @@ export function liveRunning(slug, { queues = otherQueues({}), now = Date.now(), 
 
 // The workers a queue has running here: its running tickets but those in a cloud session, which hold
 // nothing on this computer, and its base conflict fix while one runs. `unstarted` holds the keys of those
-// whose start never came up (never-started.mjs), which hold no worker: pass.mjs puts it on each
-// otherQueues entry it counts.
+// whose start never came up (never-started.mjs), which hold no worker: its withUnstarted puts it
+// on each otherQueues entry.
 export const runningIn = (q, unstarted = null) => Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
 
 // The machine-wide worker budget, borrowing on or off: the machine profile's cap is a hard limit on

@@ -1,8 +1,9 @@
 // The running tickets whose start never came up (DS-1553), read from disk and the process table: the
-// rule is pass/shared.mjs neverStarted. queue.mjs requeue asks it of one ticket, and the pass of every
-// other queue, so the slot counts (borrow.mjs runningIn) leave such a record out.
+// rule is pass/shared.mjs neverStarted. queue.mjs requeue asks it of one ticket, and the pass and
+// desk-q of every other queue, so the slot counts (borrow.mjs runningIn) leave such a record out.
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { batchPaths } from './desk-env.mjs';
 import { alive, filePid } from './dir-lock.mjs';
 import { processRows, workerProcs } from './worker-stop.mjs';
 import { workerWrote } from './worker-cost.mjs';
@@ -33,3 +34,8 @@ export function unstartedIn(q, { stateDir, ...how }) {
   const locked = pid === undefined || (pid !== null && !alive(pid));
   return new Set(Object.values(q?.tickets ?? {}).filter((t) => startNeverCame(t, { stateDir, locked, ...how })).map((t) => t.key));
 }
+
+// The queues `queues` (borrow.mjs otherQueues), each with the keys of its never-started tickets
+// (`unstarted`), which hold no slot though their own pass has not reconciled them yet.
+export const withUnstarted = (queues, liveSids) => queues.map((o) => (o.q
+  ? { ...o, unstarted: unstartedIn(o.q, { stateDir: batchPaths(o.slug, o.batch).state, liveSids }) } : o));

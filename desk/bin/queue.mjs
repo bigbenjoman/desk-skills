@@ -18,7 +18,7 @@ import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
-import { startNeverCame } from './never-started.mjs';
+import { sessionProcs, startNeverCame } from './never-started.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
 import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
@@ -277,15 +277,12 @@ function refuseLeft(t, key, what) {
 // on a cloud-origin PR included, as the pass reads it: runsInCloud).
 const pausedOnLimit = (t) => t.state === 'running' && !!t.usage_paused && !!t.session_id && !runsInCloud(t);
 // Whether running ticket `t` is paused at a usage limit with no worker left: a session recorded, no live
-// recorded pid, and no process running that session (workerProcs, the test stop uses). A ps that cannot be
-// read is never taken as the worker being gone.
+// recorded pid, and no process running that session (sessionProcs). A ps that cannot be read is never
+// taken as the worker being gone.
 function pausedGone(t) {
   if (!pausedOnLimit(t)) return false;
   if (t.pid != null && alive(Number(t.pid))) return false;
-  try {
-    const target = workerProcs(t.session_id, processRows());
-    return !target.groups.length && !target.pids.length;
-  } catch { return false; }
+  return sessionProcs(t.session_id) === 0;
 }
 // Whether triaged ticket `t` is a worker that exited at a usage limit, waiting to resume its own session
 // (resume=usage) once that limit lifted: its worktree may hold work its session never committed.

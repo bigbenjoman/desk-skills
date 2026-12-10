@@ -682,7 +682,7 @@ import {
 } from './needs-you.mjs';
 import {
   sessionProcs,
-  unstartedIn,
+  withUnstarted as markUnstarted,
 } from './never-started.mjs';
 import {
   newHolds,
@@ -1714,10 +1714,7 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 // login (claude-logins.mjs), and one login's failed read fails it.
 const REGISTRY = registryView(withCodexSessions(readRegistry()));
 const { read: registryOk, sessions: live } = REGISTRY;
-// The other queues `queues` (borrow.mjs otherQueues), each with the keys of its running tickets whose
-// start never came up, which hold no slot though their own pass has not reconciled them yet.
-const withUnstarted = (queues) => queues.map((o) => (o.q
-  ? { ...o, unstarted: unstartedIn(o.q, { stateDir: E.batchPaths(o.slug, o.batch).state, liveSids: () => REGISTRY.liveSids }) } : o));
+const withUnstarted = (queues) => markUnstarted(queues, () => REGISTRY.liveSids);
 
 const Q = CTX.Q;
 const rows = Object.values(Q.tickets);

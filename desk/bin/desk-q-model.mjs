@@ -71,6 +71,7 @@ import {
   machineCeiling,
   memoryRoom,
   otherBatches,
+  otherQueues,
   repoPriority,
   repoWeightRaw,
   repoWeights,
@@ -361,6 +362,7 @@ import {
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
+import { withUnstarted } from './never-started.mjs';
 import { isWsl } from './notify.mjs';
 import {
   HUMAN_CAPABILITY,
@@ -5186,7 +5188,8 @@ const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'bor
 const othersOf = (r) => {
   const key = ['desk-q borrow others', r.slug, r.batch ?? null];
   return heldFile(key, () => remember(key, () => {
-    try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
+    const self = r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue;
+    try { return otherBatches({ self, queues: withUnstarted(otherQueues({ self }), liveSessions) }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
   }));
 };
 // With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets

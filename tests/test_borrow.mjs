@@ -134,6 +134,19 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9 });
   t('issue-1938 AC3 desk-q: with the other batch normal, its own number as before', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
   t('issue-1938 AC3 desk-q: and its ready ticket is not held', Q.startHold(qr, qRow.t), null);
+  // DS-1553 AC3: a third queue's 8 running records fill the machine but for the one slot a high batch
+  // claims. With no sign of a worker they take none, so the normal batch keeps its own number.
+  const path = process.env.PATH;
+  mkdirSync(join(T, 'registry'), { recursive: true });
+  process.env.PATH = `${join(T, 'registry')}:${path}`;
+  const registry = (list) => writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+  repo('acme__hi', { conc: '1 / 4', share: 1, ready: 1, priority: 'high' });
+  repo('acme__c', { conc: '8 / 8', share: 8, running: 8 });
+  registry([{ sessionId: 'live-1' }]);
+  t('DS-1553 AC3 desk-q\'s slot plan counts another queue\'s live workers', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1}');
+  registry([]);
+  t('DS-1553 AC3 and none of its starts that never came up', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
+  process.env.PATH = path;
 }
 // A high batch's claim is capped by its repo's §3b cap, which its batches share: with the high repo at
 // its cap of 2 (its standing batch running 2), its named batch's 2 ready claim nothing, so the normal
