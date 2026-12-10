@@ -46,6 +46,7 @@ export const COMMANDS = Object.freeze({
   'cloud-env.mjs': { script: W, names: R, hosts: R, 'first-start': W, 'default-env': R, review: W, smoke: W },
   'cloud-smoke.mjs': { '': W },
   'cloud-usage-hook.mjs': { '': W },
+  'codex-catalog.mjs': { check: R, default: R },
   'codex-exec.mjs': { review: R },
   'codex-worker.mjs': { preflight: R, run: W, model: R },
   'config-gaps.mjs': { queued: R, clear: W },
