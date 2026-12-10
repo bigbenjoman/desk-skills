@@ -214,9 +214,10 @@ export function failingTestNames(log) {
 // failing, and the FAIL lines that name them, for a diagnosis to be held to (diagnose.mjs): the lines
 // failingTestNames reads, plus tests/run.sh's closing `failed suites: <file> …`. A suite is that line's
 // files, the `== <suite>` heading a tests/run.sh FAIL line sits under, Jest's and Vitest's FAIL file,
-// pytest's file before `::`, or go's failing test. A retried suite's first run is skipped as there.
-// At most FAIL_LINES_MAX lines, each at most FAIL_LINE_CHARS. Empty for none or unread.
-export const FAIL_LINES_MAX = 20;
+// pytest's file before `::`, or go's failing test. A retried suite's first run is skipped as there,
+// though not the closing line after it. At most FAIL_LINES_MAX lines, each at most FAIL_LINE_CHARS.
+// Empty for none or unread.
+const FAIL_LINES_MAX = 20;
 const FAIL_LINE_CHARS = 300;
 const SUITE_LIST = /^failed suites:\s*(.+)$/;
 const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
@@ -231,15 +232,15 @@ export function failingSuites(log) {
     if (h) { heading = h[1].trim(); firstRun = false; continue; }
     if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }
     if (/^-- retry\s*$/.test(line)) firstRun = false;
-    if (firstRun) continue;
     const list = SUITE_LIST.exec(line.trim());
-    if (list) { for (const s of list[1].split(/\s+/)) if (s) suites.add(s); keep(line.trim()); continue; }
+    if (list) { for (const s of list[1].split(/\s+/)) if (s) suites.add(s); keep(line.trim()); firstRun = false; continue; }
+    if (firstRun) continue;
     const at = FAIL_LINE.findIndex((re) => re.test(line));
     if (at < 0) continue;
     const name = FAIL_LINE[at].exec(line)[1].split(/: /)[0].replace(DURATION, '').trim();
     if (!name || COUNT_LINE.test(name)) continue;
     keep(line.trim());
-    suites.add(at === 1 ? name.split('::')[0] : at === 2 && heading ? heading : name);
+    suites.add(at === 1 ? name.split('::')[0] : at === 2 && heading ? heading : at === 2 ? name.split(' > ')[0] : name);
   }
   return { lines, suites: [...suites] };
 }

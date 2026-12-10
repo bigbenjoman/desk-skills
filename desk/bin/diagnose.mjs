@@ -46,13 +46,14 @@ export function grounded(f, text) {
   const said = squash(text);
   return lines.some((x) => said.includes(squash(x.line)));
 }
-// The suite diagnosis `text` names on its first `Failing suite:` line, and whether it is one of try
-// `f`'s failing suites: the same name, or the same file once folders are left off. -> { ok, named }
-// (named null for none); ok where the try carries no suites, as nothing then holds it to one.
+// The suite diagnosis `text` names on its first line, `Failing suite: <suite>`, and whether it is one of
+// try `f`'s failing suites: the same name, or the same file once folders are left off. -> { ok, named }
+// (named null where the first line names none); ok where the try carries no suites.
 const bare = (s) => String(s ?? '').replace(/[`'"*]/g, '').replace(/^\.\//, '').trim();
 export function namedSuite(f, text) {
   const suites = suitesOf(f);
-  const line = String(text ?? '').split('\n').map((l) => l.replace(/^[\s>*_#-]+/, '')).find((l) => l.toLowerCase().startsWith(SUITE_HEAD.toLowerCase()));
+  const first = String(text ?? '').split('\n').map((l) => l.replace(/^[\s>*_#-]+/, '')).find((l) => l.trim()) ?? '';
+  const line = first.toLowerCase().startsWith(SUITE_HEAD.toLowerCase()) ? first : null;
   const named = line ? bare(line.slice(SUITE_HEAD.length)).replace(/[.,;:]+$/, '') || null : null;
   if (!suites.length) return { ok: true, named };
   const same = (s) => named === bare(s) || (basename(named) === basename(bare(s)) && /\.[A-Za-z]+$/.test(named));
@@ -67,7 +68,7 @@ export function diagnose(f, cwd, { run = spawnSync } = {}) {
     if (!suite.ok) {
       return { why: suite.named
         ? `its diagnosis named ${suite.named}, which is not among the failing suites (${suitesOf(f).join(', ')}), so it was set aside`
-        : `its diagnosis named none of the failing suites (${suitesOf(f).join(', ')}), so it was set aside` };
+        : `its diagnosis did not open by naming one of the failing suites (${suitesOf(f).join(', ')}), so it was set aside` };
     }
     return grounded(f, text) ? { text } : { why: 'its diagnosis quoted none of the failing steps\' error lines, so it was set aside' };
   }

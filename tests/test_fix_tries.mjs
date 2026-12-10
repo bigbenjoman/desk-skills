@@ -2044,7 +2044,9 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1537 or by its tests/run.sh heading', Boolean(sSaid(`Failing suite: timezone\n${TZ}`).text), true);
   const ownSpec = sSaid(`Failing suite: tests/test_new_spec.mjs\nThe PR's own spec is pulled into the timezone job: ${TZ}`);
   t('DS-1537 AC1 a diagnosis naming a suite not among the failing ones is dropped', `${ownSpec.text} ${ownSpec.why}`, 'undefined its diagnosis named tests/test_new_spec.mjs, which is not among the failing suites (timezone, test_tz.sh), so it was set aside');
-  t('DS-1537 AC1 and so is one naming no suite', sSaid(`The PR's spec breaks it: ${TZ}`).why, 'its diagnosis named none of the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 AC1 and so is one naming no suite', sSaid(`The PR's spec breaks it: ${TZ}`).why, 'its diagnosis did not open by naming one of the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 AC1 and one giving a cause before the failing suite', sSaid(`The PR's spec breaks it: ${TZ}\nFailing suite: test_tz.sh`).why, 'its diagnosis did not open by naming one of the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 blank lines before the suite line are not a cause', Boolean(sSaid(`\n\nFailing suite: test_tz.sh\n${TZ}`).text), true);
   t('DS-1537 the next try\'s brief does not pass a dropped one on', ((b) => !b.includes('pulled into the timezone job') && b.includes('gave none (its diagnosis named tests/test_new_spec.mjs'))(fixBrief(tk({ fix: { ...sCheck.fix, diagnosis: ownSpec } }))), true);
   t('DS-1537 a review try carries no suites, so its diagnosis is not held to one', namedSuite(fReview.fix, 'anything').ok, true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
