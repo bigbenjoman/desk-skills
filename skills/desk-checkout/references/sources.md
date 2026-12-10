@@ -19,6 +19,7 @@ the user once, then re-run with the flag the note names (`--include <slug>`, `--
 | **Calendar** | Google Calendar connector | `read-calendar` | The candidate meetings |
 | **Meeting notes** | Gmail connector, Gemini notes | `read-calendar` | Decisions and actions from each meeting, and whether the user spoke |
 | **Slack** | Slack connector | `read-slack-public`; DMs and private channels need `read-slack-own` | What they already announced, asks they made, and their previous check-out |
+| **Peer sessions** | `ListAgents`, then one read-only `SendMessage` question to each peer session (SKILL.md step 2) | `ask-peer-sessions`, of the repo the check-out is written from; unset reads as `no` | Leads only: settings changed, measurements and decisions made in another live session that left no PR, ticket or commit. Each is checked against what it cites before it goes in |
 
 To run every collector once, in one call, with the window from the previous check-out (`W=` when
 none was found):

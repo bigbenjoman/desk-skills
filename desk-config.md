@@ -134,6 +134,7 @@ Per repo, because the email, Jira account and even the GitHub handle can differ 
 | `read-transcripts` | Your Claude Code session history (`~/.claude/projects`), for the check-out | `yes` | `TODO` |
 | `read-calendar` | Your Google Calendar events and meeting notes in your Gmail, for the check-out | `yes` | `TODO` |
 | `read-slack-own` | Your own Slack messages in DMs and private channels, for the check-out | `ask` | `TODO` |
+| `ask-peer-sessions` | Ask your other live Claude sessions (those ListAgents returns) one read-only question about what they did for you, for the check-out. Unset reads as `no` | `ask` | `TODO` |
 | `sentry-read` | Sentry issues and events in §4 Sentry projects, read with the §4 Sentry token file | `ask` | `TODO` |
 
 Declining `read-others` weakens the ownership guards: cleanup and clearance must read a PR to
