@@ -95,6 +95,8 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
+// (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
 // Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
@@ -130,7 +132,7 @@ import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, ticketPrOpen } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -165,6 +167,7 @@ import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, read
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, unloadAgent, platform, runByValue } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { flushUnread, held as heldBy, holdKeys, kindOf, readNotifyPrefs, routeOf, send, shownOnly } from './notify-sender.mjs';
+import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { findStalls, noteTick, pushStalls } from './repo-stall.mjs';
@@ -447,7 +450,7 @@ const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
 const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
-  || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
+  || !sweptByTickets(standing ? null : 'named', q) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
 // Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
 // with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
@@ -572,7 +575,7 @@ const sentThisTick = new Set();
 // <repo state>/once-pushed.json (the newest ONCE_KEEP), so it is not sent again when it drops out of a
 // pass's pushes and comes back, as main's failed release does while main moves and stays red, nor by a
 // batch that was idle when it went out.
-const ONCE_EVER = ['digest:', 'release-failed-'];
+const ONCE_EVER = ['digest:', 'release-failed-', 'release-rollback-'];
 const ONCE_PUSHED = 'once-pushed.json';
 const ONCE_KEEP = 200;
 const onceEver = (key) => ONCE_EVER.some((p) => key.startsWith(p));
@@ -717,6 +720,7 @@ function intervalRound(named) {
     try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   spendCheck(batches[0].state);
+  reclaimCheck(batches[0].state);
   graduationDaily(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
@@ -937,6 +941,20 @@ function spendCheck(standing) {
     : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+}
+
+// The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
+// included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
+// vmmem-reclaim row `on`, or off WSL, it does nothing. A run, or a check that failed, is logged.
+function reclaimCheck(standing) {
+  let line;
+  try {
+    if (!E.wslOrNot()) return;
+    const everyMs = (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
+    line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'supervisor', everyMs });
+  } catch (e) { line = `VMMEM-RECLAIM: failed (supervisor): ${describeCrash(e)}`; }
+  if (!line) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
 }
 
 // A named batch's archive check (batch.mjs): what it says goes in the batch's own log, and an archive in

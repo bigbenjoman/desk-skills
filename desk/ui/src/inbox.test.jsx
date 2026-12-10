@@ -954,7 +954,7 @@ describe('items that answer differently', () => {
       held: ['start', 'not-now'], stopped: ['requeue', 'drop'], pr: ['done', 'not-now'], worktree: ['start', 'drop'], 'base-push': ['approve', 'not-now'],
       config: ['done', 'not-now'], templates: ['done', 'not-now'], unset: ['done', 'not-now'], reviewer: ['done', 'not-now'], step: ['done', 'not-now'], lever: ['keep', 'drop'],
       // The kinds needs-you emits beyond the tips, each with its constructor's actions (a session ask's are its own choices).
-      artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], 'offline-runner': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
+      artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], 'repair-wait': ['done', 'not-now'], 'offline-runner': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
       'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], 'macos-wait': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], routed: ['done', 'not-now'], stalled: ['done', 'not-now'],
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'],

@@ -31,7 +31,7 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
 import { digestDir } from './digest.mjs';
-import { byPerson, triesMade } from './fix-tries.mjs';
+import { byPerson, madeTries, triesMade } from './fix-tries.mjs';
 import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
@@ -426,6 +426,10 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
       preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
       starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
+      // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a
+      // needs-you answer, an instruction, a review they sent back: fix-tries.mjs byPerson), for the release
+      // watch, which charges a release only the tries made on it and not the person's.
+      fix_try_records: madeTries(t.fix_tries).map((y) => ({ at: y.at ?? null, kind: y.kind ?? null, person: byPerson(y) })),
       // What the levers evaluation reads as non-convergence (levers-evaluate.mjs nonConverged): the fix tries
       // a model could change (conflict and the person's own left out), a stuck mark, now or ever (pass.mjs
       // was_stuck), and one naming the progress budget spent.
@@ -444,7 +448,7 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
       // A start that recorded levers other than the pin's set, or ran on another model than the one its
       // worker-model or finder-model lever drew: false with no pin.
-      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers) || !!s.model_fallback || !!s.finder_fallback),
+      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
       // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
       rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
       rework_starts: rework.starts,
@@ -460,7 +464,7 @@ export function pinMismatches({ queue, state, since }) {
   let q;
   try { q = readQueueFile(queue); } catch { return []; }
   return spawnRecords(state)
-    .filter((r) => Date.parse(r.at) >= since && pinDisagrees(q.tickets?.[r.ticket]?.levers?.set, r.levers))
+    .filter((r) => Date.parse(r.at) >= since && pinDisagrees(q.tickets?.[r.ticket]?.levers?.set, r.levers, q.tickets?.[r.ticket]?.levers?.rollbacks))
     .map((r) => ({ key: r.ticket, session: r.session, at: r.at, pin: q.tickets[r.ticket].levers.set, levers: r.levers }))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }

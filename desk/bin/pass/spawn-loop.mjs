@@ -77,6 +77,7 @@
 //                                             place ({where, why}), recorded once it runs
 
 import { codexAttemptOf, resumeRefusedLine } from '../codex-attempt.mjs';
+import { isBaseRedRepair } from '../queue-states.mjs';
 import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount, archiveRunsHere, ARCHIVE_WAIT_LOCAL_MS } from './shared.mjs';
 
 // Why a skip verdict left the ticket unstarted (its `why`), which the pass names when a fronted start
@@ -145,14 +146,17 @@ export function* decideSpawn(s) {
   // spare all last pass beyond the local-only tickets' reserve: its PR cannot merge until it runs. While
   // the person is using the computer it still waits for the cloud.
   // With the cloud's login yet to trust the checkout (cloudUntrusted), a cloud-able one runs here.
+  // A red base's repair never waits for a cloud session: with the cloud full it takes a local slot, as a
+  // conflict try does, the person's use of the computer included (pass.mjs gives it its own slot).
   const conflictNew = s.cloudFix === 'new' && t.fix?.kind === 'conflict';
+  const repair = isBaseRedRepair(t);
   const able = startsInCloud(t) || s.cloudFix === 'new';
   const cloudRoom = (s.cloudAttempts ?? 0) < (s.cloudSlots ?? 0);
   const localRoom = s.attempts < s.slots;
   const counted = s.cloudLimit != null && !s.cloudHeld;
   let place = archiveHere ? { where: 'local', why: archiveHere.why } : placeAtStart({
     able: able && !s.cloudUntrusted, untrusted: able ? s.cloudUntrusted ?? null : null, cloudRoom, localRoom,
-    localSpare: !!s.localSpare || conflictNew, reserve: conflictNew ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse,
+    localSpare: !!s.localSpare || conflictNew || repair, reserve: conflictNew || repair ? 0 : s.reserve ?? 0, free: s.slots - s.attempts, personUse: !!s.personUse && !repair,
     ...(counted ? { cloudRunning: s.cloudRunning, cloudLimit: s.cloudLimit, cloudAdjusted: !!s.cloudAdjusted } : {}),
   });
   // A handoff or fix try of a ticket worked here, with §3b "Cloud for pushed handoffs and fix tries" on

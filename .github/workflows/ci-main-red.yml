@@ -6,7 +6,8 @@ name: ci main red
 # fresh (tests/ci_main_red.mjs). It runs after each run of either workflow, and daily, so a lane that
 # stopped running still goes stale. It runs on the default branch's copy of this file and of the
 # script, with an issues-write token, and reads only run metadata through gh: it never checks out the
-# code of the run that triggered it.
+# code of the run that triggered it. The daily run also opens or extends the fixture-expiry issue
+# (tests/fixture_dates.mjs), reading main's own tree.
 # Only main's runs start it: every run shares one concurrency group, and a run another branch
 # started would replace main's waiting evaluation and then skip. The job's `if` stays as a second guard.
 on:
@@ -56,3 +57,13 @@ jobs:
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           RUN_CREATED: ${{ github.event.workflow_run.created_at }}
         run: node tests/ci_main_red.mjs alarm
+      # The daily run only: open or extend the fixture-expiry issue naming each fixed timestamp the
+      # static stage's dates check allows that goes off within 30 days (DS-1519). It runs whether or
+      # not the alarm step could reach GitHub.
+      - name: Open or extend the fixture-expiry issue
+        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+        run: node tests/ci_main_red.mjs fixture-dates

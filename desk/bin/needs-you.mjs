@@ -145,6 +145,8 @@
 // `base-red:<branch>` is a batch's: its base red on checks that hold its PRs' fix tries, naming the
 // PRs held and the last merges desk made, leaving out a check that has passed on the base since (done reads
 // the base again and says why the item stays; each hold clears once its check passes there).
+// `repair-wait:<branch>` is a batch's: its red base's repair has waited past the pass interval to start,
+// naming why (done records nothing; it goes once the repair starts or the base reads green).
 // `base-no-ci:<branch>` is a batch's: its feature base has had no run of a §4 Base check on its head for 30
 // minutes (done records nothing; the driver's next read of a head with a run clears it).
 // `offline-runner:<labels>` is a batch's: a self-hosted runner, by its labels, has started none of the
@@ -253,6 +255,7 @@ import {
   otherRunningBatches,
   queuedCopies,
   repoBatchKeys,
+  sweepSkip,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -533,7 +536,10 @@ import {
   stillWords,
   unownedRefusal,
 } from './put-off-owner.mjs';
-import { blockersOf } from './queue-states.mjs';
+import {
+  blockersOf,
+  repairWaitLine,
+} from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
 import { earlierAnswerLine } from './recorded-answers.mjs';
@@ -2061,6 +2067,21 @@ function baseNoCiItems(r) {
       since: timeOf(rec.since) } }];
 }
 
+// ---- a red base's repair that has not started (pass/base-gate.mjs, the batch's base_red.repair_wait) --
+// The merge driver merges nothing into a red base until its repair lands, so a repair that has waited past
+// the pass interval to start is one item for the batch, in red, naming why the last pass did not start
+// it. done records nothing: the item goes once the repair starts or the base reads green.
+const REPAIR_WAIT = 'repair-wait:';
+function repairWaitItems(r) {
+  const red = r.q?.base_red, line = repairWaitLine(red);
+  if (!line) return [];
+  return [{ r, t: { key: `${REPAIR_WAIT}${red.branch}` }, behind: 0,
+    item: { kind: 'repair-wait', repoLevel: true, holdsAll: true,
+      need: `${line} Every ready PR waits on it. Clear what holds it, or fix ${red.branch} by hand, then say done`,
+      actions: [['done', 'the next pass reads the repair again, and this item goes once it starts or the base reads green'], ['not-now']],
+      since: timeOf(red.repair_wait.since) } }];
+}
+
 // ---- a self-hosted runner that takes no job (gate.mjs offlineQueued, kept in offline-runners.json) --
 // The merge driver reads a check no §4 row names that has sat queued on a self-hosted runner for 20
 // minutes as queued on an offline runner: it holds every PR but the red base's repair. One item per
@@ -2651,12 +2672,41 @@ function ticketlessNeed(r, p) {
   if (!review || review === 'todo' || review === 'none') {
     return `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself`;
   }
+  // Last, as the holds above stand whichever batch records it. The driver's sweep skips any batch, the
+  // standing one too, not handed over, with no tickets (a named one), being archived or with no merge
+  // grant (merge-driver-repo.sh batches), so a PR that no batch it sweeps records, read across all of the
+  // repo's batches whatever the view's scope, waits on no batch loop: the merge is the person's.
+  const skip = batchSkip(r.slug, r.batch, r.q, r.stateDir);
+  if (skip && !sweptRecords(r.slug, p.pr)) {
+    return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
+  }
   return null;
 }
-// Each recorded PR once for its repo, on the standing batch where that one records it: [{ r, p }].
+// Why the driver's sweep runs no loop for batch `name` of repo `slug` (null: the standing batch), or null
+// where it runs one, as merge-driver-repo.sh judges every batch it lists. A grant that cannot be read is none.
+function batchSkip(slug, name, q, state) {
+  let grant = { by: null, why: 'its grant could not be read' };
+  try { grant = mergeGrant(q, (id) => repoPermissionOrUnset(slug, id)); } catch { /* none */ }
+  return sweepSkip({ name, state }, q, grant);
+}
+// Whether a batch of repo `slug` that the driver's sweep runs records PR `pr` among its ticketless_prs. A
+// queue that cannot be read records nothing here, so the PR stays the person's rather than hidden.
+function sweptRecords(slug, pr) {
+  let batches = [];
+  try { batches = listBatches(slug); } catch { return false; }
+  return batches.some((b) => {
+    let q;
+    try { q = readQueue(b.queue); } catch { return false; }
+    return (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr))
+      && batchSkip(slug, b.name, q, b.state) == null;
+  });
+}
+// Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
+// batch first), else on one it skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
 function ticketlessOnce(batches) {
   const seen = new Set();
-  return [...batches].sort((a, b) => (a.batch == null ? 0 : 1) - (b.batch == null ? 0 : 1))
+  const rank = (x) => (batchSkip(x.slug, x.batch, x.q, x.stateDir) != null ? 2 : x.batch == null ? 0 : 1);
+  return [...batches].sort((a, b) => rank(a) - rank(b))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`)).map((p) => ({ r, p })));
 }
@@ -3338,7 +3388,7 @@ export function needsCount(r) {
     putOff += off.length;
     offItems.push(...off);
   }
-  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
+  for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
   for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
@@ -3478,6 +3528,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(noPrItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, f.said);
   for (const f of inScope.flatMap(planFirstItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, true, true);
   for (const f of inScope.flatMap((b) => baseRedItems(b, baseState))) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
+  for (const f of inScope.flatMap(repairWaitItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(baseNoCiItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(offlineRunnerItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   // Its need names the follow items waiting on it, so it ranks by them without saying the count.
@@ -4327,6 +4378,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === 'dead-root') return say(true, `noted: this item goes once nothing waits on ${i.deadRoot}, or it is no longer post-launch or put off; done records nothing.`);
   if (i.kind === 'base-red') return baseRedDone(i, reads ?? READS, say);
   if (i.kind === 'offline-runner') return say(true, 'noted: the merge driver reads the runs again each loop, and this item goes once none waits on that runner; done records nothing.');
+  if (i.kind === 'repair-wait') return say(true, 'noted: the next pass reads the repair again, and this item goes once it starts or the base reads green; done records nothing.');
   if (i.kind === 'base-no-ci') return say(true, 'noted: the merge driver reads the base again each loop, and this item goes once its head has a run; done records nothing.');
   if (i.kind === 'ci-red') return say(true, 'noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing.');
   if (i.kind === OTHERS_PRS) return say(true, 'noted: the list is read from GitHub each time, and a PR leaves it once it is merged, closed or neither approved and clean nor in conflict; done records nothing.');

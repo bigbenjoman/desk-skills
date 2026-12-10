@@ -32,7 +32,7 @@ const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { 
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
 const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `5 ${valued.map(() => 'off').join(' ')}`);
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `6 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -407,6 +407,7 @@ t('per-ticket AC3: merged_at, or the terminal state for one not merged', `${p1.m
 t('per-ticket AC3: cost, tokens and starts', `${p1.cost.toFixed(3)} ${p1.input} ${p1.output} ${p1.starts} ${p1.cost_complete}`, '1.372 100 10 1 true');
 t('per-ticket AC3: preflight dollars are in the cost and on their own', `${rowOf('P-4').preflight_cost.toFixed(2)} ${rowOf('P-4').cost.toFixed(3)}`, '0.20 2.682');
 t('per-ticket AC3: fix tries, a capture not a try', p1.fix_tries, 1);
+t('DS-1517 AC3: each counted try is kept with its time and whether the person started it', JSON.stringify(p1.fix_try_records), JSON.stringify([{ at: iso(DAY_MS), kind: 'checks', person: false }]));
 t('per-ticket AC3: parks by class', JSON.stringify(p1.parks_by_class), '{"missing decision":1,"runner or resource":1}');
 t('DS-1471: each park is recorded with its class, and its time where the log line carries one',
   JSON.stringify(p1.park_records.map((p) => p.class).sort()), '["missing decision","runner or resource"]');

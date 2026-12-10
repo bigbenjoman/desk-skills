@@ -858,7 +858,8 @@ export async function maintenance(opts = {}) {
     lines.push(...(await autoRelease({ dir, at, selfQueue: opts.selfQueue ?? null, selfView: opts.selfView ?? null })).lines);
     lines.push(...(await releaseWatch()).watchRelease({ dir, src: releaseSource(), at }).lines);
   }
-  return { ...m, lines, push: releasePush({ dir }) };
+  // The release watch's last rollback is pushed too, where §3b Push notification allows.
+  return { ...m, lines, push: [...releasePush({ dir }), ...(await releaseWatch()).rollbackPush({ dir, self: selfSlug() })] };
 }
 
 // Moves the window on as far as it can this pass. `running` is this repo's running tickets; `stop(t)`

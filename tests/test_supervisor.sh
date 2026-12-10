@@ -882,6 +882,17 @@ verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[
 out=$(tick)
 check "DS-1126 AC4: a not-installed push sent once is not sent again when it drops out and comes back" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -rqF "release-failed-abc" --include=once-pushed.json "$T"'
 
+# DS-1517 AC4: the release watch's rollback push is sent once ever too: dropped and brought back, it is not sent again.
+RB='{"key":"release-rollback-abc123def456","text":"desk release abc123def456 rolled back on fix-tries"}'
+notified=$(count "$T/notify.calls")
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$RB]}"
+out=$(tick)
+verdict '{"status":"show_person","code":11,"message":"x","waiting":[],"parked":[],"notify":true,"push":[]}'
+out=$(tick)
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$RB]}"
+out=$(tick)
+check "DS-1517 AC4: the rollback push is sent once, and not again when it drops out and comes back" '[ "$(grep -c "release abc123def456 rolled back" "$T/notify.calls")" = 1 ] && grep -rqF "release-rollback-abc123def456" --include=once-pushed.json "$T"'
+
 # ---- DS-224: the agent's version, --reload, and what runs old code ------------------------------
 mkdir -p "$DESK_HOME"; printf '{"commit":"new1"}\n' > "$DESK_HOME/installed.json"
 n=$(grep -c "^bootstrap" "$T/launchctl.calls")

@@ -31,6 +31,26 @@ export function keyPattern(k) {
   return `(^|[^A-Za-z0-9-])${k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}($|[^A-Za-z0-9-]|-[^0-9])`;
 }
 
+// The regex source that finds any id of `k`'s family (its letters and dash: DS-, T-) in a PR's title or
+// head, or '' for an id with none: an issue-<n> key's family is issue-<n> and #<n>, which keyPattern
+// counts as naming it too. merge-driver.sh prs and pass/merge-stall.mjs give a PR by name only to the id
+// its first key of the family is (namedFirst), so a PR on fix/T-9 titled "follows T-1" is never T-1's.
+export function keyFamily(k) {
+  if (ticketIssue(k) != null) return '(?<![A-Za-z0-9-])issue-[0-9]+(?![0-9])|#[0-9]+(?![0-9])';
+  if (!/^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(k)) return '';
+  return `(?<![A-Za-z0-9-])${k.replace(/[0-9]+$/, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[0-9]+(?![0-9])`;
+}
+// The PR numbers ticket `t` records: its result's, a cloud session's and a draft's.
+export const recordedPrs = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
+// Whether PR `p`'s first id of `key`'s family, in its head, else its title, is `key` (a #<n> read as
+// issue-<n>).
+export function namedFirst(key, p) {
+  const fam = keyFamily(String(key));
+  if (!fam) return false;
+  const first = (s) => new RegExp(fam).exec(String(s ?? ''))?.[0] ?? null;
+  return (first(p?.headRefName) ?? first(p?.title) ?? '').replace(/^#/, 'issue-') === key;
+}
+
 // A JSON state file read at the point of use: a missing, unreadable or corrupt one refuses with the
 // action that fixes it, never a bare JSON.parse stack.
 export function readJsonOrRefuse(path, action) {

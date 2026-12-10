@@ -24,6 +24,8 @@ import {
   crashOf,
 } from '../undraft.mjs';
 import * as UQ from '../upload-queue.mjs';
+import { findingEntry, hasFinding } from '../findings-log.mjs';
+import { createHash } from 'node:crypto';
 import {
   FROM_ZERO,
   HANDOFF_ORDER,
@@ -175,6 +177,19 @@ function runUploadJob(ctx, job, max) {
   return runUploader(ctx, job, [String(job.pr), job.dir, '--max', String(max), '--state', job.queue === QUEUE_FILE ? STATE : job.state]);
 }
 const uploadable = (ctx, job) => job.queue === ctx.QUEUE_FILE || !!job.state;
+// The upload queue paused on GitHub's PR page (upload-queue.mjs `page`) is a serious desk finding, once
+// for each page record, so a fix is queued and not only reported.
+export function pageFinding(ctx, p) {
+  const { state: STATE, deskFindings } = ctx;
+  const id = `upload-page-${createHash('sha256').update(`${p.install}\n${p.at}`).digest('hex').slice(0, 12)}`;
+  if (deskFindings.some((e) => e.id === id) || hasFinding(STATE, id)) return;
+  deskFindings.push(findingEntry({ id, source: 'pass', finding: {
+    what: `desk's screenshot uploader stopped every repo's screenshot upload at ${p.at}: ${p.why}`,
+    evidence: ['desk/bin/pr-composer.mjs', 'desk/bin/upload-images.mjs', 'desk/bin/upload-queue.mjs'],
+    fix: "Update findComposer in desk/bin/pr-composer.mjs for GitHub's changed PR page, building a fixture from the page snapshot and the selectors tried that the uploader saved in the state folder's upload-page directory",
+    label: 'serious',
+  } }));
+}
 export function pumpUploads(ctx) {
   const { dry: DRY, QUEUE_FILE, report, queue } = ctx;
   if (DRY) return;
@@ -190,6 +205,8 @@ export function pumpUploads(ctx) {
   try {
     ctx.uploadStop = UQ.pump({ run: (job, max) => runUploadJob(ctx, job, max), tried: ctx.pumpedThisPass, eligible: (job) => uploadable(ctx, job) }).stop;
   } catch (e) { report.failed.push(`the machine's upload queue did not run: ${e.message}; the next pass tries again`); }
+  const pause = UQ.uploadPause();
+  if (pause) pageFinding(ctx, pause.page);
   let results = [];
   try { results = UQ.takeResults(QUEUE_FILE); } catch (e) { report.failed.push(`the upload queue's results were not read: ${e.message}; the next pass reads them`); }
   for (const r of results) {
