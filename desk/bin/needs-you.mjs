@@ -2589,7 +2589,9 @@ function askShape(a, now = new Date()) {
   const ordered = a.recommended ? [a.recommended, ...a.options.filter((o) => o !== a.recommended)] : a.options;
   const next = (o) => `picking it records "${o}" as your choice, which the session that asked reads and acts on, and it is off your list`;
   return { need: `${when ? `${a.text} (${when})` : a.text}${told}`, choice: true,
-    actions: [...ordered.map((o) => (o === a.recommended ? [o, `${when ?? 'the session that asked recommends it'}: ${next(o)}`] : [o])), ANSWER, ['done', null, `it is settled some other way: no option is recorded, and ${DONE_WORD}`], ['not-now']] };
+    // No answer here: the session that asked reads `chose` as one of its options, so free text would
+    // read as a choice nobody made (asks.mjs answerAsk refuses it too).
+    actions: [...ordered.map((o) => (o === a.recommended ? [o, `${when ?? 'the session that asked recommends it'}: ${next(o)}`] : [o])), ['done', null, `it is settled some other way: no option is recorded, and ${DONE_WORD}`], ['not-now']] };
 }
 
 // ---- a pending priority proposal on a ticket (priority-proposal.mjs): one item a ticket --------------
@@ -4407,6 +4409,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.blocker) return say(true, `noted: the next pass that reads ${i.ticket}'s blockers clears this once ${i.blocker} is no longer linked, and lifts any hold on it.`);
   if (i.kind === REVIEWER) return say(true, 'noted: the next pass checks the account again, and lifts the hold on every PR it names once the check passes.');
   if (i.kind === 'ask' && verb === 'answer') {
+    if (i.choice) return say(false, 'a choice is answered by naming one of its options, so nothing was recorded.');
     const said = String(text ?? '').trim();
     if (!said) return say(false, 'answer needs the text to record, so nothing was recorded.');
     let a;

@@ -4966,7 +4966,10 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const cid = /ask:(\d+)/.exec(c1.out)?.[1];
   t('#1366 a choice is recorded, saying what to choose and when its recommendation applies', `${c1.code} ${c1.out.includes('until you choose (merge, hold)')} ${/it applies hold at .* unless you choose\.$/.test(c1.out.trim())}`, '0 true true');
   const ci = asks().find((i) => i.t.key === `ask:${cid}`);
-  t('#1366 its item offers each option, the recommended one first, then answer, done and not-now', ci.actions.map((a) => a[0]).join(), 'hold,merge,answer,done,not-now');
+  t('#1366 its item offers each option, the recommended one first, then done and not-now', ci.actions.map((a) => a[0]).join(), 'hold,merge,done,not-now');
+  // DS-1521 fix try 2: free text is never recorded as a choice ask's option, which its readers map to one.
+  const freeText = N.record({ word: 'ask811', ticket: `ask:${cid}`, action: 'answer', text: 'whatever you think' });
+  t('DS-1521 answer on a choice ask is refused and the ask stays open', `${freeText.ok} ${asks().some((i) => i.t.key === `ask:${cid}`)}`, 'false true');
   t('#1366 and its need says when it applies', /^Merge PR #12 now, or hold it for the release\? \(applies hold at .* unless you choose\) Blocked: PR #12\. Why you: the release date is yours\. Recommended: hold\. If you are silent: desk holds it\.$/.test(ci.need), true);
   t('#1366 before anyone chooses, ask-status says it is open and when it applies', /^ask811 ask:\d+: open; it applies hold at /.test(cli('ask-status', 'ask811', cid).out), true);
   const chose = N.record({ word: 'ask811', ticket: `ask:${cid}`, action: 'merge' });
