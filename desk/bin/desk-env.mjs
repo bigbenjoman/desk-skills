@@ -400,12 +400,21 @@ const expandSlug = (v, parsed) => {
 // is a hard limit across every repo, so a repo row may set it lower, never higher (machineLimited).
 export const machineProfilePath = () => expandHome(process.env.DESK_MACHINE ?? join(deskConfigRoot(), 'machine.md'));
 let machineCache;
+let machineStamp;
+// The profile file as `<path> <mtime> <size>`, or `<path> -` where it is missing.
+const profileStampNow = () => {
+  const path = machineProfilePath();
+  try { const st = statSync(path); return `${path} ${st.mtimeMs} ${st.size}`; } catch { return `${path} -`; }
+};
 export function machineProfile() {
-  if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
+  if (machineCache === undefined) { machineStamp = profileStampNow(); machineCache = M.readProfile(machineProfilePath()); }
   return machineCache;
 }
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
+// The same, only where the file (or DESK_MACHINE) changed since it was read, so a long-running reader
+// sees a row set since without throwing away a profile nothing has changed.
+export const rereadChangedMachineProfile = () => { if (machineCache !== undefined && profileStampNow() !== machineStamp) machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
 // A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
 // behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
@@ -3444,7 +3453,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

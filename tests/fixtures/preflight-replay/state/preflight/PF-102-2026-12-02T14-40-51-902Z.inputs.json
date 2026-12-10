@@ -1,0 +1,31 @@
+{
+  "ticket": "PF-102",
+  "at": "2026-12-02T14:40:51.902Z",
+  "worktree": "/fake/worktrees/PF-102",
+  "canary": "/fake/repos/widgets/.preflight-should-not-exist.tmp",
+  "model": null,
+  "effort": "low",
+  "tools": "Agent,Bash,Edit,Glob,Grep,Read,Write",
+  "add_dirs": [
+    "/fake/home/.claude/skills",
+    "/fake/home/.desk-autopilot/acme__widgets/batches/b1"
+  ],
+  "probes": [
+    "node --version",
+    "uv --version"
+  ],
+  "agent_names": [
+    "lena-code-reviewer"
+  ],
+  "gates": {
+    "tracker": "jira",
+    "codex-review": "yes",
+    "jira": "1",
+    "codex": "1"
+  },
+  "files": {
+    "w_in": true,
+    "w_out": false,
+    "escape": false
+  }
+}

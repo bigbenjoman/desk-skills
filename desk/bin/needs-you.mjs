@@ -165,6 +165,7 @@
 // held tickets wait behind it. Exits 0, or 11
 // (show the person) on anything it refuses.
 import {
+  VIA_NEEDS_YOU,
   acceptNeed,
   acceptOnly,
   evidenceIn,
@@ -250,6 +251,7 @@ import {
   otherRunningBatches,
   queuedCopies,
   repoBatchKeys,
+  sweepSkip,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -688,9 +690,10 @@ function prEvidence(r, t, reads, gaps) {
   return Object.fromEntries(Object.entries(evidenceIn(body, gaps)).map(([ac, lines]) => [ac, lines.map(one)]));
 }
 // `by` 'decider': a review's own recommendation the decider took for the person (record answer --by decider).
+// Its first line ends VIA_NEEDS_YOU either way, which marks the comment as one desk wrote (undraft.mjs redraftAsk).
 export const prComment = (text, by = null) => `${by === 'decider'
-  ? 'Desk\'s take on this PR\'s review gaps, not the person\'s call: the review\'s own recommendation, taken by the decider under config §3 autopilot-judgement and recorded through desk-needs-you'
-  : 'The person\'s call on this PR\'s review gaps, recorded through desk-needs-you'}:\n\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nA worker on this branch carries it out.`;
+  ? `Desk's take on this PR's review gaps, not the person's call: the review's own recommendation, taken by the decider under config §3 autopilot-judgement and ${VIA_NEEDS_YOU}`
+  : `The person's call on this PR's review gaps, ${VIA_NEEDS_YOU}`}:\n\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nA worker on this branch carries it out.`;
 // Every open PR takes an instruction for a worker on it, whatever else the item offers.
 const SEND_BACK = ['resume', null, 'resume "<instruction>" keeps it for the next worker and sends the ticket back to a worker on the PR'];
 // Why a PR in this state takes no instruction, or null for an open one.
@@ -2655,12 +2658,41 @@ function ticketlessNeed(r, p) {
   if (!review || review === 'todo' || review === 'none') {
     return `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself`;
   }
+  // Last, as the holds above stand whichever batch records it. The driver's sweep skips any batch, the
+  // standing one too, not handed over, with no tickets (a named one), being archived or with no merge
+  // grant (merge-driver-repo.sh batches), so a PR that no batch it sweeps records, read across all of the
+  // repo's batches whatever the view's scope, waits on no batch loop: the merge is the person's.
+  const skip = batchSkip(r.slug, r.batch, r.q, r.stateDir);
+  if (skip && !sweptRecords(r.slug, p.pr)) {
+    return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
+  }
   return null;
 }
-// Each recorded PR once for its repo, on the standing batch where that one records it: [{ r, p }].
+// Why the driver's sweep runs no loop for batch `name` of repo `slug` (null: the standing batch), or null
+// where it runs one, as merge-driver-repo.sh judges every batch it lists. A grant that cannot be read is none.
+function batchSkip(slug, name, q, state) {
+  let grant = { by: null, why: 'its grant could not be read' };
+  try { grant = mergeGrant(q, (id) => repoPermissionOrUnset(slug, id)); } catch { /* none */ }
+  return sweepSkip({ name, state }, q, grant);
+}
+// Whether a batch of repo `slug` that the driver's sweep runs records PR `pr` among its ticketless_prs. A
+// queue that cannot be read records nothing here, so the PR stays the person's rather than hidden.
+function sweptRecords(slug, pr) {
+  let batches = [];
+  try { batches = listBatches(slug); } catch { return false; }
+  return batches.some((b) => {
+    let q;
+    try { q = readQueue(b.queue); } catch { return false; }
+    return (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr))
+      && batchSkip(slug, b.name, q, b.state) == null;
+  });
+}
+// Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
+// batch first), else on one it skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
 function ticketlessOnce(batches) {
   const seen = new Set();
-  return [...batches].sort((a, b) => (a.batch == null ? 0 : 1) - (b.batch == null ? 0 : 1))
+  const rank = (x) => (batchSkip(x.slug, x.batch, x.q, x.stateDir) != null ? 2 : x.batch == null ? 0 : 1);
+  return [...batches].sort((a, b) => rank(a) - rank(b))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`)).map((p) => ({ r, p })));
 }
@@ -2899,7 +2931,7 @@ function personHoldItems(batches, now = Date.now()) {
     const p = r.q.person_use;
     const h = Math.round(((now - Date.parse(p.since)) / 3_600_000) * 10) / 10;
     return { r, dir: standingDir(r), t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
-      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${p.floor ?? 1} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
+      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${Math.max(p.floor ?? 1, Number.isInteger(p.fit) ? p.fit : 0)} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
       putOffNeed: `"you're using this computer" on since ${episodeOf(slug, live.filter((b) => b.slug === slug)) ?? p.since}, past person-use-max-h`,
       note: 'The floor comes back once the mode has gone off and on again.',
       actions: [['done', 'once the baseline is raised or the mode is off, the next pass reads it again and drops this item; done records nothing'], ['not-now']],

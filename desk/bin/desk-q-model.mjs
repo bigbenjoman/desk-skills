@@ -76,9 +76,18 @@ import {
   weighedGB,
 } from './borrow.mjs';
 import {
+  askedKeys,
+  holdReads,
+  namedRead,
   newBuild,
   oneBuild,
+  outOrNull,
+  prefetch,
+  readsLanded,
+  releaseReads,
   remember,
+  runOnce,
+  settle,
 } from './build-memo.mjs';
 import {
   holdOn,
@@ -102,6 +111,7 @@ import {
   loginOf,
   probeLogins,
   readRegistry,
+  readRegistryAsync,
   workLoginDirs,
   workerLoginDir,
 } from './claude-logins.mjs';
@@ -180,6 +190,7 @@ import {
   repoPortClaims,
   repoStateOf,
   repoSubscriptions,
+  rereadChangedMachineProfile,
   shortName,
   shownNames,
   skillsDir,
@@ -219,6 +230,11 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import {
+  saveReads,
+  savedReads,
+  viewKey,
+} from './desk-q-start.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -367,6 +383,7 @@ import {
   modeHolds,
   modeLine as personModeLine,
   personUseRows,
+  storedCap,
 } from './person-use.mjs';
 import {
   mergedPr,
@@ -395,6 +412,10 @@ import {
   supervisorState as readSupervisorState,
   turnOn,
 } from './run-by.mjs';
+import {
+  holdOf as shadowHoldOf,
+  shadowItems,
+} from './shadow-review.mjs';
 import {
   TARGETS,
   shipTimes,
@@ -706,8 +727,11 @@ function holdContext(r) {
   let keys;
   const afterKinds = (t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(r.slug, [r.q])), rec: triageOf(r, t.key),
     stepLabels: personStepLabels(r.slug), inputLabels: personInputLabels(r.slug) });
+  // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
+  let shadow;
+  const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1007,6 +1031,13 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
       : passed === checks.length ? (passed === 1 ? '1 check passed' : `all ${passed} checks passed`)
         : `${passed} check${passed === 1 ? '' : 's'} passed`;
     const all = [[lead, ...others].join(', '), advisory ? WARN : GOOD];
+    // Held by the repo's shadow review (shadow-review.mjs heldBy): the merge driver waits on it, so the
+    // row says what holds it and for how long rather than promising the next pass.
+    const shadow = ctx.shadowHold?.(ps.pr ?? t.result?.pr);
+    if (shadow) {
+      const waited = Number.isFinite(Date.parse(shadow.since ?? '')) ? ` ${span(Math.max(0, (now ?? Date.now()) - Date.parse(shadow.since)))}` : '';
+      return merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]);
+    }
     // Its files under §4 Merge holds (ownHolds): the driver leaves the merge to a person, which the row's
     // tail names (prSegs), so it promises no merge by itself.
     if (ownHolds(t).length && (ctx.merges || ctx.batchMerges)) return merging(all, [' · waits for a person to merge it', null]);
@@ -1253,8 +1284,9 @@ function rowStage(stateDir, t, last) {
 }
 
 // The session registry (claude-logins.mjs readRegistry), read once a build, as desk-q audit reads it,
-// and its live session ids, null when it cannot be read.
-const registryRead = () => remember(['desk-q registry'], readRegistry);
+// and its live session ids, null when it cannot be read. While reads are held, the last one landed,
+// unread until the first lands (build-memo.mjs heldRead).
+const registryRead = namedRead('desk-q registry', readRegistry, () => readRegistryAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 const liveSessions = () => {
   const g = registryRead();
@@ -1286,6 +1318,8 @@ export { shortName, shownNames } from './desk-env.mjs';
 // names and its running workers (lightBatch), so a slow batch elsewhere never holds up its listing.
 export const loadRepos = (now = Date.now(), word = null) => oneBuild(() => loadAll(now, word));
 function loadAll(now, word) {
+  // A row set since the last load (person-use-floor, the caps) reads as set now.
+  rereadChangedMachineProfile();
   const claims = repoPortClaims();
   const names = shownNames(claims.map((c) => c.slug));
   const listed = claims.flatMap((c, i) => {
@@ -1309,7 +1343,7 @@ function loadAll(now, word) {
 }
 
 // What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the upload queue, and each batch's queue folder and state
+// once it changes: the repos' configs, the upload queue, the machine profile, and each batch's queue folder and state
 // folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
 // *.log) and the read-only clones (ref/) are left out: workers write them all the time.
 const UNSTAMPED = new Set(['logs', 'ref']);
@@ -1332,6 +1366,7 @@ function stateStamp() {
     for (const b of listBatches(slug)) { stampOf(dirname(b.queue), 1, out); stampOf(b.state, 1, out); }
   }
   stampOf(uploadQueueFile(), 0, out);
+  stampOf(machineProfilePath(), 0, out);
   return out.join('\n');
 }
 
@@ -4042,7 +4077,7 @@ function holdCopy(h, g, now = Date.now()) {
     case 'person': {
       const n = h.numbers ?? {}, at = timeOf(n.since);
       const held = at == null ? '' : ` since ${clock(at)} (${since(Math.max(0, now - at))})`;
-      return { what: `you're using this computer${held}, so its local cap is ${n.floor ?? 1} and this batch's local workers fill it.`, grey: true,
+      return { what: `you're using this computer${held}, so its local cap is ${n.cap ?? n.floor ?? 1} and ${(n.busy ?? n.used) > n.used ? 'the local workers on it' : 'this batch\'s local workers'} fill it.`, grey: true,
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
@@ -4505,6 +4540,25 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
+// A ticket whose own PR has been in conflict or failing checks for RED_PR_WAIT_MS while its fix try waits
+// to start, or to carry on where its worker stopped and it waits for one again, timed from when the pass
+// gave it that try: home names each one and its wait, so a PR that only needs finishing is not seen only
+// in the spawn order. -> [{ key, pr, red, ms, waits: 'to start' | 'to carry on' }], longest first
+export const RED_PR_WAIT_MS = 2 * 3_600_000;
+export function redPrWaits(r, now = Date.now()) {
+  const out = [];
+  for (const x of r.rows ?? []) {
+    const t = x.t, f = t.fix;
+    if (!f || f.finished || f.pr == null || ['running', 'done', 'failed', 'parked'].includes(t.state)) continue;
+    const s = Number(t.pr_status?.pr) === Number(f.pr) ? t.pr_status : null;
+    const red = s ? (prInConflict(s) ? 'in conflict' : (s.checks ?? []).some(checkFailed) ? 'failing checks' : null)
+      : f.kind === 'conflict' ? 'in conflict' : f.kind === 'checks' ? 'failing checks' : null;
+    const ms = now - Date.parse(f.at ?? '');
+    if (red && ms >= RED_PR_WAIT_MS) out.push({ key: t.key, pr: f.pr, red, ms, waits: f.started ? 'to carry on' : 'to start' });
+  }
+  return out.sort((a, b) => b.ms - a.ms);
+}
+
 function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now) } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
@@ -4575,6 +4629,9 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const ok = list.filter((r) => !r.error);
   // A row whose WAIT is all behind one ticket says which.
   for (const r of ok) { const c = waitCause(r, needs.get(r)); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
+  for (const r of ok) {
+    for (const w of redPrWaits(r, now)) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${w.key}'s PR #${w.pr} has been ${w.red} for ${span(w.ms)}, its fix try waiting ${w.waits}.`, null]] });
+  }
   if (lay.drop.includes('MERGING')) {
     for (const r of ok.filter((x) => count(x, 'merging'))) {
       const m = count(r, 'merging');
@@ -4763,10 +4820,19 @@ export function capNow(r) {
   const pc = r.passLine?.cap;
   if (Number.isInteger(pc?.effective) && pc.config === r.cap) lows.push({ n: pc.effective, why: pc.why ?? 'the last pass' });
   const p = personMode(r);
-  if (p) lows.push({ n: p.floor ?? 1, why: "you're using this computer" });
+  if (p) {
+    const n = personCap(p);
+    // The ready local tickets the batch's own cap would start now that this one holds back.
+    const ready = (r.batches ?? [r]).reduce((a, b) => a + (b.rows ?? []).filter((x) => x.k === 'ready' && !startsInCloud(x.t)).length, 0);
+    const held = Math.min(ready, Math.max(0, r.cap - Math.max(n, workersRunning(r))));
+    lows.push({ n, why: `you're using this computer${held ? `, ${held} ready wait on it` : ''}; ${PERSON_FLOOR_SET} sets the least` });
+  }
   const low = lows.filter((c) => c.n < r.cap).sort((a, b) => a.n - b.n)[0];
   return low ?? null;
 }
+// The local cap the pass applies to a stored person-use mode, with person-use-floor read now (storedCap).
+const personCap = (p) => storedCap(p, (k) => machineValue(k));
+const PERSON_FLOOR_SET = 'desk-env machine set person-use-floor=<n>';
 // "cap 7", or "cap 2 (set 7; memory reservations)" while capNow lowers it; `short` leaves out the reason.
 const capText = (r, short = false) => { const c = capNow(r); return c ? `cap ${c.n} (set ${r.cap}${short ? '' : `; ${c.why}`})` : `cap ${r.cap}`; };
 // The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
@@ -4917,9 +4983,11 @@ export function startHold(r, t) {
 // lever is read as the pass's leverFor reads it: the ticket's pin, else its repo's row; an unreadable
 // pin or row reads as off. An unreadable archive list reads as none archived. Its worktree is read as
 // the pass reads it (unpushedIn), so a conflict-only try the pass sends to its live session on a PR
-// built here is not shown waiting on that session's archive.
+// built here is not shown waiting on that session's archive. Held, it reads as git could not say until
+// the read lands.
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
-  try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
+  const out = outOrNull(runOnce('git', ['-C', t.worktree, ...args]));
+  return out == null ? { ok: false, out: '' } : { ok: true, out };
 } });
 export function archiveSession(r, t, now = Date.now()) {
   let effort = false;
@@ -5513,7 +5581,7 @@ export function stateKey(ks, width, { personMerges = false } = {}) {
 const personHead = (r) => {
   const p = personMode(r);
   const cloud = (r.batches ?? [r]).some((b) => (b.rows ?? []).some((x) => x.k === 'ready' && startsInCloud(x.t)));
-  return p ? [`${personModeLine(p.floor ?? 1, { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
+  return p ? [`${personModeLine(personCap(p), { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
 // The worker cap's last change from measured data (worker-cap.mjs), with its figures and when it was
@@ -6253,6 +6321,33 @@ function scopeWord(argv) {
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
 export const run = (argv, opts) => oneBuild(() => runView(argv, opts));
 
+// Whether the words name a view that writes nothing, so it may be built again once its reads land:
+// home, a repo, a ticket, the Timeline, By day, and --json's home, repo, ticket and usage.
+export function settles(argv) {
+  if (argv.includes('--help')) return false;
+  const [first, verb, key] = argv.filter((a) => !a.startsWith('--')).map((w) => w.toLowerCase());
+  if (argv.includes('--json')) return ['home', 'repo', 'ticket', 'usage'].includes(first);
+  if (!first) return true;
+  if (['costs', 'levers', 'parks', 'resolve'].includes(first)) return false;
+  if ([...SHIPS, 'days'].includes(first)) return true;
+  return !verb || (verb === 'show' && key != null) || [...SHIPS, 'days'].includes(verb);
+}
+
+// run()'s output with no process started while it builds: the commands the view's last build asked
+// (desk-q-start.mjs) start at once, and the view is built once they land, again for any it asks that
+// had not (build-memo.mjs settle). Only for a view that settles.
+export async function settledRun(argv, opts) {
+  const key = viewKey(argv);
+  holdReads();
+  try {
+    prefetch(savedReads(key));
+    await readsLanded();
+    const out = await settle(() => run(argv, opts));
+    saveReads(key, askedKeys());
+    return out;
+  } finally { releaseReads(); }
+}
+
 // The cost cache's check, as the open screen runs it: Costs, plain or --json, starts a reading when a
 // supplier is due, so a person who never opens the screen still gets one. Never waits, never fails.
 export const costCheck = (costWith, now) => { try { costWith({ now }); } catch { /* the next run tries again */ } };
@@ -6264,7 +6359,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
     + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
-    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
+    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
+    + '       desk-q --profile home | <repo> | <repo> show <KEY> | ships|days [<repo>] | --json home|repo|ticket|usage ...';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);
