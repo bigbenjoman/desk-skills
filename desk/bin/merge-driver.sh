@@ -1093,7 +1093,15 @@ next_in_order(){
   if [ -n "$QORDER" ]; then NOT_NEXT="it merges after $QORDER (merge order: another ticket's code)"; return 1; fi
   if [ -n "$QFIRSTS" ]; then NOT_NEXT="it merges after the PR of $QFIRSTS"; return 1; fi
   update_capped "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
+  sync_dead "$1" "$2" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's"; return 1; }
   NEXT_PR="$1"
+}
+# sync_dead <n> <key> <sha> -> 0 when the sync try the driver asked at <sha> (format-sync-) will bring no
+# new head: its ticket is stuck at that head (formatSyncFix: a try made there did not move it), parked or
+# failed. Its ask stays an update in flight (behind), so without this it would hold the turn for good.
+sync_dead(){
+  [ -n "$2" ] && [ -n "$3" ] && [ -f "$SD/format-sync-$1-$3" ] && [ -f "$DESK_QUEUE" ] || return 1
+  jq -e --arg k "$2" --arg h "$3" '.tickets[$k] | (.stuck.head == $h) or .state == "parked" or .state == "failed"' "$DESK_QUEUE" >/dev/null 2>&1
 }
 next_release(){ [ "$NEXT_PR" = "$1" ] && NEXT_PR=""; return 0; }
 
