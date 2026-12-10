@@ -144,18 +144,63 @@ export const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\
 // Bring the base worktree to origin's base, with origin's <branch> fetched beside it: a reason it could
 // not, or null. Anything of its own the worktree holds is not this script's to push. `fetched`: the
 // caller has just fetched both.
-// With no <branch>, only the base is fetched; `opts` are git's (hookless, env).
-const fetchBoth = (path, base, branch, opts) => git(path, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, ...(branch ? [`refs/heads/${branch}:refs/remotes/origin/${branch}`] : [])], opts);
+// With no <branch>, only the base is fetched; `opts` are git's (hookless, env). Forced (`+`), as git's
+// default refspec is: a base origin reset (a promoted feature's, put back at the default branch) would
+// otherwise refuse the fetch as a non-fast-forward, and the tracking refs only ever mirror origin.
+const fetchBoth = (path, base, branch, opts) => git(path, ['fetch', '-q', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`, ...(branch ? [`+refs/heads/${branch}:refs/remotes/origin/${branch}`] : [])], opts);
 const fetchFailed = (base, branch, f) => `could not fetch ${branch ? `${base} and ${branch}` : base} from origin: ${firstLine(f.out)}`;
-export function catchUp(path, base, branch, { fetched = false, ...opts } = {}) {
+export const catchUp = (path, base, branch, opts = {}) => catchUpWith(path, base, branch, opts).why;
+// catchUp, and what a merged promotion let it set aside: { why, promoted? }. `promoted` (opts) is a
+// function giving the newest PR from <base> into <branch> that has merged: { pr, mergedAt }, null with
+// none, or { error } unread. It is asked only when the worktree holds commits origin's base does not.
+function catchUpWith(path, base, branch, { fetched = false, promoted = null, dry = false, ...opts } = {}) {
   const f = fetched ? { ok: true } : fetchBoth(path, base, branch, opts);
-  if (!f.ok) return fetchFailed(base, branch, f);
+  if (!f.ok) return { why: fetchFailed(base, branch, f) };
   const dirty = git(path, ['status', '--porcelain'], opts);
-  if (!dirty.ok || dirty.out) return `the base worktree ${path} has uncommitted changes: commit or discard them there`;
+  if (!dirty.ok || dirty.out) return { why: `the base worktree ${path} has uncommitted changes: commit or discard them there` };
   const ahead = git(path, ['rev-list', '--count', `origin/${base}..HEAD`], opts);
-  if (ahead.out !== '0') return `the base worktree ${path} holds ${ahead.out} commit(s) origin's ${base} does not: push or drop them there`;
+  let set = null;
+  if (ahead.out !== '0') {
+    const held = `the base worktree ${path} holds ${ahead.out} commit(s) origin's ${base} does not: push or drop them there`;
+    const p = promoted ? promotedWork(path, base, branch, promoted, { dry, opts }) : {};
+    if (!p.saved) return { why: `${held}${p.note ?? ''}` };
+    if (p.saved.dry) return { why: null, promoted: p.saved };
+    set = p.saved;
+  }
   const ff = git(path, ['merge', '-q', '--ff-only', `origin/${base}`], opts);
-  return ff.ok ? null : `could not fast-forward ${path} to origin/${base}: ${firstLine(ff.out)}`;
+  return { why: ff.ok ? null : `could not fast-forward ${path} to origin/${base}: ${firstLine(ff.out)}`, ...(set ? { promoted: set } : {}) };
+}
+
+// The commits the base worktree holds beyond origin's base, set aside when a merged PR from <base> into
+// <branch> already carries them: a feature promoted by a squash or rebase merge, then origin's base reset
+// to <branch>, leaves the worktree holding the history the merge folded in. They are carried when that
+// merge is newer than every one of them (by commit time, merge commits included); any newer than it is
+// work no PR carries, which stays the person's. Saved on a ref, then the worktree is put at origin's base.
+//   -> { saved: { ref, sha, count, pr, merged_at, dry? } } | { note } for the person's line
+function promotedWork(path, base, branch, promoted, { dry, opts }) {
+  const log = git(path, ['log', '--format=%H %ct %s', `origin/${base}..HEAD`], opts);
+  if (!log.ok) return { note: '' };
+  const commits = log.out.split('\n').filter(Boolean).map((l) => {
+    const [sha, t, ...s] = l.split(' ');
+    return { sha, t: Number(t), subject: s.join(' ') };
+  });
+  const named = (cs) => `${cs.slice(0, 5).map((c) => `${c.sha.slice(0, 12)} ${c.subject}`).join('; ')}${cs.length > 5 ? `; and ${cs.length - 5} more` : ''}`;
+  let m;
+  try { m = promoted(); } catch (e) { m = { error: firstLine(e?.message ?? e) }; }
+  if (m?.error) return { note: `; whether a merged PR from ${base} into ${branch} carries them could not be read (${m.error})` };
+  const at = Date.parse(m?.mergedAt ?? '');
+  if (m?.pr == null || !Number.isFinite(at)) return { note: `; no merged PR from ${base} into ${branch} carries them: ${named(commits)}` };
+  const newer = commits.filter((c) => !Number.isFinite(c.t) || c.t * 1000 > at);
+  if (newer.length) return { note: `; PR #${m.pr} merged ${base} into ${branch} at ${m.mergedAt}, and ${newer.length} of them are newer than that merge: ${named(newer)}` };
+  const sha = git(path, ['rev-parse', 'HEAD'], opts).out;
+  const ref = `refs/desk/base-backup/${baseFixKey(base)}/${sha.slice(0, 12)}`;
+  const saved = { ref, sha, count: commits.length, pr: m.pr, merged_at: m.mergedAt };
+  if (dry) return { saved: { ...saved, dry: true } };
+  const u = git(path, ['update-ref', ref, sha], opts);
+  if (!u.ok) return { note: `; PR #${m.pr} merged into ${branch} at ${m.mergedAt} carries them, but they could not be saved on ${ref}: ${firstLine(u.out)}` };
+  const r = git(path, ['reset', '-q', '--hard', `origin/${base}`], opts);
+  if (!r.ok) return { note: `; PR #${m.pr} merged into ${branch} at ${m.mergedAt} carries them, and they are saved on ${ref}, but the worktree could not be moved to origin/${base}: ${firstLine(r.out)}` };
+  return { saved };
 }
 
 // A base origin no longer has: GitHub's delete-branch-on-merge removes it once a promotion PR from it
@@ -395,13 +440,16 @@ const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
 // { ok: true, merged: 0, pushed: false, dry: true, recreate: { last, at } }. One whose last known
 // head is not in <branch> is never recreated: { ok: false, reason: 'missing', why, last }. A refused
 // recreation is { ok: false, reason: 'push', why, recreate: { last, at } }.
-export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT, state = null }) {
+//
+// `promoted` (catchUpWith) lets a worktree holding commits a merged promotion PR already carries be put
+// at origin's base rather than refused; without it any such commit is refused for the person.
+export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT, state = null, promoted = null }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
   // The repository's git stop (base-quarantine.mjs): no fetch, merge or push runs while it is set.
   const stop = quarantined(state);
   if (stop) return { ...fail(stop), stopped: true };
   const f = fetchBoth(path, base, branch);
-  if (f.ok) return syncPresent({ path, base, branch, push, dry, check, slot, fetched: true });
+  if (f.ok) return syncPresent({ path, base, branch, push, dry, check, slot, fetched: true, promoted });
   const gone = goneFromOrigin(path, base, branch);
   if (!gone) return fail(fetchFailed(base, branch, f));
   if (gone.error) return fail(gone.error);
@@ -420,16 +468,24 @@ export function syncBase({ path, base, branch, push = true, dry = false, check =
     return { ok: false, reason: 'push', recreate: { last, at }, why: `${base} is missing on origin, and recreating it at ${branch}'s head ${at.slice(0, 12)} was refused: ${refusalLine(p.out)}` };
   }
   slot.keep(unit);
-  const r = syncPresent({ path, base, branch, push, dry, check, slot });
+  const r = syncPresent({ path, base, branch, push, dry, check, slot, promoted });
   return { ...r, recreated: { last, at } };
 }
 
-function syncPresent({ path, base, branch, push, dry, check, slot = NO_SLOT, fetched = false }) {
+// A worktree whose commits a merged promotion carries (catchUpWith) is put at origin's base first, and
+// every result after says so in `promoted: { ref, sha, count, pr, merged_at }` (`dry` set on a dry run,
+// which moves nothing and merges nothing).
+function syncPresent({ path, base, branch, push, dry, check, slot = NO_SLOT, fetched = false, promoted = null }) {
+  const { why: stuck, promoted: set } = catchUpWith(path, base, branch, { fetched, promoted, dry });
+  if (stuck) return { ok: false, reason: 'error', why: stuck };
+  if (set?.dry) return { ok: true, merged: 0, pushed: false, retried: false, dry: true, promoted: set };
+  const r = syncCaughtUp({ path, base, branch, push, dry, check, slot });
+  return set ? { ...r, promoted: set } : r;
+}
+
+function syncCaughtUp({ path, base, branch, push, dry, check, slot }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
   const behind = () => Number(git(path, ['rev-list', '--count', `HEAD..origin/${branch}`]).out) || 0;
-
-  const stuck = catchUp(path, base, branch, { fetched });
-  if (stuck) return fail(stuck);
   let merged = behind();
   if (!merged) return { ok: true, merged: 0, pushed: false, retried: false };
   if (dry || !push) {

@@ -6567,7 +6567,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
       sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
-        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) }))),
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }), promoted: mergedPromotion }))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -6651,6 +6651,18 @@ function promotionRed(qx, v) {
 // A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
 // or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
 // promotionOpens before it (sh answers the second read from the first, unless a push came between).
+// The newest PR from the base into the default branch that has merged, for a base worktree holding
+// commits origin's base does not (base-sync.mjs promotedWork): { pr, mergedAt }, null with none, or
+// { error } where GitHub could not be read. Asked of GitHub only then, never on a sync that needs nothing.
+function mergedPromotion() {
+  const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'merged', '--limit', '50', '--json', 'number,mergedAt']);
+  if (!r.ok) return { error: String(r.out).split('\n').map((l) => l.trim()).find(Boolean) ?? 'gh pr list failed' };
+  let list;
+  try { list = JSON.parse(r.out); } catch { return { error: 'gh pr list printed no JSON' }; }
+  const newest = (Array.isArray(list) ? list : []).filter((p) => p?.number != null && Number.isFinite(Date.parse(p.mergedAt ?? '')))
+    .sort((x, y) => Date.parse(y.mergedAt) - Date.parse(x.mergedAt))[0];
+  return newest ? { pr: newest.number, mergedAt: newest.mergedAt } : null;
+}
 function promotionMerge(pr) {
   const raw = sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   try { return JSON.parse(raw); } catch { return null; }
