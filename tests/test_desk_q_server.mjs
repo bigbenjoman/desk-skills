@@ -117,34 +117,72 @@ await new Promise((r) => server.once('close', r));
 const filesAll = await deskQ(['--plain', '--all']);
 t('AC1 --all reads the server too, and prints the same as the files', [upAll.starts, upAll.stdout], [[], filesAll.stdout]);
 
-// ---- A screen on the server's listing that holds its slow reads: one landing draws the listing again
-// and never reads the files, and a newer listing marks what is held stale
+// ---- A screen on the server's listing that holds its slow reads: a landing draws the listing again and
+// reads the files only once a change has, and a newer listing marks what is held stale
 {
   const { holdReads, heldRead } = await import(join(BIN, 'build-memo.mjs'));
   const { interactive } = await import(join(BIN, 'desk-q.mjs'));
   const { modelRepos } = await import(join(BIN, 'desk-q-model.mjs'));
-  const listing = modelRepos((await server.feed.current()).wire);
-  writeQueue('acme__widgets', [...WIDGETS, { key: 'WID-8', state: 'queued' }], { supervised: true });
-  const output = { buf: '', columns: 120, rows: 30, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
-  let begun = 0, newer = null;
+  // Its last pass was the supervisor's, so the batch is the supervisor's whether or not that is loaded.
+  const bySupervisor = { supervised: true, pass: { by: 'supervisor' } };
+  writeQueue('acme__widgets', WIDGETS, bySupervisor);
+  const listing = modelRepos((await server.feed.current({ fresh: true })).wire);
+  writeQueue('acme__widgets', [...WIDGETS, { key: 'WID-8', state: 'queued' }], bySupervisor);
+  const { savedReads } = await import(join(BIN, 'desk-q-start.mjs'));
+  const until = async (ok, ms = 5000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await sleep(5); return ok(); };
+  let newer = null;
+  // A screen on the listing. Its refresh stays out of the way unless `refreshMs` says otherwise, so a
+  // frame after the first comes from a key or a landing.
+  const open = (start, { refreshMs = 600000, frameKey = null } = {}) => {
+    const output = { buf: '', columns: 160, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+    const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
+    holdReads();
+    const ui = interactive({ input, output, start, served: { repos: listing, at: 1 }, holdsReads: true, frameKey, exit() {}, opener() {},
+      refreshMs, probeMs: 600000, probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), serverWith: async () => newer ?? { same: true, at: 1 } });
+    return { ui, input, frames: () => output.buf.split('\x1b[H').length, shown: () => output.buf.split('\x1b[H').at(-1).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '') };
+  };
+  let begun = 0;
   const ask = () => heldRead(['probe'], () => null, async () => { begun += 1; });
-  holdReads();
-  const ui = interactive({ input, output, start: { kind: 'repo', slug: 'acme__widgets' }, served: { repos: listing, at: 1 }, holdsReads: true, exit() {}, opener() {},
-    refreshMs: 40, probeMs: 600000, probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), serverWith: async () => newer ?? { same: true, at: 1 } });
-  const drawn = () => output.buf.split('\x1b[H').length;
-  const before = drawn();
+  const repo = { kind: 'repo', slug: 'acme__widgets' };
+
+  const home = open({ kind: 'overview', all: true });
+  t('Home shows the free memory it opened with', /\b64\.0 GiB free/.test(home.shown()), true);
+  process.env.DESK_MEM_AVAIL_GB = '32';
   ask();
-  await sleep(250);
-  t('a held read landing draws the listing again, not the files', [drawn() > before, output.buf.includes('WID-4'), output.buf.includes('WID-8')], [true, true, false]);
+  t('a landing samples Home\'s free memory again', await until(() => /\b32\.0 GiB free/.test(home.shown())), true);
+  process.env.DESK_MEM_AVAIL_GB = '64';
+  home.ui.finish(0);
+
+  const still = open(repo);
+  const before = still.frames();
   ask();
+  t('a landing draws the screen again', await until(() => still.frames() > before), true);
+  t('from the listing, not the files', [still.shown().includes('WID-4'), still.shown().includes('WID-8')], [true, false]);
+  still.ui.finish(0);
+
+  begun = 0;
+  const live = open(repo, { refreshMs: 40 });
+  ask();
+  await sleep(150);
+  ask();
+  await sleep(20);
   t('with the listing unchanged the held answer stands', begun, 1);
   newer = { repos: listing, at: 2 };
-  await sleep(120);
-  ask();
-  await sleep(10);
-  t('a newer listing has it read again', begun, 2);
-  ui.finish(0);
+  t('a newer listing has it read again', await until(() => { ask(); return begun === 2; }), true);
+  live.ui.finish(0);
+  newer = null;
+
+  // The listing was read with launchctl failing, so it says the supervisor is off. A change made on the
+  // screen rereads the files, whose launchctl read lands after the first draw of them.
+  writeFileSync(join(SHIMS, 'launchctl'), '#!/bin/sh\necho "state = waiting"\n', { mode: 0o755 });
+  const off = (s) => /supervisor (is )?off|supervisor on/.test(s);
+  const changed = open(repo, { frameKey: 'changed' });
+  t('the listing says the supervisor is off', off(changed.shown()), true);
+  changed.input.write('+');
+  t('after a change the files are read, and what lands corrects the supervisor', await until(() => changed.shown().includes('WID-8') && !off(changed.shown())), true);
+  changed.ui.finish(0);
+  t('the files\' commands are not kept as the listing\'s', savedReads('changed from desk-ui').filter((k) => k[0] === 'launchctl'), []);
+  writeFileSync(join(SHIMS, 'launchctl'), '#!/bin/sh\n[ -n "$SHIM_LOG" ] && echo "launchctl $*" >> "$SHIM_LOG"\nexit 1\n', { mode: 0o755 });
   writeQueue('acme__widgets', WIDGETS, { supervised: true });
 }
 

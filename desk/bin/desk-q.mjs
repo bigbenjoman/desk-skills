@@ -514,10 +514,13 @@ export function interactive({
   // `lastRead`: the state stamp and the time of the last reread that did not fail, null after one that
   // did. The stamp is taken first, so a write made during the reread brings the next. `avail`, Home's
   // free memory, is sampled with each reread: on macOS a sample runs vm_stat, which an idle tick must not.
-  let lastRead = null, avail;
+  // `listed`: `repos` is a listing of desk-ui's, not read from the files, which a change made on the
+  // screen rereads even while the server answers. `filesRead` once the files have been read at all.
+  let lastRead = null, avail, listed = false, filesRead = false;
   const reload = (stamp = stateStamp()) => {
-    lastRead = null;
+    lastRead = null; filesRead = true;
     const out = load();
+    listed = false;
     avail = availableGiB();
     lastRead = { stamp, at: clock() };
     return out;
@@ -527,7 +530,7 @@ export function interactive({
   let servedAt = scope == null && served ? served.at : null;
   let asking = false;
   let repos = servedAt != null ? served.repos : reload();
-  if (servedAt != null) avail = availableGiB();
+  if (servedAt != null) { listed = true; avail = availableGiB(); }
   if (scope != null) scope = repos[0].slug;
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
   function widen(always = false) {
@@ -802,18 +805,18 @@ export function interactive({
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
     if (reading) held = text; else output.write(text);
     if (frameKey && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
-    if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(readsKey(frameKey, servedAt != null), askedKeys()); }
+    if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(readsKey(frameKey, !filesRead), askedKeys()); }
   }
 
   // Held reads have landed: the screen is read and drawn again, once for every landing in LANDED_MS.
-  // On desk-ui's listing only the draw is made again: the listing holds what the server read.
+  // A listing of desk-ui's holds what the server read, so over one only free memory is sampled again.
   function landedSoon() {
     if (done || landTimer) return;
     landTimer = setTimeout(() => {
       landTimer = null;
       if (done) return;
       oneBuild(() => {
-        try { if (servedAt == null) repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        try { if (listed) avail = availableGiB(); else repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
         draw();
       });
     }, LANDED_MS);
@@ -1724,7 +1727,7 @@ export function interactive({
     serverWith({ since: servedAt }).catch(() => null).then((got) => oneBuild(() => {
       asking = false;
       if (done) return;
-      if (got?.repos) { staleReads(); repos = got.repos; servedAt = got.at; avail = availableGiB(); }
+      if (got?.repos) { staleReads(); repos = got.repos; listed = true; servedAt = got.at; avail = availableGiB(); }
       else if (!got?.same) { servedAt = null; fileTick(); }
       draw();
     }));
