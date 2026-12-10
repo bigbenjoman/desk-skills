@@ -105,7 +105,7 @@ export const searchWords = (what) => [...new Set(String(what).toLowerCase().matc
 export const JIRA_SIZES = ['XS', 'S', 'M', 'L'];
 // A new Jira ticket's label: serious where the defect stopped or misrouted work, display where it only
 // misreported it. One the model leaves out or misspells is serious, so a defect is never filed as cosmetic
-// on a guess.
+// on a guess, and a group holding a finding desk itself logged as serious (`label`) is serious whatever it says.
 export const FINDING_LABELS = ['serious', 'display'];
 export const findingLabel = (v) => { const l = String(v ?? '').trim().toLowerCase(); return FINDING_LABELS.includes(l) ? l : 'serious'; };
 
@@ -210,7 +210,6 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
       design: echoed ? 'No UI.' : clean(g.design) || 'No UI.',
       outOfScope: (!echoed && clean(g.out_of_scope)) || 'Anything the findings below do not name.', verification: (!echoed && clean(g.verification)) || 'The targeted suites for the files it changes. CI runs the full suite.',
       findings: fs,
-      // A finding logged serious (desk-q-audit.mjs logBreaks) keeps its group serious.
       ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: fs.some((f) => f.label === 'serious') ? 'serious' : findingLabel(g.label) } : {}) });
   }
   return { comments, issues, dropped };

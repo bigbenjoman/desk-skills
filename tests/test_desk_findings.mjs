@@ -438,6 +438,8 @@ t('findings waiting before any run', statusLines(seed().dir, NOW)[0], 'Desk find
     t('DS-1492 AC4 a finding logged serious stays serious whatever the model says',
       checkGroups({ groups: [{ ids: [logged[0].id], title: 't', what: 'w', acs: ['a'], label: 'display' }] }, logged, [], { jira: true }).issues[0].label, 'serious');
     t('AC1 the Jira prompt asks for the label', filingPrompt(fs, [], { jira: true }).includes('`label` (serious when the defect stopped or misrouted work, display when it only misreported it)'), true);
+    const own = [findingEntry({ finding: { ...F1, label: 'serious' }, source: 'pass', ticket: null })];
+    t('DS-1491 AC4 a finding desk logged as serious files serious whatever the model says', checkGroups({ groups: [{ ids: [own[0].id], title: 't', what: 'w', acs: ['a'], label: 'display' }] }, own, [], { jira: true }).issues[0].label, 'serious');
   }
 
   // AC2: at jira-assign-self ask, no, never or stop, the create call assigns no one.
