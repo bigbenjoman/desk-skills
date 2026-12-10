@@ -1207,8 +1207,7 @@ import {
   releasedHolds,
   resortLine,
   shadowFirstLine,
-  shadowFirstSlots,
-  shadowReviewRoom,
+  shadowSlotPlan,
   sweepFiles,
   sweepLapseLine,
   sweepWaitMaxH,
@@ -6491,7 +6490,7 @@ const reviewLimit = () => Math.min(reviewSlots(), PRIORITY_ROOM);
 // local slot (DS-1240): new tickets take one fewer than reviewLimit, and the review takes it after the
 // loop. Pacing holds both, so nothing is kept then. Its PR's state is read only where a review is due.
 // Past §3b "Shadow review hold limit" unstarted (SHADOW_OVERDUE) it takes the very next slot that frees:
-// a resume or handoff leaves it one too, and the batch's own number does not bound it (shadowRoom).
+// a resume or handoff leaves it one too, and the batch's own number does not bound it (shadowPlan).
 const SHADOW_LIMIT = shadowHoldLimit(E.configValue('shadow-hold-limit'));
 const SHADOW_AHEAD = (() => {
   if (REPO_SLUG == null || PACE.hold) return null;
@@ -6502,8 +6501,8 @@ const SHADOW_AHEAD = (() => {
   } catch { return null; }
 })();
 const SHADOW_OVERDUE = shadowOverdue(SHADOW_AHEAD, SHADOW_LIMIT.minutes * 60_000);
-const shadowRoom = () => shadowReviewRoom({ overdue: SHADOW_OVERDUE, limit: reviewLimit(), machine: MACHINE.room, repo: REPO.room, person: PERSON_ROOM, priority: PRIORITY_ROOM });
-const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), shadowRoom(), SHADOW_AHEAD);
+const shadowPlan = () => shadowSlotPlan({ ahead: SHADOW_AHEAD, overdue: SHADOW_OVERDUE, limit: reviewLimit(), machine: MACHINE.room, repo: REPO.room, person: PERSON_ROOM, priority: PRIORITY_ROOM });
+const localSlots = shadowPlan().newSlots(Math.min(ticketSlots, PERSON_ROOM));
 // Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
@@ -6517,7 +6516,7 @@ let EXPEDITE_WHY = null;
 // shadow review's kept slot (localFor: localSlots, less the extra slot where it is not t's).
 const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0);
 const localFor = (t) => Math.min(ticketsFor(t), localSlots);
-const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: SHADOW_OVERDUE ? shadowFirstSlots(ticketsFor(t), shadowRoom(), SHADOW_AHEAD) : ticketsFor(t), localSlots: localFor(t), attempts });
+const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: shadowPlan().resumeSlots(ticketsFor(t)), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
 // pass freed an own slot instead).
 const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
@@ -9200,7 +9199,7 @@ const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shad
   || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
-const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= shadowRoom() - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
+const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= shadowPlan().room - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
 if (!DRY) {
   try {
     const au = await runAudits({
@@ -9257,7 +9256,7 @@ if (!DRY) {
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
-        room: () => reviewRoom({ batch: !SHADOW_OVERDUE }),
+        room: () => reviewRoom({ batch: shadowPlan().batchCapped }),
         holdLimitMs: SHADOW_LIMIT.minutes * 60_000,
         // A ticket in the tracker, open or filed in the last 14 days, that already links the merged PR
         // and cites one of the findings' file:line stands as the follow-up (shadow-review.mjs alreadyFiled).
@@ -9298,7 +9297,7 @@ if (!DRY) {
             },
             // The body names the merged PR's ticket, so desk-jira's lint wants the two linked: the new
             // ticket is blocked by that one, which is done already, so nothing waits on it.
-            link: (ref, item) => { if (onJira && /^[A-Z][A-Z0-9]*-\d+$/.test(String(item.ticket ?? ''))) jiraFor(E, GH_REPO)?.link(ref, 'blocked-by', item.ticket); },
+            link: (ref, item) => (onJira && /^[A-Z][A-Z0-9]*-\d+$/.test(String(item.ticket ?? '')) ? jiraFor(E, GH_REPO)?.link(ref, 'blocked-by', item.ticket) : null),
           });
         })(),
       });

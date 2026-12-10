@@ -196,14 +196,22 @@ export function enroll(file, { ticket, pr, head, base = null, body, trial = null
 // Whether a desk-review body's verdict is cross-vendor (codex read the diff cold and refuted across vendors).
 export const crossVendor = (body) => parseVerdict(body)?.vendor === 'codex-cross';
 
-// What the pass prints beside PR `pr` in place of READY TO MERGE, or null where nothing holds it.
-export function heldLabel(items, pr) {
+// What holds PR `pr`'s merge: { kind: 'review', item } while its round 1 review is not logged (and has
+// not timed out unstarted), { kind: 'finding', item } while a missed P0/P1 is not fixed, or null.
+function holding(items, pr) {
   for (const i of Object.values(items ?? {})) {
     if (Number(i.pr) !== Number(pr)) continue;
-    if (pending(i) && !i.timed_out) return 'held by shadow review (not logged yet)';
-    if (i.hold?.active) return 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
+    if (pending(i) && !i.timed_out) return { kind: 'review', item: i };
+    if (i.hold?.active) return { kind: 'finding', item: i };
   }
   return null;
+}
+
+// What the pass prints beside PR `pr` in place of READY TO MERGE, or null where nothing holds it.
+export function heldLabel(items, pr) {
+  const h = holding(items, pr);
+  return !h ? null : h.kind === 'review' ? 'held by shadow review (not logged yet)'
+    : 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
 }
 // The items of repo `slug`'s shadow-review.json ({} where there is none or it cannot be read).
 export const shadowItems = (slug) => load(shadowFile(slug)).items;
@@ -212,16 +220,13 @@ export const shadowItems = (slug) => load(shadowFile(slug)).items;
 // not waited past twice the hold limit unstarted: timed_out), or a logged review found a P0/P1 the
 // cloud one missed and no local review at a later head is clean yet.
 export function heldBy(items, pr) {
-  for (const i of Object.values(items ?? {})) {
-    if (Number(i.pr) !== Number(pr)) continue;
-    if (pending(i) && !i.timed_out) return `its shadow review (${i.ticket}: desk's local review beside its cloud verdict at ${short(i.head)}) is not logged yet`;
-    if (i.hold?.active) {
-      const list = (i.hold.findings ?? []).map((f) => `${f.at ?? '(no file:line)'} ${f.sev}`).join(', ');
-      const now = i.state !== 'logged' ? `; the local review at ${short(i.head)} is under way` : '';
-      return `desk's local review at ${short(i.hold.head)} found a P0/P1 the cloud review missed${list ? ` (${list})` : ''}, and no local review at a later head is clean yet${now}`;
-    }
-  }
-  return null;
+  const h = holding(items, pr);
+  if (!h) return null;
+  const i = h.item;
+  if (h.kind === 'review') return `its shadow review (${i.ticket}: desk's local review beside its cloud verdict at ${short(i.head)}) is not logged yet`;
+  const list = (i.hold.findings ?? []).map((f) => `${f.at ?? '(no file:line)'} ${f.sev}`).join(', ');
+  const now = i.state !== 'logged' ? `; the local review at ${short(i.head)} is under way` : '';
+  return `desk's local review at ${short(i.hold.head)} found a P0/P1 the cloud review missed${list ? ` (${list})` : ''}, and no local review at a later head is clean yet${now}`;
 }
 
 // The review runShadows starts next: the oldest queued, or claimed `starting` by a crashed pass, where
@@ -326,13 +331,20 @@ export const FOLLOWUP_TRIES = 2;
 // `create(title, body)` -> { ok, ref } | { ok: false, why }; at any other value no one is here to answer,
 // so the finding goes to the person through `ask(text)` (asks.mjs addAsk, which keeps one of each text).
 // With `refused` (the tracker's last refusal, once it has refused FOLLOWUP_TRIES times) it goes to the
-// person too, naming the refusal. `link(ref, item)`, once filed, links it to the merged PR's ticket.
+// person too, naming the refusal. `link(ref, item)`, once filed, links it to the merged PR's ticket
+// (-> { ok: false, err } where it could not; anything else is linked or nothing to link).
 export const followUpVia = ({ grant, row, create, ask, link = () => {} }) => (item, { title, body, ask: text }, { refused = null } = {}) => {
   if (refused) { ask(`${text} (desk tried to file it ${FOLLOWUP_TRIES} times and the tracker refused it: ${refused})`); return { ok: true, asked: true }; }
   if (grant !== 'yes') { ask(`${text} (config §3 ${row} is "${grant}", so desk did not file it)`); return { ok: true, asked: true }; }
   const r = create(title, body);
-  if (r?.ok && r.ref) { try { link(r.ref, item); } catch { /* the follow-up is filed; a link left unmade is lint advice only */ } }
-  return r;
+  if (!r?.ok || !r.ref) return r;
+  // The follow-up is filed either way; a link left unmade goes on needs-you, so the person can add it.
+  let l;
+  try { l = link(r.ref, item); } catch (e) { l = { ok: false, err: String(e?.message ?? e) }; }
+  if (!l || l.ok !== false) return r;
+  const unlinked = String(l.err ?? l.why ?? 'the link was refused').split('\n')[0];
+  ask(`Shadow-review follow-up ${r.ref} is filed but not linked to ${item.ticket}, the merged PR's ticket (${unlinked}): link it ${r.ref} blocked by ${item.ticket}`);
+  return { ...r, unlinked };
 };
 
 // The text a tracker ticket carries, for alreadyFiled: a string as it is, and an Atlassian document
@@ -353,25 +365,25 @@ export function docText(doc) {
   return out.join(' ');
 }
 
-// The ticket among `tickets` ([{ key, text, links: [keys] }], open or recently filed) that already
-// files `findings` of merged PR `item.pr`: it links that PR (its full URL, `PR #<pr>`, or a
-// tracker link to `item.ticket`) and cites the file:line of one of them, the same file within LINE_NEAR
-// lines (a citation with no line matches any in that file). -> its key, or null
+// The ticket among `tickets` ([{ key, text }], open or recently filed) that already files `findings` of
+// merged PR `item.pr`: its text names that PR (its full URL or `PR #<pr>`) and cites the file:line of
+// one of them, within LINE_NEAR lines. The file is the finding's own path, or a path ending in it with
+// a directory in it, never a bare file name: a ticket that only names the file is not filing the
+// finding. -> its key, or null
 export function alreadyFiled(tickets, item, findings, { repo }) {
   const pr = Number(item.pr);
   const at = new RegExp(`github\\.com/${String(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pull/${pr}\\b|\\bPR #${pr}\\b`);
-  const names = (s) => at.test(s);
+  const samePath = (x, c) => x === c || (x.includes('/') && (x.endsWith(`/${c}`) || c.endsWith(`/${x}`)));
   const cites = (s) => {
-    const seen = [...s.matchAll(/([\w./-]+\.[\w-]+)(?::(\d+))?/g)].map((m) => ({ path: m[1], line: m[2] != null ? Number(m[2]) : null }));
+    const seen = [...s.matchAll(/([\w./-]+\.[\w-]+):(\d+)/g)].map((m) => ({ path: m[1], line: Number(m[2]) }));
     return findings.some((f) => {
       const c = citeOf(f.at);
-      return c && seen.some((x) => (x.path === c.path || x.path.endsWith(`/${c.path}`) || c.path.endsWith(`/${x.path}`))
-        && (x.line == null || c.line == null || Math.abs(x.line - c.line) <= LINE_NEAR));
+      return c && c.line != null && seen.some((x) => samePath(x.path, c.path) && Math.abs(x.line - c.line) <= LINE_NEAR);
     });
   };
   for (const t of tickets ?? []) {
     const text = docText(t.text);
-    if ((names(text) || (t.links ?? []).includes(item.ticket)) && cites(text)) return t.key;
+    if (at.test(text) && cites(text)) return t.key;
   }
   return null;
 }
@@ -387,18 +399,16 @@ export function shadowHoldLimit(raw) {
   if (Number.isFinite(n) && n >= 0) return { minutes: n, bad: null };
   return { minutes: SHADOW_HOLD_LIMIT_MIN, bad: `config §3b "Shadow review hold limit" is "${s}": want a number of minutes, or 0 for no limit; read as ${SHADOW_HOLD_LIMIT_MIN}` };
 }
-// Whether `item`, a round 1 review holding its PR, has waited past `limitMs` without starting.
-export const overdue = (item, limitMs, now = Date.now()) => !!item && limitMs > 0 && !item.first && item.state === 'queued'
+// Whether `item`, a round 1 review holding its PR, has waited past `limitMs` without starting: queued,
+// or left `starting` by a pass that crashed part way, past its retry window.
+export const overdue = (item, limitMs, now = Date.now()) => !!item && limitMs > 0 && !item.first
+  && (item.state === 'queued' || (item.state === 'starting' && !startingNow(item, now)))
   && now - Date.parse(item.queued_at) >= limitMs;
 // How PR `pr` is held, for desk-q: { kind: 'review' (round 1 not logged) | 'finding' (a missed P0/P1), since }
 // or null where nothing holds it.
 export function holdOf(items, pr) {
-  for (const i of Object.values(items ?? {})) {
-    if (Number(i.pr) !== Number(pr)) continue;
-    if (pending(i) && !i.timed_out) return { kind: 'review', since: i.queued_at ?? null };
-    if (i.hold?.active) return { kind: 'finding', since: i.hold.since ?? null };
-  }
-  return null;
+  const h = holding(items, pr);
+  return !h ? null : { kind: h.kind, since: (h.kind === 'review' ? h.item.queued_at : h.item.hold.since) ?? null };
 }
 
 // The PR comment the pass posts beneath the local review it posts as a hold.
@@ -611,14 +621,14 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
           if (!f || f.state !== 'due') return;
           delete f.filing_at;
           if (r?.ok && r.asked) Object.assign(f, { state: 'asked', at: iso, ...(r.refused ? { refused: r.refused.slice(0, 300) } : {}) });
-          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso, ...(r.existing ? { existing: true } : {}) });
+          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso, ...(r.existing ? { existing: true } : {}), ...(r.unlinked ? { unlinked: r.unlinked.slice(0, 300) } : {}) });
           else Object.assign(f, { tries: (f.tries ?? 0) + 1, why: why(r).slice(0, 300) });
           if (f.state !== 'due') delete f.why;
         });
         out.notes.push(!r?.ok ? `${item.ticket} PR #${item.pr} follow-up not filed yet, tried again next pass: ${why(r)}`
           : r.refused ? `${item.ticket} PR #${item.pr} merged before its shadow review was logged: the tracker refused its follow-up ${FOLLOWUP_TRIES} times, so its P0/P1 is on needs-you (${r.refused})`
             : r.existing ? `${item.ticket} PR #${item.pr} merged before its shadow review was logged: its P0/P1 is filed already as ${r.ref}, recorded as its follow-up`
-              : `${item.ticket} PR #${item.pr} merged before its shadow review was logged: ${r.asked ? 'its P0/P1 is on needs-you (no create grant)' : `follow-up ${r.ref ? `${r.ref} ` : ''}filed`}`);
+              : `${item.ticket} PR #${item.pr} merged before its shadow review was logged: ${r.asked ? 'its P0/P1 is on needs-you (no create grant)' : `follow-up ${r.ref ? `${r.ref} ` : ''}filed${r.unlinked ? `, not linked to ${item.ticket} (${r.unlinked}): on needs-you to link` : ''}`}`);
       } catch (err) {
         out.failed.push(`${item.ticket} PR #${item.pr} follow-up not filed this pass: ${String(err?.message ?? err).split('\n')[0]}`);
       }

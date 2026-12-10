@@ -483,16 +483,19 @@ for (let n = 1; n <= 10; n++) {
   t('DS-1516 AC3 the pass says so', re.some((r) => r.line?.includes('issue-2008 PR #2008 merged before its shadow review was logged: its P0/P1 is filed already as DS-77')), true);
 }
 
-// DS-1516 AC3: which ticket files a finding already: one linking the merged PR (its URL, PR #n, or a
-// link to its ticket) that cites the finding's file within LINE_NEAR lines.
+// DS-1516 AC3: which ticket files a finding already: one naming the merged PR (its URL or PR #n) that
+// cites the finding's file:line within LINE_NEAR lines.
 {
   const item = { ticket: 'DS-1239', pr: 2001 };
   const fs = [{ sev: 'P0', at: 'desk/bin/a.mjs:100' }];
   const filedIn = (tickets) => S.alreadyFiled(tickets, item, fs, { repo: 'o/r' });
   t('DS-1516 AC3 a ticket naming the PR\'s URL and the file:line', filedIn([{ key: 'DS-1', text: 'https://github.com/o/r/pull/2001 broke desk/bin/a.mjs:102' }]), 'DS-1');
-  t('DS-1516 AC3 a ticket naming PR #n and the file with no line', filedIn([{ key: 'DS-2', text: 'PR #2001: a.mjs is wrong' }]), 'DS-2');
-  const adf = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see ' }, { type: 'text', text: 'desk/bin/a.mjs:99', marks: [{ type: 'code' }] }] }] };
-  t('DS-1516 AC3 a Jira document linked to the merged PR\'s ticket', filedIn([{ key: 'DS-3', text: adf, links: ['DS-1239'] }]), 'DS-3');
+  t('DS-1516 AC3 a ticket naming PR #n and a shorter path with a directory', filedIn([{ key: 'DS-2', text: 'PR #2001: bin/a.mjs:100 is wrong' }]), 'DS-2');
+  const adf = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'the PR', marks: [{ type: 'link', attrs: { href: 'https://github.com/o/r/pull/2001' } }] }, { type: 'text', text: ' see ' }, { type: 'text', text: 'desk/bin/a.mjs:99', marks: [{ type: 'code' }] }] }] };
+  t('DS-1516 AC3 a Jira document linking the PR and citing the file:line', filedIn([{ key: 'DS-3', text: adf }]), 'DS-3');
+  t('DS-1516 AC3 not one naming the PR and only the file\'s name', filedIn([{ key: 'DS-7', text: 'PR #2001: a.mjs:100 is wrong' }]), null);
+  t('DS-1516 AC3 not one naming the PR and the file with no line', filedIn([{ key: 'DS-8', text: 'PR #2001: desk/bin/a.mjs is wrong' }]), null);
+  t('DS-1516 AC3 not one that cites the file:line without naming the PR', filedIn([{ key: 'DS-9', text: 'blocked by DS-1239: desk/bin/a.mjs:100' }]), null);
   t('DS-1516 AC3 not one about another PR', filedIn([{ key: 'DS-4', text: 'https://github.com/o/r/pull/20011 desk/bin/a.mjs:100' }]), null);
   t('DS-1516 AC3 not one citing the file far from the finding', filedIn([{ key: 'DS-5', text: 'PR #2001 desk/bin/a.mjs:140' }]), null);
   t('DS-1516 AC3 not one citing another file', filedIn([{ key: 'DS-6', text: 'PR #2001 desk/bin/b.mjs:100' }]), null);
@@ -512,13 +515,18 @@ for (let n = 1; n <= 10; n++) {
   const links = [];
   const via = S.followUpVia({ grant: 'yes', row: 'r', create: () => ({ ok: true, ref: 'DS-950' }), ask: () => {}, link: (ref, it) => links.push([ref, it.ticket]) });
   t('DS-1516 AC1 a filed follow-up is linked to the merged PR\'s ticket', [via(item, S.followUpText(item, fs, { repo: 'o/r', head: 'd'.repeat(40) })).ref, links], ['DS-950', [['DS-950', 'DS-1239']]]);
+  // A link the tracker refused: still filed, and the person is asked once to link it.
+  const asked = [];
+  const unl = S.followUpVia({ grant: 'yes', row: 'r', create: () => ({ ok: true, ref: 'DS-951' }), ask: (x) => asked.push(x), link: () => ({ ok: false, err: 'config §3 jira-edit is "no"' }) })(item, S.followUpText(item, fs, { repo: 'o/r', head: 'd'.repeat(40) }));
+  t('DS-1516 AC1 a follow-up whose link was refused is filed, says so and goes to the person to link', [unl.ok, unl.ref, unl.unlinked, asked.length, asked[0]?.includes('DS-951') && asked[0]?.includes('blocked by DS-1239')],
+    [true, 'DS-951', 'config §3 jira-edit is "no"', 1, true]);
 }
 
 // DS-1516 AC4/AC6: a PR held for its round 1 shadow review that has not started past §3b "Shadow review
 // hold limit" takes the very next slot, ahead of a resume or handoff too; at twice the limit the hold
 // lifts, logged as `timed_out`.
 {
-  const { shadowReviewRoom } = await import('../desk/bin/spawn-order.mjs');
+  const { shadowSlotPlan } = await import('../desk/bin/spawn-order.mjs');
   t('DS-1516 AC4 the row reads minutes, unset 30, 0 no limit', ['', 'TODO', '45', '0'].map((x) => S.shadowHoldLimit(x).minutes), [30, 30, 45, 0]);
   t('DS-1516 AC4 a value that is not a number is said, and read as 30', S.shadowHoldLimit('soon'), { minutes: 30, bad: 'config §3b "Shadow review hold limit" is "soon": want a number of minutes, or 0 for no limit; read as 30' });
   const slug = 'hold-limit';
@@ -531,11 +539,15 @@ for (let n = 1; n <= 10; n++) {
   t('DS-1516 AC4 a limit of 0 is never overdue', S.overdue(S.nextDue(items()), 0, NOW + 900 * MIN), false);
   // The batch is full (its review limit 0) but the machine has a slot: the overdue review gets it, and a
   // resume or handoff that would take the batch's slot is held to one fewer.
-  const room = (overdue) => shadowReviewRoom({ overdue, limit: 0, machine: 1, repo: 2, person: Infinity, priority: Infinity });
   const ahead = S.shadowAhead(items(), { prState: () => 'OPEN', now: NOW + 31 * MIN });
-  t('DS-1516 AC4 within the limit the batch\'s full number leaves the review no room', room(false), 0);
-  t('DS-1516 AC4 past it the review has the machine\'s free slot, whatever the batch\'s number', room(true), 1);
-  t('DS-1516 AC4 so a resume or handoff does not take that slot', shadowFirstSlots(1, room(true), ahead), 0);
+  const plan = (overdue) => shadowSlotPlan({ ahead, overdue, limit: 0, machine: 1, repo: 2, person: Infinity, priority: Infinity });
+  t('DS-1516 AC4 within the limit the batch\'s full number leaves the review no room, and bounds it', [plan(false).room, plan(false).batchCapped], [0, true]);
+  t('DS-1516 AC4 past it the review has the machine\'s free slot, whatever the batch\'s number', [plan(true).room, plan(true).batchCapped], [1, false]);
+  t('DS-1516 AC4 within the limit a resume or handoff keeps its slot', plan(false).resumeSlots(1), 1);
+  t('DS-1516 AC4 past it a resume or handoff does not take the review\'s slot, nor a new ticket', [plan(true).resumeSlots(1), plan(true).newSlots(1)], [0, 0]);
+  // A review a crashed pass left `starting`, past its retry window, is unstarted too.
+  const stale = { ...S.nextDue(items()), state: 'starting', starting_at: new Date(NOW).toISOString() };
+  t('DS-1516 AC4 a start left part way counts as unstarted once its retry window passes', [S.overdue(stale, LIMIT, NOW + 59 * MIN), S.overdue(stale, LIMIT, NOW + 60 * MIN)], [false, true]);
   // Never started (no room), it lifts at twice the limit, once, logged as timed_out.
   const w2 = world();
   w2.deps.slug = slug;
