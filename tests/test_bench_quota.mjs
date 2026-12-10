@@ -400,7 +400,7 @@ t('DS-1281 AC3 a subscription that ran nothing still shows OpenCode\'s windows',
 t('DS-1281 a body with no usage object reads as no usage, saying why, and the key still accepted', JSON.stringify(G.parseGoUsage({ error: 'x' })), JSON.stringify({ why: 'its usage response has no usage object' }));
 t('DS-1281 a malformed window is not guessed at', G.parseGoUsage({ usage: { weekly: { status: 'ok', percent: '24', resetsAt: 'x' } } }).why, 'its usage response\'s weekly window is not { status, percent, resetsAt }');
 t('DS-1495 the meter reading is the recorded usage response\'s monthly window', JSON.stringify(G.meterOf({ state: 'accepted', usage: G.parseGoUsage(usageFx.body).windows })),
-  JSON.stringify({ monthly: 12, resetsAt: Math.ceil(Date.parse('2026-12-23T09:24:35.000Z') / 1000) }));
+  JSON.stringify({ monthly: 12, resetsAt: isoSecs(fxWin('monthly').resetsAt) }));
 t('DS-1495 a key refused is the meter\'s error', G.meterOf({ state: 'refused', why: 'OpenCode answered 401: the key is not valid' }).why, 'OpenCode answered 401: the key is not valid');
 t('DS-1281 a window left out is no data', JSON.stringify(G.parseGoUsage({ usage: { weekly: fxWin('weekly') } }).windows.five_hour), 'null');
 const notJson = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }) });
