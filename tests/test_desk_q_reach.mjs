@@ -1,6 +1,9 @@
 // suite: desk-q reach (every writing desk command has a desk-q action, a recorded exemption or an internal reason)
 // layer: L1
 // covers: tests/desk_commands.mjs desk/bin/desk-q-actions.mjs desk/bin/queue-commands.mjs
+// covers-file: tests/desk_q_reach.covers
+// (desk/bin/**: a pull request that adds or changes any desk command runs this suite, so the recurrence
+// check fails on that pull request, not first on main.)
 // Reads the repo's own files; writes nothing.
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';

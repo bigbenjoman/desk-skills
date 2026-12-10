@@ -810,7 +810,8 @@ export function interactive({
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
     if (reading) held = text; else output.write(text);
-    if (frameKey && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
+    // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
+    if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
   }
 
