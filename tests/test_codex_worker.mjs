@@ -187,6 +187,17 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC5 its park reaches the pass as the one marker harvest reads, with no stage that would make a requeue a Claude resume',
     `${said.length} ${said[0]?.[0]} ${said[0]?.[1].startsWith('codex patch: DS-1')}`, '1 AUTOPILOT_PARK true');
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
+  t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([null, true, 'feat: DS-1 Codex build', false]));
+  t('DS-1304 its patch names the commit the attempt started from, so only its own commit is taken for one', park.codex_patch?.start, head);
+  git(wt, 'checkout', '--', 'src.txt');
+}
+
+// DS-1304 AC7: a review fix-up on a Codex-built PR fixes only its findings, and its patch names the PR.
+{
+  const r = worker('run', {}, ['--branch', 'feat/DS-1-x', '--fix-pr', '12']);
+  const prompt = lastCall().args.at(-1);
+  t('DS-1304 AC7 a fix-up\'s prompt names its PR and asks for only the findings\' changes', `${r.status} ${/^You are fixing ticket DS-1/.test(prompt)} ${/review fix-up on PR #12, already open from this branch: make only the changes the findings/.test(prompt)}`, '0 true true');
+  t('DS-1304 AC7 its patch is for that PR', JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8')).codex_patch?.fix_pr, 12);
   git(wt, 'checkout', '--', 'src.txt');
 }
 

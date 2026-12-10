@@ -5379,6 +5379,84 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('#756 no PR held now, no item: a merged one, or one green at the head its hold read', N.collect({ word: 'green756' }).items.filter((i) => i.kind === 'base-red').length, 0);
 }
 
+// ---- DS-1514: while the base is red, a draft whose base-testing jobs fail with it is held, not the person's,
+// and a draft red on a check §4 Required checks does not name is never offered §4 Advisory checks.
+{
+  const fails = (names) => names.map((name) => ({ name, status: 'completed', conclusion: 'failure', runId: '7' }));
+  const advisory = (n, names) => ({ call: 'checks', why: `its checks are not green: ${names.map((c) => `"${c}" failed`).join('; ')}; none of them is a §4 Required check`,
+    action: `list ${names.map((c) => `"${c}"`).join(', ')} under §4 Advisory checks (/desk-setup) to let #${n} through without them, or fix them on #${n}: any red check holds the draft unless that row names it` });
+  const own = ['base tests / plan', 'base tests / tests'];
+  // The repo's workflows: base-tests.yml's job `base tests` calls tests.yml, which main runs on its pushes,
+  // so its checks run the base's own jobs; security.yml's job `security` calls scan.yml, only ever called.
+  const workflows = (word) => {
+    const dir = join(T, 'repos', word, '.github', 'workflows');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'tests.yml'), 'name: tests\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n  tests:\n    runs-on: ubuntu-latest\n');
+    writeFileSync(join(dir, 'base-tests.yml'), 'name: base tests\non:\n  push:\njobs:\n  base:\n    name: base tests\n    uses: ./.github/workflows/tests.yml\n');
+    writeFileSync(join(dir, 'security.yml'), 'name: security\non: [pull_request]\njobs:\n  security:\n    uses: ./.github/workflows/scan.yml\n');
+    writeFileSync(join(dir, 'scan.yml'), 'name: scan\non: workflow_call\njobs:\n  tests:\n    runs-on: ubuntu-latest\n');
+  };
+  const world = (word, port, baseRed, extra = {}, driverHolds = ['tests', 'plan']) => {
+    put(word, { port, beat: 1, ...(baseRed ? { batch: { base_red: { branch: 'main', check: 'tests', since: minsAgo(30) } } } : {}), tickets: {
+      'D-1': { ...draftPr(91, fails(own), { ...advisory(91, own), failing: fails(own) }), base_red: { class: 'base red', head: 'h91', merge_base: 'm', checks: own, cleared: [], latest: own, since: minsAgo(20), held: true } },
+      'D-2': draftPr(92, fails(own), advisory(92, own)),
+      'D-3': { ...draftPr(93, fails(own), { call: 'person', why: 'it has a merge conflict with its base', action: 'resolve the conflict on #93' }), base_red: { class: 'base red', head: 'h93', merge_base: 'm', checks: own, cleared: [], since: minsAgo(20), held: true } },
+      // Held on one base-testing check, and red on an independent check of its own beside it.
+      'D-4': { ...draftPr(94, fails(['base tests / tests', 'lint']), { ...advisory(94, ['base tests / tests', 'lint']), failing: fails(['base tests / tests', 'lint']) }),
+        base_red: { class: 'base red', head: 'h94', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held on one base-testing check, its status also red on checks the gate leaves out: a §4 Advisory
+      // check and a once-failed check whose re-run passed. The undraft call's `failing` holds only the held one.
+      'D-5': { ...draftPr(95, [...fails(['base tests / tests', 'macOS related suites', 'plan']), { name: 'plan', status: 'completed', conclusion: 'success', runId: '8' }],
+        { ...advisory(95, ['base tests / tests']), failing: fails(['base tests / tests']) }),
+        base_red: { class: 'base red', head: 'h95', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, its checks call red on no code check (a missing required check, or a §4 State check): the person's.
+      'D-6': { ...draftPr(96, fails(['base tests / tests']), { ...advisory(96, ['base tests / tests']), failing: [] }),
+        base_red: { class: 'base red', head: 'h96', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, its record kept before the pass kept `failing`: the person's until the next pass rewrites it.
+      'D-7': { ...draftPr(97, fails(['base tests / tests']), advisory(97, ['base tests / tests'])),
+        base_red: { class: 'base red', head: 'h97', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      ...extra,
+    } });
+    workflows(word);
+    if (baseRed) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-red.json'), JSON.stringify({ branch: 'main', since: minsAgo(30), at: minsAgo(1), checks: driverHolds.map((name) => ({ name })) }));
+    return N.collect({ word, reads: { ...STUB, baseState: () => () => 'fail' } }).items;
+  };
+  const red = world('red1514', 4514, true);
+  t('DS-1514 AC1 a draft held as BASE RED is not on needs-you', red.some((i) => i.t.key === 'D-1'), false);
+  t('DS-1514 AC1 nor is a base red item, as its checks run the check the merge driver holds the base on', red.filter((i) => i.kind === 'base-red').length, 0);
+  t('DS-1514 AC1 a held draft whose step is the person\'s (a conflict) is still listed', red.some((i) => i.t.key === 'D-3'), true);
+  t('DS-1514 AC1 a held draft red on a check the hold does not name beside the base\'s is still listed, its own failure not hidden', red.some((i) => i.t.key === 'D-4'), true);
+  t('DS-1514 AC1 a held draft whose other red checks are ones the gate leaves out (advisory, re-run green) is still held, not listed', red.some((i) => i.t.key === 'D-5'), false);
+  t('DS-1514 AC1 a held draft whose checks call names no code-red check, or that has no failing record yet, is still listed', `${red.some((i) => i.t.key === 'D-6')} ${red.some((i) => i.t.key === 'D-7')}`, 'true true');
+  // A PR held on `security / tests`, whose job calls none of the base's own workflows: not the check the
+  // merge driver holds the base on, so the base red item names it rather than leaving it to the driver.
+  const sec = world('sec1514', 4516, true, { 'D-8': { state: 'done', lane: 'A', result: { pr: 98 },
+    pr_status: { pr: 98, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: 'h98', checks: fails(['security / tests']), at: minsAgo(1) },
+    base_red: { class: 'base red', head: 'h98', merge_base: 'm', checks: ['security / tests'], cleared: [], since: minsAgo(20), held: true } } });
+  const secItem = sec.filter((i) => i.kind === 'base-red');
+  t('DS-1514 AC1 a hold on `security / tests` beside a red base is not taken for the driver\'s `tests`: one base red item names it', `${secItem.length} ${JSON.stringify(secItem[0]?.checks ?? [])}`, '1 ["security / tests"]');
+  // The driver holds the base on `tests` alone, and a PR is held on `base tests / plan`: it runs the base's
+  // own workflow, but a job the driver does not hold, so it is not the driver's and the item names it.
+  const plan = world('plan1514', 4517, true, { 'D-9': { state: 'done', lane: 'A', result: { pr: 99 },
+    pr_status: { pr: 99, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: 'h99', checks: fails(['base tests / plan']), at: minsAgo(1) },
+    base_red: { class: 'base red', head: 'h99', merge_base: 'm', checks: ['base tests / plan'], cleared: [], since: minsAgo(20), held: true } } }, ['tests']);
+  const planItem = plan.filter((i) => i.kind === 'base-red');
+  t('DS-1514 AC1 with only `tests` held by the driver, a PR red on `base tests / plan` is not taken for the driver\'s: one base red item names it',
+    `${planItem.length} ${JSON.stringify(planItem[0]?.checks ?? [])}`, '1 ["base tests / plan"]');
+  const d2 = red.find((i) => i.t.key === 'D-2');
+  t('DS-1514 AC3 while the base is red, a draft red on checks no §4 Required check names is not offered §4 Advisory checks', `${/Advisory/.test(d2?.need ?? '')} ${/or wait: main is red, so they may be red only because main is/.test(d2?.need ?? '')}`, 'false true');
+  const green = world('green1514', 4515, false);
+  t('DS-1514 AC3 on a green base the offer stands as before', /under §4 Advisory checks/.test(green.find((i) => i.t.key === 'D-2')?.need ?? ''), true);
+  const { needText } = await import('../desk/bin/desk-q-model.mjs');
+  // desk-q's row for D-2, as needs-you counts it.
+  const row = (word) => {
+    const r = loadRepos(Date.now(), word).find((x) => x.slug === `acme__${word}` && x.batch == null);
+    const x = N.needsCount(r).rows.find((y) => y.t?.key === 'D-2');
+    return x ? needText(r, x) : '';
+  };
+  t('DS-1514 AC3 nor does desk-q\'s needs-you row while the base is red, which it offers on a green base', `${/Advisory/.test(row('red1514'))} ${/or wait: main is red/.test(row('red1514'))} ${/Advisory/.test(row('green1514'))}`, 'false true true');
+}
+
 // ---- DS-1184 AC5: a feature base with no CI on its head is one item, while the driver's record is current
 {
   const noCi = (word, port, rec) => {

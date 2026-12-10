@@ -25,7 +25,7 @@ printf '#!/usr/bin/env node\nsetInterval(function () {}, 1000);\n' > "$T/bin/mer
 
 R="$T/repo"; mkdir -p "$R/tests/lib" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"
-cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"
+cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"; cat "$S/lib/automount_path.sh" > "$R/tests/lib/automount_path.sh"
 mkdir -p "$R/tests/lib/tmpdir_mktemp"; cp -p "$S/lib/tmpdir_mktemp/mktemp" "$R/tests/lib/tmpdir_mktemp/mktemp"
 printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 # probe <name> <how>: a suite that starts the fake driver detached, its pid in $PROBE/<name>.pid, and
