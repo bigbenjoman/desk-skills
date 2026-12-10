@@ -395,8 +395,63 @@ cp "$T/config-up.md" "$T/config-up-rv.md"
 echo '| Local review command | `/desk-review` |' >> "$T/config-up-rv.md"
 echo "| Clean review verdict | \`$CLEAN\` |" >> "$T/config-up-rv.md"
 rm -f "$SD/green-1917"; : > "$T/gh.log"
+vp 1918 e918c00000000000000000000000000000000000 "$CLEAN"
+jq --arg pl "$T/vp-1918.json" '."1918".payload = $pl' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 out=$(DESK_CONFIG="$T/config-up-rv.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-917 T-918 T-919" 2>&1)
 check "DS-1123: a green PR held for its review is not next, so the BEHIND PR after it is updated" '[ "$(ups 1918)" = 1 ] && ! grep -q "^1917 " "$T/merges.log"'
+# ---- DS-1557: a PR with no clean review at its head takes no turn, BEHIND or with its checks running ----
+# turn_prs <A's merge state> <A's check> <A's check conclusion> <A's verdict> <B's merge state>: #1950 (A,
+# first) and #1951 (B, clean-reviewed), in a queue of their own.
+SHA950=e950000000000000000000000000000000000000; SHA951=e951000000000000000000000000000000000000
+GAPS='p0=0 p1=0 p2=0 deferred=0 gaps=2 unrefuted=0 partial=0'
+turn_prs(){
+  vp 1950 "$SHA950" "$4"; vp 1951 "$SHA951" "$CLEAN"
+  jq --arg a "$SHA950" --arg b "$SHA951" --arg ms "$1" --arg c "$2" --arg cc "$3" --arg bms "$5" --arg pa "$T/vp-1950.json" --arg pb "$T/vp-1951.json" '. + {
+    "1950": { head: "fix/T-950", base: "main", sha: $a, state: "open", draft: false, mergeState: $ms, payload: $pa, checks: ([["test", "SUCCESS", 9090], [$c, $cc, 9950]] | unique_by(.[0])) },
+    "1951": { head: "fix/T-951", base: "main", sha: $b, state: "open", draft: false, mergeState: $bms, payload: $pb, checks: [["test", "SUCCESS", 9090]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+  rm -f "$SD"/green-195* "$SD"/updated-195* "$SD"/update-count-195*; : > "$T/gh.log"; : > "$T/merges.log"
+}
+turn_loop(){ out=$(DESK_CONFIG="${1:-$T/config-up-rv.md}" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-950 T-951" 2>&1); rc=$?; }
+q init merge-turn
+for k in T-950 T-951; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+turn_prs BEHIND lint SUCCESS "$GAPS" BEHIND; turn_loop
+check "DS-1557 AC1: a BEHIND PR whose verdict at its head is not clean takes no turn, and the log says why" '[ "$(ups 1950)" = 0 ] && echo "$out" | grep -qF "#1950 BEHIND at e95000000, but not next in order (it has no clean review at its head: its review verdict at e95000000 is not clean (gaps=2)) — not updated this loop"'
+check "DS-1557 AC1: the clean PR after it takes the turn in the same loop" '[ "$(ups 1951)" = 1 ]'
+turn_prs BLOCKED lint QUEUED "$GAPS" BEHIND; turn_loop
+check "DS-1557 AC1: nor does one whose checks are running, so the clean PR after it takes the turn" '[ "$(ups 1951)" = 1 ] && echo "$out" | grep -q "#1950 not green yet (pending)"'
+# A required check ("test") that never reported starts only at a new head, which no review comes before.
+turn_prs BEHIND lint SUCCESS "$GAPS" BEHIND
+jq '."1950".checks = [["lint", "SUCCESS", 9950]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; turn_loop
+check "DS-1557: an unreviewed BEHIND PR a required check never reported on is updated, and gives its turn to the PR after it" '[ "$(ups 1950)" = 1 ] && [ "$(ups 1951)" = 1 ]'
+# B was green a loop ago (green-1951), so this loop may merge it.
+turn_prs BEHIND lint SUCCESS "$GAPS" CLEAN; echo "$SHA951 1" > "$SD/green-1951"; turn_loop
+check "DS-1557 AC3: with the first PR's verdict not clean, the clean green PR after it merges in the same loop" '[ "$(merged)" = 1951 ] && echo "$out" | grep -q "#1950 BEHIND at e95000000, but not next in order" && echo "$out" | grep -q "#1951 MERGED"'
+turn_prs CLEAN lint SUCCESS "$GAPS" CLEAN; echo "$SHA951 1" > "$SD/green-1951"; turn_loop
+check "DS-1557 AC3: and when the first is green, HELD for that verdict" '[ "$(merged)" = 1951 ] && echo "$out" | grep -q "#1950 green at e95000000, HELD with no clean review at its head" && echo "$out" | grep -q "#1951 MERGED"'
+turn_prs BEHIND lint SUCCESS "$CLEAN" BEHIND; turn_loop
+check "DS-1557: one clean at its head still takes its turn, and the PR after it waits" '[ "$(ups 1950)" = 1 ] && [ "$(ups 1951)" = 0 ] && echo "$out" | grep -qF "#1951 BEHIND at e95100000, but not next in order (#1950 is first)"'
+turn_prs BLOCKED lint QUEUED "$CLEAN" BEHIND; turn_loop
+check "DS-1557: so does one clean at its head with its checks running" '[ "$(ups 1951)" = 0 ] && echo "$out" | grep -qF "#1951 BEHIND at e95100000, but not next in order (#1950 is first)"'
+# An outside reviewer's check still running has given no verdict yet, so it keeps the turn.
+cp "$T/config-up-rv.md" "$T/config-up-rv-ext.md"; echo '| State checks | `🔐 Review gate: external agent-pullbot` |' >> "$T/config-up-rv-ext.md"
+turn_prs BLOCKED '🔐 Review gate' QUEUED - BEHIND; turn_loop "$T/config-up-rv-ext.md"
+check "DS-1557: one whose outside reviewer's check is running keeps its turn" '[ "$(ups 1951)" = 0 ] && echo "$out" | grep -qF "#1951 BEHIND at e95100000, but not next in order (#1950 is first)"'
+
+# DS-1557 AC2: from try_pr's first claim to its end, every `return 1` gives the turn back on its own line, or
+# a `turn:` comment on that line or the one above says why it is kept. Prints each line with neither.
+turn_kept(){
+  awk '/^try_pr\(\)\{/ { f = 1 } f && /^}/ { exit }
+    f && /next_in_order "\$n"/ { claimed = 1 }
+    claimed && !/^[[:space:]]*#/ && /return 1([^0-9]|$)/ { n++; if ($0 !~ /next_release "\$n"/ && $0 !~ /# turn:/ && above !~ /# turn:/) print FNR ": " $0 }
+    { above = $0 } END { if (n < 10) print "only " n + 0 " returns found after the claim" }' "$1"
+}
+DRIVER="$B/merge-driver.sh"
+out=$(turn_kept "$DRIVER")
+check "DS-1557 AC2: every return after the claim releases the turn or says why it keeps it" '[ -z "$out" ]'
+sed '/HELD with no clean review at its head/,/return 1/s/next_release "\$n"; return 1/return 1/' "$DRIVER" > "$T/driver-held.sh"
+out=$(turn_kept "$T/driver-held.sh")
+check "DS-1557 AC2: that check fails on a return with neither" '[ "$(printf "%s\n" "$out" | grep -c "return 1")" = 1 ]'
+
 # Red only on a known flaky check the waiver covers (reruns spent), a BEHIND PR takes its turn as a green one.
 SHA921=e921000000000000000000000000000000000000
 jq --arg s "$SHA921" '. + { "1921": { head: "fix/T-921", base: "main", sha: $s, state: "open", draft: false, mergeState: "BEHIND", files: ["src/q.ts"],
