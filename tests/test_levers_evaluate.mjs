@@ -507,6 +507,8 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
+const unenrolledQ = evalsOf('acme__one').filter((x) => x.layer === 'quality-risk');
+t('DS-1454 AC10 the daily run reads each row\'s trial: items: `auto` alone weighs no quality-risk lever', [unenrolledQ.length > 0, unenrolledQ.every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:'))], [true, true]);
 t('AC15 its line names what it did', /^levers evaluate: 48 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 

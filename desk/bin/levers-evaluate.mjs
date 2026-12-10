@@ -1237,7 +1237,7 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     const full = repos.map((c) => {
       const state = join(root, c.slug);
       const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now });
-      return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, rows, batches };
+      return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, trial: c.trial, rows, batches };
     });
     const w = evaluate({ repos: full, now, tz, root });
     const changes = w.events.filter((e) => e.kind === 'transition').map((e) => `${e.lever} ${e.from} → ${e.to} in ${e.repo}`);
