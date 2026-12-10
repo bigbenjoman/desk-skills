@@ -228,18 +228,6 @@ import {
   writeHidden,
 } from './desk-q-model.mjs';
 import {
-  INTAKE_MJS,
-  TICKET_ACTS,
-  TICKET_FIELDS,
-  admitArgs,
-  admitEnv,
-  fieldBack,
-  moveTargetsOf,
-  readBack,
-  resumeArgs,
-  setPair,
-} from './desk-q-ticket-acts.mjs';
-import {
   profileLines,
   profileOf,
 } from './desk-q-profile.mjs';
@@ -252,6 +240,18 @@ import {
   savedReads,
   viewKey,
 } from './desk-q-start.mjs';
+import {
+  INTAKE_MJS,
+  TICKET_ACTS,
+  TICKET_FIELDS,
+  admitArgs,
+  admitEnv,
+  fieldBack,
+  moveTargetsOf,
+  readBack,
+  resumeArgs,
+  setPair,
+} from './desk-q-ticket-acts.mjs';
 import {
   checkGoKey,
   goSubscriptions,
