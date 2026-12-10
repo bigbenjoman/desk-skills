@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
+import { ROWS, coverage, TYPES, parseRow, checkRow, ownCellPerm, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -717,6 +717,42 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: and desk-env reads both items back', items.join(' | '), 'web = pnpm --filter web test | python = apps/data/scripts/test-like-ci.sh');
   const v = run('4', 'Merge method', 'merge', 'squash');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
+}
+
+// DS-1532: a §3 row whose schema names its own cell parser (opencode-go's model spans) is read by
+// `show --rows` and `get --json`, and written by add-row, as that parser reads it, never as yes/ask/no.
+// Every such key needs a valid multi-value sample here, so a new one is walked too.
+{
+  const SAMPLES = {
+    'opencode-go': { valid: ['kimi-k3.1-pro eu zero-retention', 'minimax-m4 eu zero-retention', 'glm-5.4 us zero-retention'], bad: 'kimi-k3.1-pro eu' },
+  };
+  const own = ROWS.filter(ownCellPerm);
+  t('DS-1532 AC3 opencode-go is a §3 row with its own cell parser', own.some((e) => e.id === 'opencode-go'), true);
+  t('DS-1532 AC3 every such row has a multi-value sample here', own.filter((e) => !(SAMPLES[e.id]?.valid.length > 1)).map((e) => e.id).join(', '), '');
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const c = join(T, 'own-cell.md');
+  const env = driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const run = (...args) => { const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
+  for (const e of own) {
+    const { valid, bad } = SAMPLES[e.id] ?? { valid: [] };
+    const fresh = () => writeFileSync(c, tplText.split('\n').filter((l) => !l.startsWith(`| \`${e.id}\` |`)).join('\n'));
+    const enforced = checkRow(e, valid);
+    t(`DS-1532 AC3 ${e.id}: the enforcing reader takes the sample`, `${enforced.errors.length} ${Array.isArray(enforced.value)}`, '0 true');
+    fresh();
+    const w = run('add-row', '3', e.id, ...valid, '--note', 'set by you');
+    const shown = `§3 ${e.label} (${e.id}) = ${valid.join(' · ')}`;
+    t(`DS-1532 AC2 ${e.id}: add-row writes every value, one span each, and reads every span back`, `${w.code}\n${w.out}`,
+      `0\nADDED §3 ${e.label}: ${tplText.split('\n').find((l) => l.startsWith(`| \`${e.id}\` |`)).replace(/`TODO` \|$/, `${valid.map((x) => `\`${x}\``).join(' ')} (set by you) |`)}\n${shown}`);
+    t(`DS-1532 AC1 ${e.id}: show --rows prints each span, not the yes/ask/no fallback`, run('show', '--rows', e.id).out, shown);
+    const row = JSON.parse(run('get', '--json', e.id).out).rows[e.id];
+    t(`DS-1532 AC3 ${e.id}: get --json agrees with the enforcing reader`, JSON.stringify({ value: row.value, items: row.items, parsed: row.parsed, errors: row.errors }),
+      JSON.stringify({ value: valid[0], items: valid, parsed: enforced.value, errors: [] }));
+    fresh();
+    const r = run('add-row', '3', e.id, valid[0], bad);
+    const said = checkRow(e, [bad]).errors[0]?.error.replace(/^desk(-env)?: /, '');
+    t(`DS-1532 AC2 ${e.id}: a value its parser refuses is refused with that parser's message, and nothing is written`,
+      `${r.code} ${!!said && r.err.includes(said)} ${/takes yes, ask or no|takes one value/.test(r.err)} ${readFileSync(c, 'utf8').includes(`| \`${e.id}\` |`)}`, '4 true false false');
+  }
 }
 
 // DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the

@@ -147,7 +147,9 @@
 //                                             add one row drift names MISSING, from the template, with that
 //                                             value (a list row: one span per value), and the row's
 //                                             template subsection or section where the config lacks it; prints
-//                                             ADDED, and a §3 row's perm read back
+//                                             ADDED, and a §3 row's perm read back (a §3 row
+//                                             with its own cell parser, as opencode-go: its
+//                                             `show --rows` line, every span its parser takes)
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
@@ -274,7 +276,7 @@ import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
-import { PERMISSION_KEYS, CONFIG_ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS } from './config-schema.mjs';
+import { PERMISSION_KEYS, CONFIG_ROWS, ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS, ownCellPerm } from './config-schema.mjs';
 import {
   DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
   addTemplateRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
@@ -870,7 +872,9 @@ try {
       if (pos.length < 3) throw new Error('usage: desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]');
       const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos.slice(2), note });
       console.log(`ADDED §${r.section} ${r.label}: ${r.line}`);
-      if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
+      // A row with its own cell parser is read back as `show --rows` reads it, every span, not as a perm.
+      if (r.section === '3' && ownCellPerm(ROWS.find((e) => e.kind === 'perm' && e.id === norm(r.label)))) console.log(showRows([norm(r.label)]));
+      else if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
       break;
     }
     case 'port-in-use':
