@@ -1151,6 +1151,7 @@ export const cloudEnvironment = () => parseCloudEnv(resolve({ id: 'cloud-env', f
 // The other configured repos at Worker location `cloud` whose §3b "Cloud environment" names environment
 // `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out case aside,
 // as GitHub names are (slugOf). A repo whose rows do not parse is left out too.
+/** @param {string | null | undefined} id @param {{ self?: string | null, root?: string }} [opts] */
 export function cloudEnvSharers(id, { self, root = deskConfigRoot() } = {}) {
   if (!id) return [];
   const me = String(self ?? '').toLowerCase();
