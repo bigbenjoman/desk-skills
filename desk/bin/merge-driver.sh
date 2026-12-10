@@ -97,10 +97,11 @@
 #                                            the written waiver covers, it takes its turn; else rerun.
 #                                            Every update-branch, on this path or any below, counts toward
 #                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
-#                                            logged and not run. Where §4 Format names a command, no
+#                                            logged and not run. Where a base merge has fixes to run (§4
+#                                            Format, or §4 Codegen for a check mapped to codegen), no
 #                                            update-branch runs for a PR a ticket owns: the ticket's
 #                                            `base_sync` asks the pass for a sync try, whose worker merges,
-#                                            runs §4 Format and commits its fixes before it pushes, and each
+#                                            runs those fixes and commits them before it pushes, and each
 #                                            ask counts toward that cap (update_branch, DS-1503). A PR no
 #                                            ticket owns has no worker, so it is still updated (format_route)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
@@ -434,12 +435,16 @@ desk_list merge-holds >/dev/null 2>&1 \
 # config §3 standing-ci-rerun where set, else ci-rerun (standing.mjs).
 RERUN_PERM="$(node "$DESK_ENV_DIR/standing.mjs" perm ci-rerun 2>/dev/null || echo no)"
 UPDATE_PERM="$(desk_perm pr-update-branch)"
-# §4 Format names a command: the base is never brought into a ticket's branch with gh pr update-branch,
-# which merges on GitHub with no format run first (DS-1503 AC2). update_branch hands it to the pass's
-# sync try instead, whose worker merges, runs §4 Format and commits its fixes before it pushes. Only a
-# ticket's branch has that worker: format_route says which PRs take this route.
+# A base merge has fixes to run (config-schema.mjs mergeFixRows): §4 Format names a command, or §4 Codegen
+# does and §4 "Checks a format or codegen run fixes" maps a check to codegen. Then the base is never
+# brought into a ticket's branch with gh pr update-branch, which merges on GitHub with no fix run first
+# (DS-1503 AC2). update_branch hands it to the pass's sync try instead, whose worker merges, runs those
+# fixes and commits them before it pushes. Only a ticket's branch has that worker: format_route says
+# which PRs take this route.
 FORMAT_SET=""
-case "$(desk_list format-cmd 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]')" in ''|none) ;; *) FORMAT_SET=1 ;; esac
+row_set(){ case "$(desk_list "$1" 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]')" in ''|none*) return 1 ;; *) return 0 ;; esac; }
+if row_set format-cmd; then FORMAT_SET=1
+elif row_set codegen-cmd && desk_list fix-checks 2>/dev/null | grep -qiE ': *codegen *$'; then FORMAT_SET=1; fi
 # Unset, ask and no all leave a hold's check unrun: only `yes` lets the driver run it unattended.
 ROUTINE_PERM="$(desk_perm merge-hold-routine)"
 # Strict unless explicitly relaxed: unset, ask and yes all mean feedback is worked before merging.
@@ -1015,7 +1020,7 @@ format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
 # why, for a caller that logs a refusal.
 update_branch(){
   if format_route; then
-    UPDATE_OUT="§4 Format names a command, so a worker merges $BASE_BRANCH in and runs it (the pass's sync try) rather than gh pr update-branch"
+    UPDATE_OUT="a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges $BASE_BRANCH in and runs them (the pass's sync try) rather than gh pr update-branch"
     [ -n "${3:-}" ] && [ -n "${4:-}" ] || return 4
     if [ -f "$SD/format-sync-$1-$3" ]; then log "#$1 $2; its sync try was already asked of the pass at ${3:0:9} — waiting for it"; return 4; fi
     if update_capped "$1"; then

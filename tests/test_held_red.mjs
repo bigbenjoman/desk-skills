@@ -5,6 +5,7 @@
 // must not ask the person to merge it while it is red: it states the head's check state, and offers the
 // merge only once every required check is green.
 import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
+import { mergeFixRows } from '../desk/bin/config-schema.mjs';
 import { WORKER_COMMAND_IDS } from '../desk/bin/desk-env.mjs';
 import {
   heldCheckWords,
@@ -90,7 +91,7 @@ t('AC2 a cloud conflict try runs §4 Format after the merge, before the push', c
 
 // AC2: a worker that merges the base in runs §4 Format on the merged tree and commits its fixes before it pushes.
 const fixOf = (kind) => fixTask({ key: 'DS-1429', fix: { kind, base: 'main', pr: 2382, head: HEAD, try: 1, of: 2, what: 'x', files: ['a.mjs'] } });
-const FORMAT = /merge origin\/main into your branch[^:]*then run each item `desk-env cmds format-cmd` prints[^:]*commit what it changes, in a commit of its own, before you push/;
+const FORMAT = /merge origin\/main into your branch[^:]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\), and, where `desk-env list fix-checks` [^:]*maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\)[^:]*commit what they change in a commit of its own, before you push/;
 t('AC2 a conflict try runs the format fixes after the merge, before the push', FORMAT.test(fixOf('conflict')), true);
 t('AC2 so does a sync try', FORMAT.test(fixOf('sync')), true);
 t('AC2 a worker may run §4 Format', WORKER_COMMAND_IDS.includes('format-cmd'), true);
@@ -105,13 +106,31 @@ t('AC2 without §4 Format, the driver updates it and no try goes', fixCall(behin
 t('AC2 a base_sync at an older head sends no try', fixCall({ ...behindTk, base_sync: { head: 'c'.repeat(40) } }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true }), null);
 t('AC2 with its tries spent it is the person\'s', fixCall({ ...behindTk, fix_tries: spent }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true })?.call, 'stuck');
 const syncBrief = fixBrief({ key: 'DS-1429', fix: sync?.fix ?? {} });
-t('AC2 the sync try merges the base, runs §4 Format and commits its fixes before the push', /merge origin\/main into your branch[^]*run each item `desk-env cmds format-cmd` prints on the merged tree, and commit what it changes in a commit of its own after the merge commit, before you push/.test(syncBrief), true);
+t('AC2 the sync try merges the base, runs §4 Format and the mapped §4 Codegen, and commits their fixes before the push', /merge origin\/main into your branch[^]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\)[^]*each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\), on the merged tree[^]*commit what they change in a commit of its own, after the merge commit, before you push/.test(syncBrief), true);
+
+// AC2 (fix try 5): the rows a base merge runs are §4 Format, and §4 Codegen where §4 "Checks a format or
+// codegen run fixes" maps a check to codegen (triage's reading), each only where it names a command.
+const rows = (cfg) => mergeFixRows((id) => cfg[id] ?? null).join(' ');
+const MAPPED = ['Static checks: codegen'];
+t('AC2 §4 Format alone', rows({ 'format-cmd': ['node fmt.mjs --fix'] }), 'format-cmd');
+t('AC2 §4 Codegen with a check mapped to codegen, §4 Format none', rows({ 'format-cmd': ['none'], 'codegen-cmd': ['node gen.mjs'], 'fix-checks': MAPPED }), 'codegen-cmd');
+t('AC2 both', rows({ 'format-cmd': ['node fmt.mjs --fix'], 'codegen-cmd': ['node gen.mjs'], 'fix-checks': ['Lint: format', ...MAPPED] }), 'format-cmd codegen-cmd');
+t('AC2 §4 Codegen with no check mapped to codegen runs nothing', rows({ 'codegen-cmd': ['node gen.mjs'], 'fix-checks': ['Lint: format'] }), '');
+t('AC2 a check mapped to codegen with §4 Codegen none runs nothing', rows({ 'codegen-cmd': ['none'], 'fix-checks': MAPPED }), '');
+t('AC2 nothing set', rows({}), '');
 const gh = [];
 const updCtx = (items) => ({ E: { configValues: () => items, isNone: (v) => /^none$/i.test(String(v).trim()) }, previewSlot: () => ({}), keepSlot() {}, freeSlot() {}, GH_REPO: 'acme/desk', shOut: (...a) => { gh.push(a); return { ok: true, out: '' }; } });
 const refused = updateBranch(updCtx(['node tests/import_order.mjs --fix desk/bin/*.mjs']), behindTk, 2382, 'fix/x');
 t('AC2 the pass runs no gh pr update-branch where §4 Format is set', `${refused.ok} ${gh.length}`, 'false 0');
 t('AC2 and says why', refused.out, FORMAT_REFUSAL);
 t('AC2 with §4 Format none, it updates as before', `${updateBranch(updCtx(['none']), behindTk, 2382, 'fix/x').ok} ${gh.length}`, 'true 1');
+const byRow = (cfg) => ({ ...updCtx([]), E: { configValues: (id) => cfg[id] ?? null } });
+const cg = updateBranch(byRow({ 'format-cmd': ['none'], 'codegen-cmd': ['node gen.mjs'], 'fix-checks': MAPPED }), behindTk, 2382, 'fix/x');
+t('AC2 §4 Format none but a check mapped to §4 Codegen: the pass runs no gh pr update-branch', `${cg.ok} ${gh.length} ${cg.out === FORMAT_REFUSAL}`, 'false 1 true');
+// A cloud session is given §4 Codegen's commands too where a check is mapped to codegen.
+writeFileSync(CONF, JSON.stringify({ 'format-cmd': ['none'], 'codegen-cmd': ['node gen.mjs'], 'fix-checks': MAPPED }));
+const cloudCg = cloudFixMsg({ pr: 2382, branch: 'fix/x', fix: { kind: 'conflict', base: 'main', pr: 2382, head: HEAD, try: 1, of: 2, files: ['a.mjs'] }, rules: [] });
+t('AC2 a cloud conflict try runs the mapped §4 Codegen after the merge', cloudCg.includes('After the merge, before you push, run `node gen.mjs` on the merged tree'), true);
 const driver = readFileSync(new URL('../desk/bin/merge-driver.sh', import.meta.url), 'utf8');
 const fn = driver.slice(driver.indexOf('\nupdate_branch(){'));
 t('AC2 the driver\'s one gh pr update-branch is update_branch\'s', driver.split('gh pr update-branch "$1"').length - 1, 1);

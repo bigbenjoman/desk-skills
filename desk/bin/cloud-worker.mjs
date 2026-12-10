@@ -19,7 +19,7 @@ import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
@@ -352,11 +352,13 @@ function servicesSection({ branch, base, needs, setup, shots }) {
 // A §4 list row's items, [] where it is unset or `none`.
 const rowItems = (id) => [].concat(configValues(id) ?? []).map((v) => String(v).trim()).filter((v) => v && !isNone(v));
 
-// After a cloud session merges the base in (DS-1503): §4 Format's commands, which a session with no desk
-// cannot read itself, run on the merged tree and their changes committed before the push. '' with none.
+// After a cloud session merges the base in (DS-1503): the fix commands mergeFixRows names (§4 Format, and
+// §4 Codegen where §4 "Checks a format or codegen run fixes" maps a check to codegen), which a session
+// with no desk cannot read itself, run on the merged tree and their changes committed before the push.
+// '' with none.
 function mergeFixes() {
   let items = [];
-  try { items = rowItems('format-cmd'); } catch { /* no config read: nothing named */ }
+  try { items = mergeFixRows(configValues).flatMap(rowItems); } catch { /* no config read: nothing named */ }
   return items.length ? ` After the merge, before you push, run ${items.map(cmdText).join(', then ')} on the merged tree, and commit what it changes in a commit of its own.` : '';
 }
 

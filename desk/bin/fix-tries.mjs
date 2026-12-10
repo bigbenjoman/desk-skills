@@ -50,6 +50,7 @@ import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/revi
 import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
+import { MERGE_FIX_TEXT } from './config-schema.mjs';
 import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 
 export const FIX_TRIES_MAX = 2;
@@ -2565,11 +2566,12 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
   if (spent(done, fixedAt(done, head))) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   return nextTry(done, pr, head, { kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, its check build failed`, base, build: why });
 }
-// Where §4 Format names a command (ctx.formatBase), desk never brings the base into a ticket's branch
-// with gh pr update-branch: that merge lands on GitHub, where no format run can come before it (DS-1503
-// AC2). The update the pass or the merge driver would make (`why`: a branch behind its base, or red only
-// where its base was) goes to a sync try instead, whose worker merges the base, runs §4 Format, commits
-// its fixes and pushes, in its own sandbox, never on the host. Same tries as syncFix.
+// Where a base merge has fixes to run (ctx.formatBase: §4 Format, or §4 Codegen for a check §4 "Checks a
+// format or codegen run fixes" maps to codegen; config-schema.mjs mergeFixRows), desk never brings the
+// base into a ticket's branch with gh pr update-branch: that merge lands on GitHub, where no fix run can
+// come before it (DS-1503 AC2). The update the pass or the merge driver would make (`why`: a branch
+// behind its base, or red only where its base was) goes to a sync try instead, whose worker merges the
+// base, runs those fixes, commits them and pushes, in its own sandbox, never on the host. Same tries as syncFix.
 export function formatSyncFix(t, { pr, head, base, why, draft = false }) {
   if (!head) return null;
   const done = t.fix_tries ?? [];
@@ -2750,7 +2752,7 @@ export function fixBrief(t, review = null) {
       mergedTreeLine(f));
   } else if (f.kind === 'sync' && f.format) {
     lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}: ${f.behind}.`,
-      `Desk would update it with gh pr update-branch, but §4 Format names a command, and that merge would land on GitHub with no format run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run each item \`desk-env cmds format-cmd\` prints on the merged tree, and commit what it changes in a commit of its own after the merge commit, before you push.`, '',
+      `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push.`, '',
       'A merge git reports clean can still break the branch: run the repo\'s checks on the merged head (desk-ticket Stage 4), and fix each break the merge brought in, in a commit of its own.',
       mergedTreeLine(f));
   } else if (f.kind === 'sync') {
@@ -2992,8 +2994,9 @@ export function fixTask(t, review = null) {
 
 // What a worker does once it has merged the base into its branch, before it pushes (DS-1503): the base's
 // side can leave the merged files out of the repo's automatic shape (an import order, a formatter's), so
-// §4 Format, the fixes a command makes, runs on the merged tree and what it changes is committed.
-const MERGE_FIXES = 'then run each item `desk-env cmds format-cmd` prints (§4 Format; none where it prints nothing) and commit what it changes, in a commit of its own, before you push';
+// the fixes §4 Format and, for a check §4 "Checks a format or codegen run fixes" maps to codegen, §4
+// Codegen make run on the merged tree and what they change is committed (config-schema.mjs mergeFixRows).
+const MERGE_FIXES = `then ${MERGE_FIX_TEXT}, before you push`;
 function fixTaskText(t, review = null) {
   const f = t.fix;
   const afterReview = `, then ${reviewStep(review, 'the new head')}`;
