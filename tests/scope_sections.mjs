@@ -78,7 +78,7 @@
 //   node tests/scope_sections.mjs --full                         every suite (a push to main)
 //   node tests/scope_sections.mjs --push <ref>                   a push to <ref> (tests.yml): every suite for
 //                                                                refs/heads/main, else as --base origin/main
-//   add --json for the decision as JSON, or --github-output to append scope=, suites=, shells=, bash32=
+//   add --json for the decision as JSON (with `always`, the ALWAYS suites), or --github-output to append scope=, suites=, shells=, bash32=
 //   and unclaimed= to $GITHUB_OUTPUT. --l3-direct (tests/related.sh) runs an L3 suite only for a change it claims
 //   directly, and leaves one it reaches only through imports for CI: `ci` in the JSON, a ci= line, and
 //   "left for CI" lines. --by-name (tests/related.sh) narrows a change to a desk/bin/ .mjs module
@@ -1272,7 +1272,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const before = changes?.mergeBase && changes.some((c) => c.status === 'D' || c.status === 'R') ? treeMap(root, changes.mergeBase) : null;
   d ??= decide(changes, map, { l3Direct, byName, before });
   if (from) d.reason = `${from}: ${d.reason}`;
-  if (args.includes('--json')) console.log(JSON.stringify(d, null, 2));
+  // `always`: the suites every change runs, so a reader can tell a change that reaches none of the rest
+  // (the merge driver's §4 Re-check on a newer base).
+  if (args.includes('--json')) console.log(JSON.stringify({ ...d, always: ALWAYS }, null, 2));
   else {
     console.log(`scope: ${d.scope} (${d.reason})`);
     for (const s of d.suites) console.log(`  ${s}  ${map.suites.find((x) => x.file === s)?.label ?? ''}`);
