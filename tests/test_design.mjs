@@ -235,6 +235,24 @@ t('re-save: reports the version it replaced', `${c.previous}->${c.source.version
 t('re-save: a file the new version dropped is removed', existsSync(join(r1, DIR, 'DS-50/project/styles/fonts.css')), false);
 t('re-save: other tickets kept', c.source.tickets.map((x) => x.key).join(' '), 'DS-51 DS-53');
 
+// DS-1547: the fonts and images save copied stay out of the commit; the text files go in.
+const r1547 = repo('r1547');
+const s1547 = snapshot(join(T, 's1547'));
+put(join(s1547, 'project/admin-1280.dc.html'), '<script src="support.js"></script><img src="img/logo.png"><dc-import src="admin-390.dc.html"></dc-import>');
+mkdirSync(join(s1547, 'project/img'), { recursive: true });
+writeFileSync(join(s1547, 'project/img/logo.png'), Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+const sv1547 = save(s1547, { root: r1547, dir: DIR, tickets: [{ key: 'DS-1547', boards: [] }], url: URL1, version: '1' });
+t('DS-1547 AC1 save: the font and the PNG are the files left untracked', sv1547.untracked.join(' '), 'project/fonts/Inter.woff2 project/img/logo.png');
+const git1547 = (...a) => execFileSync('git', ['-C', r1547, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+git1547('add', '--', sv1547.path); git1547('commit', '-q', '-m', 'canvas');
+const committed1547 = git1547('ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n').map((f) => f.slice(sv1547.path.length));
+t('DS-1547 AC4 commit: no binary file is in the commit', committed1547.filter((f) => /\.(?:woff2|png)$/.test(f)).join(' '), '');
+t('DS-1547 AC2 commit: the text files are', committed1547.join(' '),
+  '.gitignore README.md project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/styles/fonts.css project/support.js source.json');
+t('DS-1547 AC4 status: the binaries are ignored, nothing else is left over', git1547('status', '--porcelain', '--ignored').trim(),
+  `!! ${sv1547.path}project/fonts/\n!! ${sv1547.path}project/img/`);
+t('DS-1547 save: a re-save that copies no binary removes the .gitignore it wrote', `${c.untracked.length} ${existsSync(join(r1, DIR, 'DS-50/.gitignore'))}`, '0 false');
+
 // ---- check (the lint finding) ----
 // checkTicket reads the base from the environment, so pin it: a runner inside a feature batch
 // exports another default branch and batch, which these fixture repos do not have.

@@ -15,8 +15,10 @@
 //       support.js the snapshot lacks is copied from its dc-runtime.js, which the artifact serves
 //       in its place. A Slides deck (deck.json and slides/<id>.html) is saved the same way, with an
 //       index.html beside it that shows every slide in order offline. source.json records the
-//       kind: canvas, deck or page. --shared is whether the artifact is shared with the user's
-//       organisation: `no` prints an unshared: line naming how to share it, `unknown` a check: line
+//       kind: canvas, deck or page. A .gitignore beside them lists each binary file it copied (fonts,
+//       images; an untracked: line apiece), so committing the folder leaves those out. --shared is
+//       whether the artifact is shared with the user's organisation: `no` prints an unshared: line
+//       naming how to share it, `unknown` a check: line
 //   node desk-design.mjs import <file> --url <u> --key <K> [--boards <a,b>] [--key ...] [--epic <E>]
 //       takes a design's self-contained HTML export as a single-page snapshot under
 //       <state>/designs/<EPIC or KEY>/ (or the folder already holding the artifact): source.json
@@ -572,7 +574,37 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
     url, version, fetched_at: fetchedAt ?? meta?.fetched_at ?? now, dir: name, kind, tickets: all, boards, files: saved,
     home: home.split(sep).join('/'), remote, ...(deck ? { slides } : {}), ...fromExport,
   });
-  return { path: destRel, source, files: saved, remote, reused: !!existing, previous: prev?.version ?? null };
+  const untracked = writeIgnore(dest, saved);
+  return { path: destRel, source, files: saved, untracked, remote, reused: !!existing, previous: prev?.version ?? null };
+}
+
+// The binary files save copied (fonts, images, other media) stay out of the commit: a repo's CI may
+// refuse binary files outside its asset folders. A file is binary by its extension, or, as git
+// decides, by a NUL byte in its first 8000 bytes. The rendered screens are not listed: they are
+// committed with the folder.
+const BINARY = new Set(['.woff2', '.woff', '.ttf', '.otf', '.eot', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.ico', '.bmp', '.tif', '.tiff', '.mp4', '.webm', '.mov', '.mp3', '.wav', '.ogg', '.pdf', '.zip']);
+export const isBinary = (path) => BINARY.has(extname(path).toLowerCase()) || readFileSync(path).subarray(0, 8000).includes(0);
+const IGNORE_HEAD = '# Written by desk-design save, which rewrites it on every save.';
+// One .gitignore line matching exactly one file, relative to the folder the .gitignore sits in.
+const ignoreLine = (f) => `/${f.replace(/[\\*?[!#]/g, '\\$&').replace(/ $/, '\\ ')}`;
+
+// Writes <dest>/.gitignore listing every binary file among `files`, or removes the one an earlier save
+// wrote when there are none. Returns the files listed.
+export function writeIgnore(dest, files) {
+  const binaries = files.filter((f) => isBinary(join(dest, f)));
+  const at = join(dest, '.gitignore');
+  if (!binaries.length) {
+    if (existsSync(at) && readFileSync(at, 'utf8').startsWith(IGNORE_HEAD)) rmSync(at);
+    return [];
+  }
+  writeFileSync(at, [
+    IGNORE_HEAD,
+    '# The fonts and images it copied stay in this checkout and out of the commit: some repos\' CI',
+    '# refuses binary files outside their asset folders. The screens render writes are committed.',
+    ...binaries.map(ignoreLine),
+    '',
+  ].join('\n'));
+  return binaries;
 }
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
@@ -1376,6 +1408,7 @@ if (isMain) {
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`saved: ${r.path} (${r.files.length} files, version ${r.source.version}${was}${r.reused ? ', the folder already holding this artifact' : ''})`);
       for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
+      for (const f of r.untracked) console.log(`untracked: ${r.path}${f} (a binary file, listed in its .gitignore so the commit leaves it out)`);
       console.log(`design: ${r.source.url} · ${r.path}`);
       const share = sharingLine(shared, r.source.url);
       if (share) console.log(share);
