@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
-import { ALIAS, ROWS } from './config-schema.mjs';
+import { ALIAS, ROWS, legacyModelValue } from './config-schema.mjs';
 import { SIZES } from './desk-q-eta.mjs';
 import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
@@ -112,7 +112,11 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // them is its `baseline`, the arm a ticket runs on outside a trial. A low-risk one is drawn one of its
 // values in blocks; a quality-risk one is drawn on for its trial by exposure, as any quality-risk lever
 // is, and a ticket drawn on carries one of its other values (levers-auto.mjs). Every other value is
-// weighed against the baseline (levers-evaluate.mjs). A lever with no `values` is on or off. A model
+// weighed against the baseline (levers-evaluate.mjs). A lever with no `values` is on or off. A valued
+// lever may name a `row_value`, the value a levers row naming it runs it on (and a pin from when it had
+// two arms, on), where any other is refused since the row names no value; and in `after_evaluation` the
+// values a low-risk one is drawn on only once it has an evaluation on record in the repo
+// (leverEvaluated). A model
 // lever names in `model` the §3b Worker models model it moves (`worker`, every start's, or `finder`,
 // desk-review's Claude finders'): its baseline is `config`, that model as the row names it, and each
 // other value is a model to run instead (a finder's an Agent tool alias). A lever weighed on
@@ -124,8 +128,14 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
 // model lever is loaded with SHADOW_MISSES as its `shadow` guardrail.
 export const ENTRIES = Object.freeze({
+  // How a start's preflight runs: `config` runs every check on the worker's model at its default effort;
+  // `fingerprint` skips a preflight whose inputs passed before (preflight-fingerprint.mjs) and runs the
+  // rest at low effort, as the lever's on arm did while it had two arms (`row_value`, below); `haiku` is
+  // that, with the permission checks on Haiku and one short check that the worker's own model and login
+  // start (spawn-worker.sh). `haiku` is drawn only once the lever has an evaluation on record in the
+  // repo (`after_evaluation`).
   preflight: {
-    layer: 'low-risk', trialled: true,
+    layer: 'low-risk', trialled: true, values: ['config', 'fingerprint', 'haiku'], baseline: 'config', row_value: 'fingerprint', after_evaluation: ['haiku'],
     mechanism: metric('preflight dollars per start', 0.3),
     trips: [Object.freeze({ id: 'skipped-preflight-failure', when: 'a worker that skipped its preflight fails on a tool or permission the preflight checks' }), POST_MERGE_REVERT, ownStepError('the preflight')],
     code: [code('desk/bin/spawn-worker.sh', 'preflight block'), code('desk/bin/preflight-fingerprint.mjs')],
@@ -368,6 +378,9 @@ function valuesOf(name, e) {
   const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
   const v = e.values;
   if (!Array.isArray(v) || v.length < 2 || new Set(v).size !== v.length) throw bad('has "values" that are not two or more distinct arm names');
+  // An endpoint (non-Claude) model runs only where the worker-model lever starts a worker on it.
+  const endpoint = e.model !== 'worker' && v.find((x) => typeof x === 'string' && ENDPOINT_VALUE.test(x));
+  if (endpoint) throw bad(`has value "${endpoint}", an endpoint model; only the worker-model lever runs on an endpoint, and ${name} runs on Claude alone`);
   const word = (x) => VALUE.test(x) || (e.model === 'worker' && ENDPOINT_VALUE.test(x));
   const wrong = v.find((x) => typeof x !== 'string' || !word(x) || RESERVED_ARMS.includes(x));
   if (wrong !== undefined) throw bad(`has value "${wrong}"; want a lower-case word other than ${RESERVED_ARMS.join(', ')}`);
@@ -377,7 +390,16 @@ function valuesOf(name, e) {
     const alias = e.model === 'finder' && v.find((x) => x !== MODEL_BASELINE && !ALIAS.test(x));
     if (alias) throw bad(`has finder model "${alias}"; want an Agent tool alias`);
   }
-  return { values: Object.freeze([...v]), baseline: e.baseline };
+  const onValue = (x) => typeof x === 'string' && x !== e.baseline && v.includes(x);
+  if ('row_value' in e && !onValue(e.row_value)) throw bad(`has row_value "${e.row_value}"; want one of its values but the baseline`);
+  if ('after_evaluation' in e) {
+    const a = e.after_evaluation;
+    if (!Array.isArray(a) || !a.length || !a.every(onValue)) throw bad('has "after_evaluation" that is not a list of its values but the baseline');
+    if (e.layer !== 'low-risk') throw bad('has "after_evaluation", which only the low-risk block draw reads');
+    if (!v.some((x) => onValue(x) && !a.includes(x))) throw bad('has "after_evaluation" naming every value but the baseline, so none could be drawn before an evaluation');
+  }
+  return { values: Object.freeze([...v]), baseline: e.baseline, ...('row_value' in e ? { row_value: e.row_value } : {}),
+    ...('after_evaluation' in e ? { after_evaluation: Object.freeze([...e.after_evaluation]) } : {}) };
 }
 
 // The shared guardrails, with a lever's own beside them: each a metric and a rate-ratio margin, under a
@@ -456,14 +478,40 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
 }
 
 export const REGISTRY = loadRegistry();
+// A repo's daily evaluation rows (levers-evaluate.mjs), in its state folder ~/.desk-autopilot/<slug>/.
+export const evalsFile = (state) => join(state, 'lever-evals.jsonl');
+// The rows that weigh nothing: a lever off, settled or set by hand here, or a log that cannot be read.
+const UNWEIGHED = Object.freeze(['not_evaluated', 'state_unreadable']);
+// Whether `lever` has an evaluation on record among `rows` (a repo's lever-evals.jsonl rows): one that
+// weighed it, not one that only said why it was not weighed.
+export const evaluatedIn = (rows, lever) => (rows ?? []).some((r) => r?.lever === lever && !UNWEIGHED.includes(r.reason_code));
+// The same, read from repo state folder `state`; a file that cannot be read holds no evaluation.
+export function leverEvaluated(state, lever) {
+  let text = '';
+  try { text = readFileSync(evalsFile(state), 'utf8'); } catch { return false; }
+  const rows = [];
+  for (const l of text.split('\n')) {
+    if (!l.trim()) continue;
+    try { rows.push(JSON.parse(l)); } catch { /* a torn line */ }
+  }
+  return evaluatedIn(rows, lever);
+}
+// The values of registry lever `l` held back from the draw, given whether it has an evaluation on
+// record, and the reason the lever shows for them: { values, why } | null.
+export function heldValues(l, evaluated) {
+  const values = evaluated ? [] : [...(l?.after_evaluation ?? [])];
+  return values.length ? { values, why: `${values.join(', ')} ${values.length === 1 ? 'is' : 'are'} not drawn until ${l.name} has an evaluation on record in this repo` } : null;
+}
 export const lever = (name, registry = REGISTRY) => registry[name] ?? null;
 // Whether a registry lever has more than two arms, each a value.
 export const isValued = (l) => Array.isArray(l?.values);
 // Whether a ticket's trial arm `arm` for registry lever `l` (undefined for a pair key) is its on arm:
 // `on`, or for a lever with more than two arms any of its values but the baseline; and its off arm:
-// `off`, or the baseline.
-export const armOn = (l, arm) => (isValued(l) ? arm !== l.baseline && l.values.includes(arm) : arm === 'on');
-export const armOff = (l, arm) => (isValued(l) ? arm === l.baseline : arm === 'off');
+// `off`, or the baseline. A pin or event from when a valued lever had two arms names `on` or `off`,
+// which read as config-schema.mjs `MODEL_LEGACY_ON` says.
+const valueOf = (l, arm) => legacyModelValue(l.name, arm);
+export const armOn = (l, arm) => (isValued(l) ? valueOf(l, arm) !== l.baseline && l.values.includes(valueOf(l, arm)) : arm === 'on');
+export const armOff = (l, arm) => (isValued(l) ? valueOf(l, arm) === l.baseline : arm === 'off');
 // Whether a ticket of triage size `size` (null when unsized) is in lever `l`'s bands: always, for a
 // lever with no band scope.
 export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsized');

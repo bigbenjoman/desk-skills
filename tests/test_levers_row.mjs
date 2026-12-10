@@ -107,7 +107,11 @@ setRow('`preflight`');
 r = run([]);
 t('AC4 preflight is pinned', state(r, 'preflight'), 'pinned');
 t('AC4 the others are off', others(r, 'preflight'), ['off']);
-t('AC4 levers <name> still prints on', run(['preflight']).stdout.trim(), 'on');
+t('AC4 a lever the row does not name prints off', run(['wrappers']).stdout.trim(), 'off');
+setRow('`wrappers`');
+t('AC4 levers <name> still prints on', run(['wrappers']).stdout.trim(), 'on');
+setRow('`preflight`');
+t('DS-1441 a row naming preflight, a lever with values, prints the value it pins', run(['preflight']).stdout.trim(), 'fingerprint');
 
 // ---- AC7: auto none ---------------------------------------------------------------------------------
 setRow('`auto none`');

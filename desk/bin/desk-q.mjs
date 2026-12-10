@@ -51,6 +51,13 @@
 //   desk-q gate-report [--baseline <from>..<to>] --current <from>..<to> [--cycle <s>] [--json]
 //                                        the Gate 0 to 1 report: test lock wait by caller class and
 //                                        repo, false NOT PROGRESSING flags, and the gate line (gate-report.mjs)
+//   desk-q --profile <view>              builds a view as the shell would (home, a repo, show, ships,
+//                                        days, --json ...) under the CPU profiler and prints its time
+//                                        and its slowest functions in place of it (desk-q-profile.mjs)
+//
+// A view printed to a shell starts no process while it builds: the commands it asks (git, launchctl,
+// the session registry) run in the background, all at once, and it is built again once they land
+// (build-memo.mjs settle). The screen draws from the answers it holds, and draws again as fresh ones land.
 //
 // A repo is named by its short name or any unique prefix of it, which is its standing batch; a named
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
@@ -67,16 +74,25 @@
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
 // status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
-// which gains a ticket's first ship estimate the first time a live batch's forecast dates it, and
-// delta's own record of what each caller last saw (<state>/delta/).
+// which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
+// delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
+// each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
 import { describeCrash } from './batch-state.mjs';
 import { behaviourOf } from './behaviours.mjs';
 import {
+  askedKeys,
+  holdReads,
   newBuild,
   oneBuild,
+  prefetch,
+  readsLanded,
+  readsOut,
+  releaseReads,
+  staleReads,
+  unheld,
 } from './build-memo.mjs';
 import { claudeLogins } from './claude-logins.mjs';
 import { codexLogins } from './codex-usage.mjs';
@@ -174,6 +190,8 @@ import {
   sameAccountAs,
   scopeWord,
   segLine,
+  settledRun,
+  settles,
   shownRepos,
   shownState,
   staleReleaseLines,
@@ -197,6 +215,19 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
+import {
+  profileLines,
+  profileOf,
+} from './desk-q-profile.mjs';
+import {
+  ENTER_SCREEN,
+  LEAVE_SCREEN,
+  leaveScreen,
+  saveFrame,
+  saveReads,
+  savedReads,
+  viewKey,
+} from './desk-q-start.mjs';
 import {
   checkGoKey,
   goSubscriptions,
@@ -264,12 +295,15 @@ import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 export * from './desk-q-model.mjs';
+export { LEAVE_SCREEN };
 
 // ---- the interactive screen --------------------------------------------------------------------
 
 export const REFRESH_MS = 2000;
 // The longest an open screen goes without rereading the queues while nothing it stamps changes.
 export const REREAD_MS = 30 * 1000;
+// Held reads landing within this long of each other bring one reread and draw.
+const LANDED_MS = 50;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
@@ -278,12 +312,6 @@ const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
 const ESC = '\x1b[';
-// Mouse reporting in SGR form (1000 + 1006), so a click on the breadcrumb, a tab or a row arrives
-// as ESC [ < button ; column ; row M.
-// The terminal's title is pushed on entry (22;0t) and popped on leaving (23;0t), so leaving gives back the
-// title it had; a terminal without a title stack ignores both, and keeps desk-q's last title.
-const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}22;0t`;
-export const LEAVE_SCREEN = `${ESC}23;0t${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
 // OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", printable text only.
 export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${printable(String(repo))}` : ''}\x07`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
@@ -462,8 +490,13 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
-  restart = restartInstalled, goKeyWith = checkGoKey,
+  restart = restartInstalled, goKeyWith = checkGoKey, holdsReads = false, entered = false, frameKey = null,
 } = {}) {
+  // `holdsReads`: no draw starts a process; each slow read answers from what it last read and is read
+  // again in the background (build-memo.mjs), and the screen is read and drawn again as one lands.
+  // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
+  // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
+  if (holdsReads) holdReads({ landed: () => landedSoon() });
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
   let newer = null;
@@ -509,6 +542,10 @@ export function interactive({
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
+  // `landTimer`: a reread and draw due once held reads land (landedSoon). `home0`, `tab0`: the place and
+  // view the screen opened on; `startFrame` the last frame drawn of them; `readsKept` once the reads of
+  // a first draw with none out are kept.
+  let landTimer = null, home0 = null, tab0 = null, startFrame = null, readsKept = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back; `refused`
@@ -760,6 +797,21 @@ export function interactive({
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
     if (reading) held = text; else output.write(text);
+    if (frameKey && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
+    if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
+  }
+
+  // Held reads have landed: the screen is read and drawn again, once for every landing in LANDED_MS.
+  function landedSoon() {
+    if (done || landTimer) return;
+    landTimer = setTimeout(() => {
+      landTimer = null;
+      if (done) return;
+      oneBuild(() => {
+        try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        draw();
+      });
+    }, LANDED_MS);
   }
 
   // A new place pushes the one you were on, so Esc comes back to it with its selection; the view
@@ -1329,6 +1381,7 @@ export function interactive({
       resolving = null;
       if (done) return;
       msg = recordSaid(res);
+      staleReads();
       try { repos = newBuild(reload); } catch (e) { msg = `${msg}\nCould not reread the queues: ${describeCrash(e)}`; }
       draw();
     });
@@ -1415,9 +1468,18 @@ export function interactive({
   // Mouse reports are taken out of the input before readline reads it for keys, which would
   // otherwise split one into stray keypresses. A read ending in what may be the start of one (ESC,
   // ESC [, ESC [ < …) waits for the next read; with none within PARTIAL_MS it goes on to readline
-  // as keys, so a lone Esc still arrives. However many events one read holds, it writes one frame.
+  // as keys, so a lone Esc still arrives, as Esc at once rather than after readline's own wait for
+  // the rest of a sequence. However many events one read holds, it writes one frame.
   const keys = new PassThrough();
   let partial = '', flush = null;
+  function oneFrame(fn) {
+    reading = true;
+    try { fn(); } finally {
+      reading = false;
+      if (held != null && !done) output.write(held);
+      held = null;
+    }
+  }
   function onData(chunk) {
     clearTimeout(flush);
     let s = partial + String(chunk);
@@ -1426,16 +1488,19 @@ export function interactive({
     if (cutAt >= 0) s = s.slice(0, cutAt);
     const clicks = [];
     s = s.replace(MOUSE, (_, b, x, y, m) => { if (m === 'M') clicks.push([Number(b), Number(x), Number(y)]); return ''; });
-    reading = true;
-    try {
+    oneFrame(() => {
       if (s) keys.write(s);
       for (const c of clicks) onMouse(...c);
-    } finally {
-      reading = false;
-      if (held != null && !done) output.write(held);
-      held = null;
+    });
+    if (partial) {
+      flush = setTimeout(() => {
+        const p = partial;
+        partial = '';
+        if (done) return;
+        if (p === '\x1b') oneFrame(() => onKey(undefined, { sequence: p, name: 'escape', ctrl: false, meta: false, shift: false }));
+        else keys.write(p);
+      }, PARTIAL_MS);
     }
-    if (partial) flush = setTimeout(() => { const p = partial; partial = ''; if (!done) keys.write(p); }, PARTIAL_MS);
   }
 
   // Leaves the screen, then `then` (exit, or restart on the installed release) with the code.
@@ -1446,6 +1511,9 @@ export function interactive({
     clearInterval(probeTimer);
     clearInterval(addTimer);
     clearTimeout(flush);
+    clearTimeout(landTimer);
+    if (startFrame) saveFrame(frameKey, startFrame.cols, startFrame.rows, startFrame.text);
+    if (holdsReads) releaseReads();
     input.removeListener('data', onData);
     keys.removeListener('keypress', onKey);
     output.removeListener?.('resize', draw);
@@ -1473,7 +1541,8 @@ export function interactive({
 
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
   function act(v) {
-    try { widen(v.kind === 'workers'); msg = apply(repos, v); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
+    try { widen(v.kind === 'workers'); msg = unheld(() => apply(repos, v)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
+    staleReads();
     try { repos = newBuild(reload); } catch (e) { msg = `${msg} Could not reread the queues: ${describeCrash(e)}`; }
   }
 
@@ -1581,7 +1650,7 @@ export function interactive({
       const v = { kind: 'supervisor', slug: r.slug };
       let state = null;
       if (noSupervisor()) msg = noSupervisor();
-      else { try { ({ state } = supervisorState(r)); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); } }
+      else { try { ({ state } = unheld(() => supervisorState(r))); } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); } }
       if (state === 'loaded') { ask = { name: r.repo, v: { ...v, op: 'off' } }; msg = ''; }
       else if (state) act({ ...v, op: 'on' });
     }
@@ -1633,19 +1702,23 @@ export function interactive({
   }
 
   goPlace(start);
-  emitKeypressEvents(keys);
+  home0 = view; tab0 = tab;
+  // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
+  // so readline waits no longer than that again before taking what it has.
+  emitKeypressEvents(keys, { escapeCodeTimeout: PARTIAL_MS });
   if (input.isTTY) input.setRawMode(true);
   keys.on('keypress', onKey);
   input.on('data', onData);
   input.resume?.();
   output.on?.('resize', draw);
-  output.write(ENTER_SCREEN);
+  if (!entered) output.write(ENTER_SCREEN);
   // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, or
-  // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves.
+  // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread marks
+  // the held reads stale, so each is read again in the background as the build asks it.
   timer = setInterval(() => oneBuild(() => {
     try {
       const stamp = stateStamp();
-      if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) repos = reload(stamp);
+      if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
     } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
     draw();
   }), refreshMs);
@@ -1665,52 +1738,81 @@ export function interactive({
   return { finish };
 }
 
-const isMain = (() => {
-  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
-  catch { return false; }
-})();
-// Run under node, a terminal that names its tabs by process would say "node".
-if (isMain) process.title = 'desk-q';
-// `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no
-// queue. Not awaited: release-watch's imports reach back into this module, which must finish loading first.
-if (isMain && process.argv[2] === 'rollback') {
-  Promise.all([import('./maintenance.mjs'), import('./release-watch.mjs')]).then(([m, w]) => {
-    const r = w.manualRollback(process.argv.slice(3), { dir: m.maintDir(), src: m.releaseSource() });
-    (r.code === 2 ? console.error : console.log)(r.text);
-    process.exit(r.code);
-  }).catch((e) => { console.error(`desk-q rollback: ${e.message}`); process.exit(1); });
-} else if (isMain && process.argv[2] === 'gate-report') {
+// The longest a screen opening waits for the commands its view last asked before its first build,
+// with its last frame already drawn; with none drawn, the wait ends FIRST_FRAME_MS after the process
+// started, leaving the first build time to draw within 300 ms of the start.
+const FIRST_READS_MS = 1500, FIRST_FRAME_MS = 200;
+
+// `desk-q --profile <view>`: the view built as from a shell, under the CPU profiler, and its slowest
+// functions in place of the view. `home` names home; any other words are the view's as typed.
+async function profileCommand(argv) {
+  const words = argv.filter((a) => a !== '--profile');
+  const view = argv.includes('--json') || words.filter((a) => !a.startsWith('--'))[0]?.toLowerCase() !== 'home' ? words : words.filter((a) => a.toLowerCase() !== 'home');
+  if (!settles(view)) throw new Usage(`--profile builds a view that writes nothing: home, a repo, a ticket (<repo> show <KEY>), ships, days or --json home|repo|ticket|usage, not "${view.join(' ')}".`);
+  const p = await profileOf(() => settledRun(view));
+  return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
+}
+
+// desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
+// this view last showed, hands the screen over from the launcher (desk-q-start.mjs enterEarly).
+export async function main(argv = process.argv.slice(2), { early = null } = {}) {
+  // Run under node, a terminal that names its tabs by process would say "node".
+  process.title = 'desk-q';
+  const cmd = argv[0];
+  // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no queue.
+  if (cmd === 'rollback') {
+    try {
+      const [m, w] = await Promise.all([import('./maintenance.mjs'), import('./release-watch.mjs')]);
+      const r = w.manualRollback(argv.slice(1), { dir: m.maintDir(), src: m.releaseSource() });
+      (r.code === 2 ? console.error : console.log)(r.text);
+      process.exit(r.code);
+    } catch (e) { console.error(`desk-q rollback: ${e.message}`); process.exit(1); }
+  }
   // `desk-q gate-report`: the Gate 0 to 1 report (gate-report.mjs). It reads no queue.
-  import('./gate-report.mjs').then((g) => { process.exitCode = g.cli(process.argv.slice(3)); })
-    .catch((e) => { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; });
-} else if (isMain && process.argv[2] === 'cloud-vs-local') {
+  if (cmd === 'gate-report') {
+    try { process.exitCode = (await import('./gate-report.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q gate-report: ${e.message}`); process.exitCode = 1; }
+    return;
+  }
   // `desk-q cloud-vs-local`: cloud and local tickets compared per repo (cloud-compare.mjs). It writes nothing.
-  import('./cloud-compare.mjs').then((c) => { process.exitCode = c.cli(process.argv.slice(3)); })
-    .catch((e) => { console.error(`desk-q cloud-vs-local: ${e.message}`); process.exitCode = 1; });
-} else if (isMain && process.argv[2] === 'whats-new') {
+  if (cmd === 'cloud-vs-local') {
+    try { process.exitCode = (await import('./cloud-compare.mjs')).cli(argv.slice(1)); } catch (e) { console.error(`desk-q cloud-vs-local: ${e.message}`); process.exitCode = 1; }
+    return;
+  }
   // `desk-q whats-new`: What's new as plain text, and its opt-in (whatsNewCommand). It reads no queue.
-  try {
-    const r = whatsNewCommand(process.argv.slice(3));
-    (r.code ? console.error : console.log)(r.text);
-    process.exitCode = r.code;
-  } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
-} else if (isMain && process.argv[2] === 'audit') {
-  try {
-    const r = oneBuild(() => auditCommand(process.argv.slice(2), Date.now()));
-    console.log(r.text);
-    process.exitCode = r.code;
-  } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
-} else if (isMain && process.argv[2] === 'delta') {
+  if (cmd === 'whats-new') {
+    try {
+      const r = whatsNewCommand(argv.slice(1));
+      (r.code ? console.error : console.log)(r.text);
+      process.exitCode = r.code;
+    } catch (e) { console.error(`desk-q whats-new: ${describeCrash(e)}`); process.exitCode = 1; }
+    return;
+  }
+  if (cmd === 'audit') {
+    try {
+      const r = oneBuild(() => auditCommand(argv, Date.now()));
+      console.log(r.text);
+      process.exitCode = r.code;
+    } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
+    return;
+  }
   // `desk-q delta <repo>`: only what changed since this caller's last call (desk-q-delta.mjs); nothing
   // else is printed, so an unchanged queue prints nothing.
-  import('./desk-q-delta.mjs').then((d) => {
-    const r = oneBuild(() => d.deltaCommand(process.argv.slice(2)));
-    if (r.text) console.log(r.text);
-    process.exitCode = r.code;
-  }).catch((e) => { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; });
-} else if (isMain) {
-  const argv = process.argv.slice(2);
+  if (cmd === 'delta') {
+    try {
+      const d = await import('./desk-q-delta.mjs');
+      const r = oneBuild(() => d.deltaCommand(argv));
+      if (r.text) console.log(r.text);
+      process.exitCode = r.code;
+    } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; }
+    return;
+  }
+  let ui = null;
+  // A screen the launcher entered is left before anything is printed, once.
+  let entered = early != null;
+  const handOver = () => { early?.(); early = null; };
+  const leave = () => { handOver(); if (entered) { leaveScreen(); entered = false; } };
   try {
+    if (argv.includes('--profile')) { console.log(await profileCommand(argv)); return; }
     // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
     // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
     if (!argv.includes('--help')) {
@@ -1723,23 +1825,46 @@ if (isMain && process.argv[2] === 'rollback') {
     }
     // A terminal on both ends gets the screen; anything piped, --plain and a change typed in the
     // shell get the plain output.
-    // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
-    const ui = oneBuild(() => {
-      const word = scopeWord(argv);
-      if (!process.stdin.isTTY || !process.stdout.isTTY || ['--plain', '--help', '--json'].some((f) => argv.includes(f))) return null;
+    const word = scopeWord(argv);
+    if (process.stdin.isTTY && process.stdout.isTTY && !['--plain', '--help', '--json'].some((f) => argv.includes(f))) {
       checkFlags(argv);
-      const start = target(loadOrRefuse(Date.now(), word), argv);
-      return start && !isCommand(start) ? interactive({ start, word }) : null;
-    });
+      // The screen holds its slow reads (build-memo.mjs): the commands its view asked last time start
+      // now, and its first build waits a moment for them, so it opens on them rather than half read.
+      const key = viewKey(argv);
+      holdReads();
+      prefetch(savedReads(key));
+      const waitMs = entered ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
+      await Promise.race([readsLanded(), new Promise((res) => { setTimeout(res, waitMs).unref(); })]);
+      // From here the screen reads its own keys and signals.
+      handOver();
+      // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
+      ui = oneBuild(() => {
+        const start = target(loadOrRefuse(Date.now(), word), argv);
+        return start && !isCommand(start) ? interactive({ start, word, holdsReads: true, entered, frameKey: key }) : null;
+      });
+      if (!ui) releaseReads();
+    }
     if (ui) {
       process.on('SIGTERM', () => ui.finish(143));
       process.on('SIGHUP', () => ui.finish(129));
     } else {
+      leave();
       // Plain text says the same first, while this desk-q's release is not the installed one.
       const notes = !['--json', '--help'].some((f) => argv.includes(f));
       const newer = notes ? newerRelease(startedRelease()) : null;
       const wait = notes ? macosWaitLines() : [];
-      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), run(argv)].join('\n'));
+      const out = settles(argv) ? await settledRun(argv) : run(argv);
+      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), out].join('\n'));
     }
-  } catch (e) { console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1); }
+  } catch (e) {
+    if (!ui) leave();
+    console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1);
+  }
 }
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+// Not awaited at the top level: rollback's imports reach back into this module, which must finish loading first.
+if (isMain) main();

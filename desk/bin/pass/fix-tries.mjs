@@ -61,7 +61,7 @@
 //   pr-body {key, pr}                   -> the PR's body, or null unread
 //   sweep-redo {key, pr, branch, head, worktree, command, check}   -> the rebuild's result
 //                                       (sweep-redo.mjs rebuildSweep)
-import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, lateFix, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
 import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
 import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
@@ -595,6 +595,10 @@ function* feedbackCall(t, p, s, waived, reads, settled = []) {
   const ext = externalTry(t, p, { ...s.gate, stateChecks: s.stateChecks, external, clean: s.clean ?? null, resolvedNow: settled });
   for (const { login, r } of seen) yield { type: 'external-seen', key: t.key, pr: n, head: p.head, login, reviewedAtHead: !!r?.reviewed && r.head === p.head, last: r?.last ?? null };
   if (ext !== undefined) return ext;
+  // A P0 or P1 another reviewer posted after desk's clean verdict at the head (fb.late) goes to a fix try
+  // with each finding quoted, which holds the merge until it is done and its new head reviewed.
+  const late = lateFix(t, { pr: n, head: p.head, posts: fb.late });
+  if (late) return late;
   if (fb.review) {
     const rf = yield* findingsFix(t, p, s, fb, reads);
     if (rf) return rf;
