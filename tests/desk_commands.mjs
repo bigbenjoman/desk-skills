@@ -233,6 +233,9 @@ export const COMMANDS = Object.freeze({
   'worker-settings.mjs': { worker: W, triage: W },
   'worker-stop.mjs': { exit: W },
   'worker-tools.mjs': { worker: R, triage: R, none: R },
+  // A module, not a command: it names process's argv only to read the running script (launchRefusal),
+  // and a direct run of it does nothing.
+  'wsl-tools.mjs': { '': R },
 });
 
 // The tickets that add desk-q's missing actions: on a ticket, on a repo or this computer, on a setting.

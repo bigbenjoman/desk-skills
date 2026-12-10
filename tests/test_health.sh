@@ -16,12 +16,15 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-health.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
+# Run directly on WSL, PATH still holds the real automount root's directories: drop them (DS-1520).
+# shellcheck source=lib/automount_path.sh
+. "$S/lib/automount_path.sh"; drop_automount_path "$SRC/desk/bin/wsl-tools.mjs"
 mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
   CLAUDE_CODE_SESSION_ID AUTOPILOT_DRY_RUN AUTOPILOT_RERUN AUTOPILOT_PORT_FLOOR DESK_UPLOAD_APPROVED AUTOPILOT_BATCH_BUDGET_USD \
-  AUTOPILOT_HEALTH_CHECKS DESK_HEALTH_TIMEOUT_MS AUTOPILOT_USER_APPROVED AUTOPILOT_BASE_PUSH_APPROVED DESK_PG_CONTAINER
+  AUTOPILOT_HEALTH_CHECKS DESK_HEALTH_TIMEOUT_MS AUTOPILOT_USER_APPROVED AUTOPILOT_BASE_PUSH_APPROVED DESK_PG_CONTAINER DESK_AUTOPILOT_WORKER
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -654,22 +657,39 @@ mkdir -p "$T/win/c/Program Files/Docker/Docker"
 printf '[boot]\nsystemd=true\n[automount]\nroot = %s/win\n' "$T" > "$T/wsl.conf"
 DD="$T/win/c/Program Files/Docker/Docker/Docker Desktop.exe"
 printf '#!/bin/sh\necho "started $*" >> "%s/calls.desktop"\necho down > "%s/mode.docker"\n' "$T" "$T" > "$DD"; chmod +x "$DD"
+# Windows' process list (tasklist.exe, under the same root) without Docker Desktop in it.
+mkdir -p "$T/win/c/Windows/System32"; TL="$T/win/c/Windows/System32/tasklist.exe"
+printf '#!/bin/sh\necho "INFO: No tasks are running which match the specified criteria."\n' > "$TL"; chmod +x "$TL"
 printf 'services: {}\n' > "$T/repo/compose.yaml"
 EXTRA='| Local services | `search :8108` |' DBROW="postgres container acme-pg" config yes yes
-q add H-43; q set H-43 state=triaged branch=fix/H-43
+# DS-1520 AC1: only the installed release's pass starts a Windows program. This checkout's pass is not
+# it: Docker Desktop is not started, the pass says why, and the machine log records the refusal.
+q add H-47; q set H-47 state=triaged branch=fix/H-47
 mode docker nodaemon
 DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1520 AC1 a pass not run from the installed release does not start Docker Desktop, and says why" '[ "$(calls desktop)" = 0 ] && [ "$(field H-47 state)" = triaged ] && grep -qF "desk did not start Docker Desktop ($DD): desk'"'"'s code here ($B) is not an installed release" <<< "$out"'
+check "DS-1520 AC3 the refusal is in the machine log" 'grep -qF "\"caller\":\"health.mjs startEngine\"" "$T/desk/windows-launches.jsonl" && grep -qF "\"started\":false" "$T/desk/windows-launches.jsonl"'
+q set H-47 state=done
+rm -f "$T/state/health.json" "$T/state/engine-starts.json"
+# The installed release desk's own pass runs from: <DESK_HOME>/releases/r1, which `current` names.
+# A copy of this suite's desk bin (this checkout's scripts and its stub worktree setup and spawn).
+mkdir -p "$T/desk/releases/r1"; cp -R "$SRC/desk/bin" "$SRC/desk/templates" "$T/desk/releases/r1/"; cp -RL "$T/desk/bin/." "$T/desk/releases/r1/bin/"; ln -sfn releases/r1 "$T/desk/current"
+RB="$T/desk/releases/r1/bin"
+pjr(){ stale; json=$(node "$RB/pass.mjs" --json 2>/dev/null); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json"); }
+q add H-43; q set H-43 state=triaged branch=fix/H-43
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
 check "DS-1462 AC1/AC4 Docker Desktop is started through interop, under the moved automount root" '[ "$(calls desktop)" = 1 ]'
 check "DS-1462 AC1 then the §4 Local services, from the main checkout compose file" 'grep -qxF "compose -f $T/repo/compose.yaml up -d --no-recreate --no-deps search" "$T/calls.docker"'
 check "DS-1462 AC1 the remedy works: the ticket spawns that pass" '[ "$(field H-43 state)" = running ] && grep -q "health: all checks pass" <<< "$out"'
 check "DS-1462 AC1 the health line records what desk tried and how it went" 'grep -qF "Desk tried: docker did not answer (Cannot connect to the Docker daemon" <<< "$out" && grep -qF "so desk started Docker Desktop ($DD) in the tray (-Autostart) through Windows interop, and docker answered after " <<< "$out" && grep -qF " check(s); desk started the §4 Local services (search)" <<< "$out"'
 check "DS-1497 AC3 Docker Desktop is started in the tray (-Autostart), no dashboard brought forward" '[ "$(cat "$T/calls.desktop")" = "started -Autostart" ]'
 check "DS-1462 AC1 and health.json keeps it" 'grep -qF "desk started the §4 Local services (search)" "$T/state/health.json"'
+check "DS-1520 AC3 the start is in the machine log: the program, the caller, the reason" 'node -e "const l = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\").trim().split(\"\n\").pop()); process.exit(l.started && l.program === process.argv[2] && l.caller === \"health.mjs startEngine\" && /docker did not answer/.test(l.reason) && l.script === process.argv[3] ? 0 : 1)" "$T/desk/windows-launches.jsonl" "$DD" "$RB/pass.mjs"'
 q set H-43 state=done
 # DS-1497 AC2: Windows' process list (tasklist.exe, under the same root) shows Docker Desktop running:
 # desk does not start it again, waits for its daemon, and says so in what it tried.
 rm -f "$T/state/health.json" "$T/state/engine-starts.json"
-mkdir -p "$T/win/c/Windows/System32"; TL="$T/win/c/Windows/System32/tasklist.exe"
 cat > "$TL" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/calls.tasklist"
@@ -679,7 +699,7 @@ EOF
 chmod +x "$TL"
 q add H-45; q set H-45 state=triaged branch=fix/H-45
 mode docker nodaemon
-DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
 check "DS-1497 AC2 tasklist.exe is asked for Docker Desktop.exe" 'grep -qxF "/FI IMAGENAME eq Docker Desktop.exe /FO CSV /NH" "$T/calls.tasklist"'
 check "DS-1497 AC2 already running: Docker Desktop is not started again, and the ticket spawns once docker answers" '[ "$(calls desktop)" = 1 ] && [ "$(field H-45 state)" = running ]'
 check "DS-1497 AC2 what desk tried says it waited for the daemon instead" 'grep -qF "so Docker Desktop ($DD) was already running (tasklist.exe shows it), so desk did not start it again and waited for its daemon, and docker answered after " <<< "$out"'
@@ -689,10 +709,19 @@ printf '#!/bin/sh\necho "INFO: No tasks are running which match the specified cr
 rm -f "$T/state/health.json"
 q add H-46; q set H-46 state=triaged branch=fix/H-46
 mode docker nodaemon
-DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
 check "DS-1497 AC2 not running: Docker Desktop is started, in the tray" '[ "$(calls desktop)" = 2 ] && [ "$(tail -n 1 "$T/calls.desktop")" = "started -Autostart" ] && [ "$(field H-46 state)" = running ]'
 q set H-46 state=done
-rm -f "$TL" "$T/state/engine-starts.json"
+# DS-1520 AC2: where tasklist.exe cannot tell (not found), Docker Desktop is not started either: desk
+# says so and waits for its daemon.
+rm -f "$TL" "$T/state/health.json" "$T/state/engine-starts.json"
+q add H-48; q set H-48 state=triaged branch=fix/H-48
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
+check "DS-1520 AC2 Windows' process list unreadable: Docker Desktop is not started, desk waits and says so" '[ "$(calls desktop)" = 2 ] && [ "$(field H-48 state)" = triaged ] && grep -qF "desk could not tell from Windows'"'"' process list (tasklist.exe not found or failing) whether Docker Desktop ($DD) runs, so it did not start it and waited for its daemon" <<< "$out"'
+mode docker ok; pj
+q set H-48 state=done
+rm -f "$T/state/engine-starts.json"
 rm -f "$DD" "$T/state/health.json"
 q add H-44; q set H-44 state=triaged branch=fix/H-44
 mode docker nodaemon

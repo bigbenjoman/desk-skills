@@ -132,7 +132,7 @@ import {
   OPT_GREY,
   OPT_ON,
   QUEUE_MJS,
-  R_RUNS,
+  R_ROLE,
   SELECT_BG,
   STATE_SGR,
   SUPPLIER_BILL,
@@ -612,6 +612,8 @@ export function interactive({
   let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
+  // What a role menu says until the account check has answered: it offers no login it has not seen signed in.
+  const CHECKING = 'Checking which subscriptions are signed in…';
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
   // while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
@@ -690,7 +692,7 @@ export function interactive({
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
-      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : '';
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
@@ -931,6 +933,7 @@ export function interactive({
       }
       checkedAt = clock();
       try { checked = new Map(JSON.parse(r.out).logins.map((l) => [checkKey(l.tool, l.configDir), l])); } catch { checked = null; }
+      if (checked && msg === CHECKING) msg = '';
       if (!done && adding && adding.tool !== GO) addChecked();
       if (!done) settleAccounts();
       if (!done && usageTab()) draw();
@@ -1161,34 +1164,36 @@ export function interactive({
       if (!done) draw();
     });
   }
-  // enter on a repo row, or a click on its RUNS ON cell: its subscription dropdown opens under it.
-  function openDrop(x) {
+  // enter, c or r on a repo row, or a click on its CODES ON or REVIEWED BY cell: that role's menu opens under it.
+  function openDrop(x, role = 'coding') {
     if (saving) { msg = 'Still saving the last change.'; return; }
-    drop = { slug: x.repo.slug, at: null };
-    msg = '';
+    drop = { slug: x.repo.slug, role, at: null, pick: null };
+    msg = checked ? '' : CHECKING;
   }
-  // An option picked from the open dropdown (`d`, the screen's): the repo's Subscription row written,
-  // u putting back what it was. The option already ✓ closes the dropdown and writes nothing.
+  // An option picked from the open role menu (`d`, the screen's): the repo's coding or reviews pin written
+  // by subscription number, u putting back what it was. The option already ✓ closes the menu and writes
+  // nothing; "Add a subscription…" starts adding one instead.
   function pickOption(d, i) {
     const o = d.options[i];
     if (!o) return;
     drop = null;
     msg = '';
+    if (o.add) return addKey();
     if (o.current) return;
-    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number. One no row
-    // numbers, one of a kind desk-env sets no coding pin to (a Codex pin written by hand: CODES_ON), or
-    // an email no login here is signed in to, can't be set again, so it can't be undone.
-    const pin = d.pin;
-    const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
-    const unsettable = pin && !CODES_ON.includes(pin.tool);
-    const lost = pin ? pin.n == null || unsettable : d.sub?.source === 'unknown email';
-    const undoes = !lost ? 'u undoes.' : unsettable ? `No undo: desk can't pin coding to ${was} again.` : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
-    const said = o.value === 'default'
-      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
-      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
-    const back = lost ? null : pin ? { args: ['set', d.slug, 'coding', String(pin.n)], run: subscriptionWith, said: `${d.name} is pinned to ${was} again.` } : { args: ['set', d.slug, was], run: subscriptionWith,
-      said: was === 'default' ? `${d.name} follows the default again.` : `${d.name} is pinned to ${was} again.` };
-    saveLogin(['set', d.slug, o.value], said, back, subscriptionWith);
+    const coding = d.role === 'coding';
+    // A number another terminal has since given to another subscription is not written to.
+    if (o.sub && !stillNumbered(o.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${o.label.replace(/^Pin to /, '')} was not chosen. Look again, then choose it.`; return; }
+    // A pin no number names, or desk-env would refuse now, can't be written again, so it can't be undone.
+    const lost = d.pin == null;
+    const undoes = lost ? `No undo: ${d.was ?? 'its old pin'} ${d.why}.` : 'u undoes.';
+    const then = coding ? 'New workers start there from its next pass; its running workers stay where they are.'
+      : 'New reviews start there from its next pass; reviews already running stay where they are.';
+    const who = `${d.name}${coding ? '' : "'s reviewer"}`;
+    const to = o.value === 'default' ? `follows the default${d.def ? `, ${d.def}` : ''}` : `is pinned to ${o.label.replace(/^Pin to /, '')}`;
+    const said = `✓ ${who} ${to}. ${undoes}\n  ${then}`;
+    const back = lost ? null : { args: ['set', d.slug, d.role, d.pin], run: subscriptionWith, check: d.wasSub ? () => stillNumbered(d.wasSub) : null,
+      said: `${who} ${d.pin === 'default' ? 'follows the default again' : `is pinned to ${d.was ?? `#${d.pin}`} again`}.` };
+    saveLogin(['set', d.slug, d.role, o.value], said, back, subscriptionWith);
   }
   // The keys while a dropdown is open: 1-N pick, ↑↓ move, enter saves, esc closes, q quits, and a change
   // of view closes it. -> true when the key was the dropdown's.
@@ -1197,7 +1202,7 @@ export function interactive({
     if (!d) { drop = null; return false; }
     if (/^[1-9]$/.test(str ?? '')) { if (Number(str) <= d.options.length) pickOption(d, Number(str) - 1); return true; }
     // enter before any move keeps the ✓ choice, as picking it does.
-    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at }; },
+    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at, pick: d.options[at]?.value ?? null }; },
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
@@ -1660,7 +1665,7 @@ export function interactive({
       const o = screen.rows[i]?.open;
       if (resolvesHere() && resolvable(screen.rows[i])) resolveKey(screen.rows, o);
       else if (o) go(o);
-      else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + R_RUNS) openDrop(screen.rows[i]);
+      else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + 2 * R_ROLE) openDrop(screen.rows[i], col < DROP_IN + R_ROLE ? 'coding' : 'reviews');
     }
     draw();
   }
@@ -1839,7 +1844,7 @@ export function interactive({
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
-    else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
+    else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') switchKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
