@@ -187,4 +187,6 @@ while it stays broken. Once its evidence is back, the next hourly check clears t
 the time it recovered on the issue or ticket the finding was filed as. A new promise in these pages needs its row,
 unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
 the answer to an epic's plan has none, since that answer is saved like any other in the batch's
-briefings, so it has no row.
+briefings, so it has no row. CI holds every pull request to the registry by those quoted phrases
+(`tests/promises_guard.mjs`): one that adds a promise to these pages or a skill's SKILL.md fails
+until a row's phrase is in it, and one that removes a promise fails until its row goes too.
