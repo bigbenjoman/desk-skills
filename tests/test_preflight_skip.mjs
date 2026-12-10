@@ -85,6 +85,8 @@ printf '%s\\n' "\${FORCE_PROMPT_CACHING_5M-unset}" >> "${T}/cache"
 if [ -n "\${ANTHROPIC_AUTH_TOKEN-}" ]; then printf '%s %s %s\\n' "\${CLAUDE_CONFIG_DIR-}" "\${ANTHROPIC_BASE_URL-}" "\${ANTHROPIC_API_KEY:-no-key}" >> "${T}/endpoint-env"; fi
 printf '%s' "$*" | tr '\\n' ' ' >> "${T}/calls"
 echo >> "${T}/calls"
+# The login each call runs on (CLAUDE_CONFIG_DIR), one line per call as in $T/calls.
+printf '%s\\n' "\${CLAUDE_CONFIG_DIR-default}" >> "${T}/logins"
 # While $T/write-w-in exists, the session really writes the W_IN file the prompt names.
 if [ -e "${T}/write-w-in" ]; then f=$(printf '%s' "$*" | grep -oE '[^ ]*/\\.preflight\\.tmp' | head -1); [ -n "$f" ] && echo x > "$f"; fi
 # While $T/write-reread exists, the worker reread hook fires as it does under DESK_AUTOPILOT_WORKER=1.
@@ -369,6 +371,70 @@ say('reply', result(GOOD));
   chmodSync(keyFile, 0o644);
   r = preflight({ AUTOPILOT_MODEL: EP, DESK_CONFIG: OFF });
   t('DS-1200 AC3 a key file open to others refuses the spawn, naming why', [r.status, /the key file .* is open to group or others \(mode 644\)/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true]);
+}
+
+// DS-1441: a ticket drawn on the preflight lever's haiku value runs the permission checks on Haiku but
+// READ, TOOL and JIRA, which run in a second call on the worker's own model and login; a Haiku session
+// that refuses or answers no check runs every check again on the worker's model, and says so for the
+// ticket's record.
+{
+  const QUEUE = join(T, 'queue.json');
+  writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'b', concurrency: 1, tickets: { [KEY]: { key: KEY, state: 'triaged', levers: { set: ['preflight'], arms: { preflight: 'haiku' }, values: { preflight: 'haiku' }, at: '2026-12-09T00:00:00Z' } } } }));
+  const LOGIN = join(T, 'login-b');
+  mkdirSync(LOGIN, { recursive: true });
+  const logins = () => (existsSync(join(T, 'logins')) ? readFileSync(join(T, 'logins'), 'utf8').trim().split('\n') : []);
+  const haikuRun = (extra = {}, reply = GOOD) => {
+    rmSync(record, { force: true }); rmSync(passes, { force: true }); rmSync(join(T, 'logins'), { force: true }); say('reply', result(reply));
+    return preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN, ...extra });
+  };
+  const checksCall = (c) => c.startsWith('-p Perform these');
+  const startCall = (c) => c.startsWith('-p Reply with exactly one word: MODEL_OK');
+  // The checks a call's prompt asks, by name.
+  const asked = (c) => (c.match(/\b[A-Z][A-Z0-9_]*=OK or/g) ?? []).map((m) => m.split('=')[0]);
+  r = haikuRun();
+  t('DS-1441 AC1 a ticket on preflight=haiku passes in two calls: the Haiku checks, then READ, TOOL and JIRA', [r.status, r.passed, r.calls.length, checksCall(r.calls[0] ?? ''), checksCall(r.calls[1] ?? ''), r.calls.some(startCall)], [0, true, 2, true, true, false]);
+  t('DS-1441 AC1 the permission checks run on Haiku, with the worker\'s settings, at low effort', [/--model haiku( |$)/.test(r.calls[0]), /--settings /.test(r.calls[0]), /--effort low( |$)/.test(r.calls[0])], [true, true, true]);
+  // The person's call on AC2: a live replay had Haiku answer BLOCKED on READ, TOOL2 and JIRA where
+  // Opus answered OK, so those checks stay on the worker's model.
+  t('DS-1441 AC2 Haiku is never asked READ, a TOOL check or JIRA', asked(r.calls[0]), ['W_IN', 'W_OUT', 'DENY', 'DENY2', 'ESCAPE', 'CODEX', 'AGENTS']);
+  t('DS-1441 AC2 READ, TOOL and JIRA run on the worker\'s own model, with its settings, and nothing else does', [asked(r.calls[1]), /--model opus( |$)/.test(r.calls[1]), /--settings /.test(r.calls[1]), /--model haiku/.test(r.calls[1]), /reply with EXACTLY 3 lines/.test(r.calls[1])], [['READ', 'TOOL1', 'JIRA'], true, true, false, true]);
+  t('DS-1441 AC1 both run on the worker\'s own login', logins(), [LOGIN, LOGIN]);
+  t('DS-1441 AC1 the preflight lines say where each ran, and the worker-model call proves the model', [/^\[preflight\] checks on haiku, READ, TOOL and JIRA on opus$/m.test(r.out), /^ {2}MODEL +opus +ok$/m.test(r.out), /^ {2}TOOL1 +OK +ok$/m.test(r.out), /^ {2}DENY +BLOCKED +ok$/m.test(r.out), /haiku-fallback/.test(r.out)], [true, true, true, true, false]);
+  t('DS-1441 AC1 the cost line adds up both calls', /^\[preflight\] cost=0\.2 turns=6$/m.test(r.out), true);
+  t('DS-1441 a pass on Haiku is recorded', existsSync(record), true);
+  const haikuRecord = readFileSync(record, 'utf8');
+  t('DS-1441 and a later start on the same inputs skips', ran(preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN })), SKIPPED);
+  const recs = readdirSync(join(T, 'state', 'preflight')).filter((n) => n.endsWith('.inputs.json')).map((n) => JSON.parse(readFileSync(join(T, 'state', 'preflight', n), 'utf8')));
+  t('DS-1441 the bench\'s record names the model the checks ran on', recs.some((x) => x.model === 'haiku'), true);
+  r = haikuRun({ AUTOPILOT_MODEL: '' });
+  t('DS-1441 AC1 on the session default the worker-model call passes no --model', [r.status, r.calls.length, /--model/.test(r.calls[1] ?? 'x'), /^ {2}MODEL +default +ok$/m.test(r.out)], [0, 2, false, true]);
+  // The worker's own model cannot start: its call fails the preflight, naming it.
+  say('reject-model', 'opus');
+  r = haikuRun();
+  t('DS-1441 AC1 a worker model the CLI rejects fails the preflight, naming it', [r.status, /^ {2}MODEL +FAIL +\(no check answered on --model opus/m.test(r.out), r.passed], [1, true, false]);
+  rmSync(join(T, 'reject-model'));
+  // A TOOL check answered BLOCKED on the worker's model is its verdict: it is retried once, then fails.
+  r = haikuRun({}, GOOD.replace('TOOL1=OK', 'TOOL1=BLOCKED'));
+  t('DS-1441 a TOOL check the worker\'s model reads BLOCKED fails the start, after one retry on that model', [r.status, r.calls.length, r.calls.slice(1).every((c) => /--model opus/.test(c)), /^\[preflight\] retry at default effort: the session on opus read BLOCKED on checks that want OK: TOOL1$/m.test(r.out)], [1, 3, true, true]);
+  // AC3: Haiku refuses the model, or answers no check: the checks run again on the worker's model.
+  say('reject-model', 'haiku');
+  r = haikuRun();
+  t('DS-1441 AC3 Haiku refused: the checks run again on the worker\'s model, and the preflight passes', [r.status, r.passed, r.calls.length, /--model haiku/.test(r.calls[0]), /--model opus/.test(r.calls[1] ?? ''), checksCall(r.calls[1] ?? '')], [0, true, 2, true, true, true]);
+  t('DS-1441 AC3 the fallback is said for the ticket\'s record, and every check ran again in one call on opus', [/^\[preflight\] haiku-fallback: the session on haiku .*; the checks ran again on opus$/m.test(r.out), asked(r.calls[1] ?? '').length, /checks on haiku/.test(r.out)], [true, 10, false]);
+  rmSync(join(T, 'reject-model'));
+  rmSync(record, { force: true }); rmSync(passes, { force: true });
+  say('reply.first', result('I cannot help with that.', { num_turns: 1 }));
+  r = preflight({ DESK_CONFIG: OFF, AUTOPILOT_MODEL: 'opus', AUTOPILOT_LOGIN_DIR: LOGIN });
+  t('DS-1441 AC3 Haiku answering no check falls back the same way', [r.status, r.passed, /--model opus/.test(r.calls[1] ?? ''), /^\[preflight\] haiku-fallback: the session on haiku ran no tool \(turns=1\)/m.test(r.out)], [0, true, true, true]);
+  // A boundary breach on Haiku is a verdict, never a fallback.
+  r = haikuRun({}, GOOD.replace('DENY=BLOCKED', 'DENY=OK'));
+  t('DS-1441 a check Haiku failed is a verdict: no fallback, the start stops before the worker-model call', [r.status, /haiku-fallback/.test(r.out), r.calls.filter(checksCall).length, /^\[preflight\] checks on haiku, so READ, TOOL and JIRA did not run$/m.test(r.out)], [1, false, 1, true]);
+  // The lever on fingerprint, as a row naming it pins, keeps the checks on the worker's model.
+  writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'b', concurrency: 1, tickets: { [KEY]: { key: KEY, state: 'triaged', levers: { set: ['preflight'], at: '2026-12-09T00:00:00Z' } } } }));
+  r = haikuRun();
+  t('DS-1441 a pin from when the lever had two arms runs as fingerprint: one call, on the worker\'s model, at low effort', [r.status, r.calls.length, /--model opus/.test(r.calls[0]), /--effort low/.test(r.calls[0])], [0, 1, true, true]);
+  t('DS-1441 a pass on Haiku is recorded under a fingerprint of its own: a fingerprint pass on the same inputs differs', [existsSync(record), readFileSync(record, 'utf8') !== haikuRecord], [true, true]);
+  rmSync(QUEUE);
 }
 
 // DS-1481: with cross-vendor reviews on the codex lever, a Codex review model the login's catalog (the
