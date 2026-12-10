@@ -1,12 +1,50 @@
 // suite: desk-q reach (every writing desk command has a desk-q action, a recorded exemption or an internal reason)
 // layer: L1
-// covers: desk/bin/desk-commands.mjs desk/bin/desk-q-actions.mjs desk/bin/queue-commands.mjs
+// covers: tests/desk_commands.mjs desk/bin/desk-q-actions.mjs desk/bin/queue-commands.mjs
 // Reads the repo's own files; writes nothing.
-import { dirname, join } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ACTIONS, GROUPS } from '../desk/bin/desk-q-actions.mjs';
-import { COMMANDS, EXEMPT, EXEMPT_TICKETS, INTERNAL, cliScripts, reach } from '../desk/bin/desk-commands.mjs';
 import { QUEUE_COMMANDS } from '../desk/bin/queue-commands.mjs';
+import { COMMANDS, EXEMPT, INTERNAL } from './desk_commands.mjs';
+
+// The tickets that add desk-q's missing actions: on a ticket, on a repo or this computer, on a setting.
+const EXEMPT_TICKETS = ['DS-1501', 'DS-1502', 'DS-1498'];
+
+const keyOf = (script, sub) => (sub ? `${script} ${sub}` : script);
+
+// The commands under `bin`, as paths relative to it: every .mjs that starts with a #! line or reads its
+// command line (names process's argv), every .sh and every file with no extension, in the folders below too.
+const isCommand = (src) => src.startsWith('#!') || src.includes(`process.${'argv'}`);
+function cliScripts(bin) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const f of readdirSync(dir).sort()) {
+      const p = join(dir, f), r = rel ? `${rel}/${f}` : f;
+      if (statSync(p).isDirectory()) walk(p, r);
+      else if (extname(f) === '.mjs' ? isCommand(readFileSync(p, 'utf8')) : ['.sh', ''].includes(extname(f))) out.push(r);
+    }
+  };
+  walk(bin, '');
+  return out;
+}
+
+// How each writing subcommand is reached. -> { unreached, twice, stray, unknownRuns }, each a list of keys:
+// writing subcommands reached no way, or more than one; exemptions or internal reasons naming no writing
+// subcommand; commands an action runs that are no writing subcommand.
+function reach({ commands = COMMANDS, actions = ACTIONS, exempt = EXEMPT, internal = INTERNAL } = {}) {
+  const writes = Object.entries(commands).flatMap(([f, subs]) => Object.entries(subs).filter(([, k]) => k === 'write').map(([s]) => keyOf(f, s)));
+  const known = new Set(writes);
+  const ran = new Set(actions.flatMap((a) => a.runs));
+  const ways = (k) => [ran.has(k), Object.hasOwn(exempt, k), Object.hasOwn(internal, k)].filter(Boolean).length;
+  return {
+    unreached: writes.filter((k) => ways(k) === 0),
+    twice: writes.filter((k) => ways(k) > 1),
+    stray: [...Object.keys(exempt), ...Object.keys(internal)].filter((k) => !known.has(k)),
+    unknownRuns: [...ran].filter((k) => !known.has(k)),
+  };
+}
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -17,14 +55,14 @@ const bin = join(root, 'desk/bin');
 const found = cliScripts(bin);
 t('the command scripts under desk/bin are found', found.length > 150, true);
 t('a script with a #! line and no arguments is a command too', found.includes('move-batch.mjs'), true);
-t('AC1 every command under desk/bin is classified (add it to COMMANDS in desk/bin/desk-commands.mjs)', found.filter((f) => !COMMANDS[f]), []);
+t('AC1 every command under desk/bin is classified (add it to COMMANDS in tests/desk_commands.mjs)', found.filter((f) => !COMMANDS[f]), []);
 t('the registry names only commands that are there', Object.keys(COMMANDS).filter((f) => !found.includes(f)), []);
 
 t('queue.mjs is classified command for command', Object.keys(COMMANDS['queue.mjs']).sort(), Object.keys(QUEUE_COMMANDS).sort());
 
 // AC1, the recurrence check: a writing subcommand with neither a desk-q action nor an exemption fails, named.
 const r = reach();
-t('AC1 every writing subcommand has a desk-q action, an exemption naming its ticket, or an internal reason (desk/bin/desk-commands.mjs)', r.unreached, []);
+t('AC1 every writing subcommand has a desk-q action, an exemption naming its ticket, or an internal reason (tests/desk_commands.mjs)', r.unreached, []);
 t('a writing subcommand is reached one way only', r.twice, []);
 t('every exemption and internal reason names a writing subcommand in the registry', r.stray, []);
 t('every command an action runs is a writing subcommand in the registry', r.unknownRuns, []);

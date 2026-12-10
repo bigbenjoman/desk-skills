@@ -1,17 +1,13 @@
 // Every command under desk/bin, each subcommand marked as reading or writing, and how desk-q reaches each
-// one that writes: an action that runs it (desk-q-actions.mjs ACTIONS[].runs), an exemption naming the
-// ticket that adds its action (EXEMPT), or the reason no person runs it (INTERNAL). tests/test_desk_q_reach.mjs
-// fails a command missing here and a writing subcommand reached none of those ways. Imported without side
-// effects.
+// one that writes: an action that runs it (desk/bin/desk-q-actions.mjs ACTIONS[].runs), an exemption naming
+// the ticket that adds its action (EXEMPT), or the reason no person runs it (INTERNAL). tests/test_desk_q_reach.mjs
+// fails a command missing here and a writing subcommand reached none of those ways. Only that suite reads
+// this list, so it lives beside it rather than under desk/bin. Imported without side effects.
 //
 // A subcommand is the word (or words) on a command line that picks what the script does, '' for a script
 // that does one thing. It writes when it changes what desk or the person relies on: the queue, state,
 // ledgers, config, the machine profile, git, GitHub, Jira, a service. A cache or a scratch file does not count.
 // Keys outside COMMANDS are `<script> <subcommand>`, or the script alone for ''.
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { extname, join } from 'node:path';
-import { ACTIONS } from './desk-q-actions.mjs';
-
 const R = 'read', W = 'write';
 
 export const COMMANDS = Object.freeze({
@@ -236,7 +232,6 @@ export const COMMANDS = Object.freeze({
 });
 
 // The tickets that add desk-q's missing actions: on a ticket, on a repo or this computer, on a setting.
-export const EXEMPT_TICKETS = Object.freeze(['DS-1501', 'DS-1502', 'DS-1498']);
 const ticketAction = (why) => ({ ticket: 'DS-1501', why });
 const hereAction = (why) => ({ ticket: 'DS-1502', why });
 const settingAction = (why) => ({ ticket: 'DS-1498', why });
@@ -496,37 +491,3 @@ export const INTERNAL = Object.freeze({
   'worker-settings.mjs triage': "triage.sh writes a triage run's settings file",
   'worker-stop.mjs exit': "spawn-worker.sh's wrapper records a worker's exit",
 });
-
-const keyOf = (script, sub) => (sub ? `${script} ${sub}` : script);
-
-// The commands under `bin`, as paths relative to it: every .mjs that starts with a #! line or reads its
-// command line (names process's argv), every .sh and every file with no extension, in the folders below too.
-const isCommand = (src) => src.startsWith('#!') || src.includes(`process.${'argv'}`);
-export function cliScripts(bin) {
-  const out = [];
-  const walk = (dir, rel) => {
-    for (const f of readdirSync(dir).sort()) {
-      const p = join(dir, f), r = rel ? `${rel}/${f}` : f;
-      if (statSync(p).isDirectory()) walk(p, r);
-      else if (extname(f) === '.mjs' ? isCommand(readFileSync(p, 'utf8')) : ['.sh', ''].includes(extname(f))) out.push(r);
-    }
-  };
-  walk(bin, '');
-  return out;
-}
-
-// How each writing subcommand is reached. -> { unreached, twice, stray, unknownRuns }, each a list of keys:
-// writing subcommands reached no way, or more than one; exemptions or internal reasons naming no writing
-// subcommand; commands an action runs that are no writing subcommand.
-export function reach({ commands = COMMANDS, actions = ACTIONS, exempt = EXEMPT, internal = INTERNAL } = {}) {
-  const writes = Object.entries(commands).flatMap(([f, subs]) => Object.entries(subs).filter(([, k]) => k === W).map(([s]) => keyOf(f, s)));
-  const known = new Set(writes);
-  const ran = new Set(actions.flatMap((a) => a.runs));
-  const ways = (k) => [ran.has(k), Object.hasOwn(exempt, k), Object.hasOwn(internal, k)].filter(Boolean).length;
-  return {
-    unreached: writes.filter((k) => ways(k) === 0),
-    twice: writes.filter((k) => ways(k) > 1),
-    stray: [...Object.keys(exempt), ...Object.keys(internal)].filter((k) => !known.has(k)),
-    unknownRuns: [...ran].filter((k) => !known.has(k)),
-  };
-}

@@ -1,9 +1,9 @@
 // Every action desk-q takes, with its key, what it acts on and the desk commands it runs. The `?`
 // screen lists them by group, and tests/test_desk_q_reach.mjs holds every writing desk command to one
-// of them, or to a recorded exemption (desk-commands.mjs). Imported without side effects.
+// of them, or to a recorded exemption (tests/desk_commands.mjs). Imported without side effects.
 //
 // An action: { id, group, key, does, runs }. `key` is what the person presses (or types after `:`,
-// or in a shell, as written); `runs` names each writing command it goes through as desk-commands.mjs
+// or in a shell, as written); `runs` names each writing command it goes through as tests/desk_commands.mjs
 // keys it, `<script> <subcommand>`, [] for one that changes only desk-q's own screen.
 
 export const GROUPS = Object.freeze([

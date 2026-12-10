@@ -90,7 +90,10 @@ import {
   repoConfigValue,
   subscriptionsPath,
 } from './desk-env.mjs';
-import { KEY_W, helpLines } from './desk-q-actions.mjs';
+import {
+  KEY_W,
+  helpLines,
+} from './desk-q-actions.mjs';
 import {
   ADD_KINDS,
   BAND,
