@@ -196,8 +196,6 @@ import {
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
-import { localWorkflows } from './workflow-yaml.mjs';
-import { workflowCallers } from './desk-ci.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
@@ -299,6 +297,7 @@ import {
   admits as dependabotAdmits,
   bumpLevel as dependabotLevel,
 } from './dependabot.mjs';
+import { workflowCallers } from './desk-ci.mjs';
 import {
   canonicalUrl,
   savedAt,
@@ -590,6 +589,7 @@ import {
   loadBatches,
   onDisk,
 } from './wait-graph.mjs';
+import { localWorkflows } from './workflow-yaml.mjs';
 import {
   execFileSync,
   spawnSync,
