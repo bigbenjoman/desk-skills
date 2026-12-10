@@ -209,15 +209,18 @@ def under(path, roots):
 
 
 def repo_for_path(cwd, repos, current):
-    """The configured repo a directory belongs to, or None."""
+    """The configured repo a directory belongs to, or None. Where one repo's root holds another's,
+    the deepest root containing it wins, whatever order the slugs sort in."""
     if not cwd:
         return None
     real = os.path.realpath(cwd)
+    best, depth = None, -1
     for r in repos:
         roots = r.roots + ((getattr(r, "_toplevel", None),) if getattr(r, "_toplevel", None) else ())
-        if roots and under(real, roots):
-            return r
-    return None
+        for root in roots:
+            if root and under(real, (root,)) and len(root) > depth:
+                best, depth = r, len(root)
+    return best
 
 
 def scope_for_repo_name(gh_repo, repos):
