@@ -11,6 +11,7 @@
 // The findings come from the last feedback try on the PR, which quotes each thread and the review body
 // whole; else from the stuck reason or the merge note. A review body is quoted, never named by its label.
 import { BODY_LABEL as LABEL, bodyQuote, personFeedbackFix } from './fix-tries.mjs';
+import { ACCEPT_TEXT, HAND_END } from './accept-gaps.mjs';
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 // A GitHub login: letters, digits and single hyphens, at most 39 characters.
@@ -167,11 +168,12 @@ export function feedbackItem(t, { why = '', note = null, repaired, then, me = nu
 }
 
 // What reply and accept post: on a thread, the text; as a PR comment, the finding quoted first.
-export const ACCEPT_TEXT = 'Accepted as built: the person read this finding and is keeping the code as it is. Recorded through desk-needs-you.';
+// ACCEPT_TEXT and HAND_END (accept-gaps.mjs) end what desk posts, which marks it as desk's (undraft.mjs
+// redraftAsk); a reply is the person's own words, read as theirs.
 export const commentBody = (finding, text) => `${findingText(finding).split('\n').map((l) => `> ${l}`).join('\n')}\n\n${text}`;
 export const handBody = (login, pr, findings) => (findings.length
-  ? `@${login}, PR #${pr} waits on you for its review feedback:\n\n${findings.map((x) => `> ${findingText(x)}`).join('\n>\n')}\n\nHanded to you through desk-needs-you: your review settles it.`
-  : `@${login}, PR #${pr} waits on you: a review requested changes, which only a new review clears. Please review it again.\n\nHanded to you through desk-needs-you: your review settles it.`);
+  ? `@${login}, PR #${pr} waits on you for its review feedback:\n\n${findings.map((x) => `> ${findingText(x)}`).join('\n>\n')}\n\n${HAND_END}`
+  : `@${login}, PR #${pr} waits on you: a review requested changes, which only a new review clears. Please review it again.\n\n${HAND_END}`);
 
 // The findings a reply or accept names: `text` opening with `<n>:` (or, for accept, being `<n>`) picks
 // that one. -> { picked: [finding], text } | { error }.
