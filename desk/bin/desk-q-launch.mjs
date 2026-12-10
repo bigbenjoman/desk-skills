@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+// desk-q's command, as bin/desk-q starts it. Opening the screen in a terminal of the size it last had,
+// it enters the screen and draws the frame that view last showed (desk-q-start.mjs) before desk-q's
+// own modules load, which is most of a start; desk-q.mjs then draws the screen over it. Every module
+// loaded after it goes through Node's compile cache, so each start compiles only what changed.
+import { enableCompileCache } from 'node:module';
+import {
+  ENTER_SCREEN,
+  savedFrame,
+  viewKey,
+} from './desk-q-start.mjs';
+
+try { enableCompileCache?.(); } catch { /* compiled each start, as without it */ }
+const argv = process.argv.slice(2);
+// The subcommands and flags that never open the screen.
+const NO_SCREEN = ['rollback', 'gate-report', 'cloud-vs-local', 'whats-new', 'audit', 'delta'];
+let early = false;
+if (process.stdin.isTTY && process.stdout.isTTY && !NO_SCREEN.includes(argv[0]) && !argv.some((a) => ['--plain', '--help', '--json', '--profile'].includes(a))) {
+  const text = savedFrame(viewKey(argv), process.stdout.columns, process.stdout.rows);
+  if (text) { process.stdout.write(ENTER_SCREEN + text); early = true; }
+}
+const { main } = await import('./desk-q.mjs');
+await main(argv, { early });

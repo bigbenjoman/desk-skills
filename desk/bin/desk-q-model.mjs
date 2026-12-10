@@ -76,9 +76,16 @@ import {
   weighedGB,
 } from './borrow.mjs';
 import {
+  askedKeys,
+  holdReads,
+  namedRead,
   newBuild,
   oneBuild,
+  prefetch,
+  readsLanded,
+  releaseReads,
   remember,
+  settle,
 } from './build-memo.mjs';
 import {
   holdOn,
@@ -102,6 +109,7 @@ import {
   loginOf,
   probeLogins,
   readRegistry,
+  readRegistryAsync,
   workLoginDirs,
   workerLoginDir,
 } from './claude-logins.mjs';
@@ -219,6 +227,11 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
+import {
+  saveReads,
+  savedReads,
+  viewKey,
+} from './desk-q-start.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
@@ -1253,8 +1266,9 @@ function rowStage(stateDir, t, last) {
 }
 
 // The session registry (claude-logins.mjs readRegistry), read once a build, as desk-q audit reads it,
-// and its live session ids, null when it cannot be read.
-const registryRead = () => remember(['desk-q registry'], readRegistry);
+// and its live session ids, null when it cannot be read. While reads are held, the last one landed,
+// unread until the first lands (build-memo.mjs heldRead).
+const registryRead = namedRead('desk-q registry', readRegistry, () => readRegistryAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 const liveSessions = () => {
   const g = registryRead();
@@ -6275,6 +6289,33 @@ function scopeWord(argv) {
 // One build: each git, launchctl and ps question it asks runs once (build-memo.mjs).
 export const run = (argv, opts) => oneBuild(() => runView(argv, opts));
 
+// Whether the words name a view that writes nothing, so it may be built again once its reads land:
+// home, a repo, a ticket, the Timeline, By day, and --json's home, repo, ticket and usage.
+export function settles(argv) {
+  if (argv.includes('--help')) return false;
+  const [first, verb, key] = argv.filter((a) => !a.startsWith('--')).map((w) => w.toLowerCase());
+  if (argv.includes('--json')) return ['home', 'repo', 'ticket', 'usage'].includes(first);
+  if (!first) return true;
+  if (['costs', 'levers', 'parks', 'resolve'].includes(first)) return false;
+  if ([...SHIPS, 'days'].includes(first)) return true;
+  return !verb || (verb === 'show' && key != null) || [...SHIPS, 'days'].includes(verb);
+}
+
+// run()'s output with no process started while it builds: the commands the view's last build asked
+// (desk-q-start.mjs) start at once, and the view is built once they land, again for any it asks that
+// had not (build-memo.mjs settle). Only for a view that settles.
+export async function settledRun(argv, opts) {
+  const key = viewKey(argv);
+  holdReads();
+  try {
+    prefetch(savedReads(key));
+    await readsLanded();
+    const out = await settle(() => run(argv, opts));
+    saveReads(key, askedKeys());
+    return out;
+  } finally { releaseReads(); }
+}
+
 // The cost cache's check, as the open screen runs it: Costs, plain or --json, starts a reading when a
 // supplier is due, so a person who never opens the screen still gets one. Never waits, never fails.
 export const costCheck = (costWith, now) => { try { costWith({ now }); } catch { /* the next run tries again */ } };
@@ -6286,7 +6327,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
     + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
-    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
+    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
+    + '       desk-q --profile home | <repo> | <repo> show <KEY> | ships|days [<repo>] | --json home|repo|ticket|usage ...';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);

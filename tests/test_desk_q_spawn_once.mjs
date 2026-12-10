@@ -1,11 +1,30 @@
-// suite: desk-q asks each git, launchctl and ps question once per build of a view
+// suite: desk-q asks each git, launchctl and ps question once per build of a view, and none synchronously while it builds
 // layer: L2
 // desk-q's home view built in this process against four fixture repos under a throwaway HOME,
-// DESK_HOME and DESK_CONFIG_ROOT, with git, ps, vm_stat and launchctl on PATH as fakes that log every
-// call (git and ps then run the real ones). Nothing touches launchd or your real state.
+// DESK_HOME and DESK_CONFIG_ROOT, with git, ps, vm_stat, launchctl and claude on PATH as fakes that log
+// every call (git and ps then run the real ones). Nothing touches launchd or your real state.
+// Every synchronous process start (child_process's spawnSync, execFileSync, execSync) is recorded with
+// the functions that made it, so a build that starts one is named.
+import cp from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { delimiter, dirname, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
+import { PassThrough } from 'node:stream';
 import { scratch } from './scratch.mjs';
+
+// While `guarding`, each synchronous start is kept as { cmd, by }, `by` the desk functions on its stack.
+let guarding = false;
+const syncStarts = [];
+const deskFrames = (stack) => stack.split('\n').slice(2).map((l) => /at (?:async )?(\S+) \(.*\/desk\/bin\/([^/]+:\d+):\d+\)$/.exec(l.trim())).filter(Boolean).map((m) => `${m[1]} (${m[2]})`);
+for (const name of ['spawnSync', 'execFileSync', 'execSync']) {
+  const real = cp[name];
+  cp[name] = function (...a) {
+    if (guarding) syncStarts.push({ cmd: [a[0], ...(Array.isArray(a[1]) ? a[1] : [])].join(' '), by: deskFrames(new Error().stack).slice(0, 3).join(' < ') });
+    return real.apply(this, a);
+  };
+}
+syncBuiltinESMExports();
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); return ok; };
@@ -23,9 +42,16 @@ fake('ps', `exec ${JSON.stringify(real('ps'))} "$@"`);
 fake('vm_stat', `echo 'Mach Virtual Memory Statistics: (page size of 4096 bytes)'; echo 'Pages free: 1000000.'`);
 // `print gui/<uid>/<label>` exits 0 for each label in LOADED, else 1, as an agent launchd has not loaded.
 fake('launchctl', `grep -qxF "\${2##*/}" ${JSON.stringify(LOADED)} 2>/dev/null || exit 1\necho 'state = waiting'`);
+// The session registry, logged with the login folder it was asked in: every fixture ticket's session.
+const SESSIONS = ['ALPHA-1', 'ALPHA-2', 'BETA-1', 'GAMMA-1', 'GAMMA-2', 'DELTA-1'].map((k) => ({ sessionId: `S-${k}`, pid: 1 }));
+writeFileSync(join(BIN, 'claude'), `#!/bin/sh\nprintf '%s\\t%s\\n' claude "\${CLAUDE_CONFIG_DIR:-default} $*" >> ${JSON.stringify(CALLS)}\necho '${JSON.stringify(SESSIONS)}'\n`, { mode: 0o755 });
 
+// Two Claude logins: the default folder and the one CLAUDE_CONFIG_DIR names.
+const LOGIN_B = join(T, 'login-b');
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
-  DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, PATH: `${BIN}${delimiter}${process.env.PATH}` });
+  DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, PATH: `${BIN}${delimiter}${process.env.PATH}`, CLAUDE_CONFIG_DIR: LOGIN_B });
+mkdirSync(join(process.env.HOME, '.claude'), { recursive: true });
+mkdirSync(LOGIN_B, { recursive: true });
 writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 
 // Four repos, every batch handed to the supervisor with a ticket running. alpha (loaded) and gamma
@@ -34,7 +60,7 @@ writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|--
 const label = (name) => `com.desk-skills.supervisor.acme__${name}`;
 const queue = (file, batch, key) => {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, JSON.stringify({ version: 1, batch, supervised: true, concurrency: 2, tickets: { [key]: { key, state: 'running', stage: '4/9' } } }));
+  writeFileSync(file, JSON.stringify({ version: 1, batch, supervised: true, concurrency: 2, tickets: { [key]: { key, state: 'running', stage: '4/9', session_id: `S-${key}` } } }));
 };
 ['alpha', 'beta', 'gamma', 'delta'].forEach((name, i) => {
   const slug = `acme__${name}`;
@@ -96,5 +122,76 @@ t('AC3 the next build asks launchctl again', ['alpha', 'beta', 'gamma', 'delta']
 const offFor = (screen, name) => screen.split('\n').some((l) => l.includes(name) && /supervisor (is )?off|supervisor on/.test(l));
 t('the first build shows gamma\'s supervisor off and alpha\'s not', [offFor(first, 'gamma'), offFor(first, 'alpha')], [true, false]);
 t('AC3 the next build shows alpha\'s supervisor turned off', offFor(second, 'alpha'), true);
+
+// ---- DS-1499: a view built from a shell starts no process synchronously, and within its budget ------
+const Q = await import('../desk/bin/desk-q.mjs');
+const { profileOf, profileLines } = await import('../desk/bin/desk-q-profile.mjs');
+const { savedFrame, savedReads, viewKey } = await import('../desk/bin/desk-q-start.mjs');
+const { holding, readsOut } = await import('../desk/bin/build-memo.mjs');
+// AC2's budget for one view built from a shell; the stubbed commands here cost far less than real ones.
+const BUILD_MS = 1500;
+const registryReads = (cs) => cs.filter((c) => c.startsWith('claude\t')).map((c) => c.split('\t')[1].split(' ')[0]).sort();
+const NOW = Date.now();
+// The machine's free memory, sampled live by each build, is the one figure two builds may differ in.
+const sameBut = (s) => String(s).replace(/[\d.]+ GiB free/g, 'N GiB free').replace(/"avail_gib": [\d.]+/g, '"avail_gib": N');
+// Each view built twice from a shell: the first with nothing saved from a build before, the second
+// starting the commands the first asked before it builds.
+for (const argv of [['--plain', '--all'], ['--json', 'home', '--all'], ['--plain', 'alpha'], ['alpha']]) {
+  const name = argv.join(' ');
+  const sync = run(argv, { now: NOW });
+  for (const pass of ['first', 'second']) {
+    rmSync(CALLS, { force: true });
+    syncStarts.length = 0;
+    guarding = true;
+    const p = await profileOf(() => Q.settledRun(argv, { now: NOW }));
+    guarding = false;
+    t(`AC3 ${name} (${pass} build) started no process synchronously`, syncStarts.map((s) => `${s.cmd} by ${s.by}`), []);
+    t(`AC2 ${name} (${pass} build): the registry read once in each login's folder`, registryReads(calls()), ['default', LOGIN_B].sort());
+    t(`AC2 ${name} (${pass} build): no command ran twice`, repeated(calls()), []);
+    t(`${name} (${pass} build) shows what a build reading each command in turn shows`, sameBut(p.value), sameBut(sync));
+    if (!t(`AC3 ${name} (${pass} build) built within ${BUILD_MS} ms`, p.ms <= BUILD_MS, true)) console.log(profileLines(`slowest functions of ${name}`, p, { top: 8 }).join('\n'));
+  }
+  t(`${name}: the commands its build asked are kept for the next, the registry among them`, savedReads(viewKey(argv)).some((k) => k[0] === 'desk-q registry'), true);
+}
+t('a settled build holds nothing once it ends', holding(), false);
+
+// ---- AC4: --profile names the slowest functions ------------------------------------------------
+const prof = await profileOf(() => Q.settledRun(['--plain', '--all'], { now: NOW }));
+const lines = profileLines('desk-q home', prof);
+t('AC4 the profile says how long the build took', /^desk-q home: \d+ ms, \d+ ms of it waiting on reads$/.test(lines[0]), true);
+t('AC4 and lists functions with their own time and where they are', lines.slice(2).length > 0 && lines.slice(2).every((l) => /^\s*\d+\s+\d+\s+\S+/.test(l)), true);
+t('a view that writes is never built twice', Q.settles(['alpha', 'up', 'ALPHA-1']) || Q.settles(['alpha', 'workers', '2']) || Q.settles(['costs']), false);
+
+// ---- AC1, AC5: the open screen draws from what it holds ----------------------------------------
+const input = new PassThrough();
+Object.assign(input, { isTTY: true, setRawMode() {} });
+const output = { buf: '', columns: 150, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+const shown = () => output.buf.split('\x1b[H').at(-1).replace(ANSI, '');
+const until = async (ok, ms = 3000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise((r) => setTimeout(r, 5)); return ok(); };
+rmSync(CALLS, { force: true });
+syncStarts.length = 0;
+guarding = true;
+const ui = Q.interactive({ input, output, start: { kind: 'overview', all: true }, exit() {}, opener() {}, refreshMs: 600000, probeMs: 600000,
+  probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), holdsReads: true, frameKey: 'home --all' });
+t('AC1 the screen drew at once, from nothing read yet', /desk-q/.test(shown()), true);
+const firstFrames = output.buf.split('\x1b[H').length;
+t('AC1 once the held reads land it draws again with them', await until(() => !readsOut() && registryReads(calls()).length === 2 && output.buf.split('\x1b[H').length > firstFrames), true);
+t('AC1 and shows what landed: beta\'s supervisor loaded, alpha\'s not', [offFor(shown(), 'beta'), offFor(shown(), 'alpha')], [false, true]);
+// Each key that moves between tabs, rows or views, and how long its frame took.
+const keyTimes = [];
+for (const [what, key] of [['Timeline', '2'], ['By day', '3'], ['Queue', '1'], ['a row down', '\x1b[B'], ['into a repo', '\r'], ['back home', '\x1b']]) {
+  const before = output.buf.length;
+  const t0 = performance.now();
+  input.write(key);
+  await until(() => output.buf.length > before, 1000);
+  keyTimes.push([what, Math.round(performance.now() - t0)]);
+}
+t('AC1 each move drew its screen within 150 ms', keyTimes.filter(([, ms]) => ms > 150), []);
+ui.finish(0, () => {});
+guarding = false;
+t('AC1 the open screen started no process synchronously', syncStarts.map((s) => `${s.cmd} by ${s.by}`), []);
+t('AC5 the frame it opened on is kept for the next start in a terminal of that size', [savedFrame('home --all', 150, 40)?.includes('alpha') ?? false, savedFrame('home --all', 100, 40)], [true, null]);
+t('the screen holds nothing once it closes', holding(), false);
 
 process.exit(fails ? 1 : 0);
