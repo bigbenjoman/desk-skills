@@ -23,9 +23,12 @@ export const STUCK_FEEDBACK = /^review feedback still open[^:]*: (.+)$/;
 const CHANGES_ONLY = /^changes requested, which only the reviewer clears/;
 
 // A stuck reason's named findings, split on its `; ` and joined again where a finding's own text holds
-// one: a part that opens no finding (a thread's place, a body's label or quote), or one after a quoted
-// first line not yet closed. A quote inside the line is never escaped, so its count proves nothing.
-const OPENS = /^(?:"|a PR-level thread\b|\S+'s review body\b|the review body\b|\S+ "|\S+:\d+$)/;
+// one: a part that opens no finding, or one after a quoted first line not yet closed. A quote inside the
+// line is never escaped, so its count proves nothing, and a part opens a finding only where it starts
+// as threadLine, bodyItems or bodyQuote writes one: `path:line "…"`, `path:line`, a path holding a `/` or
+// `.` before its quote (a file-level thread), a PR-level thread, a body's label, or a body's quote. A
+// word before a quote (`call "bar"`) is the line's own text, not a place.
+const OPENS = /^(?:"|a PR-level thread(?: "|$)|\S+'s review body\b|the review body\b|[^\s"]+:\d+(?: "|$)|[^\s":]*[./][^\s"]* ")/;
 const OPEN_QUOTE = (s) => /^(?:"|a PR-level thread "|[^\s"]+ ")/.test(s) && !s.endsWith('"');
 export function reasonParts(named) {
   const out = [];
@@ -104,6 +107,15 @@ export function handTarget(findings, { reviewer = null, me = null, codeReviewer 
   return p && !not.has(p.toLowerCase()) ? { login: p, from: 'people' } : null;
 }
 
+// The login whose review requested changes, the latest such review on the PR (`reviews()`, GitHub's
+// reviews), else `reviewer`; never `me`. null for none.
+export function changesBy({ reviewer = null, me = null, reviews = null } = {}) {
+  const not = (l) => !isLogin(l) || (me && l.toLowerCase() === String(me).toLowerCase());
+  const last = (reviews?.() ?? []).filter((v) => v?.state === 'CHANGES_REQUESTED').at(-1)?.author?.login;
+  if (last && !not(last)) return last;
+  return reviewer && !not(reviewer) ? reviewer : null;
+}
+
 // The options for open feedback on PR `pr`, recommended one first: [name, why, note] as itemOf's are.
 // `hand` from handTarget. A body that only waits on another person's review, or changes requested with
 // nothing left to fix, recommends handing it to them; findings in the code recommend fix.
@@ -116,7 +128,7 @@ export function feedbackActions({ pr, findings, changes, hand }) {
   const pick = findings.length > 1 ? ', naming the finding by its number first (reply "2: <text>")' : '';
   const reply = findings.length ? [['reply', null, `reply "<text>" posts your reply on the finding's thread and resolves it${pick}; a finding in a review body has no thread, so it goes in a PR comment quoting the finding`]] : [];
   const accept = findings.length ? [['accept', null, `posts "accepted as built" on ${findings.length === 1 ? "the finding's thread" : "each finding's thread (accept \"<n>\" takes one)"} and resolves it, or a PR comment quoting a finding with no thread`]] : [];
-  const handWhy = hand && `${changes ? 'only a reviewer clears a review that requested changes' : hand.from === 'review' ? `the review waits on @${hand.login}, which no code change settles` : `@${hand.login} is the code reviewer`}: hand posts a PR comment asking @${hand.login} for what is needed and requests their review on GitHub, and the PR stays here until their review clears it`;
+  const handWhy = hand && `${changes ? (hand.from === 'changes' ? `@${hand.login} requested changes, which only their own review clears` : 'only a reviewer clears a review that requested changes') :hand.from === 'review' ? `the review waits on @${hand.login}, which no code change settles` : `@${hand.login} is the code reviewer`}: hand posts a PR comment asking @${hand.login} for what is needed and requests their review on GitHub, and the PR stays here until their review clears it`;
   const handOpt = hand ? [[`hand ${hand.login}`, ...(waits ? [handWhy] : [null, handWhy.replace(/^[^:]+: /, '')])]] : [];
   return waits ? [...handOpt, ...fix, ...reply, ...accept] : [...fix, ...reply, ...accept, ...handOpt];
 }
@@ -139,7 +151,10 @@ export function feedbackItem(t, { why = '', note = null, repaired, then, me = nu
     return body ? { ...x, label: false, text: `${x.login ? `${x.login}'s` : 'the'} review body: ${one(body)}` } : x;
   };
   const findings = read.findings.map((x) => (x.label && reviews ? bodyOf(x) : x));
-  const hand = handTarget(findings, { reviewer: read.reviewer, me, codeReviewer });
+  // Changes requested are cleared only by the review of whoever requested them, so the step is handed to
+  // them, read from the PR's reviews (else the reviewer the try read), before §4 People's code reviewer.
+  const changer = read.changes ? changesBy({ reviewer: read.reviewer, me, reviews: reviews ? () => (got ??= reviews() ?? []) : null }) : null;
+  const hand = changer ? { login: changer, from: 'changes' } : handTarget(findings, { reviewer: read.reviewer, me, codeReviewer });
   const actions = feedbackActions({ pr, findings, changes: read.changes, hand });
   const what = read.changes ? 'a review requested changes, which only its reviewer clears, by reviewing it again'
     : read.source === 'note' || !findings.length ? (stuckOn ? why.replace(/^[^:]*: /, '') : note) : findingsLine(findings);
@@ -154,7 +169,9 @@ export function feedbackItem(t, { why = '', note = null, repaired, then, me = nu
 // What reply and accept post: on a thread, the text; as a PR comment, the finding quoted first.
 export const ACCEPT_TEXT = 'Accepted as built: the person read this finding and is keeping the code as it is. Recorded through desk-needs-you.';
 export const commentBody = (finding, text) => `${findingText(finding).split('\n').map((l) => `> ${l}`).join('\n')}\n\n${text}`;
-export const handBody = (login, pr, findings) => `@${login}, PR #${pr} waits on you for its review feedback:\n\n${findings.map((x) => `> ${findingText(x)}`).join('\n>\n')}\n\nHanded to you through desk-needs-you: your review settles it.`;
+export const handBody = (login, pr, findings) => (findings.length
+  ? `@${login}, PR #${pr} waits on you for its review feedback:\n\n${findings.map((x) => `> ${findingText(x)}`).join('\n>\n')}\n\nHanded to you through desk-needs-you: your review settles it.`
+  : `@${login}, PR #${pr} waits on you: a review requested changes, which only a new review clears. Please review it again.\n\nHanded to you through desk-needs-you: your review settles it.`);
 
 // The findings a reply or accept names: `text` opening with `<n>:` (or, for accept, being `<n>`) picks
 // that one. -> { picked: [finding], text } | { error }.
