@@ -942,6 +942,10 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC1 a subset trial draws config or sonnet only, and both', drew, ['config', 'sonnet']);
   t('AC1 its trial id names the arms it draws', [...new Set(sub.map((r) => r.pin.trial_ids[FM]))], ['fm-sub/finder-model/initial=sonnet']);
   t('AC1 the pin runs on the value drawn', sub.every((r) => r.pin.values[FM] === r.pin.arms[FM]), true);
+  const { trialId, trialIdArms } = await import('../desk/bin/levers-auto.mjs');
+  t('AC4 a trial id gives back the arms it names, an endpoint model\'s slash and all, or null for none',
+    [trialIdArms(trialId('a__b', 'worker-model', { id: 'e1' }, ['opencode-go/kimi-k3.1-pro'])), trialIdArms(trialId('a__b', FM, { id: 'e1' }, ['sonnet', 'haiku'])), trialIdArms(trialId('a__b', FM, { id: 'e1' }))],
+    [['opencode-go/kimi-k3.1-pro'], ['sonnet', 'haiku'], null]);
   // AC2: naming every value draws as today.
   const all = admitArms('fm-all', 200, { [FM]: ['sonnet', 'haiku'] });
   t('AC2 trial:finder-model=sonnet,haiku draws as today, under the trial id it always had', [[...new Set(all.map((r) => r.pin.arms[FM]))].sort(), [...new Set(all.map((r) => r.pin.trial_ids[FM]))]], [['config', 'haiku', 'sonnet'], ['fm-all/finder-model/initial']]);

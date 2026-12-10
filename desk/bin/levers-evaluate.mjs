@@ -526,10 +526,16 @@ function rowFps(r, lever, map = null) {
 export const CLOUD_USAGE_MISSING = 'cloud usage missing';
 export const cloudUsageMissing = (r) => r.location === 'cloud' && r.tokens?.input == null;
 
+// A ticket that ran in the cloud, on a lever needing local workers (its worker-location precondition):
+// the arm its pin drew never reached it, so it is weighed under none.
+export const RAN_IN_CLOUD = 'ran in the cloud';
+const needsLocal = (l) => !!l?.preconditions?.some((p) => p.id === 'worker-location' && p.want === 'local');
+
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
-export function excludedWhy(r, lever, fp, map = null) {
+export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
   if (r.pin_mismatch) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
+  if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
   if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
   if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
@@ -552,7 +558,7 @@ export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY, map = n
     id = [...drew].sort((a, b) => Date.parse(a.admitted_at) - Date.parse(b.admitted_at)).at(-1)?.pin?.trial_ids?.[lever] ?? null;
   } else id = trialId(slug, lever, s, s.state === 'trial' ? named : null);
   return drew.filter((r) => r.pin?.trial_ids?.[lever] === id && outcomeIn(r))
-    .map((r) => ({ ...r, slug: r.slug ?? slug, on: r.pin.arms[lever] !== off, ...(valued ? { arm: r.pin.arms[lever] } : {}), excluded: excludedWhy(r, lever, fp, map) }));
+    .map((r) => ({ ...r, slug: r.slug ?? slug, on: r.pin.arms[lever] !== off, ...(valued ? { arm: r.pin.arms[lever] } : {}), excluded: excludedWhy(r, lever, fp, map, registry) }));
 }
 // A valued lever's rows on `value` against its `baseline`, `on` marking the value's.
 const valueRows = (rows, value, baseline) => rows.filter((r) => r.arm === value || r.arm === baseline).map((r) => ({ ...r, on: r.arm === value }));
@@ -837,7 +843,7 @@ const shortName = (state, p) => {
   return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : basename(p);
 };
 const excludedCounts = (rows) => {
-  const out = { pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, cost_incomplete: 0, fp_reset: 0 };
+  const out = { pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, [RAN_IN_CLOUD]: 0, cost_incomplete: 0, fp_reset: 0 };
   for (const r of rows) if (r.excluded) out[r.excluded] += 1;
   return out;
 };

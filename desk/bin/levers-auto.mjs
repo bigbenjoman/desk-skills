@@ -190,7 +190,7 @@ function blockedArm(lever, members, random, arms = ON_OFF, n = BLOCK_SIZE) {
 // of arms its row names (`arms`, lever-registry.mjs trialArms), so no evaluation mixes two arm sets.
 export const trialId = (slug, lever, s, arms = null) => `${slug}/${lever}/${s.id ?? 'initial'}${arms?.length ? `=${arms.join(',')}` : ''}`;
 // The arms a trial id names (trialId's `arms`), or null for one drawn on every value.
-export const trialIdArms = (id) => { const m = /=([^/=]+)$/.exec(typeof id === 'string' ? id : ''); return m ? m[1].split(',') : null; };
+export const trialIdArms = (id) => { const m = /^[^/]*\/[^/]*\/[^/=]*=(.+)$/.exec(typeof id === 'string' ? id : ''); return m ? m[1].split(',') : null; };
 // Whether trial id `id` is one drawn in the lever's state `s` in the repo, whatever arms its row named:
 // a trip, a hold for harm or an audit reads the lever's state, not its arm set.
 export const inTrialRun = (id, slug, lever, s) => { const base = trialId(slug, lever, s); return id === base || (typeof id === 'string' && id.startsWith(`${base}=`)); };
