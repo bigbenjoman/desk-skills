@@ -171,8 +171,9 @@ and its restore of queue.json, the base sync and the baseline checks, an epic's 
 batch's archive, the requeue after a worker's workflow run, check builds, live reads, image uploads
 and their retry, capture tries, undrafting, the merge driver holding a PR for review feedback, the
 WSL reclaim and desk-skills' scheduled workflows and main's record job.
-Each row names the line that promises it, the evidence it leaves
-(a file, a log line or a workflow run) and how often that evidence must
+Each row cites the doc that promises it with a phrase quoted from the promising line, never a line
+number, so an edit above it leaves the citation good; a pull request changing a cited doc runs the
+registry's suite. Each row also names the evidence it leaves (a file, a log line or a workflow run) and how often that evidence must
 appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
 upload once a worker captured screenshots) also names that call, and is owed only once it has
 happened. `desk-env promises` prints, for this

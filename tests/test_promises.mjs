@@ -1,13 +1,14 @@
 // suite: promises: the registry of flows desk promises happen on their own, and the checker that reads their evidence
 // layer: L1
-// covers: desk/bin/promises.mjs
+// covers: desk/bin/promises.mjs docs/guide/*.md skills/*/SKILL.md skills/*/references/*.md
 // The registry's rows are well formed; check() reads each evidence kind from scratch files and a fake
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs.
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, spanWords } from '../desk/bin/promises.mjs';
+import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, sourceLine, sourceParts, spanWords } from '../desk/bin/promises.mjs';
+import { buildMap } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -17,10 +18,28 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 t('AC1 the registry lists flows', FLOWS.length >= 15, true);
 t('AC1 every row is well formed', FLOWS.flatMap(rowErrors), []);
 t('AC1 ids are unique', FLOWS.length, new Set(FLOWS.map((f) => f.id)).size);
-t('AC1 every source is a guide page or a skill\'s file, with its line', FLOWS.filter((f) => !/^(docs\/guide\/[\w-]+\.md|skills\/[\w-]+\/(SKILL|references\/[\w-]+)\.md):\d+$/.test(f.source)).map((f) => f.id), []);
+t('AC1 every source is a guide page or a skill\'s file, with a quoted phrase and no line number', FLOWS.filter((f) => !/^(docs\/guide\/[\w-]+\.md|skills\/[\w-]+\/(SKILL|references\/[\w-]+)\.md)$/.test(sourceParts(f.source)?.doc ?? '')).map((f) => f.id), []);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const sourceLine = (s) => { const [file, n] = s.split(':'); return readFileSync(join(root, file), 'utf8').split('\n')[Number(n) - 1] ?? null; };
-t('AC1 every source line is in its file', FLOWS.filter((f) => !sourceLine(f.source)?.trim()).map((f) => f.id), []);
+const readDoc = (doc) => { try { return readFileSync(join(root, doc), 'utf8'); } catch { return null; } };
+t('AC1 every source phrase is found in its doc', FLOWS.filter((f) => sourceLine(f.source, readDoc) == null).map((f) => f.id), []);
+t('AC1 a citation names its doc and phrase', sourceParts('docs/guide/autopilot.md "every 3 minutes"'), { doc: 'docs/guide/autopilot.md', phrase: 'every 3 minutes' });
+t('AC1 a line-number citation is malformed', [sourceParts('docs/guide/autopilot.md:82'), rowErrors({ id: 'x', what: 'x', source: 'docs/guide/autopilot.md:82', window: '1h', evidence: { kind: 'file', path: 'p' } })],
+  [null, ['x: source "docs/guide/autopilot.md:82" is not <doc>.md "<quoted phrase>"']]);
+// AC2: a PR changing a doc a row cites runs this suite (tests/scope_sections.mjs, which plans CI's shards).
+const cited = [...new Set(FLOWS.map((f) => sourceParts(f.source)?.doc).filter(Boolean))];
+const claims = buildMap([...cited, 'desk/bin/promises.mjs', 'tests/test_promises.mjs'], (p) => readDoc(p) ?? '').claims;
+t('AC2 every doc a row cites is claimed by this suite', cited.filter((d) => ![...(claims.get(d) ?? [])].some((s) => s.endsWith('test_promises.mjs'))), []);
+// AC3: the recurrence check: lines added above a cited phrase leave its citation good.
+const doc = 'docs/guide/x.md', cite = `${doc} "runs a pass every 3 minutes"`;
+let text = '# X\n\nThe supervisor runs a pass every 3 minutes.\nIt appends each report.\n';
+const readX = (d) => (d === doc ? text : null);
+t('AC3 a citation resolves to the line holding its phrase', sourceLine(cite, readX), 3);
+text = '# X\n\nA new paragraph,\nfour lines long,\n\nadded above.\n' + text.slice(5);
+const line = sourceLine(cite, readX);
+t('AC3 after lines are added above, the citation still resolves to the phrase\'s line', [line, text.split('\n')[line - 1]], [7, 'The supervisor runs a pass every 3 minutes.']);
+t('AC3 the old line number now names other text', text.split('\n')[2].includes('runs a pass every 3 minutes'), false);
+text = text.replace('runs a pass every 3 minutes', 'runs a pass now and then');
+t('AC3 a phrase edited out of its doc no longer resolves', [sourceLine(cite, readX), sourceLine(cite, () => null), sourceLine('nope', readX)], [null, null, null]);
 t('AC1 the registry covers a timer, a pass step, a graduation, an alert, a reclaim and an install',
   ['supervisor-tick', 'supervisor-pass', 'graduation', 'notification', 'vmmem-reclaim', 'auto-release'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
 t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { kind: 'tweet' } }), [
@@ -32,7 +51,7 @@ t('a JSON line gives its at', lineTime('{"at":"2026-12-09T10:00:00.000Z","x":1}'
 t('a text line gives the time it starts with', [lineTime('[2026-12-09T10:00:00Z] tick: 2 batches'), lineTime('== 2026-12-09T10:00:00Z pass: exit 0')], [Date.parse('2026-12-09T10:00:00Z'), Date.parse('2026-12-09T10:00:00Z')]);
 t('a time quoted inside a line is not the line\'s', lineTime('health: github answered with a server error since 2026-12-01T00:00:00Z'), null);
 t('a line with no time gives null', lineTime('tick done'), null);
-t('a bad when last is named', rowErrors({ id: 'x', what: 'x', source: 's', window: '1h', evidence: { kind: 'file', path: 'p' }, when: { last: [['p', 'f']] } }), ['x: when last ["p","f"] is not [path, field, value]']);
+t('a bad when last is named', rowErrors({ id: 'x', what: 'x', source: 'docs/guide/x.md "x"', window: '1h', evidence: { kind: 'file', path: 'p' }, when: { last: [['p', 'f']] } }), ['x: when last ["p","f"] is not [path, field, value]']);
 
 // AC2 / AC3: check() over scratch evidence.
 const S = scratch('promises-');
@@ -50,7 +69,7 @@ writeFileSync(join(dirs.state, 'supervisor.json'), '{"idle":null,"driver":{"pid"
 writeFileSync(join(dirs.state, 'idle.json'), '{"idle":"fingerprint"}\n');
 writeFileSync(join(dirs.state, 'passes.jsonl'), '{"eligible":0}\n{"eligible":3}\n');
 
-const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md', window, evidence, ...extra });
+const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md "every 3 minutes"', window, evidence, ...extra });
 const flows = [
   row('fresh-file', { kind: 'file', path: '<state>/beat.json' }),
   row('stale-file', { kind: 'file', path: '<state>/old.json' }, '1d'),
@@ -123,7 +142,7 @@ const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
 t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
 t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
 t('the finding reads as a finding', Object.keys(found[0]).sort(), ['at', 'evidence', 'fix', 'id', 'source', 'ticket', 'what']);
-t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md), but its evidence last appeared 9d ago, outside its 1d window');
+t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md \"every 3 minutes\"), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
 // AC1 (fix try 1): every flow the guide and the skill promise has its row, including the ten the review named.
@@ -166,7 +185,7 @@ levers.add('ledger');
 t('and is checked once it is on', check([tflows[7]], tctx)[0].state, 'ok');
 t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
 t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
-  'desk promises "t-late" (docs/guide/autopilot.md), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
+  'desk promises "t-late" (docs/guide/autopilot.md \"every 3 minutes\"), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
 
 // AC1 (fix try 2): the eight more flows the review found in the guide and the skill have rows.
 t('AC1 the install reload, old-code driver, rerun, epic close-out, handoff spawn, loop re-arm, record job and release trip flows have rows',
