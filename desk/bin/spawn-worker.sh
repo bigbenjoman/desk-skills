@@ -229,8 +229,10 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 [ "$ENV_RC" -ne 3 ] || { echo "FAIL: an env file in $WT may still hold a key — refusing to spawn $TICKET" >&2; exit 1; }
 # A repo that codes on a Codex subscription (AUTOPILOT_CODEX_HOME, that login's folder, from pass.mjs):
 # a fresh ticket's worker is codex exec in its sandbox on that login (codex-worker.mjs), and so is its
-# preflight. Work that commits and pushes (a task, a resume, a later stage) runs on Claude: pass.mjs
-# sends it there, and a stray folder is dropped here for it. Its model and effort are Codex's own.
+# preflight. So is a review fix-up on a Codex-built PR (AUTOPILOT_CODEX_FIX, that PR's number, beside
+# its AUTOPILOT_TASK): the supervisor publishes its patch to that PR. Other work that commits and pushes
+# (a task, a resume, a later stage) runs on Claude: pass.mjs sends it there, and a stray folder is
+# dropped here for it. Its model and effort are Codex's own.
 # AUTOPILOT_CODEX_SUB is that subscription's stable name, for the attempt's start record, and
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
@@ -252,7 +254,9 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_C
     exit 1
   fi
 fi
-if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ]; then
+CODEX_FIX=""
+case "${AUTOPILOT_CODEX_FIX:-}" in ''|*[!0-9]*) ;; *) [ -z "${AUTOPILOT_TASK:-}" ] || CODEX_FIX="$AUTOPILOT_CODEX_FIX" ;; esac
+if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ] && { [ -z "${AUTOPILOT_TASK:-}" ] || [ -n "$CODEX_FIX" ]; }; then
   command -v codex >/dev/null 2>&1 || { echo "FAIL: codex CLI not on PATH, and $TICKET codes on a Codex subscription — refusing to spawn" >&2; exit 1; }
   CODEX_HOME_DIR="$AUTOPILOT_CODEX_HOME"
   CODEX_SUB="${AUTOPILOT_CODEX_SUB:-}"
@@ -264,7 +268,7 @@ if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RE
   fi
   read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
 fi
-unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB
+unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB AUTOPILOT_CODEX_FIX
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""
@@ -931,7 +935,7 @@ exit "$rc"'
 # A Codex coding worker: codex-worker.mjs run, detached the same way, its output appended to the log.
 if [ -n "$CODEX_HOME_DIR" ]; then
   desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --session-id "$SID" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
-    ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
+    ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} ${CODEX_FIX:+--fix-pr "$CODEX_FIX"} \
     >> "$LOG" 2>&1 < /dev/null &
   disown $! 2>/dev/null || true
   printf '[spawn] ticket=%s pid=? port=%s model=%s session=%s runner=codex%s\n' "$TICKET" "$PORT" "$MODEL" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"

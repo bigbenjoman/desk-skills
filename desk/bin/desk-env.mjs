@@ -3197,11 +3197,11 @@ export function migratedSubs(L, subs, path = subscriptionsPath(), root = deskCon
   return readSubs(L, path);
 }
 // The repos pinned to login `l`: for coding, by their pin (their Subscription row before the Repos
-// table); for reviews, by the Repos table.   -> [slug]
+// table) or the Repos table, whichever tool codes; for reviews, by the Repos table.   -> [slug]
 export function pinnedRepos(L, subs, l) {
   const coding = l.tool === 'claude' ? repoSubscriptions(L, subs).filter((s) => s.source === 'row' && s.login?.dir === l.dir).map((s) => s.slug) : [];
-  const reviews = (subs.repos ?? []).filter((r) => { const t = L.pinTarget(subs, r.reviews); return t?.tool === l.tool && t.dir === l.dir; }).map((r) => r.slug);
-  return [...new Set([...coding, ...reviews])].sort();
+  const tabled = (subs.repos ?? []).filter((r) => [r.coding, r.reviews].some((p) => { const t = L.pinTarget(subs, p); return t?.tool === l.tool && t.dir === l.dir; })).map((r) => r.slug);
+  return [...new Set([...coding, ...tabled])].sort();
 }
 // A configured repo by its slug, or by its name alone (studia-web for acme__studia-web) where one has it.
 export function repoNamed(name, cmd, root = deskConfigRoot()) {

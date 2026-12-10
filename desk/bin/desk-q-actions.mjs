@@ -24,10 +24,10 @@ export const ACTIONS = Object.freeze([
   // A repo
   { id: 'workers', group: 'repo', key: '+ −', does: "one more or one fewer worker for the batch, on its Queue (:<repo> workers <n> sets a number)", runs: ['queue.mjs set-batch'] },
   { id: 'supervisor', group: 'repo', key: 's', does: "turn the selected repo's supervisor on or off, on Home (:<repo> supervisor on|off)", runs: ['supervisor.mjs install', 'supervisor.mjs uninstall'] },
-  { id: 'repo-subscription', group: 'repo', key: 'enter', does: 'on a repo row on Usage, choose the subscription it runs on; u undoes', runs: ['desk-env-cli.mjs subscription set'] },
+  { id: 'repo-subscription', group: 'repo', key: 'enter c r', does: 'on a repo row on Usage, choose the subscription it codes on (enter or c) or its reviewer (r); u undoes', runs: ['desk-env-cli.mjs subscription set'] },
   // This computer
   { id: 'usage', group: 'computer', key: '6', does: "open Usage, which checks this computer's logins: an old subscriptions file is migrated, and each signed-in folder is listed, unused", runs: ['desk-env-cli.mjs logins migrate', 'desk-env-cli.mjs logins pin'] },
-  { id: 'use-for', group: 'computer', key: 'c r', does: 'on Usage, make the selected subscription the coding or the reviews default; u undoes', runs: ['desk-env-cli.mjs subscription default', 'desk-env-cli.mjs logins default', 'desk-env-cli.mjs logins set'] },
+  { id: 'use-for', group: 'computer', key: 'c r', does: 'on a subscription row on Usage, make it the coding or the reviews default; u undoes', runs: ['desk-env-cli.mjs subscription default', 'desk-env-cli.mjs logins default', 'desk-env-cli.mjs logins set'] },
   { id: 'model', group: 'computer', key: 'm', does: 'on Usage, choose the model an OpenCode Go subscription codes with', runs: ['desk-env-cli.mjs subscription model'] },
   { id: 'add', group: 'computer', key: 'a', does: 'on Usage, add a Claude, Codex or OpenCode Go subscription', runs: ['desk-env-cli.mjs subscription add', 'desk-env-cli.mjs logins set', 'desk-env-cli.mjs logins pin', 'desk-env-cli.mjs logins remove'] },
   { id: 'remove', group: 'computer', key: 'x', does: "on Usage, remove the selected subscription from this computer's list, after you confirm", runs: ['desk-env-cli.mjs logins remove', 'desk-env-cli.mjs subscription remove'] },

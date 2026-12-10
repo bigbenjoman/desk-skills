@@ -209,6 +209,13 @@ function currentPark(stateDir, key, question) {
   return { file, rec: file && String(file.question ?? '').trim() === String(question ?? '').trim() ? file : null };
 }
 
+// The patch a Codex worker parked on for the supervisor to publish (codex-worker.mjs `codex_patch`), or
+// null: only from a park file on the question parked on.
+export const codexPatchOf = (stateDir, key, question) => {
+  const p = currentPark(stateDir, key, question).rec?.codex_patch;
+  return p && typeof p === 'object' && typeof p.worktree === 'string' ? p : null;
+};
+
 // The question a worker parked on and nobody has answered yet, or null: its park file's `question`
 // while no answer file sits beside it. A half-written park file is not an error.
 export function openQuestion(stateDir, t) {

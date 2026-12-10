@@ -76,7 +76,7 @@
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
-import { codexAttemptOf, resumeRefusedLine } from '../codex-attempt.mjs';
+import { codexAttemptOf, codexFixUp, resumeRefusedLine } from '../codex-attempt.mjs';
 import { isBaseRedRepair } from '../queue-states.mjs';
 import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount, archiveRunsHere, ARCHIVE_WAIT_LOCAL_MS } from './shared.mjs';
 
@@ -244,8 +244,9 @@ export function* decideSpawn(s) {
   // one too; a resumed one has its own, so it still goes ahead.
   // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
   // Fable escalation try runs on its own fixed Claude model, so on a Go or Codex repo it starts on Claude.
+  // A review fix-up on a Codex-built PR (codexFixUp) is a Codex worker's, published by the supervisor.
   const fixing = !!(t.fix && !t.fix.finished);
-  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, fable: fixing && t.fix.escalate === 'fable' };
+  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, fable: fixing && t.fix.escalate === 'fable', codexFix: !s.handoff && codexFixUp(t) };
   if (!s.resume && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
