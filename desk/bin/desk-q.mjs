@@ -127,6 +127,7 @@ import {
   OPT_GOOD,
   OPT_GREY,
   OPT_ON,
+  QUEUE_MJS,
   R_RUNS,
   SELECT_BG,
   STATE_SGR,
@@ -188,6 +189,7 @@ import {
   prToOpen,
   printable,
   probesDue,
+  queueEnv,
   readHidden,
   recordArgs,
   recordSaid,
@@ -227,13 +229,12 @@ import {
 } from './desk-q-model.mjs';
 import {
   INTAKE_MJS,
-  QUEUE_SCRIPT,
   TICKET_ACTS,
   TICKET_FIELDS,
   admitArgs,
+  admitEnv,
   fieldBack,
   moveTargetsOf,
-  queueEnv,
   readBack,
   resumeArgs,
   setPair,
@@ -377,8 +378,9 @@ const deskEnvRun = (args, done) => nodeRun(DESK_ENV_MJS, args, done);
 const needsYouRun = (args, done) => nodeRun(NEEDS_YOU_MJS, args, done, needsYouEnv());
 // queue.mjs on batch `r` in the background, in `at`, the repo's checkout (checkoutOf), so a ticket action
 // never holds the screen.
-const queueRunBg = (r, args, at, done) => nodeRun(QUEUE_SCRIPT, args, done, queueEnv(r, at), at.cwd);
-// intake.mjs admit in the background in `at`'s checkout, each line it prints passed to onLine as it comes.
+const queueRunBg = (r, args, at, done) => nodeRun(QUEUE_MJS, args, done, queueEnv(r, at), at.cwd);
+// intake.mjs admit in the background in `at` (its checkout and admitEnv's environment), each line it
+// prints passed to onLine as it comes.
 const admitRun = (args, at, onLine, done) => nodeRun(INTAKE_MJS, args, done, at.env, at.cwd, onLine);
 function nodeRun(script, args, done, env = process.env, cwd = undefined, onLine = null) {
   const p = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env, cwd });
@@ -613,8 +615,8 @@ export function interactive({
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
   let resolving = null;
-  // A ticket action under way: { kind, slug, key, phase, ... }. `kind` is one of TICKET_ACTS's words or
-  // admit; `phase` pick (a numbered strip of `options`), text (a line to type `text` in, `label` before
+  // A ticket action under way: { kind, slug, key, phase, ... }. `kind` is park, set, move or admit while
+  // its strip or line is open, then the queue.mjs subcommand running; `phase` pick (a numbered strip of `options`), text (a line to type `text` in, `label` before
   // it) or running (its queue.mjs command). `admitting` ({ head, lines }) while an admit runs, which
   // leaves every other key free.
   let acting = null, admitting = null;
@@ -1549,7 +1551,8 @@ export function interactive({
   // intake.mjs admit in the background: each line it prints shows as it comes, the last ADMIT_LINES of
   // them, and once it ends the queues are reread.
   function runAdmit(r, args) {
-    const at = checkoutOf(r, 'admit tickets');
+    const checkout = checkoutOf(r, 'admit tickets');
+    const at = { ...checkout, env: admitEnv(r, checkout) };
     acting = null;
     const head = `Admitting ${args.slice(1).filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--into').join(' ')} into ${r.name}${args.includes('--front') ? ', to the front' : ''}…`;
     admitting = { name: r.name, head, lines: [] };

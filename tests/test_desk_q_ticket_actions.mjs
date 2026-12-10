@@ -67,7 +67,7 @@ function seed() {
 seed();
 const ticketOf = (key, file = qp) => JSON.parse(readFileSync(file, 'utf8')).tickets[key] ?? null;
 
-const Q = { ...(await import(join(BIN, 'desk-q.mjs'))), ...(await import(join(BIN, 'desk-q-ticket-acts.mjs'))) };
+const Q = { ...(await import(join(BIN, 'desk-q.mjs'))), ...(await import(join(BIN, 'desk-q-ticket-acts.mjs'))), queueEnv: (await import(join(BIN, 'desk-q-model.mjs'))).queueEnv };
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 const ESC = '\x1b', TAB = '\t', ENTER = '\r', BS = '\x7f';
@@ -96,7 +96,7 @@ function screen(start, { admitLines = [], admitCode = 0 } = {}) {
   const output = { buf: '', columns: 200, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const calls = [], admits = [];
   const admitWith = (args, at, onLine, done) => {
-    admits.push({ args, cwd: at.cwd });
+    admits.push({ args, cwd: at.cwd, pins: [at.env.DESK_QUEUE, at.env.DESK_AUTOPILOT_STATE, at.env.DESK_BATCH ?? null] });
     setImmediate(() => { for (const l of admitLines) onLine(l); done({ code: admitCode, out: admitLines.join('\n'), err: '' }); });
   };
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000,
@@ -237,9 +237,20 @@ seed();
   t('AC2 i opens a line for the keys', s.last(), 'admit: _  enter admit · tab to the front: off · esc cancel');
   await s.type(...'A-9', TAB);
   t('tab puts them at the front', s.last(), 'admit: A-9_  enter admit · tab to the front: on · esc cancel');
+  // desk-q's own process pinned to another queue and batch: admit still acts on act's standing queue.
+  Object.assign(process.env, { DESK_QUEUE: join(T, 'elsewhere', 'queue.json'), DESK_AUTOPILOT_STATE: join(T, 'elsewhere'), DESK_BATCH: 'elsewhere' });
   await s.type(ENTER);
-  t('AC2 intake.mjs admit runs in the repo\'s checkout, to the front', s.admits, [{ args: ['admit', 'A-9', '--front'], cwd: root }]);
+  for (const k of ['DESK_QUEUE', 'DESK_AUTOPILOT_STATE', 'DESK_BATCH']) delete process.env[k];
+  t('AC2 intake.mjs admit runs in the repo\'s checkout, to the front, on its standing queue and state',
+    s.admits, [{ args: ['admit', 'A-9', '--front'], cwd: root, pins: [qp, state, null] }]);
   t('AC2 its progress lines and summary show', ['A-9: triaging', 'A-9: admitted, ready', 'admitted 1 of 1', 'Admitted: act'].every((l) => s.text().includes(l)), true);
+  s.ui.finish(0);
+}
+// Admitting from a named batch's Queue names it with --into, on the repo's standing queue as /desk-admit does.
+{
+  const s = screen({ kind: 'repo', slug: `${slug}:epx` });
+  await s.type('i', ...'E-9', ENTER);
+  t('admit from a named batch runs --into it', s.admits, [{ args: ['admit', 'E-9', '--into', 'epx'], cwd: root, pins: [qp, state, null] }]);
   s.ui.finish(0);
 }
 {

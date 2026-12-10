@@ -6,18 +6,24 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { capacityHold } from './batch-state.mjs';
 import { finishedOnRecord } from './batches.mjs';
-import { LABEL, Usage, shownState } from './desk-q-model.mjs';
+import { batchPaths } from './desk-env.mjs';
+import { LABEL, Usage, queueEnv, shownState } from './desk-q-model.mjs';
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-export const QUEUE_SCRIPT = join(HERE, 'queue.mjs');
-export const INTAKE_MJS = join(HERE, 'intake.mjs');
-// The environment a queue.mjs child acts on batch `r` in, from `at` (checkoutOf's, or this process's).
-export const queueEnv = (r, at = { env: process.env }) => ({ ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir });
+export const INTAKE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'intake.mjs');
+
+// intake.mjs admit's environment for batch `r`, from `at` (checkoutOf's): the repo's standing queue and
+// state, as a shell in its checkout has them, whatever batch this process is pinned to. A named batch is
+// reached with admit's --into (admitArgs).
+export function admitEnv(r, at) {
+  const { DESK_BATCH: _pinned, ...env } = at.env;
+  const p = batchPaths(r.slug);
+  return queueEnv({ queuePath: p.queue, stateDir: p.state }, { env });
+}
 
 // The ticket fields desk-q sets, each the head of the path queue.mjs set writes.
 export const TICKET_FIELDS = Object.freeze(['levers', 'priority', 'notes']);
 
-// The ticket action keys, each with the word its prompts use.
+// The ticket action keys, each with what it does.
 export const TICKET_ACTS = Object.freeze({ r: 'requeue', p: 'park', u: 'resume', x: 'drop', m: 'move', e: 'set' });
 
 // queue.mjs's arguments for resuming ticket `t`: a capacity hold is released, a park requeued. Anything

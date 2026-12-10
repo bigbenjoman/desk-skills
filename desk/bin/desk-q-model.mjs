@@ -6083,7 +6083,9 @@ function target(repos, words) {
 
 // ---- changes -----------------------------------------------------------------------------------
 
-const QUEUE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs');
+export const QUEUE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs');
+// The environment a child acts on batch `r` in, from `at` (checkoutOf's, or this process's).
+export const queueEnv = (r, at = { env: process.env }) => ({ ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir });
 
 // Every change is a queue.mjs command, which takes the queue's lock. Its queue and state directory
 // are the named repo's, passed explicitly: left to itself, queue.mjs picks the repo it is run in.
@@ -6092,7 +6094,7 @@ const QUEUE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs');
 export function queueRun(r, args, at = { env: process.env }) {
   try {
     const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], { cwd: at.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } });
+      env: queueEnv(r, at) });
     return { ok: true, code: 0, out, err: '', why: '' };
   } catch (e) {
     const err = String(e.stderr ?? '').trim().replace(/^queue: /, '');
@@ -6259,8 +6261,8 @@ export function checkoutOf(r, doing) {
 
 // supervisor.mjs, run in the named repo's own checkout, so its slug, state and queue are that repo's.
 function supervisorRunner(r) {
-  const { cwd, env } = checkoutOf(r, 'run its supervisor');
-  return (sub, args) => supervisorRun(sub, args, { cwd, env: { ...env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } });
+  const at = checkoutOf(r, 'run its supervisor');
+  return (sub, args) => supervisorRun(sub, args, { cwd: at.cwd, env: queueEnv(r, at) });
 }
 
 function supervisorState(r, run = supervisorRunner(r)) {
