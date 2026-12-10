@@ -888,7 +888,7 @@ export const ROWS = Object.freeze([
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
   v('status-table', '3b', 'Orchestrator status table', 'status-table', 'full', dflt('full')),
-  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', unread),
+  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
