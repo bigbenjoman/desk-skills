@@ -82,6 +82,11 @@ HOUSEKEEPING = re.compile(
 # A usage-limit, cost or token figure in Claude's reply: never printed, so no block names one.
 USAGE = re.compile(r"usage limit|limit reached|hit your limit|resets \d|Total cost|\d[\d.,]*[kKM]? tokens\b", re.I)
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+# A record file: a notes, findings or data file a session keeps, by its extension. A session's
+# records are the ones it wrote with a file tool or named by path (with a slash) in its replies.
+RECORD_EXT = r"(?:md|markdown|txt|json|jsonl|csv|tsv|ya?ml|log)"
+RECORD_FILE = re.compile(r"\." + RECORD_EXT + r"$", re.I)
+RECORD_PATH = re.compile(r"(?<![\w/.~:@-])((?:~|\.{1,2})?/?(?:[\w.~-]+/)+[\w.-]+\." + RECORD_EXT + r")(?![\w/])", re.I)
 PR_IN_COMMAND = re.compile(r"gh pr (?:merge|ready|view|edit|checks|review|comment|close)\s+(?:-\S+\s+\S+\s+)*#?(\d{3,5})\b")
 PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 SELF_MARKER = "desk-checkout"
@@ -439,7 +444,7 @@ def read_session(path, since, until, drafting_from=None):
         "id": os.path.basename(path)[:-6], "cwd": None, "branches": Counter(), "prompts": [],
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
-        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {},
+        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
         "path": path, "loaded_self": False, "running": None,
     }
     cut = until
@@ -475,12 +480,19 @@ def read_session(path, since, until, drafting_from=None):
                 s["turns"].append({"when": when, "prompt": prompt, "reply": None})
             if text:
                 s["texts"].append((when, text))
+                for named in RECORD_PATH.findall(text):
+                    note_record(s, named, "named", when)
                 if not s["turns"]:
                     s["turns"].append({"when": when, "prompt": None, "reply": None})  # a turn begun before the window
                 s["turns"][-1]["reply"] = text  # the last text before the next prompt is the turn's final reply
             for tool in tools:
                 name = tool.get("name", "?")
                 s["tools"][name] += 1
+                if name in EDIT_TOOLS:
+                    args = tool.get("input") or {}
+                    target = str(args.get("file_path") or args.get("notebook_path") or "")
+                    if RECORD_FILE.search(target):
+                        note_record(s, target, "written", when)
                 if s["prompt_work"]:
                     s["prompt_work"][-1] += 1
                 if name == "Bash":
@@ -511,6 +523,36 @@ def read_session(path, since, until, drafting_from=None):
         if i >= 0:
             s["prompt_work"][i] += 1
     return s
+
+
+def note_record(s, path, how, when):
+    """Note a record file the session wrote or named, keeping its latest time and how; a write
+    outranks a naming. A relative path is the session's, read against its directory. A record
+    outside that directory, under a hidden one in it, or in a configured repo other than the
+    session's own, is only counted: it may be another repo's, under that repo's own §3 rows,
+    or a credentials file a reply happened to name, so it is never listed to be read."""
+    cwd = os.path.realpath(s["cwd"]) if s["cwd"] else None
+    full = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(path)))
+    if not cwd or os.path.commonpath([cwd, full]) != cwd \
+            or any(part.startswith(".") for part in os.path.relpath(full, cwd).split(os.sep)) \
+            or desk_repos.repo_for_path(full, REPOS, CURRENT) is not scope_and_repo(s["cwd"])[1]:
+        s["outside"].add(full)
+        return
+    old = s["records"].get(full)
+    if old and old[0] == "written" and how == "named":
+        how = "written"
+    s["records"][full] = (how, when)
+
+
+def records_line(s):
+    """The records: line, every record file listed, the latest last, or None when it names none."""
+    if not s["records"] and not s["outside"]:
+        return None
+    recs = sorted(s["records"].items(), key=lambda kv: kv[1][1])
+    parts = [f"{p} ({how} {when.astimezone():%H:%M})" for p, (how, when) in recs]
+    if s["outside"]:
+        parts.append(f"{len(s['outside'])} outside the session's directory, not listed")
+    return "records: " + ", ".join(parts)
 
 
 def work_line(s):
@@ -671,6 +713,7 @@ def tail_mode(prefix, since, until, n):
         print(f"Session {s['id'][:8]} withheld: {note}")
         return
     print(f"# Session {s['id']} — {repo_label(s['cwd'])}, last {n} substantive replies\n")
+    print((records_line(s) or "records: none named or written in the window") + "\n")
     for when, text in s["texts"][-n:]:
         print(f"## {when.astimezone().strftime('%H:%M')}\n{text[:2500]}\n")
 
@@ -771,6 +814,8 @@ def main():
         if s["outputs"]:
             labels = {"artifact": "artifact", "ticket": "ticket", "pr": "PR"}
             print("outputs: " + ", ".join(f"{labels[k]} {o}" for k, o in s["outputs"]))
+        if records_line(s):
+            print(records_line(s))
         if s["commits"]:
             print("commits: " + " | ".join(shorten(c, 90) for c in s["commits"][:6]))
         if s["prs"]:

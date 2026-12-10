@@ -1,11 +1,12 @@
 // A promise in the guide or a skill keeps its flow registry row (desk/bin/promises.mjs FLOWS), DS-1466.
-// Each row carries `quote`, words of the promise as its `source` file says them (whitespace aside), so:
+// Each row's `source` is `<doc> "<phrase>"`, a phrase of the promise as that doc says it (whitespace
+// aside, sourceParts), so:
 //
 //   added    a pull request that adds a sentence to docs/guide/*.md or skills/*/SKILL.md saying a flow
 //            runs on its own (PROMISE: a timer, a tick or pass step, a daily or weekly job, an install,
-//            a retry) fails unless a row's quote, or a NO_ROW entry's, is in that sentence
-//   removed  a row whose quote is no longer in its source file fails: the promise went, so its row
-//            goes with it (or, where the promise was reworded or moved, the row's quote and source follow)
+//            a retry) fails unless a row's phrase, or a NO_ROW entry's quote, is in that sentence
+//   removed  a row whose phrase is no longer in its doc fails: the promise went, so its row goes with
+//            it (or, where the promise was reworded or moved, the row's source follows it)
 //
 // A sentence is new when the base holds no sentence with the same words in any of those files, so
 // moving a promise between pages adds none. The "Promised flows" section that describes the registry
@@ -18,7 +19,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { FLOWS } from '../desk/bin/promises.mjs';
+import { FLOWS, sourceParts } from '../desk/bin/promises.mjs';
 import { baseArg, fileAtRef } from './prose_baseline_guard.mjs';
 
 // The files a new promise is looked for in.
@@ -88,7 +89,8 @@ export function sentences(text) {
 }
 
 // The sentences of `head` ({ path: text }) that say a flow runs on its own, that no sentence of `base`
-// says in the same words, and that hold no quote: [{ file, sentence }].
+// says in the same words, and that hold none of `quotes` (the rows' phrases and NO_ROW's quotes):
+// [{ file, sentence }].
 export function addedPromises(base, head, quotes) {
   const seen = new Set(Object.values(base).flatMap(sentences));
   const qs = quotes.map(norm).filter(Boolean);
@@ -97,16 +99,26 @@ export function addedPromises(base, head, quotes) {
     .map((sentence) => ({ file, sentence })));
 }
 
-// The rows whose quote is not in their source file, read by `read(path)` (null for a missing file).
+// The rows whose phrase is not in their doc, read by `read(path)` (null for a missing file), or whose
+// source cites no `<doc> "<phrase>"`.
 export function lostRows(flows, read) {
   return flows.filter((f) => {
-    const text = read(String(f.source ?? '').replace(/:\d+$/, ''));
-    return text == null || !f.quote || !norm(text).includes(norm(f.quote));
+    const s = sourceParts(f.source);
+    const text = s && read(s.doc);
+    return text == null || !norm(text).includes(norm(s.phrase));
   });
 }
 
+// Each row's phrase, the words a sentence holding it is registered by. sentences() reads a table row
+// cell by cell, so a phrase quoted across cells (`| `key` | the driver skips …`) registers by its
+// longest cell.
+export const rowPhrases = (flows) => flows.map((f) => {
+  const phrase = sourceParts(f.source)?.phrase;
+  return phrase && phrase.split(/(?<!\\)\|/).map(norm).reduce((a, b) => (b.length > a.length ? b : a), '');
+});
+
 export const addedReport = (a) => `${a.file}: a new promise with no flow registry row: "${a.sentence}"`;
-export const lostReport = (f) => `desk/bin/promises.mjs: row ${f.id}'s quote is no longer in ${String(f.source).replace(/:\d+$/, '')}: "${f.quote}"`;
+export const lostReport = (f) => `desk/bin/promises.mjs: row ${f.id}'s source is no longer in its doc: ${f.source}`;
 
 // The in-scope files as they are at <ref>, and in the working tree under `root`: { path: text }.
 function filesAtRef(ref) {
@@ -126,12 +138,12 @@ function filesInTree(root) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const ref = baseArg(process.argv.slice(2), 'promises_guard.mjs');
   const root = process.cwd();
-  const added = addedPromises(filesAtRef(ref), filesInTree(root), [...FLOWS.map((f) => f.quote), ...NO_ROW.map((n) => n.quote)]);
+  const added = addedPromises(filesAtRef(ref), filesInTree(root), [...rowPhrases(FLOWS), ...NO_ROW.map((n) => n.quote)]);
   const lost = lostRows(FLOWS, (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return null; } });
   for (const a of added) console.log(addedReport(a));
   for (const f of lost) console.log(lostReport(f));
-  if (added.length) console.log('Add a row to FLOWS in desk/bin/promises.mjs for each new promise, its `quote` taken from the sentence; or, where what calls for it leaves no evidence the registry can tell apart, add the sentence\'s words to NO_ROW in tests/promises_guard.mjs with why.');
-  if (lost.length) console.log('Remove the row of each promise the docs no longer make; where the promise was reworded or moved, point the row\'s quote and source at its new words.');
+  if (added.length) console.log('Add a row to FLOWS in desk/bin/promises.mjs for each new promise, its `source` quoting a phrase of the sentence; or, where what calls for it leaves no evidence the registry can tell apart, add the sentence\'s words to NO_ROW in tests/promises_guard.mjs with why.');
+  if (lost.length) console.log('Remove the row of each promise the docs no longer make; where the promise was reworded or moved, point the row\'s source at its new words.');
   if (!added.length && !lost.length) console.log(`every promise has its flow registry row (${FLOWS.length} rows)`);
   process.exit(added.length || lost.length ? 1 : 0);
 }

@@ -107,6 +107,10 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
+  KEY_W,
+  helpLines,
+} from './desk-q-actions.mjs';
+import {
   ADD_KINDS,
   BAND,
   BOLD,
@@ -456,6 +460,13 @@ function keyLines(s, w) {
   });
 }
 
+// The ? screen: every action desk-q takes (desk-q-actions.mjs), grouped by what it acts on, each key bold.
+function helpScreen(w) {
+  const foot = helpLines(w).map((l) => (l.blank ? '' : l.heading ? segLine([[l.heading, BOLD]])
+    : segLine([['  ', null], [l.key.padEnd(KEY_W), BOLD], ['  ', null], [l.does, null]])));
+  return { badge: '', head: [dim('Every action desk-q takes, by what it acts on.'), ''], rows: [], foot, keys: '↑↓ scroll · ? or esc close · q quit' };
+}
+
 // Labels joined by `sep`, each with the columns it covers (from, up to end), so a click's column
 // finds its label.
 function spans(parts, sep) {
@@ -551,6 +562,9 @@ export function interactive({
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
+  // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it;
+  // `helpWas`, the selection and scroll under it, put back when it closes.
+  let help = false, helpWas = null;
   // `landTimer`: a reread and draw due once held reads land (landedSoon). `home0`, `tab0`: the place and
   // view the screen opened on; `startFrame` the last frame drawn of them; `readsKept` once the reads of
   // a first draw with none out are kept.
@@ -625,7 +639,8 @@ export function interactive({
     const w = width();
     const r = view.slug ? repoOf(view.slug) : null;
     const esc = view.kind === 'overview' ? '' : 'esc back · ';
-    const cmdKeys = `: command · ${esc}q quit`;
+    const cmdKeys = `: command · ? help · ${esc}q quit`;
+    if (help) return helpScreen(w);
     if (view.slug && !r) return { head: ['That repo is no longer set up here.'], rows: [], foot: [], keys: cmdKeys };
     keepTab();
     if (tab === 'usage' && hasTabs()) {
@@ -804,7 +819,8 @@ export function interactive({
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
     if (reading) held = text; else output.write(text);
-    if (frameKey && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
+    // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
+    if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
   }
 
@@ -1422,7 +1438,9 @@ export function interactive({
     const s = resolving;
     if (s?.phase === 'pick') {
       const opts = s.item.actions.flatMap((a, i) => [...(i ? [[' · ', null]] : []), [String(i + 1), BOLD], [` ${a.action}${a.recommended ? ' (recommended)' : ''}`, null]]);
-      return [segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
+      // Each option on a line of its own above the strip, saying what it does.
+      const says = s.item.actions.filter((a) => a.why ?? a.note).map((a) => segLine([[`  ${s.item.actions.indexOf(a) + 1} ${a.action}: `, BOLD], [a.why ?? a.note, null]]));
+      return [...says, segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
     }
     if (s?.phase !== 'text') return null;
     const label = `${s.question ? 'answer' : verbOf(s.action)}: `, hint = `  enter record · ${s.question ? 'tab options · ' : ''}esc cancel`;
@@ -1436,6 +1454,7 @@ export function interactive({
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
+    if (help) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1584,6 +1603,14 @@ export function interactive({
       else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') cmd += str;
       return frame();
     }
+    // The ? screen takes only its own keys: ↑↓ scroll it, ? or esc close it, q quits.
+    if (help) {
+      if (str === '?' || key.name === 'escape') { help = false; ({ sel, selId, scroll } = helpWas); msg = ''; }
+      else if (str === 'q') return finish(0);
+      else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
+      else return;
+      return draw();
+    }
     if (picking && usageTab()) return pickKey(str, key);
     if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
@@ -1646,6 +1673,7 @@ export function interactive({
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
     else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
+    else if (str === '?') { helpWas = { sel, selId, scroll }; help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
     else if (str === 's' && view.kind === 'overview' && tab === 'queue') {

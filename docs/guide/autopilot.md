@@ -171,17 +171,22 @@ and its restore of queue.json, the base sync and the baseline checks, an epic's 
 batch's archive, the requeue after a worker's workflow run, check builds, live reads, image uploads
 and their retry, capture tries, undrafting, the merge driver holding a PR for review feedback, the
 WSL reclaim and desk-skills' scheduled workflows and main's record job.
-Each row names the line that promises it, the evidence it leaves
-(a file, a log line or a workflow run) and how often that evidence must
+Each row cites the doc that promises it with a phrase quoted from the promising line, never a line
+number, so an edit above it leaves the citation good; a pull request changing a cited doc runs the
+registry's suite. Each row also names the evidence it leaves (a file, a log line or a workflow run) and how often that evidence must
 appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
 upload once a worker captured screenshots) also names that call, and is owed only once it has
 happened. `desk-env promises` prints, for this
 computer and repo, each flow's last evidence and whether it is inside its window: `working`,
 `BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
 repo whose batches a session runs, a pass while the batch is idle, an upload nothing called for). A broken flow with an open ticket names it; `desk-env promises
---findings` adds a finding for each of the others. A new promise in these pages needs its row,
+--findings` adds a finding for each of the others. The supervisor checks them once an hour on its
+own: each flow that stops gets one item on `/desk-needs-you` and, where no open ticket covers it, one
+serious desk finding naming the flow, its promise and the evidence missing, and neither is added again
+while it stays broken. Once its evidence is back, the next hourly check clears the item and comments
+the time it recovered on the issue or ticket the finding was filed as. A new promise in these pages needs its row,
 unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
 the answer to an epic's plan has none, since that answer is saved like any other in the batch's
-briefings, so it has no row. Each row quotes its promise's words, and CI holds every pull request to
-the registry (`tests/promises_guard.mjs`): one that adds a promise to these pages or a skill's
-SKILL.md fails until a row quotes it, and one that removes a promise fails until its row goes too.
+briefings, so it has no row. CI holds every pull request to the registry by those quoted phrases
+(`tests/promises_guard.mjs`): one that adds a promise to these pages or a skill's SKILL.md fails
+until a row's phrase is in it, and one that removes a promise fails until its row goes too.

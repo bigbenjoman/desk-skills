@@ -163,7 +163,7 @@ const reviewsOf = (f, name) => rowOf(f, name)?.slice(69, 79).trimEnd() ?? null;
 // The message line(s) desk-q shows after a key, joined.
 const said = (f) => f.join('\n').replace(/\s+/g, ' ');
 // The footer line, which can wrap onto the next (never onto the keys line under it).
-const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 && i + 1 < f.length - 1 ? `${f[i]} ${f[i + 1]}` : f[i]; };
+const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 && i + 1 < f.length - 1 && !/^(move|act) {2}/.test(f[i + 1]) ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const ruleIn = (tool, name) => (new RegExp(`^\\| \`${tool}\` \\| \`${name}\` \\| [^|]+ \\| [^|]+ \\| \`([^\`]+)\` \\|$`, 'm').exec(subsText()) ?? [])[1];
@@ -210,7 +210,7 @@ t('DS-1280 AC2 AC3 the reviews default reads Codex and ◉ all under REVIEWS', r
 t('DS-1280 AC3 the other Codex login reads ○ in both', rowOf(f, 'alt'), row(0, '4', 'alt', 'Codex', 'n/a', '○', '○', '0% 12:00', '9% Fri 18:00'));
 t('DS-1280 AC4 no cell draws a bar', f.some((l) => /[█·]{3}/.test(l)), false);
 t('DS-1280 the headline names what codes and what reviews', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
-t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit');
+t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · ? help · q quit');
 const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room|d make default/;
 t('AC14 no rotation rule, legend, standby or d key appears', f.some((l) => rotation.test(l)), false);
 S.done();
@@ -224,7 +224,7 @@ t('DS-1280 AC10 SUBSCRIPTION and MODEL narrow first, each cut with …', `${firs
 t('DS-1280 AC10 and a row still too wide is cut with …', `${first.length} ${first.endsWith('…')}`, '80 true');
 t('DS-1280 AC10 the keys go on lines of their own, breaking between keys: the move line', f.at(-3), 'move  ↑↓ select · ←→ or 1–7 view');
 t('DS-1280 AC10 the act line', f.at(-2), 'act   c use for coding · r use for reviews · a add · x remove · : command');
-t('DS-1280 AC10 and the act line\'s last key under it', f.at(-1), '      q quit');
+t('DS-1280 AC10 and the act line\'s last keys under it', f.at(-1), '      ? help · q quit');
 S.done();
 
 // ---- DS-624 AC1-AC6: the repo table, on four more repos
@@ -269,7 +269,7 @@ f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(rowOf(f, 'web')) + 1], HINT);
 await S.pick('pr-ninja');
 t('DS-625 AC13 a repo row selected with nothing to undo: the keys offer enter, a, : and q', S.frame().at(-1),
-  '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit');
+  '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · ? help · q quit');
 await S.press('\r');
 f = S.frame();
 // The dropdown as the canvas lays it out: 18 columns in, a 60-wide box, then number 2, name 26 and 28 more.
@@ -362,7 +362,7 @@ t('DS-1280 AC6 the line names it, the workers started on it and those finishing 
   '✓ Coding now uses #2 Claude Max 5x (work@example.test). 0 workers started on it; 2 are finishing on #1 Claude Ultra (me@example.test). u undoes.'), true);
 t('DS-1280 AC6 no confirmation was asked: the view shows work coding for all', `${useOf(f, 'work@example.test')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
 t('DS-1280 AC6 the headline names the new coding default', f[3], 'Coding uses #2 Claude Max 5x (work@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
-t('DS-1280 AC6 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · u undo · : command · q quit');
+t('DS-1280 AC6 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · u undo · : command · ? help · q quit');
 await S.press('u');
 f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
 t('DS-1280 AC6 u: the old default codes again in the file', `${ruleIn('claude', 'personal')} ${ruleIn('claude', 'work')}`, 'default unused');
@@ -489,9 +489,9 @@ function limitReading(key, type, five, seven) {
   utimesSync(path, (FIXED - MIN) / 1000, (FIXED - MIN) / 1000);
 }
 const WAIT_LAST = '  Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.';
-const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit';
+const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · ? help · q quit';
 const USUAL = 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.';
-const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit';
+const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · ? help · q quit';
 // pr-ninja (8 ready) and forewatt (3 ready) follow the default; solo, api and web are pinned to work.
 repo(null, 'work@example.test');
 config('acme__api', 'work@example.test');

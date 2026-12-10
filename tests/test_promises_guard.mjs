@@ -8,8 +8,8 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { jobSteps, parseWorkflow } from '../desk/bin/workflow-yaml.mjs';
-import { FLOWS } from '../desk/bin/promises.mjs';
-import { NO_ROW, PROMISE, addedPromises, addedReport, inScope, lostReport, lostRows, sentences } from './promises_guard.mjs';
+import { FLOWS, sourceParts } from '../desk/bin/promises.mjs';
+import { NO_ROW, PROMISE, addedPromises, addedReport, inScope, lostReport, lostRows, rowPhrases, sentences } from './promises_guard.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -30,9 +30,13 @@ t('what reads as a promise', ['Its agent runs a pass every 3 minutes.', 'Each pa
 t('the registry\'s own wordings read as promises', ['The merge driver reruns completed red runs.', 'A pass that finds the ledger behind rebuilds it from the log.',
   'The merge driver merges on green, pinned to the head.', 'Its `record` job opens one issue labelled ci-slow.', 'The release watch stands behind each release the auto-release installs.',
   'When the last child merges, the epic\'s own criteria are checked.', 'It keeps the batch\'s merge driver running.', 'A blocked ticket waits until its blocker\'s PR merges.'].map((s) => PROMISE.test(s)), Array(8).fill(true));
-// Every promise the registry holds is worded so the guard would have caught it added without its row.
-const sentenceOf = (f) => { const ss = sentences(readFileSync(join(R, f.source.split(':')[0]), 'utf8')); const q = f.quote.replace(/\s+/g, ' '); return ss.find((x) => x.includes(q)) ?? ss.find((x) => x.length > 20 && q.includes(x)); };
-t('DS-1466 AC1 every registered promise\'s sentence reads as a promise', FLOWS.filter((f) => !PROMISE.test(sentenceOf(f) ?? '')).map((f) => f.id), []);
+// Every promise the registry holds in a file the guard scans is worded so the guard would have caught
+// it added without its row. A row citing a skill's reference file is held by the removal check alone.
+const scanned = FLOWS.filter((f) => inScope(sourceParts(f.source).doc));
+const sentenceOf = (f, phrase) => sentences(readFileSync(join(R, sourceParts(f.source).doc), 'utf8')).find((x) => x.includes(phrase));
+t('DS-1466 AC1 every registered promise\'s sentence in a scanned file reads as a promise', scanned.filter((f, i) => !PROMISE.test(sentenceOf(f, rowPhrases(scanned)[i]) ?? '')).map((f) => f.id), []);
+t('the rows in scanned files are most of the registry', scanned.length >= 40, true);
+t('a phrase quoted across table cells registers by its longest cell', rowPhrases([{ source: 'skills/s/SKILL.md "| `key` | the driver skips a PR"' }]), ['the driver skips a PR']);
 t('what does not', ['The pass reads the queue.', 'Run every pass as `pass.mjs --json`.', 'Use whenever the user asks for a daily update.', 'Its share of the weekly window.', 'A worker reads the briefing and prints its plan.'].map((s) => PROMISE.test(s)), Array(5).fill(false));
 
 // ---- AC1: a promise added to docs/guide or a SKILL.md needs its row ---------------------------------
@@ -54,14 +58,16 @@ t('a page that is not a promise adds none', addedPromises(BASE, { ...BASE, 'docs
 t('NO_ROW holds only quotes with a why', NO_ROW.filter((n) => !n.quote || !n.why), []);
 
 // ---- AC2: a promise removed from the docs takes its row with it -------------------------------------
-const rows = [{ id: 'tick', source: 'docs/guide/a.md:3', quote: 'runs a pass every 3 minutes' }, { id: 'gone', source: 'docs/guide/gone.md:1', quote: 'x' }];
+const rows = [{ id: 'tick', source: 'docs/guide/a.md "runs a pass every 3 minutes"' }, { id: 'gone', source: 'docs/guide/gone.md "x"' }];
+t('a row\'s phrase is what registers a sentence', rowPhrases(rows), ['runs a pass every 3 minutes', 'x']);
 const read = (files) => (p) => files[p] ?? null;
-t('AC2 a row whose quote is in its file is kept', lostRows(rows.slice(0, 1), read(BASE)), []);
-t('AC2 a row whose quote went with the promise is named', lostRows(rows.slice(0, 1), read({ 'docs/guide/a.md': 'Intro.\n' })).map((f) => f.id), ['tick']);
+t('AC2 a row whose phrase is in its doc is kept', lostRows(rows.slice(0, 1), read(BASE)), []);
+t('AC2 a row whose phrase went with the promise is named', lostRows(rows.slice(0, 1), read({ 'docs/guide/a.md': 'Intro.\n' })).map((f) => f.id), ['tick']);
 t('AC2 a row whose source file went is named', lostRows(rows, read(BASE)).map((f) => f.id), ['gone']);
-t('AC2 a quote wrapped across lines is still found', lostRows(rows.slice(0, 1), read({ 'docs/guide/a.md': 'It runs a pass\nevery 3\nminutes.\n' })), []);
-t('AC2 the report names the row, its file and its quote', lostReport(rows[0]), 'desk/bin/promises.mjs: row tick\'s quote is no longer in docs/guide/a.md: "runs a pass every 3 minutes"');
-t('AC2 every row of the registry has its quote in its file here', lostRows(FLOWS, (p) => { try { return readFileSync(join(R, p), 'utf8'); } catch { return null; } }).map((f) => f.id), []);
+t('AC2 a phrase wrapped across lines is still found', lostRows(rows.slice(0, 1), read({ 'docs/guide/a.md': 'It runs a pass\nevery 3\nminutes.\n' })), []);
+t('a row citing a line number instead of a phrase is named', lostRows([{ id: 'old', source: 'docs/guide/a.md:3' }], read(BASE)).map((f) => f.id), ['old']);
+t('AC2 the report names the row and its source', lostReport(rows[0]), 'desk/bin/promises.mjs: row tick\'s source is no longer in its doc: docs/guide/a.md "runs a pass every 3 minutes"');
+t('AC2 every row of the registry has its phrase in its doc here', lostRows(FLOWS, (p) => { try { return readFileSync(join(R, p), 'utf8'); } catch { return null; } }).map((f) => f.id), []);
 
 // ---- the --base form CI runs: the pages at a ref against the working tree's ---------------------------
 const T = scratch('desk-promises-guard-');
@@ -69,12 +75,12 @@ const git = (...a) => execFileSync('git', ['-C', T, '-c', 'user.name=t', '-c', '
 const guard = (args) => spawnSync(process.execPath, [join(R, 'tests/promises_guard.mjs'), ...args], { cwd: T, encoding: 'utf8' });
 git('init', '-q');
 const flow = FLOWS.find((f) => f.id === 'supervisor-tick');
-const page = flow.source.split(':')[0];
+const { doc: page, phrase } = sourceParts(flow.source);
 mkdirSync(join(T, 'docs/guide'), { recursive: true });
 mkdirSync(join(T, 'skills/s'), { recursive: true });
 const original = readFileSync(join(R, page), 'utf8');
 // The scratch tree carries every row's source file as it is here, so only the edits below differ.
-for (const p of new Set(FLOWS.map((f) => f.source.split(':')[0]))) { mkdirSync(join(T, dirname(p)), { recursive: true }); writeFileSync(join(T, p), readFileSync(join(R, p))); }
+for (const p of new Set(FLOWS.map((f) => sourceParts(f.source).doc))) { mkdirSync(join(T, dirname(p)), { recursive: true }); writeFileSync(join(T, p), readFileSync(join(R, p))); }
 writeFileSync(join(T, 'skills/s/SKILL.md'), '| row | the pass reads it |\n');
 git('add', '-A');
 git('commit', '-qm', 'base');
@@ -86,7 +92,7 @@ t('AC1 the guard exits 1 on a SKILL.md promise with no row, naming it and how to
   [g1.status, g1.stdout.split('\n')[0], /^Add a row to FLOWS in desk\/bin\/promises\.mjs/m.test(g1.stdout)],
   [1, 'skills/s/SKILL.md: a new promise with no flow registry row: "each pass uploads the screenshots to the wiki"', true]);
 git('checkout', '-q', '--', 'skills/s/SKILL.md');
-writeFileSync(join(T, page), original.replace(flow.quote, 'runs a pass when it likes'));
+writeFileSync(join(T, page), original.replace(phrase, 'runs a pass when it likes'));
 const g2 = guard(['--base', 'HEAD']);
 t('AC2 the guard exits 1 on a promise removed with its row still there, naming the row',
   [g2.status, g2.stdout.split('\n')[0], /^Remove the row of each promise/m.test(g2.stdout)],
