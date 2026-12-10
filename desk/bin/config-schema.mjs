@@ -286,12 +286,13 @@ export const MODEL_BASELINE = 'config';
 export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
+export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/\s+/).flatMap(spanWords)).filter(Boolean))];
 // `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
 // `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
+export const LEVER_TRIAL_PREFIX = 'trial:';
 // `trial:<lever>=<arm>[,<arm>]` names the arms a valued lever's trial draws beside its baseline, kept
 // whole as one word with the comma-separated words after it that are no lever, `auto`, `none` or
 // `trial:`; lever-registry.mjs trialArms checks them against the lever's values.
-export const LEVER_TRIAL_PREFIX = 'trial:';
 const TRIAL_ARMS = /^trial:[^=,\s]+=/;
 const armWord = (w) => !LEVERS.includes(w) && w !== LEVERS_AUTO && !isNone(w) && !w.startsWith(LEVER_TRIAL_PREFIX);
 const spanWords = (w) => w.split(',').reduce((out, p) => {
@@ -299,7 +300,6 @@ const spanWords = (w) => w.split(',').reduce((out, p) => {
   else out.push(p);
   return out;
 }, []);
-export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/\s+/).flatMap(spanWords)).filter(Boolean))];
 export function leverRow(items) {
   const words = leverWords(items);
   const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
