@@ -42,6 +42,13 @@ export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
 // The refusal line for each of `roles` whose model in `cfg` (the parsed Codex review row) the catalog does not list.
 export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
 
+// Codex's answer to a model the subscription will not serve, read from a call's error output and any final
+// message: `model not found`, `model_not_found`, a model `not in catalog`, or a model `not accessible`
+// (`model-not-accessible`, `model_not_accessible`). A bare `not accessible` names no model (GitHub's
+// `Resource not accessible by integration`), so it is no refusal.
+const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot (?:found|accessible)\b|\bmodel[-_]not[-_](?:found|accessible)\b|\bnot in (?:the )?(?:model )?catalog\b/i;
+export const modelRefusal = (text) => MODEL_REFUSED.test(text ?? '');
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
