@@ -985,7 +985,7 @@ export function fixCall(t, s, ctx) {
     };
     if (!releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
       const c = setupRerun(mine);
-      if (!noTryLeft) return c ? { call: 'wait', why: c.why } : null;
+      if (!noTryLeft) return c ? { call: 'wait', setup: true, why: c.why } : null;
       waiting = true;
     }
     base ??= againstBase(t, s.head, mine, notMine, ctx);
