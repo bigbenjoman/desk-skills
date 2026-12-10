@@ -753,10 +753,10 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
     t(`DS-1532 AC2 ${e.id}: a value its parser refuses is refused with that parser's message, and nothing is written`,
       `${r.code} ${!!said && r.err.includes(said)} ${/takes yes, ask or no|takes one value/.test(r.err)} ${readFileSync(c, 'utf8').includes(`| \`${e.id}\` |`)}`, '4 true false false');
     // `row set` (DS-1502) checks and writes the row by the same parser, on a row the config has.
-    run('add-row', '3', e.id, valid[0]);
+    const seeded = run('add-row', '3', e.id, valid[0]).code;
     const s = run('row', 'set', e.id, ...valid);
-    t(`DS-1532 ${e.id}: row set writes every value its parser takes, one span each`,
-      `${s.code} ${s.out.endsWith(`-> ${valid.map((x) => `\`${x}\``).join(' ')} (previous copy: ${c}.bak)`)} ${run('show', '--rows', e.id).out}`, `0 true ${shown}`);
+    t(`DS-1532 ${e.id}: row set writes every value its parser takes, one span each, over the row the config has`,
+      `${seeded} ${s.code} ${s.out.endsWith(`: \`${valid[0]}\` -> ${valid.map((x) => `\`${x}\``).join(' ')} (previous copy: ${c}.bak)`)} ${run('show', '--rows', e.id).out}`, `0 0 true ${shown}`);
     const before = readFileSync(c, 'utf8');
     const sb = run('row', 'set', e.id, valid[0], bad);
     t(`DS-1532 ${e.id}: row set refuses a value its parser refuses with that parser's message, and writes nothing`,

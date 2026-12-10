@@ -3101,7 +3101,7 @@ export function setConfigRow({ config, row, value, template = templatePath() }) 
   // its own cell parser (ownCellPerm, opencode-go's spans) takes what that parser takes, as add-row does.
   const words = e.kind === 'perm' && !ownCellPerm(e) ? permValues(e.id) : null;
   const bad = words ? (permMatch(e.id, vs[0]) && !permRefused(e.id, vs[0]) ? [] : [`"${vs[0]}" is not ${words.slice(0, -1).map((w) => `\`${w}\``).join(', ')} or \`${words.at(-1)}\``])
-    : checkRow(e, vs).errors.map((x) => x.error.replace(/^desk(-env)?: /, ''));
+    : checkRow(e, vs).errors.map((x) => x.error);
   if (bad.length) throw new DeskConfigError(`desk-env row set: nothing written: ${where}: ${bad.join('; ')}`);
   if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env row set: no config at ${config ?? configPathHint()}: run /desk-setup`);
   const find = (text) => tableRows(text).find((r) => r.section === e.section && r.id === norm(e.label));
