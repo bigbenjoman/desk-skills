@@ -48,9 +48,13 @@ spawns_after_opening(){
 # them ran with until it wrote its own.
 # The stub claude answers --cloud with the recorded output (tests/fixtures/cloud/).
 spawns_cloud_stubs(){
+# DS-1480: a cloud session starts only in the repo's own environment, named by its id, on a CLI whose
+# --help lists --environment.
+grep -q '^| Cloud environment |' "$T/config.md" || printf '\n## 3b. Cloud\n| Field | Recommended | Your setting |\n|---|---|---|\n| Cloud environment | `none` | `widgets (env_01Widgets)` |\n' >> "$T/config.md"
 cat > "$T/stub/claude" <<EOF
 #!/bin/sh
 [ "\$1" = auth ] && { printf '{"loggedIn":true,"email":"%s@example.com"}\n' "\$(basename "\${CLAUDE_CONFIG_DIR:-default}")"; exit 0; }
+[ "\$1" = --help ] && { echo '  --environment <environment_id>  Create a cloud session in this environment'; exit 0; }
 if [ "\$1" = --cloud ]; then
   printf '%s' "\$2" > "$T/cloud-prompt"
   printf '%s|%s\n' "\$3" "\$4" > "$T/cloud-name"
