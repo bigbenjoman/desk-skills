@@ -487,7 +487,7 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const fm = admitQ('ds1000', 300, { prefix: 'FM' });
   const fmEvents = read('ds1000', { kinds: ['assign'] }).events;
   // Exclusive: a ticket drawn on for one quality-risk trial has no arm in the others (AC1 above).
-  const QR = ['codex', 'review-reuse', 'effort', 'finder-model', 'worker-model'];
+  const QR = ['codex', 'review-reuse', 'effort', 'finder-model', 'rereview-seats', 'worker-model'];
   const isOn = (l, a) => armOn(REGISTRY[l], a);
   const offArm = (l) => (REGISTRY[l].values ? REGISTRY[l].baseline : 'off');
   const onOther = (e) => QR.some((l) => l !== 'finder-model' && isOn(l, e.arms[l]));
