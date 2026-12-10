@@ -161,8 +161,11 @@ export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(
 // never on a Go repo's subscription model and key, which would run it on that model while it is counted
 // as Fable; other work that commits and pushes (`task`: a handoff, a fix try, or `later`, a round that
 // resumes at a later stage, which pass.mjs runs on Claude on a Codex repo) on taskPick, so an off,
-// signed-out or capped Codex login holds none of it; anything else on the repo's login.
-export const startPick = (ctx, { task = false, fable = false, later = false } = {}) => (fable ? reviewPick(ctx) : task || later ? taskPick(ctx) : repoLogin(ctx));
+// signed-out or capped Codex login holds none of it; anything else on the repo's login. A review fix-up
+// on a Codex-built PR (`codexFix`, codexFixUp) is the repo's Codex subscription's, as its build was: the
+// supervisor publishes its patch to that PR (pass.mjs publishCodexPatch).
+export const startPick = (ctx, { task = false, fable = false, later = false, codexFix = false } = {}) => (fable ? reviewPick(ctx)
+  : codexFix && ctx.repoSub?.codex && !later ? repoLogin(ctx) : task || later ? taskPick(ctx) : repoLogin(ctx));
 // The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
 // as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
 // Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is

@@ -3416,7 +3416,9 @@ function usageTable(repos, now, checked = null, keep = []) {
   let fallbackUntrusted = false;
   if (fallbackAt[0] < 100) try { fallbackUntrusted = untrustedRepos(uses.fallback, repoCheckouts().filter((r) => follows(r.slug))).length > 0; } catch { /* unreadable: as trusted */ }
   const all = numberRows(repos, claude, codex, now);
-  return { claude, codex, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug) };
+  let roles = [];
+  try { const s = listedSubs(); if (s) roles = subscriptionRoles(s, [...new Set(repos.map((r) => r.slug).filter(Boolean))]).repos; } catch { /* unreadable pins: none */ }
+  return { claude, codex, all, fallbackAt, fallbackUntrusted, following: uses.following.map((slug) => repoName(repos, slug)), repos: repoUses(repos, uses.bySlug, roles, all) };
 }
 
 // The subscriptions as `desk-env subscription list` reads them, the bench's OpenCode Go key included, or
@@ -3526,8 +3528,28 @@ function waitingLines(waiting, now, w) {
 
 // Every repo desk knows here, once each, by name: { slug, name, sub, workers, ready }. `sub` is its
 // repoSubscription (null when its row cannot be read); workers and ready tickets add up its batches.
-const repoUses = (repos, bySlug) => byRepo(repos).map((r) => ({ slug: r.slug, name: r.repo, sub: bySlug.get(r.slug) ?? null,
-  workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready') })).sort((a, b) => a.name.localeCompare(b.name));
+// `coding` and `reviews` are what each role resolves to for the repo, `{ pinned, n }` (n the subscription's
+// number, null with none), from `roles` (subscriptionRoles' repos); `same` when one subscription does both.
+// A pin no subscription here has by number (an email no login is signed in to) carries `label`, what it
+// names. A coding pin still in the repo's config row, not yet moved to the Repos table, is read from there.
+const repoUses = (repos, bySlug, roles = [], all = []) => byRepo(repos).map((r) => {
+  const at = roles.find((x) => x.slug === r.slug);
+  const sub = bySlug.get(r.slug) ?? null;
+  const role = (k) => {
+    if (!at) return null;
+    const c = at[k];
+    if (c.pinned) return { pinned: true, n: c.sub?.n ?? null, label: c.sub ? null : c.pin?.email ?? c.pin?.name ?? null };
+    if (k === 'coding' && sub && sub.source !== 'default') {
+      const dir = sub.login?.dir ?? sub.go?.dir ?? sub.codex?.dir;
+      const s = dir ? all.find((x) => x.login?.dir === dir) : null;
+      return { pinned: true, n: s?.n ?? null, label: s ? null : sub.email ?? null };
+    }
+    return { pinned: false, n: c.sub?.n ?? null, label: null };
+  };
+  const coding = role('coding'), reviews = role('reviews');
+  return { slug: r.slug, name: r.repo, sub, coding, reviews, same: coding?.n != null && coding.n === reviews?.n,
+    workers: workersRunning(r), cloud: cloudRunning(r), ready: count(r, 'ready') };
+}).sort((a, b) => a.name.localeCompare(b.name));
 
 // Coloured runs cut and padded to `w` columns, on the right when `right`.
 function fitCell(segs, w, right = false) {
@@ -3651,40 +3673,57 @@ const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.
 // it (an email that is no subscription here still pins it) or it follows the default, and its running
 // workers and ready tickets, a zero grey. A repo whose row cannot be read shows a grey dash. A repo
 // waiting for its subscription's limit to lift (`waits`) has that subscription in red.
-const R_REPO = 16, R_RUNS = 28, R_SET = 13, R_WORKERS = 9, R_READY = 8;
-const repoUseHead = () => bold(`  ${pad('REPO', R_REPO)}${pad('RUNS ON', R_RUNS)}${pad('SET', R_SET)}${rpad('WORKERS', R_WORKERS)}${rpad('READY', R_READY)}`);
-function repoUseRow(x, open = false, waits = false) {
-  const s = x.sub;
-  const on = subLabel(s);
-  const runs = on ? [[cut(on, R_RUNS - 3), waits ? FAIL : null], open ? [' ▴', HUE.blue] : [' ▾', GREY]] : [['—', GREY]];
-  const set = !s ? ['—', GREY] : s.source === 'default' ? ['○ default', GREY] : ['● pinned', HUE.blue];
+const R_REPO = 16, R_ROLE = 29, R_WORKERS = 9, R_READY = 8;
+const repoUseHead = () => bold(`  ${pad('REPO', R_REPO)}${pad('CODES ON', R_ROLE)}${pad('REVIEWED BY', R_ROLE)}${rpad('WORKERS', R_WORKERS)}${rpad('READY', R_READY)}`);
+// A role's cell, "default · #6 Go Plus ▾" or "pinned · #4 Codex ▾", the ▾ a ▴ while its menu is open; a
+// dash where the file gives the role no subscription. The subscription is red while its repo waits for it.
+function roleUse(r, all, open, waits) {
+  const s = r ? all.find((x) => x.n != null && x.n === r.n) : null;
+  const name = s ? `#${s.n} ${planText(s)}` : r?.label;
+  if (!name) return [['—', GREY]];
+  const lead = r.pinned ? 'pinned' : 'default';
+  return [[`${lead} · `, r.pinned ? HUE.blue : GREY], [cut(name, R_ROLE - lead.length - 6), waits ? FAIL : null], open ? [' ▴', HUE.blue] : [' ▾', GREY]];
+}
+function repoUseRow(x, all = [], open = null, waits = false) {
   const n = (v) => [String(v), v ? null : GREY];
-  const segs = [['  ', null], ...fitCell([[cut(x.name, R_REPO - 1), null]], R_REPO), ...fitCell(runs, R_RUNS), ...fitCell([set], R_SET),
-    ...fitCell([workersCell({ local: x.workers, cloud: x.cloud ?? 0 })], R_WORKERS, true), ...fitCell([n(x.ready)], R_READY, true)];
+  const segs = [['  ', null], ...fitCell([[cut(x.name, R_REPO - 1), null]], R_REPO), ...fitCell(roleUse(x.coding, all, open === 'coding', waits), R_ROLE),
+    ...fitCell(roleUse(x.reviews, all, open === 'reviews', false), R_ROLE), ...fitCell([workersCell({ local: x.workers, cloud: x.cloud ?? 0 })], R_WORKERS, true),
+    ...fitCell([n(x.ready)], R_READY, true), ...(x.same ? [['  same reviewer', WARN]] : [])];
   return { id: `repo ${x.slug}`, segs: segs.filter(([t]) => t), line: segText(segs), repo: x };
 }
 
-// A repo's subscription dropdown: Default (following `def`, the default's email), then each Claude
-// subscription desk knows the email of, with its plan and both windows. ✓ marks the repo's choice now
-// (`mark`, -1 with none), and `at` the option ↑↓ is on, null until moved, ↑↓ moving from the ✓ one.
-// A repo pinned to an OpenCode Go or Codex subscription has no Claude option ✓, whatever that
-// subscription's account, and `pin` is that subscription by its number in `all` (the view's rows), the
-// pin u puts back; its `n` is null where no row numbers it.
-//   -> { slug, name, sub, def, options, mark, at, now, pin: { n, tool, label } | null }
-function repoDropdown(x, claude, at, now, all = []) {
-  const def = claude.find((c) => c.use?.isDefault);
-  const defEmail = def ? loginLabel(def.login) : null;
-  const other = x.sub?.source === 'default' ? null : x.sub?.go ?? x.sub?.codex ?? null;
-  const n = other ? all.find((r) => r.tool === other.tool && r.login?.dir === other.dir)?.n ?? null : null;
-  const pin = other ? { n, tool: other.tool, label: n == null ? other.name : `#${n} ${other.name}` } : null;
-  const pinned = x.sub?.source === 'default' || other ? null : x.sub?.email?.toLowerCase() ?? null;
-  const options = [{ value: 'default', label: 'Default', current: x.sub?.source === 'default', def: defEmail },
-    ...claude.filter((c) => accountOf(c.login).email).map((c) => {
-      const email = accountOf(c.login).email;
-      return { value: email, label: email, current: email.toLowerCase() === pinned, plan: c.plan, reading: c.reading };
-    })];
+// A repo's role menu (`role`, coding or reviews): "This computer's default: …", then "Pin to #n <plan>" for
+// each subscription that is signed in, on and able to do the role, each with its usage, then "Add a
+// subscription…". ✓ marks the repo's choice now (`mark`), and `at` the option ↑↓ is on, null until
+// moved, ↑↓ moving from the ✓ one. `pin` is the choice before the pick, the value u writes back
+// ('default', a number, or null where no number names it).
+//   -> { slug, name, role, options, mark, at, now, pin }
+function repoMenu(x, role, all, at, now, pick = null) {
+  const cur = x[role];
+  const def = all.find((s) => (role === 'coding' ? s.codes : s.reviews));
+  // desk-env's own rule for who may take the role (logins.mjs takeRefusal), with the account check this screen
+  // already holds: a login it has not answered for yet is not offered, nor one it found signed out.
+  const takes = (s) => s.n != null && !Logins.takeRefusal({ ...s.login, tool: s.tool, n: s.n, model: s.model }, role,
+    { check: () => (s.tool === GO ? { state: 'signed in' } : s.check ? { state: unusable(s) ? 'signed out' : 'signed in' } : { state: 'error', why: 'not checked yet' }) });
+  const ok = all.filter(takes);
+  const options = [{ value: 'default', label: `This computer's default: ${def ? `#${def.n} ${planText(def)}` : 'none'}`, current: !!cur && !cur.pinned },
+    ...ok.map((s) => ({ value: String(s.n), n: s.n, sub: s, label: `Pin to #${s.n} ${planText(s)}`, current: !!cur?.pinned && cur.n === s.n, usage: usageText(s, now) })),
+    { add: true, value: 'add', label: 'Add a subscription…' }];
   const mark = options.findIndex((o) => o.current);
-  return { slug: x.slug, name: x.name, sub: x.sub, def: defEmail, options, mark, at: at == null ? null : Math.max(0, Math.min(options.length - 1, at)), now, pin };
+  const was = cur?.n == null ? null : all.find((s) => s.n === cur.n) ?? null;
+  // The pin u writes back: none where no number names it, or desk-env would refuse it now.
+  const pin = !cur ? null : !cur.pinned ? 'default' : cur.n == null || !(was && takes(was)) ? null : String(cur.n);
+  // The highlighted option is kept by its value, so a check that drops an option above it moves nothing.
+  const found = pick == null ? -1 : options.findIndex((o) => o.value === pick);
+  const to = pick == null ? at : found < 0 ? null : found;
+  return { slug: x.slug, name: x.name, role, options, mark, at: to == null ? null : Math.max(0, Math.min(options.length - 1, to)), now, pin,
+    was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, wasSub: pin && pin !== 'default' && was ? was : null, def: def ? `#${def.n} ${planText(def)}` : null,
+    why: cur?.n == null ? 'has no number here' : 'cannot be chosen now' };
+}
+// A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
+export function usageText(x, now) {
+  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2);
+  return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
@@ -3694,27 +3733,21 @@ const boxEdge = (lead, w, l, r) => ({ segs: [lead, [`${l}${'─'.repeat(w)}${r}`
 const boxRow = (lead, inner) => { const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]]; return { segs: segs.filter(([s]) => s), line: segText(segs) }; };
 const optHue = (on) => (base) => (!on ? base : base === BOLD ? OPT_BOLD : base === GREY ? OPT_GREY : base === GOOD ? OPT_GOOD : OPT_ON);
 const optFill = (on) => ([s, c]) => [s, c ?? (on ? OPT_ON : null)];
-// The dropdown's lines, boxed in blue under the RUNS ON column, and the line of keys under the box.
-const DROP_IN = 2 + R_REPO, DROP_W = 58;
+// A role menu's lines, boxed in blue under the CODES ON column, and the line of keys under the box.
+const DROP_IN = 2 + R_REPO, DROP_W = 68;
 export function dropdownRows(d) {
   const lead = [' '.repeat(DROP_IN), null];
   const edge = (l, r) => boxEdge(lead, DROP_W, l, r);
-  const pct = (o, k) => {
-    const r = o.reading;
-    return r?.at == null || r.none?.includes(k) ? '—' : `${windowUse(r[k] ?? { utilization: 0, resetsAt: 0 }, d.now).pct}%`;
-  };
+  const head = boxRow(lead, fitCell([[` ${d.role === 'coding' ? 'CODES ON' : 'REVIEWED BY'} for ${d.name}`, GREY]], DROP_W));
   const option = (o, i) => {
     const on = i === d.at;
     const k = optHue(on);
-    const name = [[cut(o.label, 23), k(on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
-    const rest = o.value === 'default' ? fitCell([[o.def ? `→ ${o.def}` : '', k(GREY)]], 28)
-      : [...fitCell([[o.plan ?? '—', k(o.plan ? null : GREY)]], 9),
-        ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [` · ${WINDOW_LABELS[longWindow(o.reading)]} `, k(GREY)], [pct(o, longWindow(o.reading)), k(null)]], 19)];
-    const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]].map(optFill(on));
+    const name = [[cut(o.label, 42), k(o.add ? GREY : on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
+    const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 45), ...fitCell([[o.usage ?? '', k(GREY)]], DROP_W - 49), [' ', k(null)]].map(optFill(on));
     return { ...boxRow(lead, inner), opt: i };
   };
   const keys = [lead, [' ✓', GOOD], [' now · ', GREY], [pickKeys(d), BOLD], [' or ', GREY], ['↑↓ enter', BOLD], [' choose · ', GREY], ['esc', BOLD], [' close', GREY]];
-  return [edge('┌', '┐'), ...d.options.map(option), edge('└', '┘'), { segs: keys, line: segText(keys) }];
+  return [edge('┌', '┐'), head, ...d.options.map(option), edge('└', '┘'), { segs: keys, line: segText(keys) }];
 }
 // The bench run "Bench a model…" shows, on `model` or a placeholder: the frozen task set's Claude baseline
 // beside an endpoint arm on the model, then the report whose results line marks it benched.
@@ -3754,7 +3787,7 @@ export function modelMenuRows(m, cols = usageCols(null)) {
   return [edge('┌', '┐'), head(`${m.name.replace(/ \([^()]*\)$/, '')} codes with`), ...m.options.map(option), ...note, edge('└', '┘')];
 }
 // The grey line under the repo table, saying how to change a repo's subscription.
-const repoHint = () => segLine([['  Select a repo and press ', GREY], ['enter', BOLD], [', or click its subscription, to change which one it runs on.', GREY]]);
+const repoHint = () => segLine([['  Select a repo and press ', GREY], ['c', BOLD], [' or ', GREY], ['enter', BOLD], [' to change what it codes on, ', GREY], ['r', BOLD], [' for its reviewer, or click either.', GREY]]);
 
 // The line under the tabs: the coding default at its limit, the repos that wait for it, their ready
 // tickets and when they start (board 6); else an account whose sign-in was switched to another, which
@@ -3921,10 +3954,10 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   // While repos wait for a subscription at its limit, the notes saying so take the hint's place.
   const busy = adding || picking;
   const x = !busy && drop ? u.repos.find((r) => r.slug === drop.slug) : null;
-  const d = x ? repoDropdown(x, t.claude, drop.at, now, t.all) : null;
+  const d = x ? repoMenu(x, drop.role ?? 'coding', t.all, drop.at, now, drop.pick) : null;
   const waiting = busy ? [] : waitingFor(t, u.repos);
   const waits = new Set(waiting.flatMap((wt) => wt.repos));
-  const row = (r) => repoUseRow(r, r === x, waits.has(r));
+  const row = (r) => repoUseRow(r, t.all, r === x ? d.role : null, waits.has(r));
   const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || busy ? [] : [repoHint()];
   const repoRows = u.repos.length
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
@@ -6890,6 +6923,6 @@ export const forgetLogins = () => { lastLogins = null; };
 // What the screen draws with, beside what is exported where it is defined.
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
+  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };

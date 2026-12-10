@@ -113,6 +113,10 @@ check "spawned_at keeps the earliest round'\''s start, not this spawn" '[ "$(fie
 # Requeue refuses what must not get another headless worker.
 out=$(node "$B/queue.mjs" requeue T-5 2>&1)
 check "requeue refuses a running ticket"                '[ "$(field T-5 state)" = "\"running\"" ] && echo "$out" | grep -q "is running"'
+# T-5 holds a slot until the T-13 section. Its spawned session is not in the stub registry, so only
+# a log written in the last 2 minutes kept it running, and the pass that then read it as killed
+# differed with the machine's speed (tests/compare_pass.sh). From here its session is the live one.
+q set T-5 session_id=live-1
 q add T-6; q set T-6 state=parked lane=C 'park={"question":"lane C"}'
 out=$(node "$B/queue.mjs" requeue T-6 2>&1)
 check "requeue refuses a lane C ticket"                 '[ "$(field T-6 state)" = "\"parked\"" ] && echo "$out" | grep -q "lane C"'

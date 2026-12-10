@@ -38,7 +38,7 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
-import { windowsPath } from './wsl-tools.mjs';
+import { windowsPath, deskHome, releaseDirOf } from './wsl-tools.mjs';
 import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
@@ -1480,7 +1480,7 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
-export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+export { deskHome };
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
   if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
@@ -1507,12 +1507,8 @@ export function installedDriver(here, home = deskHome()) {
     return existsSync(script) ? script : own;
   } catch { return own; }
 }
-// The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one.
-export function releaseDirOf(bin, home = deskHome()) {
-  let releases;
-  try { releases = join(realpathSync(home), 'releases'); } catch { return null; }
-  return dirname(dirname(bin)) === releases && basename(bin) === 'bin' ? dirname(bin) : null;
-}
+// The release folder a real bin path belongs to (wsl-tools.mjs releaseDirOf).
+export { releaseDirOf };
 // A PATH folder inside a release folder's bin (<DESK_HOME>/releases/<name>/bin[/…]) named through the
 // stable <DESK_HOME>/bin, which follows the installed release; any other folder as it is.
 function stableFolder(dir, home) {
@@ -3241,11 +3237,11 @@ export function migratedSubs(L, subs, path = subscriptionsPath(), root = deskCon
   return readSubs(L, path);
 }
 // The repos pinned to login `l`: for coding, by their pin (their Subscription row before the Repos
-// table); for reviews, by the Repos table.   -> [slug]
+// table) or the Repos table, whichever tool codes; for reviews, by the Repos table.   -> [slug]
 export function pinnedRepos(L, subs, l) {
   const coding = l.tool === 'claude' ? repoSubscriptions(L, subs).filter((s) => s.source === 'row' && s.login?.dir === l.dir).map((s) => s.slug) : [];
-  const reviews = (subs.repos ?? []).filter((r) => { const t = L.pinTarget(subs, r.reviews); return t?.tool === l.tool && t.dir === l.dir; }).map((r) => r.slug);
-  return [...new Set([...coding, ...reviews])].sort();
+  const tabled = (subs.repos ?? []).filter((r) => [r.coding, r.reviews].some((p) => { const t = L.pinTarget(subs, p); return t?.tool === l.tool && t.dir === l.dir; })).map((r) => r.slug);
+  return [...new Set([...coding, ...tabled])].sort();
 }
 // A configured repo by its slug, or by its name alone (studia-web for acme__studia-web) where one has it.
 export function repoNamed(name, cmd, root = deskConfigRoot()) {

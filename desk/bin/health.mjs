@@ -147,6 +147,7 @@ import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
 import { automountRoot, isWsl, windowsTool } from './notify.mjs';
+import { launchWindowsProgram } from './wsl-tools.mjs';
 import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
@@ -805,6 +806,11 @@ const restartsOn = (state, day) => usedOn(restartsFile(state), day);
 // tray (-Autostart, as Windows starts it at sign-in), so no dashboard window comes forward; where
 // Windows' process list (tasklist.exe) shows it running already, it is not started again, and desk
 // only waits for its daemon (DS-1497). That wait counts against the day's starts as a start does.
+// Where tasklist.exe cannot tell (not found, or failing), it is not started either: a start while it
+// runs brings its window forward (DS-1520). It is started only through wsl-tools.mjs
+// launchWindowsProgram, which refuses any process but desk's own pass or supervisor run from the
+// installed release (a test, a worker, a worktree's code) and logs each launch and refusal; a refused
+// start is said, and docker is not waited for.
 // -> null off WSL, else { ok, tried }: ok once docker answers, tried what was done and how it went.
 const ENGINE_STARTS_PER_DAY = 3;
 const ENGINE_POLLS = 12;
@@ -812,8 +818,8 @@ const DESKTOP_EXE = 'Docker Desktop.exe';
 const engineStartsFile = (state) => join(E.repoStateOf(state), 'engine-starts.json');
 export const engineStartsOn = (state, day) => usedOn(engineStartsFile(state), day);
 // Whether Docker Desktop.exe is in Windows' process list: true or false from tasklist.exe's CSV (a
-// row whose image name is it, or none), null where tasklist.exe is not found or fails, which starts
-// it as before. A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
+// row whose image name is it, or none), null where tasklist.exe is not found or fails, which does
+// not start it (startEngine). A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
 export async function desktopRunning(env, timeoutMs) {
   const tl = windowsTool('tasklist.exe', { env });
   if (!tl) return null;
@@ -821,17 +827,14 @@ export async function desktopRunning(env, timeoutMs) {
   if (!r.ok) return null;
   return String(r.out ?? '').split(/\r?\n/).some((l) => l.trim().toLowerCase().startsWith(`"${DESKTOP_EXE.toLowerCase()}",`));
 }
-async function startEngine(env, timeoutMs, retryMs, why) {
+export async function startEngine(env, timeoutMs, retryMs, why) {
   if (!isWsl(env)) return null;
   const exe = windowsTool(DESKTOP_EXE, { env });
   if (!exe) return { ok: false, tried: `docker did not answer (${why}), and Docker Desktop.exe was not found under ${automountRoot(env)}c/ to start it` };
   const running = await desktopRunning(env, timeoutMs);
-  if (!running) {
-    try {
-      const child = spawn(exe, ['-Autostart'], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.on('error', () => { /* the polls below say it did not answer */ });
-      child.unref();
-    } catch (e) { return { ok: false, tried: `docker did not answer (${why}); starting Docker Desktop (${exe}) failed: ${e.message}` }; }
+  if (running === false) {
+    const l = launchWindowsProgram(exe, ['-Autostart'], { caller: 'health.mjs startEngine', reason: `docker did not answer (${why}) and tasklist.exe does not list ${DESKTOP_EXE}` });
+    if (!l.started) return { ok: false, tried: `docker did not answer (${why}); desk did not start Docker Desktop (${exe}): ${l.why}` };
   }
   let probe = { ok: false, why };
   let i = 0;
@@ -841,6 +844,8 @@ async function startEngine(env, timeoutMs, retryMs, why) {
   }
   const did = running
     ? `Docker Desktop (${exe}) was already running (tasklist.exe shows it), so desk did not start it again and waited for its daemon`
+    : running === null
+    ? `desk could not tell from Windows' process list (tasklist.exe not found or failing) whether Docker Desktop (${exe}) runs, so it did not start it and waited for its daemon`
     : `desk started Docker Desktop (${exe}) in the tray (-Autostart) through Windows interop`;
   return probe.ok
     ? { ok: true, tried: `docker did not answer (${why}), so ${did}, and docker answered after ${i} check(s)` }
