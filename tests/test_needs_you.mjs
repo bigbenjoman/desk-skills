@@ -3218,8 +3218,8 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     `${late.checking.length} ${late.items.some((i) => i.t.key === 'follow:H-1')}`, '0 true');
   t('DS-1552 AC2 heldPast counts from the claim or the start of the wait, whichever is later, and 0 never releases',
     [N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 12, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 3600e3 }, 12, NOW),
-      N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 0, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, null, 12, NOW)],
-    [true, false, false, false]);
+      N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 0, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, null, 12, NOW)].join(),
+    'true,false,false,false');
 }
 
 // issue-1745 AC2: a parked ticket's question a batch session claims (claim <KEY> --by <session>) is a
