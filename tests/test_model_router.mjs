@@ -160,7 +160,9 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   t('~/.claude is read from its own probe log', standing({ login: { tool: 'claude', name: 'default', dir: '/home/.claude', configDir: null } }).allowance, 'ok');
   const none = standing({ missing: 'not signed in' });
   t('no login here to run on is no_login, saying why', `${none.allowance} ${none.why}`, 'no_login not signed in');
-  const p = load(block({ candidates: [cand()], rules: [] }));
+  // Read on the real clock, so its evidence is dated from that clock, not EVIDENCE's fixed expiry.
+  const fresh = { verified_at: new Date(now - 86_400_000).toISOString(), expires_at: new Date(now + 30 * 86_400_000).toISOString() };
+  const p = load(block({ candidates: [cand({ evidence: fresh })], rules: [] }));
   const noLogin = takeSnapshot(p, { now, readings: { claude: () => ({ missing: 'not signed in' }), codex: () => null } });
   t('AC2 a Claude route with no login here to run on is excluded, not merely unread', eligibility(p.policy, noLogin)[0].excluded.join(), 'login_missing');
 }
