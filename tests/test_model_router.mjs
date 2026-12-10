@@ -19,7 +19,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z');
-const LATER = Date.parse('2026-12-20T12:00:00.000Z');
+const LATER = Date.parse('2026-12-20T12:00:00.000Z'); // fixture-date-ok: a snapshot time passed as now, never read on the real clock
 const EVIDENCE = { verified_at: '2026-12-01T00:00:00.000Z', expires_at: '2026-12-10T00:00:00.000Z' };
 const cand = (over = {}) => ({ provider: 'claude', model: 'claude-opus-5-5', harness: 'claude-code', effort: 'high',
   tools: ['bash', 'edit'], data_handling: 'no-training', evidence: EVIDENCE, ...over });
@@ -57,7 +57,7 @@ for (const [name, b, want] of [
   ['a model part holding a slash', block({ candidates: [cand({ model: 'opencode-go/glm-5', provider: 'opencode-go' })] }), 'candidates'],
   ['an evidence date that does not parse', block({ candidates: [cand({ evidence: { verified_at: 'soon', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
   ['evidence verified at the moment it expires', block({ candidates: [cand({ evidence: { verified_at: EVIDENCE.expires_at, expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
-  ['evidence verified after it expires', block({ candidates: [cand({ evidence: { verified_at: '2026-12-11T00:00:00.000Z', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
+  ['evidence verified after it expires', block({ candidates: [cand({ evidence: { verified_at: '2026-12-11T00:00:00.000Z', expires_at: EVIDENCE.expires_at } })] }), 'candidates'], // fixture-date-ok: a load-time shape check, read on no clock
   ['a repeated route', block({ candidates: [cand(), cand()], rules: [] }), 'candidate_repeated'],
   ['a rule preferring a route no candidate names', block({ rules: [{ id: 'r', when: { complexity: ['low'] }, prefer: 'claude/x@claude-code:low' }] }), 'rules'],
   ['a rule with no conditions', block({ rules: [{ id: 'r', when: {}, prefer: OPUS }] }), 'rules'],
@@ -230,7 +230,7 @@ t('Verification: removing the assessment leaves the control unchanged', JSON.str
 // --- AC6: a newer snapshot -------------------------------------------------------------------------
 const newer = snap(P, LATER);
 const later = run(P, newer, jev('low', 0.9));
-t('AC6 each decision names its own snapshot', `${easy.snapshot.id !== later.snapshot.id} ${later.snapshot.at}`, 'true 2026-12-20T12:00:00.000Z');
+t('AC6 each decision names its own snapshot', `${easy.snapshot.id !== later.snapshot.id} ${later.snapshot.at}`, 'true 2026-12-20T12:00:00.000Z'); // fixture-date-ok: LATER as text
 t('AC6 the evidence that was fresh is stale in the newer snapshot, so no route is eligible', `${later.control.reason} ${later.eligibility[0].excluded.join()}`, 'none_eligible evidence_expired');
 t('AC6 the decision id changes with the snapshot', easy.decision_id !== later.decision_id, true);
 const exhausted = takeSnapshot(P, { now: NOW + 1000, standing: (c) => (c.route === OPUS ? { allowance: 'exhausted', bench: 'passed', why: 'full' } : unread()) });
