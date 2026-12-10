@@ -238,6 +238,22 @@ t('DS-368 AC3 round 2 with a P1 is not clean', reads(r2([p2(), f({ id: 'F2' })])
 t('DS-368 AC3 round 2 with a P0 is not clean', reads(r2([f({ severity: 'P0' })])), false)
 t('DS-368 an uncarried P2 on round 2 still blocks', reads(r2([f({ severity: 'P2' })])), false)
 
+// ---- DS-1531 AC1: a review after a rebase starts round 1 of a new loop, at the rebased head, after
+// an earlier loop's round 3 at another head; it reads the whole branch and the gate reads it there.
+{
+  const REBASED = 'a'.repeat(40)
+  const after = base({ sha: REBASED })
+  const lines = render(after).split('\n')
+  t('DS-1531 AC1 a post-rebase round 1 renders as round 1 at the rebased head', [lines[1].includes(`sha=${REBASED} `), lines[1].endsWith(' round=1 -->'), heading(after).startsWith('**desk-review, round 1: ')].join(), 'true,true,true')
+  t('DS-1531 AC1 it reads the whole branch, so it carries no fix-range line', render(after).includes('desk-review:carried'), false)
+  const gate = await import('../desk/templates/scripts/desk/review-gate.mjs')
+  t('DS-1531 AC1 the gate reads it at the rebased head', gateRejects(render(after), REBASED, gate), null)
+  t('DS-1531 AC1 and not at the head the earlier loop reviewed', /not the head/.test(gateRejects(render(after), SHA, gate)), true)
+  const contract = readFileSync(join(ROOT, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-4.md'), 'utf8').replace(/\s+/g, ' ')
+  t('DS-1531 AC1 the worker contract pushes each fix before its round once the PR is open', contract.includes('Once your PR is open (a fix try), push each fix before the round that reviews it'), true)
+  t('DS-1531 AC1 the worker contract starts a post-rebase review at round 1 of a new loop', contract.includes('A review at a new head after a rebase or base merge (§4, Stage 5 file) starts round 1 of a new loop'), true)
+}
+
 // ---- DS-1217 AC4: the range review-range.mjs chose, named in the heading and why under the markers
 const ranged = (kind, why = 'rebased onto origin/main: the first 2 commits are the patches read at fedcba9') => r2([], { range: { kind, why } })
 t('DS-1217 AC4 a rebase range: the heading names it', heading(ranged('rebase')).startsWith('**desk-review, round 2, fix range after a rebase fedcba9..0123456: No P0, P1 or P2 findings at `0123456`**'), true)
