@@ -725,4 +725,29 @@ try {
     Q.shownState({ tickets: {} }, { key: 'U-9', ...until1940('whenever', 'x') }, r1940.ctx), 'needs');
 }
 
+// DS-1500 AC3: ? opens a screen listing every action with its key, under a heading for what it acts on;
+// ↑↓ scroll it, ? or esc closes it, and the keys line offers it.
+{
+  const { ACTIONS, GROUPS } = await import(pathToFileURL(join(dirname(BIN), 'desk-q-actions.mjs')).href);
+  const s = screen({ kind: 'overview', all: false }, 120, () => NOW);
+  await sleep(20);
+  t('DS-1500 AC3 the keys line offers ? help', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  // Rows 24 cut the list, so it is read a screen at a time, scrolling to its end.
+  const seen = new Set();
+  await s.press('?');
+  for (let i = 0; i < 80; i++) { s.frame().forEach((l) => seen.add(l.trimEnd())); await s.press('\x1b[B'); }
+  s.frame().forEach((l) => seen.add(l.trimEnd()));
+  const all = [...seen];
+  t('DS-1500 AC3 each group has its heading', GROUPS.filter(([, label]) => !all.includes(label)).map(([, label]) => label).join(), '');
+  t('DS-1500 AC3 every action is listed with its key',
+    ACTIONS.filter((a) => !all.some((l) => l.startsWith(`  ${a.key}`) && (a.key.length > 14 || l.includes(a.does.split(' ').slice(0, 3).join(' '))))).map((a) => a.id).join(), '');
+  t('DS-1500 AC3 the help screen names its own keys', s.frame().at(-1), '↑↓ scroll · ? or esc close · q quit');
+  await s.press('?');
+  t('DS-1500 AC3 ? again closes it, back on Home', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  await s.press('?');
+  await s.press('\x1b');
+  t('DS-1500 AC3 esc closes it too', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  s.ui.finish(0);
+}
+
 finish();

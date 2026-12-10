@@ -90,6 +90,7 @@ import {
   repoConfigValue,
   subscriptionsPath,
 } from './desk-env.mjs';
+import { KEY_W, helpLines } from './desk-q-actions.mjs';
 import {
   ADD_KINDS,
   BAND,
@@ -432,6 +433,13 @@ function keyLines(s, w) {
   });
 }
 
+// The ? screen: every action desk-q takes (desk-q-actions.mjs), grouped by what it acts on, each key bold.
+function helpScreen(w) {
+  const foot = helpLines(w).map((l) => (l.blank ? '' : l.heading ? segLine([[l.heading, BOLD]])
+    : segLine([['  ', null], [l.key.padEnd(KEY_W), BOLD], ['  ', null], [l.does, null]])));
+  return { badge: '', head: [dim('Every action desk-q takes, by what it acts on.'), ''], rows: [], foot, keys: '↑↓ scroll · ? or esc close · q quit' };
+}
+
 // Labels joined by `sep`, each with the columns it covers (from, up to end), so a click's column
 // finds its label.
 function spans(parts, sep) {
@@ -509,6 +517,8 @@ export function interactive({
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
+  // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it.
+  let help = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back; `refused`
@@ -579,7 +589,8 @@ export function interactive({
     const w = width();
     const r = view.slug ? repoOf(view.slug) : null;
     const esc = view.kind === 'overview' ? '' : 'esc back · ';
-    const cmdKeys = `: command · ${esc}q quit`;
+    const cmdKeys = `: command · ? help · ${esc}q quit`;
+    if (help) return helpScreen(w);
     if (view.slug && !r) return { head: ['That repo is no longer set up here.'], rows: [], foot: [], keys: cmdKeys };
     keepTab();
     if (tab === 'usage' && hasTabs()) {
@@ -1374,6 +1385,7 @@ export function interactive({
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
+    if (help) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1514,6 +1526,14 @@ export function interactive({
       else return;
       return draw();
     }
+    // The ? screen takes only its own keys: ↑↓ scroll it, ? or esc close it, q quits.
+    if (help) {
+      if (str === '?' || key.name === 'escape') { help = false; scroll = null; msg = ''; }
+      else if (str === 'q') return finish(0);
+      else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
+      else return;
+      return draw();
+    }
     if (drop && usageTab() && dropKey(str, key)) return draw();
     if (menu && usageTab() && menuKey(str, key)) return draw();
     // On a repo's Queue the selected ticket moves within its own batch; on a ticket's screen, that
@@ -1567,6 +1587,7 @@ export function interactive({
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
     else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
+    else if (str === '?') { help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
     else if (str === 's' && view.kind === 'overview' && tab === 'queue') {

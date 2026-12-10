@@ -6286,7 +6286,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q <repo> supervisor [on|off] | desk-q levers [--plain] | desk-q rollback <commit> | desk-q rollback --unpin\n'
     + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
-    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>';
+    + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
+    + 'On the screen, ? lists every action and its key.';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);

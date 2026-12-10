@@ -6,6 +6,9 @@
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
 count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
 
+Press `?` on any screen for every action desk-q takes and its key, grouped by what it acts on: a
+ticket, a repo, this computer or a setting. `?` or `esc` closes the list.
+
 On a Queue or a ticket's screen, `n` answers the selected needs-you item without leaving desk-q. It
 shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
 type the answer, and `tab` switches between that line and the options. Your choice is recorded by
