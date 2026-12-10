@@ -20,11 +20,9 @@ if (process.stdin.isTTY && process.stdout.isTTY && !NO_SCREEN.includes(argv[0]) 
   const text = savedFrame(viewKey(argv), process.stdout.columns, process.stdout.rows);
   if (text) early = enterEarly(text);
 }
-let main;
-try {
-  ({ main } = await import('./desk-q.mjs'));
-} catch (e) {
+// Destructured in a declaration, so test-scope follows the one name taken (an assignment it cannot).
+const { main } = await import('./desk-q.mjs').catch((e) => {
   if (early) { early(); leaveScreen(); }
   throw e;
-}
+});
 await main(argv, { early });
