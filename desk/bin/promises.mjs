@@ -9,11 +9,8 @@
 //             captured, else its `at`/`ts`/`time` field when the line is JSON, else a timestamp it
 //             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
 //             supervisor report's header), else the file's mtime
-//   pr        the newest PR in `repo` whose title matches `title` (a pattern, case aside), among its 100
-//             newest PRs of any state: listed and matched here, never a GitHub search (DS-1332)
 //   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
 //             and from `event` where each is given
-//   needs-you the time of the last item in `path` (JSON lines) whose text matches `pattern`
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
 // checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
@@ -43,12 +40,9 @@ import { tailText } from './harvest.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
-const KINDS = ['file', 'log', 'pr', 'workflow', 'needs-you'];
+const KINDS = ['file', 'log', 'workflow'];
 const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'lever', 'last'];
 const TRIGGER_KINDS = ['file', 'log'];
-// How many of a repo's newest PRs a `pr` evidence reads: it lists them and matches the title itself,
-// because a GitHub search is refused for long spells while ordinary lists still answer (DS-1332).
-const PR_WINDOW = 100;
 
 const RUN_BY_SUPERVISOR = ['batches-run-by', 'supervisor'];
 const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
@@ -248,8 +242,8 @@ export function rowErrors(f) {
   if (!KINDS.includes(ev.kind)) out.push(`${f?.id}: evidence kind "${ev.kind}" is not one of ${KINDS.join(', ')}`);
   const pathErrors = (e, what) => {
     const paths = [e.path].flat();
-    if (['file', 'log', 'needs-you'].includes(e.kind) && (!paths.length || paths.some((p) => typeof p !== 'string' || !p))) out.push(`${f?.id}: ${what} has no path`);
-    if (['log', 'needs-you'].includes(e.kind)) { try { new RegExp(e.pattern); } catch { out.push(`${f?.id}: ${what} pattern does not compile`); } if (!e.pattern) out.push(`${f?.id}: ${what} has no pattern`); }
+    if (['file', 'log'].includes(e.kind) && (!paths.length || paths.some((p) => typeof p !== 'string' || !p))) out.push(`${f?.id}: ${what} has no path`);
+    if (e.kind === 'log') { try { new RegExp(e.pattern); } catch { out.push(`${f?.id}: ${what} pattern does not compile`); } if (!e.pattern) out.push(`${f?.id}: ${what} has no pattern`); }
   };
   pathErrors(ev, `${ev.kind} evidence`);
   if (f?.trigger != null) {
@@ -257,7 +251,6 @@ export function rowErrors(f) {
     else pathErrors(f.trigger, 'trigger');
   }
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
-  if (ev.kind === 'pr') { if (!ev.title) out.push(`${f?.id}: pr evidence has no title`); else { try { new RegExp(ev.title); } catch { out.push(`${f?.id}: pr evidence title does not compile`); } } }
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
   if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
   for (const k of Object.keys(f?.when ?? {})) if (!WHEN_KEYS.includes(k)) out.push(`${f?.id}: when "${k}" is not one of ${WHEN_KEYS.join(', ')}`);
@@ -341,18 +334,10 @@ function ghJson(args) {
 function evidenceTime(f, ctx) {
   const ev = f.evidence, gh = ctx.gh ?? ghJson;
   const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
-  if (['pr', 'workflow'].includes(ev.kind) && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
+  if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
     case 'file': return { at: newest(filesOf(expand(ev.path, ctx.dirs)).map(mtime)) };
-    case 'log':
-    case 'needs-you': return { at: lastLine(filesOf(expand(ev.path, ctx.dirs)), new RegExp(ev.pattern)) };
-    case 'pr': {
-      // Never a GitHub search (DS-1332): list the newest PRs by state and match the title here.
-      const prs = gh(['pr', 'list', '--repo', repo(ev.repo), '--state', 'all', '--limit', String(PR_WINDOW), '--json', 'createdAt,title']);
-      if (!Array.isArray(prs)) return { error: `GitHub did not answer for ${repo(ev.repo)}` };
-      const re = new RegExp(ev.title, 'i');
-      return { at: newest(prs.filter((p) => re.test(p.title ?? '')).map((p) => Date.parse(p.createdAt)).filter(Number.isFinite)) };
-    }
+    case 'log': return { at: lastLine(filesOf(expand(ev.path, ctx.dirs)), new RegExp(ev.pattern)) };
     case 'workflow': {
       const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
       const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
@@ -428,7 +413,6 @@ const broken = (r) => r.state === 'late' || r.state === 'never';
 // Where the evidence is looked for, in words.
 function evidenceWords(f) {
   const ev = f.evidence;
-  if (ev.kind === 'pr') return `a PR titled /${ev.title}/${ev.repo ? ` in ${ev.repo}` : ''}`;
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
   const paths = [ev.path].flat().join(' or ');
   if (ev.kind === 'file') return paths;
