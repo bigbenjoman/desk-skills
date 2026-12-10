@@ -205,7 +205,7 @@ check "DS-1072 AC6 an error whose text differs at a stack frame is still listed"
 
 # A GitHub budget hold's end carries up to two minutes of jitter (gh-budget.mjs REFUSAL_JITTER_MS and
 # HOLD_JITTER_MS), so two replays print it that far apart; five minutes apart is still listed.
-held='GitHub reads are held for the budget until ${new Date(Date.parse("2030-01-02T06:05:00Z") + %s).toISOString()} (a refusal, or an empty bucket)'
+held='GitHub reads are held for the budget until ${new Date(Date.parse("2030-01-02T06:05:00Z") + %s).toISOString()} (a refusal, or an empty bucket)'  # fixture-date-ok: compared as text between two replays; no clock reads it
 fieldtree hold1 '' "PR status: $(printf "$held" 40767)"
 fieldtree hold2 '' "PR status: $(printf "$held" 5772)"
 fieldtree hold3 '' "PR status: $(printf "$held" 119000)"
@@ -215,9 +215,9 @@ check "a budget hold's end that differs by its jitter is not reported" "$same0"
 cmp "$T/hold2" "$T/hold3"
 check "a budget hold's end that differs by its whole jitter is not reported" "$same0"
 cmp "$T/hold1" "$T/hold5"
-check "a budget hold's end five minutes apart is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "held for the budget until 2030-01-02T06:05:40.767Z" && echo "$out" | grep -qF "held for the budget until 2030-01-02T06:10:00.000Z"'
-fieldtree hold6 '' 'A-1 runs until ${new Date(Date.parse("2030-01-02T06:05:00Z") + 40767).toISOString()}'
-fieldtree hold7 '' 'A-1 runs until ${new Date(Date.parse("2030-01-02T06:05:00Z") + 5772).toISOString()}'
+check "a budget hold's end five minutes apart is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "held for the budget until 2030-01-02T06:05:40.767Z" && echo "$out" | grep -qF "held for the budget until 2030-01-02T06:10:00.000Z"'  # fixture-date-ok: compared as text between two replays; no clock reads it
+fieldtree hold6 '' 'A-1 runs until ${new Date(Date.parse("2030-01-02T06:05:00Z") + 40767).toISOString()}'  # fixture-date-ok: compared as text between two replays; no clock reads it
+fieldtree hold7 '' 'A-1 runs until ${new Date(Date.parse("2030-01-02T06:05:00Z") + 5772).toISOString()}'  # fixture-date-ok: compared as text between two replays; no clock reads it
 cmp "$T/hold6" "$T/hold7"
 check "a time 35 s apart that is no budget hold's end is still listed" '[ $rc = 1 ]'
 check "the jitter the comparison allows a budget hold's end is gh-budget.mjs's" \

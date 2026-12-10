@@ -131,8 +131,8 @@ const sec = (h, id) => { const i = h.indexOf(`aria-labelledby="${id}"`); return 
 
 // The page's own script against a stand-in DOM: the elements it reads by id, every data-range button and
 // view, a Copy button per data-copy, a window with a location at `hash` and a localStorage holding
-// `store`, opened at `now`.
-function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true } = {}) {
+// `store`, opened at `now`: the file's fixed NOW2 unless given, so no block reads the real clock (DS-1519).
+function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {}) {
   const script = html.split('<script>').pop().split('</script>')[0];
   const json = html.split('<script type="application/json" id="levers-view">')[1].split('</script>')[0];
   const build = html.split('<script type="application/json" id="levers-build">')[1].split('</script>')[0];
