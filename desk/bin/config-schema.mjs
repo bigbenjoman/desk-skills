@@ -290,9 +290,10 @@ export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
-// The model a model lever's on arm meant while it had two arms, by lever: a log event or a ticket's pin
-// written then names `on` (or `off`, the baseline), never a value, and reads as this model.
-export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
+// The value a valued lever's on arm meant while it had two arms, by lever (a model, for a model lever):
+// a log event or a ticket's pin written then names `on` (or `off`, the baseline), never a value, and
+// reads as this value. Each such lever's baseline is `config`, which `off` reads as.
+export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
 export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
@@ -836,7 +837,8 @@ export const ROWS = Object.freeze([
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
-  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('sentry-read', noSentry),
+  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('ask-peer-sessions'),
+  p('sentry-read', noSentry),
   // §3 Jira
   p('jira-assign-self', noTracker), p('jira-comment', noTracker), p('jira-create', noTracker), p('jira-edit', noTracker),
   p('jira-transition', noTracker), p('jira-close-own-merged', noTracker), p('jira-close', noTracker), p('jira-route', noTracker),

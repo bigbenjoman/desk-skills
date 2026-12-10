@@ -493,6 +493,7 @@ import {
 import {
   ghCallPath,
   identityOf,
+  workerPostsMarkedSince,
 } from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
@@ -1461,6 +1462,9 @@ const SHOWN_BIN = E.binDir();
 // The set-up state, queue writers and report sinks every handler reads (pass/ctx.mjs), built once.
 const CTX = passCtx({ state: E.stateDir(), writer: () => QW, run: queueCommand(BIN), flushLines: writeLines });
 const { state: STATE, dry: DRY, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec } = CTX;
+// Since when this machine's workers post marked as workers (gh-calls.mjs workerPost): this pass at the
+// latest, as the wrapper put on PATH above is its workers' too. A dry run reads it and keeps none.
+const POSTS_MARKED_SINCE = workerPostsMarkedSince({ create: !DRY });
 const QUEUE_FILE = E.queueFile();
 // What the ask ledger could not record this pass (ask-ledger.mjs), for the report's end.
 const askLines = [];
@@ -7553,7 +7557,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     logPreflight(t.key, pre.cost);
     if (envOutage(t.key, { pre })) break;
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
-    markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
+    markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
     continue;
   }
 
@@ -7585,7 +7589,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
     'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
     // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
-    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
+    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
     // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
     'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
     // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
@@ -7639,7 +7643,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
@@ -8792,11 +8796,13 @@ const faultOf = (f) => {
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
-// Whether a person put a draft back: { hold } as personHold gives it, or { unread } with why the PR's events could not say.
+// Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
+// `marked` is since when this machine's workers post marked as workers, which redraftAsk reads a reason by.
 const draftHold = (t, n) => {
   const ev = shOut('gh', ['api', '--paginate', `repos/${GH_REPO}/issues/${n}/events?per_page=100`, '--jq', REDRAFT_JQ]);
   if (!ev.ok) return { unread: ev.out.split('\n').pop() };
-  return { hold: personHold(t, n, ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; })) };
+  const redrafts = ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; });
+  return { hold: personHold(t, n, redrafts), redrafts, marked: POSTS_MARKED_SINCE };
 };
 const git = (args) => shOut('git', ['-C', MAIN, ...args]);
 const UNDRAFT_HANDLERS = {

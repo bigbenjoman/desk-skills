@@ -18,6 +18,11 @@
 // (probe). A log
 // that cannot be written is skipped in silence: the gh call's own result never depends on it.
 //
+// One call's arguments are not passed on as given: the body of a PR comment, an issue comment or a PR
+// review a worker posts (DESK_GH_ROLE worker) goes out with WORKER_POST as its first line (workerPost),
+// so a reader of the PR's conversation can tell a worker's own words from the person's, whose login the
+// worker may post from.
+//
 // Before a call that reaches the API, the wrapper also deletes each entry of gh's own response cache
 // that holds a rate-limit refusal (dropRateLimitAnswers), so gh asks GitHub again rather than serving
 // the refusal after the bucket resets; `cacheRemoved` lists the paths it deleted for that call.
@@ -43,8 +48,8 @@
 // /rate_limit shows. Its stderr is read for it wherever the wrapper keeps stderr (wrap): a desk process's
 // always, the person's own only where it is not a terminal.
 import { spawn } from 'node:child_process';
-import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { constants as osConstants, homedir } from 'node:os';
+import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { constants as osConstants, homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -600,6 +605,90 @@ async function budgetAnswer(args, text, env) {
     if (got) B.record(identityOf(env), { answers: [got], root: S.mirrorRoot(env) });
   } catch { /* the call stands */ }
 }
+// ---- a worker's posts --------------------------------------------------------------------------------
+// A worker (DESK_GH_ROLE worker: every headless session spawn-worker.sh starts) writes its PR comments
+// and review bodies in its own words, often from the login the person posts from too, so nothing in one
+// says a worker wrote it. A reader that takes the person's words off the PR (undraft.mjs redraftAsk, for
+// why a PR was put back to draft) would then take a worker's reply for theirs. So the wrapper marks each:
+// the body of a worker's `gh pr comment`, `gh issue comment` or `gh pr review` is sent with WORKER_POST
+// as its first line, which GitHub does not show. A body already opening with a desk marker, or with a
+// local review's own (`reports`, review-gate.mjs LOCAL_MARKERS: a review report is read by its first
+// line), and an empty one are sent as given.
+const WORKER_POST = '<!-- desk-worker -->';
+const POST_CMDS = new Set(['pr comment', 'issue comment', 'pr review']);
+const marked = (body, reports) => (!body.trim() || /^\s*<!--\s*desk/.test(body) || reports.includes(body.trimStart().split('\n', 1)[0].trim()) ? body : `${WORKER_POST}\n${body}`);
+// Those commands' flags that take a value, long and short: the body, the file holding it, or neither.
+const POST_LONG = { '--body': 'body', '--body-file': 'file', '--repo': null };
+const POST_SHORT = { b: 'body', F: 'file', R: null };
+// Each body `args` names: [{ kind: 'body' | 'file', value, put(out, v) }], `put` writing a new value where
+// the old one stood, in the form the flag was written (`--body x`, `--body=x`, `-b x`, `-bx`, `-b=x`, and
+// a short flag closing a group, `-cb x`).
+function postBodies(args) {
+  const found = [];
+  for (let i = 0; i < args.length && args[i] !== '--'; i++) {
+    const a = args[i];
+    let flag, kind, rest = null;
+    if (a.startsWith('--')) {
+      const eq = a.indexOf('=');
+      flag = eq > 0 ? a.slice(0, eq) : a;
+      if (!Object.hasOwn(POST_LONG, flag)) continue;
+      kind = POST_LONG[flag];
+      if (eq > 0) { flag += '='; rest = a.slice(eq + 1); }
+    } else if (/^-[A-Za-z]/.test(a)) {
+      const k = [...a].findIndex((c, j) => j > 0 && Object.hasOwn(POST_SHORT, c));
+      if (k < 0) continue;
+      kind = POST_SHORT[a[k]];
+      flag = a.slice(0, k + 1);
+      if (a.length > k + 1) { if (a[k + 1] === '=') flag += '='; rest = a.slice(flag.length); }
+    } else continue;
+    const at = rest == null ? ++i : i;
+    const value = rest ?? args[at];
+    if (kind && value != null) found.push({ kind, value, put: (out, v) => { out[at] = rest == null ? v : `${flag}${v}`; } });
+  }
+  return found;
+}
+// What a worker's post is sent as: { args, done } (`done` removes the copies made), or null for any
+// other call, which is sent as given. A body file is never changed: its marked text goes in a file of the
+// wrapper's own, as does a body read from stdin (`--body-file -`), which gh could not read a second time.
+// A file that cannot be read is left for gh to refuse. Rejects where a body cannot be marked (its copy
+// cannot be written), and the caller then sends nothing: an unmarked post would read as the person's.
+async function workerPost(args, env) {
+  if (env.DESK_GH_ROLE !== 'worker' || !POST_CMDS.has(commandOf(args))) return null;
+  const { LOCAL_MARKERS } = await import('../templates/scripts/desk/review-gate.mjs');
+  const out = [...args];
+  let dir = null;
+  postBodies(args).forEach((b, n) => {
+    if (b.kind === 'body') { b.put(out, marked(b.value, LOCAL_MARKERS)); return; }
+    let text;
+    try { text = readFileSync(b.value === '-' ? 0 : b.value, 'utf8'); } catch { return; }
+    const sent = marked(text, LOCAL_MARKERS);
+    if (b.value !== '-' && sent === text) return;
+    dir ??= mkdtempSync(join(tmpdir(), 'desk-gh-post-'));
+    const copy = join(dir, `body-${n}.md`);
+    writeFileSync(copy, sent);
+    b.put(out, copy);
+  });
+  return { args: out, done: () => { if (dir) try { rmSync(dir, { recursive: true, force: true }); } catch { /* a stray copy in the temp folder */ } } };
+}
+// Since when this machine's passes have started workers whose posts are marked: the ISO time of the
+// first pass to run with this wrapper (`create`, which a pass that is no dry run sets, as it puts the
+// wrapper on its workers' PATH), kept in the machine's folder beside the call log; null with none kept.
+// A worker started before then posted unmarked, and may still, so a reader of unmarked posts takes none
+// it cannot place after it (undraft.mjs redraftAsk).
+export function workerPostsMarkedSince({ create = false, env = process.env, now = new Date() } = {}) {
+  const file = join(dirname(logDir(env)), 'worker-posts-marked-since');
+  try {
+    const at = readFileSync(file, 'utf8').trim();
+    if (Number.isFinite(Date.parse(at))) return at;
+  } catch { /* none kept yet */ }
+  if (!create) return null;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `${now.toISOString()}\n`);
+    return now.toISOString();
+  } catch { return null; }
+}
+
 // What of a `gh api -i` answer the wrapper keeps: its head and the start of its body.
 const HEAD_MAX = 64 * 1024;
 // What of gh's stderr the wrapper keeps, to find a rate-limit refusal in (refusedLine, refusalAnswer).
@@ -632,6 +721,12 @@ export async function wrap(args, env = process.env) {
     process.exitCode = code;
     return;
   }
+  let post = null;
+  try { post = await workerPost(args, env); } catch (e) {
+    process.stderr.write(`desk gh wrapper: this worker's post was not sent: its body could not be marked as a worker's (${e.message}). Nothing was posted: post it again.\n`);
+    process.exitCode = 1;
+    return;
+  }
   const include = args[0] === 'api' && apiParts(args.slice(1)).include;
   const cacheRemoved = apiOf(args) === 'none' ? [] : dropRateLimitAnswers(ghCacheDir(env));
   // gh's stderr is passed on through a pipe, so a rate-limit refusal it prints can be read (refusedLine,
@@ -644,7 +739,7 @@ export async function wrap(args, env = process.env) {
   const keepErr = apiOf(args) !== 'none' && (!!env.DESK_GH_ROLE || !process.stderr.isTTY || many);
   const count = many ? debugFilter({ strip: !env.GH_DEBUG }) : null;
   return new Promise((done) => {
-    const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', keepErr ? 'pipe' : 'inherit'],
+    const child = spawn(gh, post?.args ?? args, { stdio: ['inherit', include ? 'pipe' : 'inherit', keepErr ? 'pipe' : 'inherit'],
       env: { ...env, PATH: shimmedPath(env.PATH, false), ...(count && !env.GH_DEBUG ? { GH_DEBUG: '1' } : {}) } });
     let err = '';
     const pass = (c) => { if (!c.length) return; if (err.length < ERR_MAX) err += c.toString('utf8'); process.stderr.write(c); };
@@ -667,7 +762,7 @@ export async function wrap(args, env = process.env) {
       child.stdout.pipe(process.stdout);
     }
     let over = false;
-    const finish = () => { over = true; for (const s of SIGNALS) process.off(s, forward); };
+    const finish = () => { over = true; for (const s of SIGNALS) process.off(s, forward); post?.done(); };
     child.on('error', (e) => {
       if (over) return;
       finish();
