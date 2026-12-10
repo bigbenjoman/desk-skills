@@ -1,5 +1,5 @@
 // suite: desk-q acts on a ticket (r requeue, p park, u resume, x drop, m move to a batch, e set a field, i admit)
-// layer: L1
+// layer: L2
 // desk-q's interactive screen, in process, against fixed queues under a throwaway HOME, DESK_HOME and
 // DESK_CONFIG_ROOT. requeue, park, release, drop and set run the real queue.mjs on those queues; a move's
 // transfer (which reads GitHub) and an admit's intake.mjs (which triages with a model) are stubs that
@@ -67,7 +67,7 @@ function seed() {
 seed();
 const ticketOf = (key, file = qp) => JSON.parse(readFileSync(file, 'utf8')).tickets[key] ?? null;
 
-const Q = await import(join(BIN, 'desk-q.mjs'));
+const Q = { ...(await import(join(BIN, 'desk-q.mjs'))), ...(await import(join(BIN, 'desk-q-ticket-acts.mjs'))) };
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
 const ESC = '\x1b', TAB = '\t', ENTER = '\r', BS = '\x7f';
