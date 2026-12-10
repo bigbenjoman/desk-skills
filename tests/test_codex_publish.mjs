@@ -12,6 +12,8 @@ import {
   checksSandbox,
   codedBy,
   commitMessage,
+  criteriaFrom,
+  deniedNames,
   deniedQuestion,
   deniedWhy,
   emptyQuestion,
@@ -87,6 +89,9 @@ mkdirSync(other);
   const q = deniedQuestion('DS-9', c.denied);
   t('AC2 the park names each path and that nothing was pushed', [/^DS-9: its Codex patch touches paths a worker may not write, so nothing was committed or pushed: /.test(q), q.includes('to-other (a link to'), q.includes('.env (an env file'), /Not reached: the commit, push, PR, review and Jira steps$/.test(q)].join(' '), 'true true true true');
   t('AC2 the check commits nothing', git(wt, 'rev-list', '--count', 'HEAD').trim(), '1');
+  const held = deniedQuestion('DS-9', c.denied, { withheld: true });
+  t('a denied path that holds a key names no path, and says how many', [held.includes(`${c.denied.length} withheld, as one holds what looks like a key: check the worktree by hand`), c.denied.some((d) => held.includes(d.path))].join(' '), 'true false');
+  t('... nor does the pass\'s report', deniedNames(c.denied, { withheld: true }), `${c.denied.length} withheld, as one holds what looks like a key`);
 }
 
 // ---- a nested repository or submodule is refused, and no fsmonitor runs -------------------------------
@@ -207,6 +212,11 @@ mkdirSync(other);
   const body = prBody({ key: 'DS-9', rec, final: 'Changed src/a.txt.\nRan tests: 3 passed.', paths: ['src/a.txt'] });
   t('AC4 the PR body names it in its first line', body.split('\n')[0].startsWith('DS-9, coded by Codex subscription #4 (plan: pro) with codex exec'), true);
   t('the PR body keeps §5 PR body\'s sections, the final message quoted', [body.includes('### Changes\n\n- `src/a.txt`'), body.includes('### Testing'), body.includes('> Ran tests: 3 passed.')].join(' '), 'true true true');
+  t('with no criteria recorded the body goes straight to its changes', body.includes('asks for:'), false);
+  const asked = criteriaFrom('key      : DS-9\n\nh2. Outcome\nA thing.\n\nh2. Acceptance criteria\n# AC1: Given a, then b.\n# AC2: Given c, then d.\n\nh2. Verification\n* Unit.\n\n## Comments\n\nh2. Acceptance criteria\n# AC9: from a comment.');
+  t('the ticket\'s criteria are its own, the list markers off', j(asked), j(['AC1: Given a, then b.', 'AC2: Given c, then d.']));
+  t('criteria only a comment gives are not the ticket\'s', j(criteriaFrom('summary : x\n\n## Comments\n\nh2. Acceptance criteria\n# AC9: from a comment.')), '[]');
+  t('the PR body lists them before its changes', prBody({ key: 'DS-9', rec: { ...rec, criteria: asked }, final: 'x', paths: ['a'] }).includes('What DS-9 asks for:\n\n- AC1: Given a, then b.\n- AC2: Given c, then d.\n\n### Changes'), true);
   t('an unrecorded plan is said, not guessed', codedBy({ n: 5 }), 'Codex subscription #5 (plan: not recorded)');
   t('the PR title is the ticket\'s type and summary', titleFrom('DS-9', 'key      : DS-9\ntype     : Story\nsummary  : workers: publish a patch\n'), 'feat: DS-9 workers: publish a patch');
   t('a bug\'s is a fix', titleFrom('DS-9', 'type     : Bug\nsummary  : the pass crashes\n'), 'fix: DS-9 the pass crashes');

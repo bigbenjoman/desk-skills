@@ -315,6 +315,7 @@ import {
   codedBy,
   commitMessage,
   configQuestion,
+  deniedNames,
   deniedQuestion,
   emptyQuestion,
   fixCommitMessage,
@@ -4063,7 +4064,10 @@ function publishCodexPatch(t) {
     let check;
     try { check = checkPatch(wt, { envFiles, keep }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
     if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final, { withheld: secretsIn(wt, { envFiles, final }).length > 0 }), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
-    if (check.kind === 'denied') return parkAgain(deniedQuestion(t.key, check.denied), `its Codex patch touches ${check.denied.map((d) => d.path).join(', ')}, which a worker may not write: parked naming each, nothing committed or pushed`);
+    if (check.kind === 'denied') {
+      const withheld = secretsIn(wt, { envFiles, added: check.denied.flatMap((d) => [d.path, d.why]).join('\n') }).length > 0;
+      return parkAgain(deniedQuestion(t.key, check.denied, { withheld }), `its Codex patch touches ${deniedNames(check.denied, { withheld })}, which a worker may not write: parked${withheld ? '' : ' naming each'}, nothing committed or pushed`);
+    }
     // Setup's untouched env files stay out of the commit, as out of the patch.
     const add = shOut('git', ['-C', wt, ...SAFE_GIT, 'add', '-A', '--', ...addSpecs(check.kept ?? [])]);
     if (add.ok) {

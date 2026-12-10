@@ -856,6 +856,8 @@ codex_park C-2 src/c.txt .env
 codex_park C-3
 codex_park C-4 src/c.txt
 codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
+# C-15 puts a name like a key under a denied folder.
+codex_park C-15 src/c.txt; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1%.0s' $(seq 18))"
 codex_park C-6 src/c.txt
 codex_park C-7 src/c.txt
 # C-8: a pass committed its patch and was cut off in its checks, which committed on top and left a file:
@@ -918,6 +920,8 @@ check "DS-1304 AC5 a failing pre-push check pushes nothing and parks naming the 
 check "DS-1304 the pre-push checks run without the pass's tokens (checksEnv)" '[ "$(grep "^fix/C-1 " "$T/rc-prepush-env")" = "fix/C-1 unset" ]'
 check "DS-1304 an empty new file named like a key commits and pushes nothing, and parks" \
   '[ "$(git -C "$T/wt/C-5" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-5 >/dev/null && [ "$(field C-5 state)" = "\"parked\"" ] && field C-5 park.question | grep -qF "looks like a key (ghp_)"'
+check "DS-1304 a denied path named like a key parks with no path in the question or the report" \
+  '[ "$(field C-15 state)" = "\"parked\"" ] && field C-15 park.question | grep -qF "1 withheld, as one holds what looks like a key" && ! field C-15 park.question | grep -qF A1A1A1 && echo "$out" | grep -qF "C-15: its Codex patch touches 1 withheld" && ! echo "$out" | grep -qF A1A1A1'
 check "DS-1304 a pre-push run killed with no exit status parks as failed, not deferred to the next pass" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-6 >/dev/null && [ "$(field C-6 state)" = "\"parked\"" ] && field C-6 park.question | grep -qF "killed with no exit status"'
 check "DS-1304 a commit the pre-push checks made after the checked one pushes nothing, and parks" \

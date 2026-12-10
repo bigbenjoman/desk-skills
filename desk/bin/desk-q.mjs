@@ -1132,7 +1132,7 @@ export function interactive({
       if (!done) draw();
     });
   }
-  // enter on a repo row, or a click on its RUNS ON cell: its subscription dropdown opens under it.
+  // enter, c or r on a repo row, or a click on its CODES ON or REVIEWED BY cell: that role's menu opens under it.
   function openDrop(x, role = 'coding') {
     if (saving) { msg = 'Still saving the last change.'; return; }
     drop = { slug: x.repo.slug, role, at: null, pick: null };
@@ -1672,7 +1672,7 @@ export function interactive({
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
-    else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || (str === 'r' && !newer)) && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
+    else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') switchKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);

@@ -37,7 +37,7 @@ import { codexReading } from './codex-usage.mjs';
 import { notListed, readCatalog } from './codex-catalog.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
-import { WORKER_ENV_KEEP, setupFiles, titleFrom } from './codex-publish.mjs';
+import { WORKER_ENV_KEEP, criteriaFrom, setupFiles, titleFrom } from './codex-publish.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
@@ -284,10 +284,10 @@ async function run(o) {
   if (end.kind === 'failed') return failed(end.why);
   const question = parkQuestion(o.ticket, end, { wt: o.wt, final });
   // A patch names what pass.mjs publishCodexPatch needs: the subscription by number and plan, the PR
-  // title, the PR a review fix-up is for, and the commit this attempt started from (`start`), so only a
+  // title, the ticket's criteria for the PR body, the PR a review fix-up is for, and the commit this attempt started from (`start`), so only a
   // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
   const start = before?.split(' ')[0] || null;
-  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
+  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), criteria: criteriaFrom(ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);

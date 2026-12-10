@@ -26,6 +26,7 @@ import { envEntries } from './cloud-env.mjs';
 import { SANDBOX_WRITE } from './codex-exec.mjs';
 import { envFileRels } from './desk-lines.mjs';
 import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
+import { criteria } from './ticket-refresh.mjs';
 
 // The only variables a Codex worker inherits (codex-worker.mjs workerEnv): none holds a key, and a test
 // run still finds its tools.
@@ -243,10 +244,15 @@ export const SUPERVISOR_MARK = 'checked, committed and pushed by the desk superv
 export const commitMessage = (title, rec) => `${title}\n\nCoded by ${codedBy(rec)} with codex exec; ${SUPERVISOR_MARK}.\n`;
 export const fixCommitMessage = (key, pr, rec) => `fix: ${key} review fix-up on PR #${pr}\n\nCoded by ${codedBy(rec)} with codex exec; ${SUPERVISOR_MARK}.\n`;
 
-// The draft PR's body (§5 PR body: intro, Changes, Testing), from codex's final message.
+// The ticket's acceptance criteria from its text (ticket-text.mjs ticketText), one line each with its list
+// marker off. Only the ticket's own words: what follows its `## Comments` line is anyone's.
+export const criteriaFrom = (text) => criteria(String(text ?? '').split(/^## Comments$/m)[0]).map((l) => l.replace(/^(?:[#*-]+|\d+[.)])\s+/, ''));
+
+// The draft PR's body (§5 PR body: intro, Changes, Testing), from the ticket's criteria and codex's final message.
 export function prBody({ key, rec, final, paths }) {
   const said = String(final ?? '').trim() || '(codex left no final message)';
   return [`${key}, coded by ${codedBy(rec)} with codex exec in its sandbox. The desk supervisor checked the patch (no path a worker may not write), committed it, ran the repo's pre-push checks and opened this draft.`,
+    ...(rec?.criteria?.length ? ['', `What ${key} asks for:`, '', ...rec.criteria.map((c) => `- ${c}`)] : []),
     '', '### Changes', '', ...paths.map((p) => `- \`${p}\``), '',
     '### Testing', '', "Codex's final message, as it wrote it (what it changed, the tests it ran and their results):", '',
     ...said.split('\n').map((l) => `> ${l}`), ''].join('\n');
@@ -266,7 +272,9 @@ const firstLines = (text, max = 600) => { const s = String(text ?? '').trim().re
 const shown = (final, withheld) => (withheld || keyPrefixesIn(final).length ? '(withheld: it holds what looks like a key)' : firstLines(final) || '(none)');
 export const emptyQuestion = (key, final, { withheld = false } = {}) => `${key}: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: ${shown(final, withheld)}. ${NOT_REACHED}`;
 export const secretQuestion = (key, hits) => `${key}: its Codex patch was not published, as ${hits.map((h) => `${h.where} holds what looks like a key (${h.what})`).join(' and ')}, so nothing was committed or pushed: check the worktree by hand. ${NOT_REACHED}`;
-export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
+// `withheld`: secretsIn found a key in a denied path or its reason, so the park names none of them.
+export const deniedNames = (denied, { withheld = false } = {}) => (withheld ? `${denied.length} withheld, as one holds what looks like a key` : denied.map((d) => d.path).join(', '));
+export const deniedQuestion = (key, denied, { withheld = false } = {}) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${withheld ? `${deniedNames(denied, { withheld })}: check the worktree by hand` : denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
 // The worktree no longer holds the commit the checks passed: the checks ran code the patch can change,
 // which may have committed or written since, so nothing after that commit is pushed unchecked.
 export const configQuestion = (key, sha) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but the git config its push would run with has changed since (or could not be read), most likely written by its pre-push checks, so nothing was pushed: check the repo's .git/config and your own git config by hand. Not reached: the push, PR, review and Jira steps`;
