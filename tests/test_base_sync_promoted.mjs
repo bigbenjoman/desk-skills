@@ -23,7 +23,7 @@ const commitAt = (cwd, msg, iso) => execFileSync('git', ['-C', cwd, 'commit', '-
   { env: { ...process.env, GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso }, stdio: 'ignore' });
 
 const MERGED_AT = '2026-12-08T10:00:00Z';
-// SV-4153's shape: feat/x built on origin (two commits before the merge), squash-merged into main by
+// A promoted feature: feat/x built on origin (two commits before the merge), squash-merged into main by
 // PR 4067, and origin's feat/x then reset to main. The base worktree still holds feat/x's old history,
 // plus a commit at `extra` when given, never pushed. -> { path, origin, head, pr }, `pr` the lookup's answer
 function promotedFeature({ extra = null } = {}) {

@@ -479,7 +479,7 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('a dry run says it would record', j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
 }
 
-// DS-1538: a stuck base sync on needs-you is read again by every pass, with no ticket to spawn and the
+// A stuck base sync on needs-you is read again by every pass, with no ticket to spawn and the
 // base not behind, and cleared once the sync goes through; one a merged promotion carried says so.
 {
   const stuck = { since: 'x', base: 'feat/x', source: 'main', behind: 0, frozen: 0, why: 'the base worktree /wt/feat-x holds 199 commit(s) origin\'s feat/x does not: push or drop them there', path: WT };
