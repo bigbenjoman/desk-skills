@@ -4,34 +4,31 @@
 // The pass must send it back to a worker on the PR, as it does a PR with no hold, and the hold's item
 // must not ask the person to merge it while it is red: it states the head's check state, and offers the
 // merge only once every required check is green.
-import { cloudFixMsg } from '../desk/bin/cloud-worker.mjs';
-import { mergeFixRows } from '../desk/bin/config-schema.mjs';
-import { WORKER_COMMAND_IDS } from '../desk/bin/desk-env.mjs';
-import {
-  heldCheckWords,
-  heldChecks,
-  needText,
-  prWhy,
-  shownState,
-} from '../desk/bin/desk-q-model.mjs';
-import {
-  fixBrief,
-  fixCall,
-  fixTask,
-} from '../desk/bin/fix-tries.mjs';
-import { evaluateGate } from '../desk/bin/gate.mjs';
-import {
-  FORMAT_REFUSAL,
-  updateBranch,
-} from '../desk/bin/pass/undraft-run.mjs';
 import { scratch } from './scratch.mjs';
 import {
+  mkdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 
-const CONF = join(scratch('held-red-'), 'desk-config.json');
+// The person's own desk config and state must not reach the suite: a real config (its merge holds,
+// required checks, a stuck ticket's state) changed what needs-you lists. So HOME and every desk path
+// point into the scratch dir before any desk module loads.
+const T = scratch('held-red-');
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete process.env[k];
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg') });
+mkdirSync(join(T, 'home'), { recursive: true });
+
+const { cloudFixMsg } = await import('../desk/bin/cloud-worker.mjs');
+const { mergeFixRows } = await import('../desk/bin/config-schema.mjs');
+const { WORKER_COMMAND_IDS } = await import('../desk/bin/desk-env.mjs');
+const { heldCheckWords, heldChecks, needText, prWhy, shownState } = await import('../desk/bin/desk-q-model.mjs');
+const { fixBrief, fixCall, fixTask } = await import('../desk/bin/fix-tries.mjs');
+const { evaluateGate } = await import('../desk/bin/gate.mjs');
+const { FORMAT_REFUSAL, updateBranch } = await import('../desk/bin/pass/undraft-run.mjs');
+
+const CONF = join(T, 'desk-config.json');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
