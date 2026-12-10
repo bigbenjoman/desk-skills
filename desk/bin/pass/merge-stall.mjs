@@ -1,0 +1,89 @@
+// A ready PR of this batch's tickets that the merge driver neither merges nor holds. A PR is "ready" when
+// it is open, out of draft, in a merge state GitHub merges (MERGEABLE) and green (`green`, the gate's read
+// of its checks). Each pass reads two lists of them: every done ticket's PR status (prStatusOf), and the
+// driver's own last open-PR list (`prs`, merge-driver.sh LIST_RAW, with each PR's state), each PR there
+// matched to a ticket here, never by the driver's matching, so a PR the driver leaves out is still seen.
+// The first pass that sees one ready at a head keeps the time in `seen` ({ <pr>: { head, since } }, kept
+// in <state>/merge-driver/ready-seen.json). Once it has stayed ready for STALL_MS, it is a stall unless the
+// driver accounts for it: a merge or a hold, of no head or of this one, among what the driver said of it
+// (below), or a loop line in the log's last LOOP_TAIL lines holding every merge (a red base, merges paused,
+// the base or the PR list unreadable). A stall is a desk finding naming the PR and what the driver last
+// said of it, and the pass wakes the driver to look again. One per PR and head.
+//
+// What the driver said of a PR is `said[<pr>]` ({ at, lines }), its record of the PR's lines in the last
+// loop that logged one, kept whether the line reached the log or was left out as a repeat (merge-driver.sh
+// said): `at` is when it last wrote one. A record older than STALL_MS is a PR the driver no longer looks
+// at, so nothing in it accounts for the PR. With no record kept at all (`said` null: no driver running
+// here), the driver's log, oldest first, stands in for it: its latest line naming the PR.
+import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
+import { prNames } from '../recoveries.mjs';
+import { statusOfView } from './pr-status.mjs';
+
+export const STALL_MS = 15 * 60 * 1000;
+// A driver line that says why a PR is not merging, or that it merged: a hold, a refusal, a wait.
+const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bnot yet green\b/;
+// A loop's line that holds every PR, naming none.
+const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bgh is signed out\b/;
+const LOOP_TAIL = 40;
+// The head a driver line is about ("#5 red at 1a2b3c4d5 …"): a line about another head accounts for none.
+const ofHead = (line, head) => { const m = /\bat ([0-9a-f]{9})\b/.exec(line); return !m || head.startsWith(m[1]); };
+const accounts = (lines, head) => lines.some((l) => ACCOUNTED.test(l) && ofHead(l, head));
+
+// GitHub's mergeStateStatus values a green PR merges from: CLEAN, and HAS_HOOKS and UNSTABLE (a check no
+// branch rule requires is failing or pending), which GitHub merges too. BEHIND, BLOCKED, DIRTY, DRAFT and
+// UNKNOWN are not ready, and are left to the driver's own holds.
+const MERGEABLE = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']);
+
+// The ticket an open PR of the driver's list is, as merge-driver.sh prs gives it: one recording its
+// number or on its branch; else one with no branch that its title or head names, or one none of whose
+// recorded PRs is in the list whose key is the first of its family the PR names (namedFirst).
+function ownerOf(p, tickets, listed) {
+  const n = Number(p?.number);
+  return tickets.find((t) => recordedPrs(t).includes(n) || (t.branch && t.branch === p.headRefName))
+    ?? tickets.find((t) => (!t.branch ? prNames(t.key)(p) : !recordedPrs(t).some((x) => listed.has(x)) && namedFirst(t.key, p)));
+}
+
+// -> { seen, stalls: [{ key, pr, head, since, last }] }. `tickets` the queue's, `prs` the driver's last
+// open-PR list, of which only the PRs into `base` (the batch's) are the driver's, `said` as above, `log`
+// the driver log's lines oldest first (its rotated copy, then the live one), `now` epoch ms.
+export function mergeStalls({ tickets, prs = [], base = null, said = null, seen = {}, log = [], now = Date.now(), green }) {
+  const next = {}, stalls = [];
+  const lines = log.filter(Boolean);
+  const holdingAll = lines.slice(-LOOP_TAIL).some((l) => LOOP_HOLD.test(l));
+  const ready = (s) => s && s.state === 'OPEN' && s.isDraft === false && MERGEABLE.has(s.mergeState) && !!s.head && green(s);
+  const found = new Map();
+  for (const t of tickets) {
+    const s = prStatusOf(t);
+    if (!t.merged_at && ready(s)) found.set(Number(s.pr), { key: t.key, s });
+  }
+  const list = Array.isArray(prs) ? prs : [];
+  const listed = new Set(list.map((p) => Number(p?.number)));
+  for (const p of list) {
+    const n = Number(p?.number);
+    if (!Number.isInteger(n) || found.has(n) || (base && p.baseRefName !== base)) continue;
+    const t = ownerOf(p, tickets, listed);
+    // A PR the pass has since read closed or merged is no longer the driver's to merge.
+    if (!t || (Number(t.pr_status?.pr) === n && t.pr_status.state !== 'OPEN')) continue;
+    const s = statusOfView({ ...p, state: 'OPEN' }, n);
+    if (ready(s)) found.set(n, { key: t.key, s });
+  }
+  for (const [pr, { key, s }] of found) {
+    const was = seen[pr];
+    const since = was?.head === s.head && Number.isFinite(was.since) ? was.since : now;
+    next[pr] = { head: s.head, since };
+    if (now - since < STALL_MS || holdingAll) continue;
+    const logged = lines.findLast((l) => new RegExp(`#${pr}(?![0-9])`).test(l)) ?? null;
+    const rec = said?.[pr];
+    const fresh = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS ? rec.lines ?? [] : null;
+    if (said == null ? logged && accounts([logged], s.head) : fresh && accounts(fresh, s.head)) continue;
+    stalls.push({ key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
+  }
+  return { seen: next, stalls };
+}
+
+// The desk finding for one stall, as findings-log.mjs findingEntry takes it.
+export const stallFinding = (x, mins) => ({
+  what: `serious: ready PR #${x.pr} (${x.key}) stayed clean, green and out of draft for ${mins} minutes, and the merge driver neither merged it nor logged a hold`,
+  evidence: [`PR #${x.pr} at ${x.head.slice(0, 9)}, ready since ${new Date(x.since).toISOString()}`, `the driver last logged: ${x.last ?? 'nothing'}`, 'desk/bin/pass/merge-stall.mjs mergeStalls'],
+  fix: 'Find why the merge driver left this PR out of its ready set (merge-driver.sh prs and try_pr) and have it merge the PR or log the hold.',
+});
