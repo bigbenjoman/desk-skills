@@ -78,11 +78,11 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
-  repairAfter,
   redSigField,
-  signatureRead,
+  repairAfter,
   repairTicket,
   repairTriage,
+  signatureRead,
 } from './base-red.mjs';
 import {
   dropUnpushed,
