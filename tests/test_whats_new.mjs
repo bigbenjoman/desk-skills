@@ -229,7 +229,7 @@ await S.press('7');
 let f = S.frame();
 t("7 opens What's new, its tab after Usage", f[1], "1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage  7 What's new");
 t('its table has the four columns', f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l)), true);
-t('the keys read o switch on or off · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o switch on or off · enter details · : command · q quit");
+t('the keys read o switch on or off · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o switch on or off · enter details · : command · ? help · q quit");
 t('opening it records today', W.readSeen(SEEN).opened, TODAY);
 const first = f.find((l) => l.startsWith('›'));
 t('the first setting is selected', !!first && BEHAVIOURS.some((b) => first.slice(2).startsWith(`${b.name} `)), true);

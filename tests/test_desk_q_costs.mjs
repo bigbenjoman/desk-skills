@@ -58,12 +58,16 @@ function screen(start = { kind: 'overview', all: false }, columns = 104) {
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns, rows: 50, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const opened = [];
-  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, opener: (u) => opened.push(u), probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }) });
+  // With `noOpener` set, the system's opener runs on Linux with nothing to open a page.
+  const opened = [], at = { noOpener: false };
+  const opener = (u) => (at.noOpener ? Q.systemOpener(u, { plat: 'linux', wsl: false, has: () => false }) : opened.push(u));
+  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, opener, probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }) });
   const raw = () => output.buf.split('\x1b[H').at(-1).split('\r\n');
   const frame = () => raw().map((l) => l.replace(ANSI, ''));
   return {
-    ui, frame, raw, opened,
+    ui, frame, raw, opened, noOpener: (b) => { at.noOpener = b; },
+    // What the screen says from `start`, its wrapped lines joined.
+    said: (start) => { const j = frame().join(' ').replace(/\s+/g, ' '); const i = j.indexOf(start); return i < 0 ? null : j.slice(i); },
     press: async (s) => { input.write(s); await sleep(s === '\x1b' ? 600 : 20); },
     crumbs: () => frame()[0].replace(/ · \d\d:\d\d$/, ''),
     tabOn: () => /\x1b\[7m([^\x1b]+)\x1b\[27m/.exec(raw()[1] ?? '')?.[1] ?? null,
@@ -289,6 +293,12 @@ t('DS-293 AC12 at 104 columns no line is cut or wider, and the Claude usage line
 t('DS-293 the keys say o opens GitHub billing, and esc goes back', ['o open GitHub billing', 'esc back'].every((k) => fg.slice(keysAt(fg)).join(' ').includes(k)), true);
 await V.press('o');
 t('DS-293 AC11 o opens GitHub\'s billing page', V.opened.join(' '), 'https://github.com/settings/billing/usage');
+const NO_XDG = 'xdg-open is not on PATH, and nothing else here opens it';
+V.noOpener(true);
+await V.press('o');
+t('DS-1492 AC5 o on a supplier\'s screen with no opener says the bill could not open, with its address',
+  V.said('Could not open')?.startsWith(`Could not open https://github.com/settings/billing/usage: ${NO_XDG}`), true);
+V.noOpener(false);
 V.opened.length = 0;
 await V.press('\x1b');
 t('DS-293 AC9 esc: back on voicepa by supplier, GitHub selected', `${V.crumbs()} | ${V.tabOn()} | ${selected(V).startsWith('› GitHub ')}`, 'desk-q › costs › voicepa | 5 Costs | true');
@@ -299,6 +309,11 @@ await V.press('\x1b[B');
 await V.press('o');
 t('DS-292 AC10 o opens the selected supplier\'s billing page', V.opened.join(' '),
   'https://github.com/settings/billing/usage https://vercel.com/voice-pa/~/usage https://console.aws.amazon.com/costmanagement/home#/cost-explorer');
+V.noOpener(true);
+await V.press('o');
+t('DS-1492 AC5 o on a supplier row with no opener says the bill could not open, with its address',
+  V.said('Could not open')?.startsWith(`Could not open https://console.aws.amazon.com/costmanagement/home#/cost-explorer: ${NO_XDG}`), true);
+V.noOpener(false);
 // DS-293 AC10: Vercel's and AWS's screens are places too, with their charged line.
 await V.press('\r');
 const aws10 = `${V.crumbs()} | ${V.frame().find((l) => l.startsWith('charged '))}`;
