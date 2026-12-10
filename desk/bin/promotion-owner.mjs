@@ -44,7 +44,7 @@
 //                                       an armed auto-merge the driver turns off. Reads DESK_QUEUE and DESK_STATE.
 //                                       The PR is the GitHub mirror's copy with mirror reads on
 //                                       (mirror/reads.mjs), and an undraft decided on that copy follows one
-//                                       live read.
+//                                       live read. It is read live while a feature's children are not all in.
 //   node promotion-owner.mjs approve <pr> <head> <target>
 //                                       records the person's approval of the batch's promotion PR <pr>
 //                                       at the head and target they were shown, while it is still there
@@ -365,15 +365,19 @@ async function drive(out = console.log) {
     const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,baseRefName,statusCheckRollup,autoMergeRequest'], { env: { ...process.env, ...env } });
     try { return JSON.parse(v.out); } catch { return null; }
   };
+  const feature = q.feature === true;
+  const ready = promotionReadiness(q);
   // The GitHub mirror's copy with mirror reads on (mirror/reads.mjs), one too old to decide on unread this
-  // look; else live, marked in the call log where the mirror is down.
+  // look; else live, marked in the call log where the mirror is down. While a feature's children are not
+  // all through it is always live, as epic_armed's read is: an auto-merge armed since the mirror's copy
+  // would otherwise stand until the next look, and could land the unfinished feature (armedStep).
   const m = prRead(repo, p.pr);
-  const view = m.source === 'mirror' ? m.view : m.source === 'live' ? live(m.mode === 'degraded' ? DEGRADED_ENV : {}) : null;
+  const unfinished = ready?.kind === 'promotion' && !ready.ready;
+  const fromCopy = m.source === 'mirror' && !unfinished;
+  const view = fromCopy ? m.view : m.source === 'live' || unfinished ? live(m.mode === 'degraded' ? DEGRADED_ENV : {}) : null;
   const pr = view && { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null, base: view.baseRefName ?? null };
   if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
   if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
-  const feature = q.feature === true;
-  const ready = promotionReadiness(q);
   const armed = armedStep(ready, { armed: view.autoMergeRequest != null, head: pr.head, mode });
   if (armed) out(armed);
   // A draft whose §4 Base checks have not all passed is not green: CI skips its required checks on a
@@ -424,7 +428,7 @@ async function drive(out = console.log) {
   }
   if (d.act === 'undraft') {
     // Decided on the mirror's copy, it is taken out of draft only where one live read still shows it so.
-    const v = m.source === 'mirror' ? live(CONFIRM_ENV) : view;
+    const v = fromCopy ? live(CONFIRM_ENV) : view;
     if (!v || v.state !== 'OPEN' || v.headRefOid !== pr.head || v.baseRefName !== pr.base || !isGreen(v)) {
       out(`#${r.pr} promotion PR: GitHub's live read does not show it open and green at ${String(pr.head).slice(0, 9)}, as the mirror's copy did, so it stays in draft — looked at again next loop`);
       return 0;

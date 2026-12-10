@@ -248,5 +248,11 @@ jq '."309".checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$
 m=$(mark); mirror_sync; MERGE_DRIVER_PROMOTION_SECS=0 rvloop
 check "DS-1248: green on GitHub too, it leaves draft after one live read" \
   '[ "$(drafted)" = false ] && [ "$(after "$m" | grep -c "^pr view 309 .*--json $OWNER_FIELDS$")" = 1 ]'
+# A child joins, and auto-merge is armed on GitHub after the mirror's copy: seen and turned off at this look.
+q add T-33 Story B; mirror_sync
+jq '."309".autoMerge = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1248: with a child not yet merged, auto-merge armed since the mirror's copy is read live and turned off" \
+  '[ "$(jq -r ".\"309\".autoMerge" "$T/prs.json")" = false ] && echo "$out" | grep -q "#309 auto-merge disarmed: promotion PR, child(ren) T-33 not yet merged into feat/E"'
 
 finish mirror
