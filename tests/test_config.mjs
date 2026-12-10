@@ -1067,6 +1067,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-rules-first|3b|Triage rules first', // DS-1136
     "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
+    'related-large-runs|4|Large related runs',
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
     'batch-priority|3b|Batch priority', // #1938
@@ -1158,7 +1159,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
-    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
+    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
