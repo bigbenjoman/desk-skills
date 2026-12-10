@@ -14,7 +14,8 @@
 // that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
 // assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
 // key or infrastructure work outside the repo, is left out, unless its description names a file in the
-// repo or its Repository field names this repo. Jira is searched a priority tier at a time, one
+// repo or its Repository field names this repo. One the person dropped as already covered and has not
+// edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
@@ -49,6 +50,7 @@ import { mergedNaming, prNames } from './recoveries.mjs';
 import { listBatches, liveBatch, repoTickets } from './batches.mjs';
 import { loginIn } from './gate.mjs';
 import { routedAnswered } from './route-step.mjs';
+import { droppedWhy } from './covered.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
@@ -142,9 +144,13 @@ function outsideWork(issue) {
 // it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
 // yet in its batch is a candidate: the admit (intake.mjs) places it into that epic's feature batch.
 // One in `answered` (its outside step was routed and answered: route-step.mjs routeIdle) is no longer
-// outside work: its answer is what the work needed. Nor is one that is `repoWork` (repoWorkOf).
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set() } = {}, { own = false, repoWork = false } = {}) {
+// outside work: its answer is what the work needed. Nor is one that is `repoWork` (repoWorkOf). One
+// `dropped(issue)` names is one the person dropped as already covered and has not edited since
+// (covered.mjs droppedWhy).
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set(), dropped = () => null } = {}, { own = false, repoWork = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
+  const drop = dropped(issue);
+  if (drop) return drop;
   const out = answered.has(issue?.key) || repoWork ? null : outsideWork(issue);
   if (out) return out;
   if (!/^task$/i.test(issue?.fields?.issuetype?.name ?? '')) return null;
@@ -219,6 +225,7 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 //   recent(sinceDate)         -> [{number, files}] merged into the default branch since then, or null when unread
 //   openPrs()                 -> [{number, title, headRefName, author: {login}}] open, or null when unread
 //   queued()                  -> Set of keys in a live batch;  liveEpics() -> Set of epic keys with a live feature batch
+//   dropped(issue)            -> why a searched issue is left out as dropped already covered, or null (optional)
 // `person` is §1 Jira account id (null: the signed-in Jira user), and `handle` §1 GitHub handle (null:
 // every open PR is someone else's). `ownOnly` lists only the person's own.
 // -> {ok, offered, onMain, left, unchecked, more, ownOnly} | {ok: false, why, ownOnly}. Each offered or on-main
@@ -228,7 +235,7 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
   const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field])];
-  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set() };
+  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null) };
   const left = [];
   const pool = [];
   // `more`: a match was not read, on a page past the first or in a lower tier no search was needed for.
@@ -352,15 +359,20 @@ const ghJson = (args) => {
 export function defaultReads({ repo, root, base }) {
   let merged;
   const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
+  const got = new Map();
+  const get = (key) => {
+    if (got.has(key)) return got.get(key);
+    const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
+    let v;
+    if (r.status !== 0) v = { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
+    else { try { v = { ok: true, issue: JSON.parse(r.stdout) }; } catch { v = { ok: false, why: 'desk-jira get did not return JSON' }; } }
+    got.set(key, v);
+    return v;
+  };
   return {
     search: (jql, max, fields) => jiraSearch({ partial: true }, jql, max, fields),
-    description: (key) => {
-      const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
-      if (r.status !== 0) return { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
-      let issue;
-      try { issue = JSON.parse(r.stdout); } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
-      return { ok: true, text: String(issue?.fields?.description ?? ''), repository: repositoryOf(issue) };
-    },
+    description: (key) => { const g = get(key); return g.ok ? { ok: true, text: String(g.issue?.fields?.description ?? ''), repository: repositoryOf(g.issue) } : g; },
+    dropped: (issue) => { try { return droppedWhy(E.stateDir(), issue?.key, { labels: issue?.fields?.labels, updatedOf: () => get(issue?.key).issue?.fields?.updated ?? null }); } catch { return null; } },
     repoFiles: () => {
       const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
       return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;

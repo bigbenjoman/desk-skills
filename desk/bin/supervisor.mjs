@@ -137,7 +137,7 @@ import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, superv
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
-import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers } from './intake.mjs';
+import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers, coveredDrops } from './intake.mjs';
 import { handedBySentry } from './sentry-watch.mjs';
 import { admitCandidatesOn, slotCandidatesOn, slotOwn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
@@ -1223,9 +1223,10 @@ function intakeLines(sub, failed) {
 }
 
 // A ticket refused as already covered whose question the person answered build or narrow is admitted
-// again (intake.mjs readmit), with no /desk-admit: the child runs only while such an answer waits.
+// again (intake.mjs readmit), with no /desk-admit, and one answered drop is acted on in Jira: the child
+// runs only while such an answer waits.
 function runReadmit() {
-  try { if (!coveredAnswers(E.stateDir()).length) return []; } catch { return []; }
+  try { if (!coveredAnswers(E.stateDir()).length && !coveredDrops(E.stateDir()).length) return []; } catch { return []; }
   return intakeLines('readmit', 'readmit failed');
 }
 

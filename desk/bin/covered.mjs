@@ -3,9 +3,14 @@
 // admits a ticket: intake.mjs (/desk-admit, standing intake, a feature batch's join), queue.mjs admit
 // (admitInto, which epic-plan.mjs's children take) and plan-batch.mjs's seeding, so none lets a mostly
 // covered ticket through to a worker.
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { addAsk, answeredAsks, readAsks, removeAsk } from './asks.mjs';
 import { COVERED_CHOICES, coveredAskPrefix, coveredWhy, mostlyCovered } from './batch-state.mjs';
-import { repoStateOf } from './desk-env.mjs';
+import { configValue, permission, personOf, repoStateOf } from './desk-env.mjs';
+import { parseTransitions } from './pass/review-move.mjs';
+import { transitionTo } from './pass/shared.mjs';
 
 // The finding a ticket is refused on, or null: none covers half its targets, or the person answered its
 // needs-you question with `build`. `state` is any state folder of the repo, a named batch's included:
@@ -35,4 +40,103 @@ export function coveredPark(r, state) {
   const over = coveredRefusal(r, state);
   if (!over) return null;
   return `${coveredWhy(over)}. Build it anyway (answer build), narrow it to the part not covered (answer narrowed, then edit the ticket), or drop it (queue.mjs drop ${r.ticket})?`;
+}
+
+// ---- an answer to the covered question, and a drop ----------------------------------------------
+// Each answer intake acted on (intake.mjs readmitCovered) is recorded in the repo's
+// <state>/covered-readmit.json by its ask id: {done: {<id>: {key, chose, at, ...}}}. Answers older than
+// READMIT_WINDOW_MS are left to the person.
+export const READMIT_FILE = 'covered-readmit.json';
+export const READMIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+export const readmitPath = (state) => join(repoStateOf(state), READMIT_FILE);
+export const readmitDone = (state) => { try { return JSON.parse(readFileSync(readmitPath(state), 'utf8'))?.done ?? {}; } catch { return {}; } };
+// The ticket a covered question asks about, or null for any other ask.
+export const coveredKey = (a) => {
+  const key = Array.isArray(a?.until) && a.until.length === 1 ? a.until[0] : null;
+  return key && String(a.text ?? '').startsWith(coveredAskPrefix(key)) ? key : null;
+};
+// What triage found covering it, as its question words it: "already covered by <path>: <share>".
+export const coveredFinding = (a) => {
+  const text = String(a?.text ?? '');
+  const key = coveredKey(a);
+  const rest = key ? text.slice(coveredAskPrefix(key).length) : '';
+  const end = rest.indexOf('. Build it anyway');
+  return end > 0 ? `already covered${rest.slice(0, end)}` : 'already covered';
+};
+
+// The label a drop leaves where desk may not close the ticket, so the drop outlives desk's own state.
+export const DROP_LABEL = 'desk-dropped-covered';
+// A Jira `updated` this long past the drop is the person's edit, not desk's own writes or clock skew.
+export const EDIT_GRACE_MS = 2 * 60 * 1000;
+
+// The last covered answer for `key`, from the asks kept answered and the answers intake acted on: {chose,
+// at (ms), finding} or null. A drop acted on is timed from when it was acted on, after desk's own writes.
+export function lastCoveredAnswer(state, key) {
+  const seen = [
+    ...answeredAsks(repoStateOf(state)).filter((a) => coveredKey(a) === key).map((a) => ({ chose: a.chose, at: Date.parse(a.answered_at), finding: coveredFinding(a) })),
+    ...Object.values(readmitDone(state)).filter((d) => d?.key === key).map((d) => ({ chose: d.chose, at: Date.parse(d.at), finding: d.finding ?? 'already covered' })),
+  ].filter((x) => Number.isFinite(x.at));
+  return seen.sort((a, b) => a.at - b.at).at(-1) ?? null;
+}
+
+// Why ticket `key` is left out as dropped, or null: its last covered answer is drop and it was not edited
+// since (`updatedOf()` its Jira `updated`, read only then; unread counts as unedited), or, with no answer
+// on record (desk's state reset), it carries DROP_LABEL (`labels`).
+export function droppedWhy(state, key, { labels = [], updatedOf = () => null } = {}) {
+  const last = lastCoveredAnswer(state, key);
+  if (last) {
+    if (last.chose !== 'drop') return null;
+    // Jira writes the offset without a colon (`+0000`), which ISO date parsing does not promise to read.
+    const up = Date.parse(String(updatedOf() ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+    if (up > last.at + EDIT_GRACE_MS) return null;
+    return `dropped as ${last.finding} on ${new Date(last.at).toISOString().slice(0, 10)}: edit the ticket to have it triaged again`;
+  }
+  return [].concat(labels ?? []).includes(DROP_LABEL) ? `dropped as already covered (label ${DROP_LABEL}): remove the label to have it triaged again` : null;
+}
+
+// The tracker state a drop moves a ticket to: the workflow's won't-do state where it has one, else `done`.
+const WONT_DO = ["Won't Do", 'Wont Do', "Won't Fix", 'Wont Fix'];
+export const dropTransition = (list, done) => WONT_DO.map((s) => transitionTo(list, s)).find(Boolean) ?? (done ? transitionTo(list, done) : null);
+export const dropComment = (key, finding) => `Dropped: triage found this ticket ${finding}, and the person answered drop on its needs-you question, so desk closed it. Edit the ticket and reopen it to have it triaged again. (${key}/desk-covered-drop)`;
+
+const sh = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20 });
+  return { ok: r.status === 0, out: String(r.stdout ?? ''), err: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim() };
+};
+const lastOf = (s) => String(s ?? '').trim().split('\n').pop();
+
+// Acts on a drop of `key` in Jira, under config §3: where jira-close and jira-comment are yes (and
+// jira-others, for a ticket not the person's), a comment quoting `finding` and a move to the won't-do or
+// done state; else, where jira-edit is yes on the person's own ticket, DROP_LABEL. `run(cmd, args)` ->
+// {ok, out, err}. -> {did: 'closed' | 'labelled' | null, line}
+export function dropCovered(key, finding, { perm = permission, run = sh, done = configValue('done-state'), person = personOf() } = {}) {
+  const get = run('desk-jira', ['get', key, '--json']);
+  let issue = null;
+  try { issue = get.ok ? JSON.parse(get.out) : null; } catch { issue = null; }
+  if (!issue) return { did: null, line: `${key} not changed in Jira: it could not be read (${lastOf(get.err || get.out) || 'desk-jira get failed'}); desk's state keeps the drop` };
+  const assignee = issue.fields?.assignee?.accountId ?? null;
+  const mine = !!assignee && (!person || assignee === person);
+  const others = mine || perm('jira-others') === 'yes';
+  if (others && perm('jira-close') === 'yes' && perm('jira-comment') === 'yes') {
+    const ts = run('desk-jira', ['transitions', key]);
+    const to = ts.ok ? dropTransition(parseTransitions(ts.out), done) : null;
+    if (to) {
+      const marker = `(${key}/desk-covered-drop)`;
+      const said = run('desk-jira', ['comments', key]);
+      if (!said.ok) return { did: null, line: `${key} not closed: its comments could not be read (${lastOf(said.err || said.out)}); desk's state keeps the drop` };
+      if (!said.out.includes(marker)) {
+        const c = run('desk-jira', ['comment', key, dropComment(key, finding)]);
+        if (!c.ok) return { did: null, line: `${key} not closed: the comment failed (${lastOf(c.err || c.out)}); desk's state keeps the drop` };
+      }
+      const m = run('desk-jira', ['transition', key, to.id]);
+      if (m.ok) return { did: 'closed', line: `${key} moved to ${to.to}, with a comment quoting the finding` };
+      return { did: null, line: `${key} not moved to ${to.to} (${lastOf(m.err || m.out)}); desk's state keeps the drop` };
+    }
+  }
+  if (mine && perm('jira-edit') === 'yes') {
+    const l = run('desk-jira', ['labels', key, 'add', DROP_LABEL]);
+    if (l.ok) return { did: 'labelled', line: `${key} labelled ${DROP_LABEL}, so the drop outlives desk's state` };
+    return { did: null, line: `${key} not labelled ${DROP_LABEL} (${lastOf(l.err || l.out)}); desk's state keeps the drop` };
+  }
+  return { did: null, line: `${key} not changed in Jira: config §3 lets desk neither close nor label it; desk's state keeps the drop` };
 }

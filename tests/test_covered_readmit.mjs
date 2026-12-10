@@ -1,13 +1,14 @@
-// suite: covered readmit (a ticket refused as already covered, admitted again once its question is answered build or narrow)
+// suite: covered readmit (a ticket refused as already covered, admitted again once its question is answered build or narrow, or dropped)
 // layer: L1
-// covers: desk/bin/intake.mjs
+// covers: desk/bin/intake.mjs desk/bin/covered.mjs
 // intake.mjs coveredAnswers and readmitCovered against a scratch state folder's asks.json, with the
-// Jira read and the admit stubbed (DS-1406 AC3).
+// Jira read and the admit stubbed (DS-1406 AC3); a drop acted on and left out (DS-1542).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
-import { askCovered } from '../desk/bin/covered.mjs';
-import { coveredAnswers, readmitCovered, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
+import { askCovered, dropComment, dropCovered, droppedWhy, DROP_LABEL } from '../desk/bin/covered.mjs';
+import { coveredAnswers, coveredDrops, readmitCovered, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
+import { leftOut } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -87,6 +88,72 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const o = addAsk(S, 'DS-3 is already covered elsewhere, by hand', NOW, { choice: { options: ['build', 'drop'] } });
   answerAsk(S, o.id, { chose: 'build', at: NOW });
   t('a drop answer, or an ask with no ticket, is not admitted', coveredAnswers(S, NOW + 2).map((a) => a.key), ['DS-1']);
+}
+
+// DS-1542: a drop is acted on once, and the ticket is left out until it is edited.
+{
+  const S = scratch('covered-drop-');
+  const { id } = askCovered(S, 'DS-1536', over, NOW - 60_000);
+  t('AC1 before the answer, nothing is dropped', droppedWhy(S, 'DS-1536'), null);
+  answerAsk(S, id, { chose: 'drop', at: NOW });
+  t('AC2 a drop answer is pending', [coveredDrops(S, NOW + 1).map((a) => [a.key, a.finding]), coveredAnswers(S, NOW + 1)], [[['DS-1536', 'already covered by desk/bin/pass.mjs: 3 of 4 criteria']], []]);
+  t('AC1 an answered drop not yet acted on is left out already', droppedWhy(S, 'DS-1536', { updatedOf: () => null }).startsWith('dropped as already covered by desk/bin/pass.mjs: 3 of 4 criteria on 2026-12-05'), true);
+  const drops = [];
+  const r = await readmitCovered(S, { now: NOW + 1, clock: () => NOW + 30_000, admit: () => { throw new Error('a drop admits nothing'); }, drop: (k, f) => { drops.push([k, f]); return { did: 'closed', line: `${k} moved to Won't Do, with a comment quoting the finding` }; } });
+  t('AC2 readmit acts on the drop with the finding', drops, [['DS-1536', 'already covered by desk/bin/pass.mjs: 3 of 4 criteria']]);
+  t('AC2 the tick says so', r.lines, ["intake: DS-1536 answered drop on its already-covered question: DS-1536 moved to Won't Do, with a comment quoting the finding"]);
+  const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  t('AC2 it is recorded at the time it was acted on, so once', [coveredDrops(S, NOW + 2), rec.chose, rec.at, rec.jira], [[], 'drop', new Date(NOW + 30_000).toISOString(), 'closed']);
+  await readmitCovered(S, { now: NOW + 2, drop: () => { throw new Error('acted on twice'); } });
+  t('AC1 unedited since, it is left out, naming the drop', droppedWhy(S, 'DS-1536', { updatedOf: () => '2026-12-05T17:35:40.000+0000' }), 'dropped as already covered by desk/bin/pass.mjs: 3 of 4 criteria on 2026-12-05: edit the ticket to have it triaged again');
+  t('AC3 edited after the drop, it may be triaged again', droppedWhy(S, 'DS-1536', { updatedOf: () => '2026-12-05T18:00:00.000+0000' }), null);
+  t('AC3 its label does not hold an edited ticket back', droppedWhy(S, 'DS-1536', { labels: [DROP_LABEL], updatedOf: () => '2026-12-05T18:00:00.000+0000' }), null);
+  const again = askCovered(S, 'DS-1536', over, NOW + 3_600_000);
+  answerAsk(S, again.id, { chose: 'build', at: NOW + 3_600_000 });
+  t('AC3 a later build answer outranks the drop', droppedWhy(S, 'DS-1536'), null);
+  t('another ticket is not dropped', droppedWhy(S, 'DS-9'), null);
+  t('AC2 with desk\'s state reset, the label alone leaves it out', droppedWhy(scratch('covered-drop-'), 'DS-1536', { labels: ['x', DROP_LABEL] }), `dropped as already covered (label ${DROP_LABEL}): remove the label to have it triaged again`);
+}
+
+// DS-1542: dropCovered under config §3, against a stubbed desk-jira.
+{
+  const jira = ({ assignee = 'me', transitions = '', comments = '' } = {}) => {
+    const calls = [];
+    const run = (cmd, args) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'get') return { ok: true, out: JSON.stringify({ key: args[1], fields: { assignee: assignee ? { accountId: assignee } : null } }), err: '' };
+      if (args[0] === 'transitions') return { ok: true, out: transitions, err: '' };
+      if (args[0] === 'comments') return { ok: true, out: comments, err: '' };
+      return { ok: true, out: 'ok', err: '' };
+    };
+    return { calls, run };
+  };
+  const yes = (keys) => (k) => (keys.includes(k) ? 'yes' : 'no');
+  const finding = 'already covered by desk/bin/pass.mjs: 3 of 4 criteria';
+  const ts = "11\tStart\t-> In Progress\n21\tWon't do it\t-> Won't Do\n31\tFinish\t-> Done\n";
+  let j = jira({ transitions: ts });
+  let r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 granted, it comments quoting the finding and moves to the won\'t-do state', [r.did, j.calls.filter((c) => /^(comment|transition) /.test(c))], ['closed', [`comment DS-1 ${dropComment('DS-1', finding)}`, 'transition DS-1 21']]);
+  t('AC2 the comment quotes the finding', dropComment('DS-1', finding).includes(finding), true);
+  j = jira({ transitions: "11\tStart\t-> In Progress\n31\tFinish\t-> Done\n", comments: '(DS-1/desk-covered-drop)' });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 with no won\'t-do state it moves to Done, commenting once', [r.did, r.line, j.calls.filter((c) => /^(comment|transition) /.test(c))], ['closed', 'DS-1 moved to Done, with a comment quoting the finding', ['transition DS-1 31']]);
+  j = jira({ transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-edit', 'jira-comment']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 where it may not close it, it labels it', [r.did, j.calls.slice(1)], ['labelled', [`labels DS-1 add ${DROP_LABEL}`]]);
+  j = jira({ assignee: 'someone-else', transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment', 'jira-edit']), run: j.run, done: 'Done', person: 'me' });
+  t('another person\'s ticket is left alone without jira-others', [r.did, j.calls.slice(1)], [null, []]);
+  j = jira({ transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes([]), run: j.run, done: 'Done', person: 'me' });
+  t('with no grant, Jira is not written and the line says the state keeps it', [r.did, j.calls.slice(1), r.line.endsWith("desk's state keeps the drop")], [null, [], true]);
+}
+
+// DS-1542 AC1: candidates.mjs leaves a dropped ticket out, naming the drop.
+{
+  const issue = { key: 'DS-1536', fields: { issuetype: { name: 'Bug' }, summary: 'a bug' } };
+  t('AC1 candidates leave a dropped ticket out, naming the drop', leftOut(issue, { dropped: (i) => (i.key === 'DS-1536' ? 'dropped as already covered by x: 1 of 1 y on 2026-12-10: edit the ticket to have it triaged again' : null) }), 'dropped as already covered by x: 1 of 1 y on 2026-12-10: edit the ticket to have it triaged again');
+  t('AC1 one not dropped is offered as before', leftOut(issue, { dropped: () => null }), null);
 }
 
 process.exit(fails ? 1 : 0);
