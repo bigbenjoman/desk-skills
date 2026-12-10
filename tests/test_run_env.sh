@@ -22,7 +22,7 @@ check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1";
 # The scratch repo: both runners, a stub attribution hook, and one probe suite.
 R="$T/repo"; mkdir -p "$R/tests" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"; cat "$S/related.sh" > "$R/tests/related.sh"
-mkdir -p "$R/tests/lib"; cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"
+mkdir -p "$R/tests/lib"; cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"; cat "$S/lib/automount_path.sh" > "$R/tests/lib/automount_path.sh"
 mkdir -p "$R/desk/bin"; cat "$S/../desk/bin/wsl-tools.mjs" > "$R/desk/bin/wsl-tools.mjs"; cat "$S/../desk/bin/usage-files.mjs" > "$R/desk/bin/usage-files.mjs"
 printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 cat > "$R/tests/test_probe.sh" <<'EOF'

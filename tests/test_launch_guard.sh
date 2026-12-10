@@ -15,13 +15,9 @@ S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-launch-guard.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 PASS=0; FAIL=0; out=""
-# Run directly on WSL (not through tests/run.sh) PATH still holds the real automount root's
-# directories (/mnt/c/Windows/System32), which windowsPath prefers to the fake root: drop them, as
-# run.sh does, so the stub tasklist.exe and Docker Desktop.exe are the only ones found (DS-1520).
-real_root=$(node -e 'import(process.argv[1]).then((m) => console.log(m.automountRoot({})))' "$SRC/desk/bin/wsl-tools.mjs" 2>/dev/null); [ -n "$real_root" ] || real_root=/mnt/
-kept_path=; old_ifs=$IFS; IFS=:; set -f
-for d in $PATH; do case "${d%/}/" in "$real_root"[A-Za-z]/*) ;; *) kept_path="$kept_path${kept_path:+:}$d" ;; esac; done
-set +f; IFS=$old_ifs; export PATH="$kept_path"
+# Run directly on WSL, PATH still holds the real automount root's directories: drop them (DS-1520).
+# shellcheck source=lib/automount_path.sh
+. "$S/lib/automount_path.sh"; drop_automount_path "$SRC/desk/bin/wsl-tools.mjs"
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
 # A fake WSL: wsl.conf moves the automount root to $T/win, which holds a Docker Desktop.exe stub that
