@@ -91,6 +91,11 @@ if (!pw.entry) {
   c = await findComposer(page, opts);
   t('AC2: by the legacy id alone, with no role or placeholder to match', c ? await c.textarea.getAttribute('id') : 'null', 'new_comment_field');
   t('AC2: and still its form\'s file input', c?.input ? await which(c.input) : 'null', 'new');
+  // Without the id only the placeholder can find it: that selector, with its edit-form exclusion, still matches.
+  await open('classic');
+  await page.evaluate(() => document.querySelector('#new_comment_field').removeAttribute('id'));
+  c = await findComposer(page, opts);
+  t('DS-1491: by the placeholder alone, outside an edit form, the composer is still found', c?.textarea ? `${await which(c.textarea)} ${c.tried[2]?.found}` : 'null', 'new 1 match(es)');
 
   // GitHub's page as the live smoke met it on 10 Dec (live-2026-12-10-focused-no-file-control.html,
   // saved focused, tokens redacted): the classic composer, textarea#new_comment_field with no
