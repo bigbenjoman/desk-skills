@@ -828,7 +828,8 @@ const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinute
 // calls GitHub answered 304 and so did not count, and the query cost its calls reported (the mirror's
 // snapshot among them); then the API calls by role and by token identity (a line from before those
 // fields reads as unknown). A read the budget held was never sent, so it is not a call: each API's line
-// says how many were held, apart from its calls. Last, GraphQL points by hour (pointsLines).
+// says how many were held, apart from its calls. Then how often the mirror read each repo
+// (cadenceLines), and last GraphQL points by hour (pointsLines).
 export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   const lines = [`GitHub calls from ${localDay(from)} ${hm(from)} to ${localDay(to) === localDay(from) ? '' : `${localDay(to)} `}${hm(to)} (local time)${dir ? `, from ${dir}` : ''}`];
   const held = records.filter((r) => r.held);
@@ -875,12 +876,43 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   }
   const none = records.filter((r) => r.api === 'none').length;
   if (none) lines.push('', `No API call: ${none} (gh commands that only run locally)`);
-  return [...lines, ...pointsLines(records, top)];
+  return [...lines, ...cadenceLines(records), ...pointsLines(records, top)];
 }
 
-// GraphQL points for each clock hour of the records (local time), by token type (tokenOfRecord) and by
-// caller, the top `top` of them. A call whose record carries the cost its query reported (`cost`,
-// graphqlCost) counts that; any other is taken as one point, an estimate, as most queries cost one.
+const pointsOf = (r) => (Number.isFinite(r.cost) ? r.cost : 1);
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+// Calls of one repo by the mirror closer together than this are one read: a snapshot's pages, the
+// changed PRs it then reads, and their review threads.
+export const MIRROR_READ_GAP_MS = 30 * 1000;
+// How often the mirror read each repo: per repo its GraphQL calls with the mirror role, as reads
+// (MIRROR_READ_GAP_MS), the median gap between reads and the points they cost (pointsOf), busiest first.
+function cadenceLines(records) {
+  const by = new Map();
+  for (const r of records) {
+    if (r.role !== 'mirror' || r.api !== 'graphql' || r.counted === false || r.held) continue;
+    const c = by.get(r.repo || 'unknown') ?? { at: [], points: 0 };
+    c.at.push(Date.parse(r.at)); c.points += pointsOf(r);
+    by.set(r.repo || 'unknown', c);
+  }
+  if (!by.size) return [];
+  const rows = [...by].map(([repo, c]) => {
+    const at = c.at.sort((a, b) => a - b);
+    const reads = at.filter((t, i) => i === 0 || t - at[i - 1] > MIRROR_READ_GAP_MS);
+    const gaps = reads.slice(1).map((t, i) => t - reads[i]).sort((a, b) => a - b);
+    const median = gaps.length ? gaps[Math.floor(gaps.length / 2)] : null;
+    return { repo, reads: reads.length, median, points: c.points };
+  }).sort((a, b) => b.points - a.points || a.repo.localeCompare(b.repo));
+  const lines = ['', 'Mirror reads by repo (GraphQL calls by the mirror within 30s of each other are one read):'];
+  for (const r of rows) {
+    const every = r.median == null ? '' : `, about every ${r.median < 90000 ? `${Math.round(r.median / 1000)}s` : `${Math.round(r.median / 60000)} min`}`;
+    lines.push(`  ${r.repo}  ${plural(r.reads, 'read')}${every}, ${plural(r.points, 'point')}`);
+  }
+  return lines;
+}
+
+// GraphQL points for each clock hour of the records (local time), by token type (tokenOfRecord), by
+// caller and by repo, the top `top` of each. A call whose record carries the cost its query reported
+// (`cost`, graphqlCost) counts that; any other is taken as one point, an estimate, as most queries cost one.
 function pointsLines(records, top) {
   const gql = records.filter((r) => r.api === 'graphql' && r.counted !== false && !r.held);
   if (!gql.length) return [];
@@ -889,18 +921,20 @@ function pointsLines(records, top) {
   for (const r of gql) {
     const d = new Date(r.at);
     d.setMinutes(0, 0, 0);
-    const p = Number.isFinite(r.cost) ? r.cost : 1;
-    const h = hours.get(d.getTime()) ?? { n: 0, token: new Map(), caller: new Map() };
-    h.n += p; bump(h.token, tokenOfRecord(r), p); bump(h.caller, r.caller ?? 'unknown', p);
+    const p = pointsOf(r);
+    const h = hours.get(d.getTime()) ?? { n: 0, token: new Map(), caller: new Map(), repo: new Map() };
+    h.n += p; bump(h.token, tokenOfRecord(r), p); bump(h.caller, r.caller ?? 'unknown', p); bump(h.repo, r.repo || 'no repo', p);
     hours.set(d.getTime(), h);
   }
   const ranked = (m) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const topOf = (m) => { const all = ranked(m); return `${all.slice(0, top).map(([k, c]) => `${c} ${k}`).join(', ')}${all.length > top ? `, and ${all.length - top} more` : ''}`; };
   const lines = ['', 'GraphQL points by hour (an estimate: a query\'s reported cost where its record has one, else one point for each GraphQL call counted):'];
   for (const [ms, h] of [...hours].sort((a, b) => a[0] - b[0])) {
-    const d = new Date(ms), callers = ranked(h.caller);
-    lines.push(`  ${localDay(d)} ${hm(d)}  ${h.n} point${h.n === 1 ? '' : 's'}`);
+    const d = new Date(ms);
+    lines.push(`  ${localDay(d)} ${hm(d)}  ${plural(h.n, 'point')}`);
     lines.push(`    by token type: ${ranked(h.token).map(([k, c]) => `${c} ${k}`).join(', ')}`);
-    lines.push(`    by caller: ${callers.slice(0, top).map(([k, c]) => `${c} ${k}`).join(', ')}${callers.length > top ? `, and ${callers.length - top} more` : ''}`);
+    lines.push(`    by caller: ${topOf(h.caller)}`);
+    lines.push(`    by repo: ${topOf(h.repo)}`);
   }
   return lines;
 }
