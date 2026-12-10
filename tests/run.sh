@@ -115,6 +115,7 @@ rm -rf "$mt"
 # under the real automount root (/etc/wsl.conf's, or TEST_REAL_WSL_CONF's in test_run_env.sh). A
 # Windows tool desk still finds under the real root (wsl-tools.mjs windowsPath) is not started, and the
 # suite fails: it is named in the suite's DESK_WINDOWS_GUARD file (job, below), never retried.
+real_root=''   # set by drop_automount_path (lint runs shellcheck without following the source)
 # shellcheck source=lib/automount_path.sh
 . "$T/lib/automount_path.sh"; drop_automount_path "$T/../desk/bin/wsl-tools.mjs" "${TEST_REAL_WSL_CONF:-}"
 unset TEST_REAL_WSL_CONF

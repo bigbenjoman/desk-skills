@@ -5,7 +5,7 @@
 #   drop_automount_path <wsl-tools.mjs> [<wsl.conf>]
 #       sets real_root to the real automount root (automountRoot, reading <wsl.conf> in place of
 #       /etc/wsl.conf where given; /mnt/ when it cannot be read) and removes from PATH every entry under it.
-drop_automount_path() { local d kept= old_ifs=$IFS
+drop_automount_path() { local d kept='' old_ifs=$IFS
   real_root=$(DESK_WSL_CONF="${2:-}" node -e 'import(process.argv[1]).then((m) => console.log(m.automountRoot()))' "$1" 2>/dev/null)
   [ -n "$real_root" ] || real_root=/mnt/
   IFS=:; set -f
