@@ -499,8 +499,13 @@ function ticketsCell(r) {
   return `<div class="num b5">${c.on} on · ${c.off} off</div><div class="prog"><span class="bar"><i class="${off ? 'grey' : r.group === 'kept' ? 'ok' : 'run'}" style="width:${off ? 100 : pct}%"></i></span><span class="note">${off ? 'until it went off' : `needs ${c.min ?? DASH} each`}</span></div>`;
 }
 
-// What desk sees so far, in a sentence from the main cell.
+// What desk sees so far, in a sentence from the main cell, and any value the draw holds back.
 function seesWords(r) {
+  const held = r.cells.map((x) => x.held?.why).filter(Boolean);
+  const base = seesBase(r);
+  return held.length ? `${base} ${sentence(cap(held.join('; ')))}` : base;
+}
+function seesBase(r) {
   const c = r.main;
   const reg = REGISTRY[r.lever];
   if (r.group === 'pinned') return 'On for every ticket, so desk shows before and after, not a test.';

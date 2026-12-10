@@ -117,6 +117,37 @@ await new Promise((r) => server.once('close', r));
 const filesAll = await deskQ(['--plain', '--all']);
 t('AC1 --all reads the server too, and prints the same as the files', [upAll.starts, upAll.stdout], [[], filesAll.stdout]);
 
+// ---- A screen on the server's listing that holds its slow reads: one landing draws the listing again
+// and never reads the files, and a newer listing marks what is held stale
+{
+  const { holdReads, heldRead } = await import(join(BIN, 'build-memo.mjs'));
+  const { interactive } = await import(join(BIN, 'desk-q.mjs'));
+  const { modelRepos } = await import(join(BIN, 'desk-q-model.mjs'));
+  const listing = modelRepos((await server.feed.current()).wire);
+  writeQueue('acme__widgets', [...WIDGETS, { key: 'WID-8', state: 'queued' }], { supervised: true });
+  const output = { buf: '', columns: 120, rows: 30, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {} });
+  let begun = 0, newer = null;
+  const ask = () => heldRead(['probe'], () => null, async () => { begun += 1; });
+  holdReads();
+  const ui = interactive({ input, output, start: { kind: 'repo', slug: 'acme__widgets' }, served: { repos: listing, at: 1 }, holdsReads: true, exit() {}, opener() {},
+    refreshMs: 40, probeMs: 600000, probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), serverWith: async () => newer ?? { same: true, at: 1 } });
+  const drawn = () => output.buf.split('\x1b[H').length;
+  const before = drawn();
+  ask();
+  await sleep(250);
+  t('a held read landing draws the listing again, not the files', [drawn() > before, output.buf.includes('WID-4'), output.buf.includes('WID-8')], [true, true, false]);
+  ask();
+  t('with the listing unchanged the held answer stands', begun, 1);
+  newer = { repos: listing, at: 2 };
+  await sleep(120);
+  ask();
+  await sleep(10);
+  t('a newer listing has it read again', begun, 2);
+  ui.finish(0);
+  writeQueue('acme__widgets', WIDGETS, { supervised: true });
+}
+
 // ---- The route: only the token file's token, sent as a bearer, from no browser
 const server2 = makeServer({ p: PORT, log: () => {}, events: { tickMs: 60_000 } });
 await new Promise((r) => server2.listen(PORT, '127.0.0.1', r));
