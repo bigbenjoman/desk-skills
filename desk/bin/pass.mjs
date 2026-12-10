@@ -78,6 +78,7 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
+  redSigField,
   repairAfter,
   repairTicket,
   repairTriage,
@@ -700,6 +701,9 @@ import {
   collisionHolds,
   configuredPlaces,
   countElsewhere,
+  deskTierIn,
+  firstTierOf,
+  firstsOf,
   placesFor,
   priorityRankOf,
 } from './pass/budget.mjs';
@@ -1021,6 +1025,7 @@ import {
   personUseRows,
   readIdle,
   readProcs,
+  useCap,
 } from './person-use.mjs';
 import { passClaims } from './port-claims.mjs';
 import {
@@ -1195,6 +1200,7 @@ import {
 } from './shadow-review.mjs';
 import { shipTimes } from './ship-times.mjs';
 import {
+  FIRST_TIERS,
   deferringOrder,
   holdsWriteGuard,
   inheritedRank,
@@ -4798,27 +4804,43 @@ function redRunHolds(w) {
   }
   return unread ? { holds: null, merge, why: unread } : { holds: false, merge };
 }
-// Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
-// still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
-// (cap_asked, with the spell it was asked in, cap_spell) so a later pass of that spell, or a done on it, does
-// not raise it again; a later spell past the cap asks afresh, as green may have taken the ask off. -> the batch line.
+// Past the cap on repairs of one failure (base-red.mjs redSignature), no further one starts for it: the
+// person is asked once, on needs-you, naming what it blocks (every merge into the base), the failing
+// suite and its FAIL lines, the repairs that merged and their PRs, what to do, and what desk does while
+// it waits. Its text changes with the red's run (its URL and FAIL lines move on a rerun or a new failing
+// push), so an ask is found again by what does not: a cap ask on needs-you for this base (isCapAsk) naming
+// the same capped repairs is the one item, raised once until green takes it off (capAsksOf), whatever its
+// run says now. The ask is also marked on the newest merged repair's row (cap_asked, with the spell it was
+// asked in, cap_spell) where that row is still live to take it. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
-  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const b = BASE_RED.branch;
+  const files = [...new Set(BASE_RED.checks.flatMap((c) => c.files ?? []))];
+  const lines = [...new Set(BASE_RED.checks.flatMap((c) => c.lines ?? []))];
+  const runs = BASE_RED.checks.filter((c) => c.url).map((c) => `${c.name}: ${c.url}`);
+  const failing = `${files.length ? `suite ${files.map((f) => `"${f}"`).join(', ')}` : 'no test file named in its log'}`
+    + `${lines.length ? `, at ${lines.map((l) => `"${l}"`).join('; ')}` : ''}${runs.length ? ` (run ${runs.join(', ')})` : ''}`;
+  const prs = chain.cap.map((m) => (m.result?.pr != null ? `PR #${m.result.pr}` : m.key)).join(' and ');
+  const text = `${b} is still red on ${jobs} after ${chain.cap.length} repairs of that same failure merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: `
+    + `blocked: every merge into ${b}, as the merge driver merges nothing into it until it reads green. `
+    + `Failing: ${failing}. `
+    + `Recommended: read why ${prs} did not hold, then fix ${b} by hand with a PR into it, or requeue a repair once you know why it keeps failing. `
+    + `Meanwhile desk holds every PR into ${b}${BASE_PUSH.ok ? ', starts a repair for any different failure' : ''}, and takes this item off once ${b} reads green.`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (newest.cap_asked != null && newest.cap_spell === BASE_RED.since) asked = 'asked on needs-you';
+  const open = readAsks(E.repoStateOf(STATE)).find((a) => isCapAsk(String(a?.text ?? ''), b) && String(a.text).includes(` hours (${repairs}), ${CAP_ASK_STOP}: `));
+  if (open || (newest.cap_asked != null && newest.cap_spell === BASE_RED.since)) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
-      // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
+      // A row archived since cannot take the mark; the ask found again by its repairs (above) keeps it one item.
       qTry(['set', newest.key, `cap_asked=${id}`, `cap_spell=${BASE_RED.since}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
-  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, so no further repair starts: ${asked}`;
+  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, failing as it did for them, so no further repair starts for that failure: ${asked}`;
 }
 // The repair admitted, as before any rerun; `note` says why no rerun held it, where one was weighed.
 // While an earlier spell's repair of this base is still open (being worked, parked included, or done with
@@ -4870,6 +4892,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
+  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
+  if (r.ok) qTry(['set', key, redSigField(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
@@ -5645,7 +5669,7 @@ let ELIGIBILITY = null;
 runSteps({
   name: 'eligibility',
   snapshot: () => ({
-    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
+    tickets: fresh.tickets, firsts: firstsOf(CTX, heldRankOf), budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
@@ -5744,11 +5768,14 @@ const PERSON = (() => {
     if (!DRY) q('set-batch', `person_baseline_told=${PASS_AT}`);
   }
   const idle = readIdle(process.env, { wsl: (() => { try { return E.isWSL(); } catch { return false; } })() });
-  const procs = idle ? null : readProcs();
+  // Read whether or not idle time decides the mode: the local cap is sized from it (useCap).
+  const procs = readProcs();
   const held = procs ? othersHold(procs, { marks: [SHOWN_BIN, BIN, WORKTREES].filter(Boolean), self: process.pid }) : null;
   const next = nextMode(prev, held, rows, PASS_AT, idle?.s ?? null);
   const { floor, inUse } = modeHolds(next);
-  return { on: floor, inUse, rows, prev, next };
+  const num = (k) => { const v = E.machineValue(k); return v == null || String(v).trim() === '' ? NaN : Number(v); };
+  const cap = floor ? useCap(rows, { workerCap: MACHINE_CAP ?? LIMITS.cap, memGb: num('memory-gb'), cores: num('cpu-cores'), held }) : null;
+  return { on: floor, inUse, rows, prev, next, cap };
 })();
 {
   const { on, since, calm_since, gb, cpu, lifted, why } = PERSON.next ?? { on: false, since: null, calm_since: null, gb: null, cpu: null, lifted: false };
@@ -5756,10 +5783,15 @@ const PERSON = (() => {
   const was = PERSON.prev;
   // A lift kept for the episode keeps the max it passed.
   const maxH = was?.lifted && was.since === since ? (was.max_h ?? PERSON.rows?.maxH) : PERSON.rows?.maxH;
-  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, ...(lifted ? { lifted, why, max_h: maxH } : {}) } : null;
-  // Written when the mode, when it went calm, or its lift changes: not every pass's reading.
+  const fit = PERSON.cap?.fit ?? null;
+  const stored = PERSON.next ? { on, since, calm_since, gb, cpu, floor: PERSON.rows.floor, fit, ...(lifted ? { lifted, why, max_h: maxH } : {}) } : null;
+  // A fit that drops is written at once; one that rises by a single worker is not, so a reading at a
+  // boundary does not rewrite the record every pass.
+  const fitMoved = Number.isInteger(was?.fit) && Number.isInteger(fit) ? fit < was.fit || fit >= was.fit + 2 : (was?.fit ?? null) !== fit;
+  // Written when the mode, when it went calm, its lift, its floor or what fits beside the person changes:
+  // not every pass's reading.
   const changed = (was?.on ?? false) !== on || (was?.calm_since ?? null) !== (stored?.calm_since ?? null) || (was != null && stored == null)
-    || (was?.lifted ?? false) !== (lifted ?? false);
+    || (was?.lifted ?? false) !== (lifted ?? false) || (on && ((was?.floor ?? null) !== stored.floor || fitMoved));
   if (!DRY && changed) q('set-batch', `person_use=${stored ? JSON.stringify(stored) : 'null'}`);
   // While on, the mode's line is said with the workers holding the floor (PERSON_ROOM, below).
   if (!on && was?.on && PERSON.next) report.recovered.push(`person in use: off, ${PERSON.next.why}; the local cap is back`);
@@ -6002,7 +6034,9 @@ const SLOTS_SNAP = {
   machineCeiling: MACHINE_CEILING, weight: WEIGHT,
   repoWeights: MACHINE_CAP == null || MACHINE_CEILING == null ? {} : repoWeights(otherRepos.map((o) => o.slug), {
     ceiling: MACHINE_CEILING, cap: MACHINE_CAP, raw: (slug) => (slug === REPO_SLUG ? E.configValue('worker-memory') : repoWeightRaw(slug)) }),
-  otherRepos, repoBatches: otherBatches({ self: QUEUE_FILE, queues: otherRepos.filter((o) => o.slug === REPO_SLUG) }),
+  otherRepos, repoBatches: otherBatches({ self: QUEUE_FILE, queues: otherRepos.filter((o) => o.slug === REPO_SLUG), urgentOf: (dir, t) => deskTierIn(CTX, dir, t) }),
+  // Its tickets that unblock desk's own health, which the repo's shared slots go to first (borrow.mjs repoBudget).
+  urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) === FIRST_TIERS.desk).length,
   batch: E.batchName(), lastStart: fresh.last_start ?? null, maintHold: MAINT.hold,
   memPool: MEM_POOL,
 };
@@ -6123,10 +6157,13 @@ let gateConflict = null;
 // Pacing holds new tickets, never a fix try (as for a PR's), so it does not hold this one either. The
 // machine budget and the repo's shared §3b cap bind it as they bind every worker, counted as wanting
 // its one slot even where no ticket wants one.
-// While the person uses this computer, the local cap is person-use-floor for each batch, counted against
-// this batch's own local workers only (its running local tickets and base conflict fix, and the blind
-// audits and shadow reviews its own passes spawned, which run in its state folder), so one repo's or
-// batch's workers never stall another's: a running worker over it is left running, and no new one starts,
+// While the person uses this computer, the local cap is what this computer still fits beside their use
+// (useCap's fit), never under person-use-floor, counted against every local worker on it (machineBudget's
+// count, or this batch's with no machine cap), so the floors of several batches never add up past it.
+// Each batch still keeps one local worker of its own (none with a floor of 0), counted against this
+// batch's own local workers only (its running local tickets and base conflict fix, and the blind audits
+// and shadow reviews its own passes spawned, which run in its state folder), so one repo's or batch's
+// workers never stall another's: a running worker over it is left running, and no new one starts,
 // a new ticket's (localSlots), an epic review or promotion check try's, a blind audit's or a shadow
 // review's alike. Each start this pass adds to `attempts`, which each of those compares with it.
 // The floor holds no near-done work and no batch unblocker: a resume, a handoff and the base sync's fix
@@ -6134,10 +6171,14 @@ let gateConflict = null;
 const ownAudits = (() => { try { return (auditsIn(REPO_SLUG, STATE) ?? []).filter((i) => i.state === 'running').length; } catch { return 0; } })()
   + (() => { try { return REPO_SLUG == null ? 0 : shadowsRunning(REPO_SLUG, STATE); } catch { return 0; } })();
 const PERSON_USED = running.length + SLOTS_SNAP.ownBaseFix + ownAudits;
-const PERSON_ROOM = PERSON.on ? Math.max(0, PERSON.rows.floor - PERSON_USED) : Infinity;
+const PERSON_BUSY = MACHINE_CAP != null && Number.isInteger(machineAll) ? machineAll : PERSON_USED;
+const PERSON_ROOM = PERSON.on
+  ? Math.max(0, PERSON.cap.cap - PERSON_BUSY, Math.min(PERSON.rows.floor, 1) - PERSON_USED) : Infinity;
 // "cloud first" only while cloud-able tickets wait to start.
-const PERSON_LINE = PERSON.on ? personModeLine(PERSON.rows.floor, { cloud: spawnableCloud.length > 0 }) : null;
-if (PERSON.on) sayWait('slot', `${PERSON_LINE} — ${PERSON.next.why}; this batch's ${PERSON_USED} local worker(s) hold it`);
+const PERSON_LINE = PERSON.on ? personModeLine(PERSON.cap.cap, { cloud: spawnableCloud.length > 0 }) : null;
+if (PERSON.on) {
+  sayWait('slot', `${PERSON_LINE} — ${PERSON.next.why}; ${PERSON.cap.why ? `${PERSON.cap.why}; ${PERSON_BUSY} local worker(s) on it, ` : ''}this batch's ${PERSON_USED} local worker(s) hold it`);
+}
 const baseFixRoom = baseWorkerMay && MACHINE.room > 0 && BASE_REPO.room > 0 && PRIORITY_ROOM > 0 && !repoUnlocked;
 // A base worker that is not the sync's fix try (an epic review or promotion check try) is held to the
 // floor too, and to a higher Batch priority claim, against the starts this pass has made by the time it
@@ -7337,7 +7378,7 @@ const priorityHeldBy = (t, ahead) => {
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
   const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: (k) => budgetFiles(CTX, k),
-    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon, sweep: isSweepKey }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
+    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon, sweep: isSweepKey, tier: (k) => firstTierOf(CTX, k) }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
   weighed.add(t.key);
   setHolds(t, holds);
   for (const l of lapsed) sayWait('priority', priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
@@ -10178,7 +10219,7 @@ runPhase({
 const HOLD = holdOf({
   spawned: report.spawned.length, eligible: eligible.length, held, baseHold, baseLag, baseWhy: baseNotSynced, lowMemory, harmWhy, availGB, minAvailGB: MIN_AVAIL_GB,
   lockHold: LOCK_HELD?.hold ?? null, machine: MACHINE, repoUnlocked, repoLine, repo: REPO, concurrency,
-  person: PERSON.on ? { floor: PERSON.rows.floor, used: PERSON_USED, since: PERSON.next.since, slots: ticketSlots } : null,
+  person: PERSON.on ? { cap: PERSON.cap.cap, room: PERSON_ROOM, used: PERSON_USED, busy: PERSON_BUSY, since: PERSON.next.since, slots: ticketSlots } : null,
   heldBack: heldBack.map((r) => r.key),
   bins: { queue: join(SHOWN_BIN, 'queue.mjs'), pass: join(SHOWN_BIN, 'pass.mjs') },
 });
