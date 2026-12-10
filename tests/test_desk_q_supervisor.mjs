@@ -198,6 +198,31 @@ t('DS-1502 AC3 a quoted value with spaces is one value', run(['forewatt', 'set',
 t('DS-1502 AC3 set and machine set without a value say what they take',
   `${run(['forewatt', 'set']).err.startsWith('Which row, and what value?')} ${run(['machine', 'set']).err.startsWith('Which value?')}`, 'true true');
 
+// ---- DS-1502 AC2: ensure rewrites a loaded agent whose PATH names a release folder. install says so,
+// and a rewrite that fails is a failure with its error and the retry, though ensure still answers ok.
+// The agent file is written by hand, with the keys installed.mjs's readPlist reads: importing that
+// module here would load desk-env.mjs before this suite's HOME is set.
+const PLIST = join(env.HOME, 'Library', 'LaunchAgents', 'com.desk-skills.supervisor.acme__forewatt.plist');
+mkdirSync(dirname(PLIST), { recursive: true });
+writeFileSync(PLIST, '<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.desk-skills.supervisor.acme__forewatt</string>\n'
+  + `\t<key>WorkingDirectory</key>\n\t<string>${root('forewatt')}</string>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n`
+  + `\t\t<key>PATH</key>\n\t\t<string>${env.DESK_HOME}/releases/r1/bin:/usr/bin:/bin</string>\n`
+  + `\t\t<key>DESK_REPO_DIR</key>\n\t\t<string>${root('forewatt')}</string>\n\t</dict>\n</dict>\n</plist>\n`);
+setState('forewatt', 'loaded');
+clearCalls();
+const instStale = run(['forewatt', 'supervisor', 'install']);
+t('DS-1502 AC2 a loaded agent whose PATH names a release folder is rewritten, and install says so',
+  `${instStale.code} ${calls().some((c) => c.startsWith('install '))} ${instStale.out}`,
+  "0 true forewatt: the supervisor was already installed, and its agent was rewritten and reloaded with its PATH through desk's own bin folder. This computer's GitHub mirror is installed now.");
+setState('forewatt', 'loaded');
+writeFileSync(join(SUP, 'install.exit'), '1');
+const instStaleBad = run(['forewatt', 'supervisor', 'install']);
+t('DS-1502 AC2 a rewrite that fails shows its error and the command to retry, not "nothing changed"',
+  `${instStaleBad.code !== 0} ${instStaleBad.out === ''} ${/^forewatt: the supervisor is installed, but its PATH names a release folder, and rewriting it failed: .*Bootstrap failed: 5.*\. This computer's GitHub mirror is installed now\. Retry: \S/.test(instStaleBad.err)}`, 'true true true');
+rmSync(join(SUP, 'install.exit'));
+rmSync(PLIST);
+setState('forewatt', 'none');
+
 // ---- the full screen: AC4, AC5, AC6 and AC10, in-process. desk-env reads HOME when first imported.
 Object.assign(process.env, env);
 const Q = await import(BIN);

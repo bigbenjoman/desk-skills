@@ -6440,8 +6440,8 @@ export const DESK_ENV_CLI = join(BIN, 'desk-env-cli.mjs');
 const saidBy = (res) => [String(res.out ?? '').trim(), String(res.err ?? '').trim()].filter(Boolean).join('\n');
 
 // `<repo> supervisor install`: run-by.mjs ensure in the repo's own checkout, which installs and loads its
-// supervisor where it is not, then this computer's GitHub mirror. A failure is a Usage with the error
-// and the command to retry.
+// supervisor where it is not (and rewrites a loaded agent whose PATH names a release folder), then this
+// computer's GitHub mirror. A failure is a Usage with the error and the command to retry.
 export function supervisorInstall(r, run = nodeSync) {
   const { cwd, env } = checkoutOf(r, 'install its supervisor');
   const again = `desk-q ${r.repo} supervisor install`;
@@ -6452,8 +6452,14 @@ export function supervisorInstall(r, run = nodeSync) {
   if (!o.ok) throw new Usage(`${r.name}: the supervisor could not be installed: ${o.error}. Retry: ${o.retry ?? again}`);
   const m = o.mirror;
   const mirror = !m ? '' : m.ok ? ` This computer's GitHub mirror is ${m.installed ? 'installed now' : 'already installed'}.`
-    : ` This computer's GitHub mirror could not be installed: ${m.error}. Retry: ${again}`;
-  return `${r.name}: ${o.installed ? 'supervisor installed and loaded' : 'the supervisor was already installed and loaded, so nothing changed there'}.${mirror}`;
+    : ` This computer's GitHub mirror could not be installed: ${m.error}.`;
+  // ensure still answers ok where it could not rewrite a loaded agent whose PATH names a release folder,
+  // with the error beside it: the reload may have left the agent unloaded, so it is a failure here.
+  if (o.error) throw new Usage(`${r.name}: the supervisor is installed, but ${o.error}.${mirror} Retry: ${o.retry ?? again}`);
+  const did = o.installed ? 'supervisor installed and loaded'
+    : o.rewritten ? "the supervisor was already installed, and its agent was rewritten and reloaded with its PATH through desk's own bin folder"
+      : 'the supervisor was already installed and loaded, so nothing changed there';
+  return `${r.name}: ${did}.${mirror}${m && !m.ok ? ` Retry: ${again}` : ''}`;
 }
 
 // `<repo> claim <item> <who>`: needs-you.mjs claim, for the session `who` names where a session of that id
