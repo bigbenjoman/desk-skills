@@ -829,12 +829,16 @@ const comment = (who, ts, text) => ({ author: { accountId: who }, created: jiraA
 put('api_3_issue_APP_1_comment', { comments: [] });
 put('api_3_issue_APP_2_comment', { comments: [comment('me-id', at(11), 'Looks good to me'), comment('me-id', before, 'An old comment')] });
 put('api_3_issue_APP_3_comment', { comments: [comment('sam-id', at(11), 'Not by me')] });
-// DS-1506 AC1: the raised count has its own search; one created before the window is not counted.
+// DS-1506 AC1: the raised count has its own search, a day wider than the window at each end (JQL reads
+// its dates in the Jira profile's timezone); each ticket's created time decides, so one created before
+// the window or just after it is not counted.
+const tz = (d) => { const m = -d.getTimezoneOffset(); const a = Math.abs(m); return `${m < 0 ? '-' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}${String(a % 60).padStart(2, '0')}`; };
 put('api_3_search_jql_raised', { issues: [
   { key: 'APP-1', fields: { created: jiraAt(at(9)), status: { name: 'To Do', statusCategory: { key: 'new' } } } },
   { key: 'APP-4', fields: { created: jiraAt(at(10)), status: { name: 'Closed', statusCategory: { key: 'done' } } } },
   { key: 'APP-5', fields: { created: jiraAt(at(11)), status: { name: 'In Review', statusCategory: { key: 'indeterminate' } } } },
   { key: 'APP-6', fields: { created: jiraAt(before), status: { name: 'Done', statusCategory: { key: 'done' } } } },
+  { key: 'APP-7', fields: { created: jiraAt(new Date(2026, 9, 27, 0, 30).toISOString()), status: { name: 'Done', statusCategory: { key: 'done' } } } },
 ], isLast: true });
 const jiraOut = script('jira_activity.py', '--day', DAY);
 t('jira: exits 0', jiraOut.status, 0);
@@ -849,7 +853,7 @@ lacks('jira: a comment from before the day is left out', jo, 'An old comment');
 has('issue-1538 AC1 what someone else did after names their account and the time', jo, '    · then status: In Progress → Done, by Sam Smith at 15:00');
 lacks('jira: a ticket only others touched is left out', jo, 'Not mine');
 has('DS-1506 AC1 the tickets raised in the window are counted per project, with the query it ran', jo,
-  '(acme__app), Monday 26 October 2026\n\nRaised in the window: 3 (1 already Done)\n  query: project = APP AND creator = currentUser() AND created >= "2026-10-26 00:00" AND created < "2026-10-27 00:00"\n');
+  `(acme__app), Monday 26 October 2026\n\nRaised in the window: 3 (1 already Done)\n  query: project = APP AND creator = currentUser() AND created >= "2026-10-25 00:00" AND created < "2026-10-28 00:00", then each ticket's created time inside 2026-10-26 00:00 ${tz(new Date(2026, 9, 26))} to 2026-10-27 00:00 ${tz(new Date(2026, 9, 27))}\n`);
 lacks('DS-1506 AC4 a repo whose read-own-work is not yes prints no count', jo, 'in LIB');
 has('jira: a same-destination repo at ask is not read without --include', jo, '- acme__lib: §3 read-own-work is ask - pass --include acme__lib once the user agrees');
 has('jira: a repo with a different destination is named, not queried', jo, '- not queried (different check-out destination): acme__other');

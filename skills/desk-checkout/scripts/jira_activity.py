@@ -118,13 +118,17 @@ def search(jira, jql, fields):
             return issues
 
 
-def raised_count(jira, project, s, e, since, until):
+def raised_count(jira, project, start, end):
     """(jql, raised, done): the tickets the user created in the window, and how many of those are in
-    Jira's Done status category now (a workflow's Done, Closed or Won't Do all map to it)."""
-    jql = f"creator = currentUser() AND created >= {s} AND created < {e}"
+    Jira's Done status category now (the statuses the site's workflow puts in that category)."""
+    # JQL reads a bare date-time in the Jira user's profile timezone, which need not be this machine's.
+    # So the search reaches a day past each end of the window, and each ticket's created time (which
+    # carries its offset) decides whether it counts: no ticket at the window's edge is lost.
+    lo, hi = start - timedelta(days=1), end + timedelta(days=1)
+    jql = f'creator = currentUser() AND created >= "{lo:%Y-%m-%d %H:%M}" AND created < "{hi:%Y-%m-%d %H:%M}"'
     if project and project.lower() != "none":
         jql = f"project = {project} AND {jql}"
-    # JQL dates are minute-granular, so the created time is checked against the window as well.
+    since, until = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
     rows = [i for i in search(jira, jql, "status,created") if since <= parse_jira_time(i["fields"]["created"]) < until]
     done = sum(1 for i in rows if ((i["fields"].get("status") or {}).get("statusCategory") or {}).get("key") == "done")
     return jql, len(rows), done
@@ -235,9 +239,9 @@ def repo_activity(repo, start, end):
     scope = "" if repo.scope == "this" else f", {desk_repos.SCOPE_LABELS[repo.scope]}"
     print(f"# Jira activity for {me['displayName']} in {project or repo.slug} ({repo.slug}{scope}), {window.label(start, end)}\n")
     # The figure a post gives for tickets raised: counted here, never estimated from the listing below.
-    count_jql, n_raised, n_done = raised_count(jira, project, s, e, since, until)
+    count_jql, n_raised, n_done = raised_count(jira, project, start, end)
     print(f"Raised in the window: {n_raised} ({n_done} already Done)")
-    print(f"  query: {count_jql}\n")
+    print(f"  query: {count_jql}, then each ticket's created time inside {start:%Y-%m-%d %H:%M %z} to {end:%Y-%m-%d %H:%M %z}\n")
     if not raised and not touched:
         print("No Jira activity in the window.\n")
         return
