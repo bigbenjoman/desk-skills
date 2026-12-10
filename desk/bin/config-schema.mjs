@@ -753,6 +753,9 @@ export const TYPES = Object.freeze({
 // Whether a row's reader is configValues, the list reader, which refuses `none` beside other items: a
 // list row, a cell type's, and a value row marked listRead.
 export const readsAsList = (entry) => entry.kind === 'list' || !!entry.listRead || !!TYPES[entry.type]?.cell;
+// A §3 row whose value form is its own cell parser (opencode-go's model spans), not yes/ask/no: its
+// value is every span as that parser reads them, and it is written and checked by that parser alone.
+export const ownCellPerm = (entry) => entry?.kind === 'perm' && readsAsList(entry);
 
 // A row's items checked by its entry's type: -> { value, errors: [{ item, error, fatal }] }, value null
 // unless errors is empty; never throws. A cell type parses every item together, as its reader reads
