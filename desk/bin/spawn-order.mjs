@@ -193,6 +193,11 @@ export function resortQueue(tickets, { scope, fileCount, cloud = () => false, ra
 // take one fewer than that. `slots` are the local slots new tickets may take; without such a review, or
 // without room for one, they are left as they are. -> the local slots new tickets may take
 export const shadowFirstSlots = (slots, room, ahead) => (ahead && room > 0 ? Math.max(0, Math.min(slots, room - 1)) : slots);
+// The `room` above: the batch's review limit (pass.mjs reviewLimit), or, for a review past §3b "Shadow
+// review hold limit" unstarted (`overdue`), every slot the machine, the repo, the person-use floor and a
+// higher Batch priority's claim leave, whatever the batch's own number; a resume or handoff is then held
+// to shadowFirstSlots as well, so the review takes the very next slot that frees.
+export const shadowReviewRoom = ({ overdue, limit, machine, repo, person, priority }) => (overdue ? Math.min(machine, repo, person, priority) : limit);
 // The pass's line once that review starts, `ticket` the first new ticket refused the local slot it took.
 export const shadowFirstLine = (item, ticket) =>
   `${item.key}: shadow review of PR #${item.pr}, holding its merge, took the free local slot ahead of ${ticket}`;

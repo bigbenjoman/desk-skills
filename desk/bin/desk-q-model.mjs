@@ -404,6 +404,7 @@ import {
   resortable,
   unstarted,
 } from './spawn-order.mjs';
+import { holdOf as shadowHoldOf, shadowItems } from './shadow-review.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   holderText,
@@ -705,8 +706,11 @@ function holdContext(r) {
   let keys;
   const afterKinds = (t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(r.slug, [r.q])), rec: triageOf(r, t.key),
     stepLabels: personStepLabels(r.slug), inputLabels: personInputLabels(r.slug) });
+  // What holds PR `pr` for the repo's shadow review (shadow-review.mjs holdOf), the file read once.
+  let shadow;
+  const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1006,6 +1010,13 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
       : passed === checks.length ? (passed === 1 ? '1 check passed' : `all ${passed} checks passed`)
         : `${passed} check${passed === 1 ? '' : 's'} passed`;
     const all = [[lead, ...others].join(', '), advisory ? WARN : GOOD];
+    // Held by the repo's shadow review (shadow-review.mjs heldBy): the merge driver waits on it, so the
+    // row says what holds it and for how long rather than promising the next pass.
+    const shadow = ctx.shadowHold?.(ps.pr ?? t.result?.pr);
+    if (shadow) {
+      const waited = Number.isFinite(Date.parse(shadow.since ?? '')) ? ` ${span(Math.max(0, (now ?? Date.now()) - Date.parse(shadow.since)))}` : '';
+      return merging(all, [` · held${waited} for ${shadow.kind === 'review' ? 'shadow review' : 'a shadow-review P0/P1'}`, WARN]);
+    }
     // Its files under §4 Merge holds (ownHolds): the driver leaves the merge to a person, which the row's
     // tail names (prSegs), so it promises no merge by itself.
     if (ownHolds(t).length && (ctx.merges || ctx.batchMerges)) return merging(all, [' · waits for a person to merge it', null]);

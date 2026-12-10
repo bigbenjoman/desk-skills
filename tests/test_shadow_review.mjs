@@ -457,6 +457,110 @@ for (let n = 1; n <= 10; n++) {
   await S.runShadows({ ...vs.deps, now: NOW + 20 * MIN });
   await S.runShadows({ ...vs.deps, now: NOW + 21 * MIN });
   t('DS-1239 and is filed once past it', ts.created.length, 1);
+
+  // DS-1516 AC2/AC6: a follow-up the tracker refuses twice goes to needs-you once, with the refusal and
+  // the findings, and is not tried again.
+  const tz = tracker();
+  let tries = 0;
+  tz.followUp = S.followUpVia({ grant: 'yes', row: 'Jira: create tickets',
+    create: () => { tries++; return { ok: false, why: 'desk-jira: not created: the ticket has blocking findings' }; },
+    ask: (text) => { tz.askCalls++; tz.asks.push(text); } });
+  const vz = merged('fu-refused', 2007, body(sha(2007), { p1: ['src/z.ts:8 loses the write'] }), tz);
+  vz.deps.followUp = tz.followUp;
+  await drive(vz, 2007, 5);
+  t('DS-1516 AC2 a refused follow-up is tried twice, then put to the person once, and not tried again', [tries, tz.askCalls, followupOf('fu-refused', 2007).state], [2, 1, 'asked']);
+  t('DS-1516 AC2 the needs-you item names the refusal, the finding and the PR', [tz.asks[0].includes('blocking findings'), tz.asks[0].includes('P1 at src/z.ts:8'), tz.asks[0].includes('https://github.com/o/r/pull/2007')], [true, true, true]);
+  t('DS-1516 AC2 the refusal is recorded on the follow-up', followupOf('fu-refused', 2007).refused, 'desk-jira: not created: the ticket has blocking findings');
+
+  // DS-1516 AC3: a ticket that already files the finding is recorded as the follow-up; nothing is filed.
+  const te = tracker();
+  const ve = merged('fu-exists', 2008, body(sha(2008), { p0: ['src/e.ts:20 drops rows'] }), te);
+  const seen = [];
+  ve.deps.filed = (item, findings) => { seen.push(findings.map((f) => f.at)); return S.alreadyFiled([{ key: 'DS-77', text: 'Found on https://github.com/o/r/pull/2008: src/e.ts:21 drops rows', links: [] }], item, findings, { repo: 'o/r' }); };
+  const re = await drive(ve, 2008);
+  t('DS-1516 AC3 the existing ticket is recorded as the follow-up, and nothing is filed or asked', [te.created.length, te.askCalls, followupOf('fu-exists', 2008).state, followupOf('fu-exists', 2008).ref, followupOf('fu-exists', 2008).existing], [0, 0, 'filed', 'DS-77', true]);
+  t('DS-1516 AC3 it is looked up with the finding\'s file:line', seen[0], ['src/e.ts:20']);
+  t('DS-1516 AC3 the pass says so', re.some((r) => r.line?.includes('issue-2008 PR #2008 merged before its shadow review was logged: its P0/P1 is filed already as DS-77')), true);
+}
+
+// DS-1516 AC3: which ticket files a finding already: one linking the merged PR (its URL, PR #n, or a
+// link to its ticket) that cites the finding's file within LINE_NEAR lines.
+{
+  const item = { ticket: 'DS-1239', pr: 2001 };
+  const fs = [{ sev: 'P0', at: 'desk/bin/a.mjs:100' }];
+  const filedIn = (tickets) => S.alreadyFiled(tickets, item, fs, { repo: 'o/r' });
+  t('DS-1516 AC3 a ticket naming the PR\'s URL and the file:line', filedIn([{ key: 'DS-1', text: 'https://github.com/o/r/pull/2001 broke desk/bin/a.mjs:102' }]), 'DS-1');
+  t('DS-1516 AC3 a ticket naming PR #n and the file with no line', filedIn([{ key: 'DS-2', text: 'PR #2001: a.mjs is wrong' }]), 'DS-2');
+  const adf = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'see ' }, { type: 'text', text: 'desk/bin/a.mjs:99', marks: [{ type: 'code' }] }] }] };
+  t('DS-1516 AC3 a Jira document linked to the merged PR\'s ticket', filedIn([{ key: 'DS-3', text: adf, links: ['DS-1239'] }]), 'DS-3');
+  t('DS-1516 AC3 not one about another PR', filedIn([{ key: 'DS-4', text: 'https://github.com/o/r/pull/20011 desk/bin/a.mjs:100' }]), null);
+  t('DS-1516 AC3 not one citing the file far from the finding', filedIn([{ key: 'DS-5', text: 'PR #2001 desk/bin/a.mjs:140' }]), null);
+  t('DS-1516 AC3 not one citing another file', filedIn([{ key: 'DS-6', text: 'PR #2001 desk/bin/b.mjs:100' }]), null);
+}
+
+// DS-1516 AC1/AC6: the follow-up's body passes desk-jira's lint once linked to the merged PR's ticket,
+// whatever the findings' own words say, and the link is made once it is filed.
+{
+  const { lintTicket } = await import('../desk/bin/ticket-lint.mjs');
+  const item = { ticket: 'DS-1239', pr: 2001, head: sha(2001) };
+  const fs = [{ sev: 'P0', at: 'src/merge.ts:3', text: 'src/merge.ts:3 drops the hold: TODO decide? see DS-77' }, { sev: 'P1', at: null, text: 'the operator runs it by hand in production' }];
+  const { body: b } = S.followUpText(item, fs, { repo: 'o/r', head: 'd'.repeat(40) });
+  const lint = (blocks) => lintTicket({ key: 'the new ticket', type: 'Bug', text: b, wiki: false, size: 'S', blocks }, { keyPattern: 'DS-[0-9]+' }).map((f) => `${f.severity} ${f.rule}`);
+  t('DS-1516 AC1 the follow-up body has no lint finding, blocking or advisory, linked to the merged PR\'s ticket', lint(['DS-1239']), []);
+  t('DS-1516 AC1 unlinked, lint wants only that link', lint([]), ['advisory dependency']);
+  t('DS-1516 AC1 it keeps a criterion per finding and the findings\' words', [/AC2: Given/.test(b), b.includes('- src/merge.ts:3 (P0): src/merge.ts:3 drops the hold')], [true, true]);
+  const links = [];
+  const via = S.followUpVia({ grant: 'yes', row: 'r', create: () => ({ ok: true, ref: 'DS-950' }), ask: () => {}, link: (ref, it) => links.push([ref, it.ticket]) });
+  t('DS-1516 AC1 a filed follow-up is linked to the merged PR\'s ticket', [via(item, S.followUpText(item, fs, { repo: 'o/r', head: 'd'.repeat(40) })).ref, links], ['DS-950', [['DS-950', 'DS-1239']]]);
+}
+
+// DS-1516 AC4/AC6: a PR held for its round 1 shadow review that has not started past §3b "Shadow review
+// hold limit" takes the very next slot, ahead of a resume or handoff too; at twice the limit the hold
+// lifts, logged as `timed_out`.
+{
+  const { shadowReviewRoom } = await import('../desk/bin/spawn-order.mjs');
+  t('DS-1516 AC4 the row reads minutes, unset 30, 0 no limit', ['', 'TODO', '45', '0'].map((x) => S.shadowHoldLimit(x).minutes), [30, 30, 45, 0]);
+  t('DS-1516 AC4 a value that is not a number is said, and read as 30', S.shadowHoldLimit('soon'), { minutes: 30, bad: 'config §3b "Shadow review hold limit" is "soon": want a number of minutes, or 0 for no limit; read as 30' });
+  const slug = 'hold-limit';
+  const f = S.shadowFile(slug);
+  S.enroll(f, { ticket: 'DS-8', pr: 80, head: sha(80), body: body(sha(80)), now: NOW });
+  const items = () => S.shadowItems(slug);
+  const LIMIT = 30 * MIN;
+  t('DS-1516 AC4 not overdue within the limit', S.overdue(S.nextDue(items()), LIMIT, NOW + 29 * MIN), false);
+  t('DS-1516 AC4 overdue past it', S.overdue(S.nextDue(items()), LIMIT, NOW + 30 * MIN), true);
+  t('DS-1516 AC4 a limit of 0 is never overdue', S.overdue(S.nextDue(items()), 0, NOW + 900 * MIN), false);
+  // The batch is full (its review limit 0) but the machine has a slot: the overdue review gets it, and a
+  // resume or handoff that would take the batch's slot is held to one fewer.
+  const room = (overdue) => shadowReviewRoom({ overdue, limit: 0, machine: 1, repo: 2, person: Infinity, priority: Infinity });
+  const ahead = S.shadowAhead(items(), { prState: () => 'OPEN', now: NOW + 31 * MIN });
+  t('DS-1516 AC4 within the limit the batch\'s full number leaves the review no room', room(false), 0);
+  t('DS-1516 AC4 past it the review has the machine\'s free slot, whatever the batch\'s number', room(true), 1);
+  t('DS-1516 AC4 so a resume or handoff does not take that slot', shadowFirstSlots(1, room(true), ahead), 0);
+  // Never started (no room), it lifts at twice the limit, once, logged as timed_out.
+  const w2 = world();
+  w2.deps.slug = slug;
+  w2.ledgerHoldOk = false;
+  const ledgerHold = (item, outcome, head) => { if (!w2.ledgerHoldOk) return false; w2.holds.push({ pr: item.pr, outcome, head }); return true; };
+  const pass = (m) => S.runShadows({ ...w2.deps, ledgerHold, room: () => 'no room', holdLimitMs: LIMIT, now: NOW + m * MIN });
+  await pass(59);
+  t('DS-1516 AC4 before twice the limit the merge is still held', [!!S.heldBy(items(), 80), w2.spawned.length], [true, 0]);
+  const r = await pass(60);
+  t('DS-1516 AC4 at twice the limit the hold lifts, so the PR merges on its own verdict', [S.heldBy(items(), 80), S.heldLabel(items(), 80), S.holdOf(items(), 80)], [null, null, null]);
+  t('DS-1516 AC4 the pass says so', r.line?.includes('DS-8 PR #80 waited 60 min for its shadow review to start: its merge hold is lifted (timed_out)'), true);
+  t('DS-1516 AC4 and it is no longer ahead of new tickets', S.shadowAhead(items(), { prState: () => 'OPEN', now: NOW + 61 * MIN }), null);
+  w2.ledgerHoldOk = true;
+  await pass(61);
+  await pass(62);
+  t('DS-1516 AC4 logged as shadow_hold timed_out, once, after a ledger that could not take it', w2.holds, [{ pr: 80, outcome: 'timed_out', head: sha(80) }]);
+  t('DS-1516 AC4 the review stays queued, to run when it can', items()['DS-8#80'].state, 'queued');
+}
+
+// DS-1516 AC5: desk-q's hold reading: what holds the PR and since when.
+{
+  const q = { a: { ticket: 'DS-9', pr: 90, state: 'queued', queued_at: new Date(NOW).toISOString() }, b: { ticket: 'DS-10', pr: 91, state: 'logged', first: {}, hold: { active: true, since: new Date(NOW + MIN).toISOString() } } };
+  t('DS-1516 AC5 a PR waiting on its round 1 review, since it was queued', S.holdOf(q, 90), { kind: 'review', since: new Date(NOW).toISOString() });
+  t('DS-1516 AC5 a PR held for a missed P0/P1, since the hold', S.holdOf(q, 91), { kind: 'finding', since: new Date(NOW + MIN).toISOString() });
+  t('DS-1516 AC5 a PR nothing holds', S.holdOf(q, 92), null);
 }
 
 console.log(fails ? `${fails} failed` : 'all checks passed');

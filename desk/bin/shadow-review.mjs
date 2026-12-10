@@ -200,7 +200,7 @@ export const crossVendor = (body) => parseVerdict(body)?.vendor === 'codex-cross
 export function heldLabel(items, pr) {
   for (const i of Object.values(items ?? {})) {
     if (Number(i.pr) !== Number(pr)) continue;
-    if (pending(i)) return 'held by shadow review (not logged yet)';
+    if (pending(i) && !i.timed_out) return 'held by shadow review (not logged yet)';
     if (i.hold?.active) return 'held by shadow review (a P0/P1 the cloud review missed is not fixed yet)';
   }
   return null;
@@ -208,12 +208,13 @@ export function heldLabel(items, pr) {
 // The items of repo `slug`'s shadow-review.json ({} where there is none or it cannot be read).
 export const shadowItems = (slug) => load(shadowFile(slug)).items;
 
-// Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet, or a
-// logged review found a P0/P1 the cloud one missed and no local review at a later head is clean yet.
+// Why the merge of PR `pr` is held by the trial, or null: its round 1 review is not logged yet (and has
+// not waited past twice the hold limit unstarted: timed_out), or a logged review found a P0/P1 the
+// cloud one missed and no local review at a later head is clean yet.
 export function heldBy(items, pr) {
   for (const i of Object.values(items ?? {})) {
     if (Number(i.pr) !== Number(pr)) continue;
-    if (pending(i)) return `its shadow review (${i.ticket}: desk's local review beside its cloud verdict at ${short(i.head)}) is not logged yet`;
+    if (pending(i) && !i.timed_out) return `its shadow review (${i.ticket}: desk's local review beside its cloud verdict at ${short(i.head)}) is not logged yet`;
     if (i.hold?.active) {
       const list = (i.hold.findings ?? []).map((f) => `${f.at ?? '(no file:line)'} ${f.sev}`).join(', ');
       const now = i.state !== 'logged' ? `; the local review at ${short(i.head)} is under way` : '';
@@ -276,30 +277,129 @@ export function shadowBrief({ ticket, pr, head, repo }) {
 export const prUrl = (repo, pr) => `https://github.com/${repo}/pull/${Number(pr)}`;
 // What a follow-up for PR `item.pr`, merged at `head` before its shadow review was logged, says of the
 // P0/P1 `findings` that review found: { title, body } for the tracker, and `ask` for needs-you where
-// there is no create grant. Each finding is named by its file:line.
+// there is no create grant. The body is a Bug in the desk ticket template (desk-jira's
+// ticket-template.md), so desk-jira's lint passes it once it is linked to `item.ticket`; the findings'
+// own words sit in a code block, where lint reads nothing. Each finding is named by its file:line.
 export function followUpText(item, findings, { repo, head }) {
   const url = prUrl(repo, item.pr);
   const at = (f) => f.at ?? '(no file:line)';
   const first = findings[0];
+  const list = findings.map((f) => `- ${at(f)} (${f.sev})${f.text ? `: ${f.text}` : ''}`);
   return {
     title: `Shadow review: ${first.sev} at ${at(first)}${findings.length > 1 ? ` and ${findings.length - 1} more` : ''}, found after PR #${item.pr} merged`,
     body: [
-      `PR ${url} (${item.ticket}) merged at ${short(head)} before desk's shadow review of its cloud verdict was logged. That local review, at ${short(item.head)}, found ${findings.length} P0/P1 the cloud review missed, now on the base branch:`, '',
-      ...findings.map((f) => `- ${at(f)} (${f.sev})${f.text ? `: ${f.text}` : ''}`), '',
-      `Merged PR: ${url}`,
+      '## Problem',
+      `PR ${url} (${item.ticket}) merged at ${short(head)} before desk's shadow review of its cloud verdict was logged. That local review, at ${short(item.head)}, found ${findings.length} P0/P1 the cloud review missed, now on the base branch.`, '',
+      '## Where seen',
+      `local · desk's shadow review of ${url} at ${short(item.head)}`, '',
+      '## Steps to reproduce',
+      `1. Check out the base branch at or after ${short(head)}.`,
+      `2. Read the code each finding below cites.`, '',
+      '**Expected:** none of the findings holds.',
+      '**Actual:** each finding below holds.', '',
+      '## Diagnosis',
+      `Read at ${short(item.head)}, the merged PR's head. The findings, as desk's local review wrote them:`, '',
+      '```', ...list, '```', '',
+      '## Acceptance criteria',
+      ...findings.map((f, n) => `${n + 1}. AC${n + 1}: Given the base branch with ${url} merged, when the code at ${at(f)} runs, then the ${f.sev} finding the shadow review reported there no longer holds, and a test fails without the fix.`), '',
+      '## Verification',
+      '* Unit: a test for each finding, failing before the fix.',
+      '* Manual: none.', '',
+      '## Design',
+      'No UI.', '',
+      '## Out of scope',
+      '* None.', '',
+      '## Decisions',
+      '* None.', '',
+      '## Build on',
+      `* Merged PR: ${url}`,
     ].join('\n'),
     ask: `PR ${url} (${item.ticket}) merged before its shadow review was logged, and that review found ${findings.map((f) => `${f.sev} at ${at(f)}`).join(', ')}: file a follow-up to fix it`,
   };
 }
 
+// A follow-up the tracker refused this many times goes to the person instead, and is not tried again.
+export const FOLLOWUP_TRIES = 2;
+
 // runShadows' followUp from the repo's tracker: `grant` is its §3 create row's value (jira-create, or
 // gh-issue-create where GitHub issues are the tracker) and `row` that row's name. Only `yes` files, through
 // `create(title, body)` -> { ok, ref } | { ok: false, why }; at any other value no one is here to answer,
 // so the finding goes to the person through `ask(text)` (asks.mjs addAsk, which keeps one of each text).
-export const followUpVia = ({ grant, row, create, ask }) => (item, { title, body, ask: text }) => {
+// With `refused` (the tracker's last refusal, once it has refused FOLLOWUP_TRIES times) it goes to the
+// person too, naming the refusal. `link(ref, item)`, once filed, links it to the merged PR's ticket.
+export const followUpVia = ({ grant, row, create, ask, link = () => {} }) => (item, { title, body, ask: text }, { refused = null } = {}) => {
+  if (refused) { ask(`${text} (desk tried to file it ${FOLLOWUP_TRIES} times and the tracker refused it: ${refused})`); return { ok: true, asked: true }; }
   if (grant !== 'yes') { ask(`${text} (config §3 ${row} is "${grant}", so desk did not file it)`); return { ok: true, asked: true }; }
-  return create(title, body);
+  const r = create(title, body);
+  if (r?.ok && r.ref) { try { link(r.ref, item); } catch { /* the follow-up is filed; a link left unmade is lint advice only */ } }
+  return r;
 };
+
+// The text a tracker ticket carries, for alreadyFiled: a string as it is, and an Atlassian document
+// (Jira's v3 description) as its text and link targets, one per line.
+export function docText(doc) {
+  if (doc == null) return '';
+  if (typeof doc === 'string') return doc;
+  const out = [];
+  const walk = (n) => {
+    if (!n || typeof n !== 'object') return;
+    if (typeof n.text === 'string') out.push(n.text);
+    for (const m of n.marks ?? []) if (typeof m?.attrs?.href === 'string') out.push(m.attrs.href);
+    if (typeof n.attrs?.url === 'string') out.push(n.attrs.url);
+    for (const c of n.content ?? []) walk(c);
+    if (n.type === 'paragraph' || n.type === 'listItem' || n.type === 'codeBlock' || n.type === 'heading') out.push('\n');
+  };
+  walk(doc);
+  return out.join(' ');
+}
+
+// The ticket among `tickets` ([{ key, text, links: [keys] }], open or recently filed) that already
+// files `findings` of merged PR `item.pr`: it links that PR (its full URL, `PR #<pr>`, or a
+// tracker link to `item.ticket`) and cites the file:line of one of them, the same file within LINE_NEAR
+// lines (a citation with no line matches any in that file). -> its key, or null
+export function alreadyFiled(tickets, item, findings, { repo }) {
+  const pr = Number(item.pr);
+  const at = new RegExp(`github\\.com/${String(repo).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/pull/${pr}\\b|\\bPR #${pr}\\b`);
+  const names = (s) => at.test(s);
+  const cites = (s) => {
+    const seen = [...s.matchAll(/([\w./-]+\.[\w-]+)(?::(\d+))?/g)].map((m) => ({ path: m[1], line: m[2] != null ? Number(m[2]) : null }));
+    return findings.some((f) => {
+      const c = citeOf(f.at);
+      return c && seen.some((x) => (x.path === c.path || x.path.endsWith(`/${c.path}`) || c.path.endsWith(`/${x.path}`))
+        && (x.line == null || c.line == null || Math.abs(x.line - c.line) <= LINE_NEAR));
+    });
+  };
+  for (const t of tickets ?? []) {
+    const text = docText(t.text);
+    if ((names(text) || (t.links ?? []).includes(item.ticket)) && cites(text)) return t.key;
+  }
+  return null;
+}
+
+// §3b "Shadow review hold limit" (minutes): how long a PR held for its round 1 shadow review waits for
+// that review to start before it takes the very next free slot; at twice it the hold lifts. Unset,
+// blank or unreadable is 30; 0 never limits.
+export const SHADOW_HOLD_LIMIT_MIN = 30;
+export function shadowHoldLimit(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s || /^todo$/i.test(s)) return { minutes: SHADOW_HOLD_LIMIT_MIN, bad: null };
+  const n = Number(s);
+  if (Number.isFinite(n) && n >= 0) return { minutes: n, bad: null };
+  return { minutes: SHADOW_HOLD_LIMIT_MIN, bad: `config §3b "Shadow review hold limit" is "${s}": want a number of minutes, or 0 for no limit; read as ${SHADOW_HOLD_LIMIT_MIN}` };
+}
+// Whether `item`, a round 1 review holding its PR, has waited past `limitMs` without starting.
+export const overdue = (item, limitMs, now = Date.now()) => !!item && limitMs > 0 && !item.first && item.state === 'queued'
+  && now - Date.parse(item.queued_at) >= limitMs;
+// How PR `pr` is held, for desk-q: { kind: 'review' (round 1 not logged) | 'finding' (a missed P0/P1), since }
+// or null where nothing holds it.
+export function holdOf(items, pr) {
+  for (const i of Object.values(items ?? {})) {
+    if (Number(i.pr) !== Number(pr)) continue;
+    if (pending(i) && !i.timed_out) return { kind: 'review', since: i.queued_at ?? null };
+    if (i.hold?.active) return { kind: 'finding', since: i.hold.since ?? null };
+  }
+  return null;
+}
 
 // The PR comment the pass posts beneath the local review it posts as a hold.
 export function holdNote(item, held) {
@@ -334,10 +434,13 @@ function giveUp(i, why) {
 //   readLedger() -> the trial's record (trialFromLedger), or null with no ledger (the file stands in)
 //   cleanup(item)                          room() -> why no worker may start now, or null
 //   outFile(item) -> where the worker writes its body
-//   followUp(item, { title, body, ask }) -> { ok, ref } once filed in the tracker, { ok, asked: true }
-//     once put on needs-you (no create grant), { ok: false, why } to try again next pass; omitted, none is filed
+//   followUp(item, { title, body, ask }, { refused }) -> { ok, ref } once filed in the tracker, { ok, asked: true }
+//     once put on needs-you (no create grant, or `refused` given), { ok: false, why } to try again next
+//     pass, up to FOLLOWUP_TRIES; omitted, none is filed
+//   filed(item, findings) -> the key of a ticket that files them already (alreadyFiled), or null
+//   holdLimitMs: §3b "Shadow review hold limit"; a round 1 review unstarted for twice it lifts its hold
 //   -> { logged: [item], held: [item], started: [item], failed: [text], summary: [line] | null, line }
-export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile, followUp = null }) {
+export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, ended, body, prHead, post, ledger, ledgerHold = () => true, readLedger = () => null, cleanup = () => {}, room = () => null, outFile, followUp = null, filed = null, holdLimitMs = 0 }) {
   const file = shadowFile(slug);
   const out = { logged: [], held: [], started: [], failed: [], notes: [], summary: null, line: null };
   if (!existsSync(file)) return out;
@@ -488,24 +591,54 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
         });
         if (!claim) continue;
         const fu = claim.hold.followup;
+        const text = followUpText(claim, fu.findings, { repo, head: fu.head });
+        const why = (x) => String(x?.why ?? 'the follow-up could not be filed').split('\n')[0];
+        let existing = null;
+        try { existing = filed ? filed(claim, fu.findings) : null; } catch { existing = null; }
         let r;
-        try { r = followUp(claim, followUpText(claim, fu.findings, { repo, head: fu.head })); } catch (e) { r = { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
+        if (existing) r = { ok: true, ref: existing, existing: true };
+        else {
+          try { r = followUp(claim, text); } catch (e) { r = { ok: false, why: String(e?.message ?? e).split('\n')[0] }; }
+          // Refused again at its last try: it goes to the person with the refusal, and is not tried again.
+          if (!r?.ok && (fu.tries ?? 0) + 1 >= FOLLOWUP_TRIES) {
+            let a = null;
+            try { a = followUp(claim, text, { refused: why(r) }); } catch { a = null; }
+            if (a?.ok) r = { ...a, refused: why(r) };
+          }
+        }
         withFile(file, (q) => {
           const f = q.items[idOf(item)]?.hold?.followup;
           if (!f || f.state !== 'due') return;
           delete f.filing_at;
-          if (r?.ok && r.asked) Object.assign(f, { state: 'asked', at: iso });
-          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso });
-          else f.why = String(r?.why ?? 'the follow-up could not be filed').slice(0, 300);
+          if (r?.ok && r.asked) Object.assign(f, { state: 'asked', at: iso, ...(r.refused ? { refused: r.refused.slice(0, 300) } : {}) });
+          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso, ...(r.existing ? { existing: true } : {}) });
+          else Object.assign(f, { tries: (f.tries ?? 0) + 1, why: why(r).slice(0, 300) });
           if (f.state !== 'due') delete f.why;
         });
-        out.notes.push(r?.ok
-          ? `${item.ticket} PR #${item.pr} merged before its shadow review was logged: ${r.asked ? 'its P0/P1 is on needs-you (no create grant)' : `follow-up ${r.ref ? `${r.ref} ` : ''}filed`}`
-          : `${item.ticket} PR #${item.pr} follow-up not filed yet, tried again next pass: ${r?.why ?? 'the follow-up could not be filed'}`);
+        out.notes.push(!r?.ok ? `${item.ticket} PR #${item.pr} follow-up not filed yet, tried again next pass: ${why(r)}`
+          : r.refused ? `${item.ticket} PR #${item.pr} merged before its shadow review was logged: the tracker refused its follow-up ${FOLLOWUP_TRIES} times, so its P0/P1 is on needs-you (${r.refused})`
+            : r.existing ? `${item.ticket} PR #${item.pr} merged before its shadow review was logged: its P0/P1 is filed already as ${r.ref}, recorded as its follow-up`
+              : `${item.ticket} PR #${item.pr} merged before its shadow review was logged: ${r.asked ? 'its P0/P1 is on needs-you (no create grant)' : `follow-up ${r.ref ? `${r.ref} ` : ''}filed`}`);
       } catch (err) {
         out.failed.push(`${item.ticket} PR #${item.pr} follow-up not filed this pass: ${String(err?.message ?? err).split('\n')[0]}`);
       }
     }
+  }
+
+  // A round 1 review still unstarted at twice the hold limit lifts its PR's hold (outcome `timed_out`),
+  // so the PR merges on its own verdict; the review stays queued and runs when it can. An outcome the
+  // ledger could not take is logged on a later pass.
+  if (holdLimitMs > 0) {
+    const lifted = withFile(file, (q) => Object.values(q.items).filter((i) => pending(i) && !i.timed_out && overdue(i, 2 * holdLimitMs, now)).map((i) => {
+      i.timed_out = { at: iso, head: i.head, unlogged: true };
+      (i.outcomes ??= []).push({ outcome: 'timed_out', head_sha: i.head, at: iso });
+      return { ...i };
+    }));
+    for (const i of lifted) out.notes.push(`${i.ticket} PR #${i.pr} waited ${Math.round((2 * holdLimitMs) / 60_000)} min for its shadow review to start: its merge hold is lifted (timed_out)`);
+  }
+  for (const item of Object.values(load(file).items).filter((i) => i.timed_out?.unlogged)) {
+    if (logOutcome(item, 'timed_out', item.timed_out.head)) continue;
+    withFile(file, (q) => { const i = q.items[idOf(item)]; if (i?.timed_out) delete i.timed_out.unlogged; });
   }
 
   // The oldest queued review starts where none is busy. It is claimed `starting` under the lock, so a

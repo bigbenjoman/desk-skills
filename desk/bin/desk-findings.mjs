@@ -266,8 +266,8 @@ export const ghRun = (args, input) => {
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: `${r.stderr ?? ''}`.trim() || r.error?.message || `exit ${r.status}` };
 };
 
-// desk-jira, as a run's filer: {project, search(words), comment(key, body), create(title, body, size, label),
-// admit(key)}, each -> {ok, out, err} (search's out a [{key, title, state}], create's the new key; admit's
+// desk-jira, as a run's filer: {project, search(words), comment(key, body), link(key, type, other), recent(days),
+// create(title, body, size, label), admit(key)}, each -> {ok, out, err} (search's out a [{key, title, state}], create's the new key; admit's
 // {ok} or {ok: false, err}). Where
 // desk's home repo's §4 Tracker is jira, whether this runs in that repo or in a client repo: desk's
 // findings about itself are then the home repo's tickets. From a client repo the home repo's config is
@@ -326,6 +326,21 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
       } catch (e) { return { ok: false, out: [], err: `unreadable search result (${e.message})` }; }
     },
     comment: (key, body) => refusal('jira-comment') ?? withBodyFile(body, (f) => jiraRun(['comment', key, f])),
+    // An issue link (desk-jira link's arguments), under §3 jira-edit.
+    link: (key, type, other) => refusal('jira-edit') ?? jiraRun(['link', key, type, other]),
+    // The project's open tickets and those created in the last `days`: out [{key, text, links}], `text`
+    // the description as Jira's v3 search gives it and `links` the keys it has an issue link with.
+    recent: (days = 14) => {
+      const r = jiraRun(['search', `project = ${project} AND (statusCategory != Done OR created >= -${Number(days) || 14}d) ORDER BY created DESC`, '100', '--json', '--fields=description,issuelinks']);
+      if (!r.ok) return r;
+      try {
+        const list = (JSON.parse(r.out || '{}').issues ?? []).filter((i) => typeof i?.key === 'string').map((i) => ({
+          key: i.key, text: i.fields?.description ?? '',
+          links: (i.fields?.issuelinks ?? []).map((l) => l?.inwardIssue?.key ?? l?.outwardIssue?.key).filter(Boolean),
+        }));
+        return { ok: true, out: list };
+      } catch (e) { return { ok: false, out: [], err: `unreadable search result (${e.message})` }; }
+    },
     create: (title, body, size = 'S', label = 'serious') => {
       const no = refusal('jira-create');
       if (no) return no;
