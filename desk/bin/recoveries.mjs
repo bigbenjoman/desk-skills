@@ -60,13 +60,18 @@ export function prNames(key) {
   return (p) => re.test(String(p?.title ?? '')) || re.test(String(p?.headRefName ?? ''));
 }
 
-// The number of the one open PR in `prs` (an open-PR list, such as the pass's shared one) whose title or
-// head branch names `key`, whose head is `branch`, and that is not from a fork; null with none or several.
-// handoff.mjs openPrOf's unrecorded match, read from a list already sent rather than a list of its own.
-export function ownOpenNaming(prs, key, branch) {
+// The one open PR in `prs` (an open-PR list, such as the pass's shared one) whose title or head branch
+// names `key`, and that is not from a fork; null with none or several.
+export function oneOpenNaming(prs, key) {
   const names = prNames(key);
   const own = (Array.isArray(prs) ? prs : []).filter((p) => names(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)));
-  return own.length === 1 && branch && own[0].headRefName === branch ? Number(own[0].number) : null;
+  return own.length === 1 ? own[0] : null;
+}
+// The number of that PR where its head is `branch`; null otherwise. handoff.mjs openPrOf's unrecorded
+// match, read from a list already sent rather than a list of its own.
+export function ownOpenNaming(prs, key, branch) {
+  const p = oneOpenNaming(prs, key);
+  return p && branch && p.headRefName === branch ? Number(p.number) : null;
 }
 
 // The merged PR whose title or head branch names `key`, or null.

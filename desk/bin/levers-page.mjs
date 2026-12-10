@@ -444,6 +444,7 @@ const WHAT = Object.freeze({
   effort: 'Changes the reasoning effort workers run at.',
   'finder-model': 'Runs the review’s Claude finders on another model.',
   'worker-model': 'Runs a ticket’s workers on another model.',
+  'rereview-seats': 'Re-reviews with only the seats that have something left to check.',
   'question-handling': 'Changes how a worker handles a question before it parks.',
   'handoff-threshold': 'Hands a long session to a fresh worker once it reaches a set size.',
   'start-text': 'Starts a resumed worker with only the desk text it needs.',
@@ -569,6 +570,7 @@ const OFF = Object.freeze({
   'finder-model': 'Finders stay on their usual model',
   'worker-model': 'Workers stay on their usual model',
   'start-text': 'Resumed workers read the whole Stage 3 file',
+  'rereview-seats': 'Every review round runs the whole panel',
   ledger: 'Queue changes are not logged beside queue.json',
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
@@ -664,7 +666,9 @@ function checksTable(gs) {
     // reads in points; a shadow sample's misses are a share; every other check is a ratio of on to off.
     const f = /accept/i.test(String(g.name ?? '')) ? pointWords : g.name === 'shadow-misses' ? share : ratioWords;
     const limit = g.margin != null ? f(g.margin) : DASH;
-    return `<tr><td>${esc(checkName(g.name))}${many ? ` <span class="muted">· ${esc(g.repo)}</span>` : ''}</td><td class="n">${esc(f(g.est))}</td><td class="n">${esc(limit)}</td><td class="n">${esc(testWords(g.sprt))}</td><td><span class="${cls}"><span class="g">${mk}</span> ${esc(words)}</span></td></tr>`;
+    // A shadow sample's share comes with its count: how many confirmed findings the arm missed, of all it found.
+    const est = g.name === 'shadow-misses' && g.confirmed > 0 ? `${g.missed} of ${g.confirmed} (${share(g.est)})` : f(g.est);
+    return `<tr><td>${esc(checkName(g.name))}${many ? ` <span class="muted">· ${esc(g.repo)}</span>` : ''}</td><td class="n">${esc(est)}</td><td class="n">${esc(limit)}</td><td class="n">${esc(testWords(g.sprt))}</td><td><span class="${cls}"><span class="g">${mk}</span> ${esc(words)}</span></td></tr>`;
   }).join('');
   return `<section aria-labelledby="ck"><div class="sec-h"><h2 id="ck">Checks that keep it honest</h2><span class="sub">desk holds a lever if any of these crosses its boundary</span></div>`
     + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Check</th><th scope="col" class="n">With it on, against off</th><th scope="col" class="n">Limit</th><th scope="col" class="n">Test, against its boundary</th><th scope="col">So far</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
