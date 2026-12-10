@@ -195,7 +195,7 @@ const outAt = process.argv.indexOf('--out');
 const path = outAt > 2 && process.argv[outAt + 1] ? process.argv[outAt + 1] : join(stateDir(), 'triage', `${key}.json`);
 if (!existsSync(path)) { console.error(`no triage record at ${path}`); process.exit(1); }
 const rec = JSON.parse(readFileSync(path, 'utf8'));
-for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error']) delete rec[f];
+for (const f of ['blockers', 'own_epic_blockers', 'other_links', 'size', 'repository', 'labels', 'components', 'priority', 'priority_proposal', 'epic', 'epic_error', 'facts_error', 'links', 'lint', 'lint_error', 'design', 'design_error']) delete rec[f];
 
 // The design fact, read against the base a worker branches from, as origin has it where fetched.
 function design(text) {
@@ -251,6 +251,9 @@ if (kind.kind !== 'tracker') {
     const repoField = fieldNamed(issue, /^repository$/i);
     rec.repository = repoField ? asText(issue.fields?.[repoField]) : null;
     rec.labels = Array.isArray(issue.fields?.labels) ? issue.fields.labels.map(String) : [];
+    // Its Jira components' names: the pass starts one naming desk's release, merge driver or health first
+    // (spawn-order.mjs unblocksDesk).
+    rec.components = Array.isArray(issue.fields?.components) ? issue.fields.components.map((c) => asText(c)).filter(Boolean) : [];
     // The tracker priority, from the field §4 Priority names (else Jira's own): the pass ranks it for
     // §3b "Queue order: priority" (spawn-order.mjs priorityRank). Unset is null.
     rec.priority = asText(issue.fields?.[priorityField()]);
