@@ -12,7 +12,7 @@ import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, lstatS
 import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { gunzipSync } from 'node:zlib';
-import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
+import { keyPrefixesIn, keyWordsIn, keyMaterialIn, keyLineRegex, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
 // Sessions kept in the file, newest last; an older one is read again only if its log is still there. More
@@ -20,9 +20,10 @@ import { writeJsonAtomic } from '../dir-lock.mjs';
 const KEPT = 5000;
 
 export const keyScanPath = (stateDir) => join(stateDir, 'key-scan.json');
-// One line per ask, { at, key, session, prefixes, committed, times, ask }, kept for good: key-scan.json
-// keeps only what each session was read up to, and an answered ask leaves asks.json in time. `at` is when
-// the log was scanned, `times` when each key showed in it (readKeys), and `ask` the security ask's id.
+// One line per ask, { at, key, session, prefixes, committed, times, ask, unchecked }, kept for good:
+// key-scan.json keeps only what each session was read up to, and an answered ask leaves asks.json in time.
+// `at` is when the log was scanned, `times` when each key showed in it, `unchecked` (where set) why whether
+// its key is the repo's own is not known (readKeys), and `ask` the security ask's id.
 export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 
 // Every string in stream-json text: each line parsed, so an escape (`\n`) never joins a key to the word
@@ -90,8 +91,10 @@ export function callLabel(name, input) {
 // A file read's output that held a key (a Read call, or a Bash command that prints one file: fileRead)
 // also carries each file read under that source, the session's working directory, the prefixes its output
 // held and that output itself (`files`: [{ file, root, prefixes, output }]), for committedFile and
-// pushedFile. `output` holds key material: it is for their comparison only, and scanSession keeps none
-// of it. `times` are the timestamps of the
+// pushedFile. What held a key any other way (a grep, a diff, a pipeline, an edit, the worker's own text) is
+// under that source as `loose`: [{ root, strings }], for looking in the repo for the key. `output` and
+// `strings` hold key material: they are for those comparisons only, and scanSession keeps none
+// of them. `times` are the timestamps of the
 // lines that held the source's keys, a line with none taking the one before it; left out where the text
 // had no timestamp by then.
 export function transcriptSources(text) {
@@ -100,10 +103,16 @@ export function transcriptSources(text) {
   const files = new Map();
   const found = new Map();
   const times = new Map();
+  const loose = new Map();
+  const asFile = new Set(); // the calls whose output is kept under `files`
   let cwd = null, at = null;
-  const note = (source, strings) => {
-    const prefixes = [...new Set(strings.flatMap(keyPrefixesIn))];
+  // `call` is the file read that printed the strings, judged by its file instead.
+  const note = (source, strings, call = null) => {
+    const holding = strings.filter((s) => keyPrefixesIn(s).length);
+    const prefixes = [...new Set(holding.flatMap(keyPrefixesIn))];
     if (!prefixes.length) return prefixes;
+    if (call) asFile.add(call);
+    else loose.set(source, [...(loose.get(source) ?? []), { root: cwd, strings: holding }]);
     const was = found.get(source) ?? [];
     found.set(source, [...new Set([...was, ...prefixes])]);
     if (at) times.set(source, (times.get(source) ?? new Set()).add(at));
@@ -132,7 +141,7 @@ export function transcriptSources(text) {
       else if (c?.type === 'tool_result') {
         const source = `the output of ${callOf(c.tool_use_id)}`;
         const out = strings(c.content);
-        const held = note(source, out);
+        const held = note(source, out, reads.has(c.tool_use_id) ? c.tool_use_id : null);
         // Two files can share a label (callLabel hides long path parts), so each is kept with its own keys.
         if (held.length && reads.has(c.tool_use_id)) {
           const byFile = files.get(source) ?? new Map();
@@ -146,10 +155,12 @@ export function transcriptSources(text) {
       else note(`a ${o.type || 'log'} message`, strings(c));
     }
     const rest = { ...o, message: o.message ? { ...o.message, content: undefined } : undefined };
-    note(results.length === 1 ? `the output of ${callOf(results[0].tool_use_id)}` : `a ${o.type || 'log'} line`, strings(rest));
+    const only = results.length === 1 ? results[0].tool_use_id : null;
+    note(results.length === 1 ? `the output of ${callOf(only)}` : `a ${o.type || 'log'} line`, strings(rest), asFile.has(only) ? only : null);
   }
   return [...found].map(([source, prefixes]) => ({ prefixes, source,
     ...(times.has(source) ? { times: [...times.get(source)] } : {}),
+    ...(loose.has(source) ? { loose: loose.get(source) } : {}),
     ...(files.has(source) ? { files: [...files.get(source)].map(([file, f]) => ({ file, ...f })) } : {}) }));
 }
 
@@ -192,11 +203,11 @@ export function fileRead(name, input, cwd = null) {
 // protocol.*.allow cannot widen), so a partial clone's lazy fetch of a missing blob fails rather than
 // run its remote's uploadpack or sshCommand. A file gone, a symlink, untracked, changed since its last
 // commit or outside a repo is not.
-const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never'];
+const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'log.showSignature=false'];
 const GIT_READ_ENV = { GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
 const MATERIAL = /[A-Za-z0-9+/]{16,}/g;
-const gitRead = (dir, args) => spawnSync('git', [...GIT_READ, '-C', dir, ...args],
-  { timeout: 10000, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
+const gitRead = (dir, args, { input = '', timeout = 10000 } = {}) => spawnSync('git', [...GIT_READ, '-C', dir, ...args],
+  { timeout, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
 // Whether blob `bytes` holds each kind of key `prefixes` names and all the key material `output` printed.
 function holdsKeys(bytes, prefixes, output) {
   const blob = bytes.toString('utf8');
@@ -234,15 +245,33 @@ export function pushedFile(repo, { file, root, prefixes = [], output = '' }) {
   });
 }
 
+// For a key printed any other way, which names no file: every line of the commit checked out in worktree
+// `root` that holds any of `material`, as one text ('' for none), or null where that commit cannot be read.
+// The key goes to git on its stdin, so no process list shows it.
+function headLines(root, material) {
+  if (!material.length || !root || !existsSync(root)) return null;
+  const r = gitRead(root, ['grep', '-a', '-h', '-F', '--no-color', '--no-textconv', '--no-recurse-submodules', '-f', '-', 'HEAD', '--', ':/'], { input: `${material.join('\n')}\n` });
+  return r.status === 0 ? r.stdout.toString('utf8') : r.status === 1 ? '' : null;
+}
+// The changes pushed commits made to files with a line that could hold a key of the kinds `prefixes`
+// names, as one text, or null where the history of checkout `repo` could not be read in time. Searched by
+// the key's kind, never the key itself, so it is in no process list.
+const HISTORY_MS = 60_000;
+function pushedLines(repo, prefixes) {
+  const r = gitRead(repo, ['log', '--remotes', '--format=', '-p', '-U0', '--no-color', '--no-textconv', '--no-ext-diff', '-E', '-G', keyLineRegex(prefixes)], { timeout: HISTORY_MS });
+  return r.status === 0 ? r.stdout.toString('utf8') : null;
+}
+
 // The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
 // printed where `sources` (transcriptSources) says: the first few, then how many more.
 const SOURCES_SHOWN = 5;
 const quoted = (ps) => ps.map((p) => `"${p}"`).join(', ');
-// A source read from a file committed in the repo (`committed`) says so, and when every source is one
-// the ask says the key is committed in the repo, not leaked to the worker.
-const COMMITTED = ', a file committed in the repo at this content';
+// A source whose key is committed in the repo says so (`committed`: 'file' for one read from a file at that
+// content, 'key' for one printed another way), and when every source is one the ask says the key is
+// committed in the repo, not leaked to the worker.
+const COMMITTED = { file: ', a file committed in the repo at this content', key: ', a key committed in the repo' };
 export const securityText = (session, key, prefixes, sources = []) => {
-  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${s.committed ? COMMITTED : ''} (${quoted(s.prefixes)})`);
+  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${COMMITTED[s.committed] ?? ''} (${quoted(s.prefixes)})`);
   const more = sources.length > SOURCES_SHOWN ? `; and ${sources.length - SOURCES_SHOWN} more` : '';
   const printed = shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : '';
   if (sources.length && sources.every((s) => s.committed)) {
@@ -261,14 +290,17 @@ function readFrom(path, from) {
   } finally { closeSync(fd); }
 }
 
-// The keys stream-json `text` holds: { prefixes, sources, committed, times }. A source is committed only
-// when every file read under it is, each holding the keys it printed, and `committed` is every source so.
+// The keys stream-json `text` holds: { prefixes, sources, committed, times, unchecked }. A source is
+// committed only when every file read under it is, each holding the keys it printed, and the commit its
+// worktree has checked out holds every key it printed any other way; `committed` is every source so.
 // `times` (ISO) are when the keys showed, those of the sources not committed where any is not; a key with
 // no timestamp by its line takes the text's first, else `fallback` (ms). Given the main checkout `repo`, a
-// file its worktree does not show committed is looked for in the pushed commits too (pushedFile), and
-// `unchecked` names the first file not found there whose worktree is gone, where no other file read under
-// its source is known to have leaked its key: nothing then says whether that key was the repo's.
-function readKeys(text, fallback, repo = null) {
+// key the worktree does not show committed is looked for in the pushed commits too (pushedFile,
+// pushedLines, the latter read once per kind of key into `history`), and `unchecked` says why the first
+// source's key that was found in neither could not be settled (its worktree gone, the history unread, a
+// PEM body with nothing in it shaped like a key), where nothing else under that source is known to have
+// leaked: nothing then says whether that key was the repo's.
+function readKeys(text, fallback, repo = null, history = new Map()) {
   const prefixes = transcriptKeys(text);
   if (!prefixes.length) return { prefixes, sources: [], committed: false, times: [] };
   // Every file read is checked, each read of it once.
@@ -281,11 +313,37 @@ function readKeys(text, fallback, repo = null) {
     }
     return checked.get(id);
   };
+  const pushed = () => {
+    const id = keyLineRegex(prefixes);
+    if (!history.has(id)) history.set(id, pushedLines(repo, prefixes));
+    return history.get(id);
+  };
+  // What a source printed other than by reading one file, judged by the key material in it.
+  const judgeLoose = ({ root, strings }) => {
+    const id = JSON.stringify([root, strings]);
+    if (!checked.has(id)) checked.set(id, look(root, strings));
+    return checked.get(id);
+  };
+  const look = (root, strings) => {
+    const keys = strings.map(keyMaterialIn);
+    const material = [...new Set(keys.flatMap((k) => k.material))];
+    const head = headLines(root, material);
+    const missing = material.filter((m) => !head?.includes(m));
+    if (material.length && !missing.length) return 'committed';
+    if (!repo || !material.length) return 'leaked';
+    const lines = pushed();
+    if (missing.every((m) => lines?.includes(m))) return 'committed';
+    return head === null || lines === null || keys.some((k) => k.vague) ? 'unchecked' : 'leaked';
+  };
   let unchecked = null;
-  const read = transcriptSources(text).map(({ files, ...s }) => {
-    const found = (files ?? []).map(judge);
-    if (found.includes('unchecked') && !found.includes('leaked')) unchecked ??= files[found.indexOf('unchecked')].file;
-    return found.length && found.every((x) => x === 'committed') ? { ...s, committed: true } : s;
+  const read = transcriptSources(text).map(({ files = [], loose = [], ...s }) => {
+    const found = [...files.map(judge), ...loose.map(judgeLoose)];
+    if (found.includes('unchecked') && !found.includes('leaked')) {
+      const file = files[found.indexOf('unchecked')]?.file;
+      unchecked ??= file ? `read from ${file}, whose worktree is gone and which no pushed commit holds with that key`
+        : `printed by ${s.source}, which could be neither found in nor ruled out of its worktree's commit and the pushed commits`;
+    }
+    return found.length && found.every((x) => x === 'committed') ? { ...s, committed: loose.length ? 'key' : 'file' } : s;
   });
   const committed = read.length > 0 && read.every((s) => s.committed);
   const first = Date.parse(/"timestamp":"([^"]+)"/.exec(text)?.[1]);
@@ -302,15 +360,16 @@ const resumeAt = (was, size) => (was <= size ? was : 0);
 // The keys in the worker logs under `stateDir` written to since `since` (ms) that no pass has scanned yet:
 // a live worker's, one that exited after the last pass, or a round moved aside unread (desk-env.mjs
 // rotateRound: `<KEY>.log.round<n>`, gzipped). -> [{ key, session, committed, times }]. Reads only: the
-// pass still scans and asks. A key read from a file its worktree no longer shows committed is looked for in
+// pass still scans and asks. A key its worktree does not show committed is looked for in
 // the pushed commits of the main checkout `repo`. Throws naming a log that cannot be read, since a key in it
-// would be missed, and one whose key came from a file that can be checked in neither place.
+// would be missed, and one whose key could be settled in neither place (readKeys' `unchecked`).
 const LOG = /^(.+)\.log(?:\.round\d+(?:\.gz)?)?$/;
 export function unscanned(stateDir, since = 0, repo = null) {
   const dir = join(stateDir, 'logs');
   let names;
   try { names = readdirSync(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
   const seen = readSeen(stateDir);
+  const history = new Map();
   return names.flatMap((name) => {
     const key = LOG.exec(name)?.[1];
     if (!key) return [];
@@ -325,8 +384,8 @@ export function unscanned(stateDir, since = 0, repo = null) {
     const session = /"session_id":"([^"]+)"/.exec(buf.toString('utf8'))?.[1];
     const was = Number(seen[session]?.bytes) || 0;
     if (!session || was === buf.length) return [];
-    const { prefixes, committed, times, unchecked } = readKeys(buf.subarray(resumeAt(was, buf.length)).toString('utf8'), mtimeMs, repo);
-    if (unchecked) throw new Error(`worker log ${join(dir, name)} holds a key (${prefixes.join(', ')}) read from ${unchecked}, whose worktree is gone and which no pushed commit holds with that key, so whether the key is the repo's own is not known: once you have checked it, move the log out of that folder`);
+    const { prefixes, committed, times, unchecked } = readKeys(buf.subarray(resumeAt(was, buf.length)).toString('utf8'), mtimeMs, repo, history);
+    if (unchecked) throw new Error(`worker log ${join(dir, name)} holds a key (${prefixes.join(', ')}) ${unchecked}, so whether the key is the repo's own is not known: once you have checked it, move the log out of that folder`);
     return prefixes.length ? [{ key, session, committed, times }] : [];
   });
 }
@@ -334,8 +393,10 @@ export function unscanned(stateDir, since = 0, repo = null) {
 // Reads session `session`'s log `log` past where it was last read, and asks once (`ask(text)`) where
 // it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
 // and is read again next time. The ask goes before what was read is saved, so an ask that throws leaves
-// the log to be read again rather than lost.
-export function scanSession({ stateDir, key, session, log, ask, now = Date.now() }) {
+// the log to be read again rather than lost. Given the main checkout `repo`, a key its worktree does not
+// show committed is looked for in the pushed commits, and one neither can settle says so on its exposure
+// line (`unchecked`), so the Phase 2 gate is not decided on it.
+export function scanSession({ stateDir, key, session, log, ask, repo = null, now = Date.now() }) {
   if (!session || !log) return null;
   const seen = readSeen(stateDir);
   let read, mtimeMs;
@@ -345,11 +406,11 @@ export function scanSession({ stateDir, key, session, log, ask, now = Date.now()
     read = readFrom(log, resumeAt(Number(seen[session]?.bytes) || 0, size));
   } catch { return null; }
   if (read.size === Number(seen[session]?.bytes)) return null;
-  const { prefixes, sources, committed, times } = readKeys(read.text, mtimeMs);
+  const { prefixes, sources, committed, times, unchecked } = readKeys(read.text, mtimeMs, repo);
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) {
     const asked = ask(text);
-    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, prefixes, committed, times, ...(asked?.id != null ? { ask: asked.id } : {}) })}\n`);
+    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, prefixes, committed, times, ...(unchecked ? { unchecked } : {}), ...(asked?.id != null ? { ask: asked.id } : {}) })}\n`);
   }
   delete seen[session];
   seen[session] = { key, bytes: read.size, ...(prefixes.length ? { prefixes } : {}) };

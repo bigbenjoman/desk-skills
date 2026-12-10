@@ -6995,10 +6995,10 @@ function heldAnyway(git, wt, branch, tip, lost) {
 
 // A key in the transcript of worker `key`'s session (its log under batch state `state`) is a security ask
 // naming the session and the key's prefix (pass/key-scan.mjs). Scanned before its worktree is removed:
-// whether a key it read is one committed in the repo is judged from the file there.
+// whether a key it printed is one committed in the repo is judged there, then in the pushed commits.
 function scanTranscript(state, key, session) {
   try {
-    const found = scanSession({ stateDir: state, key, session, log: join(state, 'logs', `${key}.log`), ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }) });
+    const found = scanSession({ stateDir: state, key, session, repo: MAIN, log: join(state, 'logs', `${key}.log`), ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }) });
     if (found) sayWait('step', `${key}: ${found.text}; on needs-you`);
   } catch (e) { sayWait('step', `${key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
 }

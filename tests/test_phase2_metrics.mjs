@@ -176,6 +176,27 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     [[[11, false, iso(WIN.from)]], [[11, false, iso(WIN.from)]], [[11, false, iso(WIN.from)], [15, false, iso(WIN.from + 15_000)]]]);
   t('hand merges: a merge recorded with no PR is never taken for a reworked ticket\'s open one',
     merges({ ...reworked(15, 13), merge: { by: null, pr: null, at: iso(WIN.from) }, result: { pr: 13 } }), [[15, false, iso(WIN.from + 15_000)]]);
+  // E-3's promotions: #40 recorded merged with the next one, #41 merged by the driver, #15 merged with no
+  // pass having recorded it, #13 open; an epic batch's #42, with its merge on the record itself.
+  const promotions = [{ pr: 15, merged: [{ pr: 40, slice: 1, merged_at: iso(WIN.from + 5000) }, { pr: 41, slice: 2, merged_at: iso(WIN.from + 6000) }] },
+    { pr: 13 }, { pr: 42, merged_at: iso(WIN.from + 7000) }, null];
+  const promoLog = [...mergeLog, { event: 'merged', repo: 'o/r', pr: 41, by: 'merge-driver o__r', at: iso(WIN.from + 6000) }];
+  t('hand merges: each batch\'s promotion PRs count once each, by hand unless the merge log names the driver, one no pass recorded only where GitHub shows it merged',
+    M.deskMerges(promoLog, 'o/r', [], view, promotions).filter((m) => m.pr > 6).map((m) => [m.pr, m.driver, iso(m.at)]),
+    [[41, true, iso(WIN.from + 6000)], [40, false, iso(WIN.from + 5000)], [42, false, iso(WIN.from + 7000)], [15, false, iso(WIN.from + 15_000)]]);
+  const driven = n(19, (i) => ({ event: 'merged', repo: 'o/r', pr: 100 + i, by: 'merge-driver o__r', ticket: `M-${i}`, at: iso(WIN.from) }));
+  const byHand = n(2, (i) => ({ event: 'merged', repo: 'o/r', pr: 200 + i, by: 'session x', ticket: `N-${i}`, at: iso(WIN.from) }));
+  const shareOf = (ps) => {
+    const g = M.gather({ ...repo, batches: [], tickets: [], promotions: ps }, { waits: [], mergeLog: [...driven, ...byHand], ledger, view, now: NOW });
+    return M.judge({ slug: 'o__r', baseline: M.figuresOf(g, BASE), current: M.figuresOf(g, WIN) }).checks.find((c) => c.name === 'hand merges');
+  };
+  t('hand merges: a promotion PR a person merged can fail the check that 2 of 21 passes',
+    [shareOf([]), shareOf([{ pr: 40, merged: [{ pr: 40, merged_at: iso(WIN.from) }] }])].map((c) => [c.verdict, / (\d+ of \d+) /.exec(c.text)[1]]), [['pass', '2 of 21'], ['fail', '3 of 22']]);
+  t('hand merges: the promotions are read from every batch\'s queue, one with none or that cannot be read left out',
+    M.promotionRecords(batches).map((p) => p.pr), [7, 8, 9, 20, 21, 22]);
+  let noPromo = '';
+  try { M.deskMerges([], 'o/r', [], view, [{ pr: 98 }]); } catch (e) { noPromo = e.message; }
+  t('hand merges: a promotion PR GitHub does not give stops the read, naming it', /^PR #98, a batch's promotion PR, could not be read from GitHub/.test(noPromo), true);
   let lost = '';
   try { merges(reworked(11, 99)); } catch (e) { lost = e.message; }
   t('hand merges: a kept PR GitHub does not give stops the read, naming it', /^PR #99, .*could not be read from GitHub/.test(lost), true);
@@ -245,6 +266,24 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('a key read from outside the worktree is an exposure, its worktree gone or not', read('audit.A-6', join(top, 'elsewhere.env'), LEAK), ['s-audit.A-6']);
   mkdirSync(join(wts, 'audit.A-7'), { recursive: true });
   t('so is one its standing worktree and no pushed commit hold', read('audit.A-7', '.env.local', LEAK), ['s-audit.A-7']);
+
+  // The same once the pass has scanned the log: what it records is what the gate reads.
+  const scanned = (name, file, key) => {
+    read(name, file, key);
+    const state = join(top, 'states', name);
+    scanSession({ stateDir: state, key: name, session: `s-${name}`, log: join(state, 'logs', `${name}.log`), repo: root, ask: () => ({ id: 1 }), now: WIN.from + 2000 });
+    return (since) => {
+      try {
+        return M.gather({ slug: 'o__r', gh: 'o/r', root, states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since }).exposures.map((e) => e.session);
+      } catch (e) { return e.message; }
+    };
+  };
+  mkdirSync(join(wts, 'B-1'), { recursive: true });
+  t('a pass\'s scan of a committed file the worker then changed records no exposure', scanned('B-1', 'tests/fixture.txt', FIXTURE)(WIN.from), []);
+  const open = scanned('B-2', '.env.local', LEAK);
+  t('and one it could not settle keeps the gate undecided, naming the line to settle, until the key showed before the window',
+    [/^worker session s-B-2 \(B-2\) showed a key \(sk-\) read from \S+, whose worktree is gone .* line of \S+key-exposures\.jsonl take out "unchecked"/.test(open(WIN.from)), open(WIN.from + DAY)],
+    [true, ['s-B-2']]);
 }
 
 // ---- the Gate 2 to 3 row, and AC2 and AC3 ---------------------------------------------------------------

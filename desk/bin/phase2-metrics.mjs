@@ -4,8 +4,8 @@
 //   key exposures     worker sessions in whose transcript a key showed inside the window (the pass's key
 //                     scan, pass/key-scan.mjs): its <state>/key-exposures.jsonl rows, a security ask, open or
 //                     answered, with no row of its own, and the logs no pass has scanned yet, less those whose
-//                     every source was a file committed in the repo. Pass at none; one fails the gate whatever
-//                     the other metrics say.
+//                     every key is committed in the repo. Pass at none; one fails the gate whatever the other
+//                     metrics say. A key that could not be settled either way leaves the gate undecided.
 //   promotion owners  the repo's live batches whose promotion PR GitHub shows open, past OWNER_GRACE_MS from
 //                     when it was opened, with no owner record for that PR (promotion-owner.mjs), read as
 //                     the queues stand. Pass at none. A PR GitHub does not give leaves the gate undecided.
@@ -16,11 +16,11 @@
 //   host parks        parks the pass relabelled host, a command desk runs on this computer (step-label.mjs),
 //                     each park counted, a step parked on again included, less any step the person undid, per
 //                     HOST_DAYS. Pass at HOST_MAX or fewer.
-//   hand merges       desk PR merges (a merge log `merged` row naming a ticket or a PR a queue ticket records,
-//                     and a merge only a queue ticket records, made in GitHub's UI or by its auto-merge) not
-//                     made by the merge driver, over every desk PR merge. A PR a reworked ticket kept counts
-//                     only where the log, the ticket or GitHub shows it merged. Pass under HAND_MAX; too few
-//                     to judge under MIN_WAITS merges.
+//   hand merges       desk PR merges (a merge log `merged` row naming a ticket or a PR a queue records, and a
+//                     merge only a queue records, made in GitHub's UI or by its auto-merge) not made by the
+//                     merge driver, over every desk PR merge, each batch's promotion and epic PRs included. A
+//                     PR a reworked ticket kept, or a promotion PR, counts only where the log, the queue or
+//                     GitHub shows it merged. Pass under HAND_MAX; too few to judge under MIN_WAITS merges.
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -55,9 +55,12 @@ const ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transc
 // Every time a key showed in a worker session, from the key scan and the logs written since `since` (ms)
 // that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it. An
 // ask is dated by its scan, so it counts only where no exposure row names it.
-// `root` is the repo's main checkout, for a key whose worktree is gone (key-scan.mjs unscanned).
+// `root` is the repo's main checkout, for a key whose worktree does not show it committed (key-scan.mjs
+// unscanned). Throws naming a row since `since` whose key the pass's scan could not settle.
 export function exposuresIn(states, repoState, since = 0, root = null) {
-  const rows = states.flatMap((s) => jsonlRows(exposureLog(s)));
+  const rows = states.flatMap((s) => jsonlRows(exposureLog(s)).map((e) => ({ ...e, log: exposureLog(s) })));
+  const open = rows.find((e) => e.unchecked && !e.committed && (e.times ?? [e.at]).some((at) => !(ms(at) < since)));
+  if (open) throw new Error(`worker session ${open.session} (${open.key}) showed a key (${(open.prefixes ?? []).join(', ')}) ${open.unchecked}, so whether the key is the repo's own is not known: once you have checked it, in that session's line of ${open.log} take out "unchecked" and set "committed" to true for the repo's own key, or leave it false for a leaked one`);
   const out = [...rows, ...states.flatMap((s) => unscanned(s, since, root))].filter((e) => !e.committed)
     .flatMap((e) => (e.times ?? [e.at]).map((at) => ({ at: ms(at), session: e.session, key: e.key })));
   const logged = new Set(rows.map((e) => e.ask).filter((id) => id != null));
@@ -140,13 +143,19 @@ function ticketPrs(t, repo) {
   return { prs: [last?.pr, ...[t.result?.pr, s?.pr].filter(own), ...kept].filter((n) => n != null), merges: [last, read].filter(Boolean), kept };
 }
 
+// The promotion and epic PRs the batches' `promotions` records (queue.promotion) name: [{ pr, at }], the
+// earlier ones and the current one, `at` their merge where a pass or the merge driver recorded it, else null.
+const promotionPrs = (promotions) => promotions.flatMap((p) => [...(p?.merged ?? []), p ?? {}])
+  .filter((m) => m?.pr != null).map((m) => ({ pr: m.pr, at: m.merged_at ?? null }));
+
 // The repo's desk PR merges, each PR once: [{ at, pr, by, driver }], from the merge log, then those only
-// its queue tickets record, which no desk process made unless the record names the merge driver. A kept PR
-// neither shows merged is asked of GitHub (`view`, as ghPr gives it): it counts, at GitHub's time, only
-// where it merged. Throws where GitHub does not give one.
-export function deskMerges(log, repo, tickets, view) {
+// its queue tickets or its batches' `promotions` record, which no desk process made unless the record names
+// the merge driver. A kept PR or a promotion PR none of them shows merged is asked of GitHub (`view`, as
+// ghPr gives it): it counts, at GitHub's time, only where it merged. Throws where GitHub does not give one.
+export function deskMerges(log, repo, tickets, view, promotions = []) {
   const own = tickets.map((t) => ticketPrs(t, repo));
-  const prs = new Set(own.flatMap((o) => o.prs.map(String)));
+  const promoted = promotionPrs(promotions);
+  const prs = new Set([...own.flatMap((o) => o.prs), ...promoted.map((m) => m.pr)].map(String));
   const out = new Map();
   const note = (pr, at, by) => {
     if (!out.has(String(pr)) && Number.isFinite(ms(at))) out.set(String(pr), { at: ms(at), pr: Number(pr), by: by ?? null, driver: /^merge-driver\b/.test(String(by ?? '')) });
@@ -155,40 +164,47 @@ export function deskMerges(log, repo, tickets, view) {
     if (e?.event === 'merged' && String(e.repo).toLowerCase() === String(repo).toLowerCase() && (e.ticket || prs.has(String(e.pr)))) note(e.pr, e.at, e.by);
   }
   for (const m of own.flatMap((o) => o.merges)) note(m.pr, m.at, m.by);
-  for (const pr of new Set(own.flatMap((o) => o.kept))) {
+  for (const m of promoted) note(m.pr, m.at, null);
+  const asked = [...own.flatMap((o) => o.kept).map((pr) => [pr, 'which a reworked ticket kept']), ...promoted.map((m) => [m.pr, 'a batch\'s promotion PR'])];
+  for (const [pr, what] of asked) {
     if (out.has(String(pr))) continue;
     const v = view(pr);
-    if (!v?.state) throw new Error(`PR #${pr}, which a reworked ticket kept, could not be read from GitHub, so whether it merged is not known`);
+    if (!v?.state) throw new Error(`PR #${pr}, ${what}, could not be read from GitHub, so whether it merged is not known`);
     if (v.state === 'MERGED') note(pr, v.mergedAt, null);
   }
   return [...out.values()];
 }
 
-// Repo `repo`'s records ({ slug, gh, root, states, repoState, batches, tickets }, repoRecords' shape), with
-// the machine-wide lock waits, merge log, spend ledger and GitHub's PRs read unless given. Worker logs no
+// Repo `repo`'s records ({ slug, gh, root, states, repoState, batches, tickets, promotions }, repoRecords'
+// shape), with the machine-wide lock waits, merge log, spend ledger and GitHub's PRs read unless given. Worker logs no
 // pass has scanned are read for keys where written to since `since` (ms). Throws where a PR it asks GitHub
 // for or such a log cannot be read, or a key in the log cannot be checked, so the gate is not decided on it.
 export function gather(repo, { waits = null, mergeLog = null, ledger = null, view = (n) => ghPr(repo.gh, n), since = 0, now = Date.now() } = {}) {
   const states = [...new Set(repo.states)];
   const read = (f, fallback) => { try { return f(); } catch { return fallback; } };
+  // An open promotion PR is asked for twice, by promotionsOf and deskMerges: read from GitHub once.
+  const views = new Map();
+  const viewOnce = (n) => { if (!views.has(String(n))) views.set(String(n), view(n)); return views.get(String(n)); };
   return {
     slug: repo.slug,
     exposures: exposuresIn(states, repo.repoState, since, repo.root),
-    promotions: promotionsOf(repo.batches ?? [], view, now),
+    promotions: promotionsOf(repo.batches ?? [], viewOnce, now),
     waits: waits ?? read(() => G.gather().waits, []),
     paid: paidCalls(repo.repoState, ledger ?? read(() => readLedger(), [])),
     hostParks: hostParks(states),
-    merges: deskMerges(mergeLog ?? read(() => readLog(), []), repo.gh, repo.tickets ?? [], view),
+    merges: deskMerges(mergeLog ?? read(() => readLog(), []), repo.gh, repo.tickets ?? [], viewOnce, repo.promotions ?? []),
   };
 }
 
-// Repo `slug` (GitHub `gh`) as gather reads it.
+// Each batch's promotion record (queue.promotion), of the batches `batches` that have one.
+export const promotionRecords = (batches) => batches.flatMap((b) => { try { return readQueue(b.queue)?.promotion ?? []; } catch { return []; } });
+// Repo `slug` (GitHub `gh`) as gather reads it, its archived batches' tickets and promotions included.
 export function repoRecords(slug = E.repoSlug(), gh = E.ghRepo()) {
   const standing = E.batchPaths(slug).state;
   const read = (f) => { try { return f(); } catch { return []; } };
   const all = read(() => allBatches(slug));
   return { slug, gh, root: E.repoRoot(), states: [standing, ...all.map((b) => b.state)], repoState: E.repoStateOf(standing),
-    batches: read(() => listBatches(slug)), tickets: read(() => repoTickets(slug, all)) };
+    batches: read(() => listBatches(slug)), tickets: read(() => repoTickets(slug, all)), promotions: promotionRecords(all) };
 }
 
 // ---- figures -----------------------------------------------------------------------------------------
