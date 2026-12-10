@@ -13,7 +13,8 @@
 // parent epic whose feature batch is live: the person's own child of such an epic is offered to join
 // that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
 // assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
-// key or infrastructure work outside the repo, is left out. Jira is searched a priority tier at a time, one
+// key or infrastructure work outside the repo, is left out, unless its description names a file in the
+// repo or its Repository field names this repo. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
@@ -141,10 +142,10 @@ function outsideWork(issue) {
 // it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
 // yet in its batch is a candidate: the admit (intake.mjs) places it into that epic's feature batch.
 // One in `answered` (its outside step was routed and answered: route-step.mjs routeIdle) is no longer
-// outside work: its answer is what the work needed.
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set() } = {}, { own = false } = {}) {
+// outside work: its answer is what the work needed. Nor is one that is `repoWork` (repoWorkOf).
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set() } = {}, { own = false, repoWork = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
-  const out = answered.has(issue?.key) ? null : outsideWork(issue);
+  const out = answered.has(issue?.key) || repoWork ? null : outsideWork(issue);
   if (out) return out;
   if (!/^task$/i.test(issue?.fields?.issuetype?.name ?? '')) return null;
   const open = blockersFact(issue).filter((b) => b.category !== 'done').map((b) => b.key);
@@ -170,12 +171,26 @@ export function namedFiles(text) {
   for (const m of String(text ?? '').matchAll(PATH)) out.add(m[1].replace(/^\.\//, ''));
   return out;
 }
+// Whether file `f` is one `names` holds: a bare name matches that file in any directory.
+const namesFile = (names, f) => [...names].some((n) => f === n || f.endsWith(`/${n}`));
 // The PRs in `recent` ([{number, files: [{path}] | [path]}]) changing a file `names` holds, each with
-// the files: [{number, files}]. A bare name matches that file in any directory.
+// the files: [{number, files}].
 export function overlapOf(names, recent) {
-  const hits = (f) => [...names].some((n) => f === n || f.endsWith(`/${n}`));
+  const hits = (f) => namesFile(names, f);
   return (recent ?? []).map((p) => ({ number: p.number, files: (p.files ?? []).map((f) => (typeof f === 'string' ? f : f?.path)).filter((f) => f && hits(f)) }))
     .filter((p) => p.files.length);
+}
+
+// Whether a ticket an OUTSIDE word left out is work in this repo after all, from its read `d` ({ok,
+// text, repository}): its Repository field names this repo (`ownRepo(repository)`), or its description
+// names a file among `files()`, the default branch's paths (null when unread, when any named file counts).
+export function repoWorkOf(d, { ownRepo = () => false, files = () => null } = {}) {
+  if (!d?.ok) return false;
+  if (String(d.repository ?? '').trim() && ownRepo(d.repository)) return true;
+  const names = namedFiles(d.text);
+  if (!names.size) return false;
+  const paths = files();
+  return !paths || paths.some((f) => namesFile(names, f));
 }
 
 // Whether ticket `key` is already on the default branch, from `prs` (merged into it) and `commits`
@@ -196,7 +211,9 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 
 // The listing, read through `reads` (defaultReads gives the real ones):
 //   search(jql, max, fields)  -> {ok, issues, more} (one page; `more` when one lies behind it) | {ok: false, why}
-//   description(key)          -> {ok, text} | {ok: false, why}
+//   description(key)          -> {ok, text, repository} (its Repository field, null when unset) | {ok: false, why}
+//   repoFiles()               -> [path] on origin/<default>, or null when unread
+//   ownRepo(repository)       -> true where a Repository field's value names this repo
 //   mergedPrs(key)            -> [{number, title, headRefName}] merged into the default branch, or null when unread
 //   commits(key)              -> [{sha, subject}] on origin/<default>, or null when unread
 //   recent(sinceDate)         -> [{number, files}] merged into the default branch since then, or null when unread
@@ -223,6 +240,11 @@ export function listCandidates({ project, priority, person = null, handle = null
   const openPr = new Map();
   const searches = [...candidatesJqls(project, pr, ownAssignee(person)).map((jql) => ({ jql, mine: true })),
     ...(ownOnly ? [] : candidatesJqls(project, pr).map((jql) => ({ jql, mine: false })))];
+  // Each description is read once: for one an OUTSIDE word left out, then for an offered one.
+  const described = new Map();
+  const describe = (key) => { if (!described.has(key)) described.set(key, reads.description(key)); return described.get(key); };
+  let paths;
+  const repoFiles = () => (paths === undefined ? (paths = reads.repoFiles?.() ?? null) : paths);
   for (const { jql, mine } of searches) {
     if (pool.length >= checkMax) { more = true; break; }
     const res = reads.search(jql, SEARCH_MAX, fields);
@@ -230,6 +252,11 @@ export function listCandidates({ project, priority, person = null, handle = null
     if (res.more) more = true;
     for (const i of res.issues) {
       let why = leftOut(i, ctx, { own: mine });
+      // A word like "policy" can name a page in the repo: one whose description names repo files, or
+      // whose Repository field names this repo, is repo work whatever its summary says.
+      if (why?.startsWith(OUTSIDE_WHY) && repoWorkOf(describe(i.key), { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) {
+        why = leftOut(i, ctx, { own: mine, repoWork: true });
+      }
       if (!why) {
         if (open === undefined) open = reads.openPrs();
         const naming = (open ?? []).filter(prNames(i.key));
@@ -260,7 +287,7 @@ export function listCandidates({ project, priority, person = null, handle = null
     if (!open) c.flags.push('not checked for an open PR: the open PRs could not be read');
     if (openPr.has(i.key)) { c.openPr = openPr.get(i.key); c.flags.push(`open PR #${c.openPr}`); }
     if (!prs || !commits) c.flags.push(`not checked against ${prs ? 'the default branch\'s commits' : 'merged PRs'}: it could not be read`);
-    const d = reads.description(i.key);
+    const d = describe(i.key);
     if (!d?.ok) c.flags.push(`its description could not be read (${d?.why ?? 'desk-jira get failed'})`);
     else {
       c.flags.push(...missingSections(d.text, i.key));
@@ -330,8 +357,17 @@ export function defaultReads({ repo, root, base }) {
     description: (key) => {
       const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
       if (r.status !== 0) return { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
-      try { return { ok: true, text: String(JSON.parse(r.stdout)?.fields?.description ?? '') }; } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
+      let issue;
+      try { issue = JSON.parse(r.stdout); } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
+      const field = Object.entries(issue?.names ?? {}).find(([, n]) => /^repository$/i.test(String(n).trim()))?.[0];
+      const v = field ? issue.fields?.[field] : null;
+      return { ok: true, text: String(issue?.fields?.description ?? ''), repository: [].concat(v ?? []).map(valueOf).filter(Boolean).join(', ') || null };
     },
+    repoFiles: () => {
+      const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
+      return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;
+    },
+    ownRepo: (repository) => { try { return E.repoPlacement(repository) === null; } catch { return false; } },
     mergedPrs: (key) => mergedList()?.filter(prNames(key)) ?? null,
     commits: (key) => {
       const r = spawnSync('git', ['-C', root, 'log', `origin/${base}`, '-F', '--grep', key, '--format=%h%x09%s', '-n', '20'], { encoding: 'utf8' });

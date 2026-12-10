@@ -132,6 +132,12 @@ t('AC1 and peopleRows keeps each row as config gives it', peopleRows((id) => `${
   calls.length = 0;
   routeIdle({ state, left, perm: 'no', people: PEOPLE, me: ME, now, io: io() });
   t('AC4 at no it names who could take it, once', [calls, readRouted(state)['SV-10']?.could_do], [['ask SV-10'], true]);
+  for (const perm of ['ask', 'no']) {
+    writeFileSync(join(state, ROUTED_FILE), '{}\n');
+    const texts = [];
+    routeIdle({ state, left, perm, people: PEOPLE, me: ME, now, io: io({ ask: (text) => texts.push(text) }) });
+    t(`DS-1545 AC2 at ${perm} the ask names the word and offers admitting it anyway`, texts.map((x) => [x.includes('("keys" in its summary)'), x.endsWith('If "keys" does not mean that here, admit it anyway with /desk-admit SV-10.')]), [[true, true]]);
+  }
   writeFileSync(join(state, ROUTED_FILE), '{}\n');
   t('a dry run writes nothing', [routeIdle({ state, left, perm: 'yes', people: PEOPLE, me: ME, now, dry: true, io: io() }).length, JSON.parse(readFileSync(join(state, ROUTED_FILE), 'utf8'))], [1, {}]);
   // Assigned, but its comment failed: kept as routed with the comment owed, posted the next pass.

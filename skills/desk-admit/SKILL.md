@@ -29,13 +29,13 @@ It lists §4 Jira project's unstarted Bugs and self-contained Tasks (no open "is
 not a child of an epic whose feature batch is running): first those already assigned to the person
 §1 names (§1 Jira account id, else the signed-in Jira user), under
 `your unstarted assigned tickets … ready to admit`, then the unassigned ones, each by §4 Priority, then
-Bugs before Tasks, then newest, clean unassigned ones first. One assigned to anyone else is never
-listed. One whose summary or labels read as a decision, or as access, key or infrastructure work
-outside the repo, is left out naming the word. One a merged PR or a commit on the default branch
-names is shown as `already on main (PR #n)`, not offered. One an open PR names is left out as
+Bugs before Tasks, then newest, clean unassigned ones first. One whose summary or labels read as a
+decision or as access, key or infra work outside the repo is left out naming the word, unless it names
+a repo file or its Repository field names this repo. One a merged PR or default-branch commit names
+shows as `already on main (PR #n)`, not offered. One an open PR names is left out as
 `open PR #n by <author>` when someone but §1 GitHub handle opened it, and offered flagged
 `open PR #n` when the person did, with `node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`,
-which takes it in on that PR for the merge driver (admitting it would open a second PR). With the
+which takes it in on that PR for the merge driver (admitting would open a second PR). With the
 open PRs unread, each says it is unchecked. One missing its Acceptance criteria or Design section says so, and one naming a
 file a PR merged in the last 7 days changed names that PR as possible overlap. Show the list, ask
 which to admit, then run steps 0 and 1 for those chosen (that adopt command for one flagged so); it
