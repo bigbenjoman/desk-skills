@@ -3082,6 +3082,47 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   return { section: sec, label: t.label, line };
 }
 
+// Sets config row `row` (a `desk-env ids` id, a §3 key or the row's name) to `value` (an array is one span
+// per item, for a list row), checked first against the row's form (checkRow), so a value its reader would
+// refuse or misread is never written. The whole setting cell is replaced, its note with it, and the file's
+// previous copy kept as <config>.bak. A row the config lacks is added from the template (addTemplateRow)
+// after the same check. Read back from the file written.
+// -> { section, label, was: [item] | null, now: [item], backup } | { section, label, was, now: was, unchanged: true }
+export function setConfigRow({ config, row, value, template = templatePath() }) {
+  const id = norm(String(row ?? '').replace(/^"(.*)"$/, '$1'));
+  const e = ROW_ENTRY.get(id) ?? ROWS.find((x) => norm(x.label) === id);
+  if (!e) throw new DeskConfigError(`desk-env row set: no config row "${row}": desk-env ids lists them`);
+  const where = `§${e.section} ${e.label}`;
+  if (e.kind === 'table') throw new DeskConfigError(`desk-env row set: ${where} is a table of its own rows: change it with /desk-setup`);
+  const vs = [].concat(value ?? []).map((x) => String(x ?? '').trim());
+  if (!vs.length || vs.some((x) => !x || x.includes('`') || /\n/.test(x))) throw new DeskConfigError('desk-env row set: each value must be one line with no backticks');
+  if (vs.length > 1 && !readsAsList(e)) throw new DeskConfigError(`desk-env row set: nothing written: ${where} takes one value, not ${vs.length}`);
+  // A §3 row takes its own key's words (permValues), which the shared perm type does not know; one with
+  // its own cell parser (ownCellPerm, opencode-go's spans) takes what that parser takes, as add-row does.
+  const words = e.kind === 'perm' && !ownCellPerm(e) ? permValues(e.id) : null;
+  const bad = words ? (permMatch(e.id, vs[0]) && !permRefused(e.id, vs[0]) ? [] : [`"${vs[0]}" is not ${words.slice(0, -1).map((w) => `\`${w}\``).join(', ')} or \`${words.at(-1)}\``])
+    : checkRow(e, vs).errors.map((x) => x.error.replace(/^desk(-env)?: /, ''));
+  if (bad.length) throw new DeskConfigError(`desk-env row set: nothing written: ${where}: ${bad.join('; ')}`);
+  if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env row set: no config at ${config ?? configPathHint()}: run /desk-setup`);
+  const find = (text) => tableRows(text).find((r) => r.section === e.section && r.id === norm(e.label));
+  const itemsOf = (r) => (r ? cellItems(r.cells[settingCol(r.header)] ?? '') : null);
+  const text = readFileSync(config, 'utf8');
+  const c = find(text);
+  const was = itemsOf(c);
+  if (was && was.length === vs.length && was.every((x, i) => x === vs[i])) return { section: e.section, label: e.label, was, now: was, unchanged: true };
+  const backup = `${config}.bak`;
+  if (c) {
+    const lines = text.split('\n');
+    lines[c.i] = withSetting(c, vs.map((x) => `\`${x}\``).join(' '));
+    writeWithBackup(config, lines.join('\n'));
+  } else {
+    copyFileSync(config, backup);
+    addTemplateRow({ config, section: e.section, row: e.label, value: vs, template });
+  }
+  snapshot = null;
+  return { section: e.section, label: e.label, was, now: itemsOf(find(readFileSync(config, 'utf8'))), backup };
+}
+
 // Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
 // a lone `none` replaced, the row's note kept; the row added from the template where the config has
 // none. A lever the row already names changes nothing.  -> { slug, was: [item], now: [item], changed }
@@ -3280,11 +3321,11 @@ export const PATHS = {
 export const IDENTITY = { DESK_GITHUB_HANDLE: githubHandle, DESK_JIRA_NAME: jiraName };
 export const MACHINE_PATHS = ['DESK_HOME', 'DESK_BIN', 'DESK_RUN_BIN', 'DESK_SKILLS_DIR', 'DESK_LOCK_DIR', 'DESK_IS_WSL'];
 export const PATH_VARS = Object.keys(PATHS);
-// The subcommands that write the machine profile, the cost sources, the login rules, the subscription
-// or the lever freeze: the user's to
+// The subcommands that write the machine profile, the cost sources, the login rules, the subscription,
+// the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -3501,7 +3542,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

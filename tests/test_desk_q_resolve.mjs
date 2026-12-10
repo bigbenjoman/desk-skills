@@ -421,6 +421,34 @@ t('needs-you.mjs runs without DESK_ASK_BY', 'DESK_ASK_BY' in Q.needsYouEnv({ DES
   ui.finish(0);
 }
 
+// DS-1502 AC1: k on R-5's check after merge types the claim command after :, and the real needs-you.mjs
+// claims it for the person named (no session of that id has a transcript here), read back on the screen.
+{
+  const input = new PassThrough();
+  Object.assign(input, { isTTY: true, setRawMode() {} });
+  const output = { buf: '', columns: 200, rows: 60, write(x) { this.buf += x; }, on() {}, removeListener() {} };
+  const ui = Q.interactive({ input, output, start: { kind: 'repo', slug }, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000,
+    probeWith: async () => ({ ran: false }), loginsWith: (args, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })) });
+  const lines = () => plain(output.buf.split('\x1b[H').at(-1)).split('\r\n');
+  const picked = () => lines().find((l) => l.startsWith('›')) ?? '';
+  await sleep(50);
+  input.write('k');
+  await sleep(50);
+  t('DS-1502 AC1 k off a check after merge says to select one', lines().some((l) => l.startsWith('Select a check after merge first')), true);
+  for (let i = 0; i < 12 && !/▹ check/.test(picked()); i++) { input.write('\x1b[B'); await sleep(50); }
+  input.write('k');
+  await sleep(50);
+  const typed = lines().find((l) => l.startsWith(':')) ?? '';
+  t('DS-1502 AC1 k on it types the claim command after :', /^:res claim follow:R-5\S* $/.test(typed), true);
+  for (const c of 'avi') input.write(c);
+  input.write(ENTER);
+  for (let i = 0; i < 150 && !/claimed for avi|refused|nothing was claimed/.test(lines().join('\n')); i++) await sleep(100);
+  const said = lines().join('\n');
+  if (!t('DS-1502 AC1 the real claim records it for avi and shows it read back',
+    `${/res follow:R-5\S*: claimed for avi\./.test(said)} ${/Read back: follow:R-5\S* is checking \(avi\), claimed at \d\d:\d\d\./.test(said)}`, 'true true')) console.log(said);
+  ui.finish(0);
+}
+
 // AC4: an answer desk-q records is the person's in the ask ledger, even where desk-q itself runs under a
 // default's DESK_ASK_BY. R-4 is answered with the real needs-you.mjs, the ledger lever on.
 {

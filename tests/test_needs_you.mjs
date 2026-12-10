@@ -3133,6 +3133,18 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('issue-1687 AC2 a claim whose session has no transcript lapses', `${phiCount().checking.length} ${phiCount().follows.length}`, '0 1');
   writeFileSync(TR1687, '{}\n');
   t('issue-1687 AC2 claimed again', N.claim({ word: 'phi934', item: 'P-1', session: 'sess-1687' }).ok && phiCount().checking.length, 1);
+  // DS-1502 AC1: a check claimed for a person (claim <item> --for <person>) shows as checking (<person>),
+  // and lapses §3b Release idle claims after (hours) from the claim, as it has no transcript.
+  const badPerson = N.claim({ word: 'phi934', item: 'P-1', person: 'two words' });
+  t('DS-1502 AC1 claim refuses a --for that is not one word', `${badPerson.ok} ${/--for wants a person's name as one word/.test(badPerson.line)}`, 'false true');
+  const forAvi = cli('claim', 'phi934', 'follow:P-1', '--for', 'avi');
+  t('DS-1502 AC1 claim <item> --for <person> records it for that person, out of the count for 12 hours',
+    `${forAvi.code} ${/follow:P-1: claimed for avi\. desk-q shows it as checking \(avi\) and leaves it out of your count until it is done, or for 12 hours \(§3b Release idle claims after\)\.$/.test(forAvi.out.trim())}`, '0 true');
+  t('DS-1502 AC1 claimed for a person, it is in checking with the person, and its Queue row says checking (<person>)',
+    `${phiCount().checking.map((f) => `${f.t.key} ${f.item.claim.person}`).join()} ${/P-1 +▹ check .*checking \(avi\) · Check: /.test(scr())} ${/Checking \(avi\): follow:P-1.*claimed for them/.test(here('list', 'phi934').out)}`, 'follow:P-1 avi true true');
+  NN.addClaim({ item: 'follow:P-1', person: 'avi', ticket: 'P-1', at: new Date(NOW - 13 * 3600e3).toISOString() }, join(env.HOME, '.desk-autopilot', 'acme__phi934'));
+  t('DS-1502 AC1 a person\'s claim lapses 12 hours after it was made', `${phiCount().checking.length} ${phiCount().follows.length}`, '0 1');
+  t('DS-1502 claimed by the session again', N.claim({ word: 'phi934', item: 'P-1', session: 'sess-1687' }).ok && phiCount().checking.length, 1);
   const done1687 = N.record({ word: 'phi934', ticket: 'follow:P-1', action: 'done' });
   t('issue-1687 AC2 done on a claimed check records it and clears the claim',
     `${done1687.ok} ${phiCount().checking.length} ${phiCount().follows.length} ${NN.claimOf(NN.readRegister(join(env.HOME, '.desk-autopilot', 'acme__phi934')), 'follow:P-1')}`, 'true 0 0 null');
