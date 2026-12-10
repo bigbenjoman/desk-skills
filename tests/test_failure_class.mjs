@@ -1,6 +1,7 @@
 // suite: failure class (every park and fix try records one class; a red check is read against the base)
 // layer: L1
 import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames, failingSuites } from '../desk/bin/failure-class.mjs';
+import { setupOnly } from '../desk/bin/base-red.mjs';
 import { makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
 import { join } from 'node:path';
@@ -222,6 +223,29 @@ const heldFirst = draftOf([red('Lint', '9')], [spaced('Lint', '9')], crun(), { b
 t('DS-488 red on the base too stays held rather than re-run', heldFirst?.call, 'held');
 const beatsRecord = draftOf([red('Lint', '9'), red('Unit', '8')], [spaced('Lint', '9'), spaced('Unit', '8')], crun(), { baseRead: read({ Lint: 'fail' }) });
 t('DS-488 beside a base red check, only its own run is re-run and the hold is kept', `${beatsRecord?.call} ${beatsRecord?.gate.failedRuns} ${beatsRecord?.base_red?.checks}`, 'rerun 8 Lint');
+
+// ---- DS-1554: a draft's red check whose run failed only setting up its runner is re-run once, lever on or off.
+{
+const APT = ['Failed to install browsers', 'Error: Installation process exited with code: 100'];
+const job = (name, step, o = {}) => ({ name, conclusion: 'failure', startedAt: '2026-12-10T18:46:02Z', completedAt: '2026-12-10T18:46:22Z', steps: [{ name: 'Set up job', conclusion: 'success' }, { name: step, conclusion: 'failure' }], ...o });
+const gate = job('tests', 'Every shard passed', { startedAt: '2026-12-10T19:04:41Z', completedAt: '2026-12-10T19:04:59Z' });
+const green = { name: 'shard 1/8', conclusion: 'success', startedAt: '2026-12-10T18:46:02Z', completedAt: '2026-12-10T19:04:00Z', steps: [] };
+const broken = job('shard 5/8', "Install desk's Playwright");
+t('DS-1554 AC2 a summary check over a shard that failed at browser setup reads as that step', setupOnly({ jobs: [green, broken, gate] }, 'tests').join(), "Install desk's Playwright");
+t('DS-1554 AC2 so does the shard where it is the check itself', setupOnly({ jobs: [green, broken, gate] }, 'shard 5/8').join(), "Install desk's Playwright");
+t('DS-1554 AC2 another shard failing its tests: not the setup alone', setupOnly({ jobs: [broken, job('shard 2/8', 'Run tests'), gate] }, 'tests').length, 0);
+t('DS-1554 AC2 a test job that ran beside the failed setup is no summary of it', setupOnly({ jobs: [green, broken, job('unit', 'Run tests')] }, 'unit').length, 0);
+t('DS-1554 AC2 a job that failed its tests and then a cache step failed its tests', setupOnly({ jobs: [job('unit', 'Run tests', { steps: [{ name: 'Run tests', conclusion: 'failure' }, { name: 'Save cache', conclusion: 'failure' }] })] }, 'unit').length, 0);
+t('DS-1554 AC2 nothing else failed, or no run read: none', `${setupOnly({ jobs: [green, gate] }, 'tests').length} ${setupOnly(null, 'tests').length}`, '0 0');
+const view = { jobs: [green, broken, gate] };
+const draft = (o = {}, v = view) => draftOf([red('tests', '9')], [{ ...red('tests', '9'), errors: APT }], crun({ classes: false, ...o }), { setup: (f) => setupOnly(v, f.name) });
+const env = draft();
+t('DS-1554 AC2 the draft is re-run, lever off, with no fix try', `${env?.call} ${env?.fix} ${env?.gate?.failedRuns}`, 'rerun undefined 9');
+t('DS-1554 AC2 and it says why', env?.why, 'its "tests" check is classed runner or resource (failed setting up its runner, at "Install desk\'s Playwright"), ended by the runner or a resource and not the code, so it is re-run once before any fix worker');
+t('DS-1554 AC2 even where the log names a file the PR changes', draft({ changed: ['desk/bin/install-playwright.sh'] })?.call, 'rerun');
+t('DS-1554 AC2 red again after its one rerun: the fix try goes ahead and says so', draft({ reruns: () => 1, rerunsOk: () => 1 })?.fix?.what, 'red: tests; classed runner or resource (failed setting up its runner, at "Install desk\'s Playwright"); one rerun was already tried at this head and it failed again');
+t('DS-1554 AC2 a shard failing its tests too: a fix try', draft({}, { jobs: [broken, job('shard 2/8', 'Run tests'), gate] })?.call, 'requeue');
+}
 
 // ---- #805: a draft's red check whose failed log names no file the PR changes is re-run once at its head,
 // every job of its run, before a fix try, with the failure-class lever on or off.

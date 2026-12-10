@@ -2476,9 +2476,10 @@ export function draftGateTry(t, s, ctx) {
 // A draft whose required checks are red (undraft.mjs `checks`) goes to a fix worker, with each failing
 // check's name and run, under the same tries as fixCall. There are no driver reruns to wait for: the
 // merge driver reruns only a PR out of draft. One whose checks a worker would take are all classed runner
-// or resource (with the failure-class lever on), or whose failed logs name no file the PR changes, is
-// rerun once at its head first (classedRerun). ctx: { repo, operator, premerge (parsed), steps }, as
-// fixCall's, and classRerun { perm (§3 ci-rerun), reruns(name), rerunsOk(name), classes (the lever, on
+// or resource (by their error lines with the failure-class lever on, or by setup(check) whatever it is:
+// the runner's setup steps that alone failed its run, base-red.mjs setupOnly), or whose failed logs name
+// no file the PR changes, is rerun once at its head first (classedRerun). ctx: { repo, operator, premerge
+// (parsed), steps, setup }, as fixCall's, and classRerun { perm (§3 ci-rerun), reruns(name), rerunsOk(name), classes (the lever, on
 // unless false), changed ([path] the PR changes, or null unread) }. checks: its pr_status checks, which
 // hold each one's error lines, annotation paths and the paths its failed log names.
 const CLASSED = 'classed runner or resource';
@@ -2538,9 +2539,16 @@ function classedRerun(mine, checks, ctx) {
   const r = ctx.classRerun, latest = latestPerCheck(checks ?? []);
   if (!r || !mine.length) return null;
   const of = (f) => latest.find((c) => c.name === f.name);
-  const runner = r.classes !== false && mine.every((f) => runnerOrResource(errorLines(of(f))));
+  const setup = new Set();
+  const runner = mine.every((f) => {
+    if (r.classes !== false && runnerOrResource(errorLines(of(f)))) return true;
+    const steps = (f.runId && ctx.setup?.(f)) || [];
+    steps.forEach((s) => setup.add(`"${s}"`));
+    return steps.length > 0;
+  });
   if (!runner && !(Array.isArray(r.changed) && mine.every((f) => !namesChanged(of(f), r.changed)))) return null;
-  const label = runner ? CLASSED : OUTSIDE;
+  const at = setup.size ? ` (failed setting up its runner, at ${[...setup].join(', ')})` : '';
+  const label = runner ? `${CLASSED}${at}` : OUTSIDE;
   const rerun = rerunGate(mine);
   if (!rerun) return null;
   if (r.perm !== 'yes') return { note: `${label}; config §3 ci-rerun is "${r.perm ?? 'no'}", so reruns are not granted` };
@@ -2556,7 +2564,7 @@ function classedRerun(mine, checks, ctx) {
     // (batch-state.mjs checksRerun) before the rerun as well as after it.
     return { call: 'wait', why: `checks still running (${going.join(', ')}) in the run of ${runner ? `ones ${CLASSED}` : `${names}, whose failed ${one ? 'log names' : 'logs name'} no file this PR changes`}, re-run once they finish` };
   }
-  if (runner) return { call: 'rerun', why: `its ${names} ${one ? 'check is' : 'checks are'} ${CLASSED}, ended by the runner or a resource and not the code, so ${one ? 'it is' : 'they are'} re-run once before any fix worker`, gate: rerun.gate };
+  if (runner) return { call: 'rerun', why: `its ${names} ${one ? 'check is' : 'checks are'} ${label}, ended by the runner or a resource and not the code, so ${one ? 'it is' : 'they are'} re-run once before any fix worker`, gate: rerun.gate };
   return { call: 'rerun', why: `its ${names} ${one ? 'check\'s failed log names' : 'checks\' failed logs name'} no file this PR changes, so ${one ? 'its run is' : 'their runs are'} re-run once at this head, every job, before any fix worker`, gate: { ...rerun.gate, full: true } };
 }
 // While that rerun runs, undraftCall reads only pending checks and waits on them: the wait's reason, as

@@ -207,8 +207,11 @@ export function baseState({ required, branch, read, was = null }) {
         red.push({ name, sha: c.sha, url, ...(Array.isArray(files) ? { files } : {}), ...(Array.isArray(jobs) ? { jobs } : {}), ...(Array.isArray(lines) && lines.length ? { lines } : {}) });
       }
     }
-    if (!left.size || !c.parent || i === WALK - 1) break;
-    c = read.commit(c.parent);
+    if (!left.size || i === WALK - 1) break;
+    // A tip read by git ls-remote names no parent: read here, or the walk would end at the tip.
+    if (c.parent === undefined) c = read.commit(c.sha);
+    if (c && !c.parent) break;
+    c = c && read.commit(c.parent);
     if (!c) { if (red.length) break; return unread(`a commit on ${branch} could not be read`); }
   }
   // A check whose only passes in the walk did nothing stays red as it was.
@@ -297,6 +300,20 @@ export const SETUP_STEP = /\b(?:install(?:s|ing)?|set ?up|setup-[\w-]+|checkout|
 // jobs, so an install that failed one job explains the check downstream of it that found nothing to test.
 export const setupFailed = (view) => (Array.isArray(view?.jobs) ? view.jobs : [])
   .flatMap((j) => (Array.isArray(j?.steps) ? j.steps : []).filter((x) => stepFailed(x) && SETUP_STEP.test(String(x?.name ?? ''))).map((x) => x.name));
+// The setup steps that alone turned the red check `check` red, so no test of its run failed: its own
+// job's first failed step; or, where its job is a summary gate (it started once every other job had
+// ended), the first failed step of every other failed job. [] where any of those is not a setup step.
+export function setupOnly(view, check) {
+  const all = Array.isArray(view?.jobs) ? view.jobs : [];
+  const failed = all.filter((j) => FAILED.has(String(j?.conclusion ?? '').toLowerCase()));
+  const own = failed.find((j) => j.name === check);
+  const step = (j) => { const x = (Array.isArray(j?.steps) ? j.steps : []).find(stepFailed)?.name; return SETUP_STEP.test(x ?? '') ? x : null; };
+  if (!own) return [];
+  if (step(own)) return [step(own)];
+  const steps = failed.filter((j) => j !== own).map(step);
+  const ended = Math.max(...all.filter((j) => j !== own && String(j?.conclusion ?? '').toLowerCase() !== 'skipped').map((j) => Date.parse(j?.completedAt)));
+  return steps.every(Boolean) && Number.isFinite(ended) && Date.parse(own.startedAt) >= ended ? [...new Set(steps)] : [];
+}
 // The jobs of a run that ended by timeout rather than by a failing assertion: a job or step whose
 // conclusion is timed_out, or a failed job whose annotations say a step or the job ran out of time
 // (`The action '…' has timed out after 12 minutes`, `… has exceeded the maximum execution time of …`).
