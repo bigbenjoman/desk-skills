@@ -1030,20 +1030,21 @@ update_capped(){
 # its branch is still updated with gh pr update-branch, as it was before DS-1503.
 format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
-# <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
-# (fix-tries.mjs fixCall), once per head. Each ask counts toward the day's cap as an update does, and
+# <sha> and <key> the ticket's `base_sync` ({ head, at, why, next }) asks the pass for a sync try at that head
+# (fix-tries.mjs fixCall), once per head; `next` is whether the PR is next in order (NEXT_PR), whose try
+# the pass starts first (spawn-order.mjs syncTryNext). Each ask counts toward the day's cap as an update does, and
 # none is made at the cap (3); one already made at that head is logged as waited for. UPDATE_OUT says
 # why, for a caller that logs a refusal.
 update_branch(){
   if format_route; then
     UPDATE_OUT="a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges $BASE_BRANCH in and runs them (the pass's sync try) rather than gh pr update-branch"
     [ -n "${3:-}" ] && [ -n "${4:-}" ] || return 4
-    if [ -f "$SD/format-sync-$1-$3" ]; then log "#$1 $2; its sync try was already asked of the pass at ${3:0:9} — waiting for it"; return 4; fi
+    if [ -f "$SD/format-sync-$1-$3" ]; then sync_next "$1" "$3" "$4"; log "#$1 $2; its sync try was already asked of the pass at ${3:0:9} — waiting for it"; return 4; fi
     if update_capped "$1"; then
       log "#$1 $2, but $CAP_WHY — no sync try asked again until tomorrow"
       return 3
     fi
-    if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" '{head: $h, at: $at, why: $w}')" >/dev/null 2>&1; then
+    if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" --argjson next "$([ "$NEXT_PR" = "$1" ] && echo true || echo false)" '{head: $h, at: $at, why: $w, next: $next}')" >/dev/null 2>&1; then
       touch "$SD/format-sync-$1-$3"; printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
       log "#$1 $2 -> sync try asked of the pass at ${3:0:9}: $UPDATE_OUT"
     else log "#$1 $2, but its sync try could not be recorded on $4 — tried again next loop"; fi
@@ -1117,13 +1118,22 @@ recheck_mark(){
   node "$Q" set "$1" "recheck=$v" >/dev/null 2>&1 || log "its re-check could not be recorded on $1"
 }
 
+# sync_next <n> <sha> <key>: the sync try already asked at <sha>, of a PR next in order only since, is
+# marked so on its ticket's `base_sync`.
+sync_next(){
+  local v
+  format_route && [ "$NEXT_PR" = "$1" ] && [ -n "$3" ] && [ -f "$DESK_QUEUE" ] || return 0
+  v=$(jq -c --arg k "$3" --arg h "$2" '.tickets[$k].base_sync // empty | select(.head == $h and .next != true) | .next = true' "$DESK_QUEUE" 2>/dev/null) || return 0
+  [ -z "$v" ] || node "$Q" set "$3" "base_sync=$v" >/dev/null 2>&1 || log "#$1 is next in order, but its sync try could not be marked so on $3"
+}
+
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
 # pr-update-branch is yes, else parked for a person with queue note <note>. <why> is update_branch's
 # reason and <what> the log's word for the state; both default to BEHIND, as GitHub reports it.
 behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
-    if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
+    if [ -f "$SD/updated-$1-$2" ]; then sync_next "$1" "$2" "$3"; log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
     # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads

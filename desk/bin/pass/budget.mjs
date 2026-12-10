@@ -33,6 +33,7 @@ import {
   priorityRank,
   projectedFinish,
   resortQueue,
+  syncTryNext,
   unblocksDesk,
 } from '../spawn-order.mjs';
 import { slugOf } from '../desk-env.mjs';
@@ -72,16 +73,17 @@ export const priorityRankOf = (ctx, k) => {
   return rankOfKey.get(k);
 };
 
-// The tier a ticket starts in (spawn-order.mjs firstTier): desk's own health first, read only in desk's
-// own repo, then a fix try on its own PR.
+// The tier a ticket starts in (spawn-order.mjs firstTier): the sync try of the PR next to merge first, then
+// desk's own health, read only in desk's own repo, then a fix try on its own PR.
 const deskOwn = (ctx) => ctx.budgetSlug === slugOf(DESK_SOURCE_REPO);
 export const firstTierOf = (ctx, k) => {
   const t = ctx.fresh.tickets[k];
   return t ? firstTier(t, ctx.triageRec(k), deskOwn(ctx)) : FIRST_TIERS.none;
 };
 // Whether ticket `t` of another batch of this repo, whose state directory is `dir`, unblocks desk's own
-// health: borrow.mjs otherBatches counts those, so the repo's shared slots go to them first.
+// health, or is the sync try of the PR next to merge:borrow.mjs otherBatches counts those, so the repo's shared slots go to them first.
 export const deskTierIn = (ctx, dir, t) => {
+  if (syncTryNext(t)) return true;
   if (!deskOwn(ctx)) return false;
   let rec = null;
   try { rec = JSON.parse(readFileSync(join(dir, 'triage', `${t.key}.json`), 'utf8')); } catch { /* no record: not urgent */ }

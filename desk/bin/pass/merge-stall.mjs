@@ -17,6 +17,7 @@
 // here), the driver's log, oldest first, stands in for it: its latest line naming the PR.
 import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
+import { syncTryNext } from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
 
 export const STALL_MS = 15 * 60 * 1000;
@@ -79,6 +80,21 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     stalls.push({ key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
   }
   return { seen: next, stalls };
+}
+
+// The sync tries of the PR next to merge (spawn-order.mjs syncTryNext) that have waited STALL_MS since the
+// driver asked for them (`base_sync.at`) and were refused a local slot this pass (`refused`, their keys):
+// -> [{ key, pr, since, line }]. `holders` names what fills the slots; a ticket of `tickets` is said with
+// its stage. Such a wait accounts for its PR: it is no stall of the driver's.
+export function syncWaits({ tickets, refused = [], holders = [], now = Date.now() }) {
+  const byKey = new Map(tickets.map((t) => [t.key, t]));
+  const named = (h) => { const st = byKey.get(h)?.stage; return st == null ? h : `${h} (Stage ${String(st).split('/')[0]})`; };
+  const fills = holders.length ? `${holders.map(named).join(', ')} ${holders.length === 1 ? 'holds' : 'hold'} the slots` : 'this pass had no local slot free for it';
+  return tickets.filter((t) => t.state === 'triaged' && syncTryNext(t) && refused.includes(t.key)).flatMap((t) => {
+    const since = Date.parse(t.base_sync.at);
+    if (!(now - since >= STALL_MS)) return [];
+    return [{ key: t.key, pr: t.fix.pr, since, line: `merge stall: PR #${t.fix.pr} (${t.key}) is next to merge, and its sync try has waited ${Math.floor((now - since) / 60_000)} minutes for a local slot: ${fills}; it takes the next one free` }];
+  });
 }
 
 // The desk finding for one stall, as findings-log.mjs findingEntry takes it.

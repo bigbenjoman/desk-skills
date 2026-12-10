@@ -1,6 +1,6 @@
 // suite: DS-1468: a ready PR the merge driver never merges or holds, and result.pr on a done ticket
 // layer: L1
-import { mergeStalls, stallFinding, STALL_MS } from '../desk/bin/pass/merge-stall.mjs';
+import { mergeStalls, stallFinding, syncWaits, STALL_MS } from '../desk/bin/pass/merge-stall.mjs';
 import { applySet } from '../desk/bin/queue-writer.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -82,6 +82,17 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const states = ['CLEAN', 'HAS_HOOKS', 'UNSTABLE', 'BEHIND', 'BLOCKED', 'DIRTY', 'DRAFT', 'UNKNOWN', null];
   const kept = mergeStalls({ tickets: states.map((m, i) => ready(`M-${i}`, 100 + i, { mergeState: m })), now: NOW, green });
   t('every merge state GitHub sets: only CLEAN, HAS_HOOKS and UNSTABLE are ready', j(Object.keys(kept.seen).map((n) => states[n - 100])), j(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']));
+}
+// ---- DS-1555: a sync try of the PR next to merge that waits for a slot --------------------------------
+{
+  const sync = (more = {}) => ({ key: 'DS-1', state: 'triaged', fix: { kind: 'sync', format: true, pr: 2517, head: HEAD }, base_sync: { head: HEAD, next: true, at: new Date(NOW - 56 * 60_000).toISOString() }, ...more });
+  const others = [{ key: 'N-1', state: 'running', stage: '0/9' }, { key: 'N-2', state: 'running', stage: '3/9' }, { key: 'N-3', state: 'running', stage: '4b/9' }];
+  const read = (s, more = {}) => syncWaits({ tickets: [s, ...others], refused: ['DS-1'], holders: ['N-1', 'N-2', 'N-3'], now: NOW, ...more });
+  t('DS-1555 AC2 the line names the sync try, its wait and what holds the slots', j(read(sync()).map((w) => [w.key, w.pr, w.line])), j([['DS-1', 2517,
+    'merge stall: PR #2517 (DS-1) is next to merge, and its sync try has waited 56 minutes for a local slot: N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; it takes the next one free']]));
+  t('DS-1555 AC2 nothing is said before 15 minutes', read(sync({ base_sync: { head: HEAD, next: true, at: new Date(NOW - STALL_MS + 1).toISOString() } })).length, 0);
+  t('DS-1555 AC2 nor once it runs, nor where no slot held it, nor for one not next in merge order',
+    j([read(sync({ state: 'running' })).length, read(sync(), { refused: [] }).length, read(sync({ base_sync: { head: HEAD, next: false, at: '2026-12-09T10:00:00Z' } })).length]), j([0, 0, 0]));
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {

@@ -820,6 +820,7 @@ import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
   stallFinding,
+  syncWaits,
 } from './pass/merge-stall.mjs';
 import {
   decideClaimRelease,
@@ -1258,6 +1259,7 @@ import {
   sweepFiles,
   sweepLapseLine,
   sweepWaitMaxH,
+  syncTryNext,
   timedPriorityHold,
   timedSweepWait,
   unstarted,
@@ -6335,8 +6337,9 @@ const SLOTS_SNAP = {
   repoWeights: MACHINE_CAP == null || MACHINE_CEILING == null ? {} : repoWeights(otherRepos.map((o) => o.slug), {
     ceiling: MACHINE_CEILING, cap: MACHINE_CAP, raw: (slug) => (slug === REPO_SLUG ? E.configValue('worker-memory') : repoWeightRaw(slug)) }),
   otherRepos, repoBatches: otherBatches({ self: QUEUE_FILE, queues: otherRepos.filter((o) => o.slug === REPO_SLUG), urgentOf: (dir, t) => deskTierIn(CTX, dir, t) }),
-  // Its tickets that unblock desk's own health, which the repo's shared slots go to first (borrow.mjs repoBudget).
-  urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) === FIRST_TIERS.desk).length,
+  // Its tickets that unblock desk's own health, and the sync try of the PR next to merge, which the repo's
+  // shared slots go to first (borrow.mjs repoBudget).
+  urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) >= FIRST_TIERS.desk).length,
   batch: E.batchName(), lastStart: fresh.last_start ?? null, maintHold: MAINT.hold,
   memPool: MEM_POOL,
 };
@@ -6899,7 +6902,10 @@ const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !
   + (isBaseRedRepair(t) ? BASE_TOOK : 0);
 // A red base's repair is held by neither the person-use floor nor a shadow review's kept slot, an
 // overdue review's held resume slot included.
-const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : Math.min(ticketsFor(t), localSlots));
+// The sync try of the PR next to merge is held by a shadow review's kept slot only once that review is
+// overdue, as a resume is.
+const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t)
+  : Math.min(ticketsFor(t), syncTryNext(t) ? shadowPlan().resumeSlots(Math.min(ticketSlots, PERSON_ROOM)) : localSlots));
 const resumeFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : shadowPlan().resumeSlots(ticketsFor(t)));
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: resumeFor(t), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
@@ -10641,7 +10647,10 @@ if (!DRY) {
   try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
   catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
-  for (const x of r.stalls) {
+  // A sync try of the PR next to merge that waits for a slot is what holds that PR, not the driver.
+  const waits = syncWaits({ tickets: Object.values(qEnd.tickets), refused: everyHeld || memStop ? [] : slotFull, holders: slotHolders });
+  for (const w of waits) lines.push(w.line);
+  for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);
     let logged;
     try {

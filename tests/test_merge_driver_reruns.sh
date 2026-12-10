@@ -470,6 +470,7 @@ fmloop(){ out=$(DESK_CONFIG="$T/config-format.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_
 : > "$T/gh.log"; fmloop
 check "DS-1503 AC2: with §4 Format set, a ticket's BEHIND PR is not updated on GitHub: its base_sync asks the pass for a sync try" \
   '[ "$(ups 1940)" = 0 ] && [ "$(qf T-940 .base_sync | jq -c "[.head, .why]")" = "[\"$SHA940\",\"BEHIND\"]" ] && echo "$out" | grep -qF "#1940 BEHIND -> sync try asked of the pass at f94000000: a base merge has fixes to run"'
+check "DS-1555 AC1: the ask says its PR is next in order" '[ "$(qf T-940 .base_sync.next)" = true ]'
 check "DS-1503: the ask counts toward the day's cap, and the PR keeps its turn while it waits" \
   '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && [ "$(qf T-941 .base_sync)" = null ] && echo "$out" | grep -qF "#1941 BEHIND at f94100000, but not next in order (#1940 is first) — not updated this loop"'
 check "DS-1503: the ask is an update in flight at its head, as gh's is (try_pr keeps the turn on a re-check too), and is recorded as its re-check" \
@@ -477,6 +478,8 @@ check "DS-1503: the ask is an update in flight at its head, as gh's is (try_pr k
 fmloop
 check "DS-1503: a loop later at the same head no second ask is made, and the log says it waits" \
   '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && echo "$out" | grep -qF "#1940 BEHIND; update already requested at f94000000 — waiting for it"'
+q set T-940 base_sync.next=null; fmloop
+check "DS-1555 AC1: an ask recorded before its PR was next in order is marked so at the same head" '[ "$(qf T-940 .base_sync.next)" = true ] && [ "$(qf T-940 .base_sync.head)" = "$SHA940" ]'
 echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; setsha 1940 f940b; fmloop
 check "DS-1503: at the day's cap no sync try is asked at a new head, and the log names the cap in the route's own words" \
   '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
