@@ -964,6 +964,7 @@ export const ROWS = Object.freeze([
   v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
+  v('shadow-hold-limit', '3b', 'Shadow review hold limit', 'number', '30', dflt('30')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),

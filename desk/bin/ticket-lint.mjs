@@ -202,13 +202,13 @@ export function keyRegex(value = configValue) {
   return project ? `${project}-[0-9]+` : null;
 }
 
-export function lintTicket(t, { root, dir, ref } = {}) {
+// `keyPattern` stands in for keyRegex(), the repo's ticket key pattern, where a caller has its own.
+export function lintTicket(t, { root, dir, ref, keyPattern = keyRegex() } = {}) {
   const findings = [];
   const add = (severity, rule, message) => findings.push({ severity, rule, message });
   const code = [];
   const lines = blankCode(t.text, code);
   const secs = sections(lines.join('\n'));
-  const keyPattern = keyRegex();
   const sec = (re) => secs.find((s) => re.test(s.name));
   const filled = (s) => !!s && s.lines.some((l) => l.text.trim());
 
