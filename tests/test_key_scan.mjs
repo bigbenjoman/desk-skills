@@ -9,7 +9,7 @@ import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } fr
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
 
 // Every commit here is from before the sessions scanned (BEGAN), unless a case says otherwise.
@@ -477,8 +477,20 @@ t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
   t('DS-1191 and its ask never says it was not leaked', [asks.at(-2), asks.at(-1)].map((x) => x.includes('not leaked to the worker')), [false, false]);
   git(main, 'update-ref', 'refs/remotes/origin/fix/x', 'refs/heads/fix/x');
   t('DS-1191 nor is it settled once its branch is pushed, the worktree standing or gone', [...printed2(), bash('printenv', `KEY=${LEAK}`, { root: join(state, 'gone') })], ['unchecked', 'unchecked', 'unchecked']);
+  // Round 5 of the review: a leak beside a key that is not settled. `stamp` dates a call's lines.
+  const stamp = (h, text) => text.trim().split('\n').map((l) => line({ ...JSON.parse(l), timestamp: `2026-12-02T0${h}:00:00.000Z` })).join('');
+  const REAL = fake('k3J4h5', 'G6f7D8', 's9A0q1');
+  const leakCall = stamp(1, call('Bash', { command: 'printenv' }, `KEY=${REAL}`, 'p1')), openCall = stamp(2, call('Bash', { command: 'grep -rn KEY tests' }, `tests/b.mjs:1:const KEY = '${LEAK}';`, 'g1'));
+  const rowOf = (text) => { verdict(text, { root: wt, repo: main }); return JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1)); };
+  t('DS-1191 a key in no commit, beside one only the worker\'s own commit holds, is recorded as leaked at its own time, the other as unchecked, in either order',
+    [leakCall + openCall, openCall + leakCall].map(rowOf).map((r) => [r.leaked, r.times, r.committed, /grep/.test(r.unchecked), /printenv/.test(r.unchecked), keysOf(r), keysOf({ ...r, committed: true })]),
+    Array(2).fill([['2026-12-02T01:00:00.000Z'], ['2026-12-02T02:00:00.000Z'], false, true, false, { leaked: ['2026-12-02T01:00:00.000Z'], open: ['2026-12-02T02:00:00.000Z'] }, { leaked: ['2026-12-02T01:00:00.000Z'], open: [] }]));
+  t('DS-1191 in one output a leaked key is a leak whatever is beside it: one only a later commit holds, or a PEM body with nothing shaped like a key',
+    [bash('cat x y', `KEY=${REAL}\nKEY=${LEAK}`), bash('cat x y', `KEY=${REAL}\n${pem(Array(5).fill('someIdentifierOfNoCommit').join('\n'))}`)], [false, false]);
+  t('DS-1191 a leaked key in a message whose content is its text alone is a leak beside a committed one',
+    verdict(call('Bash', { command: 'grep -rn KEY tests' }, grepped) + line({ type: 'user', message: { role: 'user', content: `use ${REAL}` } }), { root: wt, repo: main }), false);
   t('DS-1191 a committed key in a log that does not say when its session began is unchecked', bash('grep -rn KEY tests', grepped, { began: null }), 'unchecked');
-  t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, keyBody].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
+  t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, REAL, keyBody].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
 }
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);

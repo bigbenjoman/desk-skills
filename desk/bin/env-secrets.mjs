@@ -197,27 +197,27 @@ function keyWordsIn(text) {
 // line with none, since a body printed with no END line runs on into whatever was printed next; and a
 // service account's private_key values, or its type where it printed no key. A generated key's run holds a
 // digit and letters of both cases, so a body's other runs (a path, an identifier) are left out where it has
-// one, and `vague` is a body that has none: nothing then says which of its runs are a key.
+// one. `vague` is those of `material` that only a body with none gave: nothing says which of them are a key.
 // Never shown, logged or kept.
 const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
 const ACCOUNT_KEY = /private_key(?:_id)?\\*"\s*:\s*\\*"([^"]*)/g;
 export function keyMaterialIn(text) {
   const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
-  let vague = false;
+  const unsure = new Set();
   for (const lines of pemBodies(raw).filter(longEnough)) {
     const from = lines.findIndex((l) => l.length);
     const to = lines.findIndex((l, i) => i > from && !l.length);
     const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
     const keys = runs.filter((r) => GENERATED.test(r));
-    if (!keys.length) vague = true;
-    for (const r of keys.length ? keys : runs) out.add(r);
+    for (const r of keys.length ? keys : runs) (keys.length ? out : unsure).add(r);
   }
   if (SERVICE_ACCOUNT.test(raw)) {
     const keys = [...raw.matchAll(ACCOUNT_KEY)].flatMap((m) => m[1].replace(/\\+[nr]/g, '\n').match(BASE64_RUN) ?? []);
     for (const r of keys.length ? keys : ['service_account']) out.add(r);
   }
-  return { material: [...out], vague };
+  const vague = [...unsure].filter((r) => !out.has(r));
+  return { material: [...out, ...vague], vague };
 }
 // An extended regular expression matching a line that could hold a key of the kinds `prefixes` names
 // (keyPrefixesIn): for finding the commits that held one without naming the key itself.

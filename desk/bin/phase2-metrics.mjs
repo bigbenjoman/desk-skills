@@ -5,7 +5,8 @@
 //                     scan, pass/key-scan.mjs): its <state>/key-exposures.jsonl rows, a security ask, open or
 //                     answered, with no row of its own, and the logs no pass has scanned yet, less those whose
 //                     every key is committed in the repo. Pass at none; one fails the gate whatever the other
-//                     metrics say. A key that could not be settled either way leaves the gate undecided.
+//                     metrics say. With none, a key in the window that could not be settled either way
+//                     leaves the gate undecided.
 //   promotion owners  the repo's live batches whose promotion PR GitHub shows open, past OWNER_GRACE_MS from
 //                     when it was opened, with no owner record for that PR (promotion-owner.mjs), read as
 //                     the queues stand. Pass at none. A PR GitHub does not give leaves the gate undecided.
@@ -33,7 +34,7 @@ import { readLedger } from './desk-spend.mjs';
 import { logFile as hostLogFile } from './host-actions.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { readLog } from './merge-log.mjs';
-import { exposureLog, unscanned } from './pass/key-scan.mjs';
+import { exposureLog, keysOf, unscanned } from './pass/key-scan.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { promotionFinished } from './promotion-owner.mjs';
 import { mergedPrs, recordedPr } from './queue-store.mjs';
@@ -45,31 +46,38 @@ export const HAND_MAX = 0.1;
 // How long a new promotion PR may go with no owner: the merge driver looks at each every few minutes.
 export const OWNER_GRACE_MS = 3_600_000;
 const DAY_MS = 86_400_000;
-const { MIN_WAITS } = G;
+const { MIN_WAITS, fixed, inside, pct } = G;
 
 // ---- reading -----------------------------------------------------------------------------------------
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
 const ms = (at) => Date.parse(at ?? '');
 const ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transcript/;
 
-// Every time a key showed in a worker session, from the key scan and the logs written since `since` (ms)
-// that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it. An
-// ask is dated by its scan, so it counts only where no exposure row names it.
+// Every time a leaked key showed in a worker session, from the key scan and the logs written since `since`
+// (ms) that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it.
+// An ask is dated by its scan, so it counts only where no exposure row names it.
 // `root` is the repo's main checkout, whose commits are searched for each key (key-scan.mjs unscanned).
-// Throws naming a row since `since` whose key the pass's scan could not settle.
-export function exposuresIn(states, repoState, since = 0, root = null) {
-  const rows = states.flatMap((s) => jsonlRows(exposureLog(s)).map((e) => ({ ...e, log: exposureLog(s) })));
-  const open = rows.find((e) => e.unchecked && !e.committed && (e.times ?? [e.at]).some((at) => !(ms(at) < since)));
-  if (open) throw new Error(`worker session ${open.session} (${open.key}) showed a key (${(open.prefixes ?? []).join(', ')}) ${open.unchecked}, so whether the key is the repo's own is not known: once you have checked it, in that session's line of ${open.log} take out "unchecked" and set "committed" to true for the repo's own key, or leave it false for a leaked one`);
-  const out = [...rows, ...states.flatMap((s) => unscanned(s, since, root))].filter((e) => !e.committed)
-    .flatMap((e) => (e.times ?? [e.at]).map((at) => ({ at: ms(at), session: e.session, key: e.key })));
-  const logged = new Set(rows.map((e) => e.ask).filter((id) => id != null));
+// A leak inside `since`..`until` (`until` exclusive) decides the gate by itself. With none there, throws on a
+// key that showed there and is not settled, naming it.
+export function exposuresIn(states, repoState, { since = 0, until = Infinity, root = null } = {}) {
+  // The logs first and the rows last: a log is passed over as scanned or settled only once its row is
+  // written, so whatever a pass or a person records meanwhile is in one or the other.
+  const fresh = states.flatMap((s) => unscanned(s, since, root));
   const f = readJson(join(repoState, 'asks.json')) ?? {};
+  const rows = states.flatMap((s) => jsonlRows(exposureLog(s)).map((e) => ({ ...e,
+    stop: `worker session ${e.session} (${e.key}) showed a key (${(e.prefixes ?? []).join(', ')}) ${e.unchecked}, so whether the key is the repo's own is not known: once you have checked it, in that session's ${e.at} line of ${exposureLog(s)} take out "unchecked" and set "committed" to true if every key so printed is the repo's own, or leave it false if one leaked` })));
+  const all = [...rows, ...fresh].map((e) => ({ ...e, ...keysOf(e) }));
+  const out = all.flatMap((e) => e.leaked.map((at) => ({ at: ms(at), session: e.session, key: e.key })));
+  const logged = new Set(rows.map((e) => e.ask).filter((id) => id != null));
   for (const a of [...(f.asks ?? []), ...(f.answered ?? [])]) {
     const m = a?.kind === 'security' && !logged.has(a.id) ? ASK.exec(String(a.text ?? '')) : null;
     if (m) out.push({ at: ms(a.at), session: m[1], key: m[2] });
   }
-  return out.filter((e) => e.session && Number.isFinite(e.at));
+  const leaks = out.filter((e) => e.session && Number.isFinite(e.at));
+  // A time that cannot be read may be in the window.
+  const open = all.find((e) => e.open.some((at) => !(ms(at) < since || ms(at) >= until)));
+  if (open && !leaks.some((e) => inside(e.at, { from: since, to: until }))) throw new Error(open.stop);
+  return leaks;
 }
 
 // PR #n of `repo` as GitHub has it, { state, createdAt, mergedAt }, `state` NONE where the repo has no such
@@ -125,8 +133,9 @@ export function hostParks(states) {
 // Ticket t's PRs in `repo`: { prs, merges, kept }. `prs` is every number it records here. A PR whose
 // recorded url names another repo is not this repo's PR of that number, and neither is t.merge, which holds
 // no url, where the ticket kept its number with such a url. `merges` are the PRs the ticket itself shows
-// merged, [{ pr, at, by }]: its last merge, and its PR where a pass last read it merged. `kept` are the PRs
-// it kept when it went round again (merged_pr): one that never merged is kept too (queue-store.mjs
+// merged, [{ pr, at, by, rough }]: its last merge, and its PR where a pass last read it merged, `rough` where
+// that PR's own merge time was not read and the ticket's first stands for it. `kept` are the PRs it kept
+// when it went round again (merged_pr): one that never merged is kept too (queue-store.mjs
 // keepPrs), so each is a merge only where something else shows it.
 function ticketPrs(t, repo) {
   const here = repoOfPr(`https://github.com/${repo}/pull/`);
@@ -139,7 +148,7 @@ function ticketPrs(t, repo) {
   const elsewhere = all.some((x) => !ours(x) && x.pr === Number(pr));
   const last = own(pr) && !elsewhere ? { pr, at: t.merge.at, by: t.merge.by } : null;
   const s = t.pr_status;
-  const read = s?.state === 'MERGED' && own(s.pr) ? { pr: s.pr, at: s.merged_at ?? t.merged_at } : null;
+  const read = s?.state === 'MERGED' && own(s.pr) ? { pr: s.pr, at: s.merged_at ?? t.merged_at, rough: !s.merged_at } : null;
   return { prs: [last?.pr, ...[t.result?.pr, s?.pr].filter(own), ...kept].filter((n) => n != null), merges: [last, read].filter(Boolean), kept };
 }
 
@@ -152,18 +161,23 @@ const promotionPrs = (promotions) => promotions.flatMap((p) => [...(p?.merged ??
 // its queue tickets or its batches' `promotions` record, which no desk process made unless the record names
 // the merge driver. A kept PR or a promotion PR none of them shows merged is asked of GitHub (`view`, as
 // ghPr gives it): it counts, at GitHub's time, only where it merged. Throws where GitHub does not give one.
+// A merge made outside desk is logged when it is found, so a PR is dated by the earliest time any record
+// gives it, and made by whom the first of them names.
 export function deskMerges(log, repo, tickets, view, promotions = []) {
   const own = tickets.map((t) => ticketPrs(t, repo));
   const promoted = promotionPrs(promotions);
   const prs = new Set([...own.flatMap((o) => o.prs), ...promoted.map((m) => m.pr)].map(String));
   const out = new Map();
-  const note = (pr, at, by) => {
-    if (!out.has(String(pr)) && Number.isFinite(ms(at))) out.set(String(pr), { at: ms(at), pr: Number(pr), by: by ?? null, driver: /^merge-driver\b/.test(String(by ?? '')) });
+  const note = (pr, at, by, rough = false) => {
+    if (!Number.isFinite(ms(at))) return;
+    const had = out.get(String(pr));
+    if (had && !rough) had.at = Math.min(had.at, ms(at));
+    if (!had) out.set(String(pr), { at: ms(at), pr: Number(pr), by: by ?? null, driver: /^merge-driver\b/.test(String(by ?? '')) });
   };
   for (const e of log) {
     if (e?.event === 'merged' && String(e.repo).toLowerCase() === String(repo).toLowerCase() && (e.ticket || prs.has(String(e.pr)))) note(e.pr, e.at, e.by);
   }
-  for (const m of own.flatMap((o) => o.merges)) note(m.pr, m.at, m.by);
+  for (const m of own.flatMap((o) => o.merges)) note(m.pr, m.at, m.by, m.rough);
   for (const m of promoted) note(m.pr, m.at, null);
   const asked = [...own.flatMap((o) => o.kept).map((pr) => [pr, 'which a reworked ticket kept']), ...promoted.map((m) => [m.pr, 'a batch\'s promotion PR'])];
   for (const [pr, what] of asked) {
@@ -177,9 +191,9 @@ export function deskMerges(log, repo, tickets, view, promotions = []) {
 
 // Repo `repo`'s records ({ slug, gh, root, states, repoState, batches, tickets, promotions }, repoRecords'
 // shape), with the machine-wide lock waits, merge log, spend ledger and GitHub's PRs read unless given. Worker logs no
-// pass has scanned are read for keys where written to since `since` (ms). Throws where a PR it asks GitHub
-// for or such a log cannot be read, or a key in the log cannot be checked, so the gate is not decided on it.
-export function gather(repo, { waits = null, mergeLog = null, ledger = null, view = (n) => ghPr(repo.gh, n), since = 0, now = Date.now() } = {}) {
+// pass has scanned are read for keys where written to since `since` (ms), the window's start, with `until` its
+// end. Throws where a PR it asks GitHub for cannot be read, or exposuresIn does, so the gate is not decided.
+export function gather(repo, { waits = null, mergeLog = null, ledger = null, view = (n) => ghPr(repo.gh, n), since = 0, until = Infinity, now = Date.now() } = {}) {
   const states = [...new Set(repo.states)];
   const read = (f, fallback) => { try { return f(); } catch { return fallback; } };
   // An open promotion PR is asked for twice, by promotionsOf and deskMerges: read from GitHub once.
@@ -187,7 +201,7 @@ export function gather(repo, { waits = null, mergeLog = null, ledger = null, vie
   const viewOnce = (n) => { if (!views.has(String(n))) views.set(String(n), view(n)); return views.get(String(n)); };
   return {
     slug: repo.slug,
-    exposures: exposuresIn(states, repo.repoState, since, repo.root),
+    exposures: exposuresIn(states, repo.repoState, { since, until, root: repo.root }),
     promotions: promotionsOf(repo.batches ?? [], viewOnce, now),
     waits: waits ?? read(() => G.gather().waits, []),
     paid: paidCalls(repo.repoState, ledger ?? read(() => readLedger(), [])),
@@ -208,8 +222,6 @@ export function repoRecords(slug = E.repoSlug(), gh = E.ghRepo()) {
 }
 
 // ---- figures -----------------------------------------------------------------------------------------
-const inside = (at, { from, to }) => at >= from && at < to;
-
 // One window's figures ({ from, to } in ms, `to` exclusive).
 export function figuresOf(r, w) {
   const days = (w.to - w.from) / DAY_MS;
@@ -231,12 +243,10 @@ export function figuresOf(r, w) {
 }
 
 // ---- the gate ----------------------------------------------------------------------------------------
-const pct = (x) => `${Math.floor(x * 100)}%`;
-const fixed = (x) => (x == null ? '-' : Number(x).toFixed(2));
 const named = (xs) => (xs.length ? ` (${xs.join(', ')})` : '');
 
 // The checks for `slug` from the baseline's and the current window's figures: { verdict, checks, metrics }.
-// A key exposure fails the gate whatever the other checks say.
+// A key exposure fails its check, and one failed check fails the gate whatever the others say.
 export function judge({ slug, baseline, current }) {
   const c = current, b = baseline;
   const st = c.standing, was = b.standing;
@@ -245,9 +255,7 @@ export function judge({ slug, baseline, current }) {
     { name: 'key exposures', verdict: c.exposures.n ? 'fail' : 'pass', text: `key exposures in worker sessions: ${c.exposures.n}${named(c.exposures.sessions)}` },
     { name: 'promotion owners', verdict: c.promotions.unowned.length ? 'fail' : 'pass',
       text: `promotion PRs with no owner: ${c.promotions.unowned.length} of ${c.promotions.open} open${named(c.promotions.unowned)}` },
-    st.tooFew || was.tooFew ? { name: 'standing lock wait', verdict: 'too few', text: `standing lock wait: ${st.n} waits now, ${was.n} in the baseline, too few to judge` }
-      : { name: 'standing lock wait', verdict: st.p90 <= was.p90 ? 'pass' : 'fail',
-        text: `standing lock wait p90 ${G.secs(st.p90)} against ${G.secs(was.p90)} in the baseline${st.p90 <= was.p90 ? '' : ', worse'}` },
+    G.standingCheck(st, was),
     { name: 'unledgered paid calls', verdict: c.paid.unledgered.length ? 'fail' : 'pass',
       text: `paid calls with no ledger row: ${c.paid.unledgered.length} of ${c.paid.n}${named(c.paid.unledgered)}` },
     { name: 'host parks', verdict: c.hostParks.perPeriod <= HOST_MAX ? 'pass' : 'fail',
@@ -256,14 +264,13 @@ export function judge({ slug, baseline, current }) {
       : { name: 'hand merges', verdict: share < HAND_MAX ? 'pass' : 'fail',
         text: `hand merges ${c.merges.hand} of ${c.merges.n} desk PR merges (${pct(share)}; pass under ${pct(HAND_MAX)})` },
   ];
-  const verdict = c.exposures.n || checks.some((x) => x.verdict === 'fail') ? 'fail' : checks.some((x) => x.verdict === 'too few') ? 'too few to judge' : 'pass';
   const metrics = { [slug]: {
     key_exposures: { value: c.exposures.n, threshold: 0, rule: 'none in worker sessions; one fails the gate' },
     promotion_prs_unowned: { value: c.promotions.unowned.length, open: c.promotions.open, threshold: 0, rule: 'no open promotion PR without an owner' },
-    standing_lock_wait_p90_s: { value: st.p90, waits: st.n, threshold: was.p90, baseline_waits: was.n, rule: 'not worse than the baseline' },
+    standing_lock_wait_p90_s: G.standingMetric(st, was),
     paid_calls_unledgered: { value: c.paid.unledgered.length, paid_calls: c.paid.n, threshold: 0, rule: 'every paid call has a ledger row' },
     host_parks_per_14_days: { value: c.hostParks.perPeriod, parks: c.hostParks.n, threshold: HOST_MAX, rule: `at most ${HOST_MAX} per ${HOST_DAYS} days` },
     hand_merge_share: { value: share, merges: c.merges.n, hand: c.merges.hand, threshold: HAND_MAX, rule: `under ${pct(HAND_MAX)} of desk PR merges` },
   } };
-  return { verdict, checks, metrics };
+  return { verdict: G.verdictOf(checks), checks, metrics };
 }

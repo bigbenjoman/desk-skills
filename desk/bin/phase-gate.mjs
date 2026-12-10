@@ -107,7 +107,7 @@ export function judge(gate, records, w, cycle) {
   const cls = current.locks.all.classes, was = baseline.locks.all.classes;
   const metrics = {
     repair_lock_wait_p90_s: { value: cls.repair.p90, waits: cls.repair.n, threshold: cycle.s, rule: 'under one pass cycle' },
-    standing_lock_wait_p90_s: { value: cls.standing.p90, waits: cls.standing.n, threshold: was.standing.p90, baseline_waits: was.standing.n, rule: 'not worse than the baseline' },
+    standing_lock_wait_p90_s: G.standingMetric(cls.standing, was.standing),
     false_stalls_per_day: { value: current.stalls.perDay, open: current.stalls.open, threshold: baseline.stalls.perDay == null ? null : baseline.stalls.perDay * (1 - G.FALSE_STALL_CUT),
       baseline: baseline.stalls.perDay, rule: `down at least ${G.FALSE_STALL_CUT * 100}% on the baseline` },
   };
@@ -292,7 +292,7 @@ export function readTimes(slug = E.repoSlug(), repo = E.ghRepo()) {
 // A gate is its own repo's: the supervisor runs for every repo on the computer, each with its own Jira.
 export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo === repo);
 export const readRecords = (gate = null, w = null, slug = E.repoSlug()) => ({
-  records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : gate?.metrics === PHASE2 ? P2.gather(P2.repoRecords(slug, gate.repo ?? E.ghRepo()), { since: w?.from }) : G.gather(),
+  records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : gate?.metrics === PHASE2 ? P2.gather(P2.repoRecords(slug, gate.repo ?? E.ghRepo()), { since: w?.from, until: w?.to }) : G.gather(),
   cycle: G.cycleOf(slug) });
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 

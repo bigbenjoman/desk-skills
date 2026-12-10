@@ -6,6 +6,7 @@
 // queues, host action log, spend ledger and merge log; then the Gate 2 to 3 row and phase-gate.mjs
 // deciding it with a stubbed Jira.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -184,6 +185,12 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('hand merges: each batch\'s promotion PRs count once each, by hand unless the merge log names the driver, one no pass recorded only where GitHub shows it merged',
     M.deskMerges(promoLog, 'o/r', [], view, promotions).filter((m) => m.pr > 6).map((m) => [m.pr, m.driver, iso(m.at)]),
     [[41, true, iso(WIN.from + 6000)], [40, false, iso(WIN.from + 5000)], [42, false, iso(WIN.from + 7000)], [15, false, iso(WIN.from + 15_000)]]);
+  const found = (pr, ms) => ({ event: 'merged', repo: 'o/r', pr, by: 'github someone', at: iso(ms) });
+  const lateLog = [found(50, WIN.to + DAY), found(51, WIN.to + DAY), found(52, WIN.to + DAY)];
+  t('hand merges: one logged only when it was found is dated when it merged, as its ticket or promotion gives it, never by an earlier PR\'s merge',
+    M.deskMerges(lateLog, 'o/r', [{ result: { pr: 50 }, pr_status: { pr: 50, state: 'MERGED', merged_at: iso(WIN.to - 1000) } },
+      { merged_at: iso(WIN.from), result: { pr: 52 }, pr_status: { pr: 52, state: 'MERGED' } }], view, [{ pr: 51, merged_at: iso(WIN.to - 2000) }]).map((m) => [m.pr, m.by, iso(m.at)]),
+    [[50, 'github someone', iso(WIN.to - 1000)], [51, 'github someone', iso(WIN.to - 2000)], [52, 'github someone', iso(WIN.to + DAY)]]);
   const driven = n(19, (i) => ({ event: 'merged', repo: 'o/r', pr: 100 + i, by: 'merge-driver o__r', ticket: `M-${i}`, at: iso(WIN.from) }));
   const byHand = n(2, (i) => ({ event: 'merged', repo: 'o/r', pr: 200 + i, by: 'session x', ticket: `N-${i}`, at: iso(WIN.from) }));
   const shareOf = (ps) => {
@@ -224,10 +231,12 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('and once scanned after the window it keeps the time the key showed, counted from its row alone', exposures().sort(), want);
   appendFileSync(live, said('live', WIN.to + 5000, KEY));
   t('a key in lines written since the scan is read too', exposures().filter(([s]) => s === 'live').map((e) => e[2]), [iso(WIN.to - 2000), iso(WIN.to + 5000)]);
-  writeFileSync(join(state, 'logs', 'L-5.log.round1.gz'), 'not gzip');
+  const bad = scratch('phase2-');
+  mkdirSync(join(bad, 'logs'));
+  writeFileSync(join(bad, 'logs', 'L-5.log.round1.gz'), 'not gzip');
   let why = '';
-  try { exposures(); } catch (e) { why = e.message; }
-  t('a log that cannot be read stops the read, naming it', /^worker log L-5\.log\.round1\.gz could not be read/.test(why), true);
+  try { M.exposuresIn([bad], bad, { since: WIN.from, until: WIN.to }); } catch (e) { why = e.message; }
+  t('a log that cannot be read stops the read, naming it',/^worker log L-5\.log\.round1\.gz could not be read/.test(why), true);
 }
 
 // ---- a key read by a blind audit or shadow review whose log no pass scanned and whose worktree is gone ------
@@ -308,7 +317,71 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const open = scanned('B-2', '.env.local', LEAK);
   t('and one it could not settle keeps the gate undecided, naming the line to settle, until the key showed before the window',
     [/^worker session s-B-2 \(B-2\) showed a key \(sk-\) printed by .*, its worktree gone, .* line of \S+key-exposures\.jsonl take out "unchecked"/.test(open(WIN.from)), open(WIN.from + DAY)],
-    [true, ['s-B-2']]);
+    [true, []]);
+
+  // A session that printed a leaked key at `leakAt` and, at `openAt`, one only a commit made since it began
+  // holds. `via` is who reads its log first: the pass, or the gate itself.
+  const LATER = fake('b2N3m4', 'Q5w6E7', 'r8T9y0');
+  const since = { GIT_COMMITTER_DATE: iso(WIN.from + 2 * DAY), GIT_AUTHOR_DATE: iso(WIN.from + 2 * DAY) };
+  writeFileSync(join(root, 'tests', 'later.txt'), `KEY=${LATER}\n`);
+  git('add', '.');
+  execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'later'], { stdio: 'pipe', env: { ...process.env, ...since } });
+  const LEAKS = [['printenv', LEAK]], OPEN = [['grep -rn KEY tests', LATER]];
+  const session = (name, calls, via = 'gate') => {
+    const state = join(top, 'states', name), path = join(state, 'logs', `${name}.log`);
+    mkdirSync(join(state, 'logs'), { recursive: true });
+    const line = (o) => `${JSON.stringify({ session_id: `s-${name}`, ...o })}\n`;
+    writeFileSync(path, line({ type: 'system', subtype: 'init', cwd: root, timestamp: iso(WIN.from - 3 * DAY / 4) })
+      + calls.map(([command, key, ms], i) => line({ type: 'assistant', timestamp: iso(ms), message: { content: [{ type: 'tool_use', id: `c${i}`, name: 'Bash', input: { command } }] } })
+        + line({ type: 'user', timestamp: iso(ms), message: { content: [{ type: 'tool_result', tool_use_id: `c${i}`, content: `KEY=${key}` }] } })).join(''));
+    if (via === 'pass') scanSession({ stateDir: state, key: name, session: `s-${name}`, log: path, repo: root, ask: () => ({ id: 1 }), now: WIN.to + DAY });
+    return state;
+  };
+  const gate = (...states) => {
+    try {
+      const g = M.gather({ slug: 'o__r', gh: 'o/r', root, states, repoState: states[0] }, { waits: [], mergeLog: [], ledger: [], since: WIN.from, until: WIN.to });
+      return M.figuresOf(g, WIN).exposures.sessions;
+    } catch (e) { return e.message; }
+  };
+  const on = (calls, ms) => calls.map((c) => [...c, ms]);
+  const IN = WIN.from + DAY, BEFORE = WIN.from - DAY / 2;
+  for (const via of ['pass', 'gate']) {
+    const mixed = session(`D-1-${via}`, [...on(LEAKS, IN), ...on(OPEN, IN + 1000)], via);
+    t(`AC4: a leaked key fails the gate though another key of its session is not settled, its log read first by the ${via}`, gate(mixed), [`s-D-1-${via} (D-1-${via})`]);
+    const split = session(`D-2-${via}`, [...on(LEAKS, BEFORE), ...on(OPEN, IN)], via);
+    const said = gate(split);
+    t(`and where it leaked before the window, the one not settled in it keeps the gate undecided (${via})`, /^worker .* showed a key|^worker log .* holds a key/.test(said) && /printed by the output of Bash `grep/.test(said) && !/printenv/.test(said), true);
+    const open = session(`D-3-${via}`, on(OPEN, IN), via), leak = session(`D-4-${via}`, on(LEAKS, IN), via);
+    t(`nor does one session's key not settled hide another session's leak (${via})`, [gate(open, leak), gate(leak, open), /not known/.test(gate(open))], [[`s-D-4-${via} (D-4-${via})`], [`s-D-4-${via} (D-4-${via})`], true]);
+    t(`one that showed after the window closed does not hold the gate (${via})`, gate(session(`D-5-${via}`, on(OPEN, WIN.to + 1000), via)), []);
+  }
+  // Settling the unsettled key as the repo's own clears that key only.
+  const settled = session('D-6', [...on(LEAKS, BEFORE), ...on(OPEN, IN)]);
+  const line6 = JSON.parse(/ if one leaked: (\{.*\})$/.exec(gate(settled))[1]);
+  appendFileSync(join(settled, 'key-exposures.jsonl'), `${JSON.stringify({ ...line6, committed: true })}\n`);
+  const early = M.exposuresIn([settled], settled, { since: BEFORE - 1000, until: WIN.to, root }).map((e) => [e.session, iso(e.at)]);
+  t('settling a key as the repo\'s own leaves the leak beside it counted at its own time', [gate(settled), early], [[], [['s-D-6', iso(BEFORE)]]]);
+  const unread = session('D-7', on(LEAKS, IN));
+  writeFileSync(join(unread, 'logs', 'D-8.log.round1.gz'), 'not gzip');
+  t('nor does a log that cannot be read hide a leak', gate(unread), ['s-D-7 (D-7)']);
+
+  // Two logs, E-1's and E-2's. The first git command the gate runs, for E-1's, has a person settle E-2's as
+  // a leak: its line is written between the gate's reads.
+  {
+    const state = session('E-1', on(OPEN, BEFORE)), bin = join(top, 'bin');
+    const text = readFileSync(join(session('E-2', on(LEAKS, IN)), 'logs', 'E-2.log'));
+    writeFileSync(join(state, 'logs', 'E-2.log'), text);
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'line'), `${JSON.stringify({ at: iso(WIN.to + DAY), key: 'E-2', session: 's-E-2', prefixes: ['sk-'], committed: false, times: [iso(IN)],
+      log: { bytes: text.length, sha256: createHash('sha256').update(text).digest('hex') } })}\n`);
+    const git1 = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\n[ -e '${bin}/done' ] || { : > '${bin}/done'; cat '${bin}/line' >> '${state}/key-exposures.jsonl'; }\nexec '${git1}' "$@"\n`, { mode: 0o755 });
+    const path = process.env.PATH;
+    process.env.PATH = `${bin}:${path}`;
+    const got = gate(state);
+    process.env.PATH = path;
+    t('AC4: a leak recorded while the gate is reading the logs still fails it', [got, existsSync(join(bin, 'done'))], [['s-E-2 (E-2)'], true]);
+  }
 }
 
 // ---- the Gate 2 to 3 row, and AC2 and AC3 ---------------------------------------------------------------
