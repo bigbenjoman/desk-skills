@@ -1043,25 +1043,29 @@ export const outageLine = (text) => normaliseLine(String(text).replace(/https?:\
   .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>')).toLowerCase().replace(/\d+/g, '#');
 const isFailed = (c) => FAILED.has(String(c?.conclusion ?? '').toLowerCase());
 // The job a red check's platform line is read from: the check itself, or, where it is an aggregate job
-// that only reports another (a job of its own run that failed and had completed by the time it started,
-// as a job waiting on it with `needs` does, and that its own error lines name), the first such job to
-// complete. An aggregate's own log is its summary script, the same on every PR, so comparing it would
-// make any red upstream an outage. checks: the PR's latest checks (latestPerCheck), with the pass's
-// `started`/`completed` times (pass/pr-status.mjs) or the rollup's `startedAt`/`completedAt`.
+// that only reports another, that job. An upstream is a job of its run that failed and had completed by
+// the time it started, as a job waiting on it with `needs` does. The check reports one when its own error
+// lines name it, or when every one of them is a job's result (`type check: failure`, which may label the
+// job otherwise), and then the first to complete. An aggregate's own log is its summary script, the same
+// on every PR, so comparing it would make any red upstream an outage. checks: the PR's latest checks
+// (latestPerCheck), with the pass's `started`/`completed` times (pass/pr-status.mjs) or the rollup's
+// `startedAt`/`completedAt`.
 const startedOf = (x) => Date.parse(x?.started ?? x?.startedAt ?? '');
 const completedOf = (x) => Date.parse(x?.completed ?? x?.completedAt ?? '');
+const RESULT_LINE = /^[^:]{1,80}:\s*(?:failure|failed|cancelled|timed_out|action_required|startup_failure)\.?$/i;
 export function outageSource(c, checks) {
   const start = startedOf(c);
   if (c?.runId == null || Number.isNaN(start)) return c;
-  const own = [...(c.errors ?? []), ...(c.log_errors ?? [])].map(String);
+  const upstream = (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
+    && isFailed(x) && completedOf(x) <= start);
+  upstream.sort((a, b) => completedOf(a) - completedOf(b) || a.name.localeCompare(b.name));
+  const own = [...(c.errors ?? []), ...(c.log_errors ?? [])].map((l) => String(l).trim());
   const named = (x) => {
     const re = new RegExp(`(?:^|[^\\w-])${String(x.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^\\w-]|$)`);
     return own.some((l) => re.test(l));
   };
-  const upstream = (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
-    && isFailed(x) && completedOf(x) <= start && named(x));
-  upstream.sort((a, b) => completedOf(a) - completedOf(b) || a.name.localeCompare(b.name));
-  return upstream[0] ?? c;
+  const results = own.length > 0 && own.every((l) => RESULT_LINE.test(l));
+  return upstream.find(named) ?? (results ? upstream[0] : null) ?? c;
 }
 // Each open PR's red checks that read as their platform's: [{ name, line, text, key, branch, pr, head, run, running }],
 // `running` where another job of its run has not completed, so no rerun is made of it yet.
