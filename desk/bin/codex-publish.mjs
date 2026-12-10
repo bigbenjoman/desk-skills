@@ -212,13 +212,25 @@ function envValues(wt, envFiles) {
 //   -> [{ where, what }]
 export function secretsIn(wt, { envFiles = [], added = '', final = '' } = {}) {
   const values = envValues(wt, envFiles);
-  const hits = [];
-  for (const [where, text] of [['the patch', added], ["codex's final message", final]]) {
-    const kinds = keyPrefixesIn(text);
-    if (values.some((v) => text.includes(v))) kinds.push('a value from an env file');
-    if (kinds.length) hits.push({ where, what: kinds.join(', ') });
-  }
-  return hits;
+  return [['the patch', added], ["codex's final message", final]]
+    .map(([where, text]) => ({ where, what: keyKinds(text, values).join(', ') })).filter((h) => h.what);
+}
+
+// What in `text` looks like a key: each provider's key shape, and any of `values` (envValues).
+const keyKinds = (text, values) => [...keyPrefixesIn(text), ...(values.some((v) => text.includes(v)) ? ['a value from an env file'] : [])];
+
+// `texts`, each one that holds what looks like a key replaced by `as`.
+export function keysWithheld(wt, texts, as, { envFiles = [] } = {}) {
+  const values = envValues(wt, envFiles);
+  return texts.map((x) => (keyKinds(x, values).length ? as : x));
+}
+
+// checkPatch's denied paths as a park or a report may show them: a path, or a reason (a link's target),
+// that holds what looks like a key is withheld on its own, and every other one is named in full.
+export function deniedShown(wt, denied, opts) {
+  const paths = keysWithheld(wt, denied.map((d) => d.path), '[a path withheld: its name holds what looks like a key, see the worktree]', opts);
+  const whys = keysWithheld(wt, denied.map((d) => d.why), 'its reason is withheld too', opts);
+  return paths.map((path, n) => ({ path, why: whys[n] }));
 }
 
 // The subscription that coded it, by number and plan: "Codex subscription #4 (plan: pro)".
@@ -272,9 +284,7 @@ const firstLines = (text, max = 600) => { const s = String(text ?? '').trim().re
 const shown = (final, withheld) => (withheld || keyPrefixesIn(final).length ? '(withheld: it holds what looks like a key)' : firstLines(final) || '(none)');
 export const emptyQuestion = (key, final, { withheld = false } = {}) => `${key}: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: ${shown(final, withheld)}. ${NOT_REACHED}`;
 export const secretQuestion = (key, hits) => `${key}: its Codex patch was not published, as ${hits.map((h) => `${h.where} holds what looks like a key (${h.what})`).join(' and ')}, so nothing was committed or pushed: check the worktree by hand. ${NOT_REACHED}`;
-// `withheld`: secretsIn found a key in a denied path or its reason, so the park names none of them.
-export const deniedNames = (denied, { withheld = false } = {}) => (withheld ? `${denied.length} withheld, as one holds what looks like a key` : denied.map((d) => d.path).join(', '));
-export const deniedQuestion = (key, denied, { withheld = false } = {}) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${withheld ? `${deniedNames(denied, { withheld })}: check the worktree by hand` : denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
+export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
 // The worktree no longer holds the commit the checks passed: the checks ran code the patch can change,
 // which may have committed or written since, so nothing after that commit is pushed unchecked.
 export const configQuestion = (key, sha) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but the git config its push would run with has changed since (or could not be read), most likely written by its pre-push checks, so nothing was pushed: check the repo's .git/config and your own git config by hand. Not reached: the push, PR, review and Jira steps`;

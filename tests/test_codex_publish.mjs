@@ -13,12 +13,13 @@ import {
   codedBy,
   commitMessage,
   criteriaFrom,
-  deniedNames,
   deniedQuestion,
+  deniedShown,
   deniedWhy,
   emptyQuestion,
   fixCommitMessage,
   gitConfigDigest,
+  keysWithheld,
   patchPaths,
   prBody,
   prePushFailure,
@@ -89,9 +90,13 @@ mkdirSync(other);
   const q = deniedQuestion('DS-9', c.denied);
   t('AC2 the park names each path and that nothing was pushed', [/^DS-9: its Codex patch touches paths a worker may not write, so nothing was committed or pushed: /.test(q), q.includes('to-other (a link to'), q.includes('.env (an env file'), /Not reached: the commit, push, PR, review and Jira steps$/.test(q)].join(' '), 'true true true true');
   t('AC2 the check commits nothing', git(wt, 'rev-list', '--count', 'HEAD').trim(), '1');
-  const held = deniedQuestion('DS-9', c.denied, { withheld: true });
-  t('a denied path that holds a key names no path, and says how many', [held.includes(`${c.denied.length} withheld, as one holds what looks like a key: check the worktree by hand`), c.denied.some((d) => held.includes(d.path))].join(' '), 'true false');
-  t('... nor does the pass\'s report', deniedNames(c.denied, { withheld: true }), `${c.denied.length} withheld, as one holds what looks like a key`);
+  const key = `gh${'p_'}${'A1'.repeat(18)}`;
+  const shown = deniedShown(wt, [...c.denied, { path: `.claude/aws/${key}`, why: 'x' }, { path: 'to-key', why: `a link to /tmp/${key}, outside the worktree` }], { envFiles: ['config.secrets'] });
+  t('a denied path that holds a key is withheld on its own, and every other one still named', j(shown.map((d) => d.path)), j([...c.denied.map((d) => d.path), '[a path withheld: its name holds what looks like a key, see the worktree]', 'to-key']));
+  t('... and so is a reason that holds one', [shown.at(-1).why, deniedQuestion('DS-9', shown).includes(key)].join(' | '), 'its reason is withheld too | false');
+  writeFileSync(join(wt, '.env'), 'API_SECRET=hunter2-hunter2\n');
+  t('a criterion that holds a key or an env file\'s value is withheld, and the others kept', j(keysWithheld(wt, ['AC1: a', `AC2: ${key}`, 'AC3: hunter2-hunter2'], '(withheld)')), j(['AC1: a', '(withheld)', '(withheld)']));
+  t('... and a path holding an env file\'s value', deniedShown(wt, [{ path: '.claude/hunter2-hunter2', why: 'x' }])[0].path.includes('hunter2'), false);
 }
 
 // ---- a nested repository or submodule is refused, and no fsmonitor runs -------------------------------

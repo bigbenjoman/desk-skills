@@ -841,7 +841,7 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
   local cq="codex patch: $k's changes are left uncommitted in $T/wt/$k; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps"
   q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
   jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" --arg start "$(git -C "$T/wt/$k" rev-parse HEAD)" \
-    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start}}' > "$T/state-rc/parks/$k.json"; }
+    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start, criteria: ["AC1: makes c", "AC2: uses gh\("p_" + "A1" * 18)"]}}' > "$T/state-rc/parks/$k.json"; }
 # Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`.
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
@@ -856,8 +856,8 @@ codex_park C-2 src/c.txt .env
 codex_park C-3
 codex_park C-4 src/c.txt
 codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
-# C-15 puts a name like a key under a denied folder.
-codex_park C-15 src/c.txt; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1%.0s' $(seq 18))"
+# C-15 puts a name like a key under a denied folder, beside a plain .env.
+codex_park C-15 src/c.txt .env; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1%.0s' $(seq 18))"
 codex_park C-6 src/c.txt
 codex_park C-7 src/c.txt
 # C-8: a pass committed its patch and was cut off in its checks, which committed on top and left a file:
@@ -911,6 +911,8 @@ check "DS-1304 AC1 its draft PR is opened and the ticket recorded done on it, it
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/C-1 --title feat: C-1 make c --body-file " "$T/rc-gh.log" && [ "$(field C-1 state)" = "\"done\"" ] && [ "$(field C-1 result.pr)" = 92 ] && [ "$(field C-1 tracker_by)" = "\"codex\"" ] && [ "$(field C-1 codex_built.n)" = 4 ]'
 check "DS-1304 AC4 its commit and PR body name the subscription by number and plan" \
   'git -C "$T/wt/C-1" log -1 --format=%B | grep -qF "Coded by Codex subscription #4 (plan: pro)" && head -1 "$T/state-rc/pr-bodies/C-1.md" | grep -qF "C-1, coded by Codex subscription #4 (plan: pro)"'
+check "DS-1304 its PR body lists the ticket's criteria, one holding what looks like a key withheld" \
+  'grep -qxF -- "- AC1: makes c" "$T/state-rc/pr-bodies/C-1.md" && grep -qxF -- "- (a criterion withheld: it holds what looks like a key)" "$T/state-rc/pr-bodies/C-1.md" && ! grep -qF A1A1A1 "$T/state-rc/pr-bodies/C-1.md"'
 check "DS-1304 AC2 a patch writing .env commits and pushes nothing, and parks naming the path" \
   '[ "$(git -C "$T/wt/C-2" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-2 >/dev/null && [ "$(field C-2 state)" = "\"parked\"" ] && field C-2 park.question | grep -qF ".env (an env file, which a worker may not read or write)"'
 check "DS-1304 AC3 an empty patch pushes nothing and parks with the worker's final message" \
@@ -920,8 +922,8 @@ check "DS-1304 AC5 a failing pre-push check pushes nothing and parks naming the 
 check "DS-1304 the pre-push checks run without the pass's tokens (checksEnv)" '[ "$(grep "^fix/C-1 " "$T/rc-prepush-env")" = "fix/C-1 unset" ]'
 check "DS-1304 an empty new file named like a key commits and pushes nothing, and parks" \
   '[ "$(git -C "$T/wt/C-5" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-5 >/dev/null && [ "$(field C-5 state)" = "\"parked\"" ] && field C-5 park.question | grep -qF "looks like a key (ghp_)"'
-check "DS-1304 a denied path named like a key parks with no path in the question or the report" \
-  '[ "$(field C-15 state)" = "\"parked\"" ] && field C-15 park.question | grep -qF "1 withheld, as one holds what looks like a key" && ! field C-15 park.question | grep -qF A1A1A1 && echo "$out" | grep -qF "C-15: its Codex patch touches 1 withheld" && ! echo "$out" | grep -qF A1A1A1'
+check "DS-1304 a denied path named like a key is withheld from the question and the report, and the others named" \
+  '[ "$(field C-15 state)" = "\"parked\"" ] && field C-15 park.question | grep -qF "[a path withheld: its name holds what looks like a key, see the worktree] (the worktree'"'"'s .claude/ folder" && field C-15 park.question | grep -qF ".env (an env file" && echo "$out" | grep -qF "C-15: its Codex patch touches " && ! { field C-15 park.question; echo "$out"; } | grep -qF A1A1A1'
 check "DS-1304 a pre-push run killed with no exit status parks as failed, not deferred to the next pass" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-6 >/dev/null && [ "$(field C-6 state)" = "\"parked\"" ] && field C-6 park.question | grep -qF "killed with no exit status"'
 check "DS-1304 a commit the pre-push checks made after the checked one pushes nothing, and parks" \

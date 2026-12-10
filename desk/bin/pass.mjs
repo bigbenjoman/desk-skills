@@ -315,11 +315,12 @@ import {
   codedBy,
   commitMessage,
   configQuestion,
-  deniedNames,
   deniedQuestion,
+  deniedShown,
   emptyQuestion,
   fixCommitMessage,
   gitConfigDigest,
+  keysWithheld,
   movedQuestion,
   patchPaths,
   prBody as codexPrBody,
@@ -4065,8 +4066,8 @@ function publishCodexPatch(t) {
     try { check = checkPatch(wt, { envFiles, keep }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
     if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final, { withheld: secretsIn(wt, { envFiles, final }).length > 0 }), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
     if (check.kind === 'denied') {
-      const withheld = secretsIn(wt, { envFiles, added: check.denied.flatMap((d) => [d.path, d.why]).join('\n') }).length > 0;
-      return parkAgain(deniedQuestion(t.key, check.denied, { withheld }), `its Codex patch touches ${deniedNames(check.denied, { withheld })}, which a worker may not write: parked${withheld ? '' : ' naming each'}, nothing committed or pushed`);
+      const denied = deniedShown(wt, check.denied, { envFiles });
+      return parkAgain(deniedQuestion(t.key, denied), `its Codex patch touches ${denied.map((d) => d.path).join(', ')}, which a worker may not write: parked naming each, nothing committed or pushed`);
     }
     // Setup's untouched env files stay out of the commit, as out of the patch.
     const add = shOut('git', ['-C', wt, ...SAFE_GIT, 'add', '-A', '--', ...addSpecs(check.kept ?? [])]);
@@ -4174,7 +4175,7 @@ function publishCodexPatch(t) {
   }
   const r = pushDraft(t, {
     title: rec.title || null,
-    body: codexPrBody({ key: t.key, rec, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean) }),
+    body: codexPrBody({ key: t.key, rec: { ...rec, criteria: keysWithheld(wt, rec.criteria ?? [], '(a criterion withheld: it holds what looks like a key)', { envFiles }) }, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean) }),
     summary: (n) => `draft PR #${n} opened by the pass from its Codex worker's patch (${codedBy(rec)})`,
     fields: ['tracker_steps=due', 'tracker_by=codex', built],
     noHooks: true,
