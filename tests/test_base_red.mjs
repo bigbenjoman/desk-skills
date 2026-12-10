@@ -1240,7 +1240,9 @@ else process.exit(1);
 // A red summary check names the jobs under it that failed; a repair merged with the base still red is
 // followed by one more once a failed run includes its merge, up to the cap.
 {
-  const { repairAfter, failedOn, REPAIR_CAP, REPAIR_CAP_MS } = await import('../desk/bin/base-red.mjs');
+  const mod = await import('../desk/bin/base-red.mjs');
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const { repairAfter, failedOn, REPAIR_CAP, REPAIR_CAP_MS } = mod;
   test('AC4 a red check names the failed jobs of its run, its own job left out, read once and kept', () => {
     let reads = 0;
     const read = { ...reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } }), jobs: () => { reads++; return ['types', 'shard 1/6']; } };
@@ -1293,9 +1295,10 @@ else process.exit(1);
     assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: first }), contains: contains(null), merged: [first], now: NOW }).wait, 'unread');
   });
   test('AC3 two repairs merged within the day and still red on a run holding the last: no third', () => {
-    const first = { key: rec.repair_key, state: 'done', merged_at: iso(5) };
+    // Each signed for the red it repaired, the one still failing (DS-1518).
+    const first = { key: rec.repair_key, state: 'done', merged_at: iso(5), red_sig: mod.redSignature(rec) };
     const k2 = E.baseRedKey('main', first.merged_at);
-    const second = { key: k2, state: 'done', merged_at: iso(1) };
+    const second = { key: k2, state: 'done', merged_at: iso(1), red_sig: mod.redSignature(rec) };
     const r = repairAfter(rec, { row: rows({ [rec.repair_key]: first, [k2]: second }), contains: contains(true), merged: [first, second], now: NOW });
     assert.equal(REPAIR_CAP, 2);
     assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last.key], [k2, [rec.repair_key, k2], k2]);
@@ -1306,14 +1309,90 @@ else process.exit(1);
     assert.equal(r2.key, E.baseRedKey('main', second.merged_at));
   });
   test('AC3 a new spell after two repairs of the base merged within the day starts none: the cap holds across spells', () => {
-    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6) };
-    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2) };
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: mod.redSignature(rec) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: mod.redSignature(rec) };
     const c = contains(true);
     const r = repairAfter(rec, { row: rows({}), contains: c, merged: [a, b], now: NOW });
     assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last, r.after], [rec.repair_key, [a.key, b.key], null, undefined]);
     assert.deepEqual(c.calls, []);
     // Its own repair already admitted is worked on whatever the count.
     assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: { state: 'running' } }), contains: c, merged: [a, b], now: NOW }).after, null);
+  });
+  // DS-1518: the cap counts repairs of the same failure only (redSignature: check, failed jobs, failing suites).
+  test('DS-1518 AC1 AC3 two repaired failures and a third, different failing suite: a repair starts whatever the count for the check', () => {
+    const { redSignature } = mod;
+    const red = (files) => ({ ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'], files }] });
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: redSignature(red(['scratch-import.test.ts'])) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: redSignature(red(['early.test.ts'])) };
+    const now = red(['fixture-evidence.test.ts']);
+    const r = repairAfter(now, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW });
+    assert.equal(r.cap, undefined, 'a new failure on the capped check gets a repair');
+    assert.deepEqual(r, { key: rec.repair_key, after: null });
+    // Two repairs of this same failure (the same suite, in either order of jobs and files) cap it.
+    const same = { checks: [{ name: 'tests', jobs: ['shard 1/8'], files: ['fixture-evidence.test.ts'] }] };
+    const a2 = { ...a, red_sig: redSignature(same) }, b2 = { ...b, red_sig: redSignature(same) };
+    assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [a2, b2], now: NOW }).cap.map((m) => m.key), [a2.key, b2.key]);
+    // One of them the same: under the cap, so a repair starts.
+    assert.equal(repairAfter(now, { row: rows({}), contains: contains(true), merged: [a, b2], now: NOW }).cap, undefined);
+    // A row kept before rows carried a signature is of no known failure: it does not count, so two of them
+    // do not cap a new failure (the DS-1518 incident, the day after this ships).
+    const { red_sig: _a, ...legacy } = a, { red_sig: _b, ...legacy2 } = b;
+    assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [legacy, legacy2], now: NOW }), { key: rec.repair_key, after: null });
+  });
+  test('DS-1518 a check whose log or jobs were not read is matched by its name: its own repairs count, never another check\'s', () => {
+    const { redSignature, redSigField, UNREAD } = mod;
+    const tests = { checks: [{ name: 'tests', jobs: ['shard 1/8'], files: ['fixture-evidence.test.ts'] }] };
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: redSignature(tests) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: redSignature(tests) };
+    // Two repairs signed for "tests", then a red on another check with no Actions run (no files, no jobs
+    // ever read): a repair starts.
+    const other = { ...rec, checks: [{ name: 'deploy', sha: sha('b'), url: 'https://ci.example.com/build/9' }] };
+    assert.deepEqual(redSignature(other), [`deploy|${UNREAD}|${UNREAD}`]);
+    assert.deepEqual(repairAfter(other, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }), { key: rec.repair_key, after: null });
+    // "tests" red again with its log unread: the repairs of "tests" count, so the cap holds for that check.
+    const unread = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'] }] };
+    assert.deepEqual(repairAfter(unread, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }).cap.map((m) => m.key), [a.key, b.key]);
+    // A repair admitted with its log unread counts against a later, fully read red of that check, and
+    // against no other check's.
+    const p1 = { ...a, red_sig: redSignature(unread) }, p2 = { ...b, red_sig: redSignature(unread) };
+    const read = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'], files: ['other.test.ts'] }] };
+    assert.equal(repairAfter(read, { row: rows({}), contains: contains(true), merged: [p1, p2], now: NOW }).cap.length, 2);
+    assert.equal(repairAfter({ ...rec, checks: [{ name: 'Lint', sha: sha('b'), jobs: [], files: [] }] }, { row: rows({}), contains: contains(true), merged: [p1, p2], now: NOW }).cap, undefined);
+    // A different failed job on the same check is another failure, read or not.
+    assert.equal(repairAfter({ ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 2/8'] }] }, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }).cap, undefined);
+    // What the pass writes with queue.mjs set comes back as sameFailure reads it, a partial one too.
+    const stored = (r) => { const t = { key: 'k', state: 'done' }; applySet(t, [redSigField(r)]); return t.red_sig; };
+    assert.deepEqual(stored(unread), redSignature(unread));
+    assert.deepEqual(stored(other), redSignature(other));
+    assert.equal(repairAfter(read, { row: rows({}), contains: contains(true), merged: [{ ...a, red_sig: stored(unread) }, { ...b, red_sig: stored(unread) }], now: NOW }).cap.length, 2);
+    // baseState keeps an empty list for a read that found none, and none for a read that failed.
+    const r1 = { [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } };
+    const st = (files, jobs) => baseState({ required: ['tests'], branch: 'main', read: { ...reader(r1), files: () => files, jobs: () => jobs } });
+    assert.deepEqual(redSignature(st(null, [])), [`tests||${UNREAD}`]);
+    assert.deepEqual(redSignature(st([], null)), [`tests|${UNREAD}|`]);
+    assert.deepEqual(redSignature(st([], [])), ['tests||']);
+  });
+  test('DS-1518 redSignature is the same for the same failure read twice, and differs by suite, job or check', () => {
+    const { redSignature } = mod;
+    const s = (checks) => JSON.stringify(redSignature({ checks }));
+    assert.equal(s([{ name: 'tests', jobs: ['b', 'a'], files: ['y.test.ts', 'x.test.ts'], url: 'u1', sha: sha('a') }]), s([{ name: 'tests', jobs: ['a', 'b'], files: ['x.test.ts', 'y.test.ts'], url: 'u2', sha: sha('c') }]));
+    assert.notEqual(s([{ name: 'tests', files: ['x.test.ts'] }]), s([{ name: 'tests', files: ['z.test.ts'] }]));
+    assert.notEqual(s([{ name: 'tests', jobs: ['shard 1/8'] }]), s([{ name: 'tests', jobs: ['shard 2/8'] }]));
+    assert.notEqual(s([{ name: 'tests' }]), s([{ name: 'Lint' }]));
+  });
+  test('DS-1518 AC2 a red check keeps its log\'s failing-suite lines for the person, read with its files in one download', () => {
+    const { failingLines } = mod;
+    assert.deepEqual(failingLines('2026-12-10T00:35:01.1234567Z \x1b[31mFAIL\x1b[0m src/evidence.test.ts > fixture evidence is current\nPASS a.test.ts\nFAIL: not a suite\n'), ['FAIL src/evidence.test.ts > fixture evidence is current']);
+    assert.deepEqual(failingLines(null), []);
+    assert.equal(failingLines(Array.from({ length: 5 }, (_, i) => `FAIL t${i}.test.ts`).join('\n')).length, 3);
+    const calls = [];
+    const stub = (args) => { calls.push(args[1]); return { status: 0, stdout: 'FAIL src/evidence.test.ts > x\n' }; };
+    const read = ghRead('acme/widgets', { run: stub, viaGit: false });
+    const url = 'https://github.com/acme/widgets/actions/runs/7/job/3';
+    assert.deepEqual([read.files(url), read.lines(url)], [['evidence.test.ts'], ['FAIL src/evidence.test.ts > x']]);
+    assert.equal(calls.filter((c) => c.endsWith('/jobs/3/logs')).length, 1);
+    const s = baseState({ required: ['tests'], branch: 'main', read: { ...reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } }), files: () => ['evidence.test.ts'], lines: () => ['FAIL src/evidence.test.ts > x'] } });
+    assert.deepEqual(s.checks[0].lines, ['FAIL src/evidence.test.ts > x']);
   });
   test('a spell whose repair has not merged, or has none yet, is on its own key, as before', () => {
     const c = contains(true);
