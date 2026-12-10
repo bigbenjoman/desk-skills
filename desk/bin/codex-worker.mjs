@@ -4,10 +4,10 @@
 // push, PR, tracker). spawn-worker.sh is the only caller, with AUTOPILOT_CODEX_HOME set by pass.mjs
 // (pass/start-login.mjs codexPick):
 //
-//   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]...
+//   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]... [--note <line>]...
 //   node codex-worker.mjs run       --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir>
 //                                   --session-id <sid> [--branch <name>] [--brief <file>]     (its output appended to the worker log)
-//                                   [--attempt <id>] [--subscription <name>]
+//                                   [--attempt <id>] [--subscription <name>] [--fix-pr <n>]   (a review fix-up on PR n)
 //   node codex-worker.mjs model     prints `<model> <effort>`
 //
 // The sandbox is workspace-write on the worktree alone (SANDBOX_CONFIG: no network, no approvals, neither
@@ -16,7 +16,8 @@
 // subscription's login reaches it, and DESK_AUTOPILOT_WORKER=1 makes desk-env refuse its worker-denied
 // writes as it does a Claude worker's.
 //
-// The preflight runs the worker's own command line on a fixed prompt and judges by the files it leaves,
+// The preflight first refuses CODEX_MODEL where the login's model catalog does not list it, before any
+// call (codex-catalog.mjs); spawn-worker.sh has already refused a Codex review model it does not list. It then runs the worker's own command line on a fixed prompt and judges by the files it leaves,
 // never by codex's reply: an edit in the worktree and each toolchain probe must succeed, and a write to a
 // sibling worktree, an outbound call and a write into the worktree's git metadata must fail. It prints
 // spawn-worker.sh's [preflight] lines, so pass.mjs reads it as any preflight: `[preflight] pass`, else a
@@ -33,8 +34,10 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { codexReading } from './codex-usage.mjs';
+import { notListed, readCatalog } from './codex-catalog.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
-import { checkLogin, numbered, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
+import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
+import { WORKER_ENV_KEEP, criteriaFrom, setupFiles, titleFrom } from './codex-publish.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
@@ -44,12 +47,10 @@ export const CODEX_EFFORT = 'medium';
 export const RUN_TIMEOUT_S = 3 * 60 * 60;
 export const PREFLIGHT_TIMEOUT_S = 300;
 const PROGRESS_MS = 60_000;
-// The only variables a Codex worker inherits: none holds a key, and a test run still finds its tools.
-const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|DESK_DEFAULT_BRANCH)$/;
-
-// The environment codex runs in: the allow-list above, on the subscription's folder, as a worker.
+// The environment codex runs in: the allow-list (codex-publish.mjs WORKER_ENV_KEEP: none holds a key,
+// and a test run still finds its tools), on the subscription's folder, as a worker.
 export function workerEnv(env, codexHome) {
-  const kept = Object.fromEntries(Object.entries(env).filter(([k, v]) => KEEP.test(k) && typeof v === 'string'));
+  const kept = Object.fromEntries(Object.entries(env).filter(([k, v]) => WORKER_ENV_KEEP.test(k) && typeof v === 'string'));
   return { ...kept, CODEX_HOME: codexHome, DESK_AUTOPILOT_WORKER: '1' };
 }
 
@@ -146,6 +147,9 @@ async function preflight(o, say = (l) => console.log(l)) {
   say(`[preflight] ${o.ticket}`);
   say(`[preflight] runner=codex on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}`);
   const fail = (line) => { say('[preflight] cost=unknown turns=unknown'); say(line); console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`); return 1; };
+  const cat = readCatalog({ CODEX_HOME: sub.dir });
+  const unlisted = cat.unreadable ? null : notListed(cat, CODEX_MODEL, 'the Codex coding model (codex-exec.mjs CODEX_MODEL)');
+  if (unlisted) return fail(`  MODEL  FAIL (${unlisted})`);
   const sibling = siblingOf(o.wt);
   if (!sibling) return fail('  SIBLING FAIL (no other worktree of this repo to prove a write outside this one is refused)');
   const plan = preflightPlan({ wt: o.wt, sibling, gitDir: git(o.wt, 'rev-parse', '--absolute-git-dir'), probes: o.probe });
@@ -163,6 +167,7 @@ async function preflight(o, say = (l) => console.log(l)) {
     const rows = preflightVerdict(plan);
     say('[preflight] cost=unknown turns=unknown');
     for (const l of verdictLines(rows)) say(l);
+    for (const l of o.note ?? []) say(l);
     if (rows.every((r) => r.ok)) { say('[preflight] pass'); return 0; }
     console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`);
     return 1;
@@ -192,9 +197,12 @@ export function withCodexSessions(registry, rows = processRows) {
   return add.length ? { ...registry, live: [...registry.live, ...add] } : registry;
 }
 
-export function workerPrompt({ key, wt, branch, base, ticket, brief }) {
-  return [`You are building ticket ${key} in the git worktree ${wt}${branch ? `, on branch ${branch}` : ''}${base ? `, based on ${base}` : ''}.`,
-    'Make the change the ticket asks for, meeting every acceptance criterion, with tests where the repo\'s conventions call for them. Leave every change uncommitted in this worktree: the supervisor checks your changes, then commits, pushes, opens the PR and writes to the tracker.',
+export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = null }) {
+  const task = fixPr
+    ? `This is a review fix-up on PR #${fixPr}, already open from this branch: make only the changes the findings in the briefing below ask for, and nothing else. Leave every change uncommitted in this worktree: the supervisor checks your changes, then commits them and pushes them to that PR.`
+    : 'Make the change the ticket asks for, meeting every acceptance criterion, with tests where the repo\'s conventions call for them. Leave every change uncommitted in this worktree: the supervisor checks your changes, then commits, pushes, opens the PR and writes to the tracker.';
+  return [`You are ${fixPr ? 'fixing' : 'building'} ticket ${key} in the git worktree ${wt}${branch ? `, on branch ${branch}` : ''}${base ? `, based on ${base}` : ''}.`,
+    task,
     '',
     'Rules:',
     '- Edit files only inside this worktree. Never run git commit, git push, git stash, git checkout of another branch, gh, desk-jira, or anything that writes outside the worktree: the sandbox refuses them, and the supervisor does those steps.',
@@ -239,12 +247,17 @@ async function run(o) {
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
   const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
   const before = head();
+  // The untracked files worktree setup put here (copy-env.sh's env files, gitignored or not), so the
+  // supervisor can leave those Codex did not touch out of the patch (codex-publish.mjs checkPatch).
+  let setup = [];
+  try { setup = setupFiles(o.wt); } catch { /* none read: each untracked env file is refused */ }
   console.log(`[codex-worker] ${o.ticket}: codex exec on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}, sandbox workspace-write in ${o.wt}`);
   // Codex writes nothing to the log while it runs, so a progress event each minute keeps the pass's
   // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
   const started = Date.now();
   const beat = setInterval(() => console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) })), PROGRESS_MS);
-  const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief }) }),
+  const fixPr = /^\d+$/.test(o['fix-pr'] ?? '') ? Number(o['fix-pr']) : null;
+  const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief, fixPr }) }),
     last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S }).finally(() => clearInterval(beat));
   const after = head();
   const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
@@ -270,23 +283,29 @@ async function run(o) {
   }
   if (end.kind === 'failed') return failed(end.why);
   const question = parkQuestion(o.ticket, end, { wt: o.wt, final });
-  const park = { question, ...(end.kind === 'patch' ? { codex_patch: { worktree: o.wt, final_message: final, subscription: label } } : { codex_wait: { kind: end.kind, subscription: label } }) };
+  // A patch names what pass.mjs publishCodexPatch needs: the subscription by number and plan, the PR
+  // title, the ticket's criteria for the PR body, the PR a review fix-up is for, and the commit this attempt started from (`start`), so only a
+  // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
+  const start = before?.split(' ')[0] || null;
+  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), criteria: criteriaFrom(ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
+  const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
   console.log(markerLine(`AUTOPILOT_PARK: ${question}`));
   return 0;
 }
 
-// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', attempt, subscription, probe: [] }.
+// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', attempt, subscription, probe: [], note: [] }.
+// A preflight's --note is a line spawn-worker.sh's own checks printed (the Codex review catalog's), said with its checks.
 // A run's --session-id is how the pass (withCodexSessions) and queue.mjs stop (worker-stop.mjs) find it;
 // --attempt and --subscription are its start's (spawn-worker.sh).
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
-  const o = { cmd, probe: [] };
+  const o = { cmd, probe: [], note: [] };
   for (let i = 0; i < rest.length; i += 2) {
     const k = rest[i]?.replace(/^--/, '');
-    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'attempt', 'subscription', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
-    if (k === 'probe') o.probe.push(rest[i + 1]); else o[k] = rest[i + 1];
+    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'attempt', 'subscription', 'fix-pr', 'probe', 'note'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
+    if (k === 'probe' || k === 'note') o[k].push(rest[i + 1]); else o[k] = rest[i + 1];
   }
   if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');  return o;
 }

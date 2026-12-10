@@ -229,24 +229,46 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 [ "$ENV_RC" -ne 3 ] || { echo "FAIL: an env file in $WT may still hold a key — refusing to spawn $TICKET" >&2; exit 1; }
 # A repo that codes on a Codex subscription (AUTOPILOT_CODEX_HOME, that login's folder, from pass.mjs):
 # a fresh ticket's worker is codex exec in its sandbox on that login (codex-worker.mjs), and so is its
-# preflight. Work that commits and pushes (a task, a resume, a later stage) runs on Claude: pass.mjs
-# sends it there, and a stray folder is dropped here for it. Its model and effort are Codex's own.
+# preflight. So is a review fix-up on a Codex-built PR (AUTOPILOT_CODEX_FIX, that PR's number, beside
+# its AUTOPILOT_TASK): the supervisor publishes its patch to that PR. Other work that commits and pushes
+# (a task, a resume, a later stage) runs on Claude: pass.mjs sends it there, and a stray folder is
+# dropped here for it. Its model and effort are Codex's own.
 # AUTOPILOT_CODEX_SUB is that subscription's stable name, for the attempt's start record, and
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
 CODEX_SUB=""
-if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ]; then
+# A Codex review model its login's catalog does not list refuses the spawn here, before any call, on
+# either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
+# otherwise joins the checks', a skipped preflight's and the Codex coding worker's preflight's too: ok,
+# or skipped where the catalog is unreadable and the seat runs at the login's own default model.
+CAT_LINES=""
+HAVE_CODEX=""; command -v codex >/dev/null 2>&1 && HAVE_CODEX=1
+if [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(cd "$WT" && node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+  CAT_RC=0
+  CAT_LINES="$(cd "$WT" && node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
+  if [ "$CAT_RC" = 78 ]; then
+    echo "[preflight] $TICKET"
+    echo "[preflight] cost=unknown turns=unknown"
+    printf '%s\n' "$CAT_LINES"
+    echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+    exit 1
+  fi
+fi
+CODEX_FIX=""
+case "${AUTOPILOT_CODEX_FIX:-}" in ''|*[!0-9]*) ;; *) [ -z "${AUTOPILOT_TASK:-}" ] || CODEX_FIX="$AUTOPILOT_CODEX_FIX" ;; esac
+if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ] && { [ -z "${AUTOPILOT_TASK:-}" ] || [ -n "$CODEX_FIX" ]; }; then
   command -v codex >/dev/null 2>&1 || { echo "FAIL: codex CLI not on PATH, and $TICKET codes on a Codex subscription — refusing to spawn" >&2; exit 1; }
   CODEX_HOME_DIR="$AUTOPILOT_CODEX_HOME"
   CODEX_SUB="${AUTOPILOT_CODEX_SUB:-}"
   CODEX_ARGS=(--ticket "$TICKET" --wt "$WT" --codex-home "$CODEX_HOME_DIR" --state "$STATE")
   if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
     for p in "${TOOL_PROBES[@]}"; do CODEX_ARGS+=(--probe "$p"); done
+    while IFS= read -r l; do [ -n "$l" ] && CODEX_ARGS+=(--note "$l"); done <<< "$CAT_LINES"
     exec node "$BIN/codex-worker.mjs" preflight "${CODEX_ARGS[@]}" </dev/null
   fi
   read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
 fi
-unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB
+unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB AUTOPILOT_CODEX_FIX
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""
@@ -284,7 +306,6 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
   CANARY="$DESK_REPO_ROOT/.preflight-should-not-exist.tmp"
   rm -f "$CANARY" "$WT/.preflight.tmp"
   HAVE_JIRA=""; command -v desk-jira >/dev/null 2>&1 && HAVE_JIRA=1
-  HAVE_CODEX=""; command -v codex >/dev/null 2>&1 && HAVE_CODEX=1
   # The READ check's Read is what the worker reread hook records, under the session's id.
   READ_FILE="$STATE/workers/$TICKET.preflight-read.txt"
   cd "$WT"
@@ -373,6 +394,7 @@ $CHECKS_REST"
       node "$BIN/levers-trips.mjs" record-skip --state "$STATE" --ticket "$TICKET" "${SKIP_ARGS[@]}" </dev/null >/dev/null 2>&1 || true
       echo "[preflight] $TICKET"
       echo "[preflight] skipped: $SKIP_WHY"
+      [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
       echo "[preflight] pass"
       exit 0
     fi
@@ -612,6 +634,7 @@ $CHECKS" ;;
   [ -z "$HAIKU_FELL" ] || echo "[preflight] haiku-fallback: $HAIKU_FELL; the checks ran again on ${MODEL:-the session default}"
   [ -z "$PRE_HAIKU" ] || echo "[preflight] checks on haiku${ON_WORKER:-, so READ, TOOL and JIRA did not run}"
   printf '%s' "$LINES"
+  [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
   # No check answered: the CLI's own first line, which pass.mjs matches against a probe start's error to
   # tell a machine-wide start failure from this ticket's (pass/env-outage.mjs).
   grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)' <<< "$RESULT" || echo "[preflight] said: $(printf '%s\n' "$RESULT" | grep -m 1 . | cut -c1-200 || true)"
@@ -912,7 +935,7 @@ exit "$rc"'
 # A Codex coding worker: codex-worker.mjs run, detached the same way, its output appended to the log.
 if [ -n "$CODEX_HOME_DIR" ]; then
   desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --session-id "$SID" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
-    ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
+    ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} ${CODEX_FIX:+--fix-pr "$CODEX_FIX"} \
     >> "$LOG" 2>&1 < /dev/null &
   disown $! 2>/dev/null || true
   printf '[spawn] ticket=%s pid=? port=%s model=%s session=%s runner=codex%s\n' "$TICKET" "$PORT" "$MODEL" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"

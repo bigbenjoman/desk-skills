@@ -38,7 +38,7 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
-import { windowsPath } from './wsl-tools.mjs';
+import { windowsPath, deskHome, releaseDirOf } from './wsl-tools.mjs';
 import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
@@ -623,12 +623,18 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
 // migration's write) as <path>.bak-<time>, which no later write overwrites.
 export function writeWithBackup(path, text, { dated = false } = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const had = existsSync(path);
-  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
-  if (had) copyFileSync(path, bak);
+  const bak = keepBackup(path, { dated });
   writeFileSync(path, text);
-  return `wrote ${path}${had ? ` (previous copy: ${bak})` : ''}`;
+  return wroteLine(path, bak);
 }
+// The previous copy of `path` kept, as writeWithBackup keeps it. -> its path, or null with no file yet
+function keepBackup(path, { dated = false } = {}) {
+  if (!existsSync(path)) return null;
+  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
+  copyFileSync(path, bak);
+  return bak;
+}
+const wroteLine = (path, bak) => `wrote ${path}${bak ? ` (previous copy: ${bak})` : ''}`;
 
 // Exact lookup by logical id. Unset (missing row, blank, TODO) is null. The first item only: use
 // configValues for rows that hold a list (Required checks, Env files, several commands).
@@ -1474,7 +1480,7 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
-export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+export { deskHome };
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
   if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
@@ -1501,12 +1507,25 @@ export function installedDriver(here, home = deskHome()) {
     return existsSync(script) ? script : own;
   } catch { return own; }
 }
-// The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one.
-export function releaseDirOf(bin, home = deskHome()) {
-  let releases;
-  try { releases = join(realpathSync(home), 'releases'); } catch { return null; }
-  return dirname(dirname(bin)) === releases && basename(bin) === 'bin' ? dirname(bin) : null;
+// The release folder a real bin path belongs to (wsl-tools.mjs releaseDirOf).
+export { releaseDirOf };
+// A PATH folder inside a release folder's bin (<DESK_HOME>/releases/<name>/bin[/…]) named through the
+// stable <DESK_HOME>/bin, which follows the installed release; any other folder as it is.
+function stableFolder(dir, home) {
+  let real = home;
+  try { real = realpathSync(home); } catch { /* the path as given */ }
+  for (const root of new Set([home, real])) {
+    const releases = `${join(root, 'releases')}/`;
+    if (!dir.startsWith(releases)) continue;
+    const [name, bin, ...rest] = dir.slice(releases.length).split('/');
+    if (name && bin === 'bin') return join(home, 'bin', ...rest);
+  }
+  return dir;
 }
+// PATH as a supervisor or service unit keeps it: no folder named by its release folder, which a
+// reinstall renames or prunes. namesRelease: whether `path` has such a folder.
+export const stablePath = (path, home = deskHome()) => [...new Set(String(path ?? '').split(':').filter(Boolean).map((d) => stableFolder(d, home)))].join(':');
+export const namesRelease = (path, home = deskHome()) => String(path ?? '').split(':').some((d) => d && stableFolder(d, home) !== d);
 // Batch state is per repo, so autopilot can run in two repos at once without sharing a queue. A repo
 // holds its standing batch at these paths and each named batch (DESK_BATCH, an epic key) nested under
 // them in `batches/<name>/`, so a reader that takes each top-level state folder for a repo slug never
@@ -3106,6 +3125,23 @@ function setRowValue(config, section, row, value) {
   return true;
 }
 
+// `desk-env repo set`: repo setting `name` (a behaviour registry row kept in repo config) set to on or
+// off in repo `repo`'s config, the previous copy kept as config.md.bak; the row is added from the
+// template where the config has none. `repo` is a slug or a repo's name alone. -> the `wrote` line
+export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
+  let slug;
+  try { slug = repoNamed(repo, 'set', root); } catch (e) { throw new DeskConfigError(e.message.replace(/^desk-env subscription set: /, 'desk-env repo set: ')); }
+  const config = join(root, 'repos', slug, 'config.md');
+  const where = CONFIG_ROWS[name];
+  if (B.behaviourOf(name)?.where !== 'repo' || !where) {
+    throw new DeskConfigError(`desk-env repo set: "${name}" is not a repo setting (repo settings: ${B.BEHAVIOURS.filter((r) => r.where === 'repo').map((r) => r.name).join(', ')})`);
+  }
+  if (!B.ON_OFF.includes(value)) throw new DeskConfigError(`desk-env repo set: \`${name}\` is "${value}": want on or off`);
+  const bak = keepBackup(config);
+  if (!setRowValue(config, where.section, where.row, value)) addTemplateRow({ config, section: where.section, row: where.row, value });
+  return wroteLine(config, bak);
+}
+
 // ---- the repo's subscription ---------------------------------------------------------------
 // Config §3b Subscription: `default` or the email of one of this computer's Claude subscriptions.
 // logins.mjs resolves it (repoSubscription); `L` is that module, imported only when a caller needs it.
@@ -3161,11 +3197,11 @@ export function migratedSubs(L, subs, path = subscriptionsPath(), root = deskCon
   return readSubs(L, path);
 }
 // The repos pinned to login `l`: for coding, by their pin (their Subscription row before the Repos
-// table); for reviews, by the Repos table.   -> [slug]
+// table) or the Repos table, whichever tool codes; for reviews, by the Repos table.   -> [slug]
 export function pinnedRepos(L, subs, l) {
   const coding = l.tool === 'claude' ? repoSubscriptions(L, subs).filter((s) => s.source === 'row' && s.login?.dir === l.dir).map((s) => s.slug) : [];
-  const reviews = (subs.repos ?? []).filter((r) => { const t = L.pinTarget(subs, r.reviews); return t?.tool === l.tool && t.dir === l.dir; }).map((r) => r.slug);
-  return [...new Set([...coding, ...reviews])].sort();
+  const tabled = (subs.repos ?? []).filter((r) => [r.coding, r.reviews].some((p) => { const t = L.pinTarget(subs, p); return t?.tool === l.tool && t.dir === l.dir; })).map((r) => r.slug);
+  return [...new Set([...coding, ...tabled])].sort();
 }
 // A configured repo by its slug, or by its name alone (studia-web for acme__studia-web) where one has it.
 export function repoNamed(name, cmd, root = deskConfigRoot()) {
@@ -3242,7 +3278,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // or the lever freeze: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -3454,7 +3490,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

@@ -24,17 +24,17 @@ export const ACTIONS = Object.freeze([
   // A repo
   { id: 'workers', group: 'repo', key: '+ −', does: "one more or one fewer worker for the batch, on its Queue (:<repo> workers <n> sets a number)", runs: ['queue.mjs set-batch'] },
   { id: 'supervisor', group: 'repo', key: 's', does: "turn the selected repo's supervisor on or off, on Home (:<repo> supervisor on|off)", runs: ['supervisor.mjs install', 'supervisor.mjs uninstall'] },
-  { id: 'repo-subscription', group: 'repo', key: 'enter', does: 'on a repo row on Usage, choose the subscription it runs on; u undoes', runs: ['desk-env-cli.mjs subscription set'] },
+  { id: 'repo-subscription', group: 'repo', key: 'enter c r', does: 'on a repo row on Usage, choose the subscription it codes on (enter or c) or its reviewer (r); u undoes', runs: ['desk-env-cli.mjs subscription set'] },
   // This computer
   { id: 'usage', group: 'computer', key: '6', does: "open Usage, which checks this computer's logins: an old subscriptions file is migrated, and each signed-in folder is listed, unused", runs: ['desk-env-cli.mjs logins migrate', 'desk-env-cli.mjs logins pin'] },
-  { id: 'use-for', group: 'computer', key: 'c r', does: 'on Usage, make the selected subscription the coding or the reviews default; u undoes', runs: ['desk-env-cli.mjs subscription default', 'desk-env-cli.mjs logins default', 'desk-env-cli.mjs logins set'] },
+  { id: 'use-for', group: 'computer', key: 'c r', does: 'on a subscription row on Usage, make it the coding or the reviews default; u undoes', runs: ['desk-env-cli.mjs subscription default', 'desk-env-cli.mjs logins default', 'desk-env-cli.mjs logins set'] },
   { id: 'model', group: 'computer', key: 'm', does: 'on Usage, choose the model an OpenCode Go subscription codes with', runs: ['desk-env-cli.mjs subscription model'] },
   { id: 'add', group: 'computer', key: 'a', does: 'on Usage, add a Claude, Codex or OpenCode Go subscription', runs: ['desk-env-cli.mjs subscription add', 'desk-env-cli.mjs logins set', 'desk-env-cli.mjs logins pin', 'desk-env-cli.mjs logins remove'] },
   { id: 'remove', group: 'computer', key: 'x', does: "on Usage, remove the selected subscription from this computer's list, after you confirm", runs: ['desk-env-cli.mjs logins remove', 'desk-env-cli.mjs subscription remove'] },
   { id: 'sign-in', group: 'computer', key: 'y', does: 'on Usage, copy the command that signs the selected login in', runs: [] },
   { id: 'rollback', group: 'computer', key: 'desk-q rollback <commit>', does: 'in a shell, roll desk back to an earlier release (--unpin follows the channel again)', runs: ['desk-q.mjs rollback'] },
   // A setting
-  { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, turn the selected setting on for this computer (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-q.mjs whats-new'] },
+  { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, switch the selected setting on or off: on its own row for this computer, on a repo's row under it in that repo's config (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-env-cli.mjs repo set', 'desk-q.mjs whats-new'] },
   { id: 'levers', group: 'setting', key: 'v', does: 'open the Levers page, on Home, rebuilding it first when it is due', runs: [] },
   // Moving around
   { id: 'select', group: 'screen', key: '↑↓', does: 'select a row, or scroll a screen with none', runs: [] },

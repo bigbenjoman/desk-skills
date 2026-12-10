@@ -46,6 +46,7 @@ export const COMMANDS = Object.freeze({
   'cloud-env.mjs': { script: W, names: R, hosts: R, 'first-start': W, 'default-env': R, review: W, smoke: W },
   'cloud-smoke.mjs': { '': W },
   'cloud-usage-hook.mjs': { '': W },
+  'codex-catalog.mjs': { check: R, default: R },
   'codex-exec.mjs': { review: R },
   'codex-worker.mjs': { preflight: R, run: W, model: R },
   'config-gaps.mjs': { queued: R, clear: W },
@@ -69,7 +70,7 @@ export const COMMANDS = Object.freeze({
     paths: R, 'take-batch': R, identity: R, 'git-author': R, sentry: R, 'sentry api': R, 'mem avail': R, 'mem used': R, 'mem rss': R,
     'mem status': R, 'mem watch': W, heavy: R, 'test-scope': R, 'workspace-test': R, baseline: R, uuid: R, 'default-mode': R, unset: R,
     drift: R, forced: R, 'add-row': W, 'port-in-use': R, ports: R, diff: R, 'machine get': R, 'machine why': R, 'machine wslconfig': R,
-    'machine wslconfig set': W, 'machine calibrate': W, 'machine detect': R, 'machine propose': R, 'machine write': W, 'machine set': W,
+    'machine wslconfig set': W, 'machine calibrate': W, 'machine detect': R, 'machine propose': R, 'machine write': W, 'machine set': W, 'repo set': W,
     'costs detect': R, 'costs propose': R, 'costs write': W, 'costs show': R, 'logins list': R, 'logins check': R, 'logins set': W,
     'logins default': W, 'logins remove': W, 'logins pin': W, 'logins fee': W, 'logins migrate': W, subscription: R,
     'subscription list': R, 'subscription set': W, 'subscription default': W, 'subscription add': W, 'subscription remove': W,
@@ -232,6 +233,9 @@ export const COMMANDS = Object.freeze({
   'worker-settings.mjs': { worker: W, triage: W },
   'worker-stop.mjs': { exit: W },
   'worker-tools.mjs': { worker: R, triage: R, none: R },
+  // A module, not a command: it names process's argv only to read the running script (launchRefusal),
+  // and a direct run of it does nothing.
+  'wsl-tools.mjs': { '': R },
 });
 
 // The tickets that add desk-q's missing actions: on a ticket, on a repo or this computer, on a setting.

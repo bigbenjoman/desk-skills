@@ -7,6 +7,13 @@
 // Claude worker. Read from the start's own record, never from the repo's coding pin now.
 export const codexAttemptOf = (t) => (t?.login && typeof t.login === 'object' && t.login.codex ? t.login.codex : null);
 
+// The fix tries that change the PR's code as a review asked: on a PR the supervisor published from a
+// Codex patch (`codex_built`, pass.mjs publishCodexPatch), these run as a Codex worker too. A Fable
+// escalation keeps its own fixed Claude model, and a clean rebuild (fix-tries.mjs) builds and commits
+// on a branch of its own, which a Codex worker may not do and publishCodexPatch does not publish.
+export const CODEX_FIX_KINDS = Object.freeze(['review', 'feedback']);
+export const codexFixUp = (t) => !!(t?.codex_built && t.fix && !t.fix.finished && CODEX_FIX_KINDS.includes(t.fix.kind) && !['fable', 'clean'].includes(t.fix.escalate));
+
 const labelOf = (t) => codexAttemptOf(t)?.label ?? codexAttemptOf(t)?.name ?? 'its Codex subscription';
 
 // The park question for a Codex build whose process is gone with no exit record.
