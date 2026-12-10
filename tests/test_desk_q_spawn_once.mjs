@@ -208,6 +208,22 @@ t('AC1 the open screen started no process synchronously', syncStarts.map((s) => 
 t('AC5 the frame it opened on is kept for the next start in a terminal of that size', [savedFrame('home --all', 150, 40)?.includes('alpha') ?? false, savedFrame('home --all', 100, 40)], [true, null]);
 t('the screen holds nothing once it closes', holding(), false);
 
+// DS-1500: quitting from the ? screen keeps the view's own frame for the next start, never the help.
+{
+  const helpIn = new PassThrough();
+  Object.assign(helpIn, { isTTY: true, setRawMode() {} });
+  const helpOut = { buf: '', columns: 150, rows: 40, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const helpShown = () => helpOut.buf.split('\x1b[H').at(-1).replace(ANSI, '');
+  const hui = Q.interactive({ input: helpIn, output: helpOut, start: { kind: 'overview', all: true }, exit() {}, opener() {}, refreshMs: 600000, probeMs: 600000,
+    probeWith: async () => ({ ran: false }), costWith: () => ({ started: false }), holdsReads: true, frameKey: 'home --all' });
+  await until(() => !readsOut() && /alpha/.test(helpShown()));
+  helpIn.write('?');
+  t('the ? screen opened over home', await until(() => /Every action desk-q takes/.test(helpShown())), true);
+  hui.finish(0, () => {});
+  const kept = savedFrame('home --all', 150, 40) ?? '';
+  t('a start after quitting from ? opens on home, not on the help', [kept.includes('alpha'), kept.includes('Every action desk-q takes')], [true, false]);
+}
+
 // ---- the launcher's hold on the screen it entered before desk-q loaded -------------------------
 const { enterEarly, LEAVE_SCREEN } = await import('../desk/bin/desk-q-start.mjs');
 const term = () => { const i = new PassThrough(); Object.assign(i, { isTTY: true, raw: null, setRawMode(on) { this.raw = on; } }); return [i, { buf: '', write(s) { this.buf += s; } }]; };
