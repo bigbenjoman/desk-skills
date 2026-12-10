@@ -422,8 +422,11 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const runs = (c) => JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []);
   // The base's workflows: base-tests.yml's job `base tests` calls tests.yml, which main runs on its pushes;
   // security.yml's job `security` calls scan.yml, only ever called, whose job is also named `tests`.
+  // tests.yml's `shard` is a matrix job named with expressions, reported as `shard 2/4`.
+  const TESTS_JOBS = 'jobs:\n  plan:\n    runs-on: ubuntu-latest\n  shard:\n    name: shard ${{ matrix.shard }}/${{ matrix.of }}\n    strategy:\n      matrix:\n        shard: [1, 2, 3, 4]\n        of: [4]\n  tests:\n    runs-on: ubuntu-latest\n';
+  const testsYml = (on) => ({ file: '.github/workflows/tests.yml', text: `name: tests\n${on}${TESTS_JOBS}` });
   const WORKFLOWS = [
-    { file: '.github/workflows/tests.yml', text: 'name: tests\non:\n  pull_request:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n  tests:\n    runs-on: ubuntu-latest\n' },
+    testsYml('on:\n  pull_request:\n  push:\n    branches: [main]\n  workflow_call:\n'),
     { file: '.github/workflows/base-tests.yml', text: 'name: base tests\non:\n  push:\n    branches: [\'feat/**\']\njobs:\n  base:\n    name: base tests\n    uses: ./.github/workflows/tests.yml\n' },
     { file: '.github/workflows/security.yml', text: 'name: security\non: [pull_request]\njobs:\n  security:\n    uses: ./.github/workflows/scan.yml\n' },
     { file: '.github/workflows/scan.yml', text: 'name: scan\non: workflow_call\njobs:\n  tests:\n    runs-on: ubuntu-latest\n' },
@@ -436,8 +439,8 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
       [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
     };
     for (const sha of [...line, MB]) {
-      for (const job of ['tests', 'plan']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${job}&filter=latest&per_page=100`] = runs(states[sha]);
-      for (const job of ['base tests / tests', 'base tests / plan', 'security / tests']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(job)}&filter=latest&per_page=100`] = runs(null);
+      for (const job of ['tests', 'plan', 'shard 2/4']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(job)}&filter=latest&per_page=100`] = runs(states[sha]);
+      for (const job of ['base tests / tests', 'base tests / plan', 'base tests / shard 2/4', 'security / tests']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(job)}&filter=latest&per_page=100`] = runs(null);
     }
     return makeBaseReads({ gh: (args) => (args[1] in answers ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }), repo: R, branch: 'main', workflows: () => workflows }).forHead(HEAD);
   };
@@ -469,6 +472,15 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1514 AC2 nor does the merge driver update it, and a held PR updated for its base checks is not updated for it', `${staleCall({ key: 'T-1' }, HEAD, ['security / tests'], repaired, { base: 'main' })} ${JSON.stringify(staleCall(tk1514, HEAD, own.map((f) => f.name), repaired, { base: 'main' })?.checks)}`, 'null ["tests","base tests / plan","base tests / tests"]');
   const unread = reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' }, []);
   t('DS-1514 with the base\'s workflows unread, no `<caller> / <job>` check is read as the base\'s job', unread.latestOnBase('base tests / tests'), null);
+  // A called job named with expressions (a matrix leg) is read as the leg GitHub reports on the base.
+  const shards = [...failing, red('base tests / shard 2/4')];
+  const heldShard = fixCall({ key: 'T-1' }, pr(shards), up({ baseRead: redBase }));
+  t('DS-1514 AC1 a called matrix job, `base tests / shard 2/4`, is read as the base\'s `shard 2/4` and held with the rest', `${redBase.latestOnBase('base tests / shard 2/4')} ${heldShard?.call} ${heldShard?.class}`, 'fail held base red');
+  // The called workflow's `on:` as a sequence or a flow mapping runs on pushes as much as a block mapping does.
+  const swap = (on) => [testsYml(on), ...WORKFLOWS.slice(1)];
+  const shapes = ['on:\n  - push\n  - pull_request\n', 'on: {push: {branches: [main]}, workflow_call: {}}\n']
+    .map((on) => reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' }, swap(on)).latestOnBase('base tests / tests'));
+  t('DS-1514 AC1 a called workflow whose `on:` is a sequence or a flow mapping is still the base\'s', shapes.join(' '), 'fail fail');
 }
 
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.

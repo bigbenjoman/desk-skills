@@ -31,7 +31,7 @@ import {
   unlessFailed,
   unreadFailure,
 } from './read-cache.mjs';
-import { workflowCallers } from './workflow-yaml.mjs';
+import { checkIsJob, workflowCallers } from './desk-ci.mjs';
 
 // The repo's disk of base reads, in its state folder (desk-env.mjs repoStateOf), one file every reader
 // shares: the pass, the merge driver (stale-base.mjs) and needs-you. No folder: nothing kept.
@@ -70,14 +70,16 @@ const pickRuns = (j, now = Date.now()) => {
 // The job a check runs where another workflow calls the workflow it is in: GitHub names a called
 // workflow's job `<caller job> / <job>` (base-tests.yml's `base tests / tests` and `base tests / plan` are
 // tests.yml's `tests` and `plan`), and the base runs that job under its own name. Only for a caller the
-// repo's workflow files show calling a workflow with that job (`callers`, workflow-yaml.mjs
-// workflowCallers): any other check named with a ` / `, such as `security / tests` from a job that calls
-// nothing of the base's, is the PR's own, never the base's `tests`. Null for any other check.
+// repo's workflow files show calling a workflow with that job (`callers`, desk-ci.mjs workflowCallers),
+// a matrix leg or `${{ }}` name matched as checkIsJob does (`base tests / shard 2/4` is tests.yml's
+// `shard ${{ matrix.shard }}/${{ matrix.of }}`): any other check named with a ` / `, such as
+// `security / tests` from a job that calls nothing of the base's, is the PR's own, never the base's
+// `tests`. Null for any other check.
 export const calledJob = (name, callers) => {
   const s = String(name ?? ''), i = s.indexOf(' / ');
   if (i <= 0) return null;
-  const job = s.slice(i + 3);
-  return callers?.get?.(s.slice(0, i))?.has(job) ? job : null;
+  const job = s.slice(i + 3), jobs = callers?.get?.(s.slice(0, i));
+  return Array.isArray(jobs) && jobs.some((n) => checkIsJob(job, n)) ? job : null;
 };
 // A read by a job's name that, where the name reads nothing (null), reads the job it calls (calledJob,
 // over callers()).
@@ -95,7 +97,7 @@ export const memo = (cache = new Map()) => (key, read) => {
 };
 
 export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, workflows = () => [] }) {
-  // The callers of the base's own workflows (workflow-yaml.mjs workflowCallers), read once per reader.
+  // The callers of the base's own workflows (desk-ci.mjs workflowCallers), read once per reader.
   const callers = () => cached(`workflow-callers:${branch}`, () => { try { return workflowCallers(workflows()); } catch { return new Map(); } });
   const called = (read) => orCalled(read, callers);
   // A commit's latest check runs, [{ name, status, conclusion, details_url }], or null unread. With

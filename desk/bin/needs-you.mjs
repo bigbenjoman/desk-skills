@@ -196,7 +196,8 @@ import {
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
-import { localWorkflows, workflowCallers } from './workflow-yaml.mjs';
+import { localWorkflows } from './workflow-yaml.mjs';
+import { workflowCallers } from './desk-ci.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,

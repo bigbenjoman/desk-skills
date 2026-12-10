@@ -144,41 +144,6 @@ export function workflowJobs(root) {
   });
 }
 
-// Whether a parsed workflow runs on pushes (`on: push`, `on: [push, …]` or a `push:` key under `on:`):
-// one the base runs by itself, under its jobs' own names.
-const onPush = (wf) => {
-  const on = wf.on;
-  if (!on) return false;
-  if (on.value) return /(^|[\s[,])push([\s\],]|$)/.test(on.value);
-  return 'push' in mapping(on.block);
-};
-
-// Each job of a repo's workflows that calls another of them which runs on pushes, the base's own
-// (`uses: ./.github/workflows/<file>`), by the check name it reports under, with the check names of the
-// called workflow's jobs. GitHub names a called job's check `<caller> / <job>` (base-tests.yml's job
-// `base tests` calls tests.yml, which runs on pushes to main, so its checks `base tests / tests` and
-// `base tests / plan` are main's `tests` and `plan`). A call to a workflow only ever called, or to a file
-// not among them, adds nothing. workflows: [{ file, text }] (readWorkflows, localWorkflows).
-// -> Map caller -> Set of job names.
-export function workflowCallers(workflows) {
-  const files = new Map();
-  for (const w of workflows ?? []) {
-    try { files.set(String(w.file).replace(/^\.\//, ''), parseWorkflow(String(w.text ?? ''))); } catch { /* unread: calls nothing */ }
-  }
-  const out = new Map();
-  for (const wf of files.values()) {
-    for (const job of wf.jobs) {
-      const uses = unquote(job.keys.uses?.value ?? '');
-      const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
-      if (!called || !onPush(called)) continue;
-      const name = checkNameOf(job);
-      if (!out.has(name)) out.set(name, new Set());
-      for (const j of called.jobs) out.get(name).add(checkNameOf(j));
-    }
-  }
-  return out;
-}
-
 // §4 Pre-merge steps items (`<check or step>: <the step>`) named after a job of the repo's workflows
 // that runs more than one step, where a failure at any step would be put to the person as that item's.
 // Each with the job's named steps and those that fit the item (stepFits).
