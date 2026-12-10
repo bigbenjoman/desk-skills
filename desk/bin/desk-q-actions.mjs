@@ -20,6 +20,13 @@ export const ACTIONS = Object.freeze([
   { id: 'top', group: 'ticket', key: 't b', does: 'move the selected ticket to the top or the bottom of the spawn order', runs: ['queue.mjs move'] },
   { id: 'move-to', group: 'ticket', key: ':<repo> move <KEY> <n>', does: 'move a ticket to position n', runs: ['queue.mjs move'] },
   { id: 'resolve', group: 'ticket', key: 'n', does: 'answer the selected needs-you item with one of its options, or its question in your words', runs: ['needs-you.mjs record'] },
+  { id: 'requeue', group: 'ticket', key: 'r', does: 'requeue the selected ticket, on a Queue or its own screen, and show its new state', runs: ['queue.mjs requeue'] },
+  { id: 'park', group: 'ticket', key: 'p', does: 'park the selected ticket on the question you type', runs: ['queue.mjs park'] },
+  { id: 'resume', group: 'ticket', key: 'u', does: 'resume the selected ticket: a capacity hold is released, a park requeued', runs: ['queue.mjs release', 'queue.mjs requeue'] },
+  { id: 'drop', group: 'ticket', key: 'x', does: 'drop the selected ticket from its batch, after you confirm', runs: ['queue.mjs drop'] },
+  { id: 'move-batch', group: 'ticket', key: 'm', does: 'move the selected ticket to another batch of its repo, after you confirm', runs: ['queue.mjs transfer'] },
+  { id: 'set', group: 'ticket', key: 'e', does: 'set a field of the selected ticket (levers, priority or notes) and show the value read back', runs: ['queue.mjs set'] },
+  { id: 'admit', group: 'ticket', key: 'i', does: "on a repo's Queue, admit tickets by their keys (tab puts them at the front), with intake's progress as it runs", runs: ['intake.mjs admit', 'queue.mjs front'] },
   { id: 'resolve-typed', group: 'ticket', key: ':resolve <repo> <id> <option>', does: 'answer a needs-you item by its id, the option by number or name', runs: ['needs-you.mjs record'] },
   { id: 'claim', group: 'ticket', key: 'k', does: 'on a Queue, claim the selected check after merge for a session or a person, typed after : (:<repo> claim <item> <session id or person>)', runs: ['needs-you.mjs claim'] },
   // A repo
