@@ -594,6 +594,20 @@ export function parseFixChecks(items) {
   return { checks, errors };
 }
 
+// The §4 command rows whose fixes a base merge into a ticket's branch must run, and commit, before its
+// push (DS-1503 AC2): §4 Format where it names a command, and §4 Codegen where it names one and §4
+// "Checks a format or codegen run fixes" maps a check to `codegen`. `read(id)` gives a row's items (any
+// of null, `none` or a list). Where this is non-empty desk never brings the base in with gh pr
+// update-branch, which merges on GitHub with no fix run before it. -> ['format-cmd'?, 'codegen-cmd'?]
+const setItems = (v) => [].concat(v ?? []).map((x) => String(x ?? '').trim()).filter((x) => x && !/^none\b/i.test(x));
+export function mergeFixRows(read) {
+  const get = (id) => { try { return setItems(read(id)); } catch { return []; } };
+  const rows = [];
+  if (get('format-cmd').length) rows.push('format-cmd');
+  if (get('codegen-cmd').length && parseFixChecks(get('fix-checks')).checks.some((c) => c.fix === 'codegen')) rows.push('codegen-cmd');
+  return rows;
+}
+
 // §4 Live reads items: `<name>: <command>`, as parseOperatorChecks reads them, where the name is a file
 // name too, so it holds no path. A paid call carries both its £ caps after the name, as
 // `<name> [£0.10/call, £2/day]: <command>`; a bracket without both, or a name given twice in any case,
@@ -739,6 +753,9 @@ export const TYPES = Object.freeze({
 // Whether a row's reader is configValues, the list reader, which refuses `none` beside other items: a
 // list row, a cell type's, and a value row marked listRead.
 export const readsAsList = (entry) => entry.kind === 'list' || !!entry.listRead || !!TYPES[entry.type]?.cell;
+// A §3 row whose value form is its own cell parser (opencode-go's model spans), not yes/ask/no: its
+// value is every span as that parser reads them, and it is written and checked by that parser alone.
+export const ownCellPerm = (entry) => entry?.kind === 'perm' && readsAsList(entry);
 
 // A row's items checked by its entry's type: -> { value, errors: [{ item, error, fatal }] }, value null
 // unless errors is empty; never throws. A cell type parses every item together, as its reader reads
