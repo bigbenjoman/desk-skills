@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, sourceLine, sourceParts, spanWords } from '../desk/bin/promises.mjs';
+import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, sourceParts, spanWords } from '../desk/bin/promises.mjs';
 import { buildMap } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -20,6 +20,15 @@ t('AC1 every row is well formed', FLOWS.flatMap(rowErrors), []);
 t('AC1 ids are unique', FLOWS.length, new Set(FLOWS.map((f) => f.id)).size);
 t('AC1 every source is a guide page or a skill\'s file, with a quoted phrase and no line number', FLOWS.filter((f) => !/^(docs\/guide\/[\w-]+\.md|skills\/[\w-]+\/(SKILL|references\/[\w-]+)\.md)$/.test(sourceParts(f.source)?.doc ?? '')).map((f) => f.id), []);
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+// The 1-based line of a citation's doc holding its phrase, the doc read with `read(doc)` (null for none);
+// null when the citation is malformed, the doc unreadable or no single line holds the phrase.
+const sourceLine = (source, read) => {
+  const s = sourceParts(source);
+  const text = s ? read(s.doc) : null;
+  if (text == null) return null;
+  const i = String(text).split('\n').findIndex((l) => l.includes(s.phrase));
+  return i < 0 ? null : i + 1;
+};
 const readDoc = (doc) => { try { return readFileSync(join(root, doc), 'utf8'); } catch { return null; } };
 t('AC1 every source phrase is found in its doc', FLOWS.filter((f) => sourceLine(f.source, readDoc) == null).map((f) => f.id), []);
 t('AC1 a citation names its doc and phrase', sourceParts('docs/guide/autopilot.md "every 3 minutes"'), { doc: 'docs/guide/autopilot.md', phrase: 'every 3 minutes' });

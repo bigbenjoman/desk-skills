@@ -4,7 +4,7 @@
 //
 // A row's `source` names the doc that promises it and a short phrase quoted from the promising line,
 // `<doc> "<phrase>"` (the doc a path from the repo root), never a line number: an edit above the line
-// leaves the citation good, and sourceLine finds the phrase wherever the line has moved to.
+// leaves the citation good: tests/test_promises.mjs finds each phrase wherever its line has moved to.
 //
 // A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
 //   file      the newest modification time of `path` (a `*` in any part matches any name; `path` may
@@ -241,19 +241,6 @@ export function spanWords(ms) {
 export function sourceParts(source) {
   const m = /^(\S+\.md) "([^"]+)"$/.exec(String(source ?? ''));
   return m ? { doc: m[1], phrase: m[2] } : null;
-}
-
-// The 1-based line of the source's doc that holds its phrase, read with `read(doc)` (the doc's text, or
-// null for none); null when the citation is malformed, the doc unreadable or no line holds the phrase.
-// A phrase is matched within one line, as the doc wraps it, so it is cited from a single line.
-export function sourceLine(source, read) {
-  const s = sourceParts(source);
-  if (!s) return null;
-  let text = null;
-  try { text = read(s.doc); } catch { text = null; }
-  if (text == null) return null;
-  const i = String(text).split('\n').findIndex((l) => l.includes(s.phrase));
-  return i < 0 ? null : i + 1;
 }
 
 // Why a row is malformed, one string each; [] for a good one. The registry's own check.
