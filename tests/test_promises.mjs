@@ -410,4 +410,36 @@ t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].st
   t('a no-longer-owed comment says so', recoveryComment({ flow: 'x', state: 'n/a', why: 'only on darwin', at: 'T' }).includes('no longer owed on this machine as of T (only on darwin)'), true);
 }
 
+// DS-1552 AC3: one ask per finding. Two checks raising the same flow a second apart, each with its own
+// watch, update the one needs-you item rather than adding a second; a check started while another holds
+// the watch does not run.
+{
+  const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const { tryLock, unlock } = await import('../desk/bin/dir-lock.mjs');
+  const A = join(S, 'asks-1552'); mkdirSync(A, { recursive: true });
+  const T0 = Date.parse('2026-12-10T10:00:00Z'), H = 3600_000;
+  let clock = T0;
+  const drows = [{ id: 'd-flow', what: 'd-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 7_200_000, why: null }];
+  const ddeps = { flows: [row('d-flow', { kind: 'file', path: '<state>/d.json' })], rows: () => drows, addFindings: () => {},
+    ask: (text, o) => addAsk(A, text, clock, { settles: 'promise', ...o }).id, unask: () => true, filedAs: () => null, comment: async () => ({ ok: true }) };
+  const W1 = join(S, 'watch-1552-a'), W2 = join(S, 'watch-1552-b'), W3 = join(S, 'watch-1552-c');
+  for (const d of [W1, W2, W3]) mkdirSync(d, { recursive: true });
+  await watchTick(W1, ddeps, { now: clock });
+  clock = T0 + 1000;
+  await watchTick(W2, ddeps, { now: clock });
+  t('DS-1552 AC3 the same finding raised twice a second apart is one needs-you item', readAsks(A).map((a) => [a.id, a.flow]), [[1, 'd-flow']]);
+  t('DS-1552 AC3 both checks keep that one item', [readWatch(W1).open['d-flow'].ask, readWatch(W2).open['d-flow'].ask], [1, 1]);
+  t('DS-1552 AC3 the second raise updates the first: its text is the latest', readAsks(A)[0].text.includes('2026-12-10T100001000Z'), true);
+  clock = T0 + 2 * H;
+  await watchTick(W3, ddeps, { now: clock });
+  t('DS-1552 AC3 a raise past the flow\'s window is a new item', readAsks(A).map((a) => a.id), [1, 2]);
+  const W4 = join(S, 'watch-1552-d'); mkdirSync(W4, { recursive: true });
+  const held = join(W4, 'promises-watch.json.lock');
+  tryLock(held);
+  const busy = await watchTick(W4, ddeps, { now: clock });
+  unlock(held);
+  t('DS-1552 AC3 a check started while another holds the watch does not run', [busy.ran, readWatch(W4).checked_at], [false, null]);
+  t('DS-1552 AC3 once it is free the check runs', (await watchTick(W4, ddeps, { now: clock })).ran, true);
+}
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

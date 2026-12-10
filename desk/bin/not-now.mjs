@@ -388,6 +388,8 @@ export function claimOf(register, item) {
   const e = register?.ok ? register.entries.get(questionKey(claimQuestion(item))) : null;
   return e?.claim ? { ...e.claim, at: e.at } : null;
 }
+// Every claim in the register, each as claimOf gives it.
+export const claimsIn = (register) => (register?.ok ? [...register.entries.values()].filter((e) => e.claim).map((e) => ({ ...e.claim, at: e.at })) : []);
 export function clearClaim(item, dir = stateDir(), at = new Date().toISOString()) {
   const reg = readRegister(dir);
   if (!claimOf(reg, item)) return false;
