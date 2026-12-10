@@ -745,6 +745,7 @@ print(json.dumps([a("desk-checkout"), a("/desk-checkout"), a("x:desk-checkout"),
   t('DS-1505 loads_self matches the skill name and directory, never a mention', JSON.stringify(loads), JSON.stringify([
     'the Skill tool loaded desk-checkout', 'the Skill tool loaded /desk-checkout', 'the Skill tool loaded x:desk-checkout', null, null,
     'its skill body from C:\\skills\\desk-checkout\\', null, null]));
+  has('DS-1505 AC4 sources.md tells the drafter to raise a wrong cut', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), 'that cut is wrong and its later work is missing: name it under **Check before posting**');
 }
 
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
