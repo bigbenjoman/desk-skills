@@ -386,9 +386,10 @@ const COST_FIELDS = new Set(['supplier']);
 // A lever decision or undo (levers.mjs): a lever, or a pair as <a>+<b>, and a choice as the item offers it.
 const LEVER_FIELDS = new Set(['op', 'lever', 'choice']);
 const LEVER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\+[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$/;
-// A choice is a lever's value as the registry names it, which may hold a slash (opencode-go/kimi-k3.1-pro);
-// levers checks it against the registry itself. It goes to levers as one argument, never through a shell.
-const CHOICE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
+// A choice is a lever's value as the registry names it, which may hold a slash (opencode-go/kimi-k3.1-pro)
+// or a plus (narrow+small); levers checks it against the registry itself. It goes to levers as one argument,
+// never through a shell.
+const CHOICE = /^[A-Za-z0-9][A-Za-z0-9.+_/-]{0,79}$/;
 // levers exits 0 once recorded (or with nothing to undo), 2 on a refusal that wrote nothing.
 const LEVER_STATUS = { 0: 200, 2: 409 };
 // The Levers rebuild runs one at a time across the machine.

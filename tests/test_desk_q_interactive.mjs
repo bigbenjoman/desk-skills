@@ -2005,7 +2005,7 @@ t('DS-219 AC9 the bands and notes are drawn, and every text colour is 4.5:1 or m
 // ---- DS-310: a named batch beside the standing one; DS-357: home and the repo's place add them up
 const W310 = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, forewatt: null, 'yield-index': null, 'gygg-platform': null });
 const ov310a = W310.run('--plain').out;
-putBatch(W310.env, 'desk-skills', 'X-1', { batch: 'x1', base: 'feat/x', concurrency: 2, tickets: { 'X-2': { state: 'running', stage: '3/9' }, 'X-3': { state: 'parked', park: { question: 'which copy?' } } } }, { at: clockAgo(3) });
+const q310 = putBatch(W310.env, 'desk-skills', 'X-1', { batch: 'x1', base: 'feat/x', concurrency: 2, tickets: { 'X-2': { state: 'running', stage: '3/9' }, 'X-3': { state: 'parked', park: { question: 'which copy?' } } } }, { at: clockAgo(3) });
 // The standing batch's pass a minute before this run, not before the suite began.
 const slug310 = join(W310.env.HOME, '.desk-autopilot', 'acme__desk-skills');
 writeFileSync(join(slug310, 'orchestrators', 'q.json'), JSON.stringify({ queue: join(W310.env.DESK_HOME, 'repos', 'acme__desk-skills', 'queue.json'), batch: 'ds', pid: 1, at: clockAgo(1) }));

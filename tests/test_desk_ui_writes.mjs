@@ -507,6 +507,8 @@ t('DS-712 AC10 AC11 an undo runs levers undo <repo> <lever>', [u1.status, last()
 t('DS-712 a pair is decided by its key', [(await lever({ op: 'decide', lever: 'codex+effort', choice: 'off' })).status, last()?.argv], [200, ['decide', 'desk-skills', 'codex+effort', 'off']]);
 t('DS-712 a value with a slash, as the registry names it, is one argument', [(await lever({ op: 'decide', lever: 'worker-model', choice: 'opencode-go/kimi-k3.1-pro' })).status, last()?.argv],
   [200, ['decide', 'desk-skills', 'worker-model', 'opencode-go/kimi-k3.1-pro']]);
+t('a value with a plus, as the registry names it, is one argument', [(await lever({ op: 'decide', lever: 'rereview-seats', choice: 'narrow+small' })).status, last()?.argv],
+  [200, ['decide', 'desk-skills', 'rereview-seats', 'narrow+small']]);
 const leverCalls = calls().length;
 const refusals = [
   [{ op: 'undo', lever: 'codex+effort' }, 'lever'],
