@@ -1053,13 +1053,17 @@ const isFailed = (c) => FAILED.has(String(c?.conclusion ?? '').toLowerCase());
 const startedOf = (x) => Date.parse(x?.started ?? x?.startedAt ?? '');
 const completedOf = (x) => Date.parse(x?.completed ?? x?.completedAt ?? '');
 const RESULT_LINE = /^[^:]{1,80}:\s*(?:failure|failed|cancelled|timed_out|action_required|startup_failure)\.?$/i;
+const RECOVERED_LINE = /\bflaked\b|\bthen passed\b|\bpassed (?:its|on) (?:retry|re-?run)\b/i;
 export function outageSource(c, checks) {
   const start = startedOf(c);
   if (c?.runId == null || Number.isNaN(start)) return c;
   const upstream = (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
     && isFailed(x) && completedOf(x) <= start);
   upstream.sort((a, b) => completedOf(a) - completedOf(b) || a.name.localeCompare(b.name));
-  const own = [...(c.errors ?? []), ...(c.log_errors ?? [])].map((l) => String(l).trim());
+  // A line reporting something that failed and then passed its retry (tests.yml's `shard 2/6 flaked
+  // (failed, then passed its retry): …`) names no failure, so it neither names an upstream nor stops the
+  // rest from being only job results.
+  const own = [...(c.errors ?? []), ...(c.log_errors ?? [])].map((l) => String(l).trim()).filter((l) => !RECOVERED_LINE.test(l));
   const named = (x) => {
     const re = new RegExp(`(?:^|[^\\w-])${String(x.name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:[^\\w-]|$)`);
     return own.some((l) => re.test(l));

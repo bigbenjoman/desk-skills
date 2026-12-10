@@ -1719,6 +1719,10 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
     // tests.yml labels its `types` job `type check`: a line that is only a job's result still reports it.
     const typed = (n, pr, err) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'types'), log_errors: [err] }, { ...job(REC[n].tests, 'tests'), log_errors: ['type check: failure'] }] } });
     t('DS-1543 AC1 an aggregate labelling its job otherwise compares that job, so different type errors are no outage', outageChecks([typed('2457', 2457, 'error TS2322: Type string is not assignable'), typed('2487', 2487, 'error TS2304: Cannot find name foo')], { required: ['tests'], advisory: [] }).size, 0);
+    // A shard that flaked on the same run prints a flake line beside the result: it names no failure.
+    const flaky = (n, pr, err) => { const r = typed(n, pr, err); r.s.checks[1].log_errors = ['shard 2/6 flaked (failed, then passed its retry): tests/test_x.mjs', 'type check: failure']; return r; };
+    t('DS-1543 AC1 a flake line beside the result still compares the job it labels', outageSource(flaky('2457', 2457, 'error TS2322: x').s.checks[1], flaky('2457', 2457, 'error TS2322: x').s.checks).name, 'types');
+    t('DS-1543 AC1 so different type errors on a run with a flaked shard are no outage', outageChecks([flaky('2457', 2457, 'error TS2322: Type string is not assignable'), flaky('2487', 2487, 'error TS2304: Cannot find name foo')], { required: ['tests'], advisory: [] }).size, 0);
     t('DS-1543 AC1 negative: a job its lines do not name is not what a check reports, so its own outage still shows', JSON.stringify(outageChecks([deploy('2457', 2457), deploy('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')?.prs), '[2457,2487]');
     // The same plan error on both PRs is still one: a platform failing in the job the aggregate reports.
     const same = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'plan'), log_errors: ['Error: the platform is unavailable, retry later'] }, job(REC[n].tests, 'tests')] } });
