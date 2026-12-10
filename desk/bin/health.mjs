@@ -818,8 +818,8 @@ const DESKTOP_EXE = 'Docker Desktop.exe';
 const engineStartsFile = (state) => join(E.repoStateOf(state), 'engine-starts.json');
 export const engineStartsOn = (state, day) => usedOn(engineStartsFile(state), day);
 // Whether Docker Desktop.exe is in Windows' process list: true or false from tasklist.exe's CSV (a
-// row whose image name is it, or none), null where tasklist.exe is not found or fails, which starts
-// it as before. A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
+// row whose image name is it, or none), null where tasklist.exe is not found or fails, which does
+// not start it (startEngine). A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
 export async function desktopRunning(env, timeoutMs) {
   const tl = windowsTool('tasklist.exe', { env });
   if (!tl) return null;
