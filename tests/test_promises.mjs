@@ -72,7 +72,7 @@ const flows = [
   row('by-jsonl', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/passes.jsonl', 'eligible', '0']] } }),
   row('by-nested', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { last: [['<state>/supervisor.json', 'driver.pid', '!null']] } }),
   row('no-file', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/gone.json', 'driver.pid', '!null']] } }),
-  row('pr', { kind: 'pr', search: 'revert in:title' }, '7d'),
+  row('pr', { kind: 'pr', title: '^revert' }, '7d'),
   row('workflow', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>' }, '1d'),
   row('workflow-passed', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, '7d'),
   row('gh-down', { kind: 'workflow', workflow: 'gone.yml', repo: 'o/other' }, '1d'),
@@ -81,7 +81,7 @@ const ghCalls = [];
 const gh = (args) => {
   ghCalls.push(args.join(' '));
   if (args.includes('o/other')) return null;
-  if (args[0] === 'pr') return [{ createdAt: '2026-12-05T00:00:00Z' }];
+  if (args[0] === 'pr') return [{ createdAt: '2026-12-08T00:00:00Z', title: 'fix: not a revert' }, { createdAt: '2026-12-05T00:00:00Z', title: 'Revert "fix: x"' }, { createdAt: '2026-12-01T00:00:00Z', title: 'revert older' }];
   return [{ createdAt: '2026-12-07T00:00:00Z', conclusion: 'failure' }, { createdAt: '2026-12-03T00:00:00Z', conclusion: 'success' }];
 };
 const values = { 'batches-run-by': 'session', 'slot-candidates': 'on', 'maintenance-window': 'none' };
@@ -108,7 +108,9 @@ t('a batch recorded idle owes no pass', [st('idle'), by.idle.why], ['n/a', 'only
 t('a JSON-lines gate reads the last line', [st('by-jsonl'), by['by-jsonl'].why], ['n/a', 'only while passes.jsonl\'s eligible is 0']);
 t('a dotted field reads a nested value', st('by-nested'), 'ok');
 t('a gate file that is not there is unmet', st('no-file'), 'n/a');
-t('a PR search reads this repo', [st('pr'), ghCalls.some((c) => c.startsWith('pr list --repo o/r --state all --search revert in:title'))], ['ok', true]);
+t('a PR evidence lists this repo\'s newest PRs with no search, and takes the newest whose title matches',
+  [st('pr'), by.pr.last, ghCalls.filter((c) => c.startsWith('pr list'))], ['ok', '2026-12-05T00:00:00.000Z', ['pr list --repo o/r --state all --limit 100 --json createdAt,title']]);
+t('a pr evidence with no title is named', rowErrors(row('p', { kind: 'pr', search: 'x' })), ['p: pr evidence has no title']);
 t('a workflow run past its window is late, read in the home repo', [st('workflow'), by.workflow.last, ghCalls.some((c) => c.startsWith('run list --repo o/home --workflow nightly-macos.yml'))], ['late', '2026-12-07T00:00:00.000Z', true]);
 t('a workflow with a conclusion takes the newest run that ended so', [st('workflow-passed'), by['workflow-passed'].last], ['ok', '2026-12-03T00:00:00.000Z']);
 t('no home repo known is unread', check([row('w', { kind: 'workflow', workflow: 'x.yml', repo: '<home-repo>' })], { ...ctx, homeRepo: null })[0].state, 'unread');
