@@ -40,7 +40,7 @@ import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArg
 import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
 import { haveCommit } from './bench-build.mjs';
-import { loadRun } from './bench-report.mjs';
+import { loadRun, notComparable } from './bench-report.mjs';
 import { parseCodexReview, skillsDir } from './desk-env.mjs';
 import { parseAgent } from './worker-agents.mjs';
 import * as Q from './bench-quota.mjs';
@@ -405,7 +405,7 @@ export function seatsFor(repo) {
   return [{ name: CURRENT, model: 'opus', effort: null }, { name: CODEX, model: finder.model, effort: finder.effort, sandbox: 'read-only', config: [] }];
 }
 
-const stored = (file) => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return r.status === 'reviewed' ? r : null; } catch { return null; } };
+const stored = (file) => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return r.status === 'reviewed' && !notComparable(r) ? r : null; } catch { return null; } };
 
 // Runs both seats over every seeded task and writes run.json. -> printBench's shape
 export function runArm2(opts, log = () => {}) {

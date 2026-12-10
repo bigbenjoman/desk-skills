@@ -31,6 +31,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTasks } from './skill-eval.mjs';
 import { readOnlyCall } from './codex-exec.mjs';
+import { notComparable } from './bench-report.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
@@ -103,7 +104,7 @@ function loadRuns(out) {
     task: t.task,
     runs: t.runs.map((r) => {
       const result = r.dir && existsSync(join(r.dir, 'result.json')) ? readJson(join(r.dir, 'result.json'), 'a run result') : {};
-      const failed = (result.status ?? r.status) === 'failed';
+      const failed = (result.status ?? r.status) === 'failed' || notComparable(result) != null;
       const patch = !failed && r.dir && existsSync(join(r.dir, kind.file)) ? readFileSync(join(r.dir, kind.file), 'utf8') : '';
       return { arm: r.arm, model: result.model ?? null, effort: result.effort ?? null, diff: patch.trim() ? patch : null };
     }),

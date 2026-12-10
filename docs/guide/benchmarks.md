@@ -398,6 +398,14 @@ and spends none of the USD budget. Its tokens come from its own session log, kep
 `result.json`, and the run is still scored on its hidden tests. The report gives the Claude and Codex
 allowances separate rows.
 
+Every Codex bench call, arm 2's seat included, runs in a throwaway home under the desk usage dir, so
+it loads none of your skills or user-level instructions, as a Claude side loads none. That home links
+to everything in your own but `~/.agents`, `~/.claude` and `~/.codex`, and to everything in the Codex
+login's folder but its `AGENTS.md`, `AGENTS.override.md`, `skills`, `plugins`, `memories` and
+`hooks.json`, so the login and its config still work. It is removed when the run ends, and
+`result.json` records it under `isolation`. A stored Codex result with no `isolation` is not
+comparable: the report lists it as not run, it gets no blind sheet, and the next bench runs it again.
+
 `--fable` adds a fifth side, `fable`, on Claude Fable. Before you use it, confirm usage credits are
 switched off in the settings of every Claude account desk signs in with. A headless request that
 would bill them goes through without asking, so the side also checks for itself: it probes each

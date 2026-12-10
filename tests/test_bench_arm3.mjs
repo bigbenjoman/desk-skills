@@ -115,7 +115,13 @@ const configs = a.filter((x, i) => a[i - 1] === '-c');
 let stdin = 'closed';
 try { if (fs.readFileSync(0, 'utf8').length) stdin = 'data'; } catch { stdin = 'unreadable'; }
 const cd = val('--cd'), prompt = a[a.indexOf('--') + 1];
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a, configs, stdin, cwd: process.cwd() }) + '\\n');
+const ls = (...p) => { try { return fs.readdirSync(path.join(...p)); } catch { return []; } };
+const read = (...p) => { try { return fs.readFileSync(path.join(...p), 'utf8'); } catch { return null; } };
+const H = process.env.HOME, C = process.env.CODEX_HOME;
+const skills = [...ls(H, '.agents', 'skills'), ...ls(H, '.claude', 'skills'), ...ls(C, 'skills'), ...ls(C, 'plugins')];
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a, configs, stdin, cwd: process.cwd(), home: H, codexHome: C, skills,
+  instructions: [read(C, 'AGENTS.md'), read(C, 'AGENTS.override.md')].filter(Boolean), auth: read(C, 'auth.json'), config: read(C, 'config.toml'), homeFile: read(H, '.toolrc') }) + '\\n');
+if (prompt.startsWith('nofix')) { fs.writeFileSync(path.join(C, 'auth.new'), '{"refreshed":true}'); fs.renameSync(path.join(C, 'auth.new'), path.join(C, 'auth.json')); }
 if (prompt.includes('HANG')) { setInterval(() => {}, 1000); return; }
 const u = JSON.parse(fs.readFileSync(process.env.STUB_CODEX_USAGE, 'utf8'));
 u.used += 2; fs.writeFileSync(process.env.STUB_CODEX_USAGE, JSON.stringify(u));
@@ -144,6 +150,15 @@ writeFileSync(join(codexHome, 'sessions', '2026', '11', '07', 'rollout-seed.json
   JSON.stringify({ timestamp: new Date(Date.now() - 60000).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null,
     rate_limits: { primary: { used_percent: 1, window_minutes: 300, resets_at: reset }, secondary: { used_percent: 10, window_minutes: 10080, resets_at: reset }, plan_type: 'pro' } } }),
 ].join('\n') + '\n');
+// The person's own skills and instructions, and the login files a run still needs.
+for (const f of [join(home, '.agents', 'skills', 'desk-ticket', 'SKILL.md'), join(home, '.claude', 'skills', 'mine', 'SKILL.md'), join(codexHome, 'skills', 'mine', 'SKILL.md'),
+  join(codexHome, 'plugins', 'mine', 'SKILL.md'), join(codexHome, 'AGENTS.md'), join(codexHome, 'AGENTS.override.md'), join(home, '.toolrc')]) {
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, 'the person\'s own\n');
+}
+const AUTH = '{"tokens":{}}', CONFIG = 'personality = "none"\n';
+writeFileSync(join(codexHome, 'auth.json'), AUTH);
+writeFileSync(join(codexHome, 'config.toml'), CONFIG);
 
 const log = join(dir, 'calls.jsonl');
 const calls = (tool) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.tool === tool) : []);
@@ -227,6 +242,26 @@ t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored) / 3.00 (
 t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50 / 50 / 20 / 20');
 t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2 / Codex login codex-home: 2 / — / —');
 t('AC5 the Claude allowance on its own line', /^— \/ — \/ Claude login \S+: 0\.1 \/ Claude login \S+: 0\.1$/.test(row('Claude quota points per accepted task (median), per account') ?? ''), true);
+
+// DS-1558: a Codex side sees none of the person's skills, its login stays reachable, and a stored
+// result from before that is not comparable.
+t('DS-1558 AC3 a Codex side sees no skill of the person\'s', cx.map((c) => c.skills.length).join(), '0,0,0,0');
+t('DS-1558 AC1 nor their user-level instructions', cx.map((c) => c.instructions.length).join(), '0,0,0,0');
+t('DS-1558 AC3 its login file and config are reachable', cx.every((c) => [AUTH, '{"refreshed":true}'].includes(c.auth) && c.config === CONFIG), true);
+t('DS-1558 AC1 and so is the rest of the home', cx.every((c) => c.homeFile === 'the person\'s own\n'), true);
+t('DS-1558 each run has a home of its own, gone afterwards', `${new Set(cx.map((c) => c.home)).size} ${cx.some((c) => existsSync(c.home))}`, '4 false');
+t('DS-1558 a sign-in refreshed during a run is kept by the login', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"refreshed":true}');
+t('DS-1558 the person\'s own files are left alone', existsSync(join(home, '.agents', 'skills', 'desk-ticket', 'SKILL.md')) && existsSync(join(codexHome, 'skills', 'mine', 'SKILL.md')), true);
+t('DS-1558 AC2 the result records the home it ran in', cx.some((c) => c.home === fixHigh.isolation.home && c.codexHome === fixHigh.isolation.codex_home), true);
+t('DS-1558 AC2 a Claude side records none', res['fix.opus-medium'].isolation, undefined);
+const { dir: highDir, isolation, ...before } = fixHigh;
+writeFileSync(join(highDir, 'result.json'), JSON.stringify(before));
+const old = loadRun(out).tasks.find((x) => x.task === 'fix').runs.find((x) => x.arm === 'codex-high');
+t('DS-1558 AC2 a stored Codex result with no isolation is marked not comparable', `${old.status} ${/^not comparable: /.test(old.why)}`, 'not run true');
+const oldExport = spawnSync(process.execPath, [join(dirname(SCRIPT), 'bench-blind.mjs'), 'export', '--tasks', setFile, '--out', out, '--dest', join(dir, 'blind-old')], { encoding: 'utf8', env: gitEnv });
+t('DS-1558 AC2 and gets no blind sheet', `${oldExport.status} ${Object.values(JSON.parse(readFileSync(join(dir, 'blind-old', 'key.json'), 'utf8')).tasks.fix).find((x) => x.arm === 'codex-high').change}`, '0 false');
+r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3'], { DESK_USAGE_DIR: join(dir, 'usage-again') });
+t('DS-1558 AC2 and the next bench runs it alone again', `${r.status} ${calls('codex').length} ${calls('claude').length} ${!!results(out)['fix.codex-high'].isolation}`, '0 1 0 true');
 
 // AC2: a Codex side still running at the timeout is ended, and the run fails on it.
 const hung = join(dir, 'out-hang');

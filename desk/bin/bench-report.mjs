@@ -111,6 +111,11 @@ export const NOT_AVAILABLE = 'not available';
 // The results that are a score: the hidden tests finished.
 export const SCORED = new Set(['accepted', 'rejected']);
 
+// Why a stored result may not stand beside the other arms', or null: a Codex run whose result records
+// no isolated home (bench-arm3.mjs isolateHome) ran with the person's own skills loaded.
+export const notComparable = (result) => (result?.runner === 'codex' && !result.isolation
+  ? 'not comparable: this Codex run records no isolated home, so it ran with the person\'s own skills loaded' : null);
+
 // The task set's added_checks by task id; an unreadable set records none.
 export function loadAddedChecks(file) {
   try { return new Map((JSON.parse(readFileSync(file, 'utf8')).tasks ?? []).map((t) => [t.id, t.added_checks])); } catch { return new Map(); }
@@ -139,8 +144,9 @@ export function loadRun(out, added = new Map()) {
     runs: t.runs.map((r) => {
       if (!arms.includes(r.arm)) arms.push(r.arm);
       const result = r.dir && existsSync(join(r.dir, 'result.json')) ? readJson(join(r.dir, 'result.json'), 'a run result') : null;
-      const status = result?.status ?? r.status;
-      return { arm: r.arm, status, why: r.why ?? result?.why ?? null, result, checks: runChecks(added.get(t.task), status, result, r.dir) };
+      const unlike = notComparable(result);
+      const status = unlike ? 'not run' : result?.status ?? r.status;
+      return { arm: r.arm, status, why: unlike ?? r.why ?? result?.why ?? null, result, checks: runChecks(added.get(t.task), status, result, r.dir) };
     }),
   }));
   return { seed: run.seed ?? null, arms: arms.sort(), tasks, leftOut: run.left_out ?? [], armStops: run.arm_stops ?? [] };
@@ -446,7 +452,7 @@ export function renderReport({ out, run, joined, judge = null, baseline, plans =
   }
   const notRun = figures.flatMap((f) => f.notRun.map((n) => ({ ...n, arm: f.arm })));
   if (notRun.length) {
-    text.push('## Not run', '', 'These runs never started, and count in no figure:', '');
+    text.push('## Not run', '', 'These runs never started or are not comparable, and count in no figure:', '');
     for (const n of notRun) text.push(`- ${n.task} (${n.arm})${n.why ? `: ${n.why}` : ''}`);
     text.push('');
   }
