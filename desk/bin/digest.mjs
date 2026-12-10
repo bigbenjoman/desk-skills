@@ -64,6 +64,7 @@ import { readDecisions } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
   STALL_FOR,
+  andList,
   baseFailingText,
   newHoldPrs,
   stalledPrs as stalledOf,
@@ -98,7 +99,8 @@ import {
   pageState as leversPageState,
   refresh as refreshLevers,
 } from './levers-refresh.mjs';
-import { leversDir } from './levers-view.mjs';
+import { leversDir, rowLine } from './levers-view.mjs';
+import { configEntries } from './desk-changes.mjs';
 import { digestNotes } from './maintenance.mjs';
 import {
   followCheckText,
@@ -500,6 +502,38 @@ export function leverChanges({ list, since = null, now = new Date(), seen = null
   return { changes, seen: recent };
 }
 
+// Each repo whose Phase 0 levers row has pinned levers by hand with no `auto` for LEVERS_IDLE_MS, said
+// once per row value. `seen` is the last digest's record by slug, { row, since, said }: `since` is when the
+// row last changed, from its config backups (desk-changes.mjs configEntries), else when a digest first
+// read it so. A repo whose row cannot be read, or that is not pinned with no auto, is dropped from it.
+//   -> { lines: [{ slug: null, line, open: false }], seen }
+export const LEVERS_IDLE_MS = 7 * 86_400_000;
+const LEVERS_ROW = '§3b Phase 0 levers';
+export function idleLevers({ list, seen = {}, now = new Date(), configRoot = E.deskConfigRoot(), changes = configEntries }) {
+  const lines = [];
+  const out = {};
+  const configs = new Map(E.configuredRepos(configRoot).map((c) => [c.slug, c]));
+  const names = E.shownNames([...configs.keys()]);
+  const nameOf = new Map([...configs.keys()].map((s, i) => [s, names[i]]));
+  for (const slug of [...new Set(list.map((r) => r.slug))]) {
+    const c = configs.get(slug);
+    if (!c) continue;
+    let row;
+    try { row = E.leverRow(E.repoConfigValues(slug, 'levers', configRoot)); } catch { continue; }
+    if (row.auto || !row.on.length) continue;
+    const key = row.on.join(' ');
+    const was = seen[slug]?.row === key ? seen[slug] : null;
+    const changed = changes({ path: c.config }).filter((e) => e.row === LEVERS_ROW).map((e) => e.at).sort().at(-1);
+    const since = was?.since ?? changed ?? now.toISOString();
+    const due = !was?.said && now.getTime() - Date.parse(since) >= LEVERS_IDLE_MS;
+    out[slug] = { row: key, since, said: !!was?.said || due };
+    if (due) {
+      lines.push({ slug: null, open: false, line: `${nameOf.get(slug) ?? slug} has had ${andList(row.on)} on by hand with no lever trial since ${since.slice(0, 10)}: trials start once its Phase 0 levers row (config §3b) names auto, at ${rowLine(c.config)}` });
+    }
+  }
+  return { lines, seen: out };
+}
+
 // Brings the Levers page the digest links up to date (levers-refresh.mjs), keeping the last good page
 // when a build fails. -> null, or why it could not be: this refresh's failure, else one a recent
 // refresh recorded (a refresh skips a failed build while its inputs are unchanged), else no page.
@@ -790,6 +824,8 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       const why = buildLeversPage();
       if (why) levers.push({ slug: null, line: `the Levers page could not be rebuilt, so it may be out of date: ${why}`, open: false });
     }
+    const idle = idleLevers({ list, seen: last?.levers_idle ?? {}, now });
+    levers.push(...idle.lines);
     const page = join(dir, `${name}.md`);
     let spend;
     try { spend = spendLines(readLedger()); } catch (e) { spend = [`the spend ledger could not be read: ${e.message}`]; }
@@ -814,7 +850,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const push = nd || nm || nw || nl || nwait || nmv || fresh.some((k) => !pushed.has(k))
       ? { key: `digest:${slot.id}`, text: `Check-in ${slot.id.slice(11)}: ${nq} question(s)${asks.length ? `, ${asks.length} promotion question(s)` : ''}, ${nd} decision(s)${nc ? `, ${nc} check(s)` : ''}${nl ? `, ${nl} lever change(s)` : ''}${nm ? `, ${nm} maintenance note(s)` : ''}${nw ? `, ${nw} warning(s)` : ''}${nwait ? `, ${nwait} wait(s) holding tickets` : ''}${nmv ? `, ${nmv} placed ticket(s) moved` : ''} across ${repoCount} repo(s). ${page}` }
       : null;
-    writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, stop_week: stopWeek, by: self, push }, null, 2)}\n`);
+    writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, levers_idle: idle.seen, stop_week: stopWeek, by: self, push }, null, 2)}\n`);
     const ledger = presentAsks({ list, groups, fresh, pushed, page, push, now });
     return { status: 'sent', slot: slot.id, page, questions: nq, promotions: asks.length, decisions: nd, push, ledger };
   } finally { lock.release(); }

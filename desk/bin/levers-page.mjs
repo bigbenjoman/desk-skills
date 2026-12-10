@@ -319,7 +319,7 @@ function verdictCard(s) {
     body = `${l.error?.line ? `Line ${esc(l.error.line)} of ` : ''}<span class="mono">${esc(basename(l.error?.file))}</span> can’t be read. Each page says what it left out.`;
   } else if (v.state === 'today') {
     head = 'Not started yet.';
-    body = `${s.status?.baseline ? 'desk has recorded what a ticket costs with no levers on.' : 'desk has no record yet of what a ticket costs with no levers on.'} ${s.status?.on_auto ? 'Testing starts with the next tickets desk admits.' : 'Testing starts once a repo is set to auto.'}`;
+    body = `${s.status?.baseline ? 'desk has recorded what a ticket costs with no levers on.' : 'desk has no record yet of what a ticket costs with no levers on.'} Testing starts with the next tickets desk admits.`;
   } else {
     const parts = [];
     if (l.cheaper_pct != null && Math.round(Math.abs(l.cheaper_pct)) >= 1) parts.push(`cost ${Math.round(Math.abs(l.cheaper_pct))}% ${l.cheaper_pct >= 0 ? 'less' : 'more'}`);
@@ -349,23 +349,44 @@ function verdictCard(s) {
     ];
     body = `${esc(leadText)}${counts.length ? ` ${esc(sentence(cap(andList(counts))))}` : ''}`.trim();
   }
-  // One line per lever waiting on Ben, with the command that decides it; "Nothing needs you" once.
-  const asks = waiting.length
+  const problemLink = v.problem?.kind === 'metric' ? `<a class="btn out sm" href="trends.html">See ${esc(MET[v.problem.metric]?.short ?? 'it')} by day</a>` : '';
+  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asksList(waiting)}${problemLink ? `<div class="acts">${problemLink}</div>` : ''}</section>`;
+}
+
+// One line per lever waiting on Ben, with the command that decides it; "Nothing needs you" once.
+function asksList(waiting) {
+  return waiting.length
     ? `<ul class="asks">${waiting.map((a) => {
       const page = a.lever ?? a.levers?.[0];
       const cmds = a.choices?.length ? a.choices.map((c) => `<code class="mono">${esc(c.command)}</code>`).join(' or ') : `<code class="mono">${esc(a.command)}</code>`;
       return `<li><span class="g s-needs">◆</span><span>${esc(askHead(a))} Run ${cmds} to decide.${page ? ` <a class="lnk" href="${leverFile(page)}#${decideId({ lever: page, repo: a.repo })}">See ${esc(a.lever ?? andList(a.levers))}</a>` : ''}</span></li>`;
     }).join('')}</ul>`
     : '<p class="note">Nothing needs you.</p>';
-  const problemLink = v.problem?.kind === 'metric' ? `<a class="btn out sm" href="trends.html">See ${esc(MET[v.problem.metric]?.short ?? 'it')} by day</a>` : '';
-  return `<section class="verdict" aria-labelledby="vh">${badges.length ? `<div class="top">${badges.join('')}</div>` : ''}<h2 id="vh">${esc(head)}</h2>${body ? `<p>${body}</p>` : ''}${asks}${problemLink ? `<div class="acts">${problemLink}</div>` : ''}</section>`;
 }
 
-// The empty Overview: no repo is enrolled in levers, so nothing is tested anywhere.
-function emptyCard(repos) {
+// The Overview while no repo is on auto: no trial has started anywhere, so it leads with the one setting
+// that starts them and where each repo's row is.
+const rowWords = (r) => (r.row === 'pinned' ? `its row names ${andList(r.pinned)}, so ${r.pinned.length === 1 ? 'that lever is' : 'those are'} on for every ticket`
+  : r.row === 'none' ? 'its row reads none' : r.row === 'missing' ? 'it has no Phase 0 levers row' : 'its row can’t be read');
+function startCard(s, repos) {
   const names = andList(repos.map((r) => r.name));
-  const none = repos.every((r) => r.row === 'none');
-  return `<section class="verdict" aria-labelledby="vh"><h2 id="vh">desk isn’t testing anything in ${esc(names)}.</h2><p>${none ? `Levers are set to none for ${esc(names)}` : `Levers aren’t turned on for ${esc(names)}`}, so every ticket there runs the way it did before levers. Turn levers on and desk starts testing them on half of new tickets.</p></section>`;
+  const each = repos.map((r) => `<li><span>${esc(r.name)}: ${esc(rowWords(r))}. Add auto in <span class="mono">${esc(r.row_at ?? r.config)}</span></span></li>`).join('');
+  return `<section class="verdict" aria-labelledby="vh"><h2 id="vh">No lever trial has started in ${esc(names)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto.</h2>`
+    + `<p>With auto, desk tests the levers the row doesn’t name on half of new tickets, and any it names stay on for every ticket.</p><ul class="asks">${each}</ul>${asksList(leverItems(s.waiting?.items))}</section>`;
+}
+
+const INFO_ICON = '<svg class="ic muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg>';
+// What the figures read with no trial running: every merged ticket desk has, any lever pinned by hand
+// on for all of them, and the cloud tickets each figure could not count.
+function measuredNote(m) {
+  if (!m) return '';
+  const by = new Map();
+  for (const p of m.pinned ?? []) by.set(p.lever, [...(by.get(p.lever) ?? []), p.repo]);
+  const pinned = [...by].map(([lever, repos]) => `${lever} on by hand in ${andList(repos)}`);
+  const words = [`Not a trial: these figures are every ticket merged in the last ${m.days} days${pinned.length ? `, with ${andList(pinned)}` : ''}.`,
+    ...(m.cloud_counted ? [`${plural(m.cloud_counted, 'cloud ticket')} ${m.cloud_counted === 1 ? 'counts' : 'count'} in every figure but cost: a cloud session reports no cost.`] : []),
+    ...(m.cloud_unknown ? [`${plural(m.cloud_unknown, 'cloud ticket')} ${m.cloud_unknown === 1 ? 'is' : 'are'} left out of every figure: ${m.cloud_unknown === 1 ? 'its' : 'their'} usage is unknown.`] : [])];
+  return `<div class="inote">${INFO_ICON}<span>${esc(words.join(' '))}</span></div>`;
 }
 
 function tileHtml(key, metric) {
@@ -419,7 +440,7 @@ const howDesk = () => {
 function overviewBody(s, changes, view, nowMs) {
   const tz = s.tz;
   const repos = view.repos ?? [];
-  if (repos.length && repos.every((r) => r.row === 'missing' || r.row === 'none')) return `${emptyCard(repos)}${howDesk()}`;
+  const card = repos.length && !repos.some((r) => r.row === 'auto') && s.verdict.state !== 'broken' ? startCard(s, repos) : verdictCard(s);
   const tiles = `<div class="tiles">${TILES.map((k) => tileHtml(k, s.tiles?.[k])).join('')}</div>`;
   let chart = '';
   if (s.chart) {
@@ -430,7 +451,7 @@ function overviewBody(s, changes, view, nowMs) {
     }).join('');
     chart = `<section class="card chart" aria-labelledby="ch1"><div class="ch"><h3 id="ch1">Cost per ticket</h3><span class="sub">${esc(by)}</span><span class="end"></span>${rangeControl(false)}<a class="lnk" href="trends.html">All trends</a></div>${views}</section>`;
   }
-  return `${notes(s.status, s.trends, s.change_log)}${verdictCard(s)}${tiles}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
+  return `${notes(s.status, s.trends, s.change_log)}${card}${measuredNote(s.trends?.measured)}${tiles}${chart}${lastChanges(changes, tz, nowMs)}${howDesk()}`;
 }
 
 // ---- the levers table -----------------------------------------------------------------------------------
@@ -541,7 +562,7 @@ function enrolNote(notEnrolled, repos) {
   const out = andList(notEnrolled.map((n) => n.repo));
   const lead = inNames.length === 1 ? `Only ${inNames[0]} is enrolled. ` : inNames.length ? `${andList(inNames)} are enrolled. ` : '';
   const tail = inNames.length ? `, so every number here comes from ${andList(inNames)} tickets.` : '.';
-  return `<div class="inote"><svg class="ic muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4M12 8h.01"></path></svg><span>${esc(lead)}${esc(out)} ${notEnrolled.length === 1 ? 'has' : 'have'} levers set to none or not set${esc(tail)}</span></div>`;
+  return `<div class="inote">${INFO_ICON}<span>${esc(lead)}${esc(out)} ${notEnrolled.length === 1 ? 'has' : 'have'} levers set to none or not set${esc(tail)}</span></div>`;
 }
 
 function leversBody(s, view) {
