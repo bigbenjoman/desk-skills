@@ -359,7 +359,7 @@ K0=base-red-main-20261201000000; AT0=$(isoago 3600); K1=$(keyat "$AT0")
 # The earlier spell's repair above merged more than a day ago here, so the cap counts only these.
 q set base-red-main merged_at="$(isoago 90000)"
 q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}"
-redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null | .checks[0].files = ["evidence.test.ts"] | .checks[0].lines = ["FAIL src/evidence.test.ts > fixture evidence is current"]' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 api "repos/acme/widgets/compare/$M0...$MB5" behind
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
@@ -376,6 +376,13 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.
 out2=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-1223 AC3 two repairs merged within the day and main still red: no third is admitted, and needs-you holds one item naming the failing check and both repairs" \
   '[ "$(field "$(keyat "$AT1")" state)" = null ] && [ "$(jq --arg a "$K0 (PR #950), $K1 (PR #951)" "[.asks[] | select(.text | contains(\$a) and contains(\"still red on \\\"Lint\\\"\"))] | length" "$T/state-fb/asks.json")" = 1 ] && [ "$(field "$K1" cap_asked)" != null ] && printf "%s\n" "$out2" | sed -n "/^WAITING ON YOU:/,\$p" | grep -qF "main: RED BASE REPAIR — 2 repairs of main merged within 24 hours ($K0 (PR #950), $K1 (PR #951))"'
+# DS-1518: the repair admitted keeps the failure it repairs, and the ask says what is blocked, the failing
+# suite and line, both repairs' PRs, what to do and what desk does meanwhile.
+ask=$(jq -r '[.asks[] | select(.text | contains("still red on"))][0].text' "$T/state-fb/asks.json")
+check "DS-1518 AC1 the repair the pass admitted keeps its failure's signature" \
+  '[ "$(field "$K1" red_sig | jq -c .)" = "[\"Lint||evidence.test.ts\"]" ]'
+check "DS-1518 AC2 the cap's needs-you item names what is blocked, the failing suite and line, both repairs' PRs, a recommendation and what desk does meanwhile" \
+  'has(){ printf "%s\n" "$ask" | grep -qF "$1"; }; has "blocked: every merge into main" && has "suite \"evidence.test.ts\", at \"FAIL src/evidence.test.ts > fixture evidence is current\"" && has "Recommended: read why PR #950 and PR #951 did not hold" && has "Meanwhile desk holds every PR into main, starts a repair for any different failure, and takes this item off once main reads green"'
 # Dropped and archived rows are still read for the cap, so their merges are moved past the day for the
 # cases below. The pass has archived both by now (done, PR merged), where `q set` refuses them, so the
 # archive is re-dated in place too.
