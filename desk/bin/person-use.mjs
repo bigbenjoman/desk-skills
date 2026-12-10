@@ -1,6 +1,7 @@
 // The person is using this computer: while the keyboard or mouse has had input within person-idle-min
-// minutes, the pass drops the local cap to a floor (for local-only tickets) and sends cloud-able tickets
-// only to the cloud. Running workers are never stopped. Input idle for longer turns the mode off at
+// minutes, the pass lowers the local cap by the workers the person's measured use leaves no room for,
+// never under a floor (for local-only tickets; useCap), and sends cloud-able tickets only to the cloud.
+// Running workers are never stopped. Input idle for longer turns the mode off at
 // once. Only where no idle time can be read does the fallback decide: processes that are not desk's
 // holding more memory or CPU than the machine profile says this computer holds with nobody at it, the
 // cap coming back once that has stayed under the threshold for a set time.
@@ -19,11 +20,13 @@
 //                        (`desk-env machine calibrate` measures both baseline rows instead)
 //   person-use-gb        GB over the baseline that is use  10% of memory-gb, at least 2
 //   person-use-cpu       cores over the baseline that is use  25% of cpu-cores, at least 1
-//   person-use-floor     the local cap while in use        1
+//   person-use-floor     the least local cap while in use  half autopilot-concurrency's cap, at least 1
 //   person-use-calm-min  minutes under it before the cap returns  10
 //   person-use-max-h     hours on before the cap returns anyway   2
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { concurrencyLimits } from './desk-env.mjs';
+import { RULES } from './machine.mjs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
 import { quantile } from './quantile.mjs';
 import { windowsPath } from './wsl-tools.mjs';
@@ -43,13 +46,14 @@ export function personUseRows(get) {
   const problems = [...modeProblems];
   const memGb = num(get('memory-gb'));
   const cores = num(get('cpu-cores'));
+  const workerCap = get('autopilot-concurrency') ? concurrencyLimits(get('autopilot-concurrency')).cap : NaN;
   const defaults = {
     'person-idle-min': 5,
     'person-baseline-gb': Number.isFinite(memGb) ? round1(memGb * 0.15) : 2,
     'person-baseline-cpu': Number.isFinite(cores) ? Math.max(0.5, round1(cores * 0.05)) : 0.5,
     'person-use-gb': Number.isFinite(memGb) ? Math.max(2, round1(memGb * 0.1)) : 2,
     'person-use-cpu': Number.isFinite(cores) ? Math.max(1, round1(cores * 0.25)) : 1,
-    'person-use-floor': 1,
+    'person-use-floor': Number.isFinite(workerCap) ? Math.max(1, Math.floor(workerCap / 2)) : 1,
     'person-use-calm-min': 10,
     'person-use-max-h': 2,
   };
@@ -234,6 +238,33 @@ function readMode(prev, held, rows, now, idleS) {
   if (Date.parse(now) - Date.parse(calm) >= rows.calmMin * 60_000) return { on: false, since: null, calm_since: null, ...base, why: `${FALLBACK}: under the threshold for ${rows.calmMin} min` };
   return { on: true, since: prev.since, calm_since: calm, ...base, why: `${FALLBACK}: under the threshold since ${calm}; the cap returns after ${rows.calmMin} min of that` };
 }
+
+// The local cap while the mode holds it: the workers this computer still fits beside the person's use
+// (`fit`), never under person-use-floor. Each worker counts RULES.workerHeavyGB against the memory
+// ceiling, memory-gb less person-baseline-gb, beside the GB `held` over the baseline; and the worker
+// cap `workerCap` shares the cores over person-baseline-cpu, less the cores `held` keeps busy over it.
+// A part whose row is unset decides nothing; with neither, or no reading, `fit` is null and the floor
+// alone holds. -> { fit, cap, why } (`why` the figures, or null with no fit)
+export function useCap(rows, { workerCap, memGb, cores, held }) {
+  const parts = [];
+  if (held && Number.isInteger(workerCap) && workerCap > 0) {
+    const overGb = Math.max(0, held.gb - rows.baselineGb);
+    const overCpu = Math.max(0, held.cpu - rows.baselineCpu);
+    if (Number.isFinite(memGb)) {
+      const n = Math.floor((memGb - rows.baselineGb - overGb) / RULES.workerHeavyGB);
+      parts.push({ n, why: `${round1(overGb)} GB of use and ${RULES.workerHeavyGB} GB a worker under the ${round1(memGb - rows.baselineGb)} GB ceiling` });
+    }
+    const spare = Number.isFinite(cores) ? cores - rows.baselineCpu : NaN;
+    if (spare > 0) parts.push({ n: Math.floor(workerCap * (spare - overCpu) / spare), why: `${round1(overCpu)} of ${round1(spare)} cores in use` });
+  }
+  if (!parts.length) return { fit: null, cap: rows.floor, why: null };
+  const fit = Math.max(0, Math.min(workerCap, ...parts.map((p) => p.n)));
+  return { fit, cap: Math.max(rows.floor, fit), why: `this computer fits ${fit} of its ${workerCap} worker(s) beside your use (${parts.map((p) => p.why).join(', ')}), never under person-use-floor ${rows.floor}` };
+}
+
+// The cap desk-q shows for a stored mode `m`: what the pass applies now, so a person-use-floor set since
+// the pass wrote `m` shows at once. `get` as personUseRows takes it.
+export const storedCap = (m, get) => Math.max(personUseRows(get).floor, Number.isInteger(m?.fit) ? m.fit : 0);
 
 // The line desk-q and the pass show while the mode is on: "cloud first" only where `cloud` says
 // cloud-able tickets are waiting, as with none the mode sends nothing to the cloud.

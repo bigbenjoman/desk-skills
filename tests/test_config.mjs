@@ -1033,6 +1033,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'slot-candidates|3b|Propose candidates for a free slot', // #1394
     'admit-candidates|3b|Admit candidates for a free slot', // #1710
     'checkout-worklogs|3b|Check-out work logs', // #1646
+    'checkout-section-share|3b|Check-out section share (%)', // DS-1511
     'light-lock-slots|3b|Light lock slots',
     'test-signin-permissions|4|Test sign-in permissions', // DS-1026
     'cloud-sessions|3b|Cloud sessions at once', // #1564
@@ -1066,6 +1067,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
+    'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
     'ask-gate|3b|Ask gate', // DS-1101
@@ -1106,11 +1108,13 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
+    'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
-    'pr-close-superseded', 'opencode-go']; // DS-1452
+    'pr-close-superseded', 'opencode-go', // DS-1452
+    'ask-peer-sessions']; // DS-1510
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));

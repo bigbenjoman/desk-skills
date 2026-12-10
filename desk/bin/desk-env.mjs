@@ -400,12 +400,21 @@ const expandSlug = (v, parsed) => {
 // is a hard limit across every repo, so a repo row may set it lower, never higher (machineLimited).
 export const machineProfilePath = () => expandHome(process.env.DESK_MACHINE ?? join(deskConfigRoot(), 'machine.md'));
 let machineCache;
+let machineStamp;
+// The profile file as `<path> <mtime> <size>`, or `<path> -` where it is missing.
+const profileStampNow = () => {
+  const path = machineProfilePath();
+  try { const st = statSync(path); return `${path} ${st.mtimeMs} ${st.size}`; } catch { return `${path} -`; }
+};
 export function machineProfile() {
-  if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
+  if (machineCache === undefined) { machineStamp = profileStampNow(); machineCache = M.readProfile(machineProfilePath()); }
   return machineCache;
 }
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
+// The same, only where the file (or DESK_MACHINE) changed since it was read, so a long-running reader
+// sees a row set since without throwing away a profile nothing has changed.
+export const rereadChangedMachineProfile = () => { if (machineCache !== undefined && profileStampNow() !== machineStamp) machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
 // A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
 // behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
@@ -1200,18 +1209,20 @@ export function finderModel(env = process.env) {
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
 // `row`; `row` is the row as written, null when unset.
-//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, unknown, invalid }
+//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], unknown, invalid }
 export function leverStates(env = process.env) {
   const pin = env.DESK_LEVERS != null;
   const items = pin ? [env.DESK_LEVERS] : leverItems();
   const r = leverRow(items);
-  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), unknown: r.unknown, invalid: r.invalid };
+  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: pin || r.invalid ? [] : r.trial, unknown: r.unknown, invalid: r.invalid };
 }
 // Each lever's state from a parsed levers row (`leverRow`): `auto: false` reads a pin, where `auto`
 // never applies. `rowStates` is the same for any repo's row items, as the evaluation reads them.
 const statesOfRow = (r, { auto = true } = {}) =>
   Object.fromEntries(LEVERS.map((n) => [n, r.on.includes(n) ? 'pinned' : auto && r.auto && !r.invalid ? 'auto' : 'off']));
 export const rowStates = (items) => statesOfRow(leverRow(items));
+// The quality-risk levers a repo's row enrols in its trials (`trial:<lever>` beside `auto`), as levers-auto.mjs reads them.
+export const rowTrial = (items) => { const r = leverRow(items); return r.invalid ? [] : r.trial; };
 // A slug's name without its owner: the part after the first `__`, or the slug with none.
 export const shortName = (slug) => slug.split('__').slice(1).join('__') || slug;
 // A configured repo's directories from its own config: §2 Repo root, and §2 Worktrees directory, else
@@ -3428,7 +3439,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

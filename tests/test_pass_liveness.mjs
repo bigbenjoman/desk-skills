@@ -8,8 +8,10 @@ import {
 import {
   exitCodeOf,
   handedOff,
+  pageFinding,
   recordDone,
 } from '../desk/bin/pass/liveness.mjs';
+import { addFindings } from '../desk/bin/findings-log.mjs';
 import { RESUME_OR_ZERO } from '../desk/bin/pass/shared.mjs';
 import { scratch } from './scratch.mjs';
 import {
@@ -115,6 +117,25 @@ const H = 'tokens in=10 out=20 notional=$1.25';
   t('exit code: its own session\'s', exitCodeOf(ctx, 'K-1', 'sid-1'), 3);
   t('exit code: none for another session', exitCodeOf(ctx, 'K-1', 'sid-2'), null);
   t('exit code: none where nothing was recorded', exitCodeOf(ctx, 'K-2', 'sid-1'), null);
+}
+
+// DS-1491 AC4: the upload queue paused on GitHub's page is logged as a serious desk finding naming the
+// change, once for each page record, so a fix is queued.
+{
+  const state = stateDir();
+  const deskFindings = [];
+  const ctx = { state, deskFindings };
+  const page = { at: '2026-12-09T17:45:00.000Z', why: "GitHub's PR page changed: the comment composer could not be focused by a click or directly", repo: 'acme/widgets', pr: 7, install: '/r/1' };
+  pageFinding(ctx, page);
+  pageFinding(ctx, page);
+  const f = deskFindings[0];
+  t('DS-1491 AC4: one finding, serious, naming the page change', j([deskFindings.length, f?.label, f?.what.includes(page.why), f?.evidence.includes('desk/bin/pr-composer.mjs')]), j([1, 'serious', true, true]));
+  addFindings(deskFindings, state);
+  const next = { state, deskFindings: [] };
+  pageFinding(next, page);
+  t('DS-1491 AC4: not logged again by a later pass', next.deskFindings.length, 0);
+  pageFinding(next, { ...page, install: '/r/2', at: '2026-12-10T09:00:00.000Z' });
+  t('DS-1491 AC4: a page change a later release finds is its own finding', next.deskFindings.length, 1);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

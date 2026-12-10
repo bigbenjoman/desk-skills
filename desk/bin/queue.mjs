@@ -30,14 +30,15 @@ import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './di
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings, instructionFix } from './fix-tries.mjs';
+import { fixClass } from './failure-class.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
-import { blockersOf } from './queue-states.mjs';
+import { blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { addAsk } from './asks.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
@@ -523,7 +524,7 @@ function openPrRefusal(t, key, pr) {
     ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
     : gaps ? null : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`].filter(Boolean).join('. ');
   return `${key} is done on PR #${pr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
-    + `${instead}. Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
+    + `${instead}. To send PR #${pr} back for a fix try on what you found: queue.mjs handback ${key} "<what to fix>". Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }
 
 function requeue(q, key, { handedBack = false, fresh = false } = {}) {
@@ -696,6 +697,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
 // requeue are skipped: the person's step was the one a worker could not take.
 function handback(q, key, note) {
   const t = ticket(q, key);
+  // A done ticket on an open PR is sent back for a fix try on that PR, with the note as its reason.
+  if (doneOnOpenPr(t) != null) return handbackPr(q, key, t, doneOnOpenPr(t), note);
   if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t)) throw new Error(`${key} is not parked on a step of its own (state ${t.state}), so there is nothing to hand back`);
   if (!needsSession(t)) throw new Error(`${key}'s park is not one only a session takes (${t.park?.question ?? '?'}): requeue it instead`);
   // A worker parked mid-build on a step no worker is allowed: a session starting at self-review would
@@ -752,6 +755,22 @@ function handback(q, key, note) {
   const path = writeHandback(stateDir(), { key, lane: was.lane, note, at });
   saveAnswer(stateDir(), key, `The person did the step this ticket parked for an interactive session on, and handed it back: ${note}`, at);
   return `${key} handed back to a worker that starts at Stage 4b (self-review), with the note in ${path} and its briefing${laneMoved}${repointed}; ${msg.replace(/; it starts again at Stage 4b, where its last session was handed off/, '')}`;
+}
+
+// handback on a done ticket whose PR is still open (doneOnOpenPr): a fix try on that PR, not a restart,
+// as needs-you's resume sends one (fix-tries.mjs instructionFix, from 'handback'): the note is its reason,
+// quoted in the worker's briefing, the merge driver holds the PR until it is done (merge-driver.sh
+// instruction_held), and its worker reviews the new head again. The fix is set first, so the requeue reads
+// it as a try being sent; a refused requeue takes it back.
+function handbackPr(q, key, t, pr, note) {
+  const s = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status : null;
+  const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback' });
+  const { class: cls, class_rule } = fixClass(fix, t);
+  const was = t.fix;
+  t.fix = { ...fix, ...(cls ? { class: cls, class_rule } : {}), at: new Date().toISOString() };
+  let msg;
+  try { msg = requeue(q, key); } catch (e) { t.fix = was; throw e; }
+  return `${key} sent back for a fix try on its open PR #${pr}, with the note as its reason, and the PR held from merging until that try is done; ${msg}`;
 }
 
 // Why a parked ticket was built nothing yet, or null: its park lists the build among the steps not
@@ -1031,8 +1050,9 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   };
   // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
   // toExpedited), and the pass may start it in one slot above the batch's own number (pass/eligibility.mjs).
+  // A red base's repair goes ahead even of those, label or not.
   const label = expediteLabel(configValue('expedite-label'));
-  const expedite = label && stepLabel(r.labels, [label]) ? `; ${toExpedited(q, key)}` : '';
+  const expedite = isBaseRedRepair(q.tickets[key]) || (label && stepLabel(r.labels, [label])) ? `; ${toExpedited(q, key)}` : '';
   const merges = mergeAfter.length ? `; merges only once ${mergeAfter.join(', ')} ${mergeAfter.length === 1 ? 'is' : 'are'} Done` : '';
   // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
@@ -1935,7 +1955,7 @@ switch (cmd) {
   case 'handback': {
     const [key, ...rest] = args;
     const note = rest.join(' ').trim();
-    if (!key || !note) throw new Error('usage: queue.mjs handback <TICKET> "<what the person did>"');
+    if (!key || !note) throw new Error('usage: queue.mjs handback <TICKET> "<what the person did, or, for a done ticket on an open PR, what its fix try is to fix>"');
     console.log(handback(q, key, note));
     break;
   }
