@@ -81,11 +81,14 @@ export const calledJob = (name, callers) => {
   const job = s.slice(i + 3), jobs = callers?.get?.(s.slice(0, i));
   return Array.isArray(jobs) && jobs.some((n) => checkIsJob(job, n)) ? job : null;
 };
-// A read by a job's name that, where the name reads nothing (null), reads the job it calls (calledJob,
-// over callers()).
+// A read by a job's name that, where the name reads nothing, reads the job it calls (calledJob, over
+// callers()). Nothing is null or an empty list: a commit's runs read in one call give [] for a name with
+// no run there (checkRunsAt), and `base tests / tests` is never run on the base by that name. Where the
+// called job reads nothing too, the name's own read is kept.
 const orCalled = (read, callers) => (name, ...rest) => {
-  const v = read(name, ...rest), job = v == null ? calledJob(name, callers()) : null;
-  return job ? read(job, ...rest) : v;
+  const v = read(name, ...rest), none = v == null || (Array.isArray(v) && v.length === 0);
+  const job = none ? calledJob(name, callers()) : null;
+  return job ? (read(job, ...rest) ?? v) : v;
 };
 
 // A read memoised in `cache`, its value or the error it threw, each kept and given back as it was.

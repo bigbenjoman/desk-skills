@@ -481,6 +481,27 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const shapes = ['on:\n  - push\n  - pull_request\n', 'on: {push: {branches: [main]}, workflow_call: {}}\n']
     .map((on) => reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' }, swap(on)).latestOnBase('base tests / tests'));
   t('DS-1514 AC1 a called workflow whose `on:` is a sequence or a flow mapping is still the base\'s', shapes.join(' '), 'fail fail');
+  // Each base commit's runs read in one call (runsByName), as the pass reads them: `base tests / tests` is
+  // not among them, which is no run under that name, so it is still read as the base's `tests`.
+  const listed = (line, states) => {
+    const parents = [...line.slice(1), MB];
+    const answers = {
+      [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: line[0] }, merge_base_commit: { sha: MB } }),
+      [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
+    };
+    for (const sha of [...line, MB]) answers[`repos/${R}/commits/${sha}/check-runs?filter=latest&per_page=100`] = ['tests', 'plan']
+      .map((name) => JSON.stringify({ name, status: 'completed', conclusion: states[sha], details_url: null })).join('\n');
+    return makeBaseReads({ gh: (args) => (args[1] in answers ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }), repo: R, branch: 'main', workflows: () => WORKFLOWS }).forHead(HEAD);
+  };
+  const oneCall = listed([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' });
+  t('DS-1514 AC1 with the base\'s runs read in one call, `base tests / tests` is read as the base\'s `tests`', `${oneCall.atMergeBase('base tests / tests')} ${oneCall.latestOnBase('base tests / tests')} ${oneCall.latestOnBase('base tests / plan')}`, 'pass fail fail');
+  const heldOneCall = fixCall({ key: 'T-1' }, pr(failing), up({ baseRead: oneCall }));
+  t('DS-1514 AC1 and a PR red on it with the base\'s `tests` red is classed BASE RED, not sent to a fix try', `${heldOneCall?.call} ${heldOneCall?.class}`, 'held base red');
+  const repairedOneCall = listed([FIX, TIP, BROKE], { [FIX]: 'success', [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' });
+  t('DS-1514 AC2 and once the base is repaired, read in one call, the held PR is updated from it', `${repairedOneCall.repairedOnBase('base tests / tests')} ${fixCall(tk1514, pr(failing), up({ baseRead: repairedOneCall }))?.call}`, `${FIX} refresh`);
+  // checkRunsAt itself keeps [] for a name with no run in the commit's one read, for a caller that needs a list.
+  const lister = makeBaseReads({ gh: (args) => (args[1] === `repos/${R}/commits/${TIP}/check-runs?filter=latest&per_page=100` ? { ok: true, out: JSON.stringify({ name: 'tests', status: 'completed', conclusion: 'failure', details_url: null }) } : { ok: false, out: '' }), repo: R, branch: 'main', workflows: () => WORKFLOWS });
+  t('DS-1514 checkRunsAt gives [] for a name the commit\'s one read has no run of', JSON.stringify(lister.checkRunsAt(TIP, 'base tests / tests')), '[]');
 }
 
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.
