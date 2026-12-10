@@ -23,7 +23,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
-function world({ tickets, line = null, agents = [], next = null, machine = '5 / 10', rows = '', other = null, pass = null }) {
+function world({ tickets, line = null, agents = [], next = null, machine = '5 / 10', rows = '', other = null, pass = null, concurrency = 2 }) {
   const T = scratch('desk-q-audit-');
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
     DESK_PLATFORM: 'linux', DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
@@ -54,7 +54,7 @@ function world({ tickets, line = null, agents = [], next = null, machine = '5 / 
   }
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
-  writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, ...(pass ? { pass } : {}), tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
+  writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency, ...(pass ? { pass } : {}), tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
   const state = join(env.HOME, '.desk-autopilot', slug);
   mkdirSync(join(state, 'orchestrators'), { recursive: true });
   writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1), ...(next ? { next } : {}) }));
@@ -347,7 +347,7 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   const views = (W, key) => {
     if (!queues.has(W)) queues.set(W, W.run('shop', '--plain').out.split('\n'));
     return { row: queues.get(W).find((l) => l.includes(`${key} `)) ?? '',
-      screen: W.run('shop', 'show', key, '--plain').out.split('\n').find((l) => l.includes('Moves without you')) ?? '' };
+      screen: W.run('shop', 'show', key, '--plain').out.split('\n').find((l) => /Moves without you|Will not start/.test(l)) ?? '' };
   };
   const agree = (name, W, key, want) => {
     const v = views(W, key);
@@ -378,6 +378,24 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   const U = world({ tickets: { 'SH-1': RUNNING, 'SH-2': { ...READY, cloud_ok: true } }, line: { held_by: { 'SH-2': 'usage' }, cap: CAP }, agents: LIVE });
   agree('a cloud start held on usage', U, 'SH-2', /waits for the usage limit \(the last pass held/);
   t('DS-1533 AC3 the audit after the cloud usage pass reads no ready-hold break', U.run('audit', 'shop').code, 0);
+  // A batch with workers set to 0: the hold the pass recorded is named before that count, a spawn hold
+  // and a collision alike, and a ticket the pass held only on slots shows the count.
+  const onFile = (key) => ({ key, with: ['SH-1'], files: ['src/a.ts'], holds: [{ file: 'src/a.ts', k: 1, with: ['SH-1'] }] });
+  const Z = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY, 'SH-3': READY, 'SH-4': READY, 'SH-5': READY }, concurrency: 0, agents: LIVE,
+    line: { held_by: { 'SH-2': 'memory', 'SH-3': 'collision', 'SH-4': 'usage', 'SH-5': 'slots' }, cap: CAP, collisions: [onFile('SH-3')] } });
+  agree('memory held with workers set to 0', Z, 'SH-2', /waits for memory \(the last pass held it there\)/);
+  agree('a collision held with workers set to 0', Z, 'SH-3', /waits for SH-1 \(collides on src\/a\.ts/);
+  agree('usage held with workers set to 0', Z, 'SH-4', /waits for the usage limit \(the last pass held/);
+  agree('slots held with workers set to 0', Z, 'SH-5', /workers set to 0|workers are set to 0\. Raise/);
+  const z = Z.run('audit', 'shop');
+  t('DS-1533 AC3 the audit after a pass with workers set to 0 reads no ready-hold break', `${z.code} ${z.out.includes('ready-hold')}`, '0 false');
+  // A cloud PR's fix try waiting for the person to archive its session, on a full file too: the archive
+  // wait is named, as the pass records it (tests/test_pass_spawns_files.sh runs that pass).
+  const archive = { ...READY, location: 'cloud', result: { pr: 40 }, cloud: { session: 'session_01X', pr_at: minsAgo(60), abandoned_at: minsAgo(1) },
+    fix: { try: 1, of: 2, pr: 40, kind: 'checks', what: 'red: Lint', checks: [{ name: 'Lint', url: null }], not_mine: [], at: minsAgo(1) } };
+  const A = world({ tickets: { 'SH-1': RUNNING, 'SH-2': archive }, line: { held_by: { 'SH-2': 'archive' }, cap: CAP, collisions: [onFile('SH-2')] }, agents: LIVE });
+  agree('an archive wait beside a collision', A, 'SH-2', /waits for you to archive c/);
+  t('DS-1533 AC3 the audit after that archive pass reads no ready-hold break', A.run('audit', 'shop').out.trim(), 'desk-q audit: shop clean');
 }
 
 // ---- issue comment: a DIRTY PR with no conflict tries left shows as needs you, naming its file

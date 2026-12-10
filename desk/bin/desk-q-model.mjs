@@ -5152,11 +5152,12 @@ export function startHold(r, t) {
     const busy = Math.max(r.repoCloud ?? 0, cloudRunning(r));
     return busy >= limit.n ? { kind: 'cloud', text: `waits for a cloud session (${busy} of ${limit.n} busy)` } : null;
   }
-  if (r.workers === 0) return { kind: 'config', text: 'workers set to 0' };
   if (held) return { kind: 'files', text: held };
-  // The spawn hold the last pass recorded on this ticket holds it whatever slot is free.
+  // The spawn hold the last pass recorded on this ticket holds it whatever slot is free. It and a
+  // collision are named before a worker count of 0, as the pass records them under that count too.
   const spawn = passSpawnHold(r, t.key);
   if (spawn) return spawn;
+  if (r.workers === 0) return { kind: 'config', text: 'workers set to 0' };
   // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
   // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
@@ -5903,7 +5904,9 @@ function moveOf(r, row, k, t, h, now) {
     return { text: 'Needs you. Not admitted: it has a triage record, but its queue entry has stayed queued since before the last pass, and no pass starts a queued ticket.',
       lead: `Take it out of the queue, then admit it again, which triages it afresh and holds it behind its blockers, in ${r.name}:`, cmds: admitCmds(r, t.key) };
   }
-  if (r.workers === 0) return { text: 'Will not start: workers are set to 0. Raise them with +.' };
+  // With workers at 0, a hold the pass recorded on it is named beside that count (startHold).
+  const hold = r.workers === 0 ? startHold(r, t) : null;
+  if (r.workers === 0) return { text: `Will not start: workers are set to 0${hold && hold.kind !== 'config' ? `, and ${hold.text}` : ''}. Raise them with +.` };
   return { text: `Moves without you: it ${readyWhy(r, t)}.` };
 }
 
