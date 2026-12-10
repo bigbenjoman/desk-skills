@@ -1233,12 +1233,14 @@ export function finderModel(env = process.env) {
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
 // `row`; `row` is the row as written, null when unset.
-//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], unknown, invalid }
+// `arms` is the arms the row names for each lever's trial (`trial:<lever>=<arm>,…`), unchecked.
+//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], arms: { <lever>: [arm] }, unknown, invalid }
 export function leverStates(env = process.env) {
   const pin = env.DESK_LEVERS != null;
   const items = pin ? [env.DESK_LEVERS] : leverItems();
   const r = leverRow(items);
-  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: pin || r.invalid ? [] : r.trial, unknown: r.unknown, invalid: r.invalid };
+  const off = pin || r.invalid;
+  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: off ? [] : r.trial, arms: off ? {} : r.arms, unknown: r.unknown, invalid: r.invalid };
 }
 // Each lever's state from a parsed levers row (`leverRow`): `auto: false` reads a pin, where `auto`
 // never applies. `rowStates` is the same for any repo's row items, as the evaluation reads them.
@@ -1247,6 +1249,8 @@ const statesOfRow = (r, { auto = true } = {}) =>
 export const rowStates = (items) => statesOfRow(leverRow(items));
 // The quality-risk levers a repo's row enrols in its trials (`trial:<lever>` beside `auto`), as levers-auto.mjs reads them.
 export const rowTrial = (items) => { const r = leverRow(items); return r.invalid ? [] : r.trial; };
+// The arms a repo's row names for each lever's trial, unchecked (lever-registry.mjs trialArms checks them).
+export const rowArms = (items) => { const r = leverRow(items); return r.invalid ? {} : r.arms; };
 // A slug's name without its owner: the part after the first `__`, or the slug with none.
 export const shortName = (slug) => slug.split('__').slice(1).join('__') || slug;
 // A configured repo's directories from its own config: §2 Repo root, and §2 Worktrees directory, else
