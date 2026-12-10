@@ -36,6 +36,9 @@ UNPROVEN PREMISES (1)
 
 `UNPROVEN PREMISES` are posted in the review body and counted in no field of the verdict.
 
+A shadow seat's findings (Phase 2) are in the results file alone: never in the report, the posted
+body or the per-finding detail. The header's `· shadow: <roles>` is all the report says of them.
+
 The last line says what is about to happen: `→ posting to #<n>`, `→ not posting (--no-comment)`,
 `→ not posting: no PR for this branch`, or `→ not posting: §3 <key> is no`.
 

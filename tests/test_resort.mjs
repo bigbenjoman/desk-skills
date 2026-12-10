@@ -7,7 +7,7 @@ import { resortQueue, resortLine, chainName, placedMoves, projectedFinish, place
   isSweep, sweepFiles, sweepWaitMaxH, timedSweepWait, sweepLapseLine } from '../desk/bin/spawn-order.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { readFileSync } from 'node:fs';
-import { layOrder, laidOrder, applySet } from '../desk/bin/queue-writer.mjs';
+import { layOrder, laidOrder, applySet, toExpedited } from '../desk/bin/queue-writer.mjs';
 import { blockersOf } from '../desk/bin/queue-states.mjs';
 import { priorityPool, startsSoon } from '../desk/bin/pass/shared.mjs';
 
@@ -71,6 +71,17 @@ const why = (r) => r.moved.map((m) => `${m.key}: ${m.why}`).join(' | ');
   const files = { X: ['x', 'x2', 'x3'], A: ['a'], H: ['h'], D: ['d'] };
   const r = run(ts, files);
   t('DS-208 the re-sort never moves an expedited ticket', `${r.order.includes('X')} | ${laid(ts, r)}`, 'false | X H A D');
+}
+{
+  // DS-1512 AC1: a red base's repair, admitted expedited, is laid ahead of every ticket, an expedited and
+  // a placed one included, and the re-sort never moves it, expedited or not.
+  const q = { tickets: Object.fromEntries([tk('X', { expedited: true }), tk('P', { placed: true }), tk('A'), tk('R', { admitted_by: 'base-red' })].map((x) => [x.key, x])) };
+  const said = toExpedited(q, 'R');
+  t('DS-1512 AC1 the repair is laid first, ahead of the expedited and placed tickets', Object.keys(q.tickets).join(' '), 'R X P A');
+  t('DS-1512 AC1 and the admit says why', said, 'expedited as a red base\'s repair: position 1 of the spawn order, ahead of every other ticket');
+  const ts = [tk('R', { admitted_by: 'base-red' }), tk('A'), tk('H'), tk('D', { state: 'parked', held_by: 'H' })];
+  const r = run(ts, { A: ['a'], H: ['h'], D: ['d'] });
+  t('DS-1512 AC1 the re-sort never moves a repair, though a hub behind it gates more', `${r.order.includes('R')} | ${laid(ts, r)}`, 'false | R H A D');
 }
 {
   const ts = [tk('R', { state: 'running', spawned_at: '2026-11-27T10:00:00Z' }), tk('A', { spawned_at: '2026-11-27T09:00:00Z', state: 'parked' }), tk('B'), tk('C')];
