@@ -18,6 +18,7 @@ import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
+import { startNeverCame } from './never-started.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
 import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
@@ -376,6 +377,11 @@ function exitedOnPark(t) {
   return { question: end[1].trim(), since: statSync(log).mtime.toISOString(), stage: lastStage(round)?.stage ?? t.stage ?? null, markers, notes, log, logStamp: stamp, text };
 }
 
+// Whether running ticket `t`'s start never came up (never-started.mjs). Read before the queue lock, as
+// exitedOnPark is; the pass lock is the requeue's to take, and it refuses where it cannot.
+const neverCameUp = (t) => startNeverCame(t, { stateDir: stateDir(), locked: true,
+  liveSids: () => { const reg = readRegistry(); return reg.ok ? new Set(reg.live.map((a) => a.sessionId)) : null; } });
+
 const logStamp = (log) => { try { const s = statSync(log); return `${s.size}:${s.mtimeMs}`; } catch { return null; } };
 function passRunning() {
   const passLock = join(stateDir(), 'orchestrator.lock');
@@ -389,6 +395,8 @@ function passRunning() {
 // Read before the queue lock (the registry read can outlast another writer's wait for it), for the
 // ticket `requeue` names on the command line, as { key, session, park }.
 let exitedPark = null;
+// Read alongside it: whether that ticket's start never came up (neverCameUp), as { key, session, never }.
+let unstarted = null;
 // Read before the queue lock too, for the ticket `handback` or a requeue names: { key, worktree, branch, recordedPr,
 // pr, fetchError }, its own open PR (handoff.mjs openPrOf), whether its head could be fetched, and the
 // queue fields that chose it, checked again under the lock.
@@ -545,6 +553,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // The paused session this requeue sends away: its stop row is written once saved, from its log as it
   // was before the round's files move aside.
   let pausedStop = null;
+  // What the requeue line says of a running ticket whose start never came up, or ''.
+  let neverCame = '';
   if (t.state === 'running') {
     // Read again under the lock: a resume of the same session since appends to the log, and a pass
     // started since would harvest it too.
@@ -562,6 +572,11 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
       // Ended here by --end-paused, or gone on its own: a died session reads as killed.
       const ended = endedLive?.key === key && endedLive.session === t.session_id;
       pausedStop = { sid: t.session_id, text, actions: [ended ? { type: 'kill', key } : { type: 'requeue', key, killed: true }] };
+    } else if (!p && unstarted?.never && unstarted.key === key && unstarted.session === (t.session_id ?? null)) {
+      // A start that never came up (neverCameUp) has no worker to stop. The pass lock keeps a pass from
+      // starting it meanwhile; one running now may be, so the requeue waits for it to finish.
+      if (!holdPassLock(key)) throw new Error(`${key} is recorded running with no worker that ever started, but a pass is running now and may be starting it: requeue it again once the pass has finished. Nothing was changed`);
+      neverCame = `; its start never came up (no pid, no worker output in its log, and no process or registry entry for session ${t.session_id}), so there was no worker to stop`;
     } else if (!p && pausedOnLimit(t)) {
       throw new Error(`${key} is paused at a usage limit, but its worker is still live (a process runs its session ${t.session_id}, or none could be checked): stop it first (queue.mjs stop ${key}), or it gets a second one`);
     } else if (!p) throw new Error(`${key} is running: stop its worker first, or it gets a second one`);
@@ -657,7 +672,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // yet, or the merge driver and the holds above would read the work as merged.
   const byOther = t.done_by?.pr != null;
   // A fresh session, so a killed worker waiting to resume no longer does.
-  Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
+  Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, running_at: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
     handoff: fromStage ? 'pending' : null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
@@ -690,7 +705,7 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   const pushed = pausedWip?.sha ? pushWip(t.worktree ?? join(worktreesDir(), key), pausedWip, t.branch, ownPr(t)) : '';
   const wip = !pausedWip ? '' : `; its worker, ${resumeWaited ? 'waiting to resume after a usage limit' : 'paused at a usage limit, was gone'}: its work so far is ${keptText(pausedWip)}${pushed}, and a new worker starts on whichever login the next spawn picks`;
   const restart = openPr != null ? `; it was done on open PR #${openPr}, and --fresh restarts it${fromStage ? '' : ' from Stage 0'} with a new worker` : '';
-  return `${key} requeued: ${placed}${wip}${harvested}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${past ? `; it resumes at Stage ${past}, where its last round parked, not at Stage ${fromStage}, where its handoff began (at Stage ${fromStage} if that round cannot be resumed)` : fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
+  return `${key} requeued: ${placed}${wip}${harvested}${neverCame}${repointed}${pending.length ? `; held behind ${pending.join(', ')} until they merge` : ''}${past ? `; it resumes at Stage ${past}, where its last round parked, not at Stage ${fromStage}, where its handoff began (at Stage ${fromStage} if that round cannot be resumed)` : fromStage ? `; it starts again at Stage ${fromStage}, where its last session was handed off` : ''}${restart}${bumped}${moved.length ? `; moved aside: ${moved.join(', ')}` : ''}${undrafted}`;
 }
 
 // A lane C or D park whose step the person has done (desk-needs-you's resume on a session item), handed
@@ -1433,7 +1448,10 @@ if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueComma
 if (cmd === 'requeue' && args.includes('--end-paused') && args[0] && existsSync(QUEUE)) endPaused(args[0]);
 if (cmd === 'requeue' && args[0] && existsSync(QUEUE)) {
   const t = readQueue(QUEUE).tickets?.[args[0]];
-  if (t?.state === 'running') exitedPark = { key: args[0], session: t.session_id ?? null, park: exitedOnPark(t) };
+  if (t?.state === 'running') {
+    exitedPark = { key: args[0], session: t.session_id ?? null, park: exitedOnPark(t) };
+    unstarted = { key: args[0], session: t.session_id ?? null, never: !exitedPark.park && neverCameUp(t) };
+  }
 }
 // handback's gh read and git fetch can outlast another writer's wait for the queue lock, so they run
 // first. So do those of a requeue (and the commands that requeue) of a ticket with a recorded PR.

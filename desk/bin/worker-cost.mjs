@@ -56,6 +56,14 @@ export const codexPrices = (model) => {
 const PREFLIGHT_EVENT = 'desk_preflight';
 export const preflightLine = ({ usd, turns }, at = new Date()) =>
   `${JSON.stringify({ type: PREFLIGHT_EVENT, total_cost_usd: usd, num_turns: turns, at: at.toISOString() })}\n`;
+// Whether log text `text` holds anything but the preflight lines pass.mjs writes before a spawn: the
+// spawn's own start line (spawn-worker.sh's desk_spawn), or a session's output. A fresh round's log
+// moved aside before the spawn holds none until spawn-worker.sh reaches its launch (pass/shared.mjs
+// neverStarted).
+export const workerWrote = (text) => String(text ?? '').split('\n').some((line) => {
+  if (!line.trim()) return false;
+  try { return JSON.parse(line)?.type !== PREFLIGHT_EVENT; } catch { return true; }
+});
 
 // spawn-worker.sh writes one of these into the log before each launch: what the session starts as, on
 // which model and at which effort, `default` where it passes neither. Timed by `at` for the same reason.

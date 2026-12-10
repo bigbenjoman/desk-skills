@@ -681,6 +681,10 @@ import {
   pushClaim,
 } from './needs-you.mjs';
 import {
+  sessionProcs,
+  unstartedIn,
+} from './never-started.mjs';
+import {
   newHolds,
   writeHoldAsks,
 } from './new-holds.mjs';
@@ -1685,10 +1689,11 @@ const kindArgs = (a) => (a.kind ? ['--kind', a.kind] : []);
 // waiting and the next pass would start a second worker on it.
 // Every session start restarts the progress clock: an earlier session's progress_at, hours old after a
 // park, a handoff or a usage limit, would read as a stall the pass it starts (pass/deadlines.mjs). So does
-// its output clock (output_at), which the restart check reads.
+// its output clock (output_at), which the restart check reads. running_at is when the write was made: a
+// start that never came up is told from one still starting by it (pass/shared.mjs neverStarted).
 const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
-  const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', '--unless', 'state=done'];
+  const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', `running_at=${new Date().toISOString()}`, '--unless', 'state=done'];
   const r = qRun(args);
   if (r.ok) return true;
   report.failed.push(refusedLine(args, `not recorded, so ${what}`, r.out));
@@ -1709,6 +1714,10 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 // login (claude-logins.mjs), and one login's failed read fails it.
 const REGISTRY = registryView(withCodexSessions(readRegistry()));
 const { read: registryOk, sessions: live } = REGISTRY;
+// The other queues `queues` (borrow.mjs otherQueues), each with the keys of its running tickets whose
+// start never came up, which hold no slot though their own pass has not reconciled them yet.
+const withUnstarted = (queues) => queues.map((o) => (o.q
+  ? { ...o, unstarted: unstartedIn(o.q, { stateDir: E.batchPaths(o.slug, o.batch).state, liveSids: () => REGISTRY.liveSids }) } : o));
 
 const Q = CTX.Q;
 const rows = Object.values(Q.tickets);
@@ -1984,6 +1993,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
   get recordRunning() { return recordRunning; },
+  get withUnstarted() { return withUnstarted; },
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
@@ -2807,6 +2817,7 @@ const onJira = /^jira\b/i.test(String(E.configValue('tracker') ?? '').trim());
 const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
+  'session-procs': (a) => sessionProcs(a.sid),
   'open-pr': (a) => openPr(a.branch) ?? '',
   // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
   // decideAdvance keeps only those naming it first of its family (namedFirst).
@@ -2945,7 +2956,9 @@ for (const t of rows.filter((r) => r.state === 'running')) {
       log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
-        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
+        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t),
+        // claim() above refused this pass unless it took the pass lock, so no other pass is mid-spawn.
+        locked: true };
     },
     decide: decideAdvance,
     handlers: ADVANCE_HANDLERS,
@@ -6207,7 +6220,7 @@ if (((BORROW.on || MACHINE_CAP != null || SIBLINGS) && concurrency > 0 && lockWa
   } else lockWhy = l.why;
 }
 // Read under the lock when it was taken; without it the count may race another pass, and says so.
-const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? otherQueues({ self: QUEUE_FILE }) : [];
+const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? withUnstarted(otherQueues({ self: QUEUE_FILE })) : [];
 // A repo's blind audits and shadow reviews running: workers that belong to no batch's queue, which its
 // passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
 function repoSideOf(slug) {
@@ -6510,7 +6523,7 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
     .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
   // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
   // this batch's.
-  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q), 0);
+  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),

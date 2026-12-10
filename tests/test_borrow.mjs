@@ -166,6 +166,8 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const mb = (queues, extra = {}) => B.machineBudget({ running: 1, wanted: 2, machine: 3, queues, profiled: true, sideOf: () => 1, ...extra });
   t('issue-1938 machineBudget counts another repo\'s audits and shadow reviews', mb([mq('o__r')]).all, 3);
   t('issue-1938 so nothing starts on the machine of 3', mb([mq('o__r')]).room, 0);
+  t('DS-1553 AC3 machineBudget counts no worker for a start that never came up', mb([mq('o__r', { unstarted: new Set(['R-1']) })], { sideOf: () => 0 }).all, 1);
+  t('DS-1553 AC3 nor does borrowing', B.otherBatches({ now: NOW, queues: [mq('o__r', { path: queuePath('o__r'), unstarted: new Set(['R-1']) })] })[0].running, 0);
   t('issue-1938 machineBudget counts them once per repo', mb([mq('o__r'), mq('o__r', { batch: 'X-1' })]).all, 4);
   t('issue-1938 and not for this repo, whose own the pass counts in `running`', mb([mq('acme__a')], { slug: 'acme__a' }).all, 2);
   t('issue-1938 nor for a repo with an unreadable queue, whose cap already stands for all it runs',
@@ -421,6 +423,23 @@ t('DS-320 the machine budget counts another queue\'s running base conflict fix',
 t('DS-320 and so does borrowing', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.slug === 'acme__b').running, 3);
 writeFileSync(fixing, JSON.stringify({ ...JSON.parse(readFileSync(fixing, 'utf8')), base_fix: { tries: [{ try: 1 }], running: null, port: null } }));
 t('DS-320 a base conflict fix that has ended is not counted', budget(queuePath('acme__a'), 1), 'machine budget: 3 of the machine\'s 10 worker(s) running across every repo');
+
+// DS-1553 AC3: another queue's running records whose start never came up, as the pass reads them.
+{
+  const { unstartedIn } = await import(join(BIN, 'never-started.mjs'));
+  const stateDir = join(T, 'unstarted');
+  mkdirSync(join(stateDir, 'logs'), { recursive: true });
+  const run = (key, f = {}) => ({ key, state: 'running', session_id: `s-${key}`, running_at: minsAgo(10), ...f });
+  const q = { tickets: Object.fromEntries([run('U-1'), run('U-2', { running_at: minsAgo(0) }), run('U-3'), run('U-4'), run('U-5'), run('U-6', { location: 'cloud', cloud: {} })].map((x) => [x.key, x])) };
+  writeFileSync(join(stateDir, 'logs', 'U-3.log'), '{"type":"desk_spawn","session":"s-U-3"}\n');
+  const rows = () => [{ pid: 999999, ppid: 1, pgid: 999999, args: 'claude -p x --session-id s-U-5' }];
+  const keys = (how = {}) => [...unstartedIn(q, { stateDir, now: NOW, rows, liveSids: () => new Set(['s-U-4']), ...how })].join();
+  t('DS-1553 AC3 only the one with no sign of a worker is left out of the counts', keys(), 'U-1');
+  t('DS-1553 an unread registry leaves every one counted', keys({ liveSids: () => null }), '');
+  t('DS-1553 so does an unread process table', keys({ rows: () => { throw new Error('ps'); } }), '');
+  writeFileSync(join(stateDir, 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
+  t('DS-1553 and a pass of that batch running now, which may be starting one', keys(), '');
+}
 
 // AC8: borrowing off, which is the default.
 t('AC8 the row is off when unset', B.borrowSetting(null).on, false);
