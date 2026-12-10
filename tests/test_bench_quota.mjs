@@ -105,12 +105,22 @@ t('an arm with no model spends Claude', Q.armVendor({ model: null }), 'claude');
 
 // The gate: under the cap runs, at the cap stops, under the reserve stops, unreadable stops.
 const reading = (used) => ({ used, resetsAt: reset, at: fresh });
-t('under the cap and over the reserve runs', Q.gate({ account, reading: reading(40), used: 9.9, settings }), null);
-t('at the cap stops', Q.gate({ account, reading: reading(40), used: 10, settings }), "the bench has used 10 of its 10-point cap of Claude login default's weekly allowance this week");
-t('under the reserve stops', Q.gate({ account, reading: reading(80), used: 0, settings }), 'Claude login default has 20% of its weekly allowance left, under the 25% interactive reserve');
-t('at the reserve runs', Q.gate({ account, reading: reading(75), used: 0, settings }), null);
-t('unreadable stops, with its reason', Q.gate({ account, reading: { why: 'no weekly reading' }, used: 0, settings }), 'the Claude quota is unreadable for Claude login default: no weekly reading');
-t('a Codex account says Codex', /^the Codex quota is unreadable/.test(Q.gate({ account: { ...account, vendor: 'codex', label: 'Codex' }, reading: { why: 'x' }, used: 0, settings })), true);
+const gateWhy = (o) => Q.gateGuard(o)?.why ?? null;
+t('under the cap and over the reserve runs', gateWhy({ account, reading: reading(40), used: 9.9, settings }), null);
+t('at the cap stops', gateWhy({ account, reading: reading(40), used: 10, settings }), "the bench has used 10 of its 10-point cap of Claude login default's weekly allowance this week");
+t('under the reserve stops', gateWhy({ account, reading: reading(80), used: 0, settings }), 'Claude login default has 20% of its weekly allowance left, under the 25% interactive reserve');
+t('at the reserve runs', gateWhy({ account, reading: reading(75), used: 0, settings }), null);
+t('unreadable stops, with its reason', gateWhy({ account, reading: { why: 'no weekly reading' }, used: 0, settings }), 'the Claude quota is unreadable for Claude login default: no weekly reading');
+// gateGuard: which guard stops a run, and a run expected to pass the cap or the reserve stops before it.
+t('the guard stopping at the cap is named', Q.gateGuard({ account, reading: reading(40), used: 10, settings })?.guard, 'cap');
+t('the guard stopping under the reserve is named', Q.gateGuard({ account, reading: reading(80), used: 0, settings })?.guard, 'reserve');
+t('a stale reading is the freshness guard', Q.gateGuard({ account, reading: { why: 'its newest weekly reading is 45 minutes old, past the 30-minute freshness window' }, used: 0, settings })?.guard, 'freshness');
+t('a missing reading is the reading guard', Q.gateGuard({ account, reading: { why: 'no weekly reading' }, used: 0, settings })?.guard, 'reading');
+t('a run that would pass the cap stops before it', Q.gateGuard({ account, reading: reading(40), used: 8, settings, next: 3 })?.why, "the bench has used 8 of its 10-point cap of Claude login default's weekly allowance this week, and the next run would take about 3 more");
+t('a run that fits under the cap runs', Q.gateGuard({ account, reading: reading(40), used: 8, settings, next: 2 }), null);
+t('a run that would go under the reserve stops before it', Q.gateGuard({ account, reading: reading(70), used: 0, settings, next: 6 })?.guard, 'reserve');
+t('with no next run expected, the gate is as before', gateWhy({ account, reading: reading(70), used: 9.9, settings }), null);
+t('a Codex account says Codex', /^the Codex quota is unreadable/.test(gateWhy({ account: { ...account, vendor: 'codex', label: 'Codex' }, reading: { why: 'x' }, used: 0, settings })), true);
 
 // Points: the whole rise counts, a reset mid-run counts the new window, the ledger sums one window.
 t('the whole rise is the run\'s points', Q.runPoints(reading(40), reading(43.5)).points, 3.5);
@@ -140,6 +150,9 @@ Q.record({ ...open1, id: 'gone', account: claudeAccount.key, pid: undefined }, l
 stubClaude(`echo '${event({ utilization: 0.41, resetsAt: reset })}'\necho '{"type":"result","is_error":false,"result":"ok"}'`);
 const beside = Q.startRun({ account: claudeAccount, settings, ledger: liveLedger, env: probeEnv, id: 'beside' });
 t('AC1 a run started beside a live bench closes only the gone bench\'s run', JSON.stringify(beside.entry?.closes), '["gone"]');
+// startRun passes the run's expected points to the guard and names the guard that stops it.
+const over = Q.startRun({ account: claudeAccount, settings, ledger: join(T, 'usage', 'next.jsonl'), env: probeEnv, id: 'over', next: 11 });
+t('a run expected to pass the cap is stopped by startRun, naming the cap guard', `${over.guard} ${!over.entry}`, 'cap true');
 
 // AC2: a bench killed mid-run, then restarted for one run, then other work on the account; the next
 // start counts the killed run up to the restarted bench's first reading, not to now.

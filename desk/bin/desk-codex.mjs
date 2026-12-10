@@ -21,6 +21,14 @@
 // `desk-codex: timed out after <n>s` on stderr, exit 124: the review records that seat as died.
 // A worker can pass no codex flag through this: only a role, --cd and the prompt.
 //
+// After each call on Codex it reads the call's own session log in the login's folder and says on stderr
+// `desk-codex: ran <model> at <effort>` (or that codex reported none), which the review records as the
+// model that ran, and `desk-codex: allowance <the login's weekly reading>`. Both go, with the role, the
+// checkout's head and the model configured, in the state directory's codex-review-calls.jsonl
+// (codex-usage.mjs logReviewCall), never into the review's PR text. A call whose log names a model other
+// than the one the row names for its role has failed, whatever it answered: it says so, exit 77, and the
+// review records the seat as died with that reason.
+//
 // With a subscriptions file, each probe runs on the repo's reviews subscription: its reviewer pin in
 // the file's Repos table, else this computer's reviews default, the Codex default (codex-login.mjs),
 // with CODEX_HOME set for it. The probe records that subscription for the checkout it runs from, and
@@ -51,8 +59,9 @@
 // results file's `codex.fault`, so a verdict that ran same-vendor for it says why.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
-// 76 the review waits for its subscription · 78 a configured model the login's catalog does not list,
-// or one codex will not serve · 2 usage · 3 lever off or §3 refuses.
+// 76 the review waits for its subscription · 77 codex ran another model than the row names · 78 a
+// configured model the login's catalog does not list, or one codex will not serve · 2 usage · 3 lever
+// off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -66,6 +75,7 @@ import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
 import { readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
+import { codexHome, recordReviewCall } from './codex-usage.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -237,6 +247,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
   const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
+  const since = Date.now();
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout })
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
@@ -248,9 +259,23 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
     const refused = [...refusedBefore, ...(refusedModel(r) ? (role === 'probe' ? rolesOn(model) : [role]).map((x) => ({ role: x, model })) : [])];
     if (refused.length) return faultExit(refused);
     const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${shown(model)} at ${effort}`, refuse, tool: tool() });
-    writeRecord(answered);
-    if (answered && role === 'probe') say(describe());
+    // A role at `default` (model null) names no model, so whatever the login's default is cannot mismatch.
+    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, answered);
+    writeRecord(ok);
+    if (ok && role === 'probe') say(describe());
   });
+}
+
+// A Codex call's evidence, said on stderr and logged in the state directory (codex-usage.mjs
+// recordReviewCall). Where the model it ran is not `want.model`, the one config §3b Codex review names
+// for the role, an answered call has failed: exit 77.   -> whether the call still counts as answered
+function observed(role, want, cd, since, answered) {
+  const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, answered, say,
+    fields: { role, checkout: checkout(), login: onLogin(), subscription: pick.label ?? null, want: want.model, want_effort: want.effort } });
+  if (!mismatch) return answered;
+  say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
+  process.exitCode = 77;
+  return false;
 }
 
 const [role, ...rest] = process.argv.slice(2);
