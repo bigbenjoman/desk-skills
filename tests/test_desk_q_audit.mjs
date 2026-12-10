@@ -33,6 +33,8 @@ function world({ tickets, line = null, agents = [], next = null, machine = '5 / 
   mkdirSync(join(env.HOME, '.claude'), { recursive: true });
   writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd=${0%/*}\n[ -f "$d/agents.json" ] || exit 1\nwhile IFS= read -r x || [ -n "$x" ]; do printf \'%s\\n\' "$x"; done < "$d/agents.json"\n', { mode: 0o755 });
   if (agents) writeFileSync(join(T, 'bin', 'agents.json'), JSON.stringify(agents));
+  // A page opener and a clipboard command on PATH, so the tools invariant holds on any runner.
+  for (const tool of ['xdg-open', 'xclip']) writeFileSync(join(T, 'bin', tool), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`${machine}\` | x |\n`);
   const slug = 'acme__shop';
   mkdirSync(join(env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
@@ -392,6 +394,7 @@ const broken = {
   cap: (v) => { v.passCap = { config: 3, effective: 2, why: 'memory reservations' }; },
   needs: (v) => { v.homeNeeds = { header: 1, cells: [{ name: 'shop', n: 2 }], key: 2 }; },
   width: (v) => { v.lines.push({ view: 'timeline', text: 'y'.repeat(176) }); },
+  tools: (v) => { v.tools = ['v, o and g open nothing here: the page opener cannot run (xdg-open is not on PATH, and nothing else here opens it).']; },
 };
 t('AC3 a fixture breaks each invariant', Object.keys(broken).sort().join(), [...INVARIANTS].sort().join());
 for (const [inv, breakIt] of Object.entries(broken)) {
@@ -562,6 +565,10 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   t('AC2 naming the invariant, each break its evidence', JSON.stringify([found[1].what, found[1].evidence]), JSON.stringify(["desk-q audit found acme__shop's width invariant broken 2 times", ['a', 'b']]));
   t('AC2 every finding reads as a DESK_FINDING would, a fix included', found.every((f) => parseFinding(JSON.stringify(f)).ok), true);
   t('AC2 and nothing goes to needs-you', readAsks(S).length + readAsks(F).length, 0);
+  t('DS-1492 AC4 a view break is logged with no label, for the filing to judge', found.some((f) => 'label' in f), false);
+  logBreaks(S, [{ invariant: 'tools', text: 'v, o and g open nothing here' }], { repo: 'acme__shop', day: '2026-11-29', findingsDir: F });
+  const tools = readFileSync(findingsPath(F), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((f) => f.what.includes('tools'));
+  t('DS-1492 AC4 a page opener that cannot run is logged as a serious desk finding', `${tools?.what} | ${tools?.label}`, "desk-q audit found acme__shop's tools invariant broken | serious");
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

@@ -1,8 +1,12 @@
 // suite: pass start cloud: a ticket's cloud session start, a fix try sent to its session, and giving a session up
 // layer: L2
+import { ticketNeeds } from '../desk/bin/ticket-needs.mjs';
 import {
+  CLOUD_NO_ENV_FLAG,
+  NO_OWN_ENV,
   cloudFixMsg,
   cloudPrompt,
+  cloudSetupRows,
   readPending,
   relayFor,
   shotsRef,
@@ -40,17 +44,21 @@ const SESSION = 'session_01Vy49H7Z4T3CSgAhSxsuhqj';
 const URL = `https://claude.ai/code/${SESSION}?from=cli&m=0`;
 
 // A fake claude first on PATH: it records each call's arguments and answers as the real CLI does, so no
-// session is started and nothing is sent. FAKE_CLAUDE=refuse refuses a start, =gone says the session is gone.
+// session is started and nothing is sent. FAKE_CLAUDE=refuse refuses a start, =gone says the session is gone,
+// =envrefuse refuses the --environment it is given, and =old is a CLI whose --help lists no --environment.
+// `--help` is answered, not recorded as a call.
 const BIN = join(T, 'bin');
 const CALLS = join(T, 'calls');
 mkdirSync(BIN, { recursive: true });
 writeFileSync(join(BIN, 'claude'), [
   '#!/bin/sh',
+  'if [ "$1" = --help ]; then echo "Options:"; [ "$FAKE_CLAUDE" = old ] || echo "  --environment <environment_id>  Create a cloud session in this environment"; exit 0; fi',
   `n=$(ls "${CALLS}" | wc -l | tr -d ' ')`,
   `printf '%s\\0' "$@" > "${CALLS}/$((n + 1))"`,
   'case "$FAKE_CLAUDE" in',
   `  refuse) cat "${join(FIX, 'print-refused.txt')}" >&2; exit 1 ;;`,
   '  gone) echo "Error: session $4 not found" >&2; exit 1 ;;',
+  '  envrefuse) echo "Error: environment env_01Widgets not found" >&2; exit 1 ;;',
   'esac',
   `if [ "$1" = -p ]; then cat "${join(FIX, 'send-json.json')}"; else cat "${join(FIX, 'created.txt')}"; fi`,
   '',
@@ -69,6 +77,8 @@ const calls = () => {
 let n = 0;
 const stateDir = () => { const s = join(T, `state-${++n}`); mkdirSync(join(s, 'tickets'), { recursive: true }); return s; };
 
+// The repo's own environment, as config §3b "Cloud environment" names it (DS-1480).
+const OWN_ENV = { name: 'widgets', id: 'env_01Widgets', db: false, browser: false, services: [] };
 const RULES = { author: { name: 'Ada Lovelace', email: 'ada@example.com' }, prTitle: 'type(scope): description', prBody: null, mergeMethod: 'squash', noAttribution: false };
 // The context pass.mjs builds, with every process and queue write stubbed and recorded but the fake claude.
 const cloudCtx = (state, extra = {}) => {
@@ -77,7 +87,8 @@ const cloudCtx = (state, extra = {}) => {
     state, dry: false, main: MAIN, DEFAULT_BRANCH: 'main', GH_REPO: 'acme/widgets', PASS_AT: '2026-12-01T00:00:00.000Z',
     E: {
       ticketKind: () => ({ kind: 'slug' }),
-      cloudEnvironment: () => null,
+      cloudEnvironment: () => OWN_ENV,
+      cloudEnvSharers: () => [],
       configValue: (k) => ({ 'pr-title': 'type(scope): description', 'merge-method': 'squash', 'ai-attribution': 'allowed' }[k] ?? null),
       configValues: (k) => (k === 'test-cmd' ? ['bash tests/run.sh'] : null),
       declaredValue: () => null,
@@ -130,15 +141,15 @@ calls();
     j([['K-1', ['stage=cloud', 'location=cloud', 'cloud={"started":"<at>"}', 'session_id=null', 'port=null', 'result=null', 'draft_pr=null', 'spawn_failed=null',
       'images_uploaded=null', 'images_reported=null', 'images_dir=null'], 'no cloud session was started']]));
   t('AC2 then its session and the time it spawned, as at the merge-base', at(rec.q), j([
-    ['set', 'K-1', `cloud={"session":"${SESSION}","url":"${URL}","name":"widgets-ticket-K-1","started":"<at>","login":{"name":"main","email":"ada@example.com","config_dir":null}}`],
+    ['set', 'K-1', `cloud={"session":"${SESSION}","url":"${URL}","name":"widgets-ticket-K-1","started":"<at>","login":{"name":"main","email":"ada@example.com","config_dir":null},"env":"widgets"}`],
     ['set', 'K-1', 'spawned_at=<at>'],
   ]));
   const started = JSON.parse(rec.running[0][1][2].slice('cloud='.length)).started;
   const prompt = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'task/K-1-x', text: '# K-1\n\nAC1: it works\n', tests: ['bash tests/run.sh'], rules: RULES,
-    review: null, env: null, needs: null, setup: null, shots: shotsRef('task/K-1-x', started), handoff: null });
+    review: null, env: OWN_ENV, needs: ticketNeeds(null), setup: cloudSetupRows(), shots: shotsRef('task/K-1-x', started), handoff: null });
   const started1 = calls();
-  t('AC2 one session request: the ticket\'s prompt, named, in Auto, and no follow-up sent', j(started1),
-    j([['--cloud', prompt, '--name', 'widgets-ticket-K-1', '--permission-mode', 'auto']]));
+  t('AC2 DS-1480 AC1 one session request: the ticket\'s prompt, named, in the repo\'s own environment, in Auto, and no follow-up sent', j(started1),
+    j([['--cloud', prompt, '--name', 'widgets-ticket-K-1', '--environment', 'env_01Widgets', '--permission-mode', 'auto']]));
   t('DS-1444 AC6 a pass at Worker location cloud starts no smoke session: no smoke prompt, probe ref, --model or --effort',
     started1.flat().some((a) => a.includes('Smoke-test this cloud environment') || a.includes('refs/desk-usage/') || a === '--model' || a === '--effort'), false);
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`K-1 in a cloud session on ada@example.com (login main): ${URL}`]));
@@ -178,6 +189,88 @@ calls();
   t('AC2 and the context records why for the rest of the pass', ctx.fallbackCloudFailed?.why.startsWith('a cloud start on claude spare failed ('), true);
   t('AC2 it is not parked or counted', `${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0');
   calls();
+}
+
+// DS-1480: a session starts only in the repo's own environment. Without one, a first session goes back to
+// wait for a local worker, placed here and saying why, and claude --cloud is never run.
+const localPlace = (key, why) => j([['set', key, 'state=triaged', 'stage=null', 'location=auto', 'requeued_at=<at>', `start_place=${j({ where: 'local', why, at: '<at>' })}`]]);
+{
+  const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvironment: () => ({ ...OWN_ENV, id: null }) } });
+  spawnCloud(ctx, { key: 'K-6', branch: 'task/K-6-x' }, pick);
+  t('DS-1480 AC2 with no environment id the ticket is placed here, saying the repo has none of its own', at(rec.q), localPlace('K-6', NO_OWN_ENV));
+  t('DS-1480 AC2 and no session is started, recorded running, parked or counted', `${calls().length} ${rec.running.length} ${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0 0 0');
+  t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0], `K-6: not started in the cloud: ${NO_OWN_ENV}. It runs on this computer instead`);
+}
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  process.env.FAKE_CLAUDE = 'old';
+  spawnCloud(ctx, { key: 'K-7', branch: 'task/K-7-x' }, pick);
+  delete process.env.FAKE_CLAUDE;
+  t('DS-1480 AC5 a CLI whose --help lists no --environment keeps the ticket here, saying it cannot name an environment', at(rec.q), localPlace('K-7', CLOUD_NO_ENV_FLAG));
+  t('DS-1480 AC5 and starts no session', `${calls().length} ${rec.running.length}`, '0 0');
+}
+{
+  const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvSharers: () => ['acme/api'] } });
+  spawnCloud(ctx, { key: 'K-8', branch: 'task/K-8-x' }, pick);
+  t('DS-1480 AC3 an environment another repo at cloud names too keeps the ticket here, naming that repo', at(rec.q),
+    localPlace('K-8', 'cloud environment env_01Widgets is acme/api\'s too (config §3b "Cloud environment"), and each repo needs one of its own'));
+  t('DS-1480 AC3 and starts no session', calls().length, 0);
+}
+// A start whose --environment is refused is never made again without it: the ticket runs here, naming the
+// refusal, and so does the next cloud-able ticket this pass, without another start.
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  writeFileSync(join(ctx.state, 'tickets', 'K-9.md'), '# K-9\n');
+  process.env.FAKE_CLAUDE = 'envrefuse';
+  spawnCloud(ctx, { key: 'K-9', branch: 'task/K-9-x' }, pick);
+  const why = 'claude --cloud refused --environment env_01Widgets (Error: environment env_01Widgets not found (exit 1))';
+  t('DS-1480 a refused --environment puts cloud back and places the ticket here, naming the refusal', at(rec.q), j([['set', 'K-9', 'cloud=null'], ...JSON.parse(localPlace('K-9', why))]));
+  const tried = calls();
+  t('DS-1480 one start was made, with --environment, and none without it', `${tried.length} ${tried[0]?.includes('--environment')}`, '1 true');
+  t('DS-1480 it is not parked or counted', `${ctx.report.parked.length} ${ctx.cloudSpawned}`, '0 0');
+  rec.q.length = 0;
+  spawnCloud(ctx, { key: 'K-10', branch: 'task/K-10-x' }, pick);
+  delete process.env.FAKE_CLAUDE;
+  t('DS-1480 the next ticket this pass runs here too, with no start', `${at(rec.q) === localPlace('K-10', why)} ${calls().length}`, 'true 0');
+}
+// A handoff, or a fix try on its cloud PR, with no environment of its own stays local too: pinned here, not
+// parked and never begun afresh, so a local worker carries it on from its pushed branch.
+const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j({ where: 'local', why, at: '<at>' })}`];
+{
+  const { ctx, rec } = cloudCtx(stateDir(), { E: { ...cloudCtx('').ctx.E, cloudEnvironment: () => null } });
+  mkdirSync(join(ctx.state, 'handoffs'), { recursive: true });
+  writeFileSync(join(ctx.state, 'handoffs', 'K-11.json'), j({ ticket: 'K-11', criteria: ['AC1: it works'] }));
+  spawnCloud(ctx, { key: 'K-11', branch: 'task/K-11-x', state: 'triaged', handoff: 'pending', handoff_stage: 7 }, pick, { handoff: true });
+  t('DS-1480 AC2 a handoff with no environment id is pinned here, saying why, not parked', at(rec.q), j([pinnedHere('K-11', NO_OWN_ENV)]));
+  t('DS-1480 AC2 and starts nothing or parks', `${calls().length} ${rec.running.length} ${ctx.report.parked.length}`, '0 0 0');
+  t('DS-1480 AC2 the report says it runs here', ctx.report.advanced[0],
+    `K-11: its handoff not started in the cloud: ${NO_OWN_ENV}. Pinned to this computer (queue.mjs set K-11 location=auto clears that), where a local worker carries it on`);
+}
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  process.env.FAKE_CLAUDE = 'old';
+  spawnCloud(ctx, { key: 'K-13', branch: 'task/K-13-x', location: 'cloud', result: { pr: 5 }, fix: { kind: 'review', pr: 5, try: 1 } }, pick);
+  delete process.env.FAKE_CLAUDE;
+  t('DS-1480 AC5 a fix try on its cloud PR with a CLI that cannot name an environment is pinned here, not parked',
+    `${at(rec.q) === j([pinnedHere('K-13', CLOUD_NO_ENV_FLAG)])} ${calls().length} ${ctx.report.parked.length}`, 'true 0 0');
+  t('DS-1480 AC5 the report names the try and its PR', ctx.report.advanced[0].startsWith('K-13: its ') && ctx.report.advanced[0].includes(` on PR #5 not started in the cloud: ${CLOUD_NO_ENV_FLAG}. Pinned to this computer`), true);
+}
+// A handoff whose --environment is refused puts back what its start recorded, handoff included, and is pinned here.
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  writeFileSync(join(ctx.state, 'tickets', 'K-12.md'), '# K-12\n');
+  mkdirSync(join(ctx.state, 'handoffs'), { recursive: true });
+  writeFileSync(join(ctx.state, 'handoffs', 'K-12.json'), j({ ticket: 'K-12', criteria: ['AC1: it works'] }));
+  process.env.FAKE_CLAUDE = 'envrefuse';
+  spawnCloud(ctx, { key: 'K-12', branch: 'task/K-12-x', state: 'triaged', handoff: 'pending', handoff_stage: 7, pinned: 'login-trust:main' }, pick, { handoff: true });
+  delete process.env.FAKE_CLAUDE;
+  const why = 'claude --cloud refused --environment env_01Widgets (Error: environment env_01Widgets not found (exit 1))';
+  const last = rec.q.at(-1);
+  t('DS-1480 a refused handoff is pinned here naming the refusal, not parked', `${at(last.slice(-2))} ${ctx.report.parked.length}`, `${j(pinnedHere('K-12', why).slice(-2))} 0`);
+  t('DS-1480 its handoff and state go back as read, and no other pin\'s reason rides on the new pin',
+    `${last.includes('handoff=pending')} ${last.includes('state=triaged')} ${last.includes('stage=null')} ${last.some((p) => p.startsWith('pinned='))} ${last.filter((p) => p.startsWith('location=')).join()}`,
+    'true true true false location=local');
+  t('DS-1480 one start was made, with --environment', calls().map((c) => c.includes('--environment')).join(), 'true');
 }
 
 // DS-1427 AC4: a cloud start that fails on an environment outage (pass.mjs envOutage) is not parked as a question:
