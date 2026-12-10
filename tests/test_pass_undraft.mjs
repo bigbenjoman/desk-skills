@@ -256,7 +256,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const held = ticket('A', { undraft: { call: 'ready', pr: 701 } });
   const { actions } = drive(decideUndraft, undraftSnap([{ t: held, s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]) });
   t('AC3 a draft a person put back gets no act', j(acts(actions)), '[]');
-  t('AC3 and its events are not read, the record settles it', types(actions).includes('events'), false);
+  // DS-1490: its events are read even so, for a reason posted with the redraft; with none, the record's hold stands.
+  t('AC3 its events are read for a reason posted with the redraft, and with none the record\'s hold stands', types(actions).includes('events') && JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call === 'held', true);
   t('AC3 and a HELD line', /^A: HELD — PR #701 stays draft: it was put back to draft after the pass undrafted it\. Undraft #701 to release it/.test(waits(actions)[0] ?? ''), true);
   const byEvent = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), {
     'pr-view': view([review(marker(ALL_ZERO.replace('p1=0', 'p1=1')))]),

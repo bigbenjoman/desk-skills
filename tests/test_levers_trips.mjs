@@ -122,7 +122,7 @@ t('AC7 a ticket admitted after the trip gets preflight off and no arm for it', [
 // ---- AC6: the trip leaves the lever as it was in every other repo ----------------------------------------
 const A6 = 'acme__elsewhere';
 const other = assignPin('O-1', { slug: A6, states: AUTO, frozen: false, values: VALUES, now: new Date(NOW) });
-t('AC6 another repo still has preflight on trial and draws an arm for it', [stateIn(A6, 'preflight'), ['on', 'off'].includes(other.pin.arms.preflight)], ['trial', true]);
+t('AC6 another repo still has preflight on trial and draws an arm for it', [stateIn(A6, 'preflight'), ['config', 'fingerprint'].includes(other.pin.arms.preflight)], ['trial', true]);
 
 // ---- AC2: a failure-class wait outlasts its settled blocker by 48 hours --------------------------------
 const A2 = 'acme__stale';

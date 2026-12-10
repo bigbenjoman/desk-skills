@@ -605,6 +605,13 @@ const d1q = queueOf('dkr').tickets['D-1'];
 t('DS-1241 AC3 its fix is marked as the decider\'s, and requeued for a worker on the PR', `${d1q.state} ${d1q.fix?.kind} ${d1q.fix?.by} ${d1q.fix?.answer === call1241}`, 'triaged gaps decider true');
 t('DS-1241 AC3 the fix worker\'s briefing and task name it as desk\'s take, not the person\'s ruling', `${fixBrief(d1q).includes("Desk took the review's own recommendation on them for the person, under config §3 autopilot-judgement")} ${fixBrief(d1q).includes('The person has ruled')} ${/carry out the call desk took for the person on the review gaps of PR #81/.test(fixTask(d1q))}`, 'true false true');
 t('DS-1241 AC3 the person\'s own answer still reads as theirs', `${fixBrief(i1q).includes('The person has ruled on them')} ${NY.prComment('x').startsWith("The person's call on this PR's review gaps")}`, 'true true');
+// DS-1490: either comment is one desk wrote, with a fix try of its own, so it is never read as why a PR
+// was put back to draft; the same words in a comment the person wrote themselves are.
+{
+  const { redraftAsk } = await import('../desk/bin/undraft.mjs');
+  const after = (body) => redraftAsk({}, [{ at: '2026-12-09T13:00:00Z', by: 'ben' }], [{ author: { login: 'ben' }, createdAt: '2026-12-09T13:05:00Z', body }], { marked: '2026-12-01T00:00:00Z' })?.why ?? null;
+  t('DS-1490 a gaps ruling desk-needs-you posted after a redraft, the person\'s or the decider\'s, is no reason for the redraft', `${after(NY.prComment('accept AC2'))} ${after(NY.prComment('accept AC2', 'decider'))} ${after('accept AC2')}`, 'null null accept AC2');
+}
 
 // ---- DS-327: a draft whose §4 Check builds build is running, or whose check was re-run after it, is not the person's.
 const flowsRed = [{ name: 'Flows image', status: 'completed', conclusion: 'failure' }, ...passed];
@@ -5326,7 +5333,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   mkdirSync(dir, { recursive: true });
   const machine = join(T, 'machine-trial.md');
   // Every kind on trial: with no lease-kinds row every kind is on (DS-919), so the trial is a row.
-  writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
+  const onTrial = '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n';
+  writeFileSync(machine, onTrial);
   const was = { dir: process.env.DESK_LEASE_DIR, machine: process.env.DESK_MACHINE };
   Object.assign(process.env, { DESK_LEASE_DIR: dir, DESK_MACHINE: machine });
   // The trial's clock is the latest local noon, so each clash an hour or two after its day's start
@@ -5371,16 +5379,21 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-959 AC9 the answer restarts the trial for the kind left on it, so no item until 7 more days pass',
     `${restarted.event} ${trialItems(Date.parse(restarted.at) + DAY).length} ${trialItems(Date.parse(restarted.at) + 7 * DAY + 1).length}`, 'trial 0 1');
   // Every kind clashed: keep is recommended, and the command reads as one for after a turn-on.
+  // The answer above turned four kinds on in the file, and a load reads a changed profile again, so
+  // this case puts every kind back on trial there first, then restores the answered row.
+  const answered = readFileSync(machine, 'utf8');
+  writeFileSync(machine, onTrial);
   log(...['port', 'slot', 'preview-build', 'merge'].map((k) => refuse(k, start + DAY)));
   const all = trialItems()[0];
   t('DS-959 AC9 with every kind clashed, keep is recommended and the command is for after turning them on',
     `${all?.actions.map(([a, why]) => `${a}:${why ? 'recommended' : 'other'}`).join(' ')} | ${/If you turn them on, any kind goes back to trial with one command: desk-env machine set lease-kinds=port=shadow,slot=on,preview-build=on,merge=on,mem=on$/.test(all?.note ?? '')}`,
     'keep:recommended on-all:other | true');
+  writeFileSync(machine, answered);
   log();
   const listed = () => /\blease-trial\b/.test(cli('list', '--no-settle').out);
   t('DS-959 AC9 the list command shows it while mem is on trial', listed(), true);
   writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `port=on slot=on preview-build=on merge=on mem=on` | x |\n');
-  // The profile is read once a process, so a fresh one reads the row just written.
+  // The list command is a fresh process, which reads the row just written.
   t('DS-959 AC9 with no kind in shadow there is no item', listed(), false);
   Object.assign(process.env, { DESK_LEASE_DIR: was.dir ?? '', DESK_MACHINE: was.machine });
   if (was.dir == null) delete process.env.DESK_LEASE_DIR;

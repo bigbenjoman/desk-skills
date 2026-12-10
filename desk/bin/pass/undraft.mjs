@@ -40,12 +40,12 @@
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
-import { undraftCall, undraftComment, personHold, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { reviewFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
+import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
-import { set, say, waitOn, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
+import { set, say, waitOn, cloudHead, verdictHandle, sessionLogin, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (cause, line) => waitOn(null, cause, line);
@@ -219,14 +219,20 @@ export function* decideUndraft(snap) {
     // draft, where the draft would otherwise go to a fix worker or the person over its checks. That try
     // acts on the draft whatever the call, so it too is checked against the PR's events.
     const gateFix = ['checks', 'person'].includes(c.call) && s.head === head ? draftGateTry(t, s, { ...snap.gates, stateChecks: cfg.stateChecks }) : null;
+    // A hold the record gives is read against the events too: a redraft whose reason was posted asks for a
+    // fix try with that reason, not a hold only the person releases, and one a fix try has had holds no
+    // more.
     let hold = personHold(t, n);
-    if (!hold && (UNDRAFT_ACTS.includes(c.call) || gateFix)) {
+    let asked = null;
+    if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {
       const ev = yield { type: 'events', key: t.key, t, pr: n };
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
-      hold = ev.hold;
+      asked = redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])], { session: sessionLogin(t, n, cfg.handle), marked: ev.marked });
+      hold = asked || redraftAnswered(t, ev.redrafts) ? null : hold ?? ev.hold;
     }
     let noteWait = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
+      : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
       : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
         // The gate's code-red checks at a `checks` call, by name: desk-q-model.mjs draftNeed reads a draft held
         // as BASE RED as waiting on the base only while every one of them is a check the hold names.
@@ -234,7 +240,7 @@ export function* decideUndraft(snap) {
     // Red only on a verdict state check while the reviewer check fails: no review or checks fix worker,
     // as out of draft. A review at the head with findings is not held: the hold is for a review that is
     // missing or stale, and those findings are the fix worker's whatever the reviewer check says.
-    const held = !hold && ['review', 'checks'].includes(c.call) && s.head === head && snap.gatedByReviewer(s);
+    const held = !hold && !asked && ['review', 'checks'].includes(c.call) && s.head === head && snap.gatedByReviewer(s);
     yield { type: 'gate-hold', key: t.key, t, s, on: held };
     // Unless the check fails only because the gate counts another account: the merge driver still
     // counts desk's verdict, so a head with none that holds still gets its review while the gate is red.
@@ -253,7 +259,9 @@ export function* decideUndraft(snap) {
     };
     // A red required check goes to a fix worker, and a head with no verdict to read to a review worker.
     let rf = null;
-    if (hold || gated) rf = null;
+    if (hold) rf = null;
+    else if (asked) rf = { call: 'requeue', fix: instructionFix(t, { pr: n, head, ready: false, answer: asked.why, from: 'redraft', by: asked.by, redraft_at: asked.at }) };
+    else if (gated) rf = null;
     else if (gateFix) rf = gateFix;
     else if (c.call === 'findings') {
       const fixFor = (tk) => reviewFix(tk, { pr: n, head, verdict: c.verdict, body: c.review, comments }, { judgement: cfg.judgement, workerMay: cfg.workerMay, outside: () => reads.outside?.(n, head, t.key) ?? null, title: () => reads.title?.(t.key) ?? null, settled: () => reads.settled?.(t.key) ?? [] });
