@@ -8,8 +8,13 @@
 // automount root (DESK_WINDOWS_GUARD_ROOT, else /etc/wsl.conf's) is not returned, so nothing starts it,
 // and its path is added to that file, which fails the suite. Both are read from process.env, whatever
 // env a caller passes.
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
-import { delimiter, join } from 'node:path';
+//   launchWindowsProgram(file, args, { caller, reason }) -> { started, why }: the one way desk starts a
+//                          Windows program (DS-1520). See launchRefusal for who may.
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, delimiter, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const onPathFile = (cmd) => (process.env.PATH ?? '').split(delimiter).map((d) => d && join(d, cmd)).find((f) => f && existsSync(f)) ?? null;
 export const onPath = (cmd) => onPathFile(cmd) !== null;
@@ -47,4 +52,61 @@ export function windowsPath(name, { env = process.env, has = onPath, exists = ex
   if (has(name)) return has === onPath && guarded(onPathFile(name)) ? null : name;
   const file = WINDOWS_TOOLS[name] && `${automountRoot(env)}c/${WINDOWS_TOOLS[name]}`;
   return file && exists(file) && !guarded(file) ? file : null;
+}
+
+// Starting a Windows program (DS-1520). On WSL a program such as Docker Desktop.exe started while it is
+// already running brings its window forward over whatever the person is doing, so only desk's own pass
+// or supervisor, run from the installed release, may start one: this module's own file must be in
+// <DESK_HOME>/releases/<name>/bin, that release must be the one <DESK_HOME>/current names, and the
+// process's script (process.argv[1]) must be pass.mjs or supervisor.mjs beside it. A test, a worker
+// session or a worktree's code runs desk from somewhere else, so it is refused whatever its environment.
+// Every launch and every refusal is a line in <DESK_HOME>/windows-launches.jsonl (launchLog), naming
+// the program, the caller and the reason, so a launch can always be traced to who made it.
+const SELF = fileURLToPath(import.meta.url);
+export const LAUNCHERS = ['pass.mjs', 'supervisor.mjs'];
+const deskHomeDir = () => {
+  const h = process.env.DESK_HOME;
+  if (!h) return join(homedir(), '.claude', 'desk');
+  return h === '~' ? homedir() : h.startsWith('~/') ? join(homedir(), h.slice(2)) : h;
+};
+const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+export const launchLog = (home = deskHomeDir()) => join(home, 'windows-launches.jsonl');
+// Why this process may not start a Windows program, or null when it may. `self` (this module's file)
+// and `script` stand in for the real ones in tests.
+export function launchRefusal({ home = deskHomeDir(), self = SELF, script = process.argv[1] } = {}) {
+  const bin = dirname(real(self) ?? self);
+  const homeReal = real(home);
+  const release = dirname(bin);
+  if (!homeReal || basename(bin) !== 'bin' || dirname(release) !== join(homeReal, 'releases')) {
+    return `desk's code here (${bin}) is not an installed release (${join(home, 'releases')}/<name>/bin): only desk's own pass or supervisor, run from the installed release, starts Windows programs`;
+  }
+  if (real(join(home, 'current')) !== release) {
+    return `desk's code here (${bin}) is not the current release (${join(home, 'current')}): only the installed release starts Windows programs`;
+  }
+  const own = script ? real(script) ?? script : '';
+  if (dirname(own) !== bin || !LAUNCHERS.includes(basename(own))) {
+    return `this process (${script || 'no script'}) is not desk's pass or supervisor (${LAUNCHERS.join(' or ')} in ${bin}): only they start Windows programs`;
+  }
+  return null;
+}
+// Starts `file` with `args`, detached and hidden, where launchRefusal allows it, and records the try.
+// `caller` names the desk code asking, `reason` why. -> { started, why }: why is the refusal or the
+// spawn's error, null once started.
+export function launchWindowsProgram(file, args = [], { caller, reason, home = deskHomeDir(), self = SELF, script = process.argv[1], spawnFn = spawn } = {}) {
+  let why = launchRefusal({ home, self, script });
+  let started = false;
+  if (!why) {
+    try {
+      const child = spawnFn(file, args, { detached: true, stdio: 'ignore', windowsHide: true });
+      child.on?.('error', () => { /* the caller's own checks say it did not come up */ });
+      child.unref?.();
+      started = true;
+    } catch (e) { why = `starting ${file} failed: ${e.message}`; }
+  }
+  const line = { at: new Date().toISOString(), program: file, args, caller: caller ?? null, script: script ?? null, pid: process.pid, ppid: process.ppid, cwd: process.cwd(), reason: reason ?? null, started, ...(why ? { why } : {}) };
+  try {
+    mkdirSync(home, { recursive: true });
+    appendFileSync(launchLog(home), `${JSON.stringify(line)}\n`);
+  } catch { /* the machine log is unwritable: the launch or refusal still stands */ }
+  return { started, why };
 }
