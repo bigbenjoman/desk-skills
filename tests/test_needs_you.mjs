@@ -1135,6 +1135,13 @@ const onBody = N.record({ word: 'fb1521', ticket: 'F-5', action: 'accept', text:
 t('DS-1521 AC2 accept "2" on a body finding from a stuck reason posts a PR comment quoting it', `${onBody.ok} ${ghCalls.length} ${ghCalls[0]?.slice(0, 3).join(' ')} ${ghCalls[0]?.at(-1).split('\n')[0]}`, 'true 1 pr comment 103 > alice\'s review: P1: drops rows; the rest');
 const gone = N.record({ word: 'fb1521', ticket: 'F-5', action: 'reply', text: '1: Fixed.', reads: fbReads({ threads: { threads: [], err: '' } }) });
 t('DS-1521 AC2 a thread GitHub no longer shows open is said as such, never as resolved for sure', `${gone.ok} ${/no open thread matching it now \(resolved, or its text changed\)/.test(gone.line)}`, 'false true');
+const FO = await import('../desk/bin/feedback-options.mjs');
+t('DS-1521 a first line holding one quote of its own keeps the next thread apart', FO.reasonParts('src/a.ts:3 "Use 6" here"; src/b.ts:9 "Null check missing"; src/c.ts:1 "one; two"').join(' | '),
+  'src/a.ts:3 "Use 6" here" | src/b.ts:9 "Null check missing" | src/c.ts:1 "one; two"');
+t('DS-1521 a line cut mid-quote keeps the next thread apart', FO.reasonParts('src/a.ts:3 "say \\"x…"; a PR-level thread "y"').join(' | '), 'src/a.ts:3 "say \\"x…" | a PR-level thread "y"');
+ghCalls.length = 0;
+const part = N.record({ word: 'fb1521', ticket: 'F-5', action: 'accept', reads: fbReads({ threads: { threads: [], err: '' } }) });
+t('DS-1521 AC2 accept on findings of which GitHub shows only some open names the one it did not post on', `${part.ok} ${ghCalls.length} ${/Not posted on src\/c\.ts:3 "P1 one; and two": GitHub shows no open thread matching it now/.test(part.line)}`, 'true 1 true');
 t('DS-1521 AC2 fix says what it sent and what happens next', fixed.line, 'fb1521 F-3: sent its 2 findings to a worker on PR #100 for one more try (the queue shows its feedback try recorded and the ticket requeued, triaged); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.');
 
 // ---- DS-351 AC2: an epic admitted with no session waits on its drafted plan as one item, and its

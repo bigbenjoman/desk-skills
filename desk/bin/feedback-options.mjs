@@ -23,13 +23,15 @@ export const STUCK_FEEDBACK = /^review feedback still open[^:]*: (.+)$/;
 const CHANGES_ONLY = /^changes requested, which only the reviewer clears/;
 
 // A stuck reason's named findings, split on its `; ` and joined again where a finding's own text holds
-// one: inside a quote, or a part that opens no finding (a thread's place, a body's label or quote).
+// one: a part that opens no finding (a thread's place, a body's label or quote), or one after a quoted
+// first line not yet closed. A quote inside the line is never escaped, so its count proves nothing.
 const OPENS = /^(?:"|a PR-level thread\b|\S+'s review body\b|the review body\b|\S+ "|\S+:\d+$)/;
+const OPEN_QUOTE = (s) => /^(?:"|a PR-level thread "|[^\s"]+ ")/.test(s) && !s.endsWith('"');
 export function reasonParts(named) {
   const out = [];
   for (const p of String(named ?? '').split('; ')) {
     const prev = out.at(-1);
-    if (prev != null && (prev.split('"').length % 2 === 0 || !OPENS.test(p))) out[out.length - 1] = `${prev}; ${p}`;
+    if (prev != null && (OPEN_QUOTE(prev) || !OPENS.test(p))) out[out.length - 1] = `${prev}; ${p}`;
     else out.push(p);
   }
   return out.map(one).filter(Boolean);
@@ -173,6 +175,9 @@ export function pickFindings(findings, text, { needsText }) {
 // review body's finding has no thread. ctx: { r (its batch), t (the ticket), repo (owner/name), reads
 // (needs-you READS: threads, gh), readPr(pr, fields) -> { v }, say(ok, line), send(fix) -> null or why it was refused,
 // queued() -> the ticket's queue record now, waitOn(login) -> where it was put off, dropCache() }.
+// The findings a pick named that GitHub shows no open thread for, said rather than passed over.
+const unmatched = (missed) => (missed?.length ? ` Not posted on ${missed.map(findingText).join('; ')}: GitHub shows no open thread matching ${missed.length === 1 ? 'it' : 'them'} now (resolved, or its text changed).` : '');
+
 export function feedbackAnswer(verb, text, item, ctx) {
   const { t, repo, reads, say } = ctx;
   const pr = t.result.pr;
@@ -182,11 +187,13 @@ export function feedbackAnswer(verb, text, item, ctx) {
     const byId = new Map(read.threads.map((h) => [h.id, h])), byText = new Map(read.threads.map((h) => [h.text, h]));
     // A merge note names only its first thread, so every thread open now is the feedback.
     if (item.feedbackAll) return { findings: [...read.threads.map((h) => ({ id: h.id, text: h.text })), ...item.feedback.filter((f) => f.body)] };
-    return { findings: item.feedback.flatMap((f) => {
-      if (f.body) return [f];
-      const h = (f.id && byId.get(f.id)) || byText.get(f.text);
-      return h ? [{ ...f, id: h.id }] : [];
-    }) };
+    const findings = [], missed = [];
+    for (const f of item.feedback) {
+      const h = !f.body && ((f.id && byId.get(f.id)) || byText.get(f.text));
+      if (f.body || h) findings.push(h ? { ...f, id: h.id } : f);
+      else missed.push(f);
+    }
+    return { findings, missed };
   };
   // One finding answered with `body`: a reply on its thread, then its resolve, or a PR comment quoting it.
   const postOn = (f, body) => {
@@ -222,7 +229,7 @@ export function feedbackAnswer(verb, text, item, ctx) {
     if (no) return say(false, no);
     const back = ctx.queued();
     const shows = back?.fix?.kind === 'feedback' && back.fix.person ? `the queue shows its feedback try recorded and the ticket requeued, ${back.state}` : 'requeued';
-    return say(true, `sent ${l.findings.length === 1 ? 'its finding' : `its ${l.findings.length} findings`} to a worker on PR #${pr} for one more try (${shows}); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.`);
+    return say(true, `sent ${l.findings.length === 1 ? 'its finding' : `its ${l.findings.length} findings`} to a worker on PR #${pr} for one more try (${shows}); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.${unmatched(l.missed)}`);
   }
   // reply "<text>" posts the person's words, accept the accepted-as-built reply, on the findings picked.
   const needsText = verb === 'reply';
@@ -237,5 +244,6 @@ export function feedbackAnswer(verb, text, item, ctx) {
   const done = picked.map((f) => postOn(f, needsText ? p.text : ACCEPT_TEXT));
   ctx.dropCache();
   const ok = done.every((d) => d.ok);
-  return say(ok, `${done.map((d) => d.line).join('; ')}. ${ok ? 'The next pass reads the PR again and drops this item once nothing holds it.' : 'What failed is said above; the item stays on your list.'}`);
+  const missed = (l.missed ?? []).filter((f) => p.picked.some((y) => y.text === f.text));
+  return say(ok, `${done.map((d) => d.line).join('; ')}. ${ok ? 'The next pass reads the PR again and drops this item once nothing holds it.' : 'What failed is said above; the item stays on your list.'}${unmatched(missed)}`);
 }
