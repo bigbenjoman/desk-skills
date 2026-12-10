@@ -1031,10 +1031,13 @@ function batchInterval(intake) {
   // minutes of the run finishing, and so is a hold left with no blocker (bareHold), which only a pass
   // releases and whose held_by the fingerprint does not read. A PR no ticket owns (ticketless_prs) is
   // rechecked on the same timer as a park: only a pass sees it merged or closed and drops the needs-you item.
+  // So is a base sync stuck on needs-you (base_sync_stuck), with no ticket left or none to spawn: only a
+  // pass's sync reads the base worktree again and clears the item once it matches origin.
   const all = Object.values(q.tickets ?? {});
   const since = Date.now() - idleAt;
   const recheck = ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
-    || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)) && since >= IDLE_RECHECK_MS);
+    || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
+      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either.
   // And a merge revert-first is still judging, on the run-recheck timer.

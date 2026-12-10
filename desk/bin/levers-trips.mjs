@@ -49,7 +49,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, trialId } from './levers-auto.mjs';
+import { leverStatesIn, inTrialRun } from './levers-auto.mjs';
 import { runsPath } from './findings.mjs';
 import { postMergePath } from './post-merge.mjs';
 import { readLogFile } from './harvest.mjs';
@@ -129,7 +129,7 @@ export function onArm(t, lever, s, slug, events, registry = REGISTRY) {
   if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false;
   // A lever with more than two arms is on its arm on any value but its baseline.
   const on = armOn(registry[lever], pin.arms?.[lever]);
-  if (s.state === 'trial') return on && pin.trial_ids?.[lever] === trialId(slug, lever, s);
+  if (s.state === 'trial') return on && inTrialRun(pin.trial_ids?.[lever], slug, lever, s);
   if (KEPT_STATES.includes(s.state)) {
     if (!(pin.set ?? []).includes(lever)) return false;
     const since = liveSince(events, lever, registry);
