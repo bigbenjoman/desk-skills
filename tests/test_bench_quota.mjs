@@ -239,10 +239,11 @@ t('AC1 the cap applies to the 5-hour window, naming the bench\'s own use', go('g
 const s2 = go('g2', now + 6 * H);
 t('the 5-hour window rolls past an old run while the week still counts it', `${s2.why ?? 'runs'} ${/5-hour \$0\.00 of \$3\.00 \(0%\), weekly \$0\.30 of \$7\.50 \(4%\)/.test(s2.line)}`, 'runs true');
 const end2 = goEnd(s2, allowances(fx.missing), now + 6 * H + 1000);
-t('AC2 a response with no allowance stops, naming provider, model and reason', end2.stop,
-  'the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3 after g2 (kimi): response 1 of 1 carries no opencode.allowance');
-t('AC2 and the next run is stopped before it starts', go('g3', now + 7 * H).why,
-  'the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3: run g2 (task g2, arm kimi) has no allowance recorded: response 1 of 1 carries no opencode.allowance');
+const noMeter = "its one response carries no opencode.allowance, and Go's usage meter was not read before the run (no key file to read it with)";
+t('DS-1495 AC3 a run with no allowance and no meter stops, naming provider, model, the meter\'s error and settle', end2.stop,
+  `the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3 after g2 (kimi): ${noMeter}: settle it with node bench-quota.mjs settle g2 <usd>`);
+t('DS-1495 AC3 and the next run is stopped before it starts', go('g3', now + 7 * H).why,
+  `the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3: run g2 (task g2, arm kimi) has no allowance recorded: ${noMeter}: settle it with node bench-quota.mjs settle g2 <usd>`);
 t('a run that died before its end is unknown too', Q.goUse([{ id: 'x', account: goAccount.key, at: new Date(now).toISOString(), allowance: null }], goAccount, 15, now).unknown?.id, 'x');
 t('an unknown run past the month window no longer stops the model', go('g4', now + 31 * 24 * H).why, undefined);
 // Settling an unknown run: the stated dollars stand as its allowance, and the model runs again.
@@ -255,7 +256,7 @@ t('settle: a value that is not dollars is refused', Q.settleGo({ ledger: settleL
 t('settle: a part naming no unsettled run is refused, listing them', Q.settleGo({ ledger: settleLedger, run: 'nope', usd: '0.3', now }).why, 'no unsettled OpenCode Go run matches "nope"; unsettled: task-a.kimi.abc@1');
 const settled = Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: '0.3', why: 'meter bound', now: now + 3000 });
 t('settle: the run\'s line now carries the dollars, their shares and the reason', JSON.stringify([settled.entry.allowance, settled.entry.points, settled.entry.settled.why, settled.entry.settled.was, 'why' in settled.entry]),
-  JSON.stringify([0.3, { '5-hour': 10, weekly: 4, monthly: 2 }, 'meter bound', 'response 1 of 1 carries no opencode.allowance', false]));
+  JSON.stringify([0.3, { '5-hour': 10, weekly: 4, monthly: 2 }, 'meter bound', `${noMeter}: settle it with node bench-quota.mjs settle task-a.kimi.abc@1 <usd>`, false]));
 t('settle: and the model is gated on what it counted, not held as unknown', goS('u3', now + 4000).why, "the bench has used 10% of OpenCode Go model opencode-go/kimi-k3's 5-hour allowance ($0.30 of $3.00), at its 10-point cap; the bench's own use only: Go publishes no meter");
 const live = join(T, 'usage', 'settle-live.jsonl');
 Q.record({ id: 'running', account: goAccount.key, at: new Date(now).toISOString(), limit: 15, allowance: null, pid: process.pid }, live);
@@ -266,8 +267,46 @@ t('settle: a run that never finished counts from its start, not from the settlin
 t('settle: a settled run is not settled twice', /no unsettled OpenCode Go run matches/.test(Q.settleGo({ ledger: settleLedger, run: 'task-a', usd: '0', now }).why), true);
 t('AC2 an allowance in a shape the reader does not know', Q.allowanceOf(allowances(fx.unknownShape).opencode_allowance).why, 'response 1 of 1\'s opencode.allowance is {"usd":0.3}, a shape the bench cannot read');
 t('AC2 a negative allowance', Q.allowanceOf([0.1, -1]).why, 'response 2 of 2\'s opencode.allowance is -1, not a finite non-negative number of dollars');
-t('AC2 a run with no responses', Q.allowanceOf(undefined).why, 'the run recorded no response carrying opencode.allowance');
+t('DS-1495 a run with no responses is read from the meter', Q.allowanceOf(undefined).meter, 'the run recorded no response carrying opencode.allowance');
 t('a run\'s allowance is the sum of its responses', Q.allowanceOf([0.1, 0.25, 0]).usd, 0.35);
+
+// DS-1495: one response with no allowance no longer holds the model. The responses are the recorded
+// fixtures through the proxy's reader, and the 502 is what the proxy records for one (endpoint-proxy.mjs responseValue).
+const { responseValue } = await import('../desk/bin/endpoint-proxy.mjs');
+const upstream502 = responseValue(502, JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Upstream response was invalid' } }), 'application/json');
+const mixed = allowances(fx.good, fx.missing, fx.good).opencode_allowance;
+const meterAt = (monthly, resetsAt = reset + 20 * 24 * 3600) => () => ({ monthly, resetsAt });
+const meterDown = () => ({ why: 'OpenCode could not be reached: ECONNREFUSED' });
+const nullLedger = join(T, 'usage', 'go-nulls.jsonl');
+const goN = (id, at, meter) => Q.startRun({ account: goAccount, settings: { cap: 90, reserve: 5 }, ledger: nullLedger, id, fields: { task: id, arm: 'kimi' }, plans, arm: kimi, now: at, meter });
+const endN = (s, values, at, meter) => Q.endRun({ account: goAccount, settings, ledger: nullLedger, before: s.before, entry: s.entry, label: s.entry.id, result: { opencode_allowance: values }, now: at, meter });
+const lineOf = (id) => Q.readLedger(nullLedger).find((e) => e.id === id);
+const n1 = goN('n1', now, meterDown);
+const n1end = endN(n1, mixed, now + 1000, () => { throw new Error('the meter is not read when the responses say'); });
+t('DS-1495 AC1 numbers and a null: the sum of the numbers counts, with how many carried none', JSON.stringify([n1end.stop ?? null, n1end.quota.allowance, lineOf('n1').missing, lineOf('n1').method]), JSON.stringify([null, 0.6, 1, 'responses']));
+// A run that starts is ended at once, as an open run holds its model until it ends.
+const startsAt = (id, at) => { const s = goN(id, at, meterDown); if (!s.why) endN(s, [0], at + 1, meterDown); return s.why; };
+t('DS-1495 AC1 and the model is not held', startsAt('n1b', now + 2000), undefined);
+const n2 = goN('n2', now + 3000, meterAt(12));
+const n2end = endN(n2, [null, null], now + 4000, meterAt(14));
+t('DS-1495 AC2 only nulls: the meter\'s monthly rise times the limit, the method on the line', JSON.stringify([n2end.stop ?? null, n2end.quota.method, lineOf('n2').allowance, lineOf('n2').method, lineOf('n2').meter_before.monthly, lineOf('n2').meter_after.monthly]),
+  JSON.stringify([null, 'meter', 0.3, 'meter', 12, 14]));
+const n3 = goN('n3', now + 5000, meterAt(14));
+const n3end = endN(n3, [...allowances(fx.good).opencode_allowance, upstream502], now + 6000, meterAt(14));
+t('DS-1495 AC2 cut short by a 502: read from the meter, never under what its responses reported', JSON.stringify([n3end.stop ?? null, lineOf('n3').method, lineOf('n3').allowance, lineOf('n3').errors, lineOf('n3').meter_why]),
+  JSON.stringify([null, 'meter', 0.3, 1, 'it ended on an upstream error (1 of its 2 responses was one)']));
+const n3b = goN('n3b', now + 6500, meterDown);
+const n3bend = endN(n3b, [...allowances(fx.good).opencode_allowance, upstream502, ...allowances(fx.good).opencode_allowance], now + 6600, () => { throw new Error('the meter is not read for a retried error'); });
+t('DS-1495 AC2 an error the client retried past is not a cut-short run: the numbers count', JSON.stringify([n3bend.stop ?? null, lineOf('n3b').method, lineOf('n3b').allowance, lineOf('n3b').errors]), JSON.stringify([null, 'responses', 0.6, 1]));
+const n4 = goN('n4', now + 7000, meterAt(14, reset));
+t('DS-1495 AC2 a paid period that reset during the run counts all of the new one\'s use', endN(n4, [upstream502], now + 8000, meterAt(1)).quota.allowance, 0.15);
+t('DS-1495 AC2 and the model is not held', startsAt('n5', now + 9000), undefined);
+const n6 = goN('n6', now + 10000, meterAt(14));
+const n6end = endN(n6, [upstream502], now + 11000, meterDown);
+t('DS-1495 AC3 the meter unreadable after: held, naming settle and the meter\'s error', n6end.stop,
+  'the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3 after n6: it ended on an upstream error (1 of its 1 response was one), and Go\'s usage meter cannot be read after it (OpenCode could not be reached: ECONNREFUSED): settle it with node bench-quota.mjs settle n6 <usd>');
+t('DS-1495 AC3 and the model is held', /run n6 .*has no allowance recorded/.test(goN('n7', now + 12000, meterDown).why ?? ''), true);
+t('DS-1495 with no key file the meter is not read at all', Q.readGoMeter(null).why, 'no key file to read it with');
 const noRow = { name: 'other', model: `opencode-go/${fx.noPlanRow.model}`, runner };
 t('AC2 a model with no plan table row stops, naming it', Q.startRun({ account: Q.accountFor(Q.GO, {}, noRow), settings, ledger: goLedger, id: 'n1', plans, arm: noRow, now }).why,
   `the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/no-such-model: no row in the plan table ${plansPath} serves it`);
@@ -360,6 +399,9 @@ t('DS-1281 AC3 OpenCode\'s windows stand over the ledger\'s, with its plan', JSO
 t('DS-1281 AC3 a subscription that ran nothing still shows OpenCode\'s windows', G.goReading({ sub: { ...subB, name: 'fresh', dir: join(T, 'keys', 'fresh.key'), n: 9 }, entries: goLines, limit: limit15, check: withUsage, benchKey: keyA, now }).seven_day.used, 24);
 t('DS-1281 a body with no usage object reads as no usage, saying why, and the key still accepted', JSON.stringify(G.parseGoUsage({ error: 'x' })), JSON.stringify({ why: 'its usage response has no usage object' }));
 t('DS-1281 a malformed window is not guessed at', G.parseGoUsage({ usage: { weekly: { status: 'ok', percent: '24', resetsAt: 'x' } } }).why, 'its usage response\'s weekly window is not { status, percent, resetsAt }');
+t('DS-1495 the meter reading is the recorded usage response\'s monthly window', JSON.stringify(G.meterOf({ state: 'accepted', usage: G.parseGoUsage(usageFx.body).windows })),
+  JSON.stringify({ monthly: 12, resetsAt: isoSecs(fxWin('monthly').resetsAt) }));
+t('DS-1495 a key refused is the meter\'s error', G.meterOf({ state: 'refused', why: 'OpenCode answered 401: the key is not valid' }).why, 'OpenCode answered 401: the key is not valid');
 t('DS-1281 a window left out is no data', JSON.stringify(G.parseGoUsage({ usage: { weekly: fxWin('weekly') } }).windows.five_hour), 'null');
 const notJson = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }) });
 t('DS-1281 a 200 that is not JSON still accepts the key, with no usage', JSON.stringify([notJson.state, notJson.usage]), JSON.stringify(['accepted', null]));
