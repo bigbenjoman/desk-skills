@@ -1,5 +1,5 @@
 // suite: related pick (which suites a large tests/related.sh run takes within its limit)
-// layer: L1
+// layer: L2
 // tests/related_pick.mjs's pickLarge() on made-up suites and durations.
 import { pickLarge } from './related_pick.mjs';
 let fails = 0;
