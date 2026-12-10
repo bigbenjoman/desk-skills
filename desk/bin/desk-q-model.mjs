@@ -58,6 +58,7 @@ import {
   orchestratorHolder,
   repoBatchKeys,
 } from './batches.mjs';
+import { BEHAVIOURS } from './behaviours.mjs';
 import {
   CAP_HOLDS,
   LIVE_MS,
@@ -4183,16 +4184,21 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
 // WHAT IT DOES, SHIPPED and HERE: a machine setting's value on this computer, a repo setting's in each
 // configured repo, each with where it comes from. `list` is withValues' rows, `since` the
 // day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES and
-// HERE are never cut.
+// HERE are never cut. With `all` (withValues' rows for every setting), the tab's form: every setting is
+// listed below what is new, each repo whose config sets a repo setting on a row of its own under it.
 // SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
 const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4, W_WHAT = 14;
 const hereText = (r) => r.here ?? r.value;
+const repoHere = (x) => `${x.value} (repo config)`;
+const repoWhat = (x) => `└ in ${x.repo}`;
 const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
 const hereW = (list, width) => {
-  const want = Math.max(W_HERE, ...list.map((r) => hereText(r).length));
+  const want = Math.max(W_HERE, ...list.map((r) => hereText(r).length), ...list.flatMap((r) => (r.repos ?? []).map((x) => repoHere(x).length)));
   return width == null ? want : Math.max(W_HERE, Math.min(want, width - 2 - nameW(list) - W_SHIPPED - W_WHAT));
 };
-const whatW = (list, width) => (width == null ? Math.max(W_WHAT, ...list.map((r) => r.what.length + 2)) : Math.max(W_WHAT, width - 2 - nameW(list) - W_SHIPPED - hereW(list, width)));
+const whatW = (list, width) => (width == null ? Math.max(W_WHAT, ...list.map((r) => r.what.length + 2), ...list.flatMap((r) => (r.repos ?? []).map((x) => repoWhat(x).length + 2)))
+  : Math.max(W_WHAT, width - 2 - nameW(list) - W_SHIPPED - hereW(list, width)));
+const hereSgr = (v) => (v === 'on' ? GOOD : v === 'mixed' ? null : GREY);
 // How to turn one on, here and in one repo: each listed repo setting with its row in a repo's config.
 function whatsNewHow(list) {
   const rows = list.filter((r) => r.configRow);
@@ -4201,20 +4207,46 @@ function whatsNewHow(list) {
     ...(rows.length ? [dim('  A repo setting set in a repo\'s desk config keeps that value there. To set one in one repo, edit its row'),
       dim('  in that repo\'s config (desk-env where prints the path):'), ...rows.map((r) => dim(`    ${pad(r.name, w)}${r.configRow}`))] : [])];
 }
-export function whatsNewParts(list, { width = null, since = null } = {}) {
+// The tab's foot: what o switches on each kind of row, and the same from a shell.
+function whatsNewKeys(w) {
+  const k = (s) => [s, BOLD];
+  const c = (s) => [s, HUE.cyan];
+  return ['', ...leadLines('  ', [k('o'), [' switches the selected setting on or off. On a setting\'s own row it sets this computer\'s machine profile, which every repo whose config leaves the setting unset reads; on a repo\'s row under it, it sets that repo\'s config. Either way the file\'s previous copy is kept as .bak.', null]], w),
+    ...leadLines('  ', [['From a shell: ', null], c('desk-env machine set <setting>=on|off'), [', or for one repo ', null], c('desk-env repo set <repo> <setting>=on|off'), ['.', null]], w),
+    dim('  desk-env diff lists every setting whose value here differs from its default.')];
+}
+export function whatsNewParts(list, { width = null, since = null, all = null } = {}) {
   const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
-  if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
-  const ww = whatW(list, width);
-  const nw = nameW(list);
-  const hw = hereW(list, width);
-  const row = (r) => {
+  const fresh = all && since ? list : [];
+  if (!list.length && !all?.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
+  const shown = all ? [...fresh, ...all] : list;
+  const ww = whatW(shown, width);
+  const nw = nameW(shown);
+  const hw = hereW(shown, width);
+  const row = (r, id = `setting ${r.name}`) => {
     const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
-      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[cut(hereText(r), hw), r.value === 'on' ? GOOD : r.value === 'mixed' ? null : GREY]], hw)];
-    return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
+      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[cut(hereText(r), hw), hereSgr(r.value)]], hw)];
+    return { id, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
   };
-  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has, and its value here.', null]]), ''];
-  foot.push(...whatsNewHow(list));
-  return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
+  const repoRow = (r, x) => {
+    const segs = [['  ', null], ...fitCell([['', null]], nw), ...fitCell([[cut(repoWhat(x), ww - 1), GREY]], ww),
+      ...fitCell([['', null]], W_SHIPPED), ...fitCell([[cut(repoHere(x), hw), hereSgr(x.value)]], hw)];
+    return { id: `setting ${r.name} in ${x.slug}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r, repo: x };
+  };
+  const tableHead = bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`);
+  if (!all) {
+    const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has, and its value here.', null]]), ''];
+    foot.push(...whatsNewHow(list));
+    return { head, rows: [tableHead, ...list.map((r) => row(r))], foot };
+  }
+  const every = 'Every behaviour setting desk has, and its value here.';
+  const news = !since ? null : fresh.length ? `Behaviour settings shipped since you last looked, on ${since}.` : `Nothing new since you last looked, on ${since}.`;
+  const rows = [
+    ...(fresh.length ? [tableHead, ...fresh.map((r) => row(r, `new ${r.name}`)), { line: '' }] : []),
+    ...(news ? [segLine([[every, null]]), { line: '' }] : []),
+    tableHead, ...all.flatMap((r) => [row(r), ...(r.repos ?? []).map((x) => repoRow(r, x))]),
+  ];
+  return { head: [segLine([[news ?? every, null]]), ''], rows, foot: whatsNewKeys(width ?? 104) };
 }
 
 // `desk-q whats-new`: the view's table under a What's new heading, as /desk-update shows it, leaving
@@ -7258,7 +7290,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   for (const [view, parts] of placeViews) text(view, () => parts(repos, place.id, { now, width, pinUsage: true }));
   text('costs', () => costsParts(repos, { now, width, pinUsage: true }));
   text('usage', () => usageParts(repos, { now, width }));
-  text('whatsnew', () => { const s = readSeen(); return whatsNewParts(withValues(newRows(s)), { width, since: s.opened }); });
+  text('whatsnew', () => { const s = readSeen(); return whatsNewParts(withValues(newRows(s)), { width, since: s.opened, all: withValues(BEHAVIOURS) }); });
   json('home', () => homeJson(repos, { now }));
   const repoJ = json('repo', () => repoJson(repos, place, { now }));
   json('usage', () => usageViewJson(repos, { now }));

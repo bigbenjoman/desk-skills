@@ -1369,6 +1369,9 @@ out=$(sup status); rc=$?
 check "#735 AC2: status names the timer as loaded, with its interval" '[ $rc -eq 0 ] && grep -q "installed (every 300s), loaded" <<< "$out"'
 out=$(DESK_CONFIG_PREFLIGHT=off sup install --interval 300)
 check "DS-872 AC7: DESK_CONFIG_PREFLIGHT=off at install is carried into the systemd service's environment" 'grep -qxF "Environment=\"DESK_CONFIG_PREFLIGHT=off\"" "$SV"'
+out=$(PATH="$T/desk/releases/r1/bin/gh-shim:$T/desk/bin/gh-shim:$PATH" sup install --interval 300)
+check "DS-1525 AC3: a release folder on PATH at install is written through ~/.claude/desk/bin, once" \
+  'grep -q "^Environment=\"PATH=$T/desk/bin/gh-shim:" "$SV" && ! grep -qF "$T/desk/releases/" "$SV" && [ "$(grep -o "$T/desk/bin/gh-shim" "$SV" | wc -l | tr -d " ")" = 1 ]'
 out=$(sup install --interval 300)
 agent(){ node --input-type=module -e "import { supervisorAgent } from '$T/bin/run-by.mjs'; console.log(JSON.stringify(supervisorAgent('acme__widgets')))"; }
 out=$(agent)

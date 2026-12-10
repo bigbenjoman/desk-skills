@@ -71,7 +71,7 @@ export const COMMANDS = Object.freeze({
     paths: R, 'take-batch': R, identity: R, 'git-author': R, sentry: R, 'sentry api': R, 'mem avail': R, 'mem used': R, 'mem rss': R,
     'mem status': R, 'mem watch': W, heavy: R, 'test-scope': R, 'workspace-test': R, baseline: R, uuid: R, 'default-mode': R, unset: R,
     drift: R, forced: R, 'add-row': W, 'port-in-use': R, ports: R, diff: R, 'machine get': R, 'machine why': R, 'machine wslconfig': R,
-    'machine wslconfig set': W, 'machine calibrate': W, 'machine detect': R, 'machine propose': R, 'machine write': W, 'machine set': W,
+    'machine wslconfig set': W, 'machine calibrate': W, 'machine detect': R, 'machine propose': R, 'machine write': W, 'machine set': W, 'repo set': W,
     'costs detect': R, 'costs propose': R, 'costs write': W, 'costs show': R, 'logins list': R, 'logins check': R, 'logins set': W,
     'logins default': W, 'logins remove': W, 'logins pin': W, 'logins fee': W, 'logins migrate': W, subscription: R,
     'subscription list': R, 'subscription set': W, 'subscription default': W, 'subscription add': W, 'subscription remove': W,

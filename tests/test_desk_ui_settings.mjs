@@ -195,6 +195,15 @@ const none = await S.installView({ check: async () => null, release: {} });
 t('a check with no answer yet is waited on, never read as passed', [none.main.check, none.state.text],
   ['pending', `· Waiting for main's tests check on ${head.slice(0, 8)}. desk installs it once the check passes.`]);
 
+// The server's own read (releaseCheckAsync) takes its answer from stdout only, as the release's does.
+const { releaseCheckAsync } = await import('../desk/bin/maintenance.mjs');
+const asyncCheck = async (cmd) => { process.env.DESK_RELEASE_CHECK_CMD = cmd; const r = await releaseCheckAsync(src, head); delete process.env.DESK_RELEASE_CHECK_CMD; return r; };
+t('the async check reads stdout only, and a line that is no conclusion is unread', [
+  await asyncCheck("echo success; echo '[git remote -v]' >&2; :"),
+  await asyncCheck("echo '[git remote -v]'; :"),
+  await asyncCheck("echo 'gh: HTTP 502' >&2; false"),
+], [{ state: 'success', word: 'success' }, { error: 'not a check conclusion: [git remote -v]' }, { error: 'gh: HTTP 502' }]);
+
 // A request waiting on one commit's check gets that commit's answer, though main moves on meanwhile.
 let answer;
 checkWord = new Promise((r) => { answer = r; });

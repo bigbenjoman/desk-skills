@@ -168,7 +168,7 @@ export const windowLive = ({ read = readRegistry, rows } = {}) => withCodexSessi
 // ---- the steps' commands -----------------------------------------------------------------------
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
-  return { ok: r.status === 0, status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim(), error: r.error?.message };
+  return { ok: r.status === 0, status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim(), stdout: String(r.stdout ?? '').trim(), error: r.error?.message };
 };
 const shell = (cmd, opts) => run('sh', ['-c', cmd], opts);
 const lastLine = (s) => String(s ?? '').split('\n').filter(Boolean).pop() ?? '';
@@ -288,7 +288,9 @@ const writeRelease = (dir, s) => { mkdirSync(dir, { recursive: true }); writeFil
 
 // main's `tests` check on `sha`: {state: 'success' | 'pending' | 'failure', word} | {error}. A check
 // not started yet is pending, and so is a cancelled one, which is read again on later passes; any
-// other conclusion but success is a failure.
+// other conclusion but success is a failure. Only gh's stdout is read, and a line that is not a check's
+// state or conclusion is unread, never a verdict.
+const CHECK_WORD = /^[a-z_]+$/;
 const checkCall = (dir, sha) => {
   const jq = `[.check_runs[] | select(.name == "${RELEASE_CHECK}")] | sort_by(.started_at) | last | if . == null then "pending" elif .status != "completed" then "pending" else .conclusion end`;
   return process.env.DESK_RELEASE_CHECK_CMD
@@ -303,13 +305,14 @@ export function releaseCheckAsync(dir, sha) {
   return new Promise((resolve) => {
     execFile(cmd, args, { encoding: 'utf8', ...opts }, (err, stdout, stderr) => resolve(checkAnswer({
       ok: !err, status: err ? (Number.isInteger(err.code) ? err.code : null) : 0,
-      out: `${stdout ?? ''}${stderr ?? ''}`.trim(), error: err && !Number.isInteger(err.code) ? err.message : undefined,
+      out: `${stdout ?? ''}${stderr ?? ''}`.trim(), stdout: String(stdout ?? '').trim(), error: err && !Number.isInteger(err.code) ? err.message : undefined,
     })));
   });
 }
 function checkAnswer(r) {
-  const word = lastLine(r.out).trim().toLowerCase();
+  const word = lastLine(r.stdout).trim().toLowerCase();
   if (!r.ok || !word) return { error: said(r) };
+  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${word.slice(0, 120)}` };
   if (word === 'success') return { state: 'success', word };
   if (['pending', 'queued', 'in_progress', 'waiting', 'requested', 'cancelled'].includes(word)) return { state: 'pending', word };
   return { state: 'failure', word };
@@ -338,17 +341,25 @@ const runStamp = (x) => `${x.attempt ?? ''}@${x.updatedAt ?? ''}`;
 const fresh = (kept, x) => kept != null && typeof kept === 'object' && !Array.isArray(kept) && kept.stamp === runStamp(x);
 // A run's jobs, as `gh run view --json jobs` gives them, with one still queued or running (no conclusion yet).
 const JOBS_PENDING = 'any(.jobs[]; (.status // "completed") != "completed" or (.conclusion // "") == "")';
+// Only gh's stdout is read. What macosCheck's jq prints for a run: the commit its shards tested, head,
+// skipped or pending; any other line is unread, never kept, and a kept verdict not a commit or false is
+// read again.
+const MACOS_WORD = /^(?:[0-9a-f]{7,40}|head|skipped|pending)$/;
+const SHA = /^[0-9a-f]{7,40}$/;
+const keptPass = (kept) => kept.pass === false || SHA.test(String(kept.pass));
+const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
+// A `gh run list --json` read: its runs, each with an id, else null.
+const runList = (r) => { const list = parsed(r.stdout); return Array.isArray(list) && list.every((x) => x?.databaseId != null) ? list : null; };
 export function macosCheck(dir, sha, { runs, seen, near = null }) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_MACOS_CMD} ${sha}`, { cwd: dir });
     if (!r.ok) return { error: said(r) };
-    return { state: lastLine(r.out).trim().toLowerCase() === 'success' ? 'success' : 'none' };
+    return { state: lastLine(r.stdout).trim().toLowerCase() === 'success' ? 'success' : 'none' };
   }
   if (!runs.list) {
     const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'success', '--limit', String(MACOS_RUNS), '--json', 'databaseId,headSha,attempt,updatedAt'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-    let list = null;
-    for (const text of [r.out, lastLine(r.out)]) { try { list ??= JSON.parse(text); } catch { /* said below */ } }
-    if (!r.ok || !Array.isArray(list)) return { error: `the macOS lane's runs could not be read (${said(r)})` };
+    const list = runList(r);
+    if (!r.ok || !list) return { error: `the macOS lane's runs could not be read (${said(r)})` };
     runs.list = list;
     // Only the runs still listed are kept between passes.
     const ids = new Set(list.map((x) => String(x.databaseId)));
@@ -358,11 +369,12 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
     const id = String(x.databaseId);
     // A run found still running is read once a step.
     if (runs.pending?.has(id)) continue;
-    if (!fresh(seen[id], x)) {
+    if (!fresh(seen[id], x) || !keptPass(seen[id])) {
       const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-      const word = lastLine(r.out).trim();
+      const word = lastLine(r.stdout).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
+      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${word.slice(0, 120)}, not a commit)` }; }
       if (word === 'pending') { delete seen[id]; (runs.pending ??= new Set()).add(id); continue; }
       seen[id] = { stamp: runStamp(x), pass: word === 'skipped' ? false : word === 'head' ? x.headSha : word };
     }
@@ -407,12 +419,11 @@ function macosFault(dir, line, faults) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
     if (!process.env.DESK_RELEASE_MACOS_FAULT_CMD) return null;
     const r = shell(process.env.DESK_RELEASE_MACOS_FAULT_CMD, { cwd: dir });
-    try { return r.ok ? JSON.parse(lastLine(r.out)) : { error: said(r) }; } catch { return { error: `not JSON: ${lastLine(r.out)}` }; }
+    try { return r.ok ? JSON.parse(lastLine(r.stdout)) : { error: said(r) }; } catch { return { error: `not JSON: ${lastLine(r.stdout)}` }; }
   }
   const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'completed', '--limit', String(MACOS_FAULT_RUNS), '--json', 'databaseId,headSha,conclusion,attempt,updatedAt'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-  let list = null;
-  for (const text of [r.out, lastLine(r.out)]) { try { list ??= JSON.parse(text); } catch { /* said below */ } }
-  if (!r.ok || !Array.isArray(list)) return { error: `the macOS lane's runs could not be read (${said(r)})` };
+  const list = runList(r);
+  if (!r.ok || !list) return { error: `the macOS lane's runs could not be read (${said(r)})` };
   const ids = new Set(list.map((x) => String(x.databaseId)));
   for (const id of Object.keys(faults)) if (!ids.has(id)) delete faults[id];
   for (const x of list) {
@@ -421,10 +432,9 @@ function macosFault(dir, line, faults) {
     if (!fresh(faults[id], x)) {
       const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-      let jobs = null;
-      for (const text of [v.out, lastLine(v.out)]) { try { jobs ??= JSON.parse(text); } catch { /* said below */ } }
-      if (v.ok && lastLine(v.out).trim() === 'pending') { delete faults[id]; continue; }
-      if (!v.ok || !Array.isArray(jobs)) return { error: `the jobs of macOS run ${id} could not be read (${said(v)})` };
+      const jobs = parsed(v.stdout);
+      if (v.ok && v.stdout === 'pending') { delete faults[id]; continue; }
+      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${lastLine(v.stdout).slice(0, 120) || 'nothing'}, not its jobs` : said(v)})` }; }
       const shards = macosShardFaults(jobs);
       faults[id] = { stamp: runStamp(x), fault: shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null };
     }
@@ -512,14 +522,13 @@ function macosPassed(git, src, base, head, above, memo) {
 export function rerunTests(dir, sha) {
   if (process.env.DESK_RELEASE_RERUN_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_RERUN_CMD} ${sha}`, { cwd: dir });
-    const word = lastLine(r.out).trim().toLowerCase();
+    const word = lastLine(r.stdout).trim().toLowerCase();
     return r.ok && ['rerun', 'running', 'busy', 'none'].includes(word) ? { state: word } : { error: said(r) };
   }
   const runs = (...more) => {
     const l = run('gh', ['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', ...more, '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
-    let list = null;
-    try { list = JSON.parse(l.out); } catch { /* said below */ }
-    return l.ok && Array.isArray(list) ? { list } : { error: said(l) };
+    const list = runList(l);
+    return l.ok && list ? { list } : { error: said(l) };
   };
   const mine = runs('--commit', sha, '--limit', '5');
   if (mine.error) return { error: `the tests runs on ${short(sha)} could not be read (${mine.error})` };

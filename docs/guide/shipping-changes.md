@@ -37,9 +37,11 @@ and limits, so a change must never quietly change how someone else's desk behave
   label and a one-line entry in [`CHANGELOG.md`](../../CHANGELOG.md), so anyone updating can see
   what's new and decide whether to opt in. The `behaviour change` check fails it without them.
 - **See what's new, and turn it on.** desk-q's What's new tab, and `/desk-update`'s report, list the
-  settings shipped since you last looked. `o` (or `desk-q whats-new on <setting>`) sets one `on` in
-  your machine profile, keeping the previous file as `.bak`. A repo setting set there holds for
-  every repo whose config leaves it unset.
+  settings shipped since you last looked; the tab lists every setting below them. `o` (or
+  `desk-q whats-new on <setting>`) sets one `on` in your machine profile, keeping the previous file as
+  `.bak`. A repo setting set there holds for every repo whose config leaves it unset. In the tab, `o`
+  switches the selected setting either way, and on a repo's row under a setting it sets that repo's
+  config (`desk-env repo set <repo> <setting>=on|off`).
 - **Proven settings graduate.** A new setting that has been on for 7 days on an early computer, with
   no issue labelled `serious` naming it in its body, is due to be on by default. Once a day the
   supervisor of any configured repo runs `graduation.mjs daily`: on an early computer it records which
