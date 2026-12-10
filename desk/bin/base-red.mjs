@@ -482,6 +482,9 @@ export const UNREAD_SIG = 'unread';
 export const signatureRead = (r) => (r?.checks ?? []).every((c) => Array.isArray(c?.files) && Array.isArray(c?.jobs));
 // The `red_sig` a repair admitted for red `r` keeps.
 export const sigToKeep = (r) => (signatureRead(r) ? redSignature(r) : UNREAD_SIG);
+// That as the `queue.mjs set` pair that stores it: the list as JSON, the unread mark bare, as `set` keeps
+// a value that does not open with [ or { as written.
+export const redSigField = (r) => { const s = sigToKeep(r); return `red_sig=${typeof s === 'string' ? s : JSON.stringify(s)}`; };
 export const sameFailure = (m, r) => !signatureRead(r) || m?.red_sig === UNREAD_SIG
   || (Array.isArray(m?.red_sig) && sigKey(m.red_sig) === sigKey(redSignature(r)));
 export function repairAfter(r, { row, contains, merged = [], now = Date.now() }) {

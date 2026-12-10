@@ -1241,6 +1241,7 @@ else process.exit(1);
 // followed by one more once a failed run includes its merge, up to the cap.
 {
   const mod = await import('../desk/bin/base-red.mjs');
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
   const { repairAfter, failedOn, REPAIR_CAP, REPAIR_CAP_MS } = mod;
   test('AC4 a red check names the failed jobs of its run, its own job left out, read once and kept', () => {
     let reads = 0;
@@ -1351,6 +1352,12 @@ else process.exit(1);
     // A repair admitted while the log was unread counts against a later, fully read red.
     const read = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'], files: ['other.test.ts'] }] };
     assert.deepEqual(repairAfter(read, { row: rows({}), contains: contains(true), merged: [{ ...a, red_sig: UNREAD_SIG }, { ...b, red_sig: UNREAD_SIG }], now: NOW }).cap.length, 2);
+    // What the pass writes with queue.mjs set comes back as sameFailure reads it, the unread mark too.
+    const { redSigField } = mod;
+    const stored = (r) => { const t = { key: 'k', state: 'done' }; applySet(t, [redSigField(r)]); return t.red_sig; };
+    assert.equal(stored(unread), UNREAD_SIG, "unread mark survives set");
+    assert.deepEqual(stored(same), redSignature(same));
+    assert.equal(repairAfter(read, { row: rows({}), contains: contains(true), merged: [{ ...a, red_sig: stored(unread) }, { ...b, red_sig: stored(unread) }], now: NOW }).cap.length, 2);
     // baseState keeps an empty list for a read that found none, and none for a read that failed.
     const r1 = { [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } };
     const st = (files, jobs) => baseState({ required: ['tests'], branch: 'main', read: { ...reader(r1), files: () => files, jobs: () => jobs } });
