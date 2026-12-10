@@ -210,6 +210,40 @@ export function failingTestNames(log) {
   return [...out];
 }
 
+// The suites a failed job's log (gh run view --log-failed, each line `<job>\t<step>\t<time> <text>`) names
+// failing, and the FAIL lines that name them, for a diagnosis to be held to (diagnose.mjs): the lines
+// failingTestNames reads, plus tests/run.sh's closing `failed suites: <file> …`. A suite is that line's
+// files, the `== <suite>` heading a tests/run.sh FAIL line sits under, Jest's and Vitest's FAIL file,
+// pytest's file before `::`, or go's failing test. A retried suite's first run is skipped as there.
+// At most FAIL_LINES_MAX lines, each at most FAIL_LINE_CHARS. Empty for none or unread.
+export const FAIL_LINES_MAX = 20;
+const FAIL_LINE_CHARS = 300;
+const SUITE_LIST = /^failed suites:\s*(.+)$/;
+const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
+export function failingSuites(log) {
+  const lines = [], suites = new Set();
+  if (typeof log !== 'string') return { lines, suites: [] };
+  const keep = (l) => { if (lines.length < FAIL_LINES_MAX && !lines.includes(l)) lines.push(l.slice(0, FAIL_LINE_CHARS)); };
+  let heading = null, firstRun = false;
+  for (const raw of log.replace(ANSI, '').split('\n')) {
+    const line = raw.replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();
+    const h = /^== (.+)$/.exec(line);
+    if (h) { heading = h[1].trim(); firstRun = false; continue; }
+    if (/^-- first run\s*$/.test(line)) { firstRun = true; continue; }
+    if (/^-- retry\s*$/.test(line)) firstRun = false;
+    if (firstRun) continue;
+    const list = SUITE_LIST.exec(line.trim());
+    if (list) { for (const s of list[1].split(/\s+/)) if (s) suites.add(s); keep(line.trim()); continue; }
+    const at = FAIL_LINE.findIndex((re) => re.test(line));
+    if (at < 0) continue;
+    const name = FAIL_LINE[at].exec(line)[1].split(/: /)[0].replace(DURATION, '').trim();
+    if (!name || COUNT_LINE.test(name)) continue;
+    keep(line.trim());
+    suites.add(at === 1 ? name.split('::')[0] : at === 2 && heading ? heading : name);
+  }
+  return { lines, suites: [...suites] };
+}
+
 // The base red record a fix call leaves on its ticket (`c.base_red`, null to clear): it keeps the pass its
 // hold began at (`since`, `at` for one new), so the person's base red item is aged from there, and one
 // after a cleared hold (no checks left) begins anew. `held`: the call holds the PR on it, with no fix try.

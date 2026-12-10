@@ -10,7 +10,7 @@ import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
 import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt, grounded } from '../desk/bin/diagnose.mjs';
+import { diagnose, diagnosisPrompt, grounded, namedSuite } from '../desk/bin/diagnose.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
@@ -2027,6 +2027,26 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('DS-1479 AC3 AC4 a diagnosis quoting none of them is rejected', `${off.text} ${off.why}`, 'undefined its diagnosis quoted none of the failing steps\' error lines, so it was set aside');
   t('DS-1479 AC3 and the next try\'s brief does not pass it on', ((b) => !b.includes(offText) && b.includes('gave none (its diagnosis quoted none'))(fixBrief(tk({ fix: { ...gCheck.fix, diagnosis: off } }))), true);
   t('DS-1479 a review try carries no error lines, so its diagnosis is not held to them', grounded(fReview.fix, 'anything'), true);
+  // DS-1537: the diagnose run is given the failing suites' lines and must name one of them first.
+  const TZ = 'FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)';
+  const suiteRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [TZ], log_suites: ['timezone', 'test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] }, red('lint', '902')]);
+  const sCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), suiteRed, cx());
+  // Values holding a FAIL line are compared as booleans: tests/run.sh fails a suite printing one.
+  t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'] }]), true);
+  const sPrompt = diagnosisPrompt(sCheck.fix);
+  t('DS-1537 AC1 the diagnose prompt lists the failing lines and the failing suites', [`  tests: ${TZ}`, '  tests: failed suites: test_tz.sh', 'Only these suites failed: timezone, test_tz.sh'].every((x) => sPrompt.includes(x)), true);
+  t('DS-1537 AC1 and asks for the failing suite before a cause', sPrompt.includes('Start your answer with one line `Failing suite: <suite>`'), true);
+  t('DS-1537 a try whose log names no failing suite carries none, and its prompt asks for none', `${gCheck.fix.fails} ${diagnosisPrompt(gCheck.fix).includes('Failing suite:')}`, 'undefined false');
+  const sSaid = (out) => diagnose(sCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  const tzText = `Failing suite: test_tz.sh\nThe log says \`${TZ}\`: src/clock.ts:8 reads local time.`;
+  t('DS-1537 AC1 a diagnosis naming a failing suite first, and quoting its line, is kept', sSaid(tzText).text === tzText, true);
+  t('DS-1537 the suite may be named with its folder, in backticks or bold', sSaid(`**Failing suite:** \`tests/test_tz.sh\`\n${TZ}`).text?.startsWith('**Failing suite:**'), true);
+  t('DS-1537 or by its tests/run.sh heading', Boolean(sSaid(`Failing suite: timezone\n${TZ}`).text), true);
+  const ownSpec = sSaid(`Failing suite: tests/test_new_spec.mjs\nThe PR's own spec is pulled into the timezone job: ${TZ}`);
+  t('DS-1537 AC1 a diagnosis naming a suite not among the failing ones is dropped', `${ownSpec.text} ${ownSpec.why}`, 'undefined its diagnosis named tests/test_new_spec.mjs, which is not among the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 AC1 and so is one naming no suite', sSaid(`The PR's spec breaks it: ${TZ}`).why, 'its diagnosis named none of the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 the next try\'s brief does not pass a dropped one on', ((b) => !b.includes('pulled into the timezone job') && b.includes('gave none (its diagnosis named tests/test_new_spec.mjs'))(fixBrief(tk({ fix: { ...sCheck.fix, diagnosis: ownSpec } }))), true);
+  t('DS-1537 a review try carries no suites, so its diagnosis is not held to one', namedSuite(fReview.fix, 'anything').ok, true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());

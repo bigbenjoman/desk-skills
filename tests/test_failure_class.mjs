@@ -1,6 +1,6 @@
 // suite: failure class (every park and fix try records one class; a red check is read against the base)
 // layer: L1
-import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames } from '../desk/bin/failure-class.mjs';
+import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames, failingSuites } from '../desk/bin/failure-class.mjs';
 import { makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
 import { join } from 'node:path';
@@ -559,6 +559,15 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     '<testcase classname="pkg.Mod" name="passes" time="0.1"/><testcase classname="pkg.Mod" name="errs" time="0.2">', '<error message="boom"/></testcase></testsuite>'].join('\n');
   t('issue-1605 gap pytest, go, task-prefixed Jest lines and junit failure and error cases give failing tests', JSON.stringify(failingTestNames(runners)),
     '["tests/test_x.py::test_one","TestParse","github.com/acme/parse","src/b.test.ts","pkg.Mod.it works","pkg.Mod.errs"]');
+  // DS-1537: the suites a failed log names failing, with the FAIL lines naming them, for the diagnosis.
+  const ghLine = (l) => `CI (shard 3/6)\tRun tests\t2026-12-10T10:00:00.1234567Z ${l}`;
+  const shardLog = [ghLine('== tests/test_a.mjs'), ghLine('ok: 4'), ghLine('== timezone'), ghLine('FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)'), ghLine('FAIL 1 check(s) failed'),
+    ghLine('== tests/test_b.mjs'), ghLine('-- first run'), ghLine('FAIL b flaked: got x'), ghLine('-- retry'), ghLine('ok: 2'), ghLine(''), ghLine('FAILURES above (6 checks passed)'), ghLine('failed suites: test_tz.sh')].join('\n');
+  // Compared as a boolean: tests/run.sh fails a suite whose output prints a FAIL line.
+  t('DS-1537 AC1 a tests/run.sh log gives the heading each failing line sits under and its failed suites line, a retried first run aside',
+    JSON.stringify(failingSuites(shardLog)) === JSON.stringify({ lines: ['FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)', 'failed suites: test_tz.sh'], suites: ['timezone', 'test_tz.sh'] }), true);
+  t('DS-1537 AC1 Jest, pytest and go lines give their file, file and test', JSON.stringify(failingSuites(runners).suites), '["tests/test_x.py","TestParse","github.com/acme/parse","src/b.test.ts"]');
+  t('DS-1537 an unread log names none', JSON.stringify(failingSuites(undefined)), '{"lines":[],"suites":[]}');
   // The reads, through gh: the PR's job by name in its failed run, the base's by the job in its check run's URL.
   const R = 'acme/widgets', JOB_PR = '140393593637', JOB_BASE = '777';
   const answers = {
