@@ -37,7 +37,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { writeJsonAtomic } from './dir-lock.mjs';
-import { addFindings, findingEntry, readRuns } from './findings-log.mjs';
+import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
 import { tailText } from './harvest.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
@@ -438,12 +438,14 @@ export function reportLines(rows) {
 }
 
 // A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
-// at the same last evidence, so a report run again adds nothing new.
-export function findingsFor(rows, flows, at = new Date().toISOString()) {
+// at the same last evidence, so a report run again adds nothing new. `raised` (the hourly watch's) keys
+// it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
+// it cleared, is a new finding and not one already filed.
+export function findingsFor(rows, flows, at = new Date().toISOString(), { raised = null } = {}) {
   return rows.filter((r) => broken(r) && !r.ticket).map((r) => {
     const f = flows.find((x) => x.id === r.id);
     return findingEntry({
-      id: `promise-${r.id}-${r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
+      id: `promise-${r.id}-${raised ? `raised-${raised}` : r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
       source: 'promises', at,
       finding: {
         what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
@@ -459,8 +461,8 @@ export function findingsFor(rows, flows, at = new Date().toISOString()) {
 // Once an hour the supervisor's tick runs `desk-env promises --watch` (watchTick) in the repo's standing
 // state folder. Each flow newly broken there gets one needs-you item (an ask in asks.json) and, where no
 // open ticket covers it, one serious desk finding naming the flow, its promise and the evidence missing
-// (findingsFor), which the filing step files. promises-watch.json keeps the flows open, so one still
-// broken adds neither again. A flow whose evidence is back (ok), or that is no longer owed here (n/a) or
+// (findingsFor, keyed by the check that raised it), which the filing step files. promises-watch.json keeps the flows open, so one still
+// broken adds neither again. A flow whose evidence is back (ok with no evidence still owed), or that is no longer owed here (n/a) or
 // no longer registered, has its item removed, and its finding is commented with the time it recovered on
 // the issue or Jira ticket the filing step filed it as: at once where it is filed, else at a later check
 // once it is, for RECOVERY_KEPT_MS. An unread row changes nothing, so a GitHub that does not answer
@@ -472,7 +474,8 @@ export const watchPath = (dir) => join(dir, 'promises-watch.json');
 export function readWatch(dir) {
   let w = {};
   try { w = JSON.parse(readFileSync(watchPath(dir), 'utf8')) ?? {}; } catch { /* none yet, or torn: start empty */ }
-  return { checked_at: w.checked_at ?? null, open: w.open && typeof w.open === 'object' ? w.open : {}, recovered: Array.isArray(w.recovered) ? w.recovered : [] };
+  const list = (v) => (Array.isArray(v) ? v : []);
+  return { checked_at: w.checked_at ?? null, open: w.open && typeof w.open === 'object' ? w.open : {}, recovered: list(w.recovered), unclear: list(w.unclear) };
 }
 
 // What is missing, in words: the trigger's why, none found, or the last evidence and the window.
@@ -491,21 +494,26 @@ export const recoveryComment = (x) => (x.state === 'ok'
   : `desk's hourly promises check: flow ${x.flow} is no longer owed on this machine as of ${x.at} (${x.why}). Its needs-you item is cleared.`);
 
 // One check's changes, decided from `rows` (check()) and the watch kept before (`prev`), at ISO `at`.
-// -> {open, raise: [{flow, text, finding}], findings: [entry], clear: [{flow, ask, state}], recovered: [..]}
+// -> {open, raise: [{flow, text, finding, again}], findings: [entry], clear: [{flow, ask, state}], recovered: [..]}
 export function watchPlan(rows, flows, prev, at) {
-  const open = { ...prev.open }, raise = [], clear = [], recovered = [];
-  const fresh = rows.filter((r) => broken(r) && !open[r.id]);
-  const findings = findingsFor(fresh, flows, at);
-  for (const r of fresh) {
+  const open = { ...prev.open }, raise = [], clear = [], recovered = [], findings = [];
+  for (const r of rows.filter(broken)) {
     const f = flows.find((x) => x.id === r.id);
-    const finding = r.ticket ? null : findings.find((e) => e.id.startsWith(`promise-${r.id.replace(/[^A-Za-z0-9-]/g, '')}-`))?.id ?? null;
-    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding) });
-    open[r.id] = { since: at, finding, ask: null };
+    const was = open[r.id];
+    // Open already, with its item added: nothing to do. Open with none (its add failed): add it now.
+    if (was && was.ask != null) continue;
+    const entry = was ? null : findingsFor([r], flows, at, { raised: at })[0] ?? null;
+    if (entry) findings.push(entry);
+    const finding = was ? was.finding : entry?.id ?? null;
+    raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was });
+    open[r.id] = was ?? { since: at, finding, ask: null };
   }
+  // Settled: the evidence is back (ok with no why: check() gives a why to an ok that only waits inside
+  // a new trigger's window, with no evidence since), or the flow is not owed here, or not registered.
   const settled = (id) => {
     const r = rows.find((x) => x.id === id);
     if (!r) return { state: 'n/a', why: 'it is no longer in the registry' };
-    return r.state === 'ok' || r.state === 'n/a' ? r : null;
+    return (r.state === 'ok' && r.why == null) || r.state === 'n/a' ? r : null;
   };
   for (const [id, was] of Object.entries(prev.open)) {
     const r = settled(id);
@@ -517,24 +525,33 @@ export function watchPlan(rows, flows, prev, at) {
   return { open, raise, findings, clear, recovered };
 }
 
-// The hourly check in state folder `dir`, due once WATCH_EVERY_MS has passed since the last (or `force`).
+// The hourly check in state folder `dir`, due once WATCH_EVERY_MS has passed since the last.
 // `deps`: rows() (check()'s rows), flows, addFindings(entries), ask(text) -> its id, unask(id),
 // filedAs(findingId) -> the issue or ticket the filing step filed or commented it as, or null, and
-// comment(ref, body) -> {ok, err}. -> {ran, lines}
-export async function watchTick(dir, deps, { now = Date.now(), force = false } = {}) {
+// comment(ref, body) -> {ok, err}. -> {ran, lines}. An item whose add failed is added by the next
+// check, and one whose removal failed is removed by it (`unclear`).
+export async function watchTick(dir, deps, { now = Date.now() } = {}) {
   const prev = readWatch(dir);
-  if (!force && prev.checked_at && now - Date.parse(prev.checked_at) < WATCH_EVERY_MS) return { ran: false, lines: [] };
+  if (prev.checked_at && now - Date.parse(prev.checked_at) < WATCH_EVERY_MS) return { ran: false, lines: [] };
   const at = new Date(now).toISOString();
   const plan = watchPlan(deps.rows(), deps.flows, prev, at);
   const lines = [];
   if (plan.findings.length) deps.addFindings(plan.findings);
   for (const x of plan.raise) {
-    try { plan.open[x.flow].ask = deps.ask(x.text); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message})`); }
-    lines.push(`promises: ${x.flow} stopped: needs-you item${plan.open[x.flow].ask != null ? ` ${plan.open[x.flow].ask}` : ''}${x.finding ? `, serious finding ${x.finding}` : ''}`);
+    let id = null;
+    try { id = deps.ask(x.text); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
+    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
+    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
   }
+  // Each item to remove: those of the flows settled now, and those a removal left before.
+  const unclear = [];
+  const unask = (id, flow) => {
+    try { deps.unask(id); return true; } catch (e) { unclear.push(id); lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
+  };
+  for (const id of prev.unclear) unask(id, 'an earlier flow');
   for (const x of plan.clear) {
-    if (x.ask != null) { try { deps.unask(x.ask); } catch (e) { lines.push(`promises: ${x.flow}: needs-you item ${x.ask} was not removed (${e.message})`); } }
-    lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}: needs-you item${x.ask != null ? ` ${x.ask}` : ''} cleared`);
+    const gone = x.ask == null || unask(x.ask, x.flow);
+    lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
   }
   // Each recovery waiting on its finding's issue: commented once it is filed, kept till then.
   const recovered = [];
@@ -547,12 +564,12 @@ export async function watchTick(dir, deps, { now = Date.now(), force = false } =
     }
     let r;
     try { r = await deps.comment(ref, recoveryComment(x)); } catch (e) { r = { ok: false, err: e.message }; }
-    const label = ref.key ?? `#${ref.number}`;
+    const label = refLabel(ref);
     if (r?.ok) lines.push(`promises: ${x.flow}: commented the recovery on ${label}`);
     else { recovered.push(x); lines.push(`promises: ${x.flow}: the recovery comment on ${label} failed (${r?.err ?? 'no answer'}); the next check tries again`); }
   }
   mkdirSync(dir, { recursive: true });
-  writeJsonAtomic(watchPath(dir), { checked_at: at, open: plan.open, recovered });
+  writeJsonAtomic(watchPath(dir), { checked_at: at, open: plan.open, recovered, unclear });
   return { ran: true, lines };
 }
 
