@@ -19,7 +19,7 @@ the same `needs-you.mjs record` the skill uses, logged as yours.
 | **Epics** | Each epic and the state of its children |
 | **Costs** | This month's charges per repo and supplier (GitHub, Vercel, AWS…) |
 | **Usage** | Every Claude and Codex login on the computer, its plan and how much is used |
-| **What's new** | The behaviour settings shipped since you last looked, what each does, and whether it is on here; `o` turns one on |
+| **What's new** | The behaviour settings shipped since you last looked, then every setting with its value in each repo and where it comes from; `o` switches the selected one on or off, in your machine profile or, on a repo's row, in that repo's config |
 
 ```bash
 desk-q                          # every batch; arrow keys, Enter, Esc, 1-7 for tabs
