@@ -106,6 +106,13 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     { path: 'desk/bin/a.mjs', line: 3, body: badge('P2', 'naming') }] }];
   const c = lateFix({ key: 'T-1' }, { pr: 2409, head: HEAD, posts });
   t('AC1 a badge-led inline P1 is a finding and a P2 badge is not', c?.fix?.answer, 'codex[bot]: P1: desk/bin/queue.mjs:509 requeue refuses the done ticket');
+  // A bare severity keeps a link on its line whole, and a line ending in `__init__` keeps it: only a
+  // bold the lead opened, and nothing after the severity closed, loses its closing marker.
+  const bare = (body) => lateFix({ key: 'T-1' }, { pr: 2409, head: HEAD, posts: [{ id: 'R-bare', login: 'codex[bot]', body: '', inline: [{ path: 'a.mjs', line: 1, body }] }] })?.fix?.answer;
+  t('AC1 a bare **P1** line keeps its mid-line link', bare('**P1** is wrong [link](x) here'), 'codex[bot]: P1: a.mjs:1 is wrong [link](x) here');
+  t('AC1 a plain P1 line keeps its mid-line link', bare('P1 is wrong [link](x) here'), 'codex[bot]: P1: a.mjs:1 is wrong [link](x) here');
+  t('AC1 a line ending in __init__ keeps it', bare('**P1** fix __init__'), 'codex[bot]: P1: a.mjs:1 fix __init__');
+  t('AC1 a bold the lead opened loses only its closing marker', bare('**P1 fix __init__**'), 'codex[bot]: P1: a.mjs:1 fix __init__');
 }
 
 // AC2: a redraft with its reason posted is a fix try with that reason; once its try has run it holds nothing.

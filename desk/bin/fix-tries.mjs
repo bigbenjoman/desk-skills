@@ -1343,15 +1343,21 @@ export const openFindings = (body, sevs) => pullbotFindings(body, sevs) ?? revie
 // The P0 and P1 findings among a review's inline comments ({ path, line, body }), as { sev, text, at }
 // with the text opening `at`, its `path:line`, as a body finding does. A comment's severity opens its
 // body (`**P1** …`), or as Codex posts it, a badge image (`**<sub><sub>![P1 Badge](…)</sub></sub> …`);
-// one with none, or a P2, is not a finding here.
+// one with none, or a P2, is not a finding here. The badge's link is read only after its `![` opener,
+// so a bare severity's line keeps a link of its own; and a closing `**` (or `__`) is dropped from the
+// line's end only where the lead opened bold and nothing after the severity closed it.
 export function inlineFindings(comments) {
   return (comments ?? []).flatMap((c) => {
     const [first = '', ...rest] = String(c?.body ?? '').trim().split(/\r?\n/);
-    const own = /^[#>*_\s-]*(?:<sub>\s*)*(?:!\[)?(P[0-3])\b(?:[^\]\n]*\]\([^)\n]*\))?(?:\s*<\/sub>)*[*_:\s—-]*/.exec(first);
-    if (!own || (own[1] !== 'P0' && own[1] !== 'P1') || !c.path) return [];
-    const said = [first.slice(own[0].length).replace(/[*_]+$/, ''), ...rest].map((l) => l.trim()).filter(Boolean).join(' ');
+    const own = /^([#>*_\s-]*)(?:<sub>\s*)*(?:!\[(P[0-3])\b[^\]\n]*\]\([^)\n]*\)|(P[0-3])\b)(?:\s*<\/sub>)*([*_:\s—-]*)/.exec(first);
+    const sev = own?.[2] ?? own?.[3];
+    if (!own || (sev !== 'P0' && sev !== 'P1') || !c.path) return [];
+    const bold = /\*\*|__/.exec(own[1])?.[0];
+    let head = first.slice(own[0].length);
+    if (bold && !own[4].includes(bold) && head.trimEnd().endsWith(bold)) head = head.trimEnd().slice(0, -bold.length);
+    const said = [head, ...rest].map((l) => l.trim()).filter(Boolean).join(' ');
     const at = c.line != null ? `${c.path}:${c.line}` : c.path;
-    return [{ sev: own[1], text: `${at} ${said}`.trim(), at }];
+    return [{ sev, text: `${at} ${said}`.trim(), at }];
   });
 }
 
