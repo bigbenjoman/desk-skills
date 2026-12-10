@@ -841,25 +841,27 @@ export function unknownSpell(was, n, head) {
   return ours && (was.sha === head || was.unknown_repair) ? was : null;
 }
 // A redraft with its reason posted asks for a fix try, not a hold only the person releases.
-// `redrafts` are the PR's convert_to_draft events (personHold's), `comments` its conversation comments
-// (gh pr view --json comments). The latest redraft is answered once a fix try records its time
-// (instructionFix `redraft_at`, on the ticket's fix or its fix_tries): its worker has had it, so it holds
-// nothing more. Unanswered, its reason is what whoever redrafted it posted after it: only that account's,
-// so none where the event names no one, and never desk's own comments (deskComment), which the same
-// login posts where desk runs as the person's handle. -> { at, by, why }, or null with none posted.
+// `redrafts` are the PR's convert_to_draft events (personHold's), `posts` its conversation comments and
+// review bodies together (gh pr view --json comments,reviews: a comment's createdAt, a review's
+// submittedAt). The latest redraft is answered once a fix try records its time (instructionFix
+// `redraft_at`, on the ticket's fix or its fix_tries): its worker has had it, so it holds nothing more.
+// Unanswered, its reason is the newest post after it by anyone but desk's worker: the person who
+// redrafted it may leave the reason to the orchestrator, or post it as a review. Desk's own posts
+// (deskComment: its undraft comment and its review markers) are never a reason, whichever login posts
+// them, as desk may run as the person's handle. -> { at, by, why }, or null with none posted.
 const deskComment = (body) => body.startsWith(UNDRAFT_LEAD) || /^<!--\s*desk/.test(body);
 export const redraftAnswered = (t, redrafts) => {
   const last = (redrafts ?? []).at(-1);
   return !!last?.at && [t?.fix, ...(t?.fix_tries ?? [])].some((x) => x?.redraft_at === last.at);
 };
-export function redraftAsk(t, redrafts, comments) {
+export function redraftAsk(t, redrafts, posts) {
   const last = (redrafts ?? []).at(-1);
   const at = Date.parse(last?.at ?? '');
-  if (!Number.isFinite(at) || !last.by || redraftAnswered(t, redrafts)) return null;
-  const said = (comments ?? []).map((c) => ({ c, body: String(c.body ?? '').trim() }))
-    .filter(({ c, body }) => c.author?.login === last.by && Date.parse(c.createdAt ?? '') > at && body && !deskComment(body))
-    .map(({ body }) => body);
-  return said.length ? { at: last.at, by: last.by, why: said.join('\n\n') } : null;
+  if (!Number.isFinite(at) || redraftAnswered(t, redrafts)) return null;
+  const said = (posts ?? []).map((c) => ({ body: String(c.body ?? '').trim(), when: Date.parse(c.createdAt ?? c.submittedAt ?? '') }))
+    .filter(({ body, when }) => when > at && body && !deskComment(body))
+    .sort((a, b) => a.when - b.when);
+  return said.length ? { at: last.at, by: last.by || null, why: said.at(-1).body } : null;
 }
 // What the person does for PR #n once a fresh merge ref is all that is left to try.
 export const freshMergeRef = (n) => `push a new commit to #${n} (an empty one will do) for a fresh merge ref; if it still has no answer, open a new PR from its branch`;

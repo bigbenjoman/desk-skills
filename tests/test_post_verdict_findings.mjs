@@ -121,14 +121,19 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const comments = [comment('C1', 'orchestrator', '2026-12-09T11:02:00Z', 'Codex found a P1 at desk/bin/queue.mjs:509: requeue refuses the done ticket'),
     comment('C2', 'someone-else', '2026-12-09T11:01:00Z', 'drive-by'), comment('C3', 'orchestrator', '2026-12-09T09:00:00Z', 'an old note')];
   const a = redraftAsk({}, redrafts, comments);
-  t('AC2 the redrafter\'s reason, posted after the redraft, is read', j(a), j({ at: redrafts[0].at, by: 'orchestrator', why: comments[0].body }));
-  // desk's own comment from the same login (its undraft comment) is never a reason, nor one before the redraft,
-  // nor any comment where the event names no one: a silent redraft stays the person's hold.
+  t('AC2 the newest post after the redraft is its reason', j(a), j({ at: redrafts[0].at, by: 'orchestrator', why: comments[0].body }));
+  // desk's own comment from the same login (its undraft comment) is never a reason, nor one before the redraft.
   const own = [comment('D1', 'orchestrator', '2026-12-09T11:03:00Z', 'Out of draft: the desk-review verdict posted on this head is clean'),
-    comment('D2', 'orchestrator', '2026-12-09T10:59:00Z', 'a note just before the redraft')];
-  t('AC2 desk\'s own comment, or one before the redraft, is no reason', redraftAsk({}, redrafts, own), null);
-  t('AC2 a redraft naming no one reads no reason', redraftAsk({}, [{ at: redrafts[0].at, by: '' }], comments), null);
-  t('AC2 a redraft with no reason posted asks nothing (it stays the person\'s hold)', redraftAsk({}, redrafts, [comments[1], comments[2]]), null);
+    comment('D2', 'orchestrator', '2026-12-09T10:59:00Z', 'a note just before the redraft'),
+    { id: 'R9', author: { login: 'orchestrator' }, submittedAt: '2026-12-09T11:04:00Z', body: '<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 -->' }];
+  t('AC2 desk\'s own comment or review, or a post before the redraft, is no reason', redraftAsk({}, redrafts, own), null);
+  // Triage's call: anyone but desk's worker may post the reason, as a comment or as a review body.
+  const other = [comment('O1', 'orchestrator', '2026-12-09T11:01:00Z', 'Redrafting: the requeue path is wrong')];
+  t('AC2 a reason posted by someone other than the redrafter is read', redraftAsk({}, [{ at: redrafts[0].at, by: 'ben' }], other)?.why, 'Redrafting: the requeue path is wrong');
+  const review = { id: 'R2', author: { login: 'ben' }, submittedAt: '2026-12-09T11:05:00Z', body: 'Back to draft: queue.mjs:509 refuses the done ticket' };
+  t('AC2 a review body posted after the redraft is read, the newest post winning', redraftAsk({}, redrafts, [...comments, review])?.why, review.body);
+  t('AC2 a redraft naming no one still reads a posted reason', j(redraftAsk({}, [{ at: redrafts[0].at, by: '' }], comments)), j({ at: redrafts[0].at, by: null, why: comments[0].body }));
+  t('AC2 a redraft with no reason posted asks nothing (it stays the person\'s hold)', redraftAsk({}, redrafts, [comments[2]]), null);
   t('AC2 a redraft whose fix try recorded it is answered', redraftAnswered({ fix_tries: [{ kind: 'instruction', redraft_at: redrafts[0].at }] }, redrafts), true);
   t('AC2 and asks nothing more', redraftAsk({ fix: { redraft_at: redrafts[0].at } }, redrafts, comments), null);
 

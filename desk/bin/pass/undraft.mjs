@@ -226,7 +226,7 @@ export function* decideUndraft(snap) {
     if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {
       const ev = yield { type: 'events', key: t.key, t, pr: n };
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
-      asked = redraftAsk(t, ev.redrafts, v.comments);
+      asked = redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])]);
       hold = asked || redraftAnswered(t, ev.redrafts) ? null : hold ?? ev.hold;
     }
     let noteWait = null;
