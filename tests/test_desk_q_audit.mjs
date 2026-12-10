@@ -23,7 +23,7 @@ const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', '
 const minsAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 
 // ---- the fixture world: one repo, `acme__shop`, its queue, its last pass's line and the registry ----
-function world({ tickets, line = null, agents = [], next = null, machine = '5 / 10', rows = '', other = null }) {
+function world({ tickets, line = null, agents = [], next = null, machine = '5 / 10', rows = '', other = null, pass = null }) {
   const T = scratch('desk-q-audit-');
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
     DESK_PLATFORM: 'linux', DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
@@ -54,7 +54,7 @@ function world({ tickets, line = null, agents = [], next = null, machine = '5 / 
   }
   const q = join(env.DESK_HOME, 'repos', slug, 'queue.json');
   mkdirSync(dirname(q), { recursive: true });
-  writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
+  writeFileSync(q, JSON.stringify({ version: 1, batch: 'shop', concurrency: 2, ...(pass ? { pass } : {}), tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
   const state = join(env.HOME, '.desk-autopilot', slug);
   mkdirSync(join(state, 'orchestrators'), { recursive: true });
   writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: 'shop', pid: 1, at: minsAgo(1), ...(next ? { next } : {}) }));
@@ -327,16 +327,53 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
 {
-  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'memory' }, cap: CAP }, agents: LIVE });
-  const r = W.run('audit', 'shop');
-  t('AC3 a ready row shown with no hold the pass held on memory names ready-hold', r.out.trim(), 'ready-hold: SH-2 shows no hold, but the last pass held it on memory');
-  t('AC1 it exits 1', r.code, 1);
   const S = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'slots' }, cap: CAP }, agents: LIVE });
   t('AC1 a slot hold matches a row shown with no hold (a slot frees between them)', S.run('audit', 'shop').code, 0);
   const C = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'collision' }, cap: CAP }, agents: LIVE });
-  t('AC3 a collision the screen does not show names ready-hold', C.run('audit', 'shop').out.trim(), 'ready-hold: SH-2 shows no hold, but the last pass held it on collision');
+  const c = C.run('audit', 'shop');
+  t('AC3 a collision the screen does not show names ready-hold', c.out.trim(), 'ready-hold: SH-2 shows no hold, but the last pass held it on collision');
+  t('AC1 it exits 1', c.code, 1);
   const O = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { cap: CAP }, agents: LIVE });
   t('AC1 a pass line from before held_by skips ready-hold', O.run('audit', 'shop').code, 0);
+}
+
+// ---- DS-1533: the views name the hold the last pass recorded on each ready ticket (memory, the machine
+// budget, another hold, or none), and the audit run right after that pass reads no ready-hold break
+{
+  const hold = (cause, detail) => ({ cause, scope: 'machine', numbers: null, holders: [], tickets: [], action: null, detail });
+  const MACHINE = "machine budget: 7 of the machine's 7 worker(s) running across every repo, 14G of the 15G memory ceiling by worker weight";
+  // The Queue is rendered once per world, each ticket's screen once.
+  const queues = new Map();
+  const views = (W, key) => {
+    if (!queues.has(W)) queues.set(W, W.run('shop', '--plain').out.split('\n'));
+    return { row: queues.get(W).find((l) => l.includes(`${key} `)) ?? '',
+      screen: W.run('shop', 'show', key, '--plain').out.split('\n').find((l) => l.includes('Moves without you')) ?? '' };
+  };
+  const agree = (name, W, key, want) => {
+    const v = views(W, key);
+    t(`DS-1533 AC1 ${name}: its Queue row names it`, want.test(v.row) || v.row, true);
+    t(`DS-1533 AC1 ${name}: its ticket screen names it`, want.test(v.screen) || v.screen, true);
+  };
+  // One pass held the machine budget over every spawn: SH-2 on memory, SH-3 on slots and SH-4 on another hold.
+  const M = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY, 'SH-3': READY, 'SH-4': READY },
+    line: { held_by: { 'SH-2': 'memory', 'SH-3': 'slots', 'SH-4': 'other' }, cap: CAP }, pass: { hold: hold('machine', MACHINE) }, agents: LIVE });
+  agree('memory held', M, 'SH-2', /waits for memory \(the last pass held it there\)/);
+  agree('slots held under the machine budget', M, 'SH-3', /held with every spawn by the machine budget: mach/);
+  agree('another hold held', M, 'SH-4', /waits for a hold on every spawn \(the last pass/);
+  const m = M.run('audit', 'shop');
+  t('DS-1533 AC3 the audit after that pass reads no ready-hold break', `${m.code} ${m.out.includes('ready-hold')}`, '0 false');
+  // A pass held on memory harm over every spawn: SH-2 held on memory shows that hold's words, and SH-3,
+  // which the pass did not hold, names no memory hold, only the worker slot the lowered cap leaves full.
+  const H = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY, 'SH-3': READY }, line: { held_by: { 'SH-2': 'memory' }, cap: CAP },
+    pass: { hold: hold('harm', 'memory harm: VMMEM-HIGH within the last 10m (VMMEM-HIGH: vmmem 17.0G over 15.0G)') }, agents: LIVE });
+  agree('memory held under memory harm', H, 'SH-2', /held with every spawn by memory: vmmem 17\.0G/);
+  agree('not held', H, 'SH-3', /ready\s+waits for a worker \(1 of 1 busy\)|it waits for a worker \(1 of 1 busy\)\./);
+  t('DS-1533 AC3 the audit after the harm pass reads no ready-hold break', H.run('audit', 'shop').code, 0);
+  // A pass held on the batch budget over every spawn: SH-2 held on another hold shows that budget.
+  const B = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'other' }, cap: CAP },
+    pass: { hold: { ...hold('budget', 'the batch budget of $5 is spent: holds every spawn'), scope: 'batch' } }, agents: LIVE });
+  agree('another hold held under the batch budget', B, 'SH-2', /held with every spawn by the batch budget of \$5 i/);
+  t('DS-1533 AC3 the audit after the budget pass reads no ready-hold break', B.run('audit', 'shop').code, 0);
 }
 
 // ---- issue comment: a DIRTY PR with no conflict tries left shows as needs you, naming its file
@@ -485,6 +522,13 @@ t('sectionsOf counts the rows under each heading', JSON.stringify(sectionsOf([' 
 t('shownHold reads a collision', shownHold('waits for X-1 (shared files)'), 'collision');
 t('shownHold reads a full batch as slots', shownHold('waits for a worker (2 of 2 busy)'), 'slots');
 t('shownHold reads workers set to 0 as other', shownHold('workers set to 0'), 'other');
+// DS-1533: a hold on every spawn is read by its cause, never by its detail's words.
+t('DS-1533 shownHold reads the machine budget naming the memory ceiling as slots',
+  shownHold("held with every spawn by the machine budget: machine budget: 7 of the machine's 7 worker(s) running across every repo, 14G of the 15G memory ceiling"), 'slots');
+t("DS-1533 shownHold reads the repo's shared cap as slots", shownHold("held with every spawn by the repo's shared cap: repo workers: 3 of 3"), 'slots');
+t('DS-1533 shownHold reads memory harm as memory', shownHold('held with every spawn by memory: vmmem 17.0G over 15.0G'), 'memory');
+t('DS-1533 shownHold reads another hold naming a usage limit as other', shownHold('held with every spawn by config §3b usage limit is "x"'), 'other');
+t('DS-1533 shownHold reads the borrow lock as lock', shownHold('waits for the borrow lock (the last pass held it there)'), 'lock');
 t('liveWorkers counts a live base conflict fix and a cloud session in use',
   JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', location: 'cloud', cloud: { session: 's' } }], base_fix: { running: 'bf' } }], new Set(['bf']))), '{"local":1,"cloud":1}');
 // A pass's run of the audit: an exit 1 naming no break is a run that failed (a module that did not load).

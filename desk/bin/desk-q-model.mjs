@@ -5116,8 +5116,22 @@ function heldWords(r, key) {
   const clash = (rec?.with ?? []).filter((w) => holderHolds(r, w, key));
   return clash.length ? `waits for ${clash.join(', ')} (shared files)` : null;
 }
+// The spawn hold the last pass recorded on ticket `key` (its metrics line's held_by: memory, lock, usage
+// or other), as startHold's { kind, text }, or null for none of those. The views name these from the
+// line, not from what they read now, so each shows the hold the pass decided (desk-q audit ready-hold).
+// The pass's hold on every spawn gives the words where it is the cause recorded: memory or memory harm
+// for memory, any hold but a slot or memory one for other.
+const PASS_HOLD_WORDS = { memory: 'waits for memory', lock: 'waits for the borrow lock', usage: 'waits for the usage limit', other: 'waits for a hold on every spawn' };
+function passSpawnHold(r, key) {
+  const why = r.passLine?.held_by?.[key];
+  if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return null;
+  const h = r.stall?.hold;
+  const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
+  return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${PASS_HOLD_WORDS[why]} (the last pass held it there)` };
+}
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
-// collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0.
+// collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0,
+// `memory` or `pass` a spawn hold the last pass recorded on it (passSpawnHold).
 export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
   // that PR's session (spawn-loop's archiveWait).
@@ -5137,9 +5151,13 @@ export function startHold(r, t) {
   }
   if (r.workers === 0) return { kind: 'config', text: 'workers set to 0' };
   if (held) return { kind: 'files', text: held };
-  // The last pass's hold on every spawn (capNow) holds it whatever slot is free.
+  // The spawn hold the last pass recorded on this ticket holds it whatever slot is free.
+  const spawn = passSpawnHold(r, t.key);
+  if (spawn) return spawn;
+  // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
+  // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
-  if (h && CAP_HOLDS.has(h.cause)) return { kind: ['machine', 'repo-cap'].includes(h.cause) ? 'slot' : 'memory', text: `held with every spawn by ${capWhy(h)}` };
+  if (h && ['machine', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
   // The free slots go in queue order to the ready local tickets ahead of it that nothing else holds.
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
@@ -5203,7 +5221,7 @@ export const slotPlan = (r) => {
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
-  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !archiveSession(r, x.t)).length;
+  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !passSpawnHold(r, x.t.key) && !archiveSession(r, x.t)).length;
 };
 const startWait = (r, t) => startHold(r, t)?.text ?? null;
 // Why a ready ticket has not started: startWait, or the pass that will start it.
