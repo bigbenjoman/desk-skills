@@ -4,7 +4,7 @@
 
 `desk-q` is a full-screen terminal view of every autopilot queue on the computer. It reads the queues
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
-count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
+count, switch a supervisor, answer a needs-you item, requeue, park, drop or admit a ticket), so it is fast and safe to leave open.
 
 Press `?` on any screen for every action desk-q takes and its key, grouped by what it acts on: a
 ticket, a repo, this computer or a setting. `?` or `esc` closes the list.
@@ -13,6 +13,21 @@ On a Queue or a ticket's screen, `n` answers the selected needs-you item without
 shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
 type the answer, and `tab` switches between that line and the options. Your choice is recorded by
 the same `needs-you.mjs record` the skill uses, logged as yours.
+
+On a Queue or a ticket's screen, a key acts on the selected ticket through desk's own `queue.mjs`,
+then shows what it printed and the ticket's new state:
+
+| Key | Does |
+|---|---|
+| `r` | requeue it |
+| `p` | park it, on the question you type |
+| `u` | resume it: a capacity hold is released, a park requeued |
+| `x` | drop it from its batch, after you confirm |
+| `m` | move it to another batch of the repo, after you confirm |
+| `e` | set its levers, priority or notes, and show the value read back |
+
+On a repo's Queue, `i` admits tickets: type their keys, `tab` to put them at the front, and `enter`
+runs `intake.mjs admit` in the background with its progress shown as it goes.
 
 | Tab | Shows |
 |---|---|

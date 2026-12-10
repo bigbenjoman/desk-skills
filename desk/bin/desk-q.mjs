@@ -69,7 +69,9 @@
 // numbered, or for an open question a line to type the answer in (tab between the two; a digit typed on it while empty picks that option), recorded by
 // needs-you.mjs record as /desk-needs-you records it, as resolve typed after : is.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
-// of the repo named, and resolve's needs-you.mjs record. Usage changes a login's rule or removes it with desk-env's logins set and remove,
+// of the repo named, resolve's needs-you.mjs record, and the ticket keys on a Queue or a ticket's screen:
+// r requeue, p park, u resume (release or requeue), x drop, m move to another batch (transfer), e set
+// a field, each queue.mjs run in the repo's checkout, and i on a repo's Queue, intake.mjs admit. Usage changes a login's rule or removes it with desk-env's logins set and remove,
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
@@ -119,17 +121,21 @@ import {
   DROP_W,
   FAINT,
   GREY,
+  INTAKE_MJS,
   LABEL,
   NEEDS_YOU_MJS,
   OPT_BOLD,
   OPT_GOOD,
   OPT_GREY,
   OPT_ON,
+  QUEUE_SCRIPT,
   R_RUNS,
   SELECT_BG,
   STATE_SGR,
   SUPPLIER_BILL,
   SUPPLIER_LABEL,
+  TICKET_ACTS,
+  TICKET_FIELDS,
   UNDERLINE,
   U_NAME,
   Usage,
@@ -138,12 +144,14 @@ import {
   ZOOMS,
   accountOf,
   addingName,
+  admitArgs,
   andList,
   apply,
   auditCommand,
   benchCommand,
   checkFlags,
   checkKey,
+  checkoutOf,
   costCheck,
   costNameOf,
   costsParts,
@@ -156,6 +164,7 @@ import {
   epicIn,
   epicShort,
   epicsParts,
+  fieldBack,
   forecastOf,
   forgetLogins,
   freeTextAction,
@@ -172,6 +181,7 @@ import {
   logPath,
   loginLabel,
   macosWaitLines,
+  moveTargetsOf,
   needsList,
   needsText,
   needsYouEnv,
@@ -185,6 +195,8 @@ import {
   prToOpen,
   printable,
   probesDue,
+  queueEnv,
+  readBack,
   readHidden,
   recordArgs,
   recordSaid,
@@ -192,10 +204,12 @@ import {
   repoPlace,
   resolvePlan,
   resolveRepo,
+  resumeArgs,
   run,
   sameAccountAs,
   scopeWord,
   segLine,
+  setPair,
   settledRun,
   settles,
   shownRepos,
@@ -316,6 +330,8 @@ const LANDED_MS = 50;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
+// The most of an admit's progress lines the message shows at once.
+const ADMIT_LINES = 6;
 // A row under Needs you on a Queue, a ticket or an item that is not one. Enter resolves it.
 const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
@@ -357,13 +373,19 @@ const deskEnvRun = (args, done) => nodeRun(DESK_ENV_MJS, args, done);
 // needs-you.mjs list or record in the background, so reading an item's options or recording its
 // answer never holds the screen; the answer is the person's (needsYouEnv).
 const needsYouRun = (args, done) => nodeRun(NEEDS_YOU_MJS, args, done, needsYouEnv());
-function nodeRun(script, args, done, env = process.env) {
-  const p = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env });
-  let out = '', err = '';
+// queue.mjs on batch `r` in the background, in `at`, the repo's checkout (checkoutOf), so a ticket action
+// never holds the screen.
+const queueRunBg = (r, args, at, done) => nodeRun(QUEUE_SCRIPT, args, done, queueEnv(r, at), at.cwd);
+// intake.mjs admit in the background in `at`'s checkout, each line it prints passed to onLine as it comes.
+const admitRun = (args, at, onLine, done) => nodeRun(INTAKE_MJS, args, done, at.env, at.cwd, onLine);
+function nodeRun(script, args, done, env = process.env, cwd = undefined, onLine = null) {
+  const p = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env, cwd });
+  let out = '', err = '', part = '';
+  if (onLine) p.stdout.on('data', (d) => { const ls = (part + d).split('\n'); part = ls.pop(); for (const l of ls) if (l.trim()) onLine(l); });
   p.stdout.on('data', (d) => { out += d; });
   p.stderr.on('data', (d) => { err += d; });
   p.on('error', (e) => done({ code: 1, out, err: e.message }));
-  p.on('close', (code) => done({ code, out, err }));
+  p.on('close', (code) => { if (onLine && part.trim()) onLine(part); done({ code, out, err }); });
 }
 // The Levers page's refresh (levers-refresh.mjs) in the background, so the screen keeps drawing while it
 // builds. done() once it has ended, whatever it did: the page and build.json say.
@@ -497,6 +519,7 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
+  queueWith = queueRunBg, admitWith = admitRun,
   restart = restartInstalled, goKeyWith = checkGoKey, keysCheck = keysBroken,
   leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
   holdsReads = false, entered = false, frameKey = null,
@@ -588,6 +611,11 @@ export function interactive({
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
   let resolving = null;
+  // A ticket action under way: { kind, slug, key, phase, ... }. `kind` is one of TICKET_ACTS's words or
+  // admit; `phase` pick (a numbered strip of `options`), text (a line to type `text` in, `label` before
+  // it) or running (its queue.mjs command). `admitting` ({ head, lines }) while an admit runs, which
+  // leaves every other key free.
+  let acting = null, admitting = null;
   // While the Levers page rebuilds before it opens.
   let leversBusy = false;
   // What's new's rows, fixed the first time it is shown: `since`, the day it was opened before, and the
@@ -785,7 +813,7 @@ export function interactive({
     // usage lines stay put above it and the keys, a blank line above them.
     // A message's lines are split at `\n`, each wrapped under its own indent.
     const said = String(msg ?? '').split('\n').flatMap((p) => { const lead = /^ */.exec(p)[0]; return wrap(p, w - lead.length).map((l) => lead + l); });
-    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.needsKeys && resolvable(rows[sel]) ? screen.needsKeys : screen.keys, w))].filter(Boolean).map(fit)];
+    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? actLine(w) ?? keyLines(screen.needsKeys && resolvable(rows[sel]) ? screen.needsKeys : screen.keys, w))].filter(Boolean).map(fit)];
     const room = Math.max(1, h - status.length - pinned.length);
     const first = 1 + head.length;
     let top = 0;
@@ -1449,10 +1477,148 @@ export function interactive({
     return [segLine([[label, BOLD], [`${typed}_`, null], [hint, DIM]])];
   }
 
+  // ---- acting on a ticket ----
+  // r requeues, p parks (with the question typed), u resumes (a capacity hold released, a park requeued),
+  // x drops and m moves to another batch of the repo (each confirmed first), e sets a field; i on a repo's
+  // Queue admits tickets. Each runs desk's own command, then the queues are reread and the ticket read back.
+  const actOpen = () => ['pick', 'text'].includes(acting?.phase);
+  const actsHere = () => resolvesHere() || view.kind === 'ticket';
+  const confirmLine = (q) => segLine([[`${q}  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
+  // The selected ticket, as a move takes it: on a Queue the ticket row selected, on a ticket's screen that
+  // ticket. -> { r, key, t }, or null with the message saying why.
+  function selectedTicket(rows) {
+    const r = repoOf(view.kind === 'ticket' ? view.slug : rows[sel]?.open?.slug ?? view.slug);
+    const key = view.kind === 'ticket' ? view.key : rows[sel]?.item ? null : rows[sel]?.id;
+    const t = key ? r?.q?.tickets?.[key] : null;
+    if (!t) { msg = 'Select a ticket row first.'; return null; }
+    return { r, key, t };
+  }
+  function ticketKey(str, rows) {
+    if (acting) { msg = `Still running ${acting.kind} on ${acting.key}.`; return; }
+    const s = selectedTicket(rows);
+    if (!s) return;
+    const { r, key, t } = s;
+    msg = '';
+    if (str === 'r') runTicket(r, ['requeue', key], key);
+    else if (str === 'u') { try { runTicket(r, resumeArgs(t), key); } catch (e) { msg = e.message; } }
+    else if (str === 'p') acting = { kind: 'park', slug: r.id, key, phase: 'text', label: `${key}'s question: `, text: '' };
+    else if (str === 'e') acting = { kind: 'set', slug: r.id, key, phase: 'pick', options: TICKET_FIELDS.map((f) => ({ label: f, value: f })) };
+    else if (str === 'x') ask = { line: confirmLine(`Drop ${key} from ${r.name}?`), run: () => runTicket(r, ['drop', key], key) };
+    else if (str === 'm') {
+      const ts = moveTargetsOf(repos, r);
+      if (!ts.length) msg = `No other batch is running in ${r.repo}, so ${key} has nowhere to move.`;
+      else acting = { kind: 'move', slug: r.id, key, phase: 'pick', options: ts.map((x) => ({ label: x.label, value: x })) };
+    }
+  }
+  // queue.mjs `args` on batch `r` for ticket `key`, in the background, in the repo's checkout as
+  // needs-you runs it. Once it ends the queues are reread and the message says what it printed, then
+  // `after(said)`: by default the ticket read back in `slug`.
+  function runTicket(r, args, key, { slug = r.id, after = (said) => readBack(repos, slug, key, said) } = {}) {
+    let at;
+    try { at = checkoutOf(r, `${args[0]} ${key}`); } catch (e) { acting = null; msg = e instanceof Usage ? e.message : describeCrash(e); return; }
+    acting = { kind: args[0], key, phase: 'running' };
+    msg = `${args[0]} ${key}…`;
+    queueWith(r, args, at, (res) => {
+      acting = null;
+      if (done) return;
+      const said = [res.out, res.err].map((x) => String(x ?? '').trim().replace(/^queue: /, '')).filter(Boolean).join('\n');
+      staleReads();
+      try { repos = newBuild(reload); } catch (e) { msg = `${said}\nCould not reread the queues: ${describeCrash(e)}`; return draw(); }
+      msg = res.code === 0 ? after(said) : said || `queue.mjs ${args[0]} exited ${res.code} and said nothing.`;
+      draw();
+    });
+    frame();
+  }
+  // A move, once confirmed: queue.mjs transfer. On the ticket's own screen, that screen follows the
+  // ticket to its new batch.
+  function moveTo(r, key, dest) {
+    runTicket(r, ['transfer', key, dest.to], key, { slug: dest.id, after: (said) => {
+      if (view.kind === 'ticket' && view.key === key && repoOf(dest.id)?.q?.tickets?.[key]) view = { ...view, slug: dest.id };
+      return readBack(repos, dest.id, key, said);
+    } });
+  }
+  function startAdmit() {
+    if (admitting) { msg = `Still admitting into ${admitting.name}.`; return; }
+    const r = repoOf(view.slug);
+    if (!r) return;
+    acting = { kind: 'admit', slug: r.id, key: r.name, phase: 'text', label: 'admit: ', text: '', front: false };
+    msg = '';
+  }
+  // intake.mjs admit in the background: each line it prints shows as it comes, the last ADMIT_LINES of
+  // them, and once it ends the queues are reread.
+  function runAdmit(r, args) {
+    const at = checkoutOf(r, 'admit tickets');
+    acting = null;
+    const head = `Admitting ${args.slice(1).filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--into').join(' ')} into ${r.name}${args.includes('--front') ? ', to the front' : ''}…`;
+    admitting = { name: r.name, head, lines: [] };
+    msg = head;
+    admitWith(args, at, (line) => {
+      if (done || !admitting) return;
+      admitting.lines.push(printable(line));
+      msg = [head, ...admitting.lines.slice(-ADMIT_LINES)].join('\n');
+      draw();
+    }, (res) => {
+      const lines = admitting?.lines ?? [];
+      admitting = null;
+      if (done) return;
+      staleReads();
+      try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
+      const err = String(res.err ?? '').trim();
+      msg = [`${res.code === 0 ? 'Admitted' : `intake.mjs admit exited ${res.code}`}: ${r.name}`, ...lines.slice(-ADMIT_LINES), ...(err ? [printable(err)] : [])].join('\n');
+      draw();
+    });
+  }
+  // The keys while a strip or line is open: digits pick, enter runs, esc cancels; on admit's line tab
+  // turns "to the front" on and off.
+  function actInput(str, key) {
+    const a = acting;
+    if (key.name === 'escape') { acting = null; msg = ''; return; }
+    if (a.phase === 'pick') {
+      const o = /^[1-9]$/.test(str ?? '') ? a.options[Number(str) - 1] : null;
+      if (!o) return;
+      if (a.kind === 'set') { acting = { ...a, phase: 'text', label: 'set ', text: `${o.value}=` }; return; }
+      acting = null;
+      const r = repoOf(a.slug);
+      if (r) ask = { line: confirmLine(`Move ${a.key} from ${r.name} to ${o.value.label}?`), run: () => moveTo(r, a.key, o.value) };
+      return;
+    }
+    if (a.kind === 'admit' && key.name === 'tab') { acting = { ...a, front: !a.front }; return; }
+    if (key.name === 'return' || key.name === 'enter') return submitAct(a);
+    if (key.name === 'backspace') acting = { ...a, text: a.text.slice(0, -1) };
+    else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') acting = { ...a, text: a.text + str };
+  }
+  // Enter on a line: a refusal leaves the line open to fix.
+  function submitAct(a) {
+    const r = repoOf(a.slug);
+    if (!r) { acting = null; msg = 'That batch is no longer listed here.'; return; }
+    try {
+      if (a.kind === 'park') {
+        if (!a.text.trim()) { msg = `Type the question ${a.key} waits on first, or esc to cancel.`; return; }
+        runTicket(r, ['park', a.key, a.text.trim()], a.key);
+      } else if (a.kind === 'set') {
+        const pair = setPair(a.text);
+        runTicket(r, ['set', a.key, pair], a.key, { after: (said) => [said, fieldBack(repos, a.slug, a.key, pair.slice(0, pair.indexOf('=')))].filter(Boolean).join('\n') });
+      } else if (a.kind === 'admit') runAdmit(r, admitArgs(a.text, r, a.front));
+    } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
+  }
+  // The strip or the line, in place of the keys, or null while neither is open.
+  function actLine(w) {
+    const a = acting;
+    if (a?.phase === 'pick') {
+      const opts = a.options.flatMap((o, i) => [...(i ? [[' · ', null]] : []), [String(i + 1), BOLD], [` ${o.label}`, null]]);
+      return [segLine([[`${a.key}: ${a.kind === 'set' ? 'set which field? ' : 'move to '}`, BOLD], ...opts, ['  esc cancel', DIM]])];
+    }
+    if (a?.phase !== 'text') return null;
+    const hint = `  enter ${a.kind === 'admit' ? 'admit' : a.kind} · ${a.kind === 'admit' ? `tab to the front: ${a.front ? 'on' : 'off'} · ` : ''}esc cancel`;
+    const room = Math.max(10, w - a.label.length - hint.length - 1);
+    const typed = a.text.length >= room ? `…${a.text.slice(-(room - 1))}` : a.text;
+    return [segLine([[a.label, BOLD], [`${typed}_`, null], [hint, DIM]])];
+  }
+
   // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers
   // line opens the Levers page as v does, on a row selects and opens it. The wheel moves the selection as the arrows do.
   function onMouse(b, x, y) {
-    if (done || !layout || cmd != null || picking || ask || resolveOpen()) return;
+    if (done || !layout || cmd != null || picking || ask || resolveOpen() || actOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
     if (help) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
@@ -1614,6 +1780,7 @@ export function interactive({
     if (picking && usageTab()) return pickKey(str, key);
     if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
+    if (actOpen()) { actInput(str, key); return frame(); }
     if (ask) {
       if (str === 'y') { const a = ask; ask = null; if (a.run) a.run(); else act(a.v); }
       else if (str === 'n' || key.name === 'escape') { ask = null; msg = ''; }
@@ -1667,6 +1834,8 @@ export function interactive({
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
     else if (str === 'n' && (resolvesHere() || view.kind === 'ticket')) resolveKey(rows);
+    else if (actsHere() && Object.hasOwn(TICKET_ACTS, str ?? '')) ticketKey(str, rows);
+    else if (str === 'i' && view.kind === 'repo' && tab === 'queue') startAdmit();
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
