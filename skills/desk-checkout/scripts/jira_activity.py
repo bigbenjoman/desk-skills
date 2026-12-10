@@ -18,9 +18,9 @@ Usage:
 The grade shown is the repo's §4 Priority: its custom field when it names one
 (customfield_NNNNN), otherwise Jira's built-in priority.
 
-Every request goes through `desk-jira api` with DESK_SLUG set to the repo, so the site,
-email and token rules (and their JIRA_* overrides) live in desk-jira alone, and the token
-never passes through this script.
+Every request goes through `desk-jira api`, run in that repo's main checkout, so the site, email
+and token rules live in desk-jira alone, and the token never passes through this script. The
+JIRA_* overrides apply to the current repo only.
 """
 import argparse
 import json
@@ -52,14 +52,23 @@ class JiraError(Exception):
 
 
 class Jira:
-    def __init__(self, slug):
+    """desk-jira as `repo`: in this repo as it runs, in another from its own main checkout."""
+
+    def __init__(self, repo, current):
         self.env = {k: v for k, v in os.environ.items() if k != "DESK_CONFIG"}
-        self.env["DESK_SLUG"] = slug
+        self.cwd = None
+        if repo is not current:
+            self.cwd = repo.roots[0] if repo.roots else None
+            if not self.cwd or not os.path.isdir(self.cwd):
+                raise JiraError(f"Jira not read: its checkout (§2 Primary repo root) is {f'not at {self.cwd}' if self.cwd else 'unset'}")
+            self.env = {k: v for k, v in self.env.items() if not desk_repos.REPO_PIN.match(k)}
+            self.env["DESK_REPO_DIR"] = self.cwd
+        self.env["DESK_SLUG"] = repo.slug  # desk-jira refuses the call if it resolves to another site or project
 
     def get(self, path, **params):
         rest = path.removeprefix("/rest/") + ("?" + urllib.parse.urlencode(params) if params else "")
         try:
-            out = subprocess.run([DESK_JIRA, "api", rest], capture_output=True, text=True, timeout=60, env=self.env)
+            out = subprocess.run([DESK_JIRA, "api", rest], capture_output=True, text=True, timeout=60, env=self.env, cwd=self.cwd)
         except FileNotFoundError:
             raise JiraError("desk-jira not found; run the desk-skills install.sh and set up the Jira token")
         if out.returncode != 0:
@@ -134,9 +143,9 @@ def raised_count(jira, project, start, end):
     return jql, len(rows), done
 
 
-def repo_activity(repo, start, end):
+def repo_activity(repo, current, start, end):
     """Print one repo's Jira activity. Returns the (site, key) pairs printed, for de-duplication."""
-    jira = Jira(repo.slug)
+    jira = Jira(repo, current)
     me = jira.get("/rest/api/3/myself")
     my_id = me["accountId"]
     project = (repo.get("jira-project") or "").split()[0].strip("`,;\"") if repo.get("jira-project") else ""
@@ -310,7 +319,7 @@ def main():
             continue
         seen.add(ident)
         try:
-            repo_activity(repo, start, end)
+            repo_activity(repo, current, start, end)
         except JiraError as err:
             notes.append(f"{repo.slug}: {err}")
     others = [r.slug for r in repos if r.scope == "other" and r.tracker == "jira"]

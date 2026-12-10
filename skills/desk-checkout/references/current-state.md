@@ -10,7 +10,7 @@ commented or did on a ticket is how they left it, not how it stands now: a teamm
 it since. For every ticket the post mentions, read its current status in its tracker (§4 Tracker
 `jira`: `desk-jira get <KEY>` for that ticket's repo, run as
 `DESK_REPO_DIR=<its main checkout> desk-jira get <KEY>` (the checkout is that repo's §2 Primary repo
-root, `repo-root`), since desk-jira takes its site and project from the repo it runs in and ignores
+root, `repo-root`), since desk-jira takes its site and project from the repo it runs in, never from
 `DESK_SLUG`; `none`: `gh issue view <n> --repo <owner/name> --json state,closedAt`) and every PR naming it,
 by any author, open or merged:
 
