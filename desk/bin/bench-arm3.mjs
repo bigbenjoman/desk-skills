@@ -16,7 +16,9 @@
 // login bench.mjs's quota guard reads before and after it, whose weekly rise is its quota points.
 // Its tokens come from its own session log (the rollout under that login's sessions folder whose
 // session_meta names the checkout), copied to codex-session.jsonl. Any tool call the sandbox refused is
-// listed in result.json's `refusals`; the run is still scored on its hidden tests.
+// listed in result.json's `refusals`; the run is still scored on its hidden tests. A Codex side whose
+// model that login's catalog does not list (codex-catalog.mjs) is stopped before any call, naming the
+// model and the models the login offers, and the other sides run.
 import { readFileSync, copyFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
@@ -26,6 +28,7 @@ import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } fr
 import { accountFor } from './bench-quota.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
+import { notListed, readCatalog } from './codex-catalog.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 // Only the checkout is writable: no network, and neither temporary folder codex adds by default.
@@ -92,9 +95,16 @@ export function sandboxRefusals(text) {
   return out;
 }
 
+// Why a Codex side may not run, before any call: its model is not in the catalog of the Codex login it
+// would run on. Null where the catalog lists it or cannot be read.
+export function codexRefusal(arm, env) {
+  const cat = readCatalog({ CODEX_HOME: accountFor('codex', env).login.dir });
+  return cat.unreadable ? null : notListed(cat, arm.model, `bench arm ${arm.name}'s model`);
+}
+
 export const ARMS = Object.freeze([
-  { name: 'codex-medium', model: CODEX_MODEL, effort: 'medium', runner: runCodex },
-  { name: 'codex-high', model: CODEX_MODEL, effort: 'high', runner: runCodex },
+  { name: 'codex-medium', model: CODEX_MODEL, effort: 'medium', runner: runCodex, refuse(env) { return codexRefusal(this, env); } },
+  { name: 'codex-high', model: CODEX_MODEL, effort: 'high', runner: runCodex, refuse(env) { return codexRefusal(this, env); } },
   { name: 'opus-medium', model: 'opus', effort: 'medium' },
   { name: 'sonnet', model: 'sonnet', effort: null },
 ]);

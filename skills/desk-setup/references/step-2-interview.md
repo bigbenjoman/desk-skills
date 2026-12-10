@@ -69,6 +69,11 @@ Kept out of the table, and never copied from the start-point repo: the Subscript
 dev-server port (asked on their own, as the core says), and the Phase 0 levers and Codex review rows
 (set as the core's *§3b: the autonomy rows* says: they are not asked).
 
+**Codex review's models on a new config.** Write the row's Recommended value with each `default`
+model replaced by the one `node ~/.claude/desk/bin/codex-catalog.mjs default` prints: the Codex
+login's catalog default. Where it prints nothing (the catalog is unreadable), `default` stays. A
+re-run keeps the row as it is.
+
 **Before the autopilot round, or a start-point table that writes `autopilot-workers` `yes`, say this
 plainly:** autopilot runs detached `claude -p` workers, one
 per ticket, in their own worktrees of this repo. They edit code, push, open PRs, post to Jira and,

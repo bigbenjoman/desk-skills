@@ -3,11 +3,12 @@
 // covers: desk/bin/promises.mjs docs/guide/*.md skills/*/SKILL.md skills/*/references/*.md
 // The registry's rows are well formed; check() reads each evidence kind from scratch files and a fake
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
-// flow no open ticket covers, with an id stable across runs.
+// flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
+// one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, sourceParts, spanWords } from '../desk/bin/promises.mjs';
+import { FLOWS, check, filedAs, findingsFor, lineTime, parseSpan, readWatch, recoveryComment, reportLines, rowErrors, sourceParts, spanWords, watchTick } from '../desk/bin/promises.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -147,7 +148,7 @@ t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticke
 const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
 t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
 t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
-t('the finding reads as a finding', Object.keys(found[0]).sort(), ['at', 'evidence', 'fix', 'id', 'source', 'ticket', 'what']);
+t('the finding reads as a serious finding', [Object.keys(found[0]).sort(), found[0].label], [['at', 'evidence', 'fix', 'id', 'label', 'source', 'ticket', 'what'], 'serious']);
 t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md \"every 3 minutes\"), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
@@ -315,5 +316,98 @@ const qctx = { ...ctx, dirs: { ...dirs, queue: Q } };
 t('a ledger left ahead of queue.json past the window is broken', check(ledgerFlow, qctx)[0].state, 'late');
 utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T10:00:01Z'));
 t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].state, 'ok');
+
+// DS-1465: the hourly watch, over rows set by hand and fake needs-you, findings and comment deps.
+{
+  const W = join(S, 'watch');
+  mkdirSync(W, { recursive: true });
+  const wflows = [row('a-flow', { kind: 'file', path: '<state>/a.json' }), row('b-flow', { kind: 'file', path: '<state>/b.json' }, '1d', { ticket: 'DS-1462' }),
+    row('c-flow', { kind: 'file', path: '<state>/c.json' })];
+  const r = (id, state, last = null) => ({ id, what: id, window: '1h', ticket: id === 'b-flow' ? 'DS-1462' : null, state, last, age: last ? 7_200_000 : null, why: state === 'n/a' ? 'only on darwin' : null });
+  let rows = [], filed = {};
+  const asks = new Map(), findings = [], comments = [];
+  let nextAsk = 1;
+  const deps = {
+    flows: wflows, rows: () => rows,
+    addFindings: (es) => findings.push(...es),
+    ask: (text) => { const id = nextAsk++; asks.set(id, text); return id; },
+    unask: (id) => asks.delete(id),
+    filedAs: (id) => filed[id] ?? null,
+    comment: async (ref, body) => { comments.push({ ref, body }); return { ok: true }; },
+  };
+  const T0 = Date.parse('2026-12-10T10:00:00Z'), H = 3600_000;
+  rows = [r('a-flow', 'late', '2026-12-10T07:00:00.000Z'), r('b-flow', 'never'), r('c-flow', 'unread')];
+  let w = await watchTick(W, deps, { now: T0 });
+  t('AC1 a check raises one needs-you item per broken flow', [...asks.keys()], [1, 2]);
+  t('AC1 the item names the flow, the promise and the missing evidence', asks.get(1).includes('a-flow') && asks.get(1).includes('"a-flow" (docs/guide/autopilot.md "every 3 minutes")') && asks.get(1).includes('<state>/a.json') && asks.get(1).includes('2026-12-10T07:00:00.000Z'), true);
+  const A1 = 'promise-a-flow-raised-2026-12-10T100000000Z';
+  t('AC1 one serious finding for the uncovered flow only, keyed by the check that raised it', findings.map((f) => [f.id, f.label, f.source]), [[A1, 'serious', 'promises']]);
+  t('AC1 the finding names the missing evidence', findings[0].evidence.includes('<state>/a.json') && /a-flow/.test(findings[0].what), true);
+  t('AC1 a flow an open ticket covers names that ticket on its item', asks.get(2).includes('DS-1462 is open for it already'), true);
+  t('AC1 an unread flow raises nothing', Object.keys(readWatch(W).open), ['a-flow', 'b-flow']);
+  t('AC1 the check logs what it raised', w.lines, [`promises: a-flow stopped: needs-you item 1, serious finding ${A1}`, 'promises: b-flow stopped: needs-you item 2']);
+  w = await watchTick(W, deps, { now: T0 + 10 * 60_000 });
+  t('AC1 a check within the hour does not run', w.ran, false);
+  w = await watchTick(W, deps, { now: T0 + H });
+  t('AC1 an hour on, a flow still broken adds no second item or finding', [w.ran, asks.size, findings.length, w.lines], [true, 2, 1, []]);
+
+  // AC2: a's evidence is back before its finding is filed; b is no longer owed here.
+  rows = [r('a-flow', 'ok', '2026-12-10T11:30:00.000Z'), r('b-flow', 'n/a'), r('c-flow', 'unread')];
+  w = await watchTick(W, deps, { now: T0 + 2 * H });
+  t('AC2 the recovered flow\'s item clears, and the one no longer owed', [...asks.keys()], []);
+  t('AC2 an unfiled finding waits for its comment', [comments.length, readWatch(W).recovered.map((x) => x.flow)], [0, ['a-flow']]);
+  t('AC2 the clears are logged', w.lines, ['promises: a-flow recovered: needs-you item 1 cleared', 'promises: b-flow no longer owed here: needs-you item 2 cleared']);
+  filed = { [A1]: filedAs([{ kind: 'run' }, { kind: 'filed', tracker: 'jira', key: 'DS-9', ids: [A1] }], A1) };
+  w = await watchTick(W, deps, { now: T0 + 3 * H });
+  t('AC2 once filed, the finding is commented with the time it recovered', comments.map((c) => [c.ref, c.body.includes('recovered at 2026-12-10T11:30:00.000Z')]), [[{ tracker: 'jira', key: 'DS-9' }, true]]);
+  t('AC2 a recovery commented is not kept', [readWatch(W).recovered, w.lines], [[], ['promises: a-flow: commented the recovery on DS-9']]);
+
+  // It stops again: a new item and a new finding; it recovers once filed, and the comment goes at once.
+  rows = [r('a-flow', 'late', '2026-12-10T11:30:00.000Z'), r('b-flow', 'n/a'), r('c-flow', 'unread')];
+  await watchTick(W, deps, { now: T0 + 5 * H });
+  t('AC1 a flow that stops again at the same last evidence is raised again, as a new finding', [[...asks.keys()], findings.length, findings[1].id !== A1], [[3], 2, true]);
+  filed[findings[1].id] = { repo: 'o/desk', number: 42 };
+  deps.comment = async (ref, body) => { comments.push({ ref, body }); return comments.length > 2 ? { ok: true } : { ok: false, err: 'gh down' }; };
+  rows = [r('a-flow', 'ok', '2026-12-10T15:10:00.000Z'), r('b-flow', 'n/a'), r('c-flow', 'unread')];
+  w = await watchTick(W, deps, { now: T0 + 6 * H });
+  t('AC2 a comment that fails is kept for the next check', [w.lines.at(-1), readWatch(W).recovered.length], ['promises: a-flow: the recovery comment on #42 failed (gh down); the next check tries again', 1]);
+  w = await watchTick(W, deps, { now: T0 + 7 * H });
+  t('AC2 the next check comments it', [w.lines, readWatch(W).recovered.length], [['promises: a-flow: commented the recovery on #42'], 0]);
+  t('filedAs reads a GitHub issue, and none while the finding waits', [filedAs([{ kind: 'filed', repo: 'o/r', number: 3, ids: ['x'] }], 'x'), filedAs([], 'x')], [{ repo: 'o/r', number: 3 }, null]);
+  // A trigger flow called for again inside its window with no evidence since is not recovered.
+  const tflows = [{ ...row('t-flow', { kind: 'file', path: '<state>/t.json' }), trigger: { kind: 'file', path: '<state>/tt.json' } }];
+  const T = join(S, 'watch-t'); mkdirSync(T, { recursive: true });
+  const tdeps = { ...deps, flows: tflows };
+  const n0 = asks.size, c0 = comments.length;
+  rows = [{ id: 't-flow', what: 't-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T01:00:00.000Z', age: 1, why: 'called for 2h ago, and no evidence since' }];
+  await watchTick(T, tdeps, { now: T0 });
+  rows = [{ id: 't-flow', what: 't-flow', window: '1h', ticket: null, state: 'ok', last: '2026-12-10T01:00:00.000Z', age: 1, why: 'called for 5m ago, due within 1h' }];
+  w = await watchTick(T, tdeps, { now: T0 + H });
+  t('a trigger flow waiting inside a new trigger\'s window stays open, its item kept', [Object.keys(readWatch(T).open), asks.size - n0, comments.length - c0, w.lines], [['t-flow'], 1, 0, []]);
+  rows = [{ id: 't-flow', what: 't-flow', window: '1h', ticket: null, state: 'ok', last: '2026-12-10T12:10:00.000Z', age: 1, why: null }];
+  w = await watchTick(T, tdeps, { now: T0 + 2 * H });
+  t('a trigger flow whose evidence came after its trigger recovers', [Object.keys(readWatch(T).open), asks.size - n0], [[], 0]);
+
+  // An item whose add failed is added by the next check, with no second finding; one whose removal failed is removed by it.
+  const F = join(S, 'watch-f'); mkdirSync(F, { recursive: true });
+  const nf = findings.length;
+  let fail = true;
+  const fdeps = { ...deps, ask: (text) => { if (fail) throw new Error('asks.json locked'); return deps.ask(text); }, unask: (id) => { if (fail) throw new Error('asks.json locked'); return deps.unask(id); } };
+  rows = [r('a-flow', 'late', '2026-12-10T07:00:00.000Z')];
+  w = await watchTick(F, fdeps, { now: T0 });
+  t('AC1 a failed add is logged and leaves the flow open with no item', [w.lines, readWatch(F).open['a-flow'].ask, findings.length - nf], [['promises: a-flow: the needs-you item was not added (asks.json locked); the next check adds it'], null, 1]);
+  fail = false;
+  w = await watchTick(F, fdeps, { now: T0 + H });
+  const fid = readWatch(F).open['a-flow'].ask;
+  t('AC1 the next check adds it, with no second finding', [w.lines, asks.has(fid), findings.length - nf], [[`promises: a-flow still stopped: needs-you item ${fid}`], true, 1]);
+  fail = true;
+  rows = [r('a-flow', 'ok', '2026-12-10T12:30:00.000Z')];
+  w = await watchTick(F, fdeps, { now: T0 + 2 * H });
+  t('AC2 a failed removal is kept for the next check', [readWatch(F).unclear, asks.has(fid)], [[fid], true]);
+  fail = false;
+  await watchTick(F, fdeps, { now: T0 + 3 * H });
+  t('AC2 the next check removes it', [readWatch(F).unclear, asks.has(fid)], [[], false]);
+  t('a no-longer-owed comment says so', recoveryComment({ flow: 'x', state: 'n/a', why: 'only on darwin', at: 'T' }).includes('no longer owed on this machine as of T (only on darwin)'), true);
+}
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
