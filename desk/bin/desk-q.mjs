@@ -63,7 +63,7 @@
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
 // the same views open full-screen, with arrow keys, Enter and Esc, ←→, Tab or 1–7 for a place's Queue,
 // Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
-// computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
+// computer, and What's new, the behaviour settings shipped since it was last opened over every setting and its value, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
 // the Levers page); piped output gets the plain text. On a repo's or an epic's Queue, or a ticket's
 // screen, n resolves the selected needs-you item, as enter or a click on a Needs you row of a Queue does: its options as needs-you.mjs list gives them,
 // numbered, or for an open question a line to type the answer in (tab between the two; a digit typed on it while empty picks that option), recorded by
@@ -73,8 +73,9 @@
 // r requeue, p park, u resume (release or requeue), x drop, m move to another batch (transfer), e set
 // a field, each queue.mjs run in the repo's checkout, and i on a repo's Queue, intake.mjs admit. Usage changes a login's rule or removes it with desk-env's logins set and remove,
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
-// is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
-// machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
+// is made then, with the label it is listed under. What's new's o switches a setting on or off with
+// desk-env's machine set, or on a repo's row with desk-env's repo set, each keeping the file's previous
+// copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
 // status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
 // delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
@@ -83,7 +84,10 @@
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
 import { describeCrash } from './batch-state.mjs';
-import { behaviourOf } from './behaviours.mjs';
+import {
+  BEHAVIOURS,
+  behaviourOf,
+} from './behaviours.mjs';
 import {
   askedKeys,
   holdReads,
@@ -293,13 +297,13 @@ import {
   probe,
 } from './usage-probe.mjs';
 import {
-  alreadyOn,
   detailText,
   markOpened,
   newRows,
-  optInArgs,
-  optInResult,
   readSeen,
+  switchArgs,
+  switchResult,
+  switchTo,
   withValues,
 } from './whats-new.mjs';
 import {
@@ -697,8 +701,8 @@ export function interactive({
         news = { since: s.opened, names: newRows(s).map((r) => r.name) };
         try { markOpened(); } catch (e) { msg = `Could not record that What's new was opened: ${describeCrash(e)}`; }
       }
-      const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since });
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o opt in · enter details · ' : ''}${cmdKeys}` };
+      const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since, all: withValues(BEHAVIOURS) });
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o switch on or off · enter details · ' : ''}${cmdKeys}` };
     }
     // The Claude usage line is pinned above the keys, not in the header: every repo shown on home,
     // one repo's own, or none for a repo with no batch.
@@ -1364,17 +1368,19 @@ export function interactive({
 
   // ---- What's new's keys ----
   const newsTab = () => hasTabs() && tab === 'whatsnew';
-  // o: the selected setting turned on in the machine profile by desk-env machine set, which keeps the
-  // previous copy, then read back from the file and marked seen (whats-new.mjs optInResult).
-  function optInKey(x) {
+  // o: the selected setting switched on or off, on its own row in the machine profile by desk-env machine
+  // set, on a repo's row under it in that repo's config by desk-env repo set, each keeping the previous
+  // copy; then read back from the file and marked seen (whats-new.mjs switchResult).
+  function switchKey(x) {
     const r = x?.setting;
     if (!r) return;
     if (saving) { msg = 'Still saving the last change.'; return; }
-    try { const on = alreadyOn(r.name); if (on) { msg = on; return; } } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; return; }
+    const slug = x.repo?.slug ?? null;
+    const want = switchTo(r, x.repo);
     saveStarted();
     msg = 'Saving…';
-    deskEnvRun(optInArgs(r.name), (res) => {
-      try { msg = optInResult(r.name, res).said; } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; }
+    deskEnvRun(switchArgs(r.name, want, slug), (res) => {
+      try { msg = switchResult(r.name, want, res, { slug }).said; } catch (e) { msg = `Not turned ${want}: ${describeCrash(e)}`; }
       saveEnded();
       if (!done) draw();
     });
@@ -1834,7 +1840,7 @@ export function interactive({
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
-    else if (newsTab() && str === 'o') optInKey(rows[sel]);
+    else if (newsTab() && str === 'o') switchKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }

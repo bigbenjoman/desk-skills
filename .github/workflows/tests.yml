@@ -78,6 +78,11 @@ jobs:
       - name: The dead-code baseline does not grow
         if: github.event_name == 'pull_request'
         run: node tests/dead_code_guard.mjs --base HEAD^1
+      # A promise added to the guide or a skill has its flow registry row, and a promise removed takes
+      # its row with it (DS-1466).
+      - name: Every promise has its flow registry row
+        if: github.event_name == 'pull_request'
+        run: node tests/promises_guard.mjs --base HEAD^1
       - name: Choose the suites
         id: scope
         env:

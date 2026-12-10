@@ -41,7 +41,7 @@ export const ACTIONS = Object.freeze([
   { id: 'sign-in', group: 'computer', key: 'y', does: 'on Usage, copy the command that signs the selected login in', runs: [] },
   { id: 'rollback', group: 'computer', key: 'desk-q rollback <commit>', does: 'in a shell, roll desk back to an earlier release (--unpin follows the channel again)', runs: ['desk-q.mjs rollback'] },
   // A setting
-  { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, turn the selected setting on for this computer (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-q.mjs whats-new'] },
+  { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, switch the selected setting on or off: on its own row for this computer, on a repo's row under it in that repo's config (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-env-cli.mjs repo set', 'desk-q.mjs whats-new'] },
   { id: 'levers', group: 'setting', key: 'v', does: 'open the Levers page, on Home, rebuilding it first when it is due', runs: [] },
   // Moving around
   { id: 'select', group: 'screen', key: '↑↓', does: 'select a row, or scroll a screen with none', runs: [] },

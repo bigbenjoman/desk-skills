@@ -1005,6 +1005,7 @@ export const ROWS = Object.freeze([
   l('incidental-paths', '4', 'Incidental paths', 'text', ['pnpm-lock.yaml', 'docs/**']),
   l('append-only-paths', '4', 'Append-only paths', 'text', ['messages/*.json'], dflt(['none'])),
   l('stale-check-paths', '4', 'Stale-check paths', 'text', ['pnpm-lock.yaml', 'prisma/schema.prisma']),
+  v('recheck-base', '4', 'Re-check on a newer base', 'text', 'node tests/scope_sections.mjs --json', dflt('any')),
   v('merge-method', '4', 'Merge method', 'merge-method', 'squash'),
   v('repo-merge-settings', '4', 'Repo merge settings', 'text', 'auto-merge allowed; delete_branch_on_merge on'),
   v('gh-token-scopes', '4', 'gh token scopes', 'text', 'repo, workflow', unread),

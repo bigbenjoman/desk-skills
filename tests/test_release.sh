@@ -82,10 +82,16 @@ if [ "\$1" = api ]; then
 fi
 # The macOS lane's read (macosCheck without DESK_RELEASE_MACOS_CMD): its successful runs from
 # $T/macos-runs.json, its finished runs from $T/macos-done.json (none without it), and each run's jobs
-# from $T/jobs.<id> through the real jq expression.
+# from $T/jobs.<id> through the real jq expression. With GH_DEBUG set (desk's gh wrapper sets it for a
+# run view), a run view echoes the git commands gh runs on stderr, as gh does, and records its run in
+# ghdebug.calls; $T/stdout.noise, where there is one, is printed on stdout after its answer.
 if [ "\$1 \$2 \$8" = "run list completed" ]; then echo "run list completed" >> "$T/ghrun.calls"; cat "$T/macos-done.json" 2>/dev/null || echo '[]'; exit; fi
 if [ "\$1 \$2" = "run list" ]; then echo "run list" >> "$T/ghrun.calls"; cat "$T/macos-runs.json"; exit; fi
-if [ "\$1 \$2" = "run view" ]; then echo "run view \$3" >> "$T/ghrun.calls"; jq -r "\$7" "$T/jobs.\$3"; exit; fi
+if [ "\$1 \$2" = "run view" ]; then
+  echo "run view \$3" >> "$T/ghrun.calls"
+  if [ -n "\${GH_DEBUG:-}" ]; then echo "\$3" >> "$T/ghdebug.calls"; printf '%s\n' '[git remote -v]' '[git config --get-regexp ^remote\..*\.gh-resolved\$]' >&2; fi
+  jq -r "\$7" "$T/jobs.\$3"; [ -f "$T/stdout.noise" ] && cat "$T/stdout.noise"; exit 0
+fi
 [ "\$1 \$2" = "pr view" ] || exit 1
 s=\$(cat "$T/pr.\$3" 2>/dev/null || echo OPEN)
 printf '{"state":"%s"}\n' "\$s"
@@ -572,6 +578,36 @@ printf '[{"databaseId":903,"headSha":"%s","conclusion":"success","attempt":2,"up
 printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T14:00:00Z","completedAt":"2026-12-10T14:10:00Z"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:30:00Z"}]}\n' "$r3" "$r3" > "$T/jobs.903"
 out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:01:00Z node "$B/maintenance.mjs" step 2>&1)
 check "DS-1522 AC1 the failure kept for a run is replaced once a later attempt passes" '[ "$(mwait)" = "$r2 none" ]'
+
+# ---- DS-1525: gh's GH_DEBUG git echoes through desk's gh wrapper never become a verdict ----------
+# viawrapper <time>: one step with desk's gh wrapper first on PATH, running the stub gh as the real one.
+viawrapper(){ out=$(PATH="$B/gh-shim:$PATH" DESK_REAL_GH="$T/bin/gh" DESK_GH_LOG_DIR="$T/ghlog" DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
+echo '[]' > "$T/macos-done.json"
+upstream g1; g1=$(originhead); pass "$g1"
+printf '[{"databaseId":1001,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T08:30:00Z"}]\n' "$g1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g1" "$g1" > "$T/jobs.1001"
+refetch; viawrapper 2026-10-29T10:10:00Z
+check "DS-1525 AC4 a gh run view through the wrapper, gh echoing its git commands under GH_DEBUG, caches the tested commit and installs it (the recurrence check)" \
+  '[ "$(calls ghdebug)" = 1 ] && [ "$(kept 1001)" = "$g1" ] && [ "$(installed)" = "$g1" ]'
+# A line on stdout that is not a commit, head, skipped or pending is unread: nothing kept, read again next pass.
+upstream g2; g2=$(originhead); pass "$g2"
+printf '[{"databaseId":1002,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T09:30:00Z"}]\n' "$g2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g2" > "$T/jobs.1002"
+echo '[git config --get-regexp ^remote\..*\.gh-resolved$]' > "$T/stdout.noise"
+refetch; viawrapper 2026-10-29T10:20:00Z
+check "DS-1525 AC2 a run view whose stdout is not a commit caches nothing and installs nothing" '[ "$(kept 1002)" = none ] && [ "$(installed)" = "$g1" ]'
+# A verdict an older desk cached from that line is read again, not trusted.
+node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, 1002: { stamp: "1@2026-12-10T09:30:00Z", pass: "[git config --get-regexp ^remote\\..*\\.gh-resolved$]" } }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"
+rm "$T/stdout.noise"; viawrapper 2026-10-29T10:21:00Z
+check "DS-1525 AC2 a kept verdict that is not a commit is read again, and the commit installed" '[ "$(kept 1002)" = "$g2" ] && [ "$(installed)" = "$g2" ]'
+# With no wrapper to strip them (GH_DEBUG set for gh directly), the echoes reach the release's stderr: only stdout is read.
+upstream g3; g3=$(originhead); pass "$g3"
+printf '[{"databaseId":1003,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T10:30:00Z"}]\n' "$g3" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g3" "$g3" > "$T/jobs.1003"
+dbg=$(calls ghdebug); refetch
+out=$(GH_DEBUG=1 DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:30:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1525 AC2 with the git echoes on gh's stderr, the release reads stdout only, caches the tested commit and installs it" \
+  '[ "$(calls ghdebug)" = $((dbg+1)) ] && [ "$(kept 1003)" = "$g3" ] && [ "$(installed)" = "$g3" ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
