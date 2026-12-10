@@ -36,6 +36,8 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     else into?.push(a);
   }
   if (!Number.isFinite(Number(limit)) || !lists.suites.length) { console.error('usage: related_pick.mjs <durations> <limit> --suites <suite>... [--changed <suite>...] [--direct <suite>...]'); process.exit(2); }
-  const { run, left } = pickLarge({ ...lists, seconds: readDurations(file), limit: Number(limit) });
+  let seconds = {};
+  try { seconds = readDurations(file); } catch { /* unreadable: every suite counts as unrecorded */ }
+  const { run, left } = pickLarge({ ...lists, seconds, limit: Number(limit) });
   console.log(`run=${run.join(' ')}\nleft=${left.join(' ')}`);
 }

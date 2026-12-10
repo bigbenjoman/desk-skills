@@ -208,7 +208,10 @@ rm "$R/tests/test_new.sh"; git -C "$R" checkout -q -- tests/test_b.sh
 printf 'x\n' > "$R/.gitignore"; LARGE=CI
 related
 check "DS-1539 AC5 the row's value is read whatever its case, as desk-env checks it" '[ $rc -eq 0 ] && ! ran c && [[ "$out" == *"this run is large"* ]]'
-LARGE=ci; git -C "$R" clean -q -f .gitignore
+LARGE=ci; printf 'not json\n' > "$R/tests/suite_durations.json"
+related
+check "DS-1539 AC5 with unreadable durations the limit still holds, each suite counting as 30 s" '[ $rc -eq 0 ] && ran c && ran e2e && [[ "$out" != *"related_pick.mjs failed"* ]]'
+git -C "$R" clean -q -f .gitignore
 git -C "$R" update-index --no-assume-unchanged tests/suite_durations.json; git -C "$R" checkout -q -- tests/suite_durations.json
 (cd "$R" && GITHUB_OUTPUT="$T/gh_near" node tests/scope_sections.mjs --base origin/main --head HEAD --github-output >/dev/null)
 check "DS-1539 AC8 CI's plan carries no changed or direct line" '! grep -qE "^(changed|direct)=" "$T/gh_near"'
