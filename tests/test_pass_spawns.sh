@@ -117,6 +117,28 @@ check "#1363 with the decision log unwritable, the line says the digest does not
   '[ "$(field SG-4 state)" = "\"running\"" ] && echo "$out" | grep -q "SG-4: desk set config §4 \"Test sign-in\" = omar.dev@acme.test .*the decision log could not be written (.*), so the check-in digest does not list it" && ! echo "$out" | grep -q "SG-4: .*; in the check-in digest$"'
 export DESK_CONFIG="$T/config.md"
 
+# ---- DS-1512: a red base's repair is the next pass's first spawn. With every slot of a full batch busy,
+# at the §3b cap (3 here), it starts in one slot of its own above it; with one slot free it takes it
+# ahead of a ticket queued before it.
+export DESK_QUEUE="$T/queue-rr.json" DESK_AUTOPILOT_STATE="$T/state-rr"
+mkdir -p "$T/state-rr/logs"
+q init rr; q set-batch concurrency=3
+for k in RR-1 RR-2 RR-3; do q add "$k"; q set "$k" state=running "branch=fix/$k" "session_id=live-$k"; done
+q add RR-4; q set RR-4 state=triaged branch=fix/RR-4
+q add RR-9; q set RR-9 state=triaged branch=fix/RR-9 admitted_by=base-red
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1512 AC4 a full batch at its cap: the newly queued repair starts in its own slot, and no other ticket takes it" \
+  '[ "$(field RR-9 state)" = "\"running\"" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && echo "$out" | grep -q "RR-9: a red base.s repair, started in its own slot above every count"'
+export DESK_QUEUE="$T/queue-rf.json" DESK_AUTOPILOT_STATE="$T/state-rf"
+mkdir -p "$T/state-rf/logs"
+q init rf; q set-batch concurrency=2
+q add RF-1; q set RF-1 state=running branch=fix/RF-1 session_id=live-1
+q add RF-2; q set RF-2 state=triaged branch=fix/RF-2
+q add RF-9; q set RF-9 state=triaged branch=fix/RF-9 admitted_by=base-red
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1512 AC1 one slot free: the repair takes it ahead of the ticket queued before it" \
+  '[ "$(field RF-9 state)" = "\"running\"" ] && [ "$(field RF-2 state)" = "\"triaged\"" ]'
+
 # ---- pass.mjs --batch X-1, with no queue or state exported, works X-1's queue, and the
 # worktree setup and the worker it starts resolve X-1's queue and state too (spawns_x1_batch,
 # tests/pass_spawns_setup.sh, which the later parts run to rebuild this batch).

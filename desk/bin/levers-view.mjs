@@ -51,6 +51,13 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
+import { BANDS, CALIBRATION_DAYS, NO_WEIGHTS, READING, localRequests, quotaFigures, requestsCachePath } from './quota-per-ticket.mjs';
+import { weightsPath } from './usage-files.mjs';
+import { claudeLogins } from './claude-logins.mjs';
+import { loginAccount } from './logins.mjs';
+import { worktreeDirs } from './cache-report.mjs';
+import { sizeOf } from './desk-q-eta.mjs';
+import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
@@ -544,8 +551,9 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
 // `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
-// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }.
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null } = {}) {
+// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }; `quotaInputs`
+// for what the quota panel reads (quotaPanel).
+export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -800,7 +808,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -819,6 +827,33 @@ function holdHoursPanel(repos, root, now, inputs) {
     return panel(figures.shipped ? 'ok' : 'empty', figures);
   } catch (e) {
     return panel('error', {}, [{ file: root, line: null, message: e.message }]);
+  }
+}
+
+// Each shipped ticket's use of the usage limits at calibrated weights, the calibration, the unexplained
+// share and the band-standardised trend (quota-per-ticket.mjs), for the local Trends page only. `inputs`,
+// given, stands in for what it reads: { lines, requests, pending, weights, shipped(slug), accountOfLogin }.
+const readJsonOr = (f, empty) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return empty; } };
+function quotaPanel(repos, configRoot, now, inputs) {
+  try {
+    const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
+    // The caller's own CLAUDE_CONFIG_DIR is left out: the logins on this computer, not the one this runs on.
+    const logins = inputs ? [] : read(() => claudeLogins({ ...process.env, CLAUDE_CONFIG_DIR: '' }), []);
+    const accountOfLogin = inputs?.accountOfLogin ?? ((name) => { const l = logins.find((x) => x.name === name); return l ? loginAccount(l).key : null; });
+    let requests = inputs?.requests ?? [], pending = inputs?.pending ?? 0;
+    if (!inputs) {
+      const cache = readJsonOr(requestsCachePath(), { files: {} });
+      const got = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), cache });
+      ({ requests, pending } = got);
+      read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
+    }
+    const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
+    const shipped = repos.flatMap((r) => read(() => shippedOf(r.slug), []).filter((t) => t.merged_at && Number.isFinite(Date.parse(t.merged_at)))
+      .map((t) => ({ slug: r.slug, repo: r.name, key: t.key, merged_at: t.merged_at, band: BANDS.includes(t.band) ? t.band : undefined, cloud: ranInCloud(t) })));
+    const figures = quotaFigures({ lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), requests, weights: inputs?.weights ?? readJsonOr(weightsPath(), {}), shipped, accountOfLogin, now, pending });
+    return panel(figures.tickets.length ? 'ok' : 'empty', { ...figures, pending, note: pending ? READING : figures.weights ? null : NO_WEIGHTS });
+  } catch (e) {
+    return panel('error', {}, [{ file: requestsCachePath(), line: null, message: e.message }]);
   }
 }
 

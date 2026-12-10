@@ -9,7 +9,7 @@
 //   import { renderPages, pageAge } from './levers-page.mjs'
 import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
-import { DAY_MS } from './day-keys.mjs';
+import { DAY_MS, addDays } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
 import { changesSlices } from './changes-slices.mjs';
@@ -832,7 +832,7 @@ function trendsBody(s) {
   const head = `<div class="thead">${rangeControl(true)}<span class="note">One choice drives every chart.${first ? ` desk started recording on ${esc(dayLabel(first))}, so earlier weeks and months are empty.` : ' desk hasn’t recorded a ticket yet, so every chart is empty.'}</span></div>`
     + '<div class="legend lrow"><span><i class="sw"></i>Now</span><span><i class="sw before"></i>Before levers</span><span><span class="mk lev">1</span>A lever changed</span><span><span class="mk">1</span>Another change</span><span><span class="mk lev">2 +1</span>Several in one week or month</span><span><i class="sw sofar"></i>So far</span><span><i class="sw nodata"></i>No data</span></div>';
   const list = RANGES.map(([k]) => rangeView(k, marks[k]?.length ? `<section class="card mlist">${markList(marks[k], k, tz)}</section>` : '')).join('');
-  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.hold_hours ? holdCards(s.hold_hours) : ''}`;
+  return `${notes(s)}${head}<div class="tgrid">${cards}${explain}</div>${list}${s.hold_hours ? holdCards(s.hold_hours) : ''}${s.quota ? quotaCards(s.quota) : ''}`;
 }
 
 // ---- hold hours, your minutes and other subscriptions' allowance (hold-hours.mjs), on this computer only ----
@@ -861,6 +861,55 @@ function holdCards(h) {
   const allowance = cardTable('t-allow', 'Allowance per shipped ticket', 'Rise in each subscription’s own 7-day reading', ['Subscription', 'Per ticket', 'Measured', 'No earlier reading'],
     Object.values(a).map(allowRow));
   return `<section aria-labelledby="hh"><div class="sec-h"><h2 id="hh">Held and your time</h2><span class="sub">On this computer only, never in a shared page</span></div><div class="tgrid">${holds}${person}${allowance}</div></section>`;
+}
+
+// ---- use of the usage limits per shipped ticket, at calibrated weights (quota-per-ticket.mjs), on this computer only ----
+const MODE_LABELS = { headless: 'Headless', interactive: 'Interactive' };
+const WIN_LABELS = { five_hour: '5-hour', seven_day: 'Weekly' };
+const QUOTA_WEEKS = 12;
+const QUOTA_TICKETS = 15;
+const QUOTA_DAYS = 7;
+const p1 = (v) => (v == null ? '' : v < 10 ? v.toFixed(1) : String(Math.round(v)));
+const range = (f) => `${p1(f.points)} <span class="note">(${p1(f.lo)} to ${p1(f.hi)})</span>`;
+function quotaCards(q) {
+  if (q.state === 'error') return notes(q);
+  const label = (a) => esc(q.labels?.[a] ?? a);
+  const trend = q.trend ?? { mix: {}, weeks: [] };
+  const mix = Object.entries(trend.mix).map(([b, s]) => `${b} ${Math.round(s * 100)}%`).join(', ');
+  const weeks = trend.weeks.slice(-QUOTA_WEEKS);
+  const trendRows = weeks.length ? weeks.map((w) => [esc(dayLabel(w.week)), String(w.n), p1(w.raw), `${p1(w.standardised)}${w.missing.length ? ` <span class="note">(no ${esc(w.missing.join(', '))})</span>` : ''}`])
+    : [['All weeks', noData(q.note ?? (q.tickets?.length ? 'no shipped ticket has a weekly figure yet' : 'no ticket has shipped since the usage ledger started'))]];
+  const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes',
+    ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
+  const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS);
+  const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';
+  // A ticket on more than one account adds points of different limits: each account's are named beside the sum.
+  const perAccount = (t, w) => (Object.keys(t.accounts).length > 1 ? ` <span class="note">(${Object.entries(t.accounts).map(([a, x]) => `${label(a)} ${p1(x[w].points)}`).join(', ')})</span>` : '');
+  const used = (t, w) => (t.total[w] ? `${range(t.total[w])}${perAccount(t, w)}` : noData(reason(t, w)));
+  const sessionNotes = (t) => [t.escalated && `${t.escalated} escalated`, t.unknown && `${t.unknown} not read, left out`, t.missing.length && `no weight for ${t.missing.join(', ')}, left out`].filter(Boolean);
+  const ticketRows = tickets.map((t) => (t.state === 'incomplete' ? [esc(`${t.key} (${t.repo})`), noData('incomplete: its cloud session’s use was not captured')]
+    : [esc(`${t.key} (${t.repo})`), esc(t.band), used(t, 'seven_day'), used(t, 'five_hour'),
+      `${t.sessions}${sessionNotes(t).length ? ` <span class="note">(${esc(sessionNotes(t).join('; '))})</span>` : ''}`]));
+  const ticketCard = cardTable('t-qticket', 'Limits used per shipped ticket', 'Every session counted: escalations, failed tries and cloud sessions too',
+    ['Ticket', 'Size', 'Weekly points (90%)', '5-hour points (90%)', 'Sessions'], ticketRows.length ? ticketRows : [['Tickets', noData('no ticket has shipped since the usage ledger started')]]);
+  const calRows = Object.entries(q.calibration ?? {}).flatMap(([a, c]) => ['headless', 'interactive'].flatMap((m) => ['seven_day', 'five_hour'].map((w) => {
+    const f = c[m]?.[w] ?? {};
+    const name = `${label(a)}, ${MODE_LABELS[m]}, ${WIN_LABELS[w]}`;
+    if (f.k == null) return [name, noData(`${f.reason ?? NO_DATA}${f.spans ? ` (${plural(f.spans, 'span')}, ${plural(f.readings, 'reading')})` : ''}`)];
+    return [name, String(f.spans), String(f.readings), `${f.k} <span class="note">(${f.lo} to ${f.hi})</span>`, f.lower_bound ? 'Yes' : 'No'];
+  })));
+  const calCard = cardTable('t-qcal', 'Calibration', `Each account’s use, headless and interactive apart, over the last ${q.window_days} days`,
+    ['Account, use, window', 'Spans', 'Readings', 'Points per unit (90%)', 'Lower bound'], calRows.length ? calRows : [['Accounts', noData('no session on the usage ledger holds a reading of the limits')]],
+    '<p class="note">A span is two readings of one limit with only one kind of use between them. A unit is a million tokens at the bench’s weights for each model and token type. Lower bound: a span ended at a full limit, so it rose less than its use.</p>');
+  const days = (q.days ?? []).filter((d) => d.day >= addDays(q.to.slice(0, 10), -(QUOTA_DAYS - 1)));
+  const dayRows = days.map((d) => (d.unexplained ? [esc(`${dayLabel(d.day)}, ${q.labels?.[d.account] ?? d.account}`), p1(d.movement), range(d.explained), range(d.unexplained), d.share == null ? '' : `${Math.round(d.share * 100)}%`]
+    : [esc(`${dayLabel(d.day)}, ${q.labels?.[d.account] ?? d.account}`), noData(d.reason)]));
+  const weekRows = (q.weeks ?? []).slice(-4).map((w) => [esc(`Week of ${dayLabel(w.week)}, ${q.labels?.[w.account] ?? w.account}`),
+    w.cloud ? `Outside ${range(w.unexplained)}, captured cloud ${range(w.cloud)}: ${w.match ? 'they match' : 'they do not match'}` : noData(w.reason)]);
+  const outsideCard = cardTable('t-qout', 'Not explained by this computer', 'The rise in each account’s weekly reading that local use does not explain: the outside or cloud share',
+    ['Day, account', 'Rise', 'Local use', 'Outside or cloud', 'Share'], dayRows.length ? [...dayRows, ...weekRows] : [['Days', noData(`no two readings of a weekly limit in the last ${QUOTA_DAYS} days`)]]);
+  const head = q.note ? `<p class="note">${esc(q.note)}</p>` : '';
+  return `<section aria-labelledby="qt"><div class="sec-h"><h2 id="qt">Usage limits per ticket</h2><span class="sub">On this computer only, never in a shared page</span></div>${head}<div class="tgrid">${trendCard}${ticketCard}${calCard}${outsideCard}</div></section>`;
 }
 
 // ---- changes --------------------------------------------------------------------------------------------------

@@ -13,6 +13,8 @@
 //            desk/bin/pass/causes.mjs's list (DS-1192)
 //   dead     no module nothing imports or runs, and no export only the suites use, but those the
 //            dead-code baseline holds, and the baseline holds no entry that matches none (tests/dead_code.mjs)
+//   dates    no suite that reads the real clock holds a timestamp still to come, less than five years
+//            ahead, with no reason on its line (tests/fixture_dates.mjs, DS-1519)
 //
 //   node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]
 //
@@ -23,6 +25,7 @@ import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deadCheck } from './dead_code.mjs';
+import { datesCheck } from './fixture_dates.mjs';
 import { fileProblems } from './import_order.mjs';
 import {
   CORE_CAPS,
@@ -121,6 +124,7 @@ const CHECKS = {
   split: { run: splitCheck, fix: 'A split moves text word for word; a heading, row or paragraph a later ticket rewrote is listed under its skill in tests/split_cases.mjs.' },
   prose: { run: proseCheck, fix: 'Fix the reference, or keep it with "<!-- prose-ok: <reason> -->" (prose) or "# prose-ok: <reason>" (shell); delete a baseline entry that no longer matches: the baseline only shrinks.' },
   causes: { run: causesCheck, fix: 'Say a waiting line through report.say (sayWait) with a cause on desk/bin/pass/causes.mjs\'s list, which picks the list it goes on (DS-1192).' },
+  dates: { run: (root) => datesCheck(root), fix: 'Date the block\'s fixture from its own clock, or have it read the file\'s fixed NOW so the file reads no real clock; or keep the timestamp with "fixture-date-ok: <reason>" on its line, saying why no block reads it on the real clock (the daily fixture-expiry issue names it 30 days before it comes).' },
   dead: { run: deadCheck, fix: 'Delete the module or export, or give it a consumer outside the suites; delete a baseline entry that no longer matches: the baseline only shrinks.' },
 };
 
