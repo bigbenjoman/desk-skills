@@ -46,8 +46,12 @@ hours per cause, the tickets affected and the top causes, each with the tracking
 `node stuck-time.mjs link <cause> <issue>` set; parked hours per ticket is a lever guardrail. The
 local Levers Trends page adds, for tickets shipped in the last 30 days, each one's hours held by those
 usage causes, your minutes per park and per escape, and the Codex and OpenCode Go allowance per
-shipped ticket (`hold-hours.mjs`). Only the local Levers writers render it, so it is never in a page
-shared beyond this computer.
+shipped ticket (`hold-hours.mjs`). It also shows each shipped ticket's use of each account's 5-hour
+and weekly limits at the quota calibration runner's weights, scaled by a calibration from the usage
+ledger's readings, with headless and interactive use fitted apart. Beside that are the part of each
+day's weekly rise that local use does not explain (the outside or cloud share) and a weekly trend
+standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). Only the local
+Levers writers render it, so it is never in a page shared beyond this computer.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready

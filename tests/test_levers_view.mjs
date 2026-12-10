@@ -1046,5 +1046,25 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1447 AC4 nothing shipped: the panel is empty, each cause no data', j([empty.state, empty.causes.every((c) => c.hours == null)]), j(['empty', true]));
 }
 
+{
+  // The quota panel: each shipped ticket's use of the limits, its band from the ticket's Size, and the
+  // Trends slice carries it for this computer only.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const Q = await import('../desk/bin/quota-per-ticket.mjs');
+  const M = 'claude-opus-test', A = 'a@example.com';
+  const out = (units) => ({ [M]: { input: 0, output: units * 20_000, cache_read: 0, cache_write: 0 } });
+  const quotaInputs = {
+    lines: [{ repo: DS, ticket: 'DS-1', account: A, models: out(2), tokens: out(2)[M] }], requests: [], weights: { logins: { bench: { fitted_at: '2026-12-01', models: { [M]: { output: 50 } } } } },
+    shipped: (slug) => (slug === DS ? [{ key: 'DS-1', merged_at: iso(10 * HOUR), band: 'L' }, { key: 'DS-2', merged_at: iso(5 * HOUR), band: 'XXL', location: 'cloud' }, { key: 'DS-3' }] : []),
+  };
+  const q = view(machine(), { quotaInputs }).panels.quota;
+  t('DS-1446 the panel reads the merged tickets only, each with its Size as its band', j([q.state, q.tickets.map((x) => [x.key, x.band])]), j(['ok', [['DS-1', 'L'], ['DS-2', Q.UNSIZED]]]));
+  t('DS-1446 AC7 a cloud ticket with no captured line reads incomplete', q.tickets.find((x) => x.key === 'DS-2').state, Q.INCOMPLETE);
+  t('DS-1446 AC1 with no readings, the ticket\'s use is not enough data, never 0', q.tickets[0].accounts[A].seven_day.reason, Q.NOT_ENOUGH);
+  t('DS-1446 the Trends slice carries it', S.trendsSlice(view(machine(), { quotaInputs })).quota?.tickets.length, 2);
+  t('DS-1446 with no weights on record the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, weights: {} } }).panels.quota.note, Q.NO_WEIGHTS);
+  t('DS-1446 transcripts still being read: the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, pending: 2 } }).panels.quota.note, Q.READING);
+}
+
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);

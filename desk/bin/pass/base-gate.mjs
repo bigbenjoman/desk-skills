@@ -38,6 +38,7 @@
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
+import { repairWaitLine } from '../queue-states.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
@@ -233,7 +234,7 @@ function* gate(s) {
 // ---- the red base ----------------------------------------------------------
 // A red base (base-red.mjs: the merge driver's record of its base failing a §4 Required check) is a
 // condition of the batch, kept as the queue's `base_red` { branch, check, since, deadline, merges,
-// repair?, escalated? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
+// repair?, escalated?, repair_wait? } for as long as the spell lasts, and not copied onto the PRs it holds: its line names them,
 // and each keeps only its own hold, the checks red at its merge base (fix-tries.mjs againstBase). Its one line is
 // said on the pass that first records the spell, and again only when the repair it is on changes; past its deadline it is escalated once
 // (pass/deadlines.mjs baseRedWait). It is cleared once the driver reads the base green, and left as it
@@ -246,6 +247,8 @@ function* gate(s) {
 //   line       the red base's one line for the batch (base-red.mjs batchLine), with `red`
 //   repair     the repair key the spell is on, with " waiting" or " capped" where none is admitted, or null
 //   liveRepair whether a live repair holds the spell (pass.mjs baseRedLive), which sets its deadline
+//   repairStart the live red's repair still waiting to start after the spawn loop, { key, since, why,
+//              every_ms }, or null (pass.mjs REPAIR_WAIT)
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
 //   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
@@ -279,8 +282,12 @@ export function decideBaseRed(s) {
   // a live repair holds it, else BASE_RED_MS. An escalation made before a repair went live is taken back
   // while the longer deadline is still ahead, so no item is raised inside a live repair's time.
   const deadline = new Date(Date.parse(s.red.since) + (s.liveRepair ? BASE_RED_REPAIR_MS : BASE_RED_MS)).toISOString();
-  const kept = same ? { ...was, ...live, ...mark, deadline }
-    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline, merges: live.merges, ...mark };
+  // The live red's repair waiting to start, and why (pass.mjs REPAIR_WAIT), kept as `repair_wait` for
+  // desk-q and needs-you, which draw a red line once it has waited past the pass interval.
+  const { repair_wait: _rw, ...prior } = was ?? {};
+  const wait = s.repairStart ? { repair_wait: s.repairStart } : {};
+  const kept = same ? { ...prior, ...live, ...mark, deadline, ...wait }
+    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline, merges: live.merges, ...mark, ...wait };
   const { escalated: _e, ...unescalated } = kept;
   const rec = kept.escalated && Date.parse(s.at) < Date.parse(deadline) ? unescalated : kept;
   if (!same || moved) acts.push({ type: 'notice', line: s.line });
@@ -288,6 +295,8 @@ export function decideBaseRed(s) {
   if (line) acts.push(waiting('step', line));
   // A repair that needs the person is said on every pass after the notice, which already names it.
   if (same && !moved && s.repairWait) acts.push(waiting('step', s.repairWait));
+  const late = repairWaitLine(rec, Date.parse(s.at));
+  if (late) acts.push(waiting('slot', `${s.red.branch}: RED BASE REPAIR NOT STARTED — ${late}`));
   if (!s.dry && JSON.stringify(next) !== JSON.stringify(was)) acts.unshift(setBatch(`base_red=${JSON.stringify(next)}`));
   return acts;
 }
