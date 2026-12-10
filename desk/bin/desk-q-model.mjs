@@ -2005,6 +2005,10 @@ function undatedWhy(r, F, x) {
   if (unadmittedKey(x.k)) return 'not admitted: no pass starts it';
   const cloud = x.k === 'ready' && startsInCloud(x.t) ? startHold(r, x.t) : null;
   if (cloud?.kind === 'cloud' || cloud?.kind === 'config') return cloud.text;
+  // With workers at 0, a ready ticket names the hold the last pass recorded on it first, as its Queue
+  // row does (startHold): a collision, an archive wait or a spawn hold.
+  const hold = r.workers === 0 && x.k === 'ready' && !startsInCloud(x.t) ? startHold(r, x.t) : null;
+  if (hold && hold.kind !== 'config') return hold.text;
   if (r.workers === 0 && !startsInCloud(x.t)) return 'workers set to 0: nothing starts';
   // Passes stopped: what each would be doing, without a date.
   if (F.paused && ['ready', 'waiting'].includes(x.k)) return detail(r, x);
@@ -5134,10 +5138,13 @@ function passSpawnHold(r, key) {
 // `memory` or `pass` a spawn hold the last pass recorded on it (passSpawnHold).
 export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
-  // that PR's session (spawn-loop's archiveWait).
+  // that PR's session (spawn-loop's archiveWait). One the pass held on shared files too names those
+  // first, as the pass records it (held_by `collision`: its file-budget step comes before that wait),
+  // with the archive after them.
   const session = archiveSession(r, t);
-  if (session) return { kind: 'archive', text: `waits for you to archive cloud session ${session} (needs-you)` };
   const held = heldWords(r, t.key);
+  if (session && held) return { kind: 'files', text: `${held}, then for you to archive cloud session ${session} (needs-you)` };
+  if (session) return { kind: 'archive', text: `waits for you to archive cloud session ${session} (needs-you)` };
   // A ticket that starts in a cloud session waits on shared files, which the pass holds a cloud start
   // behind too (spawn-loop's file-budget step), then only on §3b "Cloud sessions at once", never on a
   // worker or machine slot, counted over every batch of its repo (loadRepos repoCloud). A resume or
