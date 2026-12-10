@@ -306,13 +306,21 @@ export function releaseCheck(dir, sha) {
 // the commit it tested (a run from before that tested its head). It runs every 6 hours, so most commits
 // are never tested. `runs` is a memo for one auto-release step, and `near` in it the commits not
 // installed yet: a run on one of them may have tested `sha`, an older one. `seen` (release.json's
-// macos_runs) keeps each run's verdict between passes, the commit it passed or false, so a completed
-// run's jobs are read once. Tests stand in for it with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit
-// appended; it prints success for a commit the lane passed). -> {state: 'success' | 'none'} | {error}
+// macos_runs) keeps each run's verdict between passes, {stamp, pass}: the commit it passed or false, read
+// at the attempt and update time in `stamp` (runStamp). A run re-run since (a new attempt under the same
+// id) or updated since has its jobs read again; so does a verdict kept without a stamp. A run with a job
+// still queued or running is read again next pass, its verdict kept neither way. Tests stand in for it
+// with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit appended; it prints success for a commit the
+// lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
 export const MACOS_SHARD = 'macOS shard';
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
+// A listed run's attempt and update time: a verdict read at another stamp is read again.
+const runStamp = (x) => `${x.attempt ?? ''}@${x.updatedAt ?? ''}`;
+const fresh = (kept, x) => kept != null && typeof kept === 'object' && !Array.isArray(kept) && kept.stamp === runStamp(x);
+// A run's jobs, as `gh run view --json jobs` gives them, with one still queued or running (no conclusion yet).
+const JOBS_PENDING = 'any(.jobs[]; (.status // "completed") != "completed" or (.conclusion // "") == "")';
 export function macosCheck(dir, sha, { runs, seen, near = null }) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_MACOS_CMD} ${sha}`, { cwd: dir });
@@ -320,7 +328,7 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
     return { state: lastLine(r.out).trim().toLowerCase() === 'success' ? 'success' : 'none' };
   }
   if (!runs.list) {
-    const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'success', '--limit', String(MACOS_RUNS), '--json', 'databaseId,headSha'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+    const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'success', '--limit', String(MACOS_RUNS), '--json', 'databaseId,headSha,attempt,updatedAt'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
     let list = null;
     for (const text of [r.out, lastLine(r.out)]) { try { list ??= JSON.parse(text); } catch { /* said below */ } }
     if (!r.ok || !Array.isArray(list)) return { error: `the macOS lane's runs could not be read (${said(r)})` };
@@ -331,15 +339,17 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
   }
   for (const x of runs.list.filter((y) => y.headSha === sha || near?.has(y.headSha))) {
     const id = String(x.databaseId);
-    if (seen[id] == null) {
-      const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end`;
+    // A run found still running is read once a step.
+    if (runs.pending?.has(id)) continue;
+    if (!fresh(seen[id], x)) {
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.out).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
-      seen[id] = word === 'skipped' ? false : word === 'head' ? x.headSha : word;
+      if (word === 'pending') { delete seen[id]; (runs.pending ??= new Set()).add(id); continue; }
+      seen[id] = { stamp: runStamp(x), pass: word === 'skipped' ? false : word === 'head' ? x.headSha : word };
     }
-    // A verdict kept as true is from before the lane picked its commit: it passed its head.
-    const passed = seen[id] === true ? x.headSha : seen[id];
+    const passed = seen[id].pass;
     if (passed && (passed === sha || sha.startsWith(passed))) return { state: 'success' };
   }
   return { state: 'none' };
@@ -371,8 +381,9 @@ export const macosFaultText = (f) => `${f.shards.map((x) => `${x.name} ${x.why}`
 // is passed over, whatever its head: its failure is not what holds main's newer commits. So is a run in
 // which no shard ran, whatever its conclusion: one cancelled while waiting, or a plan-only run that
 // succeeded by skipping the suite, neither clears nor masks an older run's failed shard. `faults`
-// (release.json's macos_faults) keeps each read run's {sha, shards} between passes, for the runs still
-// listed (null for one passed over). Where DESK_RELEASE_MACOS_CMD stands in for the lane,
+// (release.json's macos_faults) keeps each read run's {stamp, fault} between passes, for the runs still
+// listed: fault its {sha, shards}, null for one passed over, read again as macosCheck's verdicts are once
+// the run's stamp changes; a run with a job still queued or running is passed over and kept neither way. Where DESK_RELEASE_MACOS_CMD stands in for the lane,
 // DESK_RELEASE_MACOS_FAULT_CMD (run with sh -c) prints this as JSON, else there is none.
 const MACOS_FAULT_RUNS = 20;
 function macosFault(dir, line, faults) {
@@ -381,7 +392,7 @@ function macosFault(dir, line, faults) {
     const r = shell(process.env.DESK_RELEASE_MACOS_FAULT_CMD, { cwd: dir });
     try { return r.ok ? JSON.parse(lastLine(r.out)) : { error: said(r) }; } catch { return { error: `not JSON: ${lastLine(r.out)}` }; }
   }
-  const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'completed', '--limit', String(MACOS_FAULT_RUNS), '--json', 'databaseId,headSha,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'completed', '--limit', String(MACOS_FAULT_RUNS), '--json', 'databaseId,headSha,conclusion,attempt,updatedAt'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
   let list = null;
   for (const text of [r.out, lastLine(r.out)]) { try { list ??= JSON.parse(text); } catch { /* said below */ } }
   if (!r.ok || !Array.isArray(list)) return { error: `the macOS lane's runs could not be read (${said(r)})` };
@@ -390,17 +401,17 @@ function macosFault(dir, line, faults) {
   for (const x of list) {
     const id = String(x.databaseId);
     if (!line.has(x.headSha)) continue;
-    if (!(id in faults)) {
-      const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}]`;
+    if (!fresh(faults[id], x)) {
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       let jobs = null;
       for (const text of [v.out, lastLine(v.out)]) { try { jobs ??= JSON.parse(text); } catch { /* said below */ } }
+      if (v.ok && lastLine(v.out).trim() === 'pending') { delete faults[id]; continue; }
       if (!v.ok || !Array.isArray(jobs)) return { error: `the jobs of macOS run ${id} could not be read (${said(v)})` };
       const shards = macosShardFaults(jobs);
-      faults[id] = shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null;
+      faults[id] = { stamp: runStamp(x), fault: shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null };
     }
-    // A run kept as a bare list of shards is from before the lane picked its commit: it tested its head.
-    const f = Array.isArray(faults[id]) ? { sha: x.headSha, shards: faults[id] } : faults[id];
+    const f = faults[id].fault;
     if (!f) continue;
     const sha = line.has(f.sha) ? f.sha : [...line].find((c) => c.startsWith(f.sha));
     if (!sha) continue;
