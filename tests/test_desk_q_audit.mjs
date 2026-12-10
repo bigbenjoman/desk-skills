@@ -250,9 +250,8 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   mkdirSync(join(E.state, 'logs'), { recursive: true });
   writeFileSync(join(E.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(3) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'AUTOPILOT_DONE: pr=88 jira=none' })}\n`);
   t('issue-1855 a fresh log that ended reads finishing, and the audit is clean', ((r) => `${/SH-8\s+◑ finishing/.test(E.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(E.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
-  // DS-1534: the same worker said DONE, but its session is still exiting, so the registry lists it. desk-q
-  // shows it finishing and counts no worker for it, and the workers check leaves it out too, rather than
-  // reading "7 local workers shown running, but 8 live workers".
+  // The same worker said DONE, but its session is still exiting, so the registry lists it. desk-q shows
+  // it finishing and counts no worker for it, and the workers check leaves it out too.
   const D = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents: [...agents, { sessionId: 'sid-8', pid: 5008 }], machine: '8 / 8' });
   logs(D, fresh);
   writeFileSync(join(D.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(3) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'AUTOPILOT_DONE: pr=88 jira=none' })}\n`);
