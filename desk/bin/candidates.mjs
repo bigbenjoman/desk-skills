@@ -50,7 +50,7 @@ import { mergedNaming, prNames } from './recoveries.mjs';
 import { listBatches, liveBatch, repoTickets } from './batches.mjs';
 import { loginIn } from './gate.mjs';
 import { routedAnswered } from './route-step.mjs';
-import { droppedWhy } from './covered.mjs';
+import { droppedWhy, jiraTime } from './covered.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
@@ -98,8 +98,7 @@ function unlistedOrder(a, b, pr) {
 }
 // Within a priority, Bugs before Tasks, then newest first.
 const bugFirst = (issue) => (/^bug$/i.test(issue?.fields?.issuetype?.name ?? '') ? 0 : 1);
-// Jira writes the offset without a colon (`+0000`), which ISO date parsing does not promise to read.
-const createdAt = (issue) => Date.parse(String(issue?.fields?.created ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) || 0;
+const createdAt = (issue) => jiraTime(issue?.fields?.created) || 0;
 
 const jqlValue = (v) => `"${String(v).replace(/["\\]/g, '\\$&')}"`;
 // The searches, highest priority first, each read one page, newest first: one per value §4 Priority

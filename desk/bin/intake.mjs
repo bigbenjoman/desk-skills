@@ -89,7 +89,7 @@ import * as E from './desk-env.mjs';
 import { isEpic, blockersFact, openLanded } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
-import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
+import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, jiraTime, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -1761,14 +1761,14 @@ function wakeSupervisor() {
 // assignee set), which all come before it. `drop` is acted on in Jira (covered.mjs dropCovered), and
 // intake and candidates.mjs leave the ticket out until it is edited (covered.mjs droppedWhy). Each answer
 // is acted on once, recorded in the repo's <state>/covered-readmit.json by its ask id; an admit a usage
-// limit or a busy intake stopped is tried again at a later tick. Answers older than READMIT_WINDOW_MS are
+// limit or a busy intake stopped, or a drop whose Jira call failed, is tried again at a later tick. Answers older than READMIT_WINDOW_MS are
 // left to the person.
 const pendingAnswers = (state, now, choices) => {
   const done = readmitDone(state);
   return answeredAsks(E.repoStateOf(state)).flatMap((a) => {
     const key = coveredKey(a);
     if (!key || !choices.includes(a.chose)) return [];
-    if (done[a.id] || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
+    if ((done[a.id] && !done[a.id].retry) || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
     return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at, finding: coveredFinding(a) }];
   });
 };
@@ -1790,11 +1790,12 @@ export async function readmitCovered(state = E.stateDir(), { now = Date.now(), u
   for (const a of coveredDrops(state, now)) {
     const d = drop(a.key, a.finding);
     lines.push(`intake: ${a.key} answered drop on its already-covered question: ${d.line}`);
-    recordAnswer(state, a.id, { key: a.key, chose: 'drop', at: new Date(Math.max(now, clock())).toISOString(), finding: a.finding, jira: d.did }, lines);
+    // Recorded even when a Jira call failed (`retry`), so a write it did make is not read as an edit.
+    recordAnswer(state, a.id, { key: a.key, chose: 'drop', at: new Date(Math.max(now, clock())).toISOString(), finding: a.finding, jira: d.did, ...(d.retry ? { retry: true } : {}) }, lines);
   }
   for (const a of coveredAnswers(state, now)) {
     if (a.chose === 'narrow') {
-      const up = Date.parse(updatedOf(a.key) ?? '');
+      const up = jiraTime(updatedOf(a.key));
       if (!(up > Date.parse(a.answered_at))) continue;
     }
     const r = await admit(a.key);

@@ -146,7 +146,34 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   t('another person\'s ticket is left alone without jira-others', [r.did, j.calls.slice(1)], [null, []]);
   j = jira({ transitions: ts });
   r = dropCovered('DS-1', finding, { perm: yes([]), run: j.run, done: 'Done', person: 'me' });
-  t('with no grant, Jira is not written and the line says the state keeps it', [r.did, j.calls.slice(1), r.line.endsWith("desk's state keeps the drop")], [null, [], true]);
+  t('with no grant, Jira is not written and the line says the state keeps it', [r.did, j.calls.slice(1), r.line.endsWith("desk's state keeps the drop"), r.retry], [null, [], true, undefined]);
+  j = jira({ assignee: 'someone-else', transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-others', 'jira-edit']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 another person\'s ticket is labelled where jira-others and jira-edit allow', [r.did, j.calls.slice(1)], ['labelled', [`labels DS-1 add ${DROP_LABEL}`]]);
+  j = jira({ assignee: 'someone-else', transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment', 'jira-edit']), run: j.run, done: 'Done', person: null });
+  t('with the person unresolved, an assigned ticket is not taken as theirs', [r.did, j.calls.slice(1)], [null, []]);
+  const failing = (op) => { const f = jira({ transitions: ts }); return { calls: f.calls, run: (cmd, args) => (args[0] === op ? (f.calls.push(args.join(' ')), { ok: false, out: '', err: 'HTTP 503' }) : f.run(cmd, args)) }; };
+  for (const op of ['get', 'transitions', 'comments', 'comment', 'transition']) {
+    r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment']), run: failing(op).run, done: 'Done', person: 'me' });
+    t(`a failed ${op} call is retried at a later tick`, [r.did, r.retry, r.line.includes('HTTP 503')], [null, true, true]);
+  }
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-edit']), run: failing('labels').run, done: 'Done', person: 'me' });
+  t('a failed label is retried at a later tick', [r.did, r.retry], [null, true]);
+}
+
+// A drop whose Jira call failed stays pending, timed from its last try, until one succeeds.
+{
+  const S = scratch('covered-drop-retry-');
+  const { id } = askCovered(S, 'DS-77', over, NOW - 60_000);
+  answerAsk(S, id, { chose: 'drop', at: NOW });
+  await readmitCovered(S, { now: NOW + 1, clock: () => NOW + 300_000, drop: (k) => ({ did: null, retry: true, line: `${k} not moved to Won't Do (HTTP 503); desk's state keeps the drop` }) });
+  t('a failed drop is still pending', coveredDrops(S, NOW + 2).map((a) => a.key), ['DS-77']);
+  t('a failed drop still leaves the ticket out, its own comment not read as an edit', droppedWhy(S, 'DS-77', { updatedOf: () => '2026-12-05T17:39:50.000+0000' }) !== null, true);
+  const tries = [];
+  await readmitCovered(S, { now: NOW + 3, clock: () => NOW + 400_000, drop: (k) => { tries.push(k); return { did: 'closed', line: `${k} moved to Won't Do` }; } });
+  const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  t('the next tick tries again, and a success ends it', [tries, coveredDrops(S, NOW + 4), rec.jira, rec.retry], [['DS-77'], [], 'closed', undefined]);
 }
 
 // DS-1542 AC1: candidates.mjs leaves a dropped ticket out, naming the drop.

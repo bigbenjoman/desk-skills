@@ -8,7 +8,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answeredAsks, readAsks, removeAsk } from './asks.mjs';
 import { COVERED_CHOICES, coveredAskPrefix, coveredWhy, mostlyCovered } from './batch-state.mjs';
-import { configValue, permission, personOf, repoStateOf } from './desk-env.mjs';
+import { configValue, permission, repoStateOf } from './desk-env.mjs';
+import { jiraPerson } from './own-ticket.mjs';
 import { parseTransitions } from './pass/review-move.mjs';
 import { transitionTo } from './pass/shared.mjs';
 
@@ -68,6 +69,9 @@ export const coveredFinding = (a) => {
 export const DROP_LABEL = 'desk-dropped-covered';
 // A Jira `updated` this long past the drop is the person's edit, not desk's own writes or clock skew.
 export const EDIT_GRACE_MS = 2 * 60 * 1000;
+// A Jira time in ms (NaN unread): Jira writes the offset without a colon (`+0000`), which ISO date
+// parsing does not promise to read.
+export const jiraTime = (s) => Date.parse(String(s ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
 
 // The last covered answer for `key`, from the asks kept answered and the answers intake acted on: {chose,
 // at (ms), finding} or null. A drop acted on is timed from when it was acted on, after desk's own writes.
@@ -86,9 +90,7 @@ export function droppedWhy(state, key, { labels = [], updatedOf = () => null } =
   const last = lastCoveredAnswer(state, key);
   if (last) {
     if (last.chose !== 'drop') return null;
-    // Jira writes the offset without a colon (`+0000`), which ISO date parsing does not promise to read.
-    const up = Date.parse(String(updatedOf() ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
-    if (up > last.at + EDIT_GRACE_MS) return null;
+    if (jiraTime(updatedOf()) > last.at + EDIT_GRACE_MS) return null;
     return `dropped as ${last.finding} on ${new Date(last.at).toISOString().slice(0, 10)}: edit the ticket to have it triaged again`;
   }
   return [].concat(labels ?? []).includes(DROP_LABEL) ? `dropped as already covered (label ${DROP_LABEL}): remove the label to have it triaged again` : null;
@@ -107,36 +109,40 @@ const lastOf = (s) => String(s ?? '').trim().split('\n').pop();
 
 // Acts on a drop of `key` in Jira, under config §3: where jira-close and jira-comment are yes (and
 // jira-others, for a ticket not the person's), a comment quoting `finding` and a move to the won't-do or
-// done state; else, where jira-edit is yes on the person's own ticket, DROP_LABEL. `run(cmd, args)` ->
-// {ok, out, err}. -> {did: 'closed' | 'labelled' | null, line}
-export function dropCovered(key, finding, { perm = permission, run = sh, done = configValue('done-state'), person = personOf() } = {}) {
+// done state; else, where jira-edit is yes (and jira-others, as above), DROP_LABEL. `person` is the
+// person's Jira account id (default: own-ticket.mjs jiraPerson; unresolved, no ticket is theirs).
+// `run(cmd, args)` -> {ok, out, err}. -> {did: 'closed' | 'labelled' | null, line, retry} (`retry`: a
+// Jira call failed, so a later tick tries again)
+export function dropCovered(key, finding, { perm = permission, run = sh, done = configValue('done-state'), person } = {}) {
+  const failed = (line) => ({ did: null, line: `${line}; desk's state keeps the drop`, retry: true });
   const get = run('desk-jira', ['get', key, '--json']);
   let issue = null;
   try { issue = get.ok ? JSON.parse(get.out) : null; } catch { issue = null; }
-  if (!issue) return { did: null, line: `${key} not changed in Jira: it could not be read (${lastOf(get.err || get.out) || 'desk-jira get failed'}); desk's state keeps the drop` };
+  if (!issue) return failed(`${key} not changed in Jira: it could not be read (${lastOf(get.err || get.out) || 'desk-jira get failed'})`);
   const assignee = issue.fields?.assignee?.accountId ?? null;
-  const mine = !!assignee && (!person || assignee === person);
-  const others = mine || perm('jira-others') === 'yes';
+  const me = assignee ? (person === undefined ? jiraPerson().id : person) ?? null : null;
+  const others = (!!me && assignee === me) || perm('jira-others') === 'yes';
   if (others && perm('jira-close') === 'yes' && perm('jira-comment') === 'yes') {
     const ts = run('desk-jira', ['transitions', key]);
-    const to = ts.ok ? dropTransition(parseTransitions(ts.out), done) : null;
+    if (!ts.ok) return failed(`${key} not closed: its transitions could not be read (${lastOf(ts.err || ts.out)})`);
+    const to = dropTransition(parseTransitions(ts.out), done);
     if (to) {
       const marker = `(${key}/desk-covered-drop)`;
       const said = run('desk-jira', ['comments', key]);
-      if (!said.ok) return { did: null, line: `${key} not closed: its comments could not be read (${lastOf(said.err || said.out)}); desk's state keeps the drop` };
+      if (!said.ok) return failed(`${key} not closed: its comments could not be read (${lastOf(said.err || said.out)})`);
       if (!said.out.includes(marker)) {
         const c = run('desk-jira', ['comment', key, dropComment(key, finding)]);
-        if (!c.ok) return { did: null, line: `${key} not closed: the comment failed (${lastOf(c.err || c.out)}); desk's state keeps the drop` };
+        if (!c.ok) return failed(`${key} not closed: the comment failed (${lastOf(c.err || c.out)})`);
       }
       const m = run('desk-jira', ['transition', key, to.id]);
       if (m.ok) return { did: 'closed', line: `${key} moved to ${to.to}, with a comment quoting the finding` };
-      return { did: null, line: `${key} not moved to ${to.to} (${lastOf(m.err || m.out)}); desk's state keeps the drop` };
+      return failed(`${key} not moved to ${to.to} (${lastOf(m.err || m.out)})`);
     }
   }
-  if (mine && perm('jira-edit') === 'yes') {
+  if (others && perm('jira-edit') === 'yes') {
     const l = run('desk-jira', ['labels', key, 'add', DROP_LABEL]);
     if (l.ok) return { did: 'labelled', line: `${key} labelled ${DROP_LABEL}, so the drop outlives desk's state` };
-    return { did: null, line: `${key} not labelled ${DROP_LABEL} (${lastOf(l.err || l.out)}); desk's state keeps the drop` };
+    return failed(`${key} not labelled ${DROP_LABEL} (${lastOf(l.err || l.out)})`);
   }
   return { did: null, line: `${key} not changed in Jira: config §3 lets desk neither close nor label it; desk's state keeps the drop` };
 }
