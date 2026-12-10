@@ -6212,7 +6212,9 @@ function target(repos, words) {
 
 // ---- changes -----------------------------------------------------------------------------------
 
-const QUEUE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs');
+export const QUEUE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs');
+// The environment a child acts on batch `r` in, from `at` (checkoutOf's, or this process's).
+export const queueEnv = (r, at = { env: process.env }) => ({ ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir });
 
 // Every change is a queue.mjs command, which takes the queue's lock. Its queue and state directory
 // are the named repo's, passed explicitly: left to itself, queue.mjs picks the repo it is run in.
@@ -6221,7 +6223,7 @@ const QUEUE_MJS = join(dirname(fileURLToPath(import.meta.url)), 'queue.mjs');
 export function queueRun(r, args, at = { env: process.env }) {
   try {
     const out = execFileSync(process.execPath, [QUEUE_MJS, ...args], { cwd: at.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...at.env, DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } });
+      env: queueEnv(r, at) });
     return { ok: true, code: 0, out, err: '', why: '' };
   } catch (e) {
     const err = String(e.stderr ?? '').trim().replace(/^queue: /, '');
@@ -6393,8 +6395,8 @@ export function checkoutOf(r, doing) {
 
 // supervisor.mjs, run in the named repo's own checkout, so its slug, state and queue are that repo's.
 function supervisorRunner(r) {
-  const { cwd, env } = checkoutOf(r, 'run its supervisor');
-  return (sub, args) => supervisorRun(sub, args, { cwd, env: { ...env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } });
+  const at = checkoutOf(r, 'run its supervisor');
+  return (sub, args) => supervisorRun(sub, args, { cwd: at.cwd, env: queueEnv(r, at) });
 }
 
 function supervisorState(r, run = supervisorRunner(r)) {
@@ -6443,9 +6445,9 @@ const saidBy = (res) => [String(res.out ?? '').trim(), String(res.err ?? '').tri
 // supervisor where it is not (and rewrites a loaded agent whose PATH names a release folder), then this
 // computer's GitHub mirror. A failure is a Usage with the error and the command to retry.
 export function supervisorInstall(r, run = nodeSync) {
-  const { cwd, env } = checkoutOf(r, 'install its supervisor');
+  const at = checkoutOf(r, 'install its supervisor');
   const again = `desk-q ${r.repo} supervisor install`;
-  const res = run(RUN_BY_MJS, ['ensure'], { cwd, env: { ...env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } });
+  const res = run(RUN_BY_MJS, ['ensure'], { cwd: at.cwd, env: queueEnv(r, at) });
   let o = null;
   try { o = JSON.parse(String(res.out ?? '').trim().split('\n').at(-1)); } catch { /* said below */ }
   if (!o) throw new Usage(`${r.name}: the supervisor install said nothing readable${saidBy({ err: res.err }) ? `: ${saidBy({ err: res.err })}` : ''}. Retry: ${again}`);

@@ -58,7 +58,10 @@ export const PROMISE = new RegExp([
 // Promises deliberately left without a row, because what calls for them leaves no evidence the registry
 // can tell apart (docs/guide/autopilot.md, Promised flows): { quote, why }. A sentence holding one of
 // these quotes is not a new promise.
-export const NO_ROW = Object.freeze([]);
+export const NO_ROW = Object.freeze([
+  { quote: 'resume it: a capacity hold is released, a park requeued',
+    why: "desk-q's `u` key (DS-1501): the person presses it, so nothing runs on its own and there is no flow to watch" },
+]);
 
 export const norm = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 
