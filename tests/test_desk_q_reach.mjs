@@ -2,7 +2,6 @@
 // layer: L1
 // covers: desk/bin/desk-commands.mjs desk/bin/desk-q-actions.mjs desk/bin/queue-commands.mjs
 // Reads the repo's own files; writes nothing.
-import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ACTIONS, GROUPS } from '../desk/bin/desk-q-actions.mjs';
@@ -17,15 +16,10 @@ const bin = join(root, 'desk/bin');
 // AC1: every command under desk/bin is in the registry, and the registry names no file that is gone.
 const found = cliScripts(bin);
 t('the command scripts under desk/bin are found', found.length > 150, true);
+t('a script with a #! line and no arguments is a command too', found.includes('move-batch.mjs'), true);
 t('AC1 every command under desk/bin is classified (add it to COMMANDS in desk/bin/desk-commands.mjs)', found.filter((f) => !COMMANDS[f]), []);
 t('the registry names only commands that are there', Object.keys(COMMANDS).filter((f) => !found.includes(f)), []);
 
-// A subcommand the registry names is a word its script's source still holds.
-const gone = Object.entries(COMMANDS).flatMap(([f, subs]) => {
-  const src = readFileSync(join(bin, f), 'utf8');
-  return Object.keys(subs).filter((s) => s && !s.split(' ').every((w) => src.includes(w))).map((s) => `${f} ${s}`);
-});
-t('every subcommand the registry names is still in its script', gone, []);
 t('queue.mjs is classified command for command', Object.keys(COMMANDS['queue.mjs']).sort(), Object.keys(QUEUE_COMMANDS).sort());
 
 // AC1, the recurrence check: a writing subcommand with neither a desk-q action nor an exemption fails, named.

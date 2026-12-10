@@ -517,8 +517,9 @@ export function interactive({
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
-  // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it.
-  let help = false;
+  // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it;
+  // `helpWas`, the selection and scroll under it, put back when it closes.
+  let help = false, helpWas = null;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back; `refused`
@@ -1517,20 +1518,20 @@ export function interactive({
       else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') cmd += str;
       return frame();
     }
+    // The ? screen takes only its own keys: ↑↓ scroll it, ? or esc close it, q quits.
+    if (help) {
+      if (str === '?' || key.name === 'escape') { help = false; ({ sel, selId, scroll } = helpWas); msg = ''; }
+      else if (str === 'q') return finish(0);
+      else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
+      else return;
+      return draw();
+    }
     if (picking && usageTab()) return pickKey(str, key);
     if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
     if (ask) {
       if (str === 'y') { const a = ask; ask = null; if (a.run) a.run(); else act(a.v); }
       else if (str === 'n' || key.name === 'escape') { ask = null; msg = ''; }
-      else return;
-      return draw();
-    }
-    // The ? screen takes only its own keys: ↑↓ scroll it, ? or esc close it, q quits.
-    if (help) {
-      if (str === '?' || key.name === 'escape') { help = false; scroll = null; msg = ''; }
-      else if (str === 'q') return finish(0);
-      else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
       else return;
       return draw();
     }
@@ -1587,7 +1588,7 @@ export function interactive({
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
     else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
-    else if (str === '?') { help = true; scroll = 0; msg = ''; }
+    else if (str === '?') { helpWas = { sel, selId, scroll }; help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
     else if (str === 's' && view.kind === 'overview' && tab === 'queue') {

@@ -747,6 +747,13 @@ try {
   await s.press('?');
   await s.press('\x1b');
   t('DS-1500 AC3 esc closes it too', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  // The row selected under the ? screen is still selected once it closes.
+  const top = s.selected();
+  await s.press('\x1b[B');
+  const picked = s.selected();
+  await s.press('?');
+  await s.press('?');
+  t('DS-1500 AC3 closing ? keeps the row selected under it', `${picked !== top} ${s.selected() === picked}`, 'true true');
   s.ui.finish(0);
 }
 

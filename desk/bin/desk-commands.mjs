@@ -22,6 +22,7 @@ export const COMMANDS = Object.freeze({
   'ask-gate.mjs': { unreviewed: R, review: W },
   'ask-ledger.mjs': { '': R },
   'aws-fallback.mjs': { watch: W, overflow: W, off: W, status: R },
+  'base-gate.mjs': { '': W },
   'base-quarantine.mjs': { show: R, clear: W },
   'base-red.mjs': { check: W },
   'batch.mjs': { start: W, discard: W, archive: W },
@@ -148,6 +149,7 @@ export const COMMANDS = Object.freeze({
   'merge-log.mjs': { claim: W, record: W, outside: W, show: R },
   'merged-branch.mjs': { '': W },
   'mirror/mirror.mjs': { run: R, read: R, touch: R, refresh: R, status: R, wait: R, install: W, shadow: R },
+  'model-list.mjs': { '': R },
   'model-router-classify.mjs': { '': W },
   'model-router-evidence.mjs': { '': R },
   'model-router-observe.mjs': { '': W },
@@ -155,6 +157,7 @@ export const COMMANDS = Object.freeze({
   'model-router-report.mjs': { '': R },
   'model-router-trial.mjs': { prepare: W, run: W, report: W },
   'model-router.mjs': { '': W },
+  'move-batch.mjs': { '': W },
   'needs-you.mjs': { list: W, left: R, queued: R, record: W, move: W, ask: W, 'ask-status': R, claim: W },
   'not-now.mjs': { check: R, add: W, clear: W, list: R, migrate: W },
   'overage-watch.mjs': { '': R },
@@ -211,6 +214,7 @@ export const COMMANDS = Object.freeze({
   'ticket-facts.mjs': { '': W },
   'ticket-ledger.mjs': { '': R },
   'ticket-lint.mjs': { '': R },
+  'triage-checker-claude.mjs': { '': R },
   'triage-checker.mjs': { run: W, prompt: R },
   'triage-inputs.mjs': { hash: R, both: R },
   'triage-rules.mjs': { '': W },
@@ -315,12 +319,22 @@ export const EXEMPT = Object.freeze({
   'stop-review.mjs backfill': hereAction('the person fills in merge-log lines for PRs merged by hand'),
   'stuck-time.mjs link': hereAction('the person names the issue tracking a stuck cause'),
   'stuck-time.mjs unlink': hereAction('the person removes the issue tracking a stuck cause'),
+  'move-batch.mjs': hereAction("the person moves a standing batch on an epic's base into its own batch slot"),
+  'queue.mjs backfill-holds': hereAction('the person gives old parks the holds their blockers give them, once'),
+  // Tools a person runs from desk's checkout to measure or build desk itself.
+  ...Object.fromEntries([
+    'bench-arm-pack.mjs', 'bench-arm1.mjs', 'bench-arm2.mjs', 'bench-arm2.mjs seed', 'bench-arm2.mjs report',
+    'bench-arm2.mjs mark', 'bench-arm3.mjs', 'bench-blind.mjs export', 'bench-blind.mjs judge', 'bench-blind.mjs join',
+    'bench-build.mjs', 'bench-pr-text.mjs', 'bench-pr-text.mjs report', 'bench-quota.mjs settle', 'bench-replay.mjs',
+    'bench-report.mjs', 'bench.mjs', 'finder-eval.mjs', 'model-router-classify.mjs', 'model-router-observe.mjs',
+    'model-router-paid.mjs run', 'model-router-trial.mjs prepare', 'model-router-trial.mjs run',
+    'model-router-trial.mjs report', 'model-router.mjs', 'quota-calib.mjs run',
+  ].map((k) => [k, hereAction('the person measures desk itself on this computer, from its checkout')])),
+  'plugin-build.mjs': hereAction("the person builds desk's review plugin on this computer, from its checkout"),
 });
 
-// Writing subcommands no person runs from desk-q: desk's own pass, supervisor, merge driver, workers,
-// hooks, install and skill steps run them as part of their own procedure, or they measure desk itself.
-// The reason names who runs it.
-const MEASURES = 'a tool for measuring desk itself, run by hand from its checkout; it acts on no ticket, repo or setting desk-q shows';
+// Writing subcommands no person runs: desk's own pass, supervisor, merge driver, workers, hooks, install
+// and skill steps run them as part of their own procedure. The reason names who runs it.
 export const INTERNAL = Object.freeze({
   'admission.mjs judge': 'with-lock.sh judges a waiting run',
   'admission.mjs watch': 'with-lock.sh watches a waiting run',
@@ -329,24 +343,8 @@ export const INTERNAL = Object.freeze({
   'adopted-move.mjs': "the merge driver moves an adopted PR's ticket",
   'aws-fallback.mjs watch': 'a CI workflow every 10 minutes',
   'aws-fallback.mjs overflow': 'a CI workflow every 10 minutes',
+  'base-gate.mjs': "the pass checks a feature batch's base in the background, each slice",
   'base-red.mjs check': "the merge driver records the base's CI each loop",
-  'bench-arm-pack.mjs': MEASURES,
-  'bench-arm1.mjs': MEASURES,
-  'bench-arm2.mjs': MEASURES,
-  'bench-arm2.mjs seed': MEASURES,
-  'bench-arm2.mjs report': MEASURES,
-  'bench-arm2.mjs mark': MEASURES,
-  'bench-arm3.mjs': MEASURES,
-  'bench-blind.mjs export': MEASURES,
-  'bench-blind.mjs judge': MEASURES,
-  'bench-blind.mjs join': MEASURES,
-  'bench-build.mjs': MEASURES,
-  'bench-pr-text.mjs': MEASURES,
-  'bench-pr-text.mjs report': MEASURES,
-  'bench-quota.mjs settle': MEASURES,
-  'bench-replay.mjs': MEASURES,
-  'bench-report.mjs': MEASURES,
-  'bench.mjs': MEASURES,
   'closeout.mjs': 'desk-ticket, desk-pr and desk-cleanup note an interactive merge for the next pass',
   'cloud-usage-hook.mjs': 'the Stop hook in every desk cloud session',
   'codex-worker.mjs run': 'spawn-worker.sh runs a Codex ticket',
@@ -381,7 +379,6 @@ export const INTERNAL = Object.freeze({
   'env-secrets.mjs strip': "copy-env.sh strips keys from a worktree's env files",
   'evidence.mjs dispatch': "a worker starts the evidence workflow for its PR",
   'expand-parent.mjs': '/desk-autopilot expands an epic for its plan',
-  'finder-eval.mjs': MEASURES,
   'gate.mjs offline-record': "the merge driver records an offline runner",
   'gateway-broker.mjs': "the pass's paid gateway call",
   'gh-calls.mjs wrap': 'every gh call desk makes, through its shim',
@@ -428,13 +425,6 @@ export const INTERNAL = Object.freeze({
   'merge-log.mjs outside': "desk's merge readers record a merge made outside desk",
   'merged-branch.mjs': "desk-ticket's cleanup deletes a merged ticket's branches",
   'mirror/mirror.mjs install': "run-by.mjs ensure installs the mirror's service",
-  'model-router-classify.mjs': MEASURES,
-  'model-router-observe.mjs': MEASURES,
-  'model-router-paid.mjs run': MEASURES,
-  'model-router-trial.mjs prepare': MEASURES,
-  'model-router-trial.mjs run': MEASURES,
-  'model-router-trial.mjs report': MEASURES,
-  'model-router.mjs': MEASURES,
   'needs-you.mjs list': "/desk-needs-you and desk-q settle shipped items as they list them",
   'needs-you.mjs ask': 'a session records a step it hands the person',
   'not-now.mjs migrate': 'desk moves old put-offs to the new key',
@@ -442,7 +432,6 @@ export const INTERNAL = Object.freeze({
   'phase-gate.mjs step': 'the supervisor decides the phase gates due, each tick',
   'phase0-report.mjs spawn-line': "spawn-worker.sh logs a worker's start",
   'plan-batch.mjs': '/desk-autopilot plans and seeds a batch',
-  'plugin-build.mjs': "a tool for building desk's review plugin from its checkout",
   'port-claims.mjs claim': "the orchestrator records a peer session's ports",
   'port-claims.mjs release': "the orchestrator ends a peer session's port claim",
   'port-lease.mjs range': "the orchestrator leases the batch's ports",
@@ -461,7 +450,6 @@ export const INTERNAL = Object.freeze({
   'queue.mjs adopt': '/desk-autopilot adopts a ticket already worked outside the batch',
   'queue.mjs takeover': '/desk-autopilot takes over a ticket another session holds',
   'queue.mjs admit': 'intake.mjs admit and plan-batch admit through it',
-  'queue.mjs backfill-holds': 'a one-time repair giving old parks the holds their blockers give them',
   'queue.mjs tap-merge': "the merge driver keeps a green PR for the person's one tap",
   'queue.mjs clears-when': 'a worker records what clears its park',
   'queue.mjs handback': 'a Claude session hands a ticket it claimed back to the batch',
@@ -475,7 +463,6 @@ export const INTERNAL = Object.freeze({
   'queue.mjs next-pass': 'the supervisor records when the next pass runs',
   'queue.mjs render': "rewrites the queue's readable copy from queue.json",
   'queue.mjs rebuild': 'a repair: the queue rebuilt from the ticket ledger beside queue.json',
-  'quota-calib.mjs run': MEASURES,
   'repo-templates.mjs check': "the supervisor records the repo's template status each hour",
   'rerun.sh': 'the merge driver and the pass rerun failed CI',
   'review-post.mjs': 'the pass, workers and /desk-review post their review reports',
@@ -512,15 +499,16 @@ export const INTERNAL = Object.freeze({
 
 const keyOf = (script, sub) => (sub ? `${script} ${sub}` : script);
 
-// The commands under `bin`, as paths relative to it: every .mjs that reads its command line (names
-// process's argv), every .sh and every file with no extension, in the folders below too.
+// The commands under `bin`, as paths relative to it: every .mjs that starts with a #! line or reads its
+// command line (names process's argv), every .sh and every file with no extension, in the folders below too.
+const isCommand = (src) => src.startsWith('#!') || src.includes(`process.${'argv'}`);
 export function cliScripts(bin) {
   const out = [];
   const walk = (dir, rel) => {
     for (const f of readdirSync(dir).sort()) {
       const p = join(dir, f), r = rel ? `${rel}/${f}` : f;
       if (statSync(p).isDirectory()) walk(p, r);
-      else if (extname(f) === '.mjs' ? readFileSync(p, 'utf8').includes(`process.${'argv'}`) : ['.sh', ''].includes(extname(f))) out.push(r);
+      else if (extname(f) === '.mjs' ? isCommand(readFileSync(p, 'utf8')) : ['.sh', ''].includes(extname(f))) out.push(r);
     }
   };
   walk(bin, '');
