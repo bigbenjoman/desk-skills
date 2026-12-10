@@ -1,12 +1,14 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
 // budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// covers: desk/bin/ci-commands.mjs
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
+import { requiredCommands } from '../desk/bin/ci-commands.mjs';
 import { ROWS, coverage, TYPES, parseRow, checkRow, ownCellPerm, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -657,6 +659,64 @@ t('DS-567 AC4 an item keyed to a job of one step is not drift', drift(pre('`e2e:
 t('DS-567 AC4 an item named after a step its job shares a name with is keyed to the step', drift(pre('`Typecheck: fix the type errors`')).out, 'no drift');
 t('DS-567 AC4 a row of none is not drift', drift(pre('`none`')).out, 'no drift');
 rmSync(join(repoDir, '.github'), { recursive: true, force: true });
+
+// A command a required check runs that no §4 row workers run covers is named CICHECK, proposed for §4 Lint.
+{
+  const wf = (...lines) => { mkdirSync(join(repoDir, '.github/workflows'), { recursive: true }); writeFileSync(join(repoDir, '.github/workflows/tests.yml'), `${lines.join('\n')}\n`); };
+  const job = (id, steps, ...keys) => [`  ${id}:`, ...keys.map((k) => `    ${k}`), '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', ...steps.map((s) => `      ${s}`)];
+  const head = ['name: tests', 'on: [pull_request]', 'jobs:'];
+  const rows = (lint, check = 'plan', more = '') => `${conf()}| Required checks | \`${check}\` |\n| Lint | ${lint} |\n${more}`;
+  const line = (cmd, step, jobName = 'plan', check = 'plan', tail = '') => `CICHECK  required check "${check}" runs \`${cmd}\` (step "${step}" of job "${jobName}"), which no §4 Lint, Typecheck, Unit tests or Pre-push checks item runs, so a worker can push code that fails it: add \`${cmd}\` to §4 Lint${tail}`;
+  const STATIC = ['- name: Static checks', '  run: node tests/static_checks.mjs'];
+  wf(...head, ...job('plan', STATIC));
+  d = drift(rows('`none`'));
+  t('DS-1546 AC3 a required check\'s command with Lint none is proposed for Lint, naming its step', d.out, line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC3 and exits 1', d.code, 1);
+  t('DS-1546 AC3 with Lint that command it is not', drift(rows('`node tests/static_checks.mjs`')).out, 'no drift');
+  for (const row of ['Typecheck', 'Unit tests', 'Pre-push checks']) {
+    t(`DS-1546 AC1 ${row} running it covers it`, drift(rows('`none`', 'plan', `| ${row} | \`node tests/static_checks.mjs\` |\n`)).out, 'no drift');
+  }
+  t('DS-1546 AC1 a row that is not one workers run before a push does not', drift(rows('`none`', 'plan', '| Build | `node tests/static_checks.mjs` |\n')).out, line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC1 a check that is not required is not read', drift(rows('`none`', 'other')).out, 'no drift');
+  t('DS-1546 AC1 the same command in another directory is not covered', drift(rows('`apps/api: node tests/static_checks.mjs`')).out, line('node tests/static_checks.mjs', 'Static checks'));
+  wf(...head, ...job('plan', STATIC), ...job('tests', ['- run: echo ok'], 'needs: [plan]'));
+  t('DS-1546 AC1 a job the required one needs counts as its', drift(rows('`none`', 'tests')).out, line('node tests/static_checks.mjs', 'Static checks', 'plan', 'tests'));
+  wf(...head, ...job('plan', ['- run: pnpm install', '- name: Two', '  run: |', '    # both', '    pnpm lint', '    pnpm format:check', '- name: Api', '  working-directory: ./apps/api', '  run: uv run ruff check .', '- name: Npx', '  run: npx eslint .']));
+  t('DS-1546 each plain command is named, in its directory, and one workers are refused says so', drift(rows('`none`')).out, [
+    line('pnpm lint', 'Two'), line('pnpm format:check', 'Two'), line('apps/api: uv run ruff check .', 'Api'),
+    line('npx eslint .', 'Npx', 'plan', 'plan', ', as a script run as `bash <path>.sh`, since it starts with npx, which is never allow-listed'),
+  ].join('\n'));
+  t('DS-1546 a row running it through another runner, or before CI\'s own options, covers it', drift(rows('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`')).out, 'no drift');
+  wf(...head, ...job('plan', ['- run: pnpm vitest run --coverage']));
+  t('DS-1546 a row running it without CI\'s own options covers it', drift(rows('`none`', 'plan', '| Unit tests | `pnpm vitest run` |\n')).out, 'no drift');
+  t('DS-1546 a row running it with options of its own does not', drift(rows('`none`', 'plan', '| Unit tests | `pnpm vitest run --project web --coverage` |\n')).out.includes('CICHECK'), true);
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'node tests/static_checks.mjs && pnpm run types', types: 'tsc -p .' } }));
+  wf(...head, ...job('plan', [...STATIC, '- run: npm run types']));
+  t('DS-1546 a row\'s package.json script covers what it runs', drift(rows('`npm run check`')).out, 'no drift');
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  const quiet = (what, ...lines) => { wf(...head, ...lines); t(`DS-1546 AC1 ${what} is not proposed`, drift(rows('`none`')).out, 'no drift'); };
+  quiet('a step handed a secret', ...job('plan', [...STATIC, '  env:', '    TOKEN: ${{ secrets.NPM_TOKEN }}']));
+  quiet('a step in a job handed one', ...job('plan', STATIC, 'env:', '  TOKEN: ${{ secrets.NPM_TOKEN }}'));
+  quiet('a step handed a value of the run\'s', ...job('plan', [...STATIC, '  env:', '    EVENT: ${{ github.event_name }}']));
+  quiet('a step in a job with services', ...job('plan', STATIC, 'services:', '  db:', '    image: postgres:16'));
+  quiet('a step after one that starts services', ...job('plan', ['- run: docker compose up -d', ...STATIC]));
+  quiet('a step that needs a database or a browser', ...job('plan', ['- run: pnpm prisma migrate deploy', '- run: pnpm playwright test']));
+  quiet('a command reading a variable, an expression or a merge commit\'s parent', ...job('plan', ['- run: node a.mjs "$RUNNER_TEMP"', '- run: node b.mjs ${{ matrix.x }}', '- run: node c.mjs --base HEAD^1']));
+  quiet('setting the job up', ...job('plan', ['- run: npm ci', '- run: python -m pip install ruff', '- run: node --version', '- run: git fetch origin']));
+  quiet('a step that cannot fail the check', ...job('plan', [...STATIC, '  continue-on-error: true', '- if: failure()', '  run: node why.mjs']));
+  quiet('a step no pull request runs', ...job('plan', ["- if: github.event_name == 'push'", '  run: node record.mjs']));
+  wf('name: nightly', 'on:', '  schedule:', "    - cron: '0 0 * * *'", 'jobs:', ...job('plan', STATIC));
+  t('DS-1546 AC1 a workflow no pull request or push runs is not read', drift(rows('`none`')).out, 'no drift');
+  wf(...head, ...job('plan', ['- run: pnpm test:db']));
+  t('DS-1546 AC1 an Integration tests command needs services', drift(rows('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n')).out, 'no drift');
+  wf(...head, '  call:', '    uses: ./.github/workflows/lint.yml', ...job('plan', ['- run: echo ok'], 'needs: call'));
+  writeFileSync(join(repoDir, '.github/workflows/lint.yml'), `${['on: workflow_call', 'defaults:', '  run:', '    working-directory: apps/web', 'jobs:', ...job('eslint', ['- name: Lint', '  run: pnpm lint'])].join('\n')}\n`);
+  t('DS-1546 AC1 a workflow a needed job calls is read, in its default directory', drift(rows('`none`')).out, line('apps/web: pnpm lint', 'Lint', 'eslint'));
+  t('DS-1546 AC1 a required check named after a called job is read', drift(rows('`none`', 'call / eslint')).out, line('apps/web: pnpm lint', 'Lint', 'eslint', 'call / eslint'));
+  rmSync(join(repoDir, '.github'), { recursive: true, force: true });
+  t('DS-1546 desk\'s own required check has its static checks read from the job it needs',
+    requiredCommands(['tests'], join(dirname(fileURLToPath(import.meta.url)), '..')).map((c) => c.cmd).join(' | '), 'node tests/static_checks.mjs');
+}
 
 // --all: every repo under DESK_CONFIG_ROOT, by slug.
 const croot = join(T, 'cfgroot');

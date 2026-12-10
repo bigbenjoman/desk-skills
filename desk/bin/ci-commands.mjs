@@ -1,0 +1,128 @@
+// The commands a repo's required checks run that a worker could run too, and that no §4 row gives it:
+// `desk-env drift` prints each as a CICHECK line proposing it for §4 Lint. Imported, never run.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { isNone, parseCommandItem } from './config-schema.mjs';
+import { commandItemProblem, driftValues } from './desk-env.mjs';
+import { branchEvents, checkIsJob, fullReasons, textOf, tokens } from './desk-ci.mjs';
+import { checkNameOf, jobSteps, localWorkflows, mapping, parseWorkflow, unquote } from './workflow-yaml.mjs';
+
+// The rows whose commands every worker runs before it pushes, and the ones whose commands need a service.
+const COVERING_ROWS = ['lint-cmd', 'typecheck-cmd', 'test-cmd', 'pre-push-checks'];
+const SERVICE_ROWS = ['integration-cmd', 'e2e-cmd', 'db-migrate-cmd', 'seed-cmd'];
+
+const SECRET = /\bsecrets\b|\bgithub\.token\b|\bGITHUB_TOKEN\b/;
+// A condition that keeps a step or job from running, or from mattering, on a pull request.
+const NOT_ON_PR = /(?<!!\s*)\b(?:failure|cancelled)\(\)|\bevent_name\s*==\s*'(?!pull_request)|\bgithub\.ref\s*==/;
+const offPr = (k) => { const s = textOf(k); return NOT_ON_PR.test(s) && !/pull_request/.test(s); };
+const START_SERVICE = /\bdocker(?:-compose|\s+(?:compose|run|start))\b/;
+
+// What sets a job up or acts outside the checkout, rather than checks the repo's code.
+const NOT_A_CHECK = new Set(['apt', 'apt-get', 'brew', 'sudo', 'curl', 'wget', 'docker', 'docker-compose', 'git', 'gh', 'aws', 'gcloud',
+  'az', 'kubectl', 'terraform', 'vercel', 'psql', 'pip', 'pip3', 'pipx', 'corepack', 'nvm', 'rustup', 'gem', 'env', 'echo', 'printf',
+  'mkdir', 'cp', 'mv', 'rm', 'cat', 'ls', 'cd', 'pwd', 'export', 'source', '.', 'set', 'exit', 'true', 'sleep', 'chmod', 'tar', 'unzip',
+  'if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'do', 'done', 'case', 'esac', '[', '[[', '{', '}']);
+const SETUP_WORD = new Set(['install', 'i', 'ci', 'add', 'sync', 'download', 'login', 'fetch', 'cache', 'config', 'publish', 'deploy', '--version', 'version']);
+
+// The plain commands a step's `run` is made of, or [] where any part of it is more shell than that.
+function runCommands(run) {
+  const block = run.block.filter((l) => !l.blank && !l.text.startsWith('#')).map((l) => l.text);
+  const text = /^>/.test(run.value) ? block.join(' ') : /^\|/.test(run.value) ? block.join('\n') : [unquote(run.value), ...block].join(' ');
+  const cmds = text.replace(/\\\n\s*/g, ' ').split(/\n|&&/).map((c) => c.trim().split(/\s+/).join(' ')).filter(Boolean);
+  return cmds.some((c) => /[$`;|<>\\&]/.test(c)) ? [] : cmds;
+}
+function isRepoCommand(cmd) {
+  const ws = cmd.split(' ');
+  if (NOT_A_CHECK.has(ws[0]) || /^\w+=/.test(cmd)) return false;
+  // CI's checkout of a pull request is a merge commit; a branch's HEAD^ is only its last commit.
+  if (/\bHEAD[\^~]/.test(cmd)) return false;
+  const run = ws.indexOf('run');
+  if (run > 0 && run < 4) return !/deploy|publish|release|migrat/.test(ws[run + 1] ?? '');
+  return !ws.slice(1, 4).some((w) => SETUP_WORD.has(w));
+}
+
+const runDir = (k) => { const run = k && mapping(k.block).run; return run ? mapping(run.block)['working-directory'] : undefined; };
+
+// Each such command the checks named run in the checkout at `root`: -> [{ check, job, step, dir, cmd }].
+// A check's job counts with every job it needs, and those of a workflow in the repo it calls.
+export function requiredCommands(checks, root) {
+  const files = new Map(localWorkflows(root).flatMap(({ file, text }) => { try { return [[file, parseWorkflow(text)]]; } catch { return []; } }));
+  const out = [];
+  const seen = new Set();
+  const visit = (check, wf, job) => {
+    const at = `${[...files.values()].indexOf(wf)}\t${job.id}`;
+    if (seen.has(at) || job.keys['continue-on-error']?.value === 'true' || offPr(job.keys.if)) return;
+    seen.add(at);
+    const needs = job.keys.needs ? tokens(textOf(job.keys.needs)) : [];
+    for (const need of wf.jobs.filter((j) => needs.includes(j.id))) visit(check, wf, need);
+    const uses = unquote(job.keys.uses?.value ?? '');
+    const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
+    for (const j of called?.jobs ?? []) visit(check, called, j);
+    if (job.keys.services || [job.keys.env, wf.env].some((k) => SECRET.test(textOf(k)))) return;
+    for (const step of jobSteps(job)) {
+      const lines = Object.values(step).flatMap((k) => [k.line, ...k.block]);
+      const text = lines.map((l) => l.text).join('\n');
+      if (step.run && START_SERVICE.test(textOf(step.run))) return;
+      if (!step.run || SECRET.test(text) || /\$\{\{/.test(textOf(step.env)) || step['continue-on-error']?.value === 'true' || offPr(step.if)) continue;
+      if (step.shell && !/^(?:ba)?sh\b/.test(unquote(step.shell.value))) continue;
+      if (fullReasons({ keys: {}, lines }, {}).length) continue;
+      const wd = step['working-directory'] ?? runDir(job.keys.defaults) ?? runDir(mapping(wf.lines).defaults);
+      const dir = unquote(wd?.value ?? '').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '') || '.';
+      if (/[$\s]|\.\./.test(dir)) continue;
+      for (const cmd of runCommands(step.run).filter(isRepoCommand)) {
+        out.push({ check, job: checkNameOf(job), step: step.name?.value ? unquote(step.name.value) : null, dir, cmd });
+      }
+    }
+  };
+  for (const check of checks) {
+    for (const wf of files.values()) {
+      const on = branchEvents(wf.on);
+      if (on && !on.called && !on.events.length) continue;
+      for (const job of wf.jobs) if (checkIsJob(check, checkNameOf(job))) visit(check, wf, job);
+    }
+  }
+  return out;
+}
+
+const RUNNER = /^(?:npx|pnpx|bunx|(?:pnpm|yarn) exec|npm exec --|bun x) |^\.\/node_modules\/\.bin\//;
+// What a command is compared by, and, for a package.json script, the commands that script runs.
+function reading({ dir, cmd }, root, prefix) {
+  let c = cmd.split(/\s+/).join(' ');
+  if (prefix && c.startsWith(`${prefix} `)) c = c.slice(prefix.length + 1);
+  const m = /^(npm|pnpm|yarn|bun) (run )?(\S+)(.*)$/.exec(c);
+  let scripts = {};
+  if (m) { try { scripts = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ } }
+  const body = m && (m[2] || m[1] !== 'npm' || /^(?:test|start)$/.test(m[3])) && Object.hasOwn(scripts, m[3]) ? String(scripts[m[3]]) : null;
+  const key = body == null ? c.replace(RUNNER, '').replace(/^(?:pnpm|yarn) (?!run )/, '') : `script ${m[3]}${m[4]}`;
+  const parts = body == null || m[4].trim() || /[;|<>`]|\$\(/.test(body) ? [] : body.split('&&').map((p) => ({ dir, cmd: p.trim() }));
+  return { key: `${dir}\t${key}`, parts };
+}
+// Every key the items run: their own, and those of the scripts they start.
+function keysOf(items, root, prefix, depth = 0) {
+  return items.flatMap((i) => { const r = reading(i, root, prefix); return [r.key, ...(depth < 3 ? keysOf(r.parts, root, prefix, depth + 1) : [])]; });
+}
+// Whether keys run a command: as it stands, or with options the check adds to it.
+function runs(keys, c, root, prefix, depth = 0) {
+  const { key, parts } = reading(c, root, prefix);
+  return keys.some((k) => key === k || key.startsWith(`${k} -`)) || (depth < 3 && parts.length > 0 && parts.every((p) => runs(keys, p, root, prefix, depth + 1)));
+}
+
+// requiredCommands for the config's §4 Required checks, without those a row above runs, each once.
+export function uncoveredCommands(parsed, root) {
+  const items = (id) => { const v = driftValues(parsed, id); return !v || isNone(v) ? [] : v; };
+  const prefix = items('command-prefix')[0] ?? null;
+  const keys = keysOf([...COVERING_ROWS, ...SERVICE_ROWS].flatMap(items).map(parseCommandItem), root, prefix);
+  const shown = new Set();
+  return requiredCommands(items('required-checks'), root).filter((c) => {
+    if (runs(keys, c, root, prefix)) return false;
+    const { key } = reading(c, root, prefix);
+    return !shown.has(key) && shown.add(key);
+  });
+}
+
+export function ciCheckLine({ check, job, step, dir, cmd }) {
+  const item = dir === '.' ? cmd : `${dir}: ${cmd}`;
+  const why = commandItemProblem(cmd);
+  return `CICHECK  required check "${check}" runs \`${item}\` (${step ? `step "${step}"` : 'a step'} of job "${job}"), which no §4 Lint, Typecheck, Unit tests or Pre-push checks item runs, `
+    + `so a worker can push code that fails it: add \`${item}\` to §4 Lint${why ? `, as a script run as \`bash <path>.sh\`, since it ${why}` : ''}`;
+}
