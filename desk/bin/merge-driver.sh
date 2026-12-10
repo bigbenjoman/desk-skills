@@ -1117,9 +1117,12 @@ behind(){
   if [ "$UPDATE_PERM" = yes ]; then
     if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
-    # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too.
+    # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
+    # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads
+    # `updated-`), so one PR at a time is synced and each merge does not make every other one stale.
     update_branch "$1" "$why" "$2" "$3" || rc=$?
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
+    elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
     elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
   else
     log "#$1 $what and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"

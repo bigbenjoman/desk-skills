@@ -472,9 +472,11 @@ check "DS-1503 AC2: with §4 Format set, a ticket's BEHIND PR is not updated on 
   '[ "$(ups 1940)" = 0 ] && [ "$(qf T-940 .base_sync | jq -c "[.head, .why]")" = "[\"$SHA940\",\"BEHIND\"]" ] && echo "$out" | grep -qF "#1940 BEHIND -> sync try asked of the pass at f94000000: a base merge has fixes to run"'
 check "DS-1503: the ask counts toward the day's cap, and the PR keeps its turn while it waits" \
   '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && [ "$(qf T-941 .base_sync)" = null ] && echo "$out" | grep -qF "#1941 BEHIND at f94100000, but not next in order (#1940 is first) — not updated this loop"'
+check "DS-1503: the ask is an update in flight at its head, as gh's is (try_pr keeps the turn on a re-check too), and is recorded as its re-check" \
+  '[ -f "$SD/updated-1940-$SHA940" ] && [ "$(qf T-940 .recheck.head)" = "$SHA940" ]'
 fmloop
 check "DS-1503: a loop later at the same head no second ask is made, and the log says it waits" \
-  '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && echo "$out" | grep -qF "#1940 BEHIND; its sync try was already asked of the pass at f94000000 — waiting for it"'
+  '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && echo "$out" | grep -qF "#1940 BEHIND; update already requested at f94000000 — waiting for it"'
 echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; setsha 1940 f940b; fmloop
 check "DS-1503: at the day's cap no sync try is asked at a new head, and the log names the cap in the route's own words" \
   '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
@@ -492,7 +494,7 @@ cgloop(){ out=$(DESK_CONFIG="$T/$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_S
 : > "$T/gh.log"; cgloop config-codegen-mapped.md
 check "DS-1503 AC2: §4 Format unset, §4 Codegen set and a check mapped to codegen: the BEHIND PR goes to a sync try, not update-branch" \
   '[ "$(ups 1942)" = 0 ] && [ "$(qf T-942 .base_sync.head)" = "$SHA942" ] && echo "$out" | grep -qF "#1942 BEHIND -> sync try asked of the pass at f94200000: a base merge has fixes to run"'
-q set T-942 base_sync=null; rm -f "$SD/update-count-1942" "$SD"/format-sync-1942-*; : > "$T/gh.log"; cgloop config-codegen.md
+q set T-942 base_sync=null; rm -f "$SD/update-count-1942" "$SD"/format-sync-1942-* "$SD/updated-1942-$SHA942"; : > "$T/gh.log"; cgloop config-codegen.md
 check "DS-1503: §4 Codegen set but no check mapped to codegen: nothing for a merge to run, so gh pr update-branch as before" \
   '[ "$(ups 1942)" = 1 ] && [ "$(qf T-942 .base_sync)" = null ]'
 # Fix try 6: the driver asks mergeFixRows itself, so an item parseFixChecks rejects (`Check:codegen`, no

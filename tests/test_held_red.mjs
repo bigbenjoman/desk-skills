@@ -104,7 +104,12 @@ const sync = fixCall(behindTk, behindSt, { ...fixCtx, formatBase: true, refreshB
 t('AC2 a branch the driver would update goes to a sync try where §4 Format is set', `${sync?.call} ${sync?.fix?.kind} ${sync?.fix?.format}`, 'requeue sync true');
 t('AC2 without §4 Format, the driver updates it and no try goes', fixCall(behindTk, behindSt, fixCtx), null);
 t('AC2 a base_sync at an older head sends no try', fixCall({ ...behindTk, base_sync: { head: 'c'.repeat(40) } }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true }), null);
-t('AC2 with its tries spent it is the person\'s', fixCall({ ...behindTk, fix_tries: spent }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true })?.call, 'stuck');
+t('AC2 with a try already made at this head it is the person\'s', fixCall({ ...behindTk, fix_tries: spent }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true })?.call, 'stuck');
+// It stands in for a free gh update, which the driver asks for each time the base moves under a green PR:
+// it spends none of the PR's fix tries, and spent ones elsewhere do not stop it.
+t('AC2 the sync try is not one of the PR\'s fix tries', `${sync?.fix?.extra} ${sync?.fix?.try}`, 'true 0');
+const elsewhere = [{ try: 1, head: 'a'.repeat(40), kind: 'checks' }, { try: 2, head: 'c'.repeat(40), kind: 'checks' }, { try: 2, head: 'd'.repeat(40), kind: 'sync', extra: true }];
+t('AC2 fix tries spent at other heads still leave a sync try at this one', fixCall({ ...behindTk, fix_tries: elsewhere }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true })?.call, 'requeue');
 const syncBrief = fixBrief({ key: 'DS-1429', fix: sync?.fix ?? {} });
 t('AC2 the sync try merges the base, runs §4 Format and the mapped §4 Codegen, and commits their fixes before the push', /merge origin\/main into your branch[^]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\)[^]*each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\), on the merged tree[^]*commit what they change in a commit of its own, after the merge commit, before you push/.test(syncBrief), true);
 
