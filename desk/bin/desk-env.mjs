@@ -3465,7 +3465,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an
