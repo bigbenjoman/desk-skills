@@ -197,7 +197,9 @@
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
 //                                             and the usable ones (logins.mjs); then, per Claude login not off,
 //                                             the configured repos' checkouts it has not trusted, each with
-//                                             its one-time command (`untrusted` in --json)
+//                                             its one-time command (`untrusted` in --json). list and check
+//                                             each end with a line per folder there left out as no login
+//                                             (`skipped` in --json): no sign-in, or a .lock, .tmp or .bak name
 //   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
 //                                             set one login unused or off, or Claude's one fallback (new work
 //                                             of the repos following the default starts there while the
@@ -273,7 +275,7 @@ import {
   repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
-  usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLogTail, workerModels, worktreesDir,
+  usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLocalShare, workerLogTail, workerModels, worktreesDir,
   writeHarmRecord, writeWithBackup, wslOrNot, wslconfigPath,
 } from './desk-env.mjs';
 
@@ -416,6 +418,17 @@ try {
       const f = leversFrozen();
       if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
       if (l.unknown.length) console.log(`unknown: ${l.unknown.join(' ')} (${row} names levers desk does not know; each is read as off; ${known})`);
+      // At a Worker location with a local share, the levers needing local workers are eligible for the
+      // tickets that run here alone (lever-registry.mjs preconditions).
+      let share = 0;
+      try { share = workerLocalShare(); } catch { /* a row that does not parse is said where it is read */ }
+      if (share) {
+        import('./lever-registry.mjs').then(({ REGISTRY, preconditions, repoValues }) => {
+          const values = repoValues();
+          const only = Object.keys(REGISTRY).filter((n) => preconditions(n, values).notes.length);
+          if (only.length) console.log(`eligible, local share only: ${only.join(' ')} (config §3b "Worker location" keeps ${share}% of cloud-able tickets on this computer; only those, and the tickets placement keeps here, draw them)`);
+        }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
+      }
       // With `auto`, one line of each managed lever's state in this repo, from its lever log.
       if (Object.values(s.states).includes('auto')) {
         Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {
@@ -1095,6 +1108,9 @@ try {
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
       const json = rest.includes('--json');
+      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why.
+      const skipped = () => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed));
+      const sayNotLogins = () => { const s = skipped(); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
       if (sub === 'list') {
         // A file still in the older rules is written once as one default per tool and the rest unused.
         const was = subs;
@@ -1105,8 +1121,11 @@ try {
           console.error(`${path}: now records one default per tool and every other login as unused; ${wrote}`);
           for (const l of L.migrationLines(was, text)) console.error(l);
         }
-        if (json) console.log(JSON.stringify({ file: path, exists: subs.exists, errors: subs.errors, logins: subs.logins.map(L.loginJson) }, null, 2));
-        else for (const l of L.listLines(subs, path)) console.log(l);
+        if (json) console.log(JSON.stringify({ file: path, exists: subs.exists, errors: subs.errors, logins: subs.logins.map(L.loginJson), skipped: skipped() }, null, 2));
+        else {
+          for (const l of L.listLines(subs, path)) console.log(l);
+          sayNotLogins();
+        }
         break;
       }
       if (sub === 'check') {
@@ -1118,13 +1137,14 @@ try {
         if (json) {
           console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
             interactive: { account: r.interactive.email, unknown: r.interactive.unknown }, shared: r.shared,
-            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])) }, null, 2));
+            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped() }, null, 2));
           break;
         }
         // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
         let at;
         try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
         for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
+        sayNotLogins();
         if (checkouts.length) {
           console.log('');
           for (const { login, repos: u } of trust) {
