@@ -61,6 +61,7 @@ import {
   settleLines,
 } from './decider.mjs';
 import { readDecisions } from './decisions.mjs';
+import { configEntries } from './desk-changes.mjs';
 import * as E from './desk-env.mjs';
 import {
   STALL_FOR,
@@ -99,8 +100,10 @@ import {
   pageState as leversPageState,
   refresh as refreshLevers,
 } from './levers-refresh.mjs';
-import { leversDir, rowLine } from './levers-view.mjs';
-import { configEntries } from './desk-changes.mjs';
+import {
+  leversDir,
+  rowLine,
+} from './levers-view.mjs';
 import { digestNotes } from './maintenance.mjs';
 import {
   followCheckText,
