@@ -7038,7 +7038,7 @@ function heldAnyway(git, wt, branch, tip, lost) {
 
 // A key in the transcript of worker `key`'s session (its log under batch state `state`) is a security ask
 // naming the session and the key's prefix (pass/key-scan.mjs). Scanned before its worktree is removed:
-// whether a key it printed is one committed in the repo is judged there, then in the pushed commits.
+// whether a key it printed is the repo's own is judged from the commit checked out there and the pushed ones.
 function scanTranscript(state, key, session) {
   try {
     const found = scanSession({ stateDir: state, key, session, repo: MAIN, log: join(state, 'logs', `${key}.log`), ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }) });

@@ -186,9 +186,9 @@ export function keyPrefixesIn(text) {
   }
   return [...out];
 }
-// The words of free text that keyPrefixesIn names a key by, whole: key material, for comparing what a
-// read printed with what a file holds (pass/key-scan.mjs committedFile). Never shown, logged or kept.
-export function keyWordsIn(text) {
+// The words of free text that keyPrefixesIn names a key by, whole: key material.
+// Never shown, logged or kept.
+function keyWordsIn(text) {
   return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
 }
 // The key material alone in free text of any shape (a grep's, a diff's, a pipeline's output), for looking

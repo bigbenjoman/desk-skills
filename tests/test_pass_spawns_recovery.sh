@@ -274,7 +274,7 @@ git -C "$T/repo" worktree add -q -b fix/PA-1 "$PA_WT"
 echo "KEY=$PA_KEY" > "$PA_WT/fixture.txt"; git -C "$PA_WT" add fixture.txt; git -C "$PA_WT" -c user.name=t -c user.email=t@t commit -qm fixture
 mkdir -p "$DESK_AUTOPILOT_STATE/workers" "$DESK_AUTOPILOT_STATE/logs"
 printf '{"session":"s-pa1","at":"%s"}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$DESK_AUTOPILOT_STATE/workers/audit.PA-1.exit.json"
-{ printf '{"type":"system","subtype":"init","session_id":"s-pa1","cwd":"%s"}\n' "$PA_WT"
+{ printf '{"type":"system","subtype":"init","session_id":"s-pa1","cwd":"%s","written_at":"%s"}\n' "$PA_WT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '{"type":"assistant","session_id":"s-pa1","message":{"content":[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"%s/fixture.txt"}}]}}\n' "$PA_WT"
   printf '{"type":"user","session_id":"s-pa1","message":{"content":[{"type":"tool_result","tool_use_id":"r1","content":"KEY=%s"}]}}\n' "$PA_KEY"; } > "$DESK_AUTOPILOT_STATE/logs/audit.PA-1.log"
 jq --arg wt "$PA_WT" '.items["PA-1"] += {worktree: $wt, pr: 7, sha: "abc1234", lever: "codex", arm: "on", arms: {}, trial_id: "t"}' "$PU_AQ" > "$PU_AQ.new" && mv "$PU_AQ.new" "$PU_AQ"

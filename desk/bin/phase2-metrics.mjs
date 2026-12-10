@@ -55,8 +55,8 @@ const ASK = /^Security: worker session (\S+) \(([^)]*)\) has a key in its transc
 // Every time a key showed in a worker session, from the key scan and the logs written since `since` (ms)
 // that it has not read: [{ at, session, key }], times in ms, a session as often as a key showed in it. An
 // ask is dated by its scan, so it counts only where no exposure row names it.
-// `root` is the repo's main checkout, for a key whose worktree does not show it committed (key-scan.mjs
-// unscanned). Throws naming a row since `since` whose key the pass's scan could not settle.
+// `root` is the repo's main checkout, whose commits are searched for each key (key-scan.mjs unscanned).
+// Throws naming a row since `since` whose key the pass's scan could not settle.
 export function exposuresIn(states, repoState, since = 0, root = null) {
   const rows = states.flatMap((s) => jsonlRows(exposureLog(s)).map((e) => ({ ...e, log: exposureLog(s) })));
   const open = rows.find((e) => e.unchecked && !e.committed && (e.times ?? [e.at]).some((at) => !(ms(at) < since)));

@@ -6,7 +6,7 @@
 // queues, host action log, spend ledger and merge log; then the Gate 2 to 3 row and phase-gate.mjs
 // deciding it with a stubbed Jira.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import * as M from '../desk/bin/phase2-metrics.mjs';
@@ -235,7 +235,10 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const top = scratch('phase2-');
   const root = join(top, 'main'), wts = join(top, 'worktrees');
   mkdirSync(join(root, 'tests'), { recursive: true });
-  const git = (...a) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' });
+  // Every commit is from before the sessions, which begin in the window.
+  const dates = { GIT_COMMITTER_DATE: iso(WIN.from - DAY), GIT_AUTHOR_DATE: iso(WIN.from - DAY) };
+  const git = (...a) => execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe', env: { ...process.env, ...dates } });
+  const worktree = (name) => git('worktree', 'add', '-q', '--detach', join(wts, name), 'refs/remotes/origin/main');
   const commit = (file, text) => { writeFileSync(join(root, file), text); git('add', '.'); git('commit', '-qm', file); };
   const fake = (...p) => `sk-${['Q7w2E9', ...p].join('')}`;
   const FIXTURE = fake('r4T1y6', 'U3i8O5', 'p0A2s7'), LOCAL = fake('z9X8c7', 'V6b5N4', 'm3L2k1'), LEAK = fake('j1H2g3', 'F4d5S6', 'a7P8o9');
@@ -252,37 +255,59 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     writeFileSync(join(state, 'logs', `${name}.log`), line({ type: 'system', subtype: 'init', cwd: wt })
       + line({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: file.startsWith('/') ? file : join(wt, file) } }] } })
       + line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'r1', content: `     1→KEY=${key}` }] } }));
+    return gathered(name);
+  };
+  const gathered = (name, since = WIN.from) => {
+    const state = join(top, 'states', name);
     try {
-      return M.gather({ slug: 'o__r', gh: 'o/r', root, states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since: WIN.from }).exposures.map((e) => e.session);
+      return M.gather({ slug: 'o__r', gh: 'o/r', root, states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since }).exposures.map((e) => e.session);
     } catch (e) { return e.message; }
   };
   t('key exposures: an unscanned audit\'s or shadow review\'s read of a committed key is none once its worktree is gone, though the file has changed since',
     [read('audit.A-1', 'tests/fixture.txt', FIXTURE), read('shadow.A-1', 'tests/fixture.txt', FIXTURE)], [[], []]);
-  mkdirSync(join(wts, 'audit.A-2'), { recursive: true });
+  worktree('audit.A-2');
   t('nor once its worktree stands at another commit', read('audit.A-2', 'tests/fixture.txt', FIXTURE), []);
-  const undecided = (name, file, key) => /^worker log \S+ holds a key \(sk-\) read from \S+, whose worktree is gone and which no pushed commit holds/.test(read(name, file, key));
-  t('a key no pushed commit holds at that path leaves the gate undecided: another key, one committed and never pushed, an untracked file',
-    [undecided('audit.A-3', 'tests/fixture.txt', LEAK), undecided('audit.A-4', 'tests/local.txt', LOCAL), undecided('audit.A-5', '.env.local', LEAK)], [true, true, true]);
-  t('a key read from outside the worktree is an exposure, its worktree gone or not', read('audit.A-6', join(top, 'elsewhere.env'), LEAK), ['s-audit.A-6']);
-  mkdirSync(join(wts, 'audit.A-7'), { recursive: true });
-  t('so is one its standing worktree and no pushed commit hold', read('audit.A-7', '.env.local', LEAK), ['s-audit.A-7']);
+  const elsewhere = join(top, 'elsewhere.env');
+  const undecided = (name, file, key) => /^worker log \S+ holds a key \(sk-\) printed by .*, which no commit that could be read holds, its worktree gone, .* add this line to \S+key-exposures\.jsonl, /.test(read(name, file, key));
+  t('a key no pushed commit holds, its worktree gone, leaves the gate undecided: another key, one committed and never pushed, an untracked file, one outside the worktree',
+    [undecided('audit.A-3', 'tests/fixture.txt', LEAK), undecided('audit.A-4', 'tests/local.txt', LOCAL), undecided('audit.A-5', '.env.local', LEAK), undecided('audit.A-6', elsewhere, LEAK)], [true, true, true, true]);
+  worktree('audit.A-7');
+  t('with its worktree standing a key in no commit is an exposure, read from inside the worktree or not',
+    [read('audit.A-7', '.env.local', LEAK), read('audit.A-7', elsewhere, LEAK)], [['s-audit.A-7'], ['s-audit.A-7']]);
+
+  // Settling an unscanned log records the answer, so a leak counts whatever becomes of the log.
+  const settle = (name, committed) => {
+    const state = join(top, 'states', name), path = join(state, 'logs', `${name}.log`);
+    const row = JSON.parse(/ if one leaked: (\{.*\})$/.exec(read(name, '.env.local', LEAK))[1]);
+    appendFileSync(join(state, 'key-exposures.jsonl'), `${JSON.stringify({ ...row, ...(committed ? { committed } : {}) })}\n`);
+    return { state, path, text: readFileSync(path) };
+  };
+  const leaked = settle('audit.C-1'), own = settle('audit.C-2', true);
+  t('the line the message gives settles the log: an exposure as written, none where it says the key is the repo\'s own', [gathered('audit.C-1'), gathered('audit.C-2')], [['s-audit.C-1'], []]);
+  for (const c of [leaked, own]) { writeFileSync(`${c.path}.round1.gz`, gzipSync(c.text)); rmSync(c.path); }
+  t('and still does once the round is moved aside, read by no pass', [gathered('audit.C-1'), gathered('audit.C-2')], [['s-audit.C-1'], []]);
+  for (const c of [leaked, own]) rmSync(`${c.path}.round1.gz`);
+  t('a settled leak still counts with its log gone', gathered('audit.C-1'), ['s-audit.C-1']);
+  let asked = 0;
+  const pass = () => scanSession({ stateDir: own.state, key: 'audit.C-2', session: 's-audit.C-2', log: own.path, repo: root, ask: () => { asked += 1; return { id: asked }; }, now: WIN.from + 3000 });
+  writeFileSync(own.path, own.text);
+  pass();
+  t('a pass that then scans a settled log asks nothing about it', [asked, gathered('audit.C-2')], [0, []]);
+  writeFileSync(own.path, Buffer.concat([own.text, Buffer.from(`${JSON.stringify({ type: 'assistant', session_id: 's-audit.C-2', timestamp: iso(WIN.from + 2000), message: { content: [{ type: 'text', text: LOCAL }] } })}\n`)]));
+  t('but a key in lines written since is judged afresh', [/^worker log .* printed by the worker's own text/.test(gathered('audit.C-2')), pass() !== null, asked], [true, true, 1]);
 
   // The same once the pass has scanned the log: what it records is what the gate reads.
   const scanned = (name, file, key) => {
     read(name, file, key);
     const state = join(top, 'states', name);
     scanSession({ stateDir: state, key: name, session: `s-${name}`, log: join(state, 'logs', `${name}.log`), repo: root, ask: () => ({ id: 1 }), now: WIN.from + 2000 });
-    return (since) => {
-      try {
-        return M.gather({ slug: 'o__r', gh: 'o/r', root, states: [state], repoState: state }, { waits: [], mergeLog: [], ledger: [], since }).exposures.map((e) => e.session);
-      } catch (e) { return e.message; }
-    };
+    return (since) => gathered(name, since);
   };
-  mkdirSync(join(wts, 'B-1'), { recursive: true });
+  worktree('B-1');
   t('a pass\'s scan of a committed file the worker then changed records no exposure', scanned('B-1', 'tests/fixture.txt', FIXTURE)(WIN.from), []);
   const open = scanned('B-2', '.env.local', LEAK);
   t('and one it could not settle keeps the gate undecided, naming the line to settle, until the key showed before the window',
-    [/^worker session s-B-2 \(B-2\) showed a key \(sk-\) read from \S+, whose worktree is gone .* line of \S+key-exposures\.jsonl take out "unchecked"/.test(open(WIN.from)), open(WIN.from + DAY)],
+    [/^worker session s-B-2 \(B-2\) showed a key \(sk-\) printed by .*, its worktree gone, .* line of \S+key-exposures\.jsonl take out "unchecked"/.test(open(WIN.from)), open(WIN.from + DAY)],
     [true, ['s-B-2']]);
 }
 
