@@ -78,8 +78,9 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
-  redSignature,
   repairAfter,
+  signatureRead,
+  sigToKeep,
   repairTicket,
   repairTriage,
 } from './base-red.mjs';
@@ -4797,7 +4798,7 @@ function capRepairs(chain) {
   const failing = `${files.length ? `suite ${files.map((f) => `"${f}"`).join(', ')}` : 'no test file named in its log'}`
     + `${lines.length ? `, at ${lines.map((l) => `"${l}"`).join('; ')}` : ''}${runs.length ? ` (run ${runs.join(', ')})` : ''}`;
   const prs = chain.cap.map((m) => (m.result?.pr != null ? `PR #${m.result.pr}` : m.key)).join(' and ');
-  const text = `${b} is still red on ${jobs} after ${chain.cap.length} repairs of that same failure merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: `
+  const text = `${b} is still red on ${jobs} after ${chain.cap.length} repairs of ${signatureRead(BASE_RED) ? 'that same failure' : `it (its run's log could not be read, so every repair counts)`} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: `
     + `blocked: every merge into ${b}, as the merge driver merges nothing into it until it reads green. `
     + `Failing: ${failing}. `
     + `Recommended: read why ${prs} did not hold, then fix ${b} by hand with a PR into it, or requeue a repair once you know why it keeps failing. `
@@ -4814,7 +4815,7 @@ function capRepairs(chain) {
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
-  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, failing as it did for them, so no further repair starts for that failure: ${asked}`;
+  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}${signatureRead(BASE_RED) ? ', failing as it did for them,' : ', its log unread,'} so no further repair starts for that failure: ${asked}`;
 }
 // The repair admitted, as before any rerun; `note` says why no rerun held it, where one was weighed.
 // While an earlier spell's repair of this base is still open (being worked, parked included, or done with
@@ -4867,7 +4868,7 @@ function admitRepairAs(key, note, after = null) {
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
   // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
-  if (r.ok) qTry(['set', key, `red_sig=${JSON.stringify(redSignature(BASE_RED))}`]);
+  if (r.ok) qTry(['set', key, `red_sig=${JSON.stringify(sigToKeep(BASE_RED))}`]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its

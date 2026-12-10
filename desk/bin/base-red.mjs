@@ -458,8 +458,10 @@ export function nextRecord(was, s, { branch, merges, at }) {
 // the next. Past REPAIR_CAP repairs of the base merged within REPAIR_CAP_MS, any spell's, no further one
 // starts, the first of a new spell included. The cap is per failure (redSignature): a repair counts only
 // where the red it was admitted for failed the same way as the red now, so a new failure on the same
-// check starts a repair whatever came before. A repair row with no signature (admitted before rows kept
-// one) counts, as every repair did then.
+// check starts a repair whatever came before. Where the red now has a check whose log or jobs were not read
+// (no `files` or no `jobs` list: a read that found none keeps an empty one), its signature is unknown and every repair counts, so the cap holds as it did before;
+// a repair admitted for such a red keeps `red_sig` UNREAD_SIG, which counts against every red. A repair row
+// with no `red_sig` at all was admitted before rows kept one: its failure is unknown, so it does not count.
 export const REPAIR_CAP = 2;
 export const REPAIR_CAP_MS = 24 * 3600e3;
 // The repair the spell of red record `r` is on. row(key): its queue row, null for none (or one closed
@@ -475,7 +477,13 @@ export const REPAIR_CAP_MS = 24 * 3600e3;
 export const redSignature = (r) => (r?.checks ?? []).filter(Boolean)
   .map((c) => [c.name, [...(c.jobs ?? [])].sort().join(','), [...(c.files ?? [])].sort().join(',')].join('|')).sort();
 const sigKey = (s) => [...s].sort().join('\n');
-export const sameFailure = (m, r) => !Array.isArray(m?.red_sig) || sigKey(m.red_sig) === sigKey(redSignature(r));
+export const UNREAD_SIG = 'unread';
+// Whether every red check's log and jobs were read, so redSignature names the failure.
+export const signatureRead = (r) => (r?.checks ?? []).every((c) => Array.isArray(c?.files) && Array.isArray(c?.jobs));
+// The `red_sig` a repair admitted for red `r` keeps.
+export const sigToKeep = (r) => (signatureRead(r) ? redSignature(r) : UNREAD_SIG);
+export const sameFailure = (m, r) => !signatureRead(r) || m?.red_sig === UNREAD_SIG
+  || (Array.isArray(m?.red_sig) && sigKey(m.red_sig) === sigKey(redSignature(r)));
 export function repairAfter(r, { row, contains, merged = [], now = Date.now() }) {
   let key = r.repair_key, last = null;
   const seen = new Set();

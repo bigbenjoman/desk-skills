@@ -1332,9 +1332,31 @@ else process.exit(1);
     assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [a2, b2], now: NOW }).cap.map((m) => m.key), [a2.key, b2.key]);
     // One of them the same: under the cap, so a repair starts.
     assert.equal(repairAfter(now, { row: rows({}), contains: contains(true), merged: [a, b2], now: NOW }).cap, undefined);
-    // A row kept before rows carried a signature counts, as every repair did then.
-    const { red_sig: _a, ...legacy } = a;
-    assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [legacy, b2], now: NOW }).cap.map((m) => m.key), [a.key, b2.key]);
+    // A row kept before rows carried a signature is of no known failure: it does not count, so two of them
+    // do not cap a new failure (the DS-1518 incident, the day after this ships).
+    const { red_sig: _a, ...legacy } = a, { red_sig: _b, ...legacy2 } = b;
+    assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [legacy, legacy2], now: NOW }), { key: rec.repair_key, after: null });
+  });
+  test('DS-1518 a red whose log could not be read fails closed: every repair counts, and its repair keeps an unread signature that counts against any red', () => {
+    const { redSignature, signatureRead, sigToKeep, UNREAD_SIG } = mod;
+    const same = { checks: [{ name: 'tests', jobs: ['shard 1/8'], files: ['fixture-evidence.test.ts'] }] };
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: redSignature(same) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: redSignature(same) };
+    // Its log unread: no files list (a read that found none keeps []).
+    const unread = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'] }] };
+    assert.equal(signatureRead(unread), false);
+    assert.deepEqual(repairAfter(unread, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }).cap.map((m) => m.key), [a.key, b.key]);
+    assert.equal(sigToKeep(unread), UNREAD_SIG);
+    assert.deepEqual(sigToKeep(same), redSignature(same));
+    // A repair admitted while the log was unread counts against a later, fully read red.
+    const read = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'], files: ['other.test.ts'] }] };
+    assert.deepEqual(repairAfter(read, { row: rows({}), contains: contains(true), merged: [{ ...a, red_sig: UNREAD_SIG }, { ...b, red_sig: UNREAD_SIG }], now: NOW }).cap.length, 2);
+    // baseState keeps an empty list for a read that found none, and none for a read that failed.
+    const r1 = { [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } };
+    const st = (files, jobs) => baseState({ required: ['tests'], branch: 'main', read: { ...reader(r1), files: () => files, jobs: () => jobs } });
+    assert.equal(signatureRead(st(null, [])), false);
+    assert.equal(signatureRead(st([], null)), false);
+    assert.equal(signatureRead(st([], [])), true);
   });
   test('DS-1518 redSignature is the same for the same failure read twice, and differs by suite, job or check', () => {
     const { redSignature } = mod;

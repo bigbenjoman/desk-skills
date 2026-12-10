@@ -358,8 +358,8 @@ M0=9090909090909090909090909090909090909090; M1=91919191919191919191919191919191
 K0=base-red-main-20261201000000; AT0=$(isoago 3600); K1=$(keyat "$AT0")
 # The earlier spell's repair above merged more than a day ago here, so the cap counts only these.
 q set base-red-main merged_at="$(isoago 90000)"
-q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}"
-redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null | .checks[0].files = ["evidence.test.ts"] | .checks[0].lines = ["FAIL src/evidence.test.ts > fixture evidence is current"]' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}" 'red_sig=["Lint||evidence.test.ts"]'
+redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null | .checks[0].files = ["evidence.test.ts"] | .checks[0].jobs = [] | .checks[0].lines = ["FAIL src/evidence.test.ts > fixture evidence is current"]' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 api "repos/acme/widgets/compare/$M0...$MB5" behind
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
 check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
