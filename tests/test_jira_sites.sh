@@ -21,7 +21,7 @@ ticket() {  # key status category
   printf '"%s": {"summary": "ticket %s", "created": "2026-10-26T09:00:00.000+0000", "creator": {"accountId": "abc"}, "labels": [], "status": {"name": "%s", "statusCategory": {"key": "%s"}}}' "$1" "$1" "$2" "$3"
 }
 printf '{"changelogs": {}, "search": [], "issues": {}}' > "$T/one.json"
-printf '{"changelogs": {}, "search": ["TWO-1", "TWO-2"], "issues": {%s, %s}}' "$(ticket TWO-1 Done done)" "$(ticket TWO-2 "To Do" new)" > "$T/two.json"
+printf '{"changelogs": {}, "search": ["TWO-1", "TWO-2"], "issues": {%s, %s}}' "$(ticket TWO-1 Done 'done')" "$(ticket TWO-2 "To Do" new)" > "$T/two.json"
 # shellcheck source=stub_jira.sh
 . "$S/stub_jira.sh"
 PORT=$((20000 + RANDOM % 20000)); : > "$T/one.log"; : > "$T/two.log"
