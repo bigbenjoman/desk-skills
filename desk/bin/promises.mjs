@@ -40,7 +40,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { writeJsonAtomic } from './dir-lock.mjs';
+import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
 import { tailText } from './harvest.mjs';
 
@@ -541,25 +541,35 @@ export function watchPlan(rows, flows, prev, at) {
 // filedAs(findingId) -> the issue or ticket the filing step filed or commented it as, or null, and
 // comment(ref, body) -> {ok, err}. -> {ran, lines}. An item whose add failed is added by the next
 // check, and one whose removal failed is removed by it (`unclear`).
+// Two checks started together (two ticks a second apart) would both read the watch before either wrote
+// it and raise each flow twice: the second finds the first holding the watch's lock and does not run.
 export async function watchTick(dir, deps, { now = Date.now() } = {}) {
+  const held = `${watchPath(dir)}.lock`;
+  if (tryLock(held) !== true) return { ran: false, lines: [] };
+  try { return await watchOnce(dir, deps, now); } finally { unlock(held); }
+}
+async function watchOnce(dir, deps, now) {
   const prev = readWatch(dir);
   if (prev.checked_at && now - Date.parse(prev.checked_at) < WATCH_EVERY_MS) return { ran: false, lines: [] };
   const at = new Date(now).toISOString();
   const plan = watchPlan(deps.rows(), deps.flows, prev, at);
   const lines = [];
   if (plan.findings.length) deps.addFindings(plan.findings);
-  for (const x of plan.raise) {
-    let id = null;
-    try { id = deps.ask(x.text); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
-    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
-    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
-  }
-  // Each item to remove: those of the flows settled now, and those a removal left before.
+  // Each item to remove: those a removal left before, then those of the flows settled now. The old ones
+  // go before any raise, which could otherwise take one over as its flow's kept item.
   const unclear = [];
   const unask = (id, flow) => {
     try { deps.unask(id); return true; } catch (e) { unclear.push(id); lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
   };
   for (const id of prev.unclear) unask(id, 'an earlier flow');
+  for (const x of plan.raise) {
+    let id = null;
+    // A raise of the flow within its window, from a check in another state folder too, updates the
+    // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
+    try { id = deps.ask(x.text, { flow: x.flow, window: parseSpan(deps.flows.find((f) => f.id === x.flow)?.window) ?? WATCH_EVERY_MS, now }); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
+    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
+    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
+  }
   for (const x of plan.clear) {
     const gone = x.ask == null || unask(x.ask, x.flow);
     lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
@@ -604,7 +614,7 @@ export async function liveWatchDeps(E, dir) {
     flows: FLOWS,
     rows: () => check(FLOWS, liveContext(E)),
     addFindings: (entries) => addFindings(entries, dir),
-    ask: (text) => addAsk(asks, text).id,
+    ask: (text, { flow = null, window = 0, now = Date.now() } = {}) => addAsk(asks, text, now, { settles: 'promise', flow, window }).id,
     unask: (id) => removeAsk(asks, id),
     filedAs: (id) => filedAs(readRuns(dir), id),
     comment: async (ref, body) => {
