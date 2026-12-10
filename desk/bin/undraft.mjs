@@ -65,6 +65,11 @@ import {
   LOCAL_MARKERS,
   parseVerdict as gateVerdict,
 } from '../templates/scripts/desk/review-gate.mjs';
+import {
+  AGENT_SETTLED,
+  GRANTED,
+  VIA_NEEDS_YOU,
+} from './accept-gaps.mjs';
 import { pairs } from './desk-env.mjs';
 import {
   dragCells,
@@ -436,7 +441,8 @@ export const reviewCarries = ({ reuse, from, head, base, body, git }) => (reuse
 const short = (sha) => `\`${String(sha ?? '').slice(0, 12)}\``;
 // What a carry under the review-reuse lever tells the PR, so that nothing reads as a review of the head.
 const carriedTo = (head, range) => `carried to this head (${short(head)}), which no review has read: the PR's own diff is unchanged, and the base range \`${range}\` changed none of the files the review rests on, no dependency manifest, lockfile or configuration file`;
-// The merge driver's comment on such a carry, for a PR that left draft before its head moved.
+// The merge driver's comment on such a carry, for a PR that left draft before its head moved. redraftAsk
+// knows it by its opening (CARRIED).
 export const carryComment = (from, head, range) => `The review posted on ${short(from)} is ${carriedTo(head, range)}.`;
 // lever-part: review reuse end
 
@@ -846,20 +852,40 @@ export function unknownSpell(was, n, head) {
 // submittedAt). The latest redraft is answered once a fix try records its time (instructionFix
 // `redraft_at`, on the ticket's fix or its fix_tries): its worker has had it, so it holds nothing more.
 // Unanswered, its reason is the newest post after it by anyone but desk's worker: the person who
-// redrafted it may leave the reason to the orchestrator, or post it as a review. Desk's own posts
-// (deskComment: its undraft comment and its review markers) are never a reason, whichever login posts
-// them, as desk may run as the person's handle. -> { at, by, why }, or null with none posted.
-const deskComment = (body) => body.startsWith(UNDRAFT_LEAD) || /^<!--\s*desk/.test(body);
+// redrafted it may leave the reason to the orchestrator, or post it as a review. A post of desk's is
+// never a reason, and a silent redraft followed by one stays the person's hold. Its login cannot say
+// which those are, as desk may post from the person's own handle, so each is known by what it carries:
+//   - a worker's own words (a reply to a review, a note on what it changed) open with a desk marker,
+//     which desk's gh wrapper puts on every PR comment and review a worker posts (gh-calls.mjs
+//     WORKER_POST), whatever the worker wrote;
+//   - what desk's own code writes is known by its text (deskPost): a desk marker (the ledger) or a local
+//     review's (a report, which the wrapper sends with its own first line: review-gate.mjs
+//     LOCAL_MARKERS), the undraft comment, the carried-review comment, an acceptance of review gaps (how
+//     accept-gaps.mjs grantComment ends) and a ruling on them recorded through desk-needs-you, which has
+//     a fix try of its own.
+// A cloud ticket's session runs outside that wrapper and writes as the login that opened its PR
+// (`session`, pass/shared.mjs sessionLogin: null where that login is the person's too), so on its PR a
+// post by that login is the session's.
+// A worker started before the wrapper marked posts wrote unmarked, and one still running may yet. So a
+// redraft is read for a reason only where it was made more than UNMARKED_WORKER_MS, longer than any
+// worker runs, after this machine's workers began posting marked (`marked`, gh-calls.mjs
+// workerPostsMarkedSince): an earlier one, and any with no such time kept, stays the person's hold, as
+// every redraft was before. -> { at, by, why }, or null with none posted.
+const UNMARKED_WORKER_MS = 24 * 3_600_000;
+const CARRIED = /^The review posted on `[0-9a-f]+` is carried to this head /;
+const deskPost = (body, opener = body.split('\n', 1)[0].trim()) => /^<!--\s*desk/.test(body) || LOCAL_MARKERS.includes(opener) || body.startsWith(UNDRAFT_LEAD)
+  || CARRIED.test(body) || body.endsWith(GRANTED) || body.endsWith(AGENT_SETTLED) || opener.endsWith(`${VIA_NEEDS_YOU}:`);
 export const redraftAnswered = (t, redrafts) => {
   const last = (redrafts ?? []).at(-1);
   return !!last?.at && [t?.fix, ...(t?.fix_tries ?? [])].some((x) => x?.redraft_at === last.at);
 };
-export function redraftAsk(t, redrafts, posts) {
+export function redraftAsk(t, redrafts, posts, { session = null, marked = null } = {}) {
   const last = (redrafts ?? []).at(-1);
   const at = Date.parse(last?.at ?? '');
-  if (!Number.isFinite(at) || redraftAnswered(t, redrafts)) return null;
-  const said = (posts ?? []).map((c) => ({ body: String(c.body ?? '').trim(), when: Date.parse(c.createdAt ?? c.submittedAt ?? '') }))
-    .filter(({ body, when }) => when > at && body && !deskComment(body))
+  if (!(at > Date.parse(marked ?? '') + UNMARKED_WORKER_MS) || redraftAnswered(t, redrafts)) return null;
+  const theirs = (c) => !session || String(c.author?.login ?? '').toLowerCase() !== String(session).toLowerCase();
+  const said = (posts ?? []).filter(theirs).map((c) => ({ body: String(c.body ?? '').trim(), when: Date.parse(c.createdAt ?? c.submittedAt ?? '') }))
+    .filter(({ body, when }) => when > at && body && !deskPost(body))
     .sort((a, b) => a.when - b.when);
   return said.length ? { at: last.at, by: last.by || null, why: said.at(-1).body } : null;
 }

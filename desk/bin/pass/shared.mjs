@@ -323,6 +323,13 @@ export const verdictHandle = (t, pr, handle) => {
   if (!handle || !opener || c.pr == null || pr == null || Number(c.pr) !== Number(pr) || loginIn(opener, handle)) return handle;
   return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), opener];
 };
+// The login a cloud ticket's session writes as on its own PR `pr`, where that is no login of `handle`'s,
+// so a post by it is the session's and never the person's: else null (any other PR, a local ticket, or a
+// session writing as the person's own login, whose posts no login tells apart).
+export const sessionLogin = (t, pr, handle) => {
+  const logins = verdictHandle(t, pr, handle);
+  return logins === handle ? null : logins.at(-1);
+};
 // The fix tries a cloud session takes on its own PR: review findings and gaps, red checks and a
 // reviewer's threads, each of which the PR shows it; and a conflict with the base (cloudTakes). A sync,
 // a person's call, a merged-tree check and the review and capture tries need this computer.

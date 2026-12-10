@@ -45,7 +45,7 @@ import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry,
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
-import { set, say, waitOn, cloudHead, verdictHandle, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
+import { set, say, waitOn, cloudHead, verdictHandle, sessionLogin, UPLOAD_STEP, uploadPr, staleUpload, judgeDisputes } from './shared.mjs';
 
 const out = (line) => ({ type: 'out', line });
 const waiting = (cause, line) => waitOn(null, cause, line);
@@ -226,7 +226,7 @@ export function* decideUndraft(snap) {
     if (hold || UNDRAFT_ACTS.includes(c.call) || gateFix) {
       const ev = yield { type: 'events', key: t.key, t, pr: n };
       if (ev.unread != null) { yield out(`undraft: PR #${n} (${t.key}) stays draft for now: its events, which say whether a person put it back to draft, could not be read (${ev.unread}); the next pass tries again`); continue; }
-      asked = redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])]);
+      asked = redraftAsk(t, ev.redrafts, [...(v.comments ?? []), ...(v.reviews ?? [])], { session: sessionLogin(t, n, cfg.handle), marked: ev.marked });
       hold = asked || redraftAnswered(t, ev.redrafts) ? null : hold ?? ev.hold;
     }
     let noteWait = null;

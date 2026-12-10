@@ -1,7 +1,7 @@
 // suite: findings after desk's clean verdict reach a fix try (DS-1490): another reviewer's P0 or P1, a redraft with its reason, and queue.mjs handback on a done ticket's open PR
 // layer: L2
-import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { chmodSync, writeFileSync, readFileSync, readdirSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
@@ -10,7 +10,10 @@ import { decideUndraft } from '../desk/bin/pass/undraft.mjs';
 import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { lateFix, instructionFix, fixBrief, fixTask } from '../desk/bin/fix-tries.mjs';
 import { readThreads, latePosts, THREADS_QUERY } from '../desk/bin/review-threads.mjs';
-import { redraftAsk, redraftAnswered } from '../desk/bin/undraft.mjs';
+import { carryComment, redraftAsk, redraftAnswered, undraftComment } from '../desk/bin/undraft.mjs';
+import { AGENT_SETTLED, GRANTED, grantComment } from '../desk/bin/accept-gaps.mjs';
+import { SHIM_DIR } from '../desk/bin/gh-calls.mjs';
+import { LEDGER_BEGIN } from '../desk/bin/ledger.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -120,22 +123,25 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   const redrafts = [{ at: '2026-12-09T11:00:00Z', by: 'orchestrator' }];
   const comments = [comment('C1', 'orchestrator', '2026-12-09T11:02:00Z', 'Codex found a P1 at desk/bin/queue.mjs:509: requeue refuses the done ticket'),
     comment('C2', 'someone-else', '2026-12-09T11:01:00Z', 'drive-by'), comment('C3', 'orchestrator', '2026-12-09T09:00:00Z', 'an old note')];
-  const a = redraftAsk({}, redrafts, comments);
+  // This machine's workers have posted marked as workers since MARKED, long before the redrafts here.
+  const MARKED = '2026-12-01T00:00:00Z';
+  const ask = (tk, made, posts, opt = {}) => redraftAsk(tk, made, posts, { marked: MARKED, ...opt });
+  const a = ask({}, redrafts, comments);
   t('AC2 the newest post after the redraft is its reason', j(a), j({ at: redrafts[0].at, by: 'orchestrator', why: comments[0].body }));
   // desk's own comment from the same login (its undraft comment) is never a reason, nor one before the redraft.
   const own = [comment('D1', 'orchestrator', '2026-12-09T11:03:00Z', 'Out of draft: the desk-review verdict posted on this head is clean'),
     comment('D2', 'orchestrator', '2026-12-09T10:59:00Z', 'a note just before the redraft'),
     { id: 'R9', author: { login: 'orchestrator' }, submittedAt: '2026-12-09T11:04:00Z', body: '<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 -->' }];
-  t('AC2 desk\'s own comment or review, or a post before the redraft, is no reason', redraftAsk({}, redrafts, own), null);
+  t('AC2 desk\'s own comment or review, or a post before the redraft, is no reason', ask({}, redrafts, own), null);
   // Triage's call: anyone but desk's worker may post the reason, as a comment or as a review body.
   const other = [comment('O1', 'orchestrator', '2026-12-09T11:01:00Z', 'Redrafting: the requeue path is wrong')];
-  t('AC2 a reason posted by someone other than the redrafter is read', redraftAsk({}, [{ at: redrafts[0].at, by: 'ben' }], other)?.why, 'Redrafting: the requeue path is wrong');
+  t('AC2 a reason posted by someone other than the redrafter is read', ask({}, [{ at: redrafts[0].at, by: 'ben' }], other)?.why, 'Redrafting: the requeue path is wrong');
   const review = { id: 'R2', author: { login: 'ben' }, submittedAt: '2026-12-09T11:05:00Z', body: 'Back to draft: queue.mjs:509 refuses the done ticket' };
-  t('AC2 a review body posted after the redraft is read, the newest post winning', redraftAsk({}, redrafts, [...comments, review])?.why, review.body);
-  t('AC2 a redraft naming no one still reads a posted reason', j(redraftAsk({}, [{ at: redrafts[0].at, by: '' }], comments)), j({ at: redrafts[0].at, by: null, why: comments[0].body }));
-  t('AC2 a redraft with no reason posted asks nothing (it stays the person\'s hold)', redraftAsk({}, redrafts, [comments[2]]), null);
+  t('AC2 a review body posted after the redraft is read, the newest post winning', ask({}, redrafts, [...comments, review])?.why, review.body);
+  t('AC2 a redraft naming no one still reads a posted reason', j(ask({}, [{ at: redrafts[0].at, by: '' }], comments)), j({ at: redrafts[0].at, by: null, why: comments[0].body }));
+  t('AC2 a redraft with no reason posted asks nothing (it stays the person\'s hold)', ask({}, redrafts, [comments[2]]), null);
   t('AC2 a redraft whose fix try recorded it is answered', redraftAnswered({ fix_tries: [{ kind: 'instruction', redraft_at: redrafts[0].at }] }, redrafts), true);
-  t('AC2 and asks nothing more', redraftAsk({ fix: { redraft_at: redrafts[0].at } }, redrafts, comments), null);
+  t('AC2 and asks nothing more', ask({ fix: { redraft_at: redrafts[0].at } }, redrafts, comments), null);
 
   const ticket = (fields = {}) => ({ key: 'A', state: 'done', branch: 'task/A', result: { pr: 701 }, undraft: { call: 'ready', pr: 701 }, ...fields });
   const view = { headRefOid: HEAD, headRefName: 'task/A', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '', comments,
@@ -145,15 +151,15 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
     gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false, gatedByReviewer: () => false,
     reads: { untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}), baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
       driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }), built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/s', baseReads: () => ({}), reviewComments: () => ({ comments: [] }) } });
-  const drive = (tk, events) => {
+  const drive = (tk, events, seen = view) => {
     const TYPES = ['pr-view', 'events', 'cancel', 'build', 'rebuilt', 'evidence', 'ready', 'comment', 'update-branch', 'pr-files', 'conflict-files', 'base-at',
       'set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
-    const answer = (type, a) => (type === 'pr-view' ? view : type === 'events' ? events : ['cancel', 'build', 'rebuilt', 'evidence'].includes(type) ? a.rec
+    const answer = (type, a) => (type === 'pr-view' ? seen : type === 'events' ? events : ['cancel', 'build', 'rebuilt', 'evidence'].includes(type) ? a.rec
       : ['ready', 'comment', 'update-branch'].includes(type) ? { ok: true, out: '' } : null);
     const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => answer(type, a)]));
     return runSteps({ name: 'undraft', snapshot: () => snap(tk), decide: decideUndraft, handlers, report: { failed: [] } });
   };
-  const held = { hold: { why: 'it was put back to draft by orchestrator', action: 'undraft #701' }, redrafts };
+  const held = { hold: { why: 'it was put back to draft by orchestrator', action: 'undraft #701' }, redrafts, marked: MARKED };
   const as = drive(ticket(), held);
   const fix = as.find((a) => a.type === 'apply-fix')?.fix;
   t('AC2 the pass sends a fix try with the reason, not a hold', j([fix?.call, fix?.fix?.kind, fix?.fix?.from, fix?.fix?.redraft_at, fix?.fix?.answer]), j(['requeue', 'instruction', 'redraft', redrafts[0].at, comments[0].body]));
@@ -162,8 +168,60 @@ t('AC1 every route sends the kind the merge driver holds on', j(['review', 'redr
   t('AC2 its record is no hold', rec.call, 'wait');
   const after = drive(ticket({ fix_tries: [{ kind: 'instruction', redraft_at: redrafts[0].at }] }), held);
   t('AC2 once its try has run, the redraft holds nothing: the clean draft leaves draft', after.some((a) => a.type === 'ready') && !after.some((a) => a.type === 'apply-fix'), true);
-  const silent = drive(ticket(), { hold: held.hold, redrafts: [{ at: '2026-12-09T13:00:00Z', by: 'ben' }] });
+  const silent = drive(ticket(), { ...held, redrafts: [{ at: '2026-12-09T13:00:00Z', by: 'ben' }] });
   t('AC2 a redraft with no reason stays the person\'s hold', silent.some((a) => a.type === 'report' && a.list === 'waiting' && /HELD/.test(a.line)) && !silent.some((a) => a.type === 'apply-fix'), true);
+
+  // A post of desk's after a silent redraft is no reason, whichever login it goes up under: desk may
+  // post from the person's own handle, here `ben`, who also put the PR back to draft.
+  const silentBy = [{ at: '2026-12-09T13:00:00Z', by: 'ben' }];
+  const later = (body, login = 'ben') => comment('L1', login, '2026-12-09T13:05:00Z', body);
+  const heldStill = (as) => as.some((a) => a.type === 'report' && a.list === 'waiting' && /HELD/.test(a.line)) && !as.some((a) => a.type === 'apply-fix' || a.type === 'ready');
+  // A worker's own words reach GitHub through desk's gh wrapper, which marks them: the reply is posted
+  // here as a worker posts it (`gh pr comment`, DESK_GH_ROLE worker), with a gh that prints the body sent.
+  const G = scratch('test-ds1490-gh-');
+  mkdirSync(join(G, 'bin'));
+  writeFileSync(join(G, 'bin', 'gh'), '#!/bin/sh\nwhile [ $# -gt 1 ]; do if [ "$1" = --body ]; then printf %s "$2"; fi; shift; done\n');
+  chmodSync(join(G, 'bin', 'gh'), 0o755);
+  const REPLY = 'desk/bin/queue.mjs:509 "requeue refuses the done ticket": fixed in abc1234, handback now takes it.';
+  const posted = (role) => spawnSync(join(SHIM_DIR, 'gh'), ['pr', 'comment', '701', '--repo', 'o/r', '--body', REPLY], { encoding: 'utf8',
+    env: { HOME: G, PATH: `${SHIM_DIR}:${join(G, 'bin')}:${dirname(process.execPath)}:/usr/bin:/bin`, DESK_GH_LOG_DIR: join(G, 'log'), TMPDIR: G, ...(role ? { DESK_GH_ROLE: role } : {}) } }).stdout;
+  const workerReply = later(posted('worker'));
+  t('AC2 a worker\'s reply reaches the PR marked as a worker\'s', workerReply.body, `<!-- desk-worker -->\n${REPLY}`);
+  t('AC2 a worker\'s reply after a silent redraft is no reason, though it posts from the redrafter\'s login', ask({}, silentBy, [workerReply]), null);
+  t('AC2 the same words posted by the person from that login are the reason', ask({}, silentBy, [later(posted(null))])?.why, REPLY);
+  t('AC2 the person\'s reason is read past a worker\'s later reply', ask({}, silentBy, [comment('P1', 'ben', '2026-12-09T13:02:00Z', 'Back to draft: the wrong path'), workerReply])?.why, 'Back to draft: the wrong path');
+  t('AC2 a silent redraft followed by a worker\'s reply stays the person\'s hold', heldStill(drive(ticket(), { ...held, redrafts: silentBy }, { ...view, comments: [workerReply] })), true);
+  // What desk's own code posts on an open PR, each from the function that builds it.
+  const GAP = ['PERSON\'S CALL · AC2 "posts why" — the reason is read from any post. Recommended: accept'];
+  const built = { 'undraft comment': undraftComment(ALL_ZERO, HEAD, ALL_ZERO), 'undraft comment on a carried review': undraftComment(ALL_ZERO, HEAD, ALL_ZERO, 'b'.repeat(40), 'aaa..bbb'),
+    'carried-review comment': carryComment('b'.repeat(40), HEAD, 'aaa..bbb'), 'acceptance of a gap under the grant': grantComment(GAP, {}, GRANTED), 'acceptance of a gap on the review\'s recommendation': grantComment(GAP, {}, AGENT_SETTLED),
+    'review report': marker(ALL_ZERO), 'review report in PullBot\'s form': '<!-- pullbot:local -->\n<!-- pullbot:verdict v=1 -->\nclean', 'ledger comment': `${LEDGER_BEGIN}\n### Children` };
+  for (const [what, body] of Object.entries(built)) t(`AC2 desk's ${what} after a silent redraft is no reason`, ask({}, silentBy, [later(body)]), null);
+  t('AC2 a person quoting one of desk\'s posts above their reason is read', ask({}, silentBy, [later(`> ${GRANTED}\n\nNo: back to draft, AC2 is not met`)])?.why, `> ${GRANTED}\n\nNo: back to draft, AC2 is not met`);
+  // Every place desk's own code posts a PR comment. A new one is a new kind of desk post: make redraftAsk
+  // know it as desk's (undraft.mjs deskPost) and prove it above before counting it here. pass.mjs's are the
+  // gap acceptance, the undraft comment and the follow-step comment, which goes on a merged PR only.
+  const BIN = fileURLToPath(new URL('../desk/bin/', import.meta.url));
+  const posts = Object.fromEntries(readdirSync(BIN, { recursive: true }).filter((f) => /\.(mjs|sh)$/.test(f)).sort()
+    .map((f) => [f, (readFileSync(join(BIN, f), 'utf8').match(/\['pr', 'comment'|gh pr comment "\$/g) ?? []).length]).filter(([, n]) => n));
+  t('AC2 desk\'s own code posts PR comments from these places only', j(posts), j({ 'ledger.mjs': 1, 'merge-driver.sh': 1, 'needs-you.mjs': 1, 'pass.mjs': 3 }));
+  // A cloud ticket's session runs outside desk's gh wrapper and writes as the login that opened its PR.
+  const cloud = ticket({ location: 'cloud', cloud: { pr: 701, opener: 'cloud-session' } });
+  const sessionSaid = later('I took the narrower fix and pushed it.', 'cloud-session');
+  t('AC2 on a cloud ticket\'s PR its session\'s post is no reason', ask(cloud, silentBy, [sessionSaid], { session: 'Cloud-Session' }), null);
+  t('AC2 a silent redraft followed by its session\'s post stays the person\'s hold', heldStill(drive(cloud, { ...held, redrafts: silentBy }, { ...view, comments: [sessionSaid] })), true);
+  t('AC2 the same login on a local ticket\'s PR is anyone\'s, and its post is read', drive(ticket(), { ...held, redrafts: silentBy }, { ...view, comments: [sessionSaid] }).find((a) => a.type === 'apply-fix')?.fix?.fix?.answer, sessionSaid.body);
+  // A worker started before desk's gh wrapper marked posts wrote unmarked, and may still be running for a
+  // day after: a redraft made before then is read for no reason, as before, and stays the person's hold.
+  const unmarkedReply = later(REPLY);
+  t('AC2 a redraft made before this machine\'s workers posted marked, within a day after, or with no such time kept, is read for no reason',
+    j([null, '2026-12-09T14:00:00Z', '2026-12-08T13:00:01Z'].map((marked) => ask({}, silentBy, [unmarkedReply], { marked }))), j([null, null, null]));
+  t('AC2 one made over a day after is read', ask({}, silentBy, [unmarkedReply], { marked: '2026-12-08T12:59:59Z' })?.why, REPLY);
+  t('AC2 so a worker\'s unmarked reply from before then leaves the redraft the person\'s hold', heldStill(drive(ticket(), { hold: held.hold, redrafts: silentBy, marked: '2026-12-09T14:00:00Z' }, { ...view, comments: [unmarkedReply] })), true);
+  // The reason posted only as a review body, which carries submittedAt where a comment carries createdAt.
+  const reasonReview = { id: 'R3', author: { login: 'orchestrator' }, state: 'COMMENTED', submittedAt: '2026-12-09T13:06:00Z', body: 'Back to draft: desk/bin/queue.mjs:509 refuses the done ticket', commit: { oid: HEAD } };
+  const byReview = drive(ticket(), { ...held, redrafts: silentBy }, { ...view, comments: [], reviews: [...view.reviews, reasonReview] }).find((a) => a.type === 'apply-fix')?.fix;
+  t('AC2 a reason posted only as a review body sends the fix try', j([byReview?.fix?.kind, byReview?.fix?.from, byReview?.fix?.redraft_at, byReview?.fix?.answer]), j(['instruction', 'redraft', silentBy[0].at, reasonReview.body]));
 }
 
 // AC3: queue.mjs handback on a done ticket with an open PR sends it to a fix try, without --fresh.
