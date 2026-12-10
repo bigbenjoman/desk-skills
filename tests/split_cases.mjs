@@ -339,6 +339,12 @@ export const SPLITS = [
       // shortened to fit the Stage 3 file's cap with desk-codex exit 76, a review waiting for its subscription, which parks
       ['DS-1278', 'If codex is genuinely unusable after a correctly-shaped call', 1],
       ['DS-1503', '- **`gh`**: reads (`pr view`, `pr list`, `pr checks`, `pr diff`, `run view`, `run list`,', 1], // pr update-branch is refused where a base merge has fixes to run
+      // cut or shortened to fit the Stage 4 file's cap with the push-before-its-round and new-loop rules
+      ['DS-1531', 'because that file gets reset and this one does', 1],
+      ['DS-1531', 'because those callers live outside the project those', 1],
+      ['DS-1531', 'Everything it needs is inside your worktree', 1],
+      ['DS-1531', 'that gate belongs to a session with a human in it', 1],
+      ['DS-1531', 'The code reviewer (config §4 People) reads findings on the PR.', 1],
     ],
   },
 ];

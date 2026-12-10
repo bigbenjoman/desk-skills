@@ -172,6 +172,8 @@ const CAP = { config: 3, effective: 3, why: null };
 // ---- issue-1785 AC3: a running local row with no session recorded holds a worker on both sides
 t('issue-1855 AC1 liveWorkers counts an unlisted session whose log is fresh, as the pass does',
   JSON.stringify(liveWorkers([{ tickets: [{ key: 'A', state: 'running', session_id: 's-a' }, { key: 'B', state: 'running', session_id: 's-b' }], fresh: new Set(['A']) }], new Set())), '{"local":1,"cloud":0}');
+t('DS-1534 AC1 liveWorkers leaves out a listed session whose worker said it finished',
+  JSON.stringify(liveWorkers([{ tickets: [{ key: 'A', state: 'running', session_id: 's-a' }, { key: 'B', state: 'running', session_id: 's-b' }], fresh: new Set(['B']), finished: new Set(['B']) }], new Set(['s-a', 's-b']))), '{"local":1,"cloud":0}');
 t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no session', JSON.stringify(liveWorkers([{ tickets: [{ state: 'running', stage: '4/9' }] }], new Set(['sid-1']))), '{"local":1,"cloud":0}');
 {
   const W = world({ tickets: { 'SH-1': { state: 'running', stage: '4/9' }, 'SH-2': READY }, line: { held_by: {}, cap: CAP }, agents: LIVE });
@@ -248,6 +250,12 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   mkdirSync(join(E.state, 'logs'), { recursive: true });
   writeFileSync(join(E.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(3) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'AUTOPILOT_DONE: pr=88 jira=none' })}\n`);
   t('issue-1855 a fresh log that ended reads finishing, and the audit is clean', ((r) => `${/SH-8\s+◑ finishing/.test(E.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(E.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
+  // The same worker said DONE, but its session is still exiting, so the registry lists it. desk-q shows
+  // it finishing and counts no worker for it, and the workers check leaves it out too.
+  const D = world({ tickets: { ...tickets, 'SH-8': resumed(8) }, line: { held_by: {}, cap: CAP, running: 8 }, agents: [...agents, { sessionId: 'sid-8', pid: 5008 }], machine: '8 / 8' });
+  logs(D, fresh);
+  writeFileSync(join(D.state, 'logs', 'SH-8.log'), `${JSON.stringify({ type: 'desk_spawn', session: 'sid-8', stage: '7', at: minsAgo(3) })}\n${JSON.stringify({ type: 'result', subtype: 'success', result: 'AUTOPILOT_DONE: pr=88 jira=none' })}\n`);
+  t('DS-1534 AC1 a worker that said DONE with its session still listed reads finishing, and the audit is clean', ((r) => `${/SH-8\s+◑ finishing/.test(D.run('shop', '--plain').out)} ${r.code} ${r.out.trim()}`)(D.run('audit', 'shop')), 'true 0 desk-q audit: shop clean');
   // A worker paused at a usage limit has exited (unlisted, its log ended 10 minutes ago), but the pass
   // keeps it running, and counts it, until the limit lifts (pass/advance.mjs decideUsageLimit).
   const P = world({ tickets: { ...tickets, 'SH-8': { ...resumed(8), usage_paused: { type: 'five_hour', resets_at: null } } }, line: { held_by: {}, cap: CAP, running: 8 }, agents, machine: '8 / 8' });
