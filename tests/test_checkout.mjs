@@ -281,7 +281,8 @@ t('claude: exits 0', claude.status, 0);
 const co = claude.stdout;
 has('claude: six sessions in the window, less the withheld one', co, '— 5 sessions');
 const after = script('claude_activity.py', '--day', DAY, '--since', '15:00').stdout;
-lacks('#832 the session that drafted the earlier check-out is not listed after it', after, 'eeee5555');
+lacks('#832 the session that drafted the earlier check-out is not listed after it', after, ', session eeee5555');
+has('DS-1505 AC4 it is named as cut instead', after, 'cut: session eeee5555 (');
 lacks('#832 nor what it did once the skill loaded', after, 'MIDDAY-POSTED');
 has('#832 a session that drafted an earlier check-out that day still lists its work after the previous one', after, 'APP-70');
 has('#832 its work before the skill load is kept when the window covers it', co, 'APP-50');
@@ -738,6 +739,9 @@ print(json.dumps([rd(${JSON.stringify(rowCfg('60'))}), rd(${JSON.stringify(rowCf
   const after = run('--since', '12:00').stdout;
   lacks('DS-1505 AC3 the previous check-out\'s drafting session, loaded by its plugin name, is still found', after, 'DRAFTER-POSTED');
   has('DS-1505 AC3 and the other sessions after it are still listed', after, 'AFTER-NAMED');
+  has('DS-1505 AC4 the dropped drafting session is named under the heading', after, 'cut: session cut6-dra (');
+  has('DS-1505 AC4 with its load time and why', after, `) drafted the previous check-out, desk-checkout loaded at ${hm(at(11, 55))}, so nothing it did since is read`);
+  lacks('DS-1505 AC4 a day window with no previous check-out names no drafter', r.stdout, 'drafted the previous check-out');
   const loads = probe(`import claude_activity as c
 a = lambda s: c.loads_self({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": s}}]}})
 u = lambda t: c.loads_self({"type": "user", "message": {"content": t}})

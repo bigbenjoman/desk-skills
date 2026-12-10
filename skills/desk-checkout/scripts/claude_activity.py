@@ -16,7 +16,7 @@ its body from its own directory; never another skill whose arguments or body onl
 cut off at that point, and its block says where and how, so the drafting session never reports
 itself and needs no session ID. When the window starts at a
 previous check-out, the session that drafted that one (its skill load the last before the
-post, on the post's day) is cut off at its load too.
+post, on the post's day) is cut off at its load too, and named in one line under the heading.
 
 Every session under those folders is considered, whatever repo it ran in. Its scope
 comes from the per-repo desk configs (see desk_repos.py): a session whose directory is under
@@ -774,7 +774,7 @@ def main():
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
-    sessions, workers, withheld, batch, unjoined = [], [], {}, {}, 0
+    sessions, workers, withheld, batch, unjoined, dropped = [], [], {}, {}, 0, None
     for s in read:
         if not s["first"]:
             continue
@@ -786,6 +786,7 @@ def main():
             withheld[note] = withheld.get(note, 0) + 1
             continue
         if s is drafter:
+            dropped = s
             continue
         # A session with no tool calls and one short prompt is a probe ("reply with just OK").
         if not s["tools"] and sum(len(p) for p in s["prompts"]) < 60:
@@ -810,6 +811,9 @@ def main():
 
     tz = since.astimezone().tzname() or "local time"
     print(f"# Claude Code activity, {window.label(since, until)} ({tz}) — {len(sessions)} sessions\n")
+    if dropped:
+        print(f"cut: session {dropped['id'][:8]} ({repo_label(dropped['cwd'])}) drafted the previous check-out, "
+              f"desk-checkout loaded at {dropped['drafted'].astimezone():%H:%M}, so nothing it did since is read\n")
     if not sessions and not batch:
         print("No Claude Code activity in the window.")
     for s in sessions:
