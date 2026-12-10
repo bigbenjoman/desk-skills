@@ -14,6 +14,7 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { heldFile } from './build-memo.mjs';
 import { waitSubject } from './pass/reconcile.mjs';
 import { inputsHash, questionKey } from './not-now.mjs';
 import { ASK_CATEGORIES, TAKE_CATEGORIES, askCategoryIn, parseDecision } from './decisions.mjs';
@@ -131,7 +132,8 @@ export const appliedCategory = (park) => (TAKE_CATEGORIES.includes(park?.recomme
 
 // The line needs-you adds to a park the pass did not answer with an earlier answer, or null.
 export function earlierAnswerLine(state, t) {
-  if (!existsSync(recordedPath(state))) return null;
+  const p = recordedPath(state);
+  if (!heldFile(['exists', p], () => existsSync(p))) return null;
   const m = matchRecorded(state, t);
   if (!m || m.verdict === 'apply') return null;
   return `You answered this on ${day(m.entry.at)}: "${m.entry.answer}". Not applied: ${m.why}.`;

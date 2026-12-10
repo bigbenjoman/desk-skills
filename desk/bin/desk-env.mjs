@@ -34,7 +34,7 @@ import net from 'node:net';
 import * as M from './machine.mjs';
 import * as B from './behaviours.mjs';
 import * as RC from './vmmem-reclaim.mjs';
-import { remember, runOnce, outOrNull } from './build-memo.mjs';
+import { heldFile, remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
@@ -294,8 +294,10 @@ const PARSED_MAX = 1024;
 const fileStamp = (st) => `${st.ino}:${st.size}:${st.mtimeNs}`;
 
 // Any config file, not only this repo's: `ports` reads every repo's to keep dev ports apart.
-// The result is shared between callers: read it, never change it.
-export function parseConfigFile(path) {
+// The result is shared between callers: read it, never change it. While desk-q holds its reads, a
+// file is checked once until its next reread (build-memo.mjs heldFile).
+export function parseConfigFile(path) { return heldFile(['config file', path], () => parseConfigNow(path)); }
+function parseConfigNow(path) {
   let st = null;
   if (path) try { st = statSync(path, { bigint: true }); } catch { /* missing: parsed below as absent */ }
   if (!st) { parsedFiles.delete(path); return parseConfigText(path, null); }
@@ -476,7 +478,9 @@ export const costsPath = () => expandHome(process.env.DESK_COSTS ?? join(deskCon
 // default logins.
 export const subscriptionsPath = () => expandHome(process.env.DESK_SUBSCRIPTIONS ?? join(deskConfigRoot(), 'subscriptions.md'));
 // Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset).
-export function configuredRepos(root = deskConfigRoot()) {
+// Held as parseConfigFile is; each call gets a list of its own.
+export function configuredRepos(root = deskConfigRoot()) { return heldFile(['configured repos', root], () => configuredNow(root)).slice(); }
+function configuredNow(root) {
   let slugs = [];
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))

@@ -29,6 +29,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { heldFile } from './build-memo.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isRealDay, localDay, splitRow } from './machine.mjs';
 
@@ -516,7 +517,8 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
 }
 
 // ---- the account check -----------------------------------------------------------------------
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+const readJson = (p) => heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
 export const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 function run(bin, args, env) {
