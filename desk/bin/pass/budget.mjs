@@ -234,10 +234,11 @@ export function RESORT(ctx) {
 // A running sweep (isSweepKey) fills no place for another ticket; a handed-off one keeps its places, as
 // any handoff does. A new sweep waits instead while any of its files is named by anyone, sweeps
 // included, each file having one place for it, until its wait is released (sweepGo).
+// The sync try of the PR next to merge is held by none: it only brings the base into edits already made.
 export const budgetHolds = (ctx, r) => {
   const { isSweepKey, sweepGo, atFront, above, runningKeys, reviewKeys, handedOffKeys, handoffFills, all, elsewhereRunning } = ctx;
   const holds = [];
-  if (reviewOnlyTry(r)) return holds;
+  if (reviewOnlyTry(r) || syncTryNext(r)) return holds;
   const newTicket = !toHandoff(r);
   const quiet = newTicket && isSweepKey(r.key);
   if (quiet && sweepGo.has(r.key)) return holds;

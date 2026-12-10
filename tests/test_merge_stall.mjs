@@ -94,8 +94,8 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('DS-1555 AC2 nothing is said before 15 minutes', read(sync({ base_sync: { head: HEAD, next: true, at: new Date(NOW - STALL_MS + 1).toISOString() } })).length, 0);
   t('DS-1555 AC2 nor once it runs, nor while it waits on the person, nor for one not next in merge order',
     j([read(sync({ state: 'running' })).length, read(sync({ open_questions: 1 })).length, read(sync({ base_sync: { head: HEAD, next: false, at: '2026-12-09T10:00:00Z' } })).length]), j([0, 0, 0]));
-  t('DS-1555 AC2 slots full and a file or memory hold besides: both are named, and no next slot is promised',
-    why({ heldBy: () => 'a.mjs is at its per-file limit' }), 'N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; a.mjs is at its per-file limit');
+  t('DS-1555 AC2 slots full and a hold on every spawn besides: both are named, and no next slot is promised',
+    why({ heldBy: () => 'available memory holds new workers' }), 'N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; available memory holds new workers');
   t('DS-1555 AC2 with a slot free, what else holds it is named', why({ holders: [], heldBy: () => 'available memory holds new workers' }), 'available memory holds new workers');
   t('DS-1555 AC2 and with nothing known to hold it, the line says only that it did not start', why({ holders: [] }), 'this pass did not start it');
 }

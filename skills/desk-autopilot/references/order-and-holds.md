@@ -114,10 +114,10 @@ home tab with that wait.
 asks the pass for a worker to bring the base into a PR (the ticket's `base_sync`, whose `next` is
 whether the PR is next in merge order), and nothing merges until that worker runs. Such a try starts
 ahead of every other ticket but a red base's repair, in the next free slot: it waits for no count of
-passes held at the front, no priority hold and no shadow review short of its hold limit, and takes a
-pending resume's slot under the person-use floor. desk-q marks it `next to merge`. One that has waited
-15 minutes to start is the pass's merge-stall line, naming the try and what holds it: the workers in the
-slots, a file at its per-file limit, or a hold on every spawn. The mark goes when its PR loses the turn.
+passes held at the front, no priority hold, no file at its per-file budget and no shadow review short of
+its hold limit, and takes a pending resume's slot under the person-use floor. desk-q marks it `next to
+merge`. One that has waited 15 minutes to start is the pass's merge-stall line, naming the try and what
+holds it: the workers in the slots, or a hold on every spawn. The mark goes when its PR loses the turn.
 
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid

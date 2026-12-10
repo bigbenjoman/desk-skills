@@ -556,6 +556,11 @@ mkdir -p "$T/state/merge-driver.lock.d"; echo $$ > "$T/state/merge-driver.lock.d
 rm -rf "$T/state/merge-driver.lock.d"
 check "DS-1555: a PR that takes the turn in another base's light loop leaves the batch's own sync try next" \
   '[ "$(ups 1943)" = 1 ] && echo "$out" | grep -qF "#1943 BEHIND -> gh pr update-branch" && [ "$(qf T-941 .base_sync.next)" = true ]'
+# A BEHIND PR no required check reported on takes the turn unreviewed and gives it back, and T-940
+# is still stuck, so no PR ends the loop with the turn.
+jq '."1941".checks = [["lint", "SUCCESS", 9950]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; fmloop
+check "DS-1555: the ask of a PR that gave the turn back is not next, though no other PR took it" \
+  'echo "$out" | grep -qF "#1941 BEHIND; update already requested at f94100000" && [ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(qf T-941 .base_sync.next)" = false ]'
 
 # DS-1503 AC2, fix try 5: §4 Format unset, but §4 Codegen set and a check mapped to codegen under §4
 # "Checks a format or codegen run fixes": the base merge has a fix to run, so the sync try route too.

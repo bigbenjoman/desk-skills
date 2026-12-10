@@ -10650,7 +10650,7 @@ if (!DRY) {
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
   const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
-    heldBy: (t) => handoffHoldOf(t.key) ?? (budgetHolds(CTX, t).map((h) => `${h.file} is at its per-file limit`).join(', ') || null) });
+    heldBy: (t) => handoffHoldOf(t.key) });
   for (const w of waits) lines.push(w.line);
   for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);

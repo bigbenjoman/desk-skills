@@ -1030,11 +1030,10 @@ update_capped(){
 # its branch is still updated with gh pr update-branch, as it was before DS-1503.
 format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
-# <sha> and <key> the ticket's `base_sync` ({ head, at, why, next }) asks the pass for a sync try at that head
-# (fix-tries.mjs fixCall), once per head; `next` is whether the PR is next in order (NEXT_PR), whose try
-# the pass starts first (spawn-order.mjs syncTryNext). Each ask counts toward the day's cap as an update does, and
-# none is made at the cap (3); one already made at that head is logged as waited for. UPDATE_OUT says
-# why, for a caller that logs a refusal.
+# <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
+# (fix-tries.mjs fixCall), once per head; sync_turns adds its `next` as the loop ends. Each ask counts
+# toward the day's cap as an update does, and none is made at the cap (3); one already made at that head
+# is logged as waited for. UPDATE_OUT says why, for a caller that logs a refusal.
 update_branch(){
   if format_route; then
     UPDATE_OUT="a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges $BASE_BRANCH in and runs them (the pass's sync try) rather than gh pr update-branch"
@@ -1044,7 +1043,7 @@ update_branch(){
       log "#$1 $2, but $CAP_WHY — no sync try asked again until tomorrow"
       return 3
     fi
-    if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" --argjson next "$([ "$NEXT_PR" = "$1" ] && echo true || echo false)" '{head: $h, at: $at, why: $w, next: $next}')" >/dev/null 2>&1; then
+    if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" '{head: $h, at: $at, why: $w}')" >/dev/null 2>&1; then
       touch "$SD/format-sync-$1-$3"; printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
       log "#$1 $2 -> sync try asked of the pass at ${3:0:9}: $UPDATE_OUT"
     else log "#$1 $2, but its sync try could not be recorded on $4 — tried again next loop"; fi
@@ -1135,18 +1134,19 @@ recheck_mark(){
   node "$Q" set "$1" "recheck=$v" >/dev/null 2>&1 || log "its re-check could not be recorded on $1"
 }
 
-# sync_turns: once a loop has settled which PR is next in order, each ticket's `base_sync` says whether it
-# is that PR's: an ask made before its PR came next is marked, and one whose PR lost the turn is unmarked.
-# A loop where no PR took the turn changes none, nor does a base's light loop (--base): the queue is the
-# standing batch's, whose PRs merge into another base.
+# sync_turns: once a loop has settled which PR is next in order, each ticket's `base_sync.next` says whether
+# it is that PR's, whose try the pass starts first (spawn-order.mjs syncTryNext): an ask made before its PR
+# came next is marked, and one whose PR lost the turn, or gave it back with no other taking it, is unmarked.
+# A base's light loop (--base) changes none: the queue is the standing batch's, whose PRs merge into
+# another base.
 sync_turns(){
   local k next
-  [ -z "$BASE_ONLY" ] && [ -n "$NEXT_PR" ] && [ -f "$DESK_QUEUE" ] || return 0
+  [ -z "$BASE_ONLY" ] && [ -f "$DESK_QUEUE" ] || return 0
   while IFS="$TAB" read -r k next; do
     [ -n "$k" ] || continue
     node "$Q" set "$k" "base_sync.next=$next" >/dev/null 2>&1 </dev/null || log "could not record on $k whether its sync try is the next in order's"
   done <<EOF_TURNS
-$(jq -r --arg k "$NEXT_KEY" '.tickets | to_entries[] | select(.value.base_sync) | (.key == $k) as $next | select((.value.base_sync.next == true) != $next) | "\(.key)\t\($next)"' "$DESK_QUEUE" 2>/dev/null)
+$(jq -r --arg k "${NEXT_PR:+$NEXT_KEY}" '.tickets | to_entries[] | select(.value.base_sync) | (.key == $k) as $next | select((.value.base_sync.next == true) != $next) | "\(.key)\t\($next)"' "$DESK_QUEUE" 2>/dev/null)
 EOF_TURNS
 }
 
