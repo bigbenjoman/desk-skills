@@ -136,6 +136,13 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.
   return { state: 'error', why: `OpenCode answered HTTP ${r.status}` };
 }
 
+// A key check's monthly window, as bench-quota.mjs readGoMeter takes it.  -> { monthly, resetsAt } | { why }
+export function meterOf(c) {
+  if (c.state !== 'accepted') return { why: c.why };
+  if (!c.usage?.monthly) return { why: c.usageWhy ?? 'its usage response has no monthly window' };
+  return { monthly: c.usage.monthly.used, resetsAt: c.usage.monthly.resetsAt };
+}
+
 // Why the start gate starts nothing on a Go subscription now, or null: its key refused or missing, its
 // windows unreadable (a spend never recorded, or its allowance not read), which holds it as the bench
 // gate holds the bench key (bench-quota.mjs goGate), or a window at its limit, the one lifting last
@@ -187,12 +194,15 @@ export function goReadingsText(rows, now = Date.now()) {
 }
 
 // ---- CLI ---------------------------------------------------------------------------------------
-//   readings   each Go subscription with its account, plan, model, key and 5-hour, 7-day and monthly use
+//   readings          each Go subscription with its account, plan, model, key and 5-hour, 7-day and monthly use
+//   meter <key file>  the usage meter's monthly window read with that key, as JSON (meterOf)
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
-if (isMain) {
-  if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings'); process.exit(2); }
+if (isMain && process.argv[2] === 'meter' && process.argv[3]) {
+  console.log(JSON.stringify(meterOf(await checkGoKey({ dir: resolve(process.argv[3]), folder: process.argv[3] }))));
+} else if (isMain) {
+  if (process.argv[2] !== 'readings') { console.error('usage: go-usage.mjs readings | meter <key file>'); process.exit(2); }
   const subs = goSubscriptions();
   const checks = Object.fromEntries(await Promise.all(subs.map(async (s) => [s.name, await checkGoKey(s)])));
   console.log(subs.length ? goReadingsText(goUsageBySubscription({ subs, checks })) : 'no OpenCode Go subscription');
