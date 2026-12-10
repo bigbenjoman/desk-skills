@@ -1117,6 +1117,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
+    'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210

@@ -60,7 +60,7 @@ t('AC3 no mechanism at all', loadError(without('codex', (e) => { delete e.mechan
 t('AC3 no code files', loadError(without('preflight', (e) => { delete e.code; return e; })), 'lever-registry: lever "preflight" is missing "code"');
 t('AC3 an empty code list', loadError(without('effort', (e) => { e.code = []; return e; })), 'lever-registry: lever "effort" is missing "code"');
 t('AC3 a code entry with no path', loadError(without('review-reuse', (e) => { e.code = [{ part: 'x' }]; return e; })), 'lever-registry: lever "review-reuse" is missing "code"');
-t('AC3 an unknown layer is refused', loadError(without('memory', (e) => { e.layer = 'medium'; return e; })), 'lever-registry: lever "memory" has layer "medium"; want low-risk or quality-risk');
+t('AC3 an unknown layer is refused', loadError(without('memory', (e) => { e.layer = 'medium'; return e; })), 'lever-registry: lever "memory" has layer "medium"; want low-risk, quality-risk or factorial');
 t('AC3 every declared code file exists', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => !existsSync(join(ROOT, c.path))).map((c) => c.path).join(', '), '');
 
 // AC4: effort needs the local worker location.
@@ -206,6 +206,21 @@ t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, mode
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
+
+// DS-1454: a lever may declare the factorial layer, a band scope and a fixed share (at most one half).
+const withEntry = (name, extra) => ({ ...ENTRIES, [name]: { ...ENTRIES[name], ...extra } });
+const fac = loadRegistry(withEntry('memory', { layer: 'factorial' })).memory;
+t('DS-1454 AC4 a lever declaring the factorial layer loads with its own cap and on share', `${fac.layer} ${fac.ramp.cap} ${fac.ramp.on_share} ${fac.ramp.exclusive}`, 'factorial 0.3 0.5 false');
+t('DS-1454 AC4 the factorial layer has its own minimum per arm', DECISION_RULE.min_per_arm.factorial, 40);
+const scoped = loadRegistry(withEntry('review-reuse', { bands: ['XS', 'S'], share: 0.25 }))['review-reuse'];
+t('DS-1454 AC5 a band-scoped lever keeps its bands and share', `${scoped.bands.join(',')} ${scoped.share}`, 'XS,S 0.25');
+t('DS-1454 AC5 unsized is a band', loadError(withEntry('review-reuse', { bands: ['unsized'] })), 'loaded');
+t('DS-1454 AC6 a share above one half is refused, naming the lever', loadError(withEntry('codex', { share: 0.6 })), 'lever-registry: lever "codex" has share 0.6, above 0.5: its off arm would be the smaller');
+t('DS-1454 AC6 one half itself loads', loadError(withEntry('codex', { share: 0.5 })), 'loaded');
+t('DS-1454 a share of nothing is refused', loadError(withEntry('codex', { share: 0 })), 'lever-registry: lever "codex" has share "0"; want a share above 0 and at most 0.5');
+t('DS-1454 a band desk does not size is refused, naming the lever', loadError(withEntry('codex', { bands: ['XXL'] })), 'lever-registry: lever "codex" has "bands" that are not distinct bands from XS, S, M, L, XL, unsized');
+t('DS-1454 a low-risk lever takes no band scope or share', loadError(withEntry('memory', { share: 0.25 })), 'lever-registry: lever "memory" is low-risk and declares a band scope or share; only a quality-risk or factorial lever takes one');
+t('DS-1454 no shipped lever declares a band scope, a share or the factorial layer', Object.values(REGISTRY).some((l) => l.bands || l.share != null || l.layer === 'factorial'), false);
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');
