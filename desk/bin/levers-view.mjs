@@ -54,7 +54,8 @@ import { holdFigures, repoIntervals } from './hold-hours.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
-import { excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { CLOUD_USAGE_MISSING, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
 import { ticketHours, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
@@ -734,13 +735,14 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 
   // P8 data quality.
   // Ticket-wide reasons only: a lever's own (fp_reset) is that lever's evaluation's, on its row.
-  const excluded = { cost_incomplete: 0, pin_mismatch: 0, other: 0 };
+  const excluded = { cost_incomplete: 0, pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, other: 0 };
   for (const r of rows) if (r.excluded) excluded[Object.hasOwn(excluded, r.excluded) ? r.excluded : 'other'] += 1;
   const starts = rows.flatMap((r) => r.start_records ?? []);
   const dataQuality = panel(rows.length ? 'ok' : 'empty', {
     tickets: rows.length, excluded, excluded_total: Object.values(excluded).reduce((n, v) => n + v, 0),
     starts: starts.length, starts_with_claude_version: starts.filter((s) => s.claude_version).length,
     desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))].sort(),
+    cloud_capture: cloudCapture(configured, root, weekAgo, now),
   }, rowErrors);
 
   // P3 cost per admitted ticket.
@@ -959,6 +961,17 @@ function changeLogPanel(repos, read, tz) {
   entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
   entries.forEach((e, i) => { e.n = i + 1; });
   return panel(entries.length ? 'ok' : 'empty', { entries }, errors);
+}
+
+// The week's cloud sessions and the share whose usage was not captured (cloud-worker.mjs
+// collectCloudUsage): every session the pass ended in [from, now) across the repos, by its ended record.
+// One recorded abandoned is left out, as its branch's newer session takes the branch's usage ref.
+//   -> { sessions, missing, missing_share } (null with no session)
+export function cloudCapture(configured, root, from, now) {
+  const ended = configured.flatMap((r) => [...readEnded(join(root, r.slug)).values()])
+    .filter((e) => e.via !== 'abandoned' && Date.parse(e.at) >= from && Date.parse(e.at) < now);
+  const missing = ended.filter((e) => e.usage?.input == null).length;
+  return { sessions: ended.length, missing, missing_share: ended.length ? round(missing / ended.length, 4) : null };
 }
 
 // Each repo's time parked by cause (stuck-time.mjs weekSummary) this ISO week and last, for the repos
