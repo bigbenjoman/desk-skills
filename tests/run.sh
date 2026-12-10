@@ -135,6 +135,11 @@ for p in .gitconfig .claude/desk/playwright Library/Caches/ms-playwright .cache/
   [ -e "$HOME/$p" ] || continue
   mkdir -p "$(dirname "$suite_home/$p")" && ln -s "$HOME/$p" "$suite_home/$p"
 done
+# Bar one: the live composer smoke (DESK_COMPOSER_SMOKE, test_pr_composer.mjs) opens the caller's
+# signed-in browser profile, which the run's own HOME has not got, so that run alone is told the
+# caller's HOME (DESK_COMPOSER_HOME) to resolve the profile under. Without it the smoke opens an empty
+# profile and reads as signed out however valid the saved login is.
+if [ -n "${DESK_COMPOSER_SMOKE:-}" ]; then export DESK_COMPOSER_HOME="$HOME"; fi
 export HOME="$suite_home"
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # shellcheck source=lib/stray_drivers.sh
