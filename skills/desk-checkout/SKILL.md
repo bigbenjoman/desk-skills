@@ -83,8 +83,6 @@ python3 $S/jira_activity.py --day $D $W; python3 $S/github_activity.py --day $D 
 
 `claude_activity.py` cuts each session off where it loads this skill, so neither the drafting
 session nor one that drafted an earlier check-out that day reports itself.
-A session still being written to (§3b `checkout-still-running` minutes) is marked `still running
-(last activity HH:MM)`, with its latest replies in full: its work is **in progress**, never finished.
 
 | Source | How | Permission (per repo) | What it's good for |
 |---|---|---|---|
@@ -156,8 +154,7 @@ For each item, settle:
   open PR that is only an approval gate (it is not one of the substantive §4 Required checks, or
   §4 Branch protection says it waits on a reviewer) means it's waiting on a human approval. If the
   post is written the morning after, check what moved overnight: a PR merged or a deploy gone
-  green since the collectors' day belongs in the item's state. Work from a session marked `still
-  running` is `WIP` or in progress, never done or finished, unless GitHub or Jira show it so. **Read each PR's state again as you
+  green since the collectors' day belongs in the item's state. **Read each PR's state again as you
   write its line** (`gh pr view <n> --repo <owner/name> --json state,isDraft,mergedAt,reviewDecision`):
   the collectors ran earlier, and a PR undrafted, approved or merged since is described as it is now.
   That read wins over the collector's: `MERGED` is `(merged)`, an open PR no longer a draft is

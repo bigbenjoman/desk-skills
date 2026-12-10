@@ -555,9 +555,11 @@ print(json.dumps([rd(${JSON.stringify(rowCfg('60'))}), rd(${JSON.stringify(rowCf
 }
 
 {
-  const sk = readFileSync(join(REPO, 'skills', 'desk-checkout', 'SKILL.md'), 'utf8');
-  has('DS-1509 AC3 the skill drafts a still-running session as in progress', sk, 'Work from a session marked `still\n  running` is `WIP` or in progress, never done or finished');
-  has('DS-1509 AC3 step 2 names the marking and its row', sk, '§3b `checkout-still-running` minutes');
+  // SKILL.md is at its size cap, so the rule lives in items.md, which step 3 reads for every item.
+  const it = readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'items.md'), 'utf8');
+  has('DS-1509 AC3 the skill drafts a still-running session as in progress', it, '`WIP` or in progress, never done or finished, unless GitHub or Jira show it so');
+  has('DS-1509 AC3 items.md names the marking and its row', it, '§3b `checkout-still-running` minutes');
+  has('DS-1509 AC3 step 3 reads items.md for every item', readFileSync(join(REPO, 'skills', 'desk-checkout', 'SKILL.md'), 'utf8'), 'ranked and detailed\n   as `references/items.md` says');
   has('DS-1509 sources.md names the row and its default', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), '§3b **Check-out: still running (minutes)** (default `15`, `0` marks none)');
 }
 
