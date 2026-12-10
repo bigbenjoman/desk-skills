@@ -623,12 +623,18 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
 // migration's write) as <path>.bak-<time>, which no later write overwrites.
 export function writeWithBackup(path, text, { dated = false } = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const had = existsSync(path);
-  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
-  if (had) copyFileSync(path, bak);
+  const bak = keepBackup(path, { dated });
   writeFileSync(path, text);
-  return `wrote ${path}${had ? ` (previous copy: ${bak})` : ''}`;
+  return wroteLine(path, bak);
 }
+// The previous copy of `path` kept, as writeWithBackup keeps it. -> its path, or null with no file yet
+function keepBackup(path, { dated = false } = {}) {
+  if (!existsSync(path)) return null;
+  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
+  copyFileSync(path, bak);
+  return bak;
+}
+const wroteLine = (path, bak) => `wrote ${path}${bak ? ` (previous copy: ${bak})` : ''}`;
 
 // Exact lookup by logical id. Unset (missing row, blank, TODO) is null. The first item only: use
 // configValues for rows that hold a list (Required checks, Env files, several commands).
@@ -3093,7 +3099,7 @@ function setRowValue(config, section, row, value) {
 
 // `desk-env repo set`: repo setting `name` (a behaviour registry row kept in repo config) set to on or
 // off in repo `repo`'s config, the previous copy kept as config.md.bak; the row is added from the
-// template where the config has none. `repo` is a slug or a repo's name alone. -> what writeWithBackup says
+// template where the config has none. `repo` is a slug or a repo's name alone. -> the `wrote` line
 export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
   let slug;
   try { slug = repoNamed(repo, 'set', root); } catch (e) { throw new DeskConfigError(e.message.replace(/^desk-env subscription set: /, 'desk-env repo set: ')); }
@@ -3103,10 +3109,9 @@ export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
     throw new DeskConfigError(`desk-env repo set: "${name}" is not a repo setting (repo settings: ${B.BEHAVIOURS.filter((r) => r.where === 'repo').map((r) => r.name).join(', ')})`);
   }
   if (!B.ON_OFF.includes(value)) throw new DeskConfigError(`desk-env repo set: \`${name}\` is "${value}": want on or off`);
-  const bak = `${config}.bak`;
-  copyFileSync(config, bak);
+  const bak = keepBackup(config);
   if (!setRowValue(config, where.section, where.row, value)) addTemplateRow({ config, section: where.section, row: where.row, value });
-  return `wrote ${config} (previous copy: ${bak})`;
+  return wroteLine(config, bak);
 }
 
 // ---- the repo's subscription ---------------------------------------------------------------

@@ -152,7 +152,7 @@ t('AC3: and names the row to edit for one repo', /^ {4}slot-candidates +§3b Pro
 t('AC3: a machine setting gets no repo row', how.includes('person-use'), false);
 t('AC3: the detail names the repo row too', W.detailText(hereFor('slot-candidates')).includes('To set it in one repo, edit §3b Propose candidates for a free slot in that repo\'s desk config, or run desk-env repo set <repo> slot-candidates=on|off.'), true);
 
-// ---- DS-1498: the tab lists every setting below what is new, and a repo's row under a setting its config sets
+// ---- the tab lists every setting below what is new, and a repo's row under a setting its config sets
 const tabAll = W.withValues(BEHAVIOURS);
 const seenTab = whatsNewParts([], { width: 140, since: '2026-12-09', all: tabAll });
 t('DS-1498 AC1: with nothing new, the tab says so', text(seenTab.head[0]), 'Nothing new since you last looked, on 2026-12-09.');

@@ -178,7 +178,7 @@
 //   node desk-env.mjs repo set <repo> <repo behaviour>=<on|off>
 //                                             that row in one repo's config (its slug, or its name alone),
 //                                             the previous copy kept as config.md.bak; exit 4 when refused
-//   node desk-env.mjs diff                  each behaviour setting whose value here differs from its default,
+//   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
 //                                             and the channel when early, as `<setting>  <value>  (default
 //                                             <default>; from <repo config|machine config|early channel>)`
 //   node desk-env.mjs machine wslconfig [set]  on WSL, the Windows .wslconfig's path (WSLCONFIG=) and its
