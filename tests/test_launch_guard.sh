@@ -58,6 +58,8 @@ refusal "$H/releases/r1/bin/wsl-tools.mjs" "$H/releases/r1/bin/pass.mjs"
 check "DS-1520 AC1 the installed release's pass may start a Windows program" '[ "$out" = allowed ]'
 refusal "$H/releases/r1/bin/wsl-tools.mjs" "$H/releases/r1/bin/supervisor.mjs"
 check "DS-1520 AC1 so may its supervisor" '[ "$out" = allowed ]'
+out=$(env -i HOME="$T/home" PATH="$PATH" DESK_HOME="$H" DESK_AUTOPILOT_WORKER=1 node --input-type=module -e 'const m = await import(process.argv[1]); console.log(m.launchRefusal({ script: process.argv[2] }) ?? "allowed")' "$H/releases/r1/bin/wsl-tools.mjs" "$H/releases/r1/bin/pass.mjs" 2>&1)
+check "DS-1520 AC1 a worker session running the installed pass may not" 'grep -qF "runs in an autopilot worker session" <<< "$out"'
 refusal "$H/releases/r1/bin/wsl-tools.mjs" "$H/releases/r1/bin/health.mjs"
 check "DS-1520 AC1 any other script of the installed release may not (health.mjs run by hand, a worker)" 'grep -qF "is not desk'"'"'s pass or supervisor" <<< "$out"'
 refusal "$H/releases/r1/bin/wsl-tools.mjs" "$T/worktrees/DS-1520/desk/bin/pass.mjs"
@@ -77,5 +79,5 @@ check "DS-1520 AC1 the allowed start runs the program" 'grep -qF "\"ran\":[\"/wi
 check "DS-1520 AC3 and logs it" \
   'node -e "const l = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\").trim()); process.exit(l.program === \"/win/Docker Desktop.exe\" && l.args.join() === \"-Autostart\" && l.caller === \"probe\" && l.reason === \"docker did not answer\" && l.started === true && l.script === process.argv[2] && l.pid > 0 && l.at ? 0 : 1)" "$H/windows-launches.jsonl" "$H/releases/r1/bin/pass.mjs"'
 
-echo "PASS=$PASS FAIL=$FAIL"
+echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

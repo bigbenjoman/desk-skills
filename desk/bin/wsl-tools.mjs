@@ -59,7 +59,8 @@ export function windowsPath(name, { env = process.env, has = onPath, exists = ex
 // or supervisor, run from the installed release, may start one: this module's own file must be in
 // <DESK_HOME>/releases/<name>/bin, that release must be the one <DESK_HOME>/current names, and the
 // process's script (process.argv[1]) must be pass.mjs or supervisor.mjs beside it. A test, a worker
-// session or a worktree's code runs desk from somewhere else, so it is refused whatever its environment.
+// session or a worktree's code runs desk from somewhere else, so it is refused whatever its environment;
+// a worker session (DESK_AUTOPILOT_WORKER=1, spawn-worker.sh) is refused even running the installed pass.
 // Every launch and every refusal is a line in <DESK_HOME>/windows-launches.jsonl (launchLog), naming
 // the program, the caller and the reason, so a launch can always be traced to who made it.
 const SELF = fileURLToPath(import.meta.url);
@@ -73,7 +74,9 @@ const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 export const launchLog = (home = deskHomeDir()) => join(home, 'windows-launches.jsonl');
 // Why this process may not start a Windows program, or null when it may. `self` (this module's file)
 // and `script` stand in for the real ones in tests.
-export function launchRefusal({ home = deskHomeDir(), self = SELF, script = process.argv[1] } = {}) {
+export function launchRefusal({ home = deskHomeDir(), self = SELF, script = process.argv[1], env = process.env } = {}) {
+  // spawn-worker.sh marks every worker session: one running the installed pass is still a worker.
+  if (env.DESK_AUTOPILOT_WORKER === '1') return 'this process runs in an autopilot worker session (DESK_AUTOPILOT_WORKER=1): only desk\'s own pass or supervisor starts Windows programs';
   const bin = dirname(real(self) ?? self);
   const homeReal = real(home);
   const release = dirname(bin);
