@@ -165,6 +165,7 @@
 // held tickets wait behind it. Exits 0, or 11
 // (show the person) on anything it refuses.
 import {
+  VIA_NEEDS_YOU,
   acceptNeed,
   acceptOnly,
   evidenceIn,
@@ -689,9 +690,10 @@ function prEvidence(r, t, reads, gaps) {
   return Object.fromEntries(Object.entries(evidenceIn(body, gaps)).map(([ac, lines]) => [ac, lines.map(one)]));
 }
 // `by` 'decider': a review's own recommendation the decider took for the person (record answer --by decider).
+// Its first line ends VIA_NEEDS_YOU either way, which marks the comment as one desk wrote (undraft.mjs redraftAsk).
 export const prComment = (text, by = null) => `${by === 'decider'
-  ? 'Desk\'s take on this PR\'s review gaps, not the person\'s call: the review\'s own recommendation, taken by the decider under config §3 autopilot-judgement and recorded through desk-needs-you'
-  : 'The person\'s call on this PR\'s review gaps, recorded through desk-needs-you'}:\n\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nA worker on this branch carries it out.`;
+  ? `Desk's take on this PR's review gaps, not the person's call: the review's own recommendation, taken by the decider under config §3 autopilot-judgement and ${VIA_NEEDS_YOU}`
+  : `The person's call on this PR's review gaps, ${VIA_NEEDS_YOU}`}:\n\n${text.split('\n').map((l) => `> ${l}`).join('\n')}\n\nA worker on this branch carries it out.`;
 // Every open PR takes an instruction for a worker on it, whatever else the item offers.
 const SEND_BACK = ['resume', null, 'resume "<instruction>" keeps it for the next worker and sends the ticket back to a worker on the PR'];
 // Why a PR in this state takes no instruction, or null for an open one.
@@ -2929,7 +2931,7 @@ function personHoldItems(batches, now = Date.now()) {
     const p = r.q.person_use;
     const h = Math.round(((now - Date.parse(p.since)) / 3_600_000) * 10) / 10;
     return { r, dir: standingDir(r), t: { key: PERSON_HOLD }, item: { kind: PERSON_HOLD, repoLevel: true,
-      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${p.floor ?? 1} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
+      need: `"you're using this computer" held ${r.repo ?? slug}'s local cap at ${Math.max(p.floor ?? 1, Number.isInteger(p.fit) ? p.fit : 0)} for ${h} h, past person-use-max-h ${p.max_h ?? 2}, so desk has put the cap back: ${one(p.why ?? 'the mode stayed on')}. Where memory and CPU decide and this computer is this busy with nobody at it, raise its baseline (desk-env machine set person-baseline-gb=<GB> person-baseline-cpu=<cores>), or turn the mode off (desk-env machine set person-use=off)`,
       putOffNeed: `"you're using this computer" on since ${episodeOf(slug, live.filter((b) => b.slug === slug)) ?? p.since}, past person-use-max-h`,
       note: 'The floor comes back once the mode has gone off and on again.',
       actions: [['done', 'once the baseline is raised or the mode is off, the next pass reads it again and drops this item; done records nothing'], ['not-now']],

@@ -78,6 +78,7 @@ export const GRANT_WORDS = {
   'read-transcripts': 'read meeting transcripts',
   'read-calendar': 'read your calendar',
   'read-slack-own': 'read your Slack messages',
+  'ask-peer-sessions': 'ask your other live Claude sessions what they did for you',
   'sentry-read': 'read Sentry issues',
   'investigator-run': 'start a Sentry investigator',
   'jira-close-own-merged': 'close tickets whose PR merged',

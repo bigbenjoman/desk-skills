@@ -20,7 +20,8 @@ data", and a check-out makes no release claim for that PR.
 Issues are listed too: those you opened, closed or commented on in the window, in every repo read,
 grouped by scope, then repo, then label (or, with none, the title's `prefix:`, else a `#NNNN` or a
 title word shared with another such issue, else `other`). On a repo whose §4 Tracker is `none` they
-are its tickets. Every search pages through up to the API's 1000 results, and a list cut short there
+are its tickets, and for each such repo the issues you opened in the window are counted ("Raised in
+the window: N GitHub issues (M already closed)", with the search it ran). Every search pages through up to the API's 1000 results, and a list cut short there
 says so.
 
 A gh call GitHub rate-limits (HTTP 403 or 429 naming its primary or secondary limit) waits, as
@@ -601,6 +602,25 @@ def main():
         themed.update({(repo, n): th for n, th in themes([r[2] for r in issues if r[1] == repo]).items()})
     issues = [(sc, repo, themed[(repo, n)], n, line) for sc, repo, _, n, line in issues]
 
+    # Tickets raised, for a repo whose §4 Tracker is none: its GitHub issues are its tickets, so they are
+    # counted as the Jira collector counts a project's (the figure a post gives, never an estimate).
+    def raised_issues(cfg):
+        if scope(cfg.gh_repo) is None:
+            return None
+        iso = "%Y-%m-%dT%H:%M:%S+00:00"
+        query = f"is:issue repo:{cfg.gh_repo} author:{login} created:{since:{iso}}..{until:{iso}}"
+        found_items, found, capped = search_all(query, required=False)
+        if found_items is None:
+            return f"- {cfg.gh_repo}: not counted ({capped}); query: {query}"
+        rows_ = [it for it in found_items if "pull_request" not in it and within(it.get("created_at"))]
+        closed = sum(1 for it in rows_ if it.get("state") == "closed")
+        return (f"- {cfg.gh_repo}: Raised in the window: {len(rows_)} GitHub issues ({closed} already closed)"
+                f"{cap_note(len(found_items), found, capped)}; query: {query}")
+
+    trackerless = sorted((r for r in repos if r.scope in ("this", "side") and r.config_path and r.tracker == "none" and r.gh_repo),
+                         key=lambda r: (desk_repos.SCOPE_ORDER[r.scope], r.gh_repo.lower()))
+    raised = [line for line in map(raised_issues, trackerless) if line]
+
     with ThreadPoolExecutor(max_workers=8) as pool:
         merged = sorted((r for r in pool.map(describe_merged, sorted(names, key=str.lower)) if r), key=lambda r: desk_repos.SCOPE_ORDER[r[0]])
 
@@ -631,6 +651,9 @@ def main():
     print(f"skipped, not read ({reviews_skipped})" if reviews_skipped else "\n".join(reviews) if reviews else "none")
     print("\n## Merged PRs in the window, by author (yours / everyone's)")
     print("\n".join(line for _, line in merged) if merged else "none")
+    if raised:
+        print("\n## Tickets raised in the window, as GitHub issues (§4 Tracker none)")
+        print("\n".join(raised))
     if caps:
         print("\n## Searches cut short")
         print("\n".join(f"- {c}" for c in caps))

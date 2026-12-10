@@ -152,3 +152,30 @@ nothing changes, at most 270), and `desk-q delta <repo>` prints only what change
 desk-q reads the same row: a repo at `session` is shown as run by its session, with a red band naming
 that session once its loop stops with work left, and desk-q offers `supervisor on` only on a computer
 where a supervisor can run (launchd, or a systemd user manager that answers).
+
+## Promised flows
+
+Tests prove a code path works, not that it runs on a live computer. The flow registry,
+`FLOWS` in `desk/bin/promises.mjs`, lists each flow these pages and the skills promise happens on
+its own: the supervisor's tick and pass, the merge driver keeping running, rerunning red runs and
+merging on green, the code record in supervisor.json and a tick moving an old-code driver onto the
+new code, notifications, the check-in digest, the release check, auto-release and an install
+reloading the supervisor agents, the release watch and its rollback on a trip, the maintenance
+window, graduation, the update notice, the handoff file, a fresh worker after a worker's handoff, a
+lost `/loop` re-armed, a killed worker resumed, findings filing, the desk-q audit, the ledger compare
+and its restore of queue.json, the base sync and the baseline checks, an epic's close-out, a finished
+batch's archive, the requeue after a worker's workflow run, check builds, live reads, image uploads
+and their retry, capture tries, undrafting, the merge driver holding a PR for review feedback, the
+WSL reclaim and desk-skills' scheduled workflows and main's record job.
+Each row names the line that promises it, the evidence it leaves
+(a file, a log line or a workflow run) and how often that evidence must
+appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
+upload once a worker captured screenshots) also names that call, and is owed only once it has
+happened. `desk-env promises` prints, for this
+computer and repo, each flow's last evidence and whether it is inside its window: `working`,
+`BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
+repo whose batches a session runs, a pass while the batch is idle, an upload nothing called for). A broken flow with an open ticket names it; `desk-env promises
+--findings` adds a finding for each of the others. A new promise in these pages needs its row,
+unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
+the answer to an epic's plan has none, since that answer is saved like any other in the batch's
+briefings, so it has no row.
