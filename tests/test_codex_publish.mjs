@@ -2,7 +2,7 @@
 // layer: L2
 // covers: desk/bin/codex-publish.mjs desk/bin/pass/tracker-steps.mjs
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SANDBOX_WRITE } from '../desk/bin/codex-exec.mjs';
 import {
@@ -98,9 +98,16 @@ mkdirSync(other);
   const told = (rec) => ticketShown(wt, 'DS-9', rec);
   t('the ticket\'s title and criteria go as they are with no key in them', j(told({ title: 'feat: DS-9 a', criteria: ['AC1: a', 'AC2: b'] })), j({ title: 'feat: DS-9 a', criteria: ['AC1: a', 'AC2: b'] }));
   t('a title holding a key, or an env file\'s value, is replaced', [told({ title: `feat: DS-9 ${key}` }).title, told({ title: 'feat: DS-9 hunter2-hunter2' }).title].join(' | '), 'feat: DS-9 Codex build | feat: DS-9 Codex build');
-  t('a criterion holding one is withheld on its own', j(told({ title: 'x', criteria: ['AC1: a', `AC2: ${key}`] }).criteria), j(['AC1: a', '(a criterion withheld: it holds what looks like a key)']));
+  t('a title is read for a key before it is cut to length', told({ title: `feat: DS-9 ${'a '.repeat(85)}${key}` }).title, 'feat: DS-9 Codex build');
+  t('a long title with none is cut to 200', told({ title: `feat: DS-9 ${'a'.repeat(300)}` }).title.length, 200);
+  const gone = j(["(withheld: the ticket's criteria hold what looks like a key)"]);
+  t('criteria holding one are all withheld', j(told({ title: 'x', criteria: ['AC1: a', `AC2: ${key}`] }).criteria), gone);
   const pem = [`-----BEGIN ${'PRIVATE'} KEY-----`, ...Array.from({ length: 4 }, () => 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'), `-----END ${'PRIVATE'} KEY-----`];
-  t('a private key over several criteria lines withholds them all', j(told({ title: 'x', criteria: criteriaFrom(`h2. Acceptance criteria\n# AC1: a\n${pem.join('\n')}\n`) }).criteria), j(["(withheld: the ticket's criteria hold what looks like a key)"]));
+  t('a private key over several criteria lines withholds them all', j(told({ title: 'x', criteria: criteriaFrom(`h2. Acceptance criteria\n# AC1: a\n${pem.join('\n')}\n`) }).criteria), gone);
+  const env = readFileSync(join(wt, '.env'), 'utf8');
+  writeFileSync(join(wt, '.env'), `${env}OTHER_PRIVATE_KEY="${pem.join('\n').replaceAll('MIIEvQ', 'MIIEvA')}"\n`);
+  t('... and still does where an env file holds another one under the same header line', j(told({ title: 'x', criteria: pem }).criteria), gone);
+  writeFileSync(join(wt, '.env'), env);
   t('a record with no criteria has none', j(told({ title: 'x' }).criteria), '[]');
   t('... and a path holding an env file\'s value', deniedShown(wt, [{ path: '.claude/hunter2-hunter2', why: 'x' }])[0].path.includes('hunter2'), false);
 }

@@ -225,14 +225,14 @@ function keysWithheld(wt, texts, as, { envFiles = [] } = {}) {
   return texts.map((x) => (keyKinds(x, values).length ? as : x));
 }
 
-// What a patch record holds of its ticket's text, as the commit and the PR may show it: its title and its
-// criteria, each withheld where it holds what looks like a key. The criteria are read joined too: a key
-// over several lines (a private key) shows in none of them alone.
+// What a patch record holds of its ticket's text, as the commit and the PR may show it: its title, and its
+// criteria, each withheld whole where it holds what looks like a key. The criteria are read as one text,
+// as written: a key over several lines (a private key) shows in none of them alone.
 export function ticketShown(wt, key, rec, opts) {
-  const [title] = keysWithheld(wt, [rec.title || `feat: ${key} Codex build`], `feat: ${key} Codex build`, opts);
-  const each = keysWithheld(wt, rec.criteria ?? [], '(a criterion withheld: it holds what looks like a key)', opts);
-  const [joined] = keysWithheld(wt, [each.join('\n')], null, opts);
-  return { title, criteria: joined === null ? ["(withheld: the ticket's criteria hold what looks like a key)"] : each };
+  const plain = `feat: ${key} Codex build`;
+  const criteria = rec.criteria ?? [];
+  const [title, asked] = keysWithheld(wt, [rec.title || plain, criteria.join('\n')], null, opts);
+  return { title: (title ?? plain).slice(0, 200), criteria: asked === null ? ["(withheld: the ticket's criteria hold what looks like a key)"] : criteria };
 }
 
 // checkPatch's denied paths as a park or a report may show them: a path, or a reason (a link's target),
@@ -256,7 +256,7 @@ export function titleFrom(key, text) {
   const field = (name) => new RegExp(`^${name}\\s*:\\s*(.+)$`, 'mi').exec(s)?.[1]?.trim() ?? null;
   const summary = field('summary') ?? /^#\s+(.+)$/m.exec(s)?.[1]?.replace(new RegExp(`^${key}\\b[\\s:—-]*`), '').trim() ?? '';
   const type = /bug/i.test(field('type') ?? '') ? 'fix' : 'feat';
-  return `${type}: ${key} ${summary || 'Codex build'}`.trim().slice(0, 200);
+  return `${type}: ${key} ${summary || 'Codex build'}`.trim();
 }
 
 // The commit message: the PR's title, and the subscription that coded it. SUPERVISOR_MARK in it tells a

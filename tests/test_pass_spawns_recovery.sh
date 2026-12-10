@@ -841,7 +841,7 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
   local cq="codex patch: $k's changes are left uncommitted in $T/wt/$k; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps"
   q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
   jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" --arg start "$(git -C "$T/wt/$k" rev-parse HEAD)" \
-    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start, criteria: ["AC1: makes c", "AC2: uses gh\("p_" + "A1" * 18)"]}}' > "$T/state-rc/parks/$k.json"; }
+    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start, criteria: ["AC1: makes c"]}}' > "$T/state-rc/parks/$k.json"; }
 # Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`.
 cat > "$T/stub/codex" <<EOF
 #!/bin/sh
@@ -858,8 +858,8 @@ codex_park C-4 src/c.txt
 codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
 # C-15 puts a name like a key under a denied folder, beside a plain .env.
 codex_park C-15 src/c.txt .env; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1%.0s' $(seq 18))"
-# C-16's ticket summary holds what looks like a key.
-codex_park C-16 src/c.txt; jq '.codex_patch.title = "feat: C-16 use gh\("p_" + "A1" * 18)"' "$T/state-rc/parks/C-16.json" > "$T/rc-c16" && mv "$T/rc-c16" "$T/state-rc/parks/C-16.json"
+# C-16's ticket summary and criteria hold what looks like a key.
+codex_park C-16 src/c.txt; jq '("gh\("p_" + "A1" * 18)") as $k | .codex_patch.title = "feat: C-16 use \($k)" | .codex_patch.criteria += ["AC2: uses \($k)"]' "$T/state-rc/parks/C-16.json" > "$T/rc-c16" && mv "$T/rc-c16" "$T/state-rc/parks/C-16.json"
 codex_park C-6 src/c.txt
 codex_park C-7 src/c.txt
 # C-8: a pass committed its patch and was cut off in its checks, which committed on top and left a file:
@@ -913,8 +913,8 @@ check "DS-1304 AC1 its draft PR is opened and the ticket recorded done on it, it
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/C-1 --title feat: C-1 make c --body-file " "$T/rc-gh.log" && [ "$(field C-1 state)" = "\"done\"" ] && [ "$(field C-1 result.pr)" = 92 ] && [ "$(field C-1 tracker_by)" = "\"codex\"" ] && [ "$(field C-1 codex_built.n)" = 4 ]'
 check "DS-1304 AC4 its commit and PR body name the subscription by number and plan" \
   'git -C "$T/wt/C-1" log -1 --format=%B | grep -qF "Coded by Codex subscription #4 (plan: pro)" && head -1 "$T/state-rc/pr-bodies/C-1.md" | grep -qF "C-1, coded by Codex subscription #4 (plan: pro)"'
-check "DS-1304 its PR body lists the ticket's criteria, one holding what looks like a key withheld" \
-  'grep -qxF -- "- AC1: makes c" "$T/state-rc/pr-bodies/C-1.md" && grep -qxF -- "- (a criterion withheld: it holds what looks like a key)" "$T/state-rc/pr-bodies/C-1.md" && ! grep -qF A1A1A1 "$T/state-rc/pr-bodies/C-1.md"'
+check "DS-1304 its PR body lists the ticket's criteria, all withheld where they hold what looks like a key" \
+  'grep -qxF -- "- AC1: makes c" "$T/state-rc/pr-bodies/C-1.md" && grep -qxF -- "- (withheld: the ticket'"'"'s criteria hold what looks like a key)" "$T/state-rc/pr-bodies/C-16.md" && ! grep -qF A1A1A1 "$T/state-rc/pr-bodies/C-16.md"'
 check "DS-1304 a ticket summary holding what looks like a key reaches neither the commit nor the PR's title" \
   '[ "$(git -C "$T/wt/C-16" log -1 --format=%s)" = "feat: C-16 Codex build" ] && grep -qE "^pr create .*--head fix/C-16 --title feat: C-16 Codex build --body-file " "$T/rc-gh.log" && ! grep -qF A1A1A1 "$T/rc-gh.log"'
 check "DS-1304 AC2 a patch writing .env commits and pushes nothing, and parks naming the path" \
