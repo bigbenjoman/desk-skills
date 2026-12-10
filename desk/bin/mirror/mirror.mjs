@@ -64,6 +64,7 @@ import * as E from '../desk-env.mjs';
 import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
 import { belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget, reserveShare } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
+import { benchSettingError } from '../machine.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
 import { install } from './service.mjs';
@@ -183,8 +184,8 @@ function noteRate(ctx, a, resource) {
   const identity = ctx.as?.app ? ctx.as.identity : ctx.identity;
   if (got) store(ctx, () => { for (const l of recordBudget(identity, { answers: [got], root: ctx.root, now: ctx.clock() })) ctx.log(l); });
   // A refused answer reads 0 left (readingOf) even where its headers name points left: GitHub refuses a
-  // query costing more than the bucket has (DS-1487 saw 32 left against a 44-point snapshot), and the
-  // bucket must wait for its reset rather than be asked again every cycle.
+  // query costing more than the bucket has, and the bucket must wait for its reset rather than be asked
+  // again every cycle.
   const rate = got?.refused === 'primary' ? got.reading : a.rate;
   if (!rate) return;
   ctx.buckets[bucketKey(ctx, rate.resource || resource)] = { limit: rate.limit, remaining: rate.remaining, reset: rate.reset, at: new Date(ctx.now).toISOString() };
@@ -277,6 +278,14 @@ function moreThreads(owner, name, number, cursor, ctx) {
 //   -> { prs, calls, cost, page, reused } | { error, calls, cost, page, slow, unanswered }: `slow` when
 //      GitHub failed it with a 5xx or a timeout at MIN_PAGE; `unanswered` when GitHub did not fail it:
 //      the graphql bucket stopped it, or no HTTP answer came back
+// The size to ask a failed read again at: half of `page`, down to MIN_PAGE, where GitHub failed `a` with a
+// 5xx or a timeout and `page` is above MIN_PAGE, logged with `what` naming the read; else null.
+function halved(a, page, ctx, what) {
+  if (!tooHeavy(a) || page <= MIN_PAGE) return null;
+  const half = Math.max(MIN_PAGE, Math.floor(page / 2));
+  ctx.log(`${what} was answered ${failure(a)}, so it is asked again at ${half}`);
+  return half;
+}
 export function snapshot(owner, name, ctx, page = PAGE, stored = null) {
   const nodes = [];
   let calls = 0, cost = 0;
@@ -288,12 +297,8 @@ export function snapshot(owner, name, ctx, page = PAGE, stored = null) {
     noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequests;
     const ok = a.status === 200 && !a.json?.errors?.length && conn;
-    if (!ok && tooHeavy(a) && page > MIN_PAGE) {
-      const half = Math.max(MIN_PAGE, Math.floor(page / 2));
-      ctx.log(`${owner}/${name}: the snapshot at ${page} PRs a page was answered ${failure(a)}, so it is asked again at ${half}`);
-      page = half;
-      continue;
-    }
+    const half = ok ? null : halved(a, page, ctx, `${owner}/${name}: the snapshot at ${page} PRs a page`);
+    if (half) { page = half; continue; }
     if (!ok) return { error: failure(a), calls, cost, page, slow: tooHeavy(a), unanswered: a.status == null };
     cost += a.json.data.rateLimit?.cost ?? 0;
     nodes.push(...(conn.nodes ?? []));
@@ -327,12 +332,8 @@ function readChanged(owner, name, numbers, ctx, page) {
     noteRate(ctx, a, 'graphql');
     const repo = a.json?.data?.repository;
     const ok = a.status === 200 && repo && chunk.every((n) => repo[`pr${n}`]);
-    if (!ok && tooHeavy(a) && page > MIN_PAGE) {
-      const half = Math.max(MIN_PAGE, Math.floor(page / 2));
-      ctx.log(`${owner}/${name}: the changed PRs at ${page} a query were answered ${failure(a)}, so they are asked again at ${half}`);
-      page = half;
-      continue;
-    }
+    const half = ok ? null : halved(a, page, ctx, `${owner}/${name}: the changed PRs at ${page} a query`);
+    if (half) { page = half; continue; }
     if (!ok) return { error: a.status === 200 && repo ? `PRs ${chunk.filter((n) => !repo[`pr${n}`]).join(', ')} were not read: ${failure(a)}` : failure(a), calls, cost, page, slow: tooHeavy(a), unanswered: a.status == null };
     cost += a.json.data.rateLimit?.cost ?? 0;
     nodes.push(...chunk.map((n) => repo[`pr${n}`]));
@@ -448,10 +449,10 @@ export function repoBudget(ctx) {
   const limit = ctx.buckets?.[bucketKey(ctx, 'graphql')]?.limit;
   return Math.floor((Number.isFinite(limit) && limit > 0 ? limit : DEFAULT_GRAPHQL_LIMIT) * REPO_POINTS_SHARE);
 }
-// The machine profile's REPO_POINTS_KEY row as a number of points, or null where it is unset or not one.
+// The machine profile's REPO_POINTS_KEY row as a number of points, or null where it is unset or is not
+// one by the rule `desk-env machine set` checks it with (machine.mjs benchSettingError).
 export function repoPointsRow(value = E.machineValue(REPO_POINTS_KEY)) {
-  const n = Number(String(value ?? '').trim());
-  return value != null && Number.isInteger(n) && n >= 1 ? n : null;
+  return value == null || benchSettingError(REPO_POINTS_KEY, value) ? null : Number(String(value).trim());
 }
 
 function cycleRepo({ slug, ghRepo }, ctx) {

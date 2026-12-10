@@ -1212,7 +1212,7 @@ const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => 
   const { benchSettingError } = await import('../desk/bin/machine.mjs');
   t('DS-1487 AC4 the budget\'s default is a quarter of the hourly limit of the bucket the repo reads from',
     [M.repoBudget({ buckets: { graphql: { limit: 5000 } } }), M.repoBudget({ as: { app: true, owner: 'acme' }, buckets: { 'graphql@acme': { limit: 5400 } } }), M.repoBudget({ buckets: {} })], [1250, 1350, 1250]);
-  t('DS-1487 AC4 the machine profile row sets it', [M.repoBudget({ buckets: { graphql: { limit: 5400 } }, repoPoints: 600 }), M.repoPointsRow('600'), M.repoPointsRow(null), M.repoPointsRow('0'), M.repoPointsRow('lots')], [600, 600, null, null, null]);
+  t('DS-1487 AC4 the machine profile row sets it', [M.repoBudget({ buckets: { graphql: { limit: 5400 } }, repoPoints: 600 }), M.repoPointsRow('600'), M.repoPointsRow(null), M.repoPointsRow('0'), M.repoPointsRow('lots'), M.repoPointsRow('1e3')], [600, 600, null, null, null, null]);
   t('DS-1487 AC4 desk-env machine set takes a whole number of points and refuses anything else',
     [benchSettingError(M.REPO_POINTS_KEY, '1350'), /want a whole number of GraphQL points an hour/.test(benchSettingError(M.REPO_POINTS_KEY, '0') ?? '')], [null, true]);
 }
