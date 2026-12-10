@@ -219,6 +219,7 @@ import {
   pruneTrees,
 } from './check-build.mjs';
 import {
+  CLAIM_ROW,
   claimHours,
   claimLive,
   claimQuestion,
@@ -422,6 +423,7 @@ import {
   ticketShots,
 } from './evidence.mjs';
 import {
+  failingSuites,
   fixClass,
   releasedHold,
 } from './failure-class.mjs';
@@ -672,6 +674,8 @@ import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
+  heldPast,
+  holdingOf,
   keptBySession,
   outAt,
   pushClaim,
@@ -682,6 +686,8 @@ import {
 } from './new-holds.mjs';
 import {
   NOT_NOW,
+  claimsIn,
+  clearClaim,
   clearPutOff,
   expiredUnsurfaced,
   lookup,
@@ -4610,6 +4616,20 @@ for (const t of CLAIMS.hours > 0 ? Object.values(queue().tickets) : []) {
   report.clears.push(`${t.key}: ${idle}, and its worktree is clean: back to the workers, branch ${t.branch ?? 'none recorded'} kept`);
   claimPush.push({ key: `claim:${E.repoSlug()}:${t.key}:${c.at}`, text: `desk ${E.repoSlug()}: ${t.key} went back to the workers, since session ${c.session}, which claimed it, has been idle past ${CLAIMS.hours}h` });
 }
+// A check after merge claimed (needs-you.mjs claim) while the batch's archive waits on it (holdingOf) goes
+// back to the person once the claim has held that wait past the same hours, however active its session
+// is: a session that runs every few minutes would otherwise hold it for good. needs-you lists it again.
+for (const c of CLAIMS.hours > 0 ? claimsIn(REGISTER) : []) {
+  const holding = holdingOf(queue(), c.item);
+  if (!heldPast(c, holding, CLAIMS.hours)) continue;
+  const who = c.session ? `session ${c.session}'s` : `${c.person}'s`;
+  const why = `has held ${holding.flow} past ${CLAIMS.hours}h (§3b ${CLAIM_ROW})`;
+  if (!DRY) {
+    try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim ${why}, but it could not be released (${e.message}); the next pass tries again`); continue; }
+  }
+  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it ${why}, so needs-you lists the check for you again`);
+  if (!DRY) claimPush.push({ key: `claim:${E.repoSlug()}:${c.item}:${c.at}`, text: `desk ${E.repoSlug()}: ${c.item} is yours again: ${who} claim ${why}` });
+}
 
 // ---- maintenance window ------------------------------------------------------
 // The weekly window (maintenance.mjs), one per computer, holds every spawn, resumes included, while it
@@ -6567,7 +6587,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
       sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
-        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) }))),
+        slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }), promoted: mergedPromotion }))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
       fetch: () => { fetchBase({ tolerant: true }); },
@@ -6648,6 +6668,18 @@ function promotionRed(qx, v) {
   return failing.length ? failing : null;
 }
 
+// The newest PR from the base into the default branch that has merged, for a base worktree holding
+// commits origin's base does not (base-sync.mjs promotedWork): { pr, mergedAt, head }, null with none, or
+// { error } where GitHub could not be read. Asked of GitHub only then, never on a sync that needs nothing.
+function mergedPromotion() {
+  const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'merged', '--limit', '50', '--json', 'number,mergedAt,headRefOid']);
+  if (!r.ok) return { error: String(r.out).split('\n').map((l) => l.trim()).find(Boolean) ?? 'gh pr list failed' };
+  let list;
+  try { list = JSON.parse(r.out); } catch { return { error: 'gh pr list printed no JSON' }; }
+  const newest = (Array.isArray(list) ? list : []).filter((p) => p?.number != null && Number.isFinite(Date.parse(p.mergedAt ?? '')))
+    .sort((x, y) => Date.parse(y.mergedAt) - Date.parse(x.mergedAt))[0];
+  return newest ? { pr: newest.number, mergedAt: newest.mergedAt, head: newest.headRefOid ?? null } : null;
+}
 // A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
 // or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
 // promotionOpens before it (sh answers the second read from the first, unless a push came between).
@@ -8598,11 +8630,13 @@ function withHistory(s, was) {
 // grounded in them (fix-tries.mjs withFailLines). Every failed job also keeps each path its failed log
 // names (`log_paths`) and those on its error lines (`log_fail_paths`), for the rerun a failure naming none
 // of the PR's files gets: the error lines are only the first few, and a runner's headings can fill them.
+// And the suites its log names failing with their FAIL lines (`log_suites`, `log_fail_lines`,
+// failure-class.mjs failingSuites), which a Fable try's diagnosis must name one of.
 function withErrors(s, was) {
   if (s.state !== 'OPEN') return s;
   const logReads = (c, old, needErrors) => {
-    const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths);
-    if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, ...(needErrors ? { log_errors: old.log_errors } : {}) };
+    const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths) && Array.isArray(old?.log_suites);
+    if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, log_suites: old.log_suites, log_fail_lines: old.log_fail_lines ?? [], ...(needErrors ? { log_errors: old.log_errors } : {}) };
     if (!c.runId) return {};
     // A job's failed-steps log gh failed is not asked for again (BASE_DISK); kept apart from the job's
     // whole log (base-reads.mjs jobTests), a different read.
@@ -8610,7 +8644,9 @@ function withErrors(s, was) {
       const r = shOut('gh', ['run', 'view', String(c.runId), '--repo', GH_REPO, '--job', String(c.jobId), '--log-failed'], { maxBuffer: 64 * 1024 * 1024 });
       return r.ok ? r.out : unreadFailure(r.code, r.out) ? undefined : null;
     });
-    return log != null ? { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) } : {};
+    if (log == null) return {};
+    const fails = failingSuites(log);
+    return { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), log_suites: fails.suites, log_fail_lines: fails.lines, ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) };
   };
   const checks = s.checks.map((c) => {
     if (!c.jobId || !FAILED.has(c.conclusion)) return c;

@@ -5017,8 +5017,8 @@ const capText = (r, short = false) => { const c = capNow(r); return c ? `cap ${c
 // holds no cap.
 const personMode = (r) => (personUseRows((k) => machineValue(k)).on ? (r.batches ?? [r]).map((b) => b.q?.person_use).find((x) => modeHolds(x).floor) ?? null : null);
 // "7", or "2 (set 7; memory: vmmem 17.0G over 15G)" while capNow lowers it: both caps lead, so a
-// narrow screen shortens the reason.
-const capSegs = (r) => { const c = capNow(r); return c ? [[String(c.n), WARN], [` (set ${r.cap}; ${c.why})`, GREY]] : [[String(r.cap), BOLD]]; };
+// narrow screen shortens the reason, and its closing bracket stays.
+const capSegs = (r) => { const c = capNow(r); return c ? [[String(c.n), WARN], [` (set ${r.cap}; `, GREY], [c.why, GREY], [')', GREY]] : [[String(r.cap), BOLD]]; };
 
 // A repo screen's second header line: who runs the batch (or that passes stopped, or the supervisor is
 // off), the last pass, the workers against the batch's count and cap, and the batch, which a repo of
@@ -6898,7 +6898,9 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
       const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
       const wrote = Date.parse(b.passLine?.at ?? '') + (Number(b.passLine?.duration_ms) || 0);
-      const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
+      // A worker that said it finished without the DONE the pass harvests on (a final "9/9 done") stays
+      // running for the pass, and counted, while the screens show it finishing.
+      const raced = (x) => x.k === 'finishing' && (x.st?.done === true || (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from);
       // A cloud session queue.mjs stopCloud abandoned (`cloud.abandoned_at`, the stop's own time) held no
       // local worker, whatever runsInCloud reads of it once abandoned.
       const stoppedSince = (x) => x.t.state === 'parked' && x.t.park?.kind === 'stopped' && !runsInCloud(x.t)

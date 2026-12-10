@@ -627,5 +627,39 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   t('DS-1492 AC4 a page opener that cannot run is logged as a serious desk finding', `${tools?.what} | ${tools?.label}`, "desk-q audit found acme__shop's tools invariant broken | serious");
 }
 
+// ---- DS-1549: a branch queue whose pass ran under cap 2 with 1 running, shown with cap 0 and no
+// worker running: its one worker said "9/9 done" without the DONE the pass harvests on, and a memory
+// hold on every spawn lowers the cap shown to the workers running, with a reason too long for the line
+{
+  const N = world({ tickets: {}, line: { held_by: {}, cap: CAP, running: 0 }, agents: [{ sessionId: 'sid-9', pid: 4249 }] });
+  const nq = join(N.env.DESK_HOME, 'repos', 'acme__shop', 'batches', 'feat', 'queue.json');
+  mkdirSync(dirname(nq), { recursive: true });
+  const harm = 'memory harm: vmmem 17.0G over 15G, swap 3.1G over 2G, and the host reported 1.2 GiB free against a 4 GiB spawn gate for 3 passes running';
+  writeFileSync(nq, JSON.stringify({ version: 1, batch: 'feat', base: 'feat/x', concurrency: 2, pass: { hold: { cause: 'harm', detail: harm } },
+    tickets: { 'FA-1': { key: 'FA-1', state: 'running', stage: '9/9', session_id: 'sid-9' } } }));
+  const ns = join(N.state, 'batches', 'feat');
+  mkdirSync(join(ns, 'logs'), { recursive: true });
+  mkdirSync(join(ns, 'orchestrators'), { recursive: true });
+  writeFileSync(join(ns, 'orchestrators', 'q.json'), JSON.stringify({ queue: nq, batch: 'feat', pid: 1, at: minsAgo(1) }));
+  const log = join(ns, 'logs', 'FA-1.log');
+  writeFileSync(log, `${JSON.stringify({ type: 'desk_spawn', session: 'sid-9', stage: '8', at: minsAgo(20) })}\n${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_STAGE: 9/9 done' }] } })}\n`);
+  utimesSync(log, new Date(Date.now() - 5 * 60_000), new Date(Date.now() - 5 * 60_000));
+  writeFileSync(join(ns, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(1), repo: 'acme__shop', batch: 'feat', held_by: {},
+    cap: { config: 3, effective: 2, why: 'machine cap', running: 1, started: 0 }, running: 1, duration_ms: 5000 })}\n`);
+  const view = N.run('acme__shop:feat', '--plain').out;
+  t('DS-1549 AC4 the view shows cap 0, lowered by the hold, and the worker finishing', `${/· cap 0 \(set 3; memory: vmmem/.test(view)} ${/FA-1\s+◑ finishing/.test(view)}`, 'true true');
+  t('DS-1549 AC4 and no worker running', JSON.parse(N.run('--json', 'repo', 'acme__shop:feat').out).repo?.workers?.running, 0);
+  t('DS-1549 AC3 the pass\'s own audit of that queue is clean', ((r) => `${r.code} ${r.out.trim()}`)(N.run('audit', 'acme__shop:feat', '--own-batch')), '0 desk-q audit: shop:feat clean');
+  // AC1: the reason cut at the audit's width still closes, so the lowered cap reads with its why.
+  const line = auditViews({ capLines: [{ view: 'queue', line: 'workers 0 of 2 · cap 0 (set 3; memory: vmmem 17…)' }], passCap: { config: 3, effective: 2, why: 'machine cap' }, configCap: 3 });
+  t('DS-1549 AC1 a cut reason that keeps its bracket is no cap break', line.length, 0);
+  // AC2: the same worker gone from the registry, its log stale, is one the pass should have harvested.
+  writeFileSync(log, `${JSON.stringify({ type: 'desk_spawn', session: 'sid-9', stage: '8', at: minsAgo(20) })}\n`);
+  utimesSync(log, new Date(Date.now() - 10 * 60_000), new Date(Date.now() - 10 * 60_000));
+  writeFileSync(join(N.T, 'bin', 'agents.json'), '[]');
+  t('DS-1549 AC2 a worker gone with no word of finishing still breaks pass-running', N.run('audit', 'acme__shop:feat', '--own-batch').out.trim(),
+    'pass-running: shop · feat (feat/x) shows 0 local workers running, but its last pass counted 1 running');
+}
+
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);
