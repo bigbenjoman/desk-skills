@@ -1120,16 +1120,19 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
   // check failing now is one the hold names: beside one that is not, a red check is the PR's own, and the
   // draft is the person's as before rather than hidden until the base is repaired.
   const b = t.base_red;
-  if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && failingNow(t).every((n) => b.checks.includes(n))) {
+  const red = failingNow(t);
+  if (u?.call === 'checks' && b?.held && b.checks?.length && b.head && b.head === prStatusOf(t)?.head && red?.length && red.every((n) => b.checks.includes(n))) {
     return merging(['base red', WARN], [` · ${b.checks.join(', ')} red as ${ctx.base ?? 'its base'} is, held until it is repaired, then updated from it`, null]);
   }
   return needs({ code: 'draft', undraft: u ?? null }, ['draft', null], [` · ${draftWhy(u, !!q?.base_red && ctx.base)}`, null]);
 }
 
 // A draft's red checks now, by name: those its undraft call recorded as holding it (undraft.mjs `failing`,
-// the gate's code-red checks). Never its PR's raw status: the gate leaves out a red §4 Advisory or Known
-// flaky check, an older failed run a newer one passed and a §4 State check, none of which holds the draft.
-const failingNow = (t) => [...new Set((t.undraft?.failing ?? []).map((f) => f.name))];
+// the gate's code-red checks, kept by pass/undraft.mjs). Never its PR's raw status: the gate leaves out a
+// red §4 Advisory or Known flaky check, an older failed run a newer one passed and a §4 State check, none of
+// which holds the draft. null for a record kept before `failing` was, which the next pass rewrites: until
+// then, and while it is empty (red on no check a code fix makes green), the draft is the person's as before.
+const failingNow = (t) => (Array.isArray(t.undraft?.failing) ? [...new Set(t.undraft.failing.map((f) => f.name))] : null);
 
 // A draft's step (undraft.mjs undraftCall's action) as drawn while its base is red: a red check that §4
 // Required checks does not name may be red only because the base is, so the step never offers letting it

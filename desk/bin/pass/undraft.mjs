@@ -60,8 +60,9 @@ const UNDRAFT_ACTS =['ready', 'findings', 'checks', 'review', 'conflict', 'sync'
 // says it (its `at` aside) or on a dry run.
 export function undraftWrite(t, rec, { dry, at: now }) {
   const was = t.undraft ?? {};
-  // unknown_since too, so a record from before it was kept gains one on its first pass with no answer.
-  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
+  // unknown_since too, so a record from before it was kept gains one on its first pass with no answer;
+  // failing too, so a draft's red set is kept current and a record from before it was kept gains one.
+  if (dry || !['call', 'why', 'action', 'sha', 'carried_from', 'pr', 'unknown_since', 'unknown_repair', 'failing'].some((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(rec[k] ?? null))) return null;
   // at: when this call began on this PR, kept while both stay the same, so a person's step is aged from
   // when it became theirs, not from each pass that rewords it.
   const at = was.call === rec.call && (was.pr ?? null) === (rec.pr ?? null) ? was.at ?? now : now;
@@ -226,7 +227,10 @@ export function* decideUndraft(snap) {
     }
     let noteWait = null;
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
-      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}) };
+      : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
+        // The gate's code-red checks at a `checks` call, by name: desk-q-model.mjs draftNeed reads a draft held
+        // as BASE RED as waiting on the base only while every one of them is a check the hold names.
+        ...(c.call === 'checks' && Array.isArray(c.failing) ? { failing: [...new Set(c.failing.map((f) => f.name))].map((name) => ({ name })) } : {}) };
     // Red only on a verdict state check while the reviewer check fails: no review or checks fix worker,
     // as out of draft. A review at the head with findings is not held: the hold is for a review that is
     // missing or stale, and those findings are the fix worker's whatever the reviewer check says.

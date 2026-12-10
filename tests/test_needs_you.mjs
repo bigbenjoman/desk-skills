@@ -5236,7 +5236,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const own = ['base tests / plan', 'base tests / tests'];
   const world = (word, port, baseRed) => {
     put(word, { port, beat: 1, ...(baseRed ? { batch: { base_red: { branch: 'main', check: 'tests', since: minsAgo(30) } } } : {}), tickets: {
-      'D-1': { ...draftPr(91, fails(own), advisory(91, own)), base_red: { class: 'base red', head: 'h91', merge_base: 'm', checks: own, cleared: [], latest: own, since: minsAgo(20), held: true } },
+      'D-1': { ...draftPr(91, fails(own), { ...advisory(91, own), failing: fails(own) }), base_red: { class: 'base red', head: 'h91', merge_base: 'm', checks: own, cleared: [], latest: own, since: minsAgo(20), held: true } },
       'D-2': draftPr(92, fails(own), advisory(92, own)),
       'D-3': { ...draftPr(93, fails(own), { call: 'person', why: 'it has a merge conflict with its base', action: 'resolve the conflict on #93' }), base_red: { class: 'base red', head: 'h93', merge_base: 'm', checks: own, cleared: [], since: minsAgo(20), held: true } },
       // Held on one base-testing check, and red on an independent check of its own beside it.
@@ -5247,6 +5247,12 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
       'D-5': { ...draftPr(95, [...fails(['base tests / tests', 'macOS related suites', 'plan']), { name: 'plan', status: 'completed', conclusion: 'success', runId: '8' }],
         { ...advisory(95, ['base tests / tests']), failing: fails(['base tests / tests']) }),
         base_red: { class: 'base red', head: 'h95', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, its checks call red on no code check (a missing required check, or a §4 State check): the person's.
+      'D-6': { ...draftPr(96, fails(['base tests / tests']), { ...advisory(96, ['base tests / tests']), failing: [] }),
+        base_red: { class: 'base red', head: 'h96', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, its record kept before the pass kept `failing`: the person's until the next pass rewrites it.
+      'D-7': { ...draftPr(97, fails(['base tests / tests']), advisory(97, ['base tests / tests'])),
+        base_red: { class: 'base red', head: 'h97', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
     } });
     if (baseRed) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-red.json'), JSON.stringify({ branch: 'main', since: minsAgo(30), at: minsAgo(1), checks: [{ name: 'tests' }] }));
     return N.collect({ word, reads: { ...STUB, baseState: () => () => 'fail' } }).items;
@@ -5257,6 +5263,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1514 AC1 a held draft whose step is the person\'s (a conflict) is still listed', red.some((i) => i.t.key === 'D-3'), true);
   t('DS-1514 AC1 a held draft red on a check the hold does not name beside the base\'s is still listed, its own failure not hidden', red.some((i) => i.t.key === 'D-4'), true);
   t('DS-1514 AC1 a held draft whose other red checks are ones the gate leaves out (advisory, re-run green) is still held, not listed', red.some((i) => i.t.key === 'D-5'), false);
+  t('DS-1514 AC1 a held draft whose checks call names no code-red check, or that has no failing record yet, is still listed', `${red.some((i) => i.t.key === 'D-6')} ${red.some((i) => i.t.key === 'D-7')}`, 'true true');
   const d2 = red.find((i) => i.t.key === 'D-2');
   t('DS-1514 AC3 while the base is red, a draft red on checks no §4 Required check names is not offered §4 Advisory checks', `${/Advisory/.test(d2?.need ?? '')} ${/or wait: main is red, so they may be red only because main is/.test(d2?.need ?? '')}`, 'false true');
   const green = world('green1514', 4515, false);
