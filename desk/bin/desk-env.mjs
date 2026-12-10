@@ -623,12 +623,18 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
 // migration's write) as <path>.bak-<time>, which no later write overwrites.
 export function writeWithBackup(path, text, { dated = false } = {}) {
   mkdirSync(dirname(path), { recursive: true });
-  const had = existsSync(path);
-  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
-  if (had) copyFileSync(path, bak);
+  const bak = keepBackup(path, { dated });
   writeFileSync(path, text);
-  return `wrote ${path}${had ? ` (previous copy: ${bak})` : ''}`;
+  return wroteLine(path, bak);
 }
+// The previous copy of `path` kept, as writeWithBackup keeps it. -> its path, or null with no file yet
+function keepBackup(path, { dated = false } = {}) {
+  if (!existsSync(path)) return null;
+  const bak = dated ? `${path}.bak-${new Date().toISOString().replace(/[:.]/g, '-')}` : `${path}.bak`;
+  copyFileSync(path, bak);
+  return bak;
+}
+const wroteLine = (path, bak) => `wrote ${path}${bak ? ` (previous copy: ${bak})` : ''}`;
 
 // Exact lookup by logical id. Unset (missing row, blank, TODO) is null. The first item only: use
 // configValues for rows that hold a list (Required checks, Env files, several commands).
@@ -3146,6 +3152,23 @@ function setRowValue(config, section, row, value) {
   return true;
 }
 
+// `desk-env repo set`: repo setting `name` (a behaviour registry row kept in repo config) set to on or
+// off in repo `repo`'s config, the previous copy kept as config.md.bak; the row is added from the
+// template where the config has none. `repo` is a slug or a repo's name alone. -> the `wrote` line
+export function setRepoBehaviour(repo, name, value, root = deskConfigRoot()) {
+  let slug;
+  try { slug = repoNamed(repo, 'set', root); } catch (e) { throw new DeskConfigError(e.message.replace(/^desk-env subscription set: /, 'desk-env repo set: ')); }
+  const config = join(root, 'repos', slug, 'config.md');
+  const where = CONFIG_ROWS[name];
+  if (B.behaviourOf(name)?.where !== 'repo' || !where) {
+    throw new DeskConfigError(`desk-env repo set: "${name}" is not a repo setting (repo settings: ${B.BEHAVIOURS.filter((r) => r.where === 'repo').map((r) => r.name).join(', ')})`);
+  }
+  if (!B.ON_OFF.includes(value)) throw new DeskConfigError(`desk-env repo set: \`${name}\` is "${value}": want on or off`);
+  const bak = keepBackup(config);
+  if (!setRowValue(config, where.section, where.row, value)) addTemplateRow({ config, section: where.section, row: where.row, value });
+  return wroteLine(config, bak);
+}
+
 // ---- the repo's subscription ---------------------------------------------------------------
 // Config §3b Subscription: `default` or the email of one of this computer's Claude subscriptions.
 // logins.mjs resolves it (repoSubscription); `L` is that module, imported only when a caller needs it.
@@ -3282,7 +3305,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'row set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -3494,7 +3517,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

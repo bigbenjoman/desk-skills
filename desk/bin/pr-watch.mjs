@@ -31,8 +31,10 @@ const ended = (pr) => pr.state === 'MERGED' ? `PR #${pr.number} merged${pr.merge
   : pr.state === 'CLOSED' ? `PR #${pr.number} closed without merging` : null;
 
 // The line to print when the wait is over, or null to keep waiting. A job that `needs` another has
-// no check until that one finishes, so a workflow run still in flight is checks still to come.
-function checksDone(pr, repo) {
+// no check until that one finishes, so a workflow run still in flight is checks still to come. The runs
+// are read after the PR, so a check a run reported between the two reads is missing from that PR: once
+// the runs are all done, the verdict comes from the PR read again (`confirm`), after them.
+function checksDone(pr, repo, confirm = true) {
   if (pr.state === 'OPEN' && (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY')) {
     return `PR #${pr.number} conflicts with ${pr.baseRefName || 'its base'} at ${short(pr.headRefOid)}: no checks run until the branch is updated`;
   }
@@ -41,6 +43,7 @@ function checksDone(pr, repo) {
   if (!checks.length || checks.some((c) => c.status !== 'completed')) return ended(pr);
   const { pending, failing: failed } = evaluateGate(all, { runs: readRuns(repo, pr.headRefOid) });
   if (pending.length) return ended(pr);
+  if (confirm) return checksDone(readPr(String(pr.number), repo), repo, false);
   const at = `PR #${pr.number} checks done on ${short(pr.headRefOid)}`;
   return failed.length
     ? `${at}: ${failed.length} of ${checks.length} failed: ${failed.map((c) => `${c.name} (${c.conclusion})`).join(', ')}`

@@ -38,8 +38,8 @@ export const ACTIONS = Object.freeze([
   { id: 'machine-set', group: 'computer', key: ':machine set <key>=<value>', does: "set a value in this computer's machine profile, such as release-channel or memory-ceiling, keeping the previous copy", runs: ['desk-env-cli.mjs machine set'] },
   { id: 'rollback', group: 'computer', key: 'desk-q rollback <commit>', does: 'in a shell, roll desk back to an earlier release (--unpin follows the channel again)', runs: ['desk-q.mjs rollback'] },
   // A setting
-  { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, turn the selected setting on for this computer (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-q.mjs whats-new'] },
-  { id: 'edit', group: 'setting', key: 'e', does: "on What's new, start the command that sets the selected setting, for you to finish with its value: in this computer's machine profile, or on a repo's screen in that repo's config", runs: ['desk-env-cli.mjs machine set', 'desk-env-cli.mjs row set'] },
+  { id: 'opt-in', group: 'setting', key: 'o', does: "on What's new, switch the selected setting on or off: on its own row for this computer, on a repo's row under it in that repo's config (desk-q whats-new on <setting> in a shell)", runs: ['desk-env-cli.mjs machine set', 'desk-env-cli.mjs repo set', 'desk-q.mjs whats-new'] },
+  { id: 'edit', group: 'setting', key: 'e', does: "on What's new, start the command that sets the selected setting, for you to finish with its value: on a repo's row under it, or on a repo's screen, in that repo's config, else in this computer's machine profile", runs: ['desk-env-cli.mjs machine set', 'desk-env-cli.mjs row set'] },
   { id: 'levers', group: 'setting', key: 'v', does: 'open the Levers page, on Home, rebuilding it first when it is due', runs: [] },
   // Moving around
   { id: 'select', group: 'screen', key: '↑↓', does: 'select a row, or scroll a screen with none', runs: [] },

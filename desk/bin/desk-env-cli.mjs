@@ -181,6 +181,9 @@
 //   node desk-env.mjs machine set <repo behaviour>=<on|off>
 //                                             a repo row of the registry on this machine: every repo whose
 //                                             config leaves that row unset reads this value
+//   node desk-env.mjs repo set <repo> <repo behaviour>=<on|off>
+//                                             that row in one repo's config (its slug, or its name alone),
+//                                             the previous copy kept as config.md.bak; exit 4 when refused
 //   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
 //                                             and the channel when early, as `<setting>  <value>  (default
 //                                             <default>; from <repo config|machine config|early channel>)`
@@ -288,7 +291,7 @@ import {
   lockDir, lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
   readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
-  repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
+  repoSubscriptions, requiredFields, setRepoBehaviour, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
   usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLocalShare, workerLogTail, workerModels, worktreesDir,
@@ -1087,6 +1090,13 @@ try {
       for (const o of M.sizingOverrides(profile, proposal).filter((x) => !drop.includes(x.key))) {
         console.log(`kept override ${o.key}: ${o.value} (the rules propose ${o.proposed}); desk-env machine write --drop-override ${o.key} drops it`);
       }
+      break;
+    }
+    case 'repo': {
+      const [sub, slug, pair, ...more] = args;
+      const i = String(pair ?? '').indexOf('=');
+      if (sub !== 'set' || !slug || i <= 0 || more.length) { console.error('usage: desk-env.mjs repo set <repo> <setting>=on|off'); process.exit(2); }
+      console.log(setRepoBehaviour(slug, pair.slice(0, i).trim().toLowerCase(), pair.slice(i + 1).trim()));
       break;
     }
     case 'costs': {

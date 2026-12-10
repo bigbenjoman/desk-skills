@@ -150,7 +150,51 @@ const how = whatsNewParts(W.withValues([behaviourOf('slot-candidates'), behaviou
 t('AC3: the foot says o turns a setting on for this computer', how.includes('  o (or desk-q whats-new on <setting>) turns a setting on for this computer, in its machine profile.'), true);
 t('AC3: and names the row to edit for one repo', /^ {4}slot-candidates +§3b Propose candidates for a free slot$/m.test(how), true);
 t('AC3: a machine setting gets no repo row', how.includes('person-use'), false);
-t('AC3: the detail names the repo row too', W.detailText(hereFor('slot-candidates')).includes('To set it in one repo, edit §3b Propose candidates for a free slot in that repo\'s desk config.'), true);
+t('AC3: the detail names the repo row too', W.detailText(hereFor('slot-candidates')).includes('To set it in one repo, edit §3b Propose candidates for a free slot in that repo\'s desk config, or run desk-env repo set <repo> slot-candidates=on|off.'), true);
+
+// ---- the tab lists every setting below what is new, and a repo's row under a setting its config sets
+const tabAll = W.withValues(BEHAVIOURS);
+const seenTab = whatsNewParts([], { width: 140, since: '2026-12-09', all: tabAll });
+t('DS-1498 AC1: with nothing new, the tab says so', text(seenTab.head[0]), 'Nothing new since you last looked, on 2026-12-09.');
+t('DS-1498 AC1: and still lists every setting below it, each once', BEHAVIOURS.every((b) => seenTab.rows.filter((x) => x.id === `setting ${b.name}`).length === 1), true);
+const subAt = seenTab.rows.findIndex((x) => x.id === 'setting slot-candidates');
+t('DS-1498 AC1: each repo whose config sets a repo setting has a row right under it, with its value from that config',
+  seenTab.rows.slice(subAt + 1, subAt + 3).map((x) => [x.id, x.line.replace(/ +/g, ' ').trim()]),
+  [['setting slot-candidates in acme__duo', '└ in duo on (repo config)'], ['setting slot-candidates in acme__solo', '└ in solo on (repo config)']]);
+t('DS-1498 AC1: a setting no repo config sets has no repo row', seenTab.rows.some((x) => x.repo && x.setting.name !== 'slot-candidates'), false);
+const newTab = whatsNewParts(W.withValues([behaviourOf('person-use')]), { width: 140, since: '2026-12-09', all: tabAll });
+t('DS-1498 AC1: what is new comes first, then every setting',
+  [text(newTab.head[0]), newTab.rows.findIndex((x) => x.id === 'new person-use') < newTab.rows.findIndex((x) => x.id === 'setting person-use')],
+  ['Behaviour settings shipped since you last looked, on 2026-12-09.', true]);
+const tabFoot = seenTab.foot.map(text).join('\n').replace(/\s+/g, ' ');
+t('DS-1498 AC3: the foot names o and what it switches', tabFoot.includes('o switches the selected setting on or off. On a setting\'s own row it sets this computer\'s machine profile'), true);
+t('DS-1498 AC3: and the commands that do the same from a shell', ['desk-env machine set <setting>=on|off', 'desk-env repo set <repo> <setting>=on|off'].every((c) => tabFoot.includes(c)), true);
+t('DS-1498 AC2: o on a setting\'s own row switches its machine profile value', [W.switchTo({ machine: { value: 'off' } }), W.switchTo({ machine: { value: 'on' } })], ['on', 'off']);
+t('DS-1498 AC2: o on a repo\'s row switches that repo\'s value', W.switchTo({ machine: { value: 'off' } }, { value: 'on' }), 'off');
+t('DS-1498 AC2: a repo row runs desk-env repo set, a setting\'s own row machine set',
+  [W.switchArgs('slot-candidates', 'off', 'acme__duo'), W.switchArgs('slot-candidates', 'off')], [['repo', 'set', 'acme__duo', 'slot-candidates=off'], ['machine', 'set', 'slot-candidates=off']]);
+
+// desk-env repo set: the repo's row, a backup and the read-back.
+const duoWas = readFileSync(duo, 'utf8');
+r = deskEnv('repo', 'set', 'duo', 'slot-candidates=off');
+t('DS-1498 AC2: repo set writes that repo\'s row and says where the previous copy is', [r.code, r.out], [0, `wrote ${duo} (previous copy: ${duo}.bak)`]);
+t('DS-1498 AC2: the backup is the config as it was', readFileSync(`${duo}.bak`, 'utf8'), duoWas);
+t('DS-1498 AC2: the row keeps its other cells', readFileSync(duo, 'utf8').includes('| Propose candidates for a free slot | `off` | `off` |'), true);
+const duoNow = E.repoBehaviours('slot-candidates').find((x) => x.slug === 'acme__duo');
+t('DS-1498 AC2: that repo now reads it off, from its config, and the other repo is untouched',
+  [duoNow.value, duoNow.source, E.repoBehaviours('slot-candidates').find((x) => x.slug === 'acme__solo').value], ['off', 'repo config', 'on']);
+t('DS-1498 AC2: the read-back names the repo and the backup', W.switchResult('slot-candidates', 'off', r, { slug: 'acme__duo' }).said,
+  `✓ slot-candidates is off in duo. Saved in ${duo}, the previous copy kept as ${duo}.bak.`);
+t('DS-1498 AC2: a write the config does not read back is not switched', W.switchResult('slot-candidates', 'on', { code: 0, out: '', err: '' }, { slug: 'acme__duo' }).said,
+  "Not turned on: duo's config reads slot-candidates as off after the write.");
+r = deskEnv('repo', 'set', 'acme__duo', 'borrow-idle=on');
+t('DS-1498 AC2: a row the config lacks is added from the template', [r.code, E.repoBehaviours('borrow-idle').find((x) => x.slug === 'acme__duo').source], [0, 'repo config']);
+t('repo set refuses a machine setting', [deskEnv('repo', 'set', 'duo', 'person-use=on').code, deskEnv('repo', 'set', 'duo', 'person-use=on').err.startsWith('desk-env repo set: "person-use" is not a repo setting')], [4, true]);
+t('repo set refuses a value other than on or off', deskEnv('repo', 'set', 'duo', 'slot-candidates=maybe').err, 'desk-env repo set: `slot-candidates` is "maybe": want on or off');
+t('repo set refuses a repo with no config', deskEnv('repo', 'set', 'nowhere', 'slot-candidates=on').err.startsWith('desk-env repo set: no repo config for "nowhere"'), true);
+t('repo set takes a repo and one setting', deskEnv('repo', 'set', 'duo').code, 2);
+const asWorker = spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'repo', 'set', 'duo', 'slot-candidates=on'], { encoding: 'utf8', cwd: join(T, 'home'), env: { ...process.env, DESK_AUTOPILOT_WORKER: '1' } });
+t('repo set is refused to an autopilot worker, and writes nothing', [asWorker.status, E.repoBehaviours('slot-candidates').find((x) => x.slug === 'acme__duo').value], [4, 'off']);
 rmSync(dirname(duo), { recursive: true });
 repoConfig();
 
@@ -178,13 +222,14 @@ function open(columns = 140) {
 }
 writeFileSync(SEEN, JSON.stringify({ opened: null, seen: {} }));
 writeFileSync(env.DESK_MACHINE, PROFILE);
+repoConfig('| Propose candidates for a free slot | `off` | `on` |\n');
 const S = open();
 await sleep(20);
 await S.press('7');
 let f = S.frame();
 t("7 opens What's new, its tab after Usage", f[1], "1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage  7 What's new");
 t('its table has the four columns', f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l)), true);
-t('the keys read o opt in · e set a value · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o opt in · e set a value · enter details · : command · ? help · q quit");
+t('the keys read o switch on or off · e set a value · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o switch on or off · e set a value · enter details · : command · ? help · q quit");
 t('opening it records today', W.readSeen(SEEN).opened, TODAY);
 const first = f.find((l) => l.startsWith('›'));
 t('the first setting is selected', !!first && BEHAVIOURS.some((b) => first.slice(2).startsWith(`${b.name} `)), true);
@@ -203,7 +248,8 @@ t('o: the profile holds it, and the backup the profile before', [deskEnv('machin
 t('o: it is marked seen', W.readSeen(SEEN).seen['person-use'], TODAY);
 t('the row stays listed for the rest of the session', S.frame().some((l) => l.slice(2).startsWith('person-use ')), true);
 await S.press('o');
-t('o again: already on', S.frame().includes('person-use is already on here.'), true);
+f = await S.until((x) => x.some((l) => l.startsWith('✓ person-use is off here.')));
+t('DS-1498 AC2: o again switches it off, read back', [f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (machine profile)'), deskEnv('machine', 'get', 'person-use').out], [true, 'off']);
 // DS-1502 AC3: e starts the command that sets the selected machine setting, for the person to finish.
 await S.press('e');
 t('DS-1502 AC3 e types machine set <setting>= after :', S.frame().some((l) => l.startsWith(':machine set person-use=')), true);
@@ -211,14 +257,28 @@ await S.press('maybe');
 await S.press('\r');
 f = await S.until((x) => x.some((l) => l.includes('nothing written')));
 t('DS-1502 AC3 a value the setting does not take is refused naming what it wants, and nothing is written',
-  `${f.some((l) => l.includes('nothing written: `person-use` is "maybe": want on or off'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true on');
+  `${f.some((l) => l.includes('nothing written: `person-use` is "maybe": want on or off'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true off');
 await S.press('e');
-await S.press('off');
+await S.press('on');
 await S.press('\r');
-f = await S.until((x) => x.some((l) => l.trim().startsWith('person-use: off')));
+f = await S.until((x) => x.some((l) => l.trim().startsWith('person-use: on')));
 t('DS-1502 AC3 a value it takes is written, with the previous copy kept, and read back',
-  `${f.join('').replace(/\s+/g, '').includes(`(previouscopy:${env.DESK_MACHINE}.bak)`)} ${f.some((l) => l.trim().startsWith('person-use: off'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true true off');
+  `${f.join('').replace(/\s+/g, '').includes(`(previouscopy:${env.DESK_MACHINE}.bak)`)} ${f.some((l) => l.trim().startsWith('person-use: on'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true true on');
+// A repo's row under slot-candidates: o sets that repo's config.
+const soloConfig = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
+for (let i = 0; i < 40 && !S.frame().find((l) => l.startsWith('›'))?.includes('└ in solo'); i++) await S.press('\x1b[A');
+t('DS-1498 AC1: solo\'s row under slot-candidates reads on, from its config', S.frame().find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on (repo config)'), true);
+// DS-1502 AC3: e on a repo's row starts that repo's set, not the machine profile's.
+await S.press('e');
+t('DS-1502 AC3 e on a repo\'s row types <repo> set <setting> after :', S.frame().some((l) => l.startsWith(':solo set slot-candidates ')), true);
+await S.press('\x1b');
+await S.press('o');
+f = await S.until((x) => x.some((l) => l.startsWith('✓ slot-candidates is off in solo.')));
+t('DS-1498 AC2: o on a repo\'s row switches it in that repo\'s config and reads it back',
+  [f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (repo config)'), E.repoBehaviours('slot-candidates').find((x) => x.slug === slug).value, existsSync(`${soloConfig}.bak`)], [true, 'off', true]);
+t('DS-1498 AC2: the machine profile is left alone', deskEnv('machine', 'get', 'slot-candidates').code, 3);
 S.done();
+repoConfig();
 // Opening the view knew every setting there is, so the next look lists none of them.
 t('opening it records every setting there is as known', W.readSeen(SEEN).known, BEHAVIOURS.map((b) => b.name));
 const after = deskQ('whats-new').out.split('\n');
