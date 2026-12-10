@@ -219,6 +219,7 @@ import {
   pruneTrees,
 } from './check-build.mjs';
 import {
+  CLAIM_ROW,
   claimHours,
   claimLive,
   claimQuestion,
@@ -673,6 +674,8 @@ import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
+  heldPast,
+  holdingOf,
   keptBySession,
   outAt,
   pushClaim,
@@ -683,6 +686,8 @@ import {
 } from './new-holds.mjs';
 import {
   NOT_NOW,
+  claimsIn,
+  clearClaim,
   clearPutOff,
   expiredUnsurfaced,
   lookup,
@@ -4610,6 +4615,20 @@ for (const t of CLAIMS.hours > 0 ? Object.values(queue().tickets) : []) {
   if (!rq.ok) { report.clears.push(`${t.key}: ${idle}, but the requeue was refused (${rq.out.split('\n').pop()}): left claimed`); continue; }
   report.clears.push(`${t.key}: ${idle}, and its worktree is clean: back to the workers, branch ${t.branch ?? 'none recorded'} kept`);
   claimPush.push({ key: `claim:${E.repoSlug()}:${t.key}:${c.at}`, text: `desk ${E.repoSlug()}: ${t.key} went back to the workers, since session ${c.session}, which claimed it, has been idle past ${CLAIMS.hours}h` });
+}
+// A check after merge claimed (needs-you.mjs claim) while the batch's archive waits on it (holdingOf) goes
+// back to the person once the claim has held that wait past the same hours, however active its session
+// is: a session that runs every few minutes would otherwise hold it for good. needs-you lists it again.
+for (const c of CLAIMS.hours > 0 ? claimsIn(REGISTER) : []) {
+  const holding = holdingOf(queue(), c.item);
+  if (!heldPast(c, holding, CLAIMS.hours)) continue;
+  const who = c.session ? `session ${c.session}'s` : `${c.person}'s`;
+  const why = `has held ${holding.flow} past ${CLAIMS.hours}h (§3b ${CLAIM_ROW})`;
+  if (!DRY) {
+    try { clearClaim(c.item, STATE); } catch (e) { report.clears.push(`${c.item}: ${who} claim ${why}, but it could not be released (${e.message}); the next pass tries again`); continue; }
+  }
+  report.clears.push(`${c.item}: ${DRY ? 'would release' : 'released'} ${who} claim: it ${why}, so needs-you lists the check for you again`);
+  if (!DRY) claimPush.push({ key: `claim:${E.repoSlug()}:${c.item}:${c.at}`, text: `desk ${E.repoSlug()}: ${c.item} is yours again: ${who} claim ${why}` });
 }
 
 // ---- maintenance window ------------------------------------------------------
