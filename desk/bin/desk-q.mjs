@@ -1438,7 +1438,9 @@ export function interactive({
     const s = resolving;
     if (s?.phase === 'pick') {
       const opts = s.item.actions.flatMap((a, i) => [...(i ? [[' · ', null]] : []), [String(i + 1), BOLD], [` ${a.action}${a.recommended ? ' (recommended)' : ''}`, null]]);
-      return [segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
+      // Each option on a line of its own above the strip, saying what it does.
+      const says = s.item.actions.filter((a) => a.why ?? a.note).map((a) => segLine([[`  ${s.item.actions.indexOf(a) + 1} ${a.action}: `, BOLD], [a.why ?? a.note, null]]));
+      return [...says, segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
     }
     if (s?.phase !== 'text') return null;
     const label = `${s.question ? 'answer' : verbOf(s.action)}: `, hint = `  enter record · ${s.question ? 'tab options · ' : ''}esc cancel`;

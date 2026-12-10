@@ -58,6 +58,9 @@ const ch = scratch('asks-');
   t('#1366 a choice keeps its options, recommendation and deadline', JSON.stringify([r.ask.options, r.ask.recommended, r.ask.apply_by]), JSON.stringify([['merge', 'hold'], 'merge', by]));
   t('#1366 only one with a recommendation, a deadline passed and no never-default is due', JSON.stringify(dueAsks(ch, Date.parse('2026-11-24T17:00:01Z')).map((a) => a.id)), '[1]');
   t('#1366 before its deadline, it is not', isDue(readAsks(ch)[0], Date.parse('2026-11-24T16:59:00Z')), false);
+  let offOption = null;
+  try { answerAsk(ch, 3, { chose: 'gamma, or whichever' }); } catch (e) { offOption = e.message; }
+  t('DS-1521 a choice ask refuses an answer that is not one of its options, and stays open', `${offOption} ${readAsks(ch).some((x) => x.id === 3)}`, '"gamma, or whichever" is not one of its options (alpha, beta) true');
   t('#1366 a due answer is refused before its deadline', answerAsk(ch, 1, { chose: 'merge', by: 'default', at: Date.parse('2026-11-24T16:00:00Z'), due: true }), null);
   const a = answerAsk(ch, 1, { chose: 'merge', by: 'default', at: Date.parse('2026-11-24T17:00:01Z'), due: true });
   t('#1366 answered by default, it leaves the list and its answer is kept', JSON.stringify([a.chose, a.by, readAsks(ch).map((x) => x.id), answerOf(ch, 1)?.chose]), JSON.stringify(['merge', 'default', [2, 3], 'merge']));
