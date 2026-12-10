@@ -1,6 +1,7 @@
 // Windows tools desk runs through WSL interop, found where WSL puts them: on PATH, else under
 // the drive the automount root mounts C: at, as a process's PATH can still name /mnt/c after
-// /etc/wsl.conf's [automount] root has moved. Imports nothing of desk's, so desk-env.mjs can use it.
+// /etc/wsl.conf's [automount] root has moved. Imports nothing of desk's but usage-files.mjs (which
+// imports nothing of desk's), so desk-env.mjs can use it.
 //   automountRoot(env) -> the root, ending in a slash: [automount] root in wsl.conf, else /mnt/
 //   windowsPath(name, { env, has, exists }) -> name where PATH has it, else its file under <root>c/, else null
 // DESK_WSL_CONF stands in for /etc/wsl.conf in tests.
@@ -12,9 +13,9 @@
 //                          Windows program (DS-1520). See launchRefusal for who may.
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { HOME, expandHome } from './usage-files.mjs';
 
 const onPathFile = (cmd) => (process.env.PATH ?? '').split(delimiter).map((d) => d && join(d, cmd)).find((f) => f && existsSync(f)) ?? null;
 export const onPath = (cmd) => onPathFile(cmd) !== null;
@@ -65,22 +66,25 @@ export function windowsPath(name, { env = process.env, has = onPath, exists = ex
 // the program, the caller and the reason, so a launch can always be traced to who made it.
 const SELF = fileURLToPath(import.meta.url);
 export const LAUNCHERS = ['pass.mjs', 'supervisor.mjs'];
-const deskHomeDir = () => {
-  const h = process.env.DESK_HOME;
-  if (!h) return join(homedir(), '.claude', 'desk');
-  return h === '~' ? homedir() : h.startsWith('~/') ? join(homedir(), h.slice(2)) : h;
-};
+// desk's home, <DESK_HOME> (desk-env.mjs re-exports it).
+export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+// The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one
+// (desk-env.mjs re-exports it).
+export function releaseDirOf(bin, home = deskHome()) {
+  let releases;
+  try { releases = join(realpathSync(home), 'releases'); } catch { return null; }
+  return dirname(dirname(bin)) === releases && basename(bin) === 'bin' ? dirname(bin) : null;
+}
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
-export const launchLog = (home = deskHomeDir()) => join(home, 'windows-launches.jsonl');
+export const launchLog = (home = deskHome()) => join(home, 'windows-launches.jsonl');
 // Why this process may not start a Windows program, or null when it may. `self` (this module's file)
 // and `script` stand in for the real ones in tests.
-export function launchRefusal({ home = deskHomeDir(), self = SELF, script = process.argv[1], env = process.env } = {}) {
+export function launchRefusal({ home = deskHome(), self = SELF, script = process.argv[1], env = process.env } = {}) {
   // spawn-worker.sh marks every worker session: one running the installed pass is still a worker.
   if (env.DESK_AUTOPILOT_WORKER === '1') return 'this process runs in an autopilot worker session (DESK_AUTOPILOT_WORKER=1): only desk\'s own pass or supervisor starts Windows programs';
   const bin = dirname(real(self) ?? self);
-  const homeReal = real(home);
-  const release = dirname(bin);
-  if (!homeReal || basename(bin) !== 'bin' || dirname(release) !== join(homeReal, 'releases')) {
+  const release = releaseDirOf(bin, home);
+  if (!release) {
     return `desk's code here (${bin}) is not an installed release (${join(home, 'releases')}/<name>/bin): only desk's own pass or supervisor, run from the installed release, starts Windows programs`;
   }
   if (real(join(home, 'current')) !== release) {
@@ -95,7 +99,7 @@ export function launchRefusal({ home = deskHomeDir(), self = SELF, script = proc
 // Starts `file` with `args`, detached and hidden, where launchRefusal allows it, and records the try.
 // `caller` names the desk code asking, `reason` why. -> { started, why }: why is the refusal or the
 // spawn's error, null once started.
-export function launchWindowsProgram(file, args = [], { caller, reason, home = deskHomeDir(), self = SELF, script = process.argv[1], spawnFn = spawn } = {}) {
+export function launchWindowsProgram(file, args = [], { caller, reason, home = deskHome(), self = SELF, script = process.argv[1], spawnFn = spawn } = {}) {
   let why = launchRefusal({ home, self, script });
   let started = false;
   if (!why) {

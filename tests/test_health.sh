@@ -16,6 +16,13 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
 T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-health.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
+# Run directly on WSL (not through tests/run.sh) PATH still holds the real automount root's
+# directories (/mnt/c/Windows/System32), which windowsPath prefers to the fake root: drop them, as
+# run.sh does, so the stub tasklist.exe and Docker Desktop.exe are the only ones found (DS-1520).
+real_root=$(node -e 'import(process.argv[1]).then((m) => console.log(m.automountRoot({})))' "$SRC/desk/bin/wsl-tools.mjs" 2>/dev/null); [ -n "$real_root" ] || real_root=/mnt/
+kept_path=; old_ifs=$IFS; IFS=:; set -f
+for d in $PATH; do case "${d%/}/" in "$real_root"[A-Za-z]/*) ;; *) kept_path="$kept_path${kept_path:+:}$d" ;; esac; done
+set +f; IFS=$old_ifs; export PATH="$kept_path"
 mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t

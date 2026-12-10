@@ -38,7 +38,7 @@ import { remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
-import { windowsPath } from './wsl-tools.mjs';
+import { windowsPath, deskHome, releaseDirOf } from './wsl-tools.mjs';
 import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
@@ -1460,7 +1460,7 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
-export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+export { deskHome };
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
   if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
@@ -1487,12 +1487,8 @@ export function installedDriver(here, home = deskHome()) {
     return existsSync(script) ? script : own;
   } catch { return own; }
 }
-// The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one.
-export function releaseDirOf(bin, home = deskHome()) {
-  let releases;
-  try { releases = join(realpathSync(home), 'releases'); } catch { return null; }
-  return dirname(dirname(bin)) === releases && basename(bin) === 'bin' ? dirname(bin) : null;
-}
+// The release folder a real bin path belongs to (wsl-tools.mjs releaseDirOf).
+export { releaseDirOf };
 // Batch state is per repo, so autopilot can run in two repos at once without sharing a queue. A repo
 // holds its standing batch at these paths and each named batch (DESK_BATCH, an epic key) nested under
 // them in `batches/<name>/`, so a reader that takes each top-level state folder for a repo slug never
