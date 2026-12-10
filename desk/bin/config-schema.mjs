@@ -214,28 +214,50 @@ export function parseWorkerModels(raw) {
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };
 }
 
-// Config §3b "Worker location": `local` (also when the row is unset) or `cloud`, where plan-batch
-// sends each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs). Anything
+// Config §3b "Worker location": `local` (also when the row is unset), `cloud`, where plan-batch sends
+// each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs), or
+// `cloud local=<n>%`, which keeps n% of those (1 to 99) on this computer (parseLocalShare). Anything
 // else is refused rather than read as local.
 //   -> 'local' | 'cloud', or throws DeskConfigError
 export function parseWorkerLocation(raw) {
+  return workerLocationOf(raw).location;
+}
+// The share of a `cloud local=<n>%` row: n, a whole number from 1 to 99; 0 for `local` or `cloud`.
+//   -> number, or throws DeskConfigError
+export function parseLocalShare(raw) {
+  return workerLocationOf(raw).share;
+}
+// The pin reason (queue.mjs local --reason, a ticket's `pinned`) of a ticket in the local share, and why
+// it runs on this computer, as the plan and the pass say it.
+export const LOCAL_SHARE = 'local-share';
+export const LOCAL_SHARE_WHY = 'in the local share (config §3b Worker location)';
+const LOCAL_SHARE_FORM =/^cloud\s+local\s*=\s*(\d+)\s*%$/;
+function workerLocationOf(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
-  if (v === 'local' || v === 'cloud') return v;
-  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\` or \`cloud\`. Refusing to guess.`);
+  if (v === 'local' || v === 'cloud') return { location: v, share: 0 };
+  const m = LOCAL_SHARE_FORM.exec(v);
+  const n = m ? Number(m[1]) : NaN;
+  if (n >= 1 && n <= 99) return { location: 'cloud', share: n };
+  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
-// Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
-// provides, `<name>` or `<name>: <provides>`, each provided thing `db`, `browser` or
-// `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none` or unset is no
-// environment: placement keeps every ticket that needs any of them local.
-//   -> { name, db, browser, services: [name] } | null, or throws DeskConfigError
+// Config §3b "Cloud environment": the claude.ai/code environment this repo's cloud sessions run in and
+// what it provides, `<name> (<id>): <provides>`, the id and the provides each optional: `<id>` is the
+// environment's `env_…` id, which `claude --cloud --environment` takes, and each provided thing is `db`,
+// `browser` or `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none`
+// or unset is no environment: placement keeps every ticket that needs any of them local, and with no
+// id every ticket (cloud-worker.mjs placement), so no session runs in an environment another repo shares.
+//   -> { name, id, db, browser, services: [name] } | null (id null where the row names none), or throws DeskConfigError
+export const CLOUD_ENV_ID = /^env_[A-Za-z0-9_-]+$/;
 export function parseCloudEnv(raw) {
   const v = String(raw ?? '').trim();
   if (!v || isNone(v) || /^todo$/i.test(v)) return null;
-  const m = /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name>: db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name> (<env_… id>): db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const withId = /^([^:()]+?)\s*\(([^()]*)\)(?::\s+(.*))?$/.exec(v);
+  if (withId && !CLOUD_ENV_ID.test(withId[2].trim())) throw bad(`\`(${withId[2]})\` is not an environment id`);
+  const m = withId ? [null, withId[1], withId[3]] : /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
   if (!m) throw bad('it names no environment');
-  const env = { name: m[1].trim(), db: false, browser: false, services: [] };
+  const env = { name: m[1].trim(), id: withId ? withId[2].trim() : null, db: false, browser: false, services: [] };
   for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
     const s = /^services:(.+)$/i.exec(word);
     if (/^db$/i.test(word)) env.db = true;
@@ -252,26 +274,33 @@ export function parseCloudEnv(raw) {
 // an unset row and no config at all read as `none`: off is the side that changes nothing. `none` beside
 // any other name is invalid, and reads as `none`. A name desk does not know is kept in `unknown`, for
 // the caller to name, and is never on.
-//   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
+//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
-// The model a model lever's on arm meant while it had two arms, by lever: a log event or a ticket's pin
-// written then names `on` (or `off`, the baseline), never a value, and reads as this model.
-export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
+// The value a valued lever's on arm meant while it had two arms, by lever (a model, for a model lever):
+// a log event or a ticket's pin written then names `on` (or `off`, the baseline), never a value, and
+// reads as this value. Each such lever's baseline is `config`, which `off` reads as.
+export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
 export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
+// `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
+// `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
+export const LEVER_TRIAL_PREFIX = 'trial:';
 export function leverRow(items) {
   const words = leverWords(items);
-  const names = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
-  const unknown = names.filter((n) => !LEVERS.includes(n));
+  const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
+  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length));
+  const names = named.filter((x) => !x.startsWith(LEVER_TRIAL_PREFIX));
+  const unknown = [...names, ...trialWords].filter((n) => !LEVERS.includes(n));
   if (words.some((x) => isNone(x)) && words.length > 1) {
-    return { on: [], unknown, auto: false, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
+    return { on: [], unknown, auto: false, trial: [], invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
   }
-  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto: words.includes(LEVERS_AUTO), invalid: null };
+  const auto = words.includes(LEVERS_AUTO);
+  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? trialWords.filter((n) => LEVERS.includes(n)) : [], invalid: null };
 }
 export function parseLevers(items) {
   const { on, unknown } = leverRow(items);
@@ -304,10 +333,11 @@ export function parseWorkerEffort(items) {
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
 // the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
 // is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+// A model of `default` is null: codex is passed no model and runs at its login's own default.
 //   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
-export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
+export const CODEX_DEFAULTS = Object.freeze({ finder: { model: null, effort: 'medium' }, refuter: { model: null, effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
@@ -332,10 +362,32 @@ export function parseCodexReview(items) {
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
-    out[key] = { model, effort };
+    out[key] = { model: model === 'default' ? null : model, effort };
   }
   out.risky ??= out.finder.effort;
   return out;
+}
+
+// Config §3 "opencode-go": the OpenCode Go models that may be sent repo content, one span each as
+// `<model> <eu|us> zero-retention`, the model as OpenCode names it (an `opencode-go/` prefix is taken).
+// Unset or `no` names none, so every OpenCode Go start is refused. A span in another region, or without
+// the zero-retention mark, is refused, naming it.
+//   -> [{ model, region }], or throws DeskConfigError
+const GO_REGIONS = Object.freeze(['eu', 'us']);
+const ZERO_RETENTION = 'zero-retention';
+export function parseOpencodeGo(items) {
+  const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);
+  if (!spans.length || (spans.length === 1 && /^no$/i.test(spans[0]))) return [];
+  const bad = (span, why) => new DeskConfigError(`desk: config §3 opencode-go span \`${span}\` ${why} — want \`no\`, or one span per model as \`<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}\`, e.g. \`kimi-k3.1-pro eu ${ZERO_RETENTION}\`. Refusing to guess.`);
+  return spans.map((span) => {
+    const words = span.split(/\s+/);
+    if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
+    const [named, region, mark] = words;
+    const model = named.replace(/^opencode-go\//, '');
+    if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
+    if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
+    return { model, region: region.toLowerCase() };
+  });
 }
 
 // The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
@@ -667,6 +719,7 @@ export const TYPES = Object.freeze({
   'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
   'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
+  'opencode-go': cell(refusing(parseOpencodeGo)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -774,7 +827,8 @@ export const ROWS = Object.freeze([
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
-  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('sentry-read', noSentry),
+  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('ask-peer-sessions'),
+  p('sentry-read', noSentry),
   // §3 Jira
   p('jira-assign-self', noTracker), p('jira-comment', noTracker), p('jira-create', noTracker), p('jira-edit', noTracker),
   p('jira-transition', noTracker), p('jira-close-own-merged', noTracker), p('jira-close', noTracker), p('jira-route', noTracker),
@@ -784,7 +838,8 @@ export const ROWS = Object.freeze([
   p('pr-self-review-comment'), p('pr-review-others'), p('pr-reply'), p('pr-request-review'), p('pr-ready'),
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
   p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'), p('pr-close-superseded'),
-  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'), p('ci-protection'),
+  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'),
+  p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }), p('ci-protection'),
   p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
@@ -824,7 +879,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
-  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
@@ -847,10 +902,10 @@ export const ROWS = Object.freeze([
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
   v('status-table', '3b', 'Orchestrator status table', 'status-table', 'full', dflt('full')),
-  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', unread),
+  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
-  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=default:medium refuter=default:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),
@@ -865,6 +920,8 @@ export const ROWS = Object.freeze([
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('checkout-still-running', '3b', 'Check-out: still running (minutes)', 'whole', '15', dflt('15')),
+  v('checkout-section-share', '3b', 'Check-out section share (%)', 'whole', '30', dflt('30')),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
@@ -899,6 +956,7 @@ export const ROWS = Object.freeze([
   v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
+  v('shadow-hold-limit', '3b', 'Shadow review hold limit', 'number', '30', dflt('30')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
@@ -998,6 +1056,7 @@ export const ROWS = Object.freeze([
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),
+  v('deploy-workflow', '4', 'Deploy workflow', 'text', 'deploy.yml', dflt('none')),
   v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
   v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
@@ -1013,9 +1072,9 @@ export const ROWS = Object.freeze([
   v('sentry-token-file', '4', 'Sentry token file', 'text', '~/.config/desk/repos/<slug>/sentry-token'),
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
-  v('infra-owner', '4', 'Infra and security owner', 'text', 'you', unread),
+  v('infra-owner', '4', 'Infra and security owner', 'text', 'you'),
   v('product-owner', '4', 'Product owner', 'text', 'you'),
-  v('designer', '4', 'Designer', 'text', 'none', unread),
+  v('designer', '4', 'Designer', 'text', 'none'),
   v('qa-filers', '4', 'QA filers', 'text', 'none', unread),
   v('ticket-deleters', '4', 'Deletes tickets', 'text', 'you', unread),
   v('former-members', '4', 'No longer on the team', 'text', 'none', unread),

@@ -174,7 +174,7 @@ with local. At `cloud`, run the trust check (`references/step-1-this-computer.md
 **Phase 0 levers are not asked.** A new config gets `none` (every lever off). A re-run keeps the row
 as it is and runs `desk-env levers`: say its `on:` line, and any `unknown:` line in one sentence
 naming each value (read as off).
-Codex review is not asked either: a new config gets its Recommended value, and a re-run keeps it.
+Codex review is not asked either: `references/step-2-interview.md` says what a new config gets.
 
 **The dev-server port is read, not recalled.** Run `desk-env ports --cap <the cap half of the
 autopilot worker concurrency answer>` (not the test worker cap): it reads every config under `~/.config/desk/repos/` and prints each repo's port and worker block

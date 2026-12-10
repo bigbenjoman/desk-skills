@@ -24,20 +24,21 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, workerLocalShare, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
+import { placement, featureRole, runsText, handOver, cliNamesEnvironment, LOCAL_SHARE } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings, instructionFix } from './fix-tries.mjs';
+import { fixClass } from './failure-class.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
-import { blockersOf } from './queue-states.mjs';
+import { blockersOf, isBaseRedRepair } from './queue-states.mjs';
 import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 import { addAsk } from './asks.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
@@ -128,12 +129,40 @@ function holdUntil(q, args) {
   console.log(`${key} held: ${reason}; it starts by itself once ${describeUntil(p.cond)}, and needs nobody`);
 }
 // A ticket's levers pin as it enters the queue (levers-auto.mjs), saying why when its repo could not
-// be assigned trial arms.
-const admissionPin = (key, size) => {
-  const { pin, warning } = assignPin(key, { size });
+// be assigned trial arms. `runs` is where it will run (dealtTo), at a Worker location with a local share.
+const admissionPin = (key, size, runs = null) => {
+  const { pin, warning } = assignPin(key, { size, runs });
   if (warning) console.error(warning);
   return pin;
 };
+// The placement options of ticket `key` of queue `q` at Worker location `location`, but the effort lever:
+// its part in a feature batch, §3b "Cloud environment", whether the installed CLI can name that
+// environment (cliNamesEnvironment, read only where the row names an id) and the local share of a
+// `cloud local=<n>%` row.
+function placeOpts(q, key, location) {
+  const cloud = location === 'cloud';
+  const env = cloud ? cloudEnvironment() : null;
+  return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
+    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+}
+// Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
+// `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
+// share, else 'cloud'. The effort lever is left out, as only a ticket running here can draw it. null
+// at any other Worker location, where the draw reads the row; one with no record draws as 'cloud'.
+function dealtTo(r, location, opts) {
+  if (!opts.share) return null;
+  if (!r) return 'cloud';
+  return placement(r, location, opts).where;
+}
+// dealtTo for a ticket only added, from its triage record where it has a readable one. A row that does
+// not parse is left to admission to refuse: the draw reads it as 'cloud', so it draws nothing local.
+function recordedDeal(q, key) {
+  const file = join(stateDir(), 'triage', `${key}.json`);
+  try {
+    const location = workerLocation();
+    return dealtTo(existsSync(file) ? readTriage(stateDir(), key) : null, location, placeOpts(q, key, location));
+  } catch { return 'cloud'; }
+}
 
 // The starting concurrency is config §3b "Autopilot worker concurrency" (`<default> / <cap>`); the
 // orchestrator's ladder changes it per pass with set-batch, and pass.mjs never exceeds the cap. A
@@ -498,7 +527,7 @@ function openPrRefusal(t, key, pr) {
     ? `PR #${pr} is stuck on its review's findings: for one more review try at them, run needs-you.mjs record <repo> ${key} fix`
     : gaps ? null : `Nothing needs requeueing for PR #${pr}: the next pass sends it its conflict or check fix try itself while it has tries left, and needs-you lists it once it needs you`].filter(Boolean).join('. ');
   return `${key} is done on PR #${pr}, which is still open: a requeue would restart it from Stage 0 with a new worker, so nothing was requeued. `
-    + `${instead}. Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
+    + `${instead}. To send PR #${pr} back for a fix try on what you found: queue.mjs handback ${key} "<what to fix>". Only to start it over from Stage 0: queue.mjs requeue ${key} --fresh`;
 }
 
 function requeue(q, key, { handedBack = false, fresh = false } = {}) {
@@ -671,6 +700,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
 // requeue are skipped: the person's step was the one a worker could not take.
 function handback(q, key, note) {
   const t = ticket(q, key);
+  // A done ticket on an open PR is sent back for a fix try on that PR, with the note as its reason.
+  if (doneOnOpenPr(t) != null) return handbackPr(q, key, t, doneOnOpenPr(t), note);
   if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t)) throw new Error(`${key} is not parked on a step of its own (state ${t.state}), so there is nothing to hand back`);
   if (!needsSession(t)) throw new Error(`${key}'s park is not one only a session takes (${t.park?.question ?? '?'}): requeue it instead`);
   // A worker parked mid-build on a step no worker is allowed: a session starting at self-review would
@@ -727,6 +758,22 @@ function handback(q, key, note) {
   const path = writeHandback(stateDir(), { key, lane: was.lane, note, at });
   saveAnswer(stateDir(), key, `The person did the step this ticket parked for an interactive session on, and handed it back: ${note}`, at);
   return `${key} handed back to a worker that starts at Stage 4b (self-review), with the note in ${path} and its briefing${laneMoved}${repointed}; ${msg.replace(/; it starts again at Stage 4b, where its last session was handed off/, '')}`;
+}
+
+// handback on a done ticket whose PR is still open (doneOnOpenPr): a fix try on that PR, not a restart,
+// as needs-you's resume sends one (fix-tries.mjs instructionFix, from 'handback'): the note is its reason,
+// quoted in the worker's briefing, the merge driver holds the PR until it is done (merge-driver.sh
+// instruction_held), and its worker reviews the new head again. The fix is set first, so the requeue reads
+// it as a try being sent; a refused requeue takes it back.
+function handbackPr(q, key, t, pr, note) {
+  const s = Number(t.pr_status?.pr) === Number(pr) ? t.pr_status : null;
+  const fix = instructionFix(t, { pr, head: s?.head ?? null, ready: s?.isDraft === false, answer: note, from: 'handback' });
+  const { class: cls, class_rule } = fixClass(fix, t);
+  const was = t.fix;
+  t.fix = { ...fix, ...(cls ? { class: cls, class_rule } : {}), at: new Date().toISOString() };
+  let msg;
+  try { msg = requeue(q, key); } catch (e) { t.fix = was; throw e; }
+  return `${key} sent back for a fix try on its open PR #${pr}, with the note as its reason, and the PR held from merging until that try is done; ${msg}`;
 }
 
 // Why a parked ticket was built nothing yet, or null: its park lists the build among the steps not
@@ -978,14 +1025,12 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // lever read from the ticket's pin (the row where it has none), as plan-batch reads it. The row is
   // read before the pin is drawn, so a bad row refuses the admit before any trial arm is drawn.
   const location = workerLocation();
-  // §3b "Cloud environment" likewise: what it provides no longer keeps a ticket local.
-  const cloudEnv = location === 'cloud' ? cloudEnvironment() : null;
-  if (pin === undefined) pin = admissionPin(key, r.size);
-  const placed = placement(r, location, {
-    feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    effort: location === 'cloud' && leverOnFor('effort', { key, levers: pin }),
-    env: cloudEnv,
-  });
+  // §3b "Cloud environment" likewise: what it provides no longer keeps a ticket local. And its local
+  // share, where the row has one: a ticket drawn into it is pinned to this computer.
+  const opts = placeOpts(q, key, location);
+  if (pin === undefined) pin = admissionPin(key, r.size, dealtTo(r, location, opts));
+  const effort = location === 'cloud' && leverOnFor('effort', { key, levers: pin });
+  const placed = placement(r, location, { ...opts, effort });
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
   // holds it behind the open ones once its own park is settled.
@@ -1000,13 +1045,17 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(by ? { admitted_by: by } : {}),
     ...(pin ? { levers: pin } : {}),
     // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs placeAtStart).
-    ...(placed.where === 'cloud' ? { cloud_ok: true } : {}),
+    // A share ticket can once unpinned, unless the effort lever is on for it.
+    ...(placed.where === 'cloud' || (placed.share && !effort) ? { cloud_ok: true } : {}),
+    // In the local share: pinned to this computer as `queue.mjs local --reason local-share` pins it.
+    ...(placed.share ? { location: 'local', pinned: LOCAL_SHARE } : {}),
     added_at: new Date().toISOString(),
   };
   // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
   // toExpedited), and the pass may start it in one slot above the batch's own number (pass/eligibility.mjs).
+  // A red base's repair goes ahead even of those, label or not.
   const label = expediteLabel(configValue('expedite-label'));
-  const expedite = label && stepLabel(r.labels, [label]) ? `; ${toExpedited(q, key)}` : '';
+  const expedite = isBaseRedRepair(q.tickets[key]) || (label && stepLabel(r.labels, [label])) ? `; ${toExpedited(q, key)}` : '';
   const merges = mergeAfter.length ? `; merges only once ${mergeAfter.join(', ')} ${mergeAfter.length === 1 ? 'is' : 'are'} Done` : '';
   // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
@@ -1498,7 +1547,8 @@ switch (cmd) {
       key, type, lane, state: 'queued',
       worktree: null, branch: null, database: null, port: null,
       session_id: null, pid: null, base_sha: null, stage: null,
-      park: null, log: null, result: null, levers: admissionPin(key, sizeOf(stateDir(), key)),
+      park: null, log: null, result: null,
+      levers: admissionPin(key, sizeOf(stateDir(), key), recordedDeal(q, key)),
       added_at: new Date().toISOString(),
     };
     save(q);
@@ -1908,7 +1958,7 @@ switch (cmd) {
   case 'handback': {
     const [key, ...rest] = args;
     const note = rest.join(' ').trim();
-    if (!key || !note) throw new Error('usage: queue.mjs handback <TICKET> "<what the person did>"');
+    if (!key || !note) throw new Error('usage: queue.mjs handback <TICKET> "<what the person did, or, for a done ticket on an open PR, what its fix try is to fix>"');
     console.log(handback(q, key, note));
     break;
   }

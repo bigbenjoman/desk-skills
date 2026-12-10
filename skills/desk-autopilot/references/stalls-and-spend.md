@@ -46,8 +46,12 @@ hours per cause, the tickets affected and the top causes, each with the tracking
 `node stuck-time.mjs link <cause> <issue>` set; parked hours per ticket is a lever guardrail. The
 local Levers Trends page adds, for tickets shipped in the last 30 days, each one's hours held by those
 usage causes, your minutes per park and per escape, and the Codex and OpenCode Go allowance per
-shipped ticket (`hold-hours.mjs`). Only the local Levers writers render it, so it is never in a page
-shared beyond this computer.
+shipped ticket (`hold-hours.mjs`). It also shows each shipped ticket's use of each account's 5-hour
+and weekly limits at the quota calibration runner's weights, scaled by a calibration from the usage
+ledger's readings, with headless and interactive use fitted apart. Beside that are the part of each
+day's weekly rise that local use does not explain (the outside or cloud share) and a weekly trend
+standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). Only the local
+Levers writers render it, so it is never in a page shared beyond this computer.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
@@ -234,6 +238,20 @@ name it a cross-ticket skip and the ticket whose pass it took. Any change runs o
 so does a spawn after a failure or a usage limit, which leave the ticket no record of its own (another
 ticket's pass can still stand for it), or with an input that cannot be read. Delete both records to force one. Off, every preflight runs as it did, with no `--effort`.
 
+**The `preflight` lever has three values.** `config` runs every preflight as the lever off does;
+`fingerprint` is the skip and low effort above, which a levers row naming `preflight` pins; `haiku`
+is `fingerprint` with the write, deny, codex and agent checks on Haiku. `READ`, every `TOOLn` and
+`JIRA` run in a second call on the worker's own model and login, because a live replay of recorded
+preflights had Haiku answer BLOCKED on them where the worker's model answered OK. That call's `MODEL`
+line still proves the worker can start. Its lines read `[preflight] checks on haiku, READ, TOOL and
+JIRA on <model>`; where a Haiku check already failed, the second call is not made and the start stops.
+A Haiku session that refuses or answers no check is no verdict: every check runs again, in one call,
+on the worker's model, the preflight
+says `[preflight] haiku-fallback: <why>`, and the ticket records `preflight_fallback=haiku`. A worker
+on an endpoint model runs its checks on that model, never Haiku. An `auto` repo draws `haiku` only
+once the lever has an evaluation on record in its `lever-evals.jsonl`; until then its tickets draw
+`config` or `fingerprint`, and the Levers page says why on the lever.
+
 **With the `effort` lever on, no ticket runs in a cloud session**, because nothing gives one an
 effort. At config §3b Worker location `cloud`, the plan keeps every ticket local and its `runs:` line
 says why, and a ticket already placed in the cloud parks at its start, as does one starting with a
@@ -243,10 +261,25 @@ turning the lever on is a change in itself, even with every start at `medium`: t
 the cloud now run here. The Phase 0 baseline leaves cloud workers out, so it covers a different set
 of tickets. There, compare each lowered start with that all-`medium` stretch instead.
 
-**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent) or
-`cloud`. Any other value refuses the plan, naming the row. At `cloud`, the batch plan's `workers:`
+**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent),
+`cloud`, or `cloud local=<n>%` (n from 1 to 99). Any other value refuses the plan, naming the row.
+`cloud local=<n>%` is `cloud` that keeps a fixed share of the cloud-able tickets on this computer:
+each is drawn into the share at admission by its key alone, so one dropped and admitted again lands
+on the same side, and a ticket in the share is pinned here (`location=local`, `pinned: local-share`),
+its `runs:` line saying "in the local share (config §3b Worker location)" and the `workers:` line how
+many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
+to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
+own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
+`handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
+draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
+cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
-per-worker budget, and each admitted ticket's `runs:` line says where it can run. A ticket stays local,
+per-worker budget, and each admitted ticket's `runs:` line says where it can run. A session runs only
+in the repo's own environment, `claude --cloud --environment <id>` with the id config §3b "Cloud
+environment" names: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
+every ticket stays local and says why, and a plan refuses where another repo at `cloud` names the same
+id. A start whose `--environment` is refused is never made again without it: that ticket, and every
+cloud-able one after it that pass, runs here, naming the refusal. A ticket stays local,
 with the reason, when its triage record says it renders (the browser lock and a dev server), needs a
 database, or names a §4 Local service in `needs_services`, unless config §3b "Cloud environment"
 says its environment provides it (`db`, `browser`, `services:<names>`). It also stays local when the
@@ -260,9 +293,18 @@ local-only tickets: a cloud-able one takes a local slot only with the cloud full
 for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
-minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
-workers count against it, so another repo's or batch's running workers never hold it. No running
+minutes, 5 unset), the local cap loses only the workers your measured use leaves no room for, for
+local-only tickets, and cloud-able tickets go only to the cloud. Each pass reads what processes
+other than desk's hold over the baseline rows: the cap is the workers still fitting at 3 GB each
+under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
+after your CPU use, counted against every local worker on the computer. It never goes under
+`person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
+`cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
+`desk-env machine set person-use-floor=<n>`. The cap and the floor are the computer's, counted against
+every local worker on it where the machine profile sets a worker cap, so several batches' floors never
+add up past it. Each batch still keeps one
+local worker of its own (none with a floor of 0), counted against only that batch's own local
+workers, so another repo's or batch's running workers never hold every slot. No running
 worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
 every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
 once it runs. Input idle for longer turns the

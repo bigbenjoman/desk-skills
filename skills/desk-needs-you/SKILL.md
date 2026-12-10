@@ -52,7 +52,7 @@ comes back as a new `plan` item naming why), `triage`
 (open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch, or move it `onto` that branch), `stopped` (a worker gave up), `pr`
 (an unmerged PR only the user's step on GitHub moves; one closed unmerged recommends `drop`),
 `worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
-outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here in a browser.
+outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here.
 
 ## 2. Ask, four at a time
 
@@ -68,7 +68,7 @@ Call `AskUserQuestion` with **at most four questions**, taking items in list ord
   the user types it in "Other". A `parked` item has no `answer`: a typed answer to it is a
   resume, so it never stays parked once answered. A `session` item has none either: offer
   only the actions its line lists. A `pr` item whose review left gaps offers `answer`: the user's call on each gap, which
-  `record` posts on the PR and sends to a worker on it. An open PR's `resume` sends a worker an instruction, unposted.
+  `record` posts on the PR and sends to a worker on it. An open PR's `resume` sends a worker an unposted instruction.
 - `override <id>` takes the user's choice as its text.
 - A `move` takes the batch's name (`standing` for the standing batch). Moving a ticket to another
   batch is a `move`, never a `resume`.
@@ -82,12 +82,12 @@ node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> <action> "<text>"
 node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> override <id> "<choice>"
 ```
 
-Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move` and
+Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move`, `reply`, `accept` and
 `promote`. Each prints what it records.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
   answered but not requeued. `SendMessage` that text to the session named `<name>`. If unreachable,
-  run `ListAgents` once and send to that batch's row; else ask the user to pass it on.
+  run `ListAgents` once and send to that batch's row; else ask the user to relay it.
 - **`drop`**: out of its batch, its clean worktree removed (`queue.mjs drop`).
 - **`open`** (lane C or D) and **`admit`**: record nothing; show the line naming the
   `/desk-ticket` or `/desk-admit`.

@@ -2,10 +2,12 @@
 """Summarise Claude Code sessions active on the check-out day.
 
 Reads <folder>/projects/*/*.jsonl for every Claude login's config folder, ~/.claude
-first (top-level session transcripts only; subagent
-transcripts are skipped because their parent session already carries the work)
-and prints one compact block per session: repo, branches, what the human asked,
-and how the session ended. A batch's headless sessions fold into one line per ticket
+first, and prints one compact block per session: repo, branches, its work (its own tool calls, and
+the subagents and workflow agents it ran, counted from the files in its <session id>/subagents/ folder,
+never read beyond that), what it produced (artifact links, tickets and PRs, read from the results of
+the tools that made them), what the human asked, and how the session ended. Sessions in a scope are
+listed largest work first, and a session with more prompts than --max-prompts shows the ones followed
+by the most work, and its last. No token count, cost or usage figure is printed. A batch's headless sessions fold into one line per ticket
 instead: its key (from the branch name, else the most-mentioned), the stages reached and the
 session count. The output is evidence for a check-out, not the check-out itself, so it stays terse.
 
@@ -25,6 +27,14 @@ with each in-scope repo's §4 Ticket key pattern.
 A session in a configured repo is summarised only when that repo's §3 read-transcripts is
 `yes` (or `ask` and passed with --include <slug>); a session in no configured repo follows
 the current repo's row.
+
+A session whose transcript was last written to within the current repo's §3b "Check-out: still
+running (minutes)" (read with `desk-env get`; unset is its default, 15) is still running: its block
+says "still running (last activity HH:MM)" and, in place of how it ended, prints its latest replies
+up to now in full, as --session --tail does (read past the window's end when it ends before now, a
+check-out written the morning after), so its latest state reaches the draft as work in progress. A
+session that loads the desk-checkout skill from the window's start on is never marked: what follows
+the load is the check-out itself.
 
 Every source and its permission: references/sources.md.
 
@@ -69,10 +79,29 @@ HOUSEKEEPING = re.compile(
     r"API Error|Please run /login|ENOTFOUND|Authentication failed|rate limit|Credit balance|context (?:is|at) \d+%",
     re.I,
 )
+# A usage-limit, cost or token figure in Claude's reply: never printed, so no block names one.
+USAGE = re.compile(r"usage limit|limit reached|hit your limit|resets \d|Total cost|\d[\d.,]*[kKM]? tokens\b", re.I)
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+# A record file: a notes, findings or data file a session keeps, by its extension. A session's
+# records are the ones it wrote with a file tool or named by path (with a slash) in its replies.
+RECORD_EXT = r"(?:md|markdown|txt|json|jsonl|csv|tsv|ya?ml|log)"
+RECORD_FILE = re.compile(r"\." + RECORD_EXT + r"$", re.I)
+RECORD_PATH = re.compile(r"(?<![\w/.~:@-])((?:~|\.{1,2})?/?(?:[\w.~-]+/)+[\w.-]+\." + RECORD_EXT + r")(?![\w/])", re.I)
 PR_IN_COMMAND = re.compile(r"gh pr (?:merge|ready|view|edit|checks|review|comment|close)\s+(?:-\S+\s+\S+\s+)*#?(\d{3,5})\b")
 PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 SELF_MARKER = "desk-checkout"
+# What a session produced, read from the result of the tool call that made it.
+ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[\w-]+")
+# An artifact tool action or name part that only looks at artifacts, or removes one: never a publish.
+ARTIFACT_LOOK = re.compile(r"(?:^|[^a-z])(?:read|list|get|view|search|open|pin|unpin|delete|remove|download|quickstart|comments?)(?:[^a-z]|$)")
+ANY_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+ISSUE_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/issues/(\d+)")
+TICKET_TOOL = re.compile(r"(?:^|_)create_?(?:jira_?)?(?:issue|ticket|work_?item)s?$", re.I)
+TICKET_CMD = re.compile(r"\b(?:desk-jira\s+create(?:-batch)?|jira\s+issue\s+create|acli\s+jira\s+workitem\s+create|gh\s+issue\s+create)\b")
+PR_TOOL = re.compile(r"(?:^|_)create_?pull_?request$", re.I)
+PR_CMD = re.compile(r"\bgh\s+pr\s+create\b")
+# gh api on a repo's pulls collection with fields or a POST: a PR opened through the REST API.
+PR_API = re.compile(r"\bgh\s+api\b[^\n|;&]*?\brepos/\S+?/pulls(?![\w/])[^\n|;&]*?(?:-X\s*POST|--method[\s=]POST|\s-[fF]\s|--(?:raw-)?field|--input)")
 HEADLESS = ("sdk-cli", "sdk-ts", "sdk-py")
 
 
@@ -145,6 +174,8 @@ def assistant_parts(entry):
     text = "\n".join(texts) or None
     if text and HOUSEKEEPING.search(text[:300]) and len(text) < 400:
         text = None
+    if text and USAGE.search(text):
+        text = "\n".join(l for l in text.splitlines() if not USAGE.search(l)).strip() or None  # only its lines
     return text, tools
 
 
@@ -202,6 +233,209 @@ def scope_suffix(cwd):
     return "" if sc == "this" else ", " + desk_repos.SCOPE_LABELS[sc]
 
 
+def output_kind(tool):
+    """"artifact", "ticket" or "pr" for a tool call that publishes an artifact, creates a tracker
+    ticket or opens a PR; "url" for any other call, whose result counts only for an artifact link it
+    names; None for a call that only looks at artifacts (a read, list or the like), whose result
+    counts for nothing."""
+    name, args = tool.get("name") or "", tool.get("input") or {}
+    if "artifact" in name.lower():
+        # Any tool whose name holds Artifact (the built-in one, a prefixed or MCP one) publishes,
+        # but for an action or name that only reads, lists, opens or removes, or an asset upload.
+        action = str(args.get("action") or "")
+        if ARTIFACT_LOOK.search(action) or ARTIFACT_LOOK.search(name.lower().replace("artifact", " ")) \
+                or args.get("asset"):
+            return None
+        return "artifact"
+    if name == "Bash":
+        cmd = args.get("command") or ""
+        if TICKET_CMD.search(cmd):
+            return None if re.search(r"\s--check\b", cmd) else "ticket"  # desk-jira's dry run creates nothing
+        if PR_CMD.search(cmd) or (PR_API.search(cmd) and not re.search(r"(?:-X\s*|--method[\s=])GET\b", cmd)):
+            return "pr"
+        return "url"
+    if PR_TOOL.search(name):
+        return "pr"
+    if TICKET_TOOL.search(name):
+        return "ticket"
+    return "url"
+
+
+def result_text(block):
+    content = block.get("content")
+    if isinstance(content, list):
+        return "\n".join(c.get("text", "") for c in content if isinstance(c, dict))
+    return content if isinstance(content, str) else ""
+
+
+def outputs_in(kind, text, error=False):
+    """The artifact links, ticket keys or PR numbers (as #n) a tool result names. A failed result
+    names none, but for the `created <KEY>` lines of a ticket create that failed after making them
+    (desk-jira's read-back, or a later create-batch row)."""
+    if error and kind != "ticket":
+        return []
+    if kind in ("artifact", "url"):  # any other tool's result counts for the artifact link it names
+        return ARTIFACT_URL.findall(text)[:1]
+    if kind == "pr":
+        found = PR_URL.findall(text) or re.findall(r'"number"\s*:\s*(\d+)', text)
+        return ["#" + n for n in found[:1]]
+    # A ticket: the keys a create says it made, else the first key the result names, else a GitHub issue.
+    for rx in TICKET_RES + [ANY_KEY]:
+        made = r"\bcreated\s+" if error else r'(?:\bcreated\s+|"key"\s*:\s*")'
+        keys = [m.group(1) for m in re.finditer(made + "(" + rx.pattern + ")", text)]
+        if keys:
+            return list(dict.fromkeys(keys))
+    if error:
+        return []
+    for rx in TICKET_RES + [ANY_KEY]:
+        m = rx.search(text)
+        if m:
+            return [m.group(0)]
+    return ["issue-" + n for n in ISSUE_URL.findall(text)[:1]]
+
+
+def read_jsonl(path):
+    """A JSONL file's entries (JSON objects) and whether it parsed: a file none of whose non-empty
+    lines is a JSON object, or that cannot be opened, did not."""
+    entries, lines = [], 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                lines += 1
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(entry, dict):
+                    entries.append(entry)
+    except OSError:
+        return [], False
+    return entries, bool(entries) or lines == 0
+
+
+def in_window(path, entries, since, until):
+    """The entries of a file in [since, until), each with its time. A file whose lines carry no
+    timestamp takes its mtime for all of them."""
+    timed = [(entry_time(e), e) for e in entries]
+    if entries and not any(t for t, _ in timed):
+        mtime = datetime.fromtimestamp(os.path.getmtime(path)).astimezone()
+        timed = [(mtime, e) for e in entries]
+    return [(t, e) for t, e in timed if t and since <= t < until]
+
+
+def note_outputs(entry, made, outputs):
+    """Record the output-making tool calls of an entry in `made` (by tool_use id), and add to
+    `outputs` what the results of earlier ones name."""
+    content = (entry.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return
+    for c in content:
+        if not isinstance(c, dict):
+            continue
+        if entry.get("type") == "assistant" and c.get("type") == "tool_use" and c.get("id"):
+            kind = output_kind(c)
+            if kind:
+                made[c["id"]] = kind
+        elif entry.get("type") == "user" and c.get("type") == "tool_result":
+            kind = made.pop(c.get("tool_use_id"), None)
+            for out in outputs_in(kind, result_text(c), bool(c.get("is_error"))) if kind else ():
+                item = ("artifact" if kind == "url" else kind, out)
+                if item not in outputs:
+                    outputs.append(item)
+
+
+def read_agents(path, since, until):
+    """The subagents and workflow agents a session ran in [since, until), and what they produced, from
+    the folder beside its transcript: <id>/subagents/*.jsonl, and per workflow run
+    <id>/subagents/workflows/<run>/ its agent transcripts (its journal's distinct agent ids when it has
+    none). A file counts when a line of it falls in the window, at its first such line; its outputs
+    are read as the session's own are. A file that cannot be parsed is skipped and counted."""
+    folder = os.path.join(path[:-6], "subagents")
+    out = {"subagents": 0, "runs": 0, "workflow_agents": 0, "skipped": 0, "starts": [], "outputs": []}
+
+    def active(f):
+        entries, ok = read_jsonl(f)
+        if not ok:
+            out["skipped"] += 1
+            return None, []
+        inside = in_window(f, entries, since, until)
+        return (min(t for t, _ in inside) if inside else None), inside
+
+    def agent(f):
+        start, inside = active(f)
+        made = {}
+        for _, e in inside:
+            note_outputs(e, made, out["outputs"])
+        return start
+
+    for f in sorted(glob.glob(os.path.join(folder, "*.jsonl"))):
+        start = agent(f)
+        if start:
+            out["subagents"] += 1
+            out["starts"].append(start)
+    for run in sorted(glob.glob(os.path.join(folder, "workflows", "*", ""))):
+        journal = os.path.join(run, "journal.jsonl")
+        agents = [f for f in sorted(glob.glob(os.path.join(run, "**", "*.jsonl"), recursive=True)) if f != journal]
+        starts = list(filter(None, map(agent, agents)))
+        n = len(starts)
+        jstart, jlines = active(journal) if os.path.exists(journal) else (None, [])
+        if not n and jstart:
+            n = len({str(e.get("agentId") or e.get("agent_id")) for _, e in jlines if e.get("agentId") or e.get("agent_id")})
+        if starts or jstart:
+            out["runs"] += 1
+            out["workflow_agents"] += n
+            out["starts"] += starts or [jstart] * n
+    return out
+
+
+def work_size(s):
+    a = s["agents"]
+    return sum(s["tools"].values()) + a["subagents"] + a["workflow_agents"]
+
+
+SECTION_ROW = "checkout-section-share"
+
+
+def section_share():
+    """(share, note): the current repo's §3b Check-out section share as a whole percent, read through
+    `desk-env get --json` (its value, else the default the schema declares for it), with a note naming
+    where it came from; share None, and the note why, where it cannot be read."""
+    cmd = desk_repos.desk_env_cmd()
+    if not cmd or CURRENT is None or not CURRENT.config_path:
+        return None, "no desk config for this repo"
+    out, _ = desk_repos._run(cmd + ["get", "--json", SECTION_ROW], {"DESK_CONFIG": CURRENT.config_path, "DESK_SLUG": CURRENT.slug})
+    try:
+        row = json.loads(out or "")["rows"][SECTION_ROW]
+    except (ValueError, KeyError, TypeError):
+        return None, f"desk-env get {SECTION_ROW} printed no row"
+    if row.get("errors"):
+        return None, "; ".join(str(e.get("error", e)) if isinstance(e, dict) else str(e) for e in row["errors"])
+    raw, note = (row.get("value"), "set") if row.get("set") else (row.get("default"), "unset, its default")
+    if not re.fullmatch(r"\d+", str(raw or "").strip()):
+        return None, f"{SECTION_ROW} reads {raw!r}, not a whole number"
+    if int(str(raw).strip()) > 100:
+        return None, f"{SECTION_ROW} reads {raw}, over 100"
+    return int(str(raw).strip()), note
+
+
+def section_line(sessions):
+    """The line under the session blocks that says how big an item's work must be for a section."""
+    share, note = section_share()
+    label = "config §3b Check-out section share"
+    if share is None:
+        return f"section share: not read ({note}); every item keeps one bullet"
+    total = sum(work_size(s) for s in sessions if scope_and_repo(s["cwd"])[0] == "this")
+    if share == 0 or not total:
+        why = "0% turns sections off" if share == 0 else "no work for this check-out in the window"
+        return f"section share: {share}% ({label}, {note}); {why}, so every item keeps one bullet"
+    need = -(-total * share // 100)  # rounded up: an item reaches the share only with at least this much
+    return (f"section share: {share}% ({label}, {note}) of this check-out's work in the window, {total} "
+            f"(the sum of its sessions' work: lines), is {need}; an item whose sessions' work sums to {need} "
+            f"or more gets a section, every other item one bullet")
+
+
 def read_session(path, since, until, drafting_from=None):
     """One session's activity in [since, until). With drafting_from, also its last skill load in
     [drafting_from, since) as "drafted": main() works out from those which session drafted the
@@ -210,7 +444,10 @@ def read_session(path, since, until, drafting_from=None):
         "id": os.path.basename(path)[:-6], "cwd": None, "branches": Counter(), "prompts": [],
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
+        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
+        "path": path, "loaded_self": False, "running": None,
     }
+    cut = until
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
             try:
@@ -223,9 +460,12 @@ def read_session(path, since, until, drafting_from=None):
             if drafting_from is not None and drafting_from <= when < since and loads_self(entry) \
                     and in_scope(entry.get("cwd")):
                 s["drafted"] = when  # only a load for this check-out, not another repo's
+            if when >= since and loads_self(entry):
+                s["loaded_self"] = True  # a check-out drafted here, in the window or after it: never still running
             if not (since <= when < until):
                 continue
             if loads_self(entry):
+                cut = when
                 break  # everything after this is the check-out being drafted
             s["cwd"] = entry.get("cwd") or s["cwd"]
             s["entrypoint"] = entry.get("entrypoint") or s["entrypoint"]
@@ -235,21 +475,34 @@ def read_session(path, since, until, drafting_from=None):
             text, tools = assistant_parts(entry)
             if prompt:
                 s["prompts"].append(prompt)
+                s["prompt_times"].append(when)
+                s["prompt_work"].append(0)
                 s["turns"].append({"when": when, "prompt": prompt, "reply": None})
             if text:
                 s["texts"].append((when, text))
+                for named in RECORD_PATH.findall(text):
+                    note_record(s, named, "named", when)
                 if not s["turns"]:
                     s["turns"].append({"when": when, "prompt": None, "reply": None})  # a turn begun before the window
                 s["turns"][-1]["reply"] = text  # the last text before the next prompt is the turn's final reply
             for tool in tools:
                 name = tool.get("name", "?")
                 s["tools"][name] += 1
+                if name in EDIT_TOOLS:
+                    args = tool.get("input") or {}
+                    target = str(args.get("file_path") or args.get("notebook_path") or "")
+                    if RECORD_FILE.search(target):
+                        note_record(s, target, "written", when)
+                if s["prompt_work"]:
+                    s["prompt_work"][-1] += 1
                 if name == "Bash":
                     cmd = (tool.get("input") or {}).get("command", "")
                     m = re.search(r"git commit[^\n]*?-m\s+[\"']([^\"'\n]{1,120})", cmd)
                     if m:
                         s["commits"].append(m.group(1))
                     s["prs"].update(PR_IN_COMMAND.findall(cmd))
+            if not entry.get("isSidechain"):
+                note_outputs(entry, s["made"], s["outputs"])
             for blob in filter(None, [prompt, text]):
                 if not in_scope(s["cwd"]):
                     break  # a session elsewhere relaying this team's news must not merge into its items
@@ -260,7 +513,71 @@ def read_session(path, since, until, drafting_from=None):
                 # Span covers substantive events only, so a late /login error doesn't stretch it.
                 s["first"] = s["first"] or when
                 s["last"] = when
+    s["agents"] = read_agents(path, since, cut)
+    for out in s["agents"]["outputs"]:  # what its agents produced is the session's output too
+        if out not in s["outputs"]:
+            s["outputs"].append(out)
+    for start in s["agents"]["starts"]:
+        # An agent is work of the prompt it ran after.
+        i = sum(1 for t in s["prompt_times"] if t <= start) - 1
+        if i >= 0:
+            s["prompt_work"][i] += 1
     return s
+
+
+def note_record(s, path, how, when):
+    """Note a record file the session wrote or named, keeping its latest time and how; a write
+    outranks a naming. A relative path is the session's, read against its directory. A record
+    outside that directory, under a hidden one in it, or in a configured repo other than the
+    session's own, is only counted: it may be another repo's, under that repo's own §3 rows,
+    or a credentials file a reply happened to name, so it is never listed to be read."""
+    cwd = os.path.realpath(s["cwd"]) if s["cwd"] else None
+    full = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(path)))
+    if not cwd or os.path.commonpath([cwd, full]) != cwd \
+            or any(part.startswith(".") for part in os.path.relpath(full, cwd).split(os.sep)) \
+            or desk_repos.repo_for_path(full, REPOS, CURRENT) is not scope_and_repo(s["cwd"])[1]:
+        s["outside"].add(full)
+        return
+    old = s["records"].get(full)
+    if old and old[0] == "written" and how == "named":
+        how = "written"
+    s["records"][full] = (how, when)
+
+
+def records_line(s):
+    """The records: line, every record file listed, the latest last, or None when it names none."""
+    if not s["records"] and not s["outside"]:
+        return None
+    recs = sorted(s["records"].items(), key=lambda kv: kv[1][1])
+    parts = [f"{p} ({how} {when.astimezone():%H:%M})" for p, (how, when) in recs]
+    if s["outside"]:
+        parts.append(f"{len(s['outside'])} outside the session's directory, not listed")
+    return "records: " + ", ".join(parts)
+
+
+def work_line(s):
+    """The work: line: its own tool calls, and the subagents and workflow agents it ran."""
+    a = s["agents"]
+    parts = [f"{sum(s['tools'].values())} tool calls"]
+    if a["subagents"]:
+        parts.append(f"{a['subagents']} subagent{'s' if a['subagents'] != 1 else ''}")
+    if a["runs"]:
+        parts.append(f"{a['workflow_agents']} workflow agent{'s' if a['workflow_agents'] != 1 else ''} "
+                     f"in {a['runs']} workflow run{'s' if a['runs'] != 1 else ''}")
+    line = "work: " + ", ".join(parts)
+    if a["skipped"]:
+        line += f" ({a['skipped']} agent file{'s' if a['skipped'] != 1 else ''} skipped: not parseable)"
+    return line
+
+
+def picked_prompts(s, limit):
+    """Up to `limit` prompts: the last, and those followed by the most work before the next prompt,
+    in time order, as indexes."""
+    n = len(s["prompts"])
+    if n <= limit:
+        return list(range(n))
+    ranked = sorted(range(n - 1), key=lambda i: (-s["prompt_work"][i], i))[: max(limit - 1, 0)]
+    return sorted(ranked) + [n - 1]
 
 
 def is_long(s, since, until, threshold):
@@ -338,6 +655,53 @@ def find_files(since):
     return [f for f in files if os.path.getmtime(f) >= since.timestamp()]
 
 
+STILL_RUNNING_ROW = "checkout-still-running"
+
+
+def still_running_minutes(repo):
+    """(minutes, note): the repo's §3b Check-out: still running (minutes), read with desk-env get. Unset,
+    or not a whole number, is the row's own default from the schema. (None, note) when it cannot be
+    read at all (no desk-env, no config), so no session is marked and the output says why."""
+    cmd = desk_repos.desk_env_cmd()
+    if not cmd or repo is None or not repo.config_path:
+        return None, f"§3b {STILL_RUNNING_ROW} not read (no desk config for this repo): no session marked still running"
+    out, rc = desk_repos._run(cmd + ["get", "--json", STILL_RUNNING_ROW],
+                              {"DESK_CONFIG": repo.config_path, "DESK_SLUG": repo.slug})
+    try:
+        row = json.loads(out)["rows"][STILL_RUNNING_ROW]
+    except (TypeError, ValueError, KeyError):
+        return None, f"§3b {STILL_RUNNING_ROW} not read (desk-env get exit {rc}): no session marked still running"
+    value = row.get("parsed") if row.get("set") and not row.get("errors") else None
+    if value is None:
+        try:
+            value = int(row.get("default"))
+        except (TypeError, ValueError):
+            return None, f"§3b {STILL_RUNNING_ROW} has no default: no session marked still running"
+    return value, ""
+
+
+def mark_running(s, minutes, now):
+    """Set s["running"] to the transcript's last write when it falls within `minutes` of now. A session
+    that loaded the desk-checkout skill from the window's start on is the check-out being drafted, so
+    it is never marked."""
+    if not minutes or s["loaded_self"]:
+        return
+    try:
+        last = datetime.fromtimestamp(os.path.getmtime(s["path"])).astimezone()
+    except OSError:
+        return
+    if now - last <= timedelta(minutes=minutes):
+        s["running"] = last
+
+
+def print_latest(s, n):
+    """A still-running session's latest replies up to now, in full as --tail prints them."""
+    texts = s.get("latest") or s["texts"]
+    print(f"latest replies ({min(n, len(texts))}, in full; still running, so this work is in progress, not finished):")
+    for when, text in texts[-n:]:
+        print(f"  [{when.astimezone():%H:%M}] {text[:2500]}")
+
+
 def tail_mode(prefix, since, until, n):
     matches = [f for f in find_files(since) if os.path.basename(f).startswith(prefix)]
     if not matches:
@@ -349,6 +713,7 @@ def tail_mode(prefix, since, until, n):
         print(f"Session {s['id'][:8]} withheld: {note}")
         return
     print(f"# Session {s['id']} — {repo_label(s['cwd'])}, last {n} substantive replies\n")
+    print((records_line(s) or "records: none named or written in the window") + "\n")
     for when, text in s["texts"][-n:]:
         print(f"## {when.astimezone().strftime('%H:%M')}\n{text[:2500]}\n")
 
@@ -386,6 +751,13 @@ def main():
     previous = since != until - timedelta(days=1)
     drafting_from = datetime.combine(since.date(), time.min).astimezone() if previous else None
     read = [read_session(path, since, until, drafting_from) for path in find_files(drafting_from or since)]
+    minutes, running_note = still_running_minutes(CURRENT)
+    now = datetime.now().astimezone()
+    for s in read:
+        mark_running(s, minutes, now)
+        if s["running"] and until <= now:
+            # The window ended before now (a check-out the morning after): its latest replies are read up to now.
+            s["latest"] = read_session(s["path"], since, now + timedelta(seconds=1))["texts"]
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
@@ -420,7 +792,8 @@ def main():
                 unjoined += 1
             continue
         sessions.append(s)
-    sessions.sort(key=lambda s: (desk_repos.SCOPE_ORDER[scope_and_repo(s["cwd"])[0]], s["first"]))
+    # In each scope, the session that did the most work in the window first.
+    sessions.sort(key=lambda s: (desk_repos.SCOPE_ORDER[scope_and_repo(s["cwd"])[0]], -work_size(s), s["first"]))
 
     tz = since.astimezone().tzname() or "local time"
     print(f"# Claude Code activity, {window.label(since, until)} ({tz}) — {len(sessions)} sessions\n")
@@ -430,12 +803,19 @@ def main():
         scope = scope_suffix(s["cwd"])
         edits = sum(n for t, n in s["tools"].items() if t in EDIT_TOOLS)
         span = f"{s['first'].astimezone():%H:%M}–{s['last'].astimezone():%H:%M}"
-        print(f"## {repo_label(s['cwd'])}  [{span}, interactive{scope}, session {s['id'][:8]}]")
+        running = f", still running (last activity {s['running']:%H:%M})" if s["running"] else ""
+        print(f"## {repo_label(s['cwd'])}  [{span}, interactive{scope}, session {s['id'][:8]}{running}]")
         if s["branches"]:
             print("branches: " + ", ".join(b for b, _ in s["branches"].most_common(4)))
         if s["tickets"]:
             print("tickets mentioned: " + ", ".join(t for t, _ in s["tickets"].most_common(8)))
+        print(work_line(s))
         print(f"tool calls: {sum(s['tools'].values())} (file edits {edits}, bash {s['tools'].get('Bash', 0)})")
+        if s["outputs"]:
+            labels = {"artifact": "artifact", "ticket": "ticket", "pr": "PR"}
+            print("outputs: " + ", ".join(f"{labels[k]} {o}" for k, o in s["outputs"]))
+        if records_line(s):
+            print(records_line(s))
         if s["commits"]:
             print("commits: " + " | ".join(shorten(c, 90) for c in s["commits"][:6]))
         if s["prs"]:
@@ -447,18 +827,23 @@ def main():
                 print(f"  - {turn['when'].astimezone():%H:%M} asked: {asked}")
                 if turn["reply"]:
                     print(f"    replied: {shorten(turn['reply'], args.reply_chars)}")
+            if s["running"] and (s.get("latest") or s["texts"]):
+                print_latest(s, args.tail)
             print()
             continue
         prompts = s["prompts"]
         if prompts:
             print("asked:")
             if len(prompts) > args.max_prompts:
-                keep = args.max_prompts - 3
-                print(f"  ({len(prompts)} prompts; first 3 and last {keep} shown)")
-                prompts = prompts[:3] + prompts[-keep:]
+                picked = picked_prompts(s, args.max_prompts)
+                print(f"  ({len(prompts)} prompts; {len(picked)} shown in time order, picked by the work that followed: "
+                      f"the {len(picked) - 1} followed by the most tool calls and agents before the next prompt, and the last)")
+                prompts = [prompts[i] for i in picked]
             for p in prompts:
                 print("  - " + shorten(p, args.prompt_chars))
-        if s["texts"]:
+        if s["running"] and (s.get("latest") or s["texts"]):
+            print_latest(s, args.tail)
+        elif s["texts"]:
             print("ended with: " + shorten(s["texts"][-1][1], 600))
         print()
     if batch:
@@ -469,12 +854,15 @@ def main():
             n = len(batch[key])
             print(f"- {key}: {', '.join(stages)} ({n} session{'s' if n > 1 else ''})")
         print()
+    print(section_line(sessions))
     if unjoined:
         print(f"({unjoined} headless session{'s' if unjoined > 1 else ''} naming no ticket omitted)")
     if workers:
         print(f"({len(workers)} short headless autopilot/preflight sessions omitted)")
     for note, n in sorted(withheld.items()):
         print(f"({n} session{'s' if n > 1 else ''} withheld: {note})")
+    if running_note:
+        print(f"({running_note})")
 
 
 if __name__ == "__main__":

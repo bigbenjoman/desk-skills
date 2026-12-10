@@ -8,7 +8,8 @@
 // token-log.mjs roundLine), so the token log can read it: v, at (when the session ended), repo, batch
 // (null for a repo's standing batch), ticket, session, round (its log's round, the current log one past
 // those moved aside), caller, model, `tokens` { input (fresh input only), output, cache_read,
-// cache_write } with `models` (its tokens by model id, where the log says), or null tokens with `why`
+// cache_write } with `models` (its tokens by model id, where the log says) and `model_tokens` (each
+// model's tokens by kind, worker-cost.mjs modelTokens, which the quota figures weigh), or null tokens with `why`
 // where the session's log has no result event, never zero, and usd (its session's total_cost_usd,
 // notional on a subscription), preflight_usd and ms, as worker-cost.mjs reads them. Beside those:
 //   id             the line's own id: its ticket, its run and a hash of what it read
@@ -23,8 +24,10 @@
 //   login, account
 //   windows        the 5-hour and 7-day usage window readings its log holds at its start and its end
 //   arms           its pin's trial arms (lever-pin.mjs), null with none; arm_applied whether its start
-//                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback. A cloud
-//                  session, which no lever reaches, leaves no log here and gets no line
+//                  ran on them, arm_why why not: stage7-text-model, escalation or model-fallback
+//   location       cloud on a cloud session's line (cloud-worker.mjs cloudLedgerLine), written once its
+//                  usage hook's ref is collected (recordCloudUsage): it leaves no log here, so what it
+//                  does not report (cost, effort, stage, windows) is null; none on a local worker's
 //   escalated, escalation   the escalation step a fix try started as (fix-tries.mjs escalationStep)
 //   stopped_mid    the session ended part way through a stage: it said neither done nor parked
 //   allowance      for a Codex review or start, the reading of the Codex login it ran on (every Codex
@@ -43,7 +46,7 @@
 //                                                same sessions, within 1%; exit 1 naming each session or
 //                                                month that is not, 2 on usage
 import { readQueue } from './batch-state.mjs';
-import { ranInCloud } from './cloud-worker.mjs';
+import { collectCloudUsage, ranInCloud } from './cloud-worker.mjs';
 import { costDir } from './cost-cache.mjs';
 import {
   MODEL_BASELINE,
@@ -72,6 +75,7 @@ import {
   logUsage,
   logRound,
   logTokenUse,
+  modelTokens,
   preflightUsage,
   tokenRecord,
   tokenTotal,
@@ -152,7 +156,7 @@ export function runFacts(logText, { experts = [] } = {}) {
   return {
     session, started, start_stage: text(spawn?.stage), effort: text(spawn?.effort), model: top ?? text(init?.model) ?? (spawn?.model !== 'default' ? text(spawn?.model) : null),
     tokens, stage: lastStage(logText)?.stage ?? null, finders: finders.size ? [...finders].sort() : null,
-    reviews: codex, models: use?.models ?? null,
+    reviews: codex, models: use?.models ?? null, model_tokens: modelTokens(logText),
     usd: usage ? usage.cost : null, ms: usage ? usage.ms : null, preflight_usd: preflightUsage(logText).cost,
     windows: { start: readings[0] ?? null, end: readings.at(-1) ?? null },
     stopped_mid: !saidDone(logText) && !said.includes('AUTOPILOT_PARK'),
@@ -233,7 +237,7 @@ export function sessionLine({ repo, batch, t, f, file, round = null, rec, login,
     caller: CALLER, start: startKind(startStage), start_stage: startStage, stage: f.stage, finders: f.finders,
     model: f.model ?? (rec?.model && rec.model !== 'default' ? rec.model : null), effort: text(rec?.effort) ?? f.effort,
     runner, subscription: text(rec?.subscription), login: login?.name ?? null, account: login?.account ?? null,
-    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), why: f.tokens ? null : NO_RESULT_WHY,
+    tokens: f.tokens, ...(f.models && Object.keys(f.models).length ? { models: f.models } : {}), ...(f.model_tokens ? { model_tokens: f.model_tokens } : {}), why: f.tokens ? null : NO_RESULT_WHY,
     usd: f.usd, preflight_usd: f.preflight_usd, ms: f.ms, windows: f.windows,
     arms: arm.arms, arm_applied: arm.applied, arm_why: arm.why,
     escalated: !!rec?.escalate, escalation: text(rec?.escalate), stopped_mid: f.stopped_mid,
@@ -319,18 +323,36 @@ export async function recordSessions(stateDir, { queue, path = usageLogPath(), n
         out.push({ id: lineId(t.key, run, line), ...line });
       }
     }
-    if (out.length) {
-      mkdirSync(join(path, '..'), { recursive: true });
-      withDirLock(lockOf(path), () => {
-        // Another writer may have written the same reading since: each id once.
-        const ids = new Set(readUsageLog(path).map((l) => l.id));
-        const fresh = out.filter((l) => !ids.has(l.id));
-        if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
-      }, { waitMs });
-    }
+    appendOnce(path, out, waitMs);
     return [];
   } catch (e) {
     return [`usage ledger: this batch's session lines could not be written (${String(e?.message ?? e).split('\n')[0]})`];
+  }
+}
+
+// Appends ledger `lines` to the file `path` under its lock. Another writer may have written the same
+// reading since: each id once.
+function appendOnce(path, lines, waitMs) {
+  if (!lines.length) return;
+  mkdirSync(join(path, '..'), { recursive: true });
+  withDirLock(lockOf(path), () => {
+    const ids = new Set(readUsageLog(path).map((l) => l.id));
+    const fresh = lines.filter((l) => !ids.has(l.id));
+    if (fresh.length) appendFileSync(path, fresh.map((l) => `${JSON.stringify(l)}\n`).join(''));
+  }, { waitMs });
+}
+
+// Collects this batch's cloud sessions' usage refs (cloud-worker.mjs collectCloudUsage) from the checkout
+// at `cwd` into their ended records and the ledger file `path`, each line's id once. -> its report lines.
+// Never throws.
+export function recordCloudUsage(stateDir, { queue, cwd, path = usageLogPath(), waitMs = LOCK_WAIT_MS, ...opts } = {}) {
+  try {
+    const { repoDir, batch } = ledgerTarget(queue);
+    const tickets = Object.fromEntries(batchTickets(readQueue(queue)).map((t) => [t.key, t]));
+    const append = (lines) => appendOnce(path, lines, waitMs);
+    return collectCloudUsage({ cwd, stateDir, repo: basename(repoDir), batch: batch === STANDING ? null : batch, tickets, append, ...opts });
+  } catch (e) {
+    return [`cloud usage: this batch's usage refs could not be collected (${String(e?.message ?? e).split('\n')[0]})`];
   }
 }
 
@@ -403,7 +425,8 @@ export function reconcile({ lines, logs = new Map(), use = null, month = null, t
   let m = null;
   if (use && month) {
     const inMonth = (iso) => { const d = new Date(iso ?? NaN); return d.getUTCFullYear() === month.year && d.getUTCMonth() + 1 === month.month; };
-    const mine = lines.filter((l) => l.tokens && l.runner === 'claude' && inMonth(l.ended_at ?? l.started_at));
+    // A cloud session's tokens are on no login's transcripts here, so the use reading never holds them.
+    const mine = lines.filter((l) => l.tokens && l.runner === 'claude' && l.location !== 'cloud' && inMonth(l.ended_at ?? l.started_at));
     const ledger = mine.reduce((n, l) => n + tokenTotal(l.tokens), 0);
     const total = [...new Set(mine.map((l) => l.session))].map((sid) => use.sessions?.[sid]).filter(Boolean).reduce((n, s) => n + tokenTotal(s), 0);
     m = { ledger, use: total };

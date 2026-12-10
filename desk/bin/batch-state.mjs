@@ -31,6 +31,26 @@ export function keyPattern(k) {
   return `(^|[^A-Za-z0-9-])${k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}($|[^A-Za-z0-9-]|-[^0-9])`;
 }
 
+// The regex source that finds any id of `k`'s family (its letters and dash: DS-, T-) in a PR's title or
+// head, or '' for an id with none: an issue-<n> key's family is issue-<n> and #<n>, which keyPattern
+// counts as naming it too. merge-driver.sh prs and pass/merge-stall.mjs give a PR by name only to the id
+// its first key of the family is (namedFirst), so a PR on fix/T-9 titled "follows T-1" is never T-1's.
+export function keyFamily(k) {
+  if (ticketIssue(k) != null) return '(?<![A-Za-z0-9-])issue-[0-9]+(?![0-9])|#[0-9]+(?![0-9])';
+  if (!/^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(k)) return '';
+  return `(?<![A-Za-z0-9-])${k.replace(/[0-9]+$/, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[0-9]+(?![0-9])`;
+}
+// The PR numbers ticket `t` records: its result's, a cloud session's and a draft's.
+export const recordedPrs = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
+// Whether PR `p`'s first id of `key`'s family, in its head, else its title, is `key` (a #<n> read as
+// issue-<n>).
+export function namedFirst(key, p) {
+  const fam = keyFamily(String(key));
+  if (!fam) return false;
+  const first = (s) => new RegExp(fam).exec(String(s ?? ''))?.[0] ?? null;
+  return (first(p?.headRefName) ?? first(p?.title) ?? '').replace(/^#/, 'issue-') === key;
+}
+
 // A JSON state file read at the point of use: a missing, unreadable or corrupt one refuses with the
 // action that fixes it, never a bare JSON.parse stack.
 export function readJsonOrRefuse(path, action) {
@@ -228,9 +248,27 @@ export function parkApproval(stateDir, key, question) {
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
 
-// The fields a worker's park file declares: its question, the write it awaits approval of, and the
-// command or permission it lacked, where a human capability is what it parked on.
-const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null });
+// The fields a worker's park file declares: its question, the write it awaits approval of, the
+// command or permission it lacked, where a human capability is what it parked on, and the config §4
+// People role its step needs (route-step.mjs stepRole), where that is someone other than the person.
+const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null, needs_role: null });
+
+// A park routed to another person (pass/route-steps.mjs) still waiting on their answer: it waits on them,
+// not on the person. So does a ticket done on an open PR whose review gaps were routed (gap_step.routed,
+// kept for that PR only). -> its park.routed or gap_step.routed ({to, role, at, ask}), or null.
+export const routedOpen = (t) => {
+  if (t?.state === 'parked') return t.park?.routed && !t.park.routed.answered ? t.park.routed : null;
+  const g = t?.state === 'done' ? t.gap_step : null;
+  return g?.routed && !g.routed.answered && g.pr != null && Number(g.pr) === Number(t.result?.pr)
+    && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED' ? g.routed : null;
+};
+
+// The §4 People role ticket `key`'s park file says its step needs (`needs_role`), or null: none given,
+// or a file on another question than the one parked on.
+export function parkNeedsRole(stateDir, key, question) {
+  const v = currentPark(stateDir, key, question).rec?.needs_role;
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
 
 // The command or permission ticket `key`'s park file says its worker lacked, or null: none given, or a
 // file on another question than the one parked on.

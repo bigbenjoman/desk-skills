@@ -147,7 +147,7 @@ const spawnCtx = (state, extra = {}) => {
   await resumeKilled(ctx, tk);
   t('AC3 nothing failed', j(rec.failed), '[]');
   t('AC3 its running row is recorded as at the merge-base', j(rec.running),
-    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
+    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'preflight_fallback=null', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
   t('AC3 no other queue write', j(rec.q), '[]');
   t('AC3 a preflight then the resume, both through the stubbed shOut', j(rec.spawns.map((s) => s.args.slice(1))),
     j([['DS-5', wt, 'preflight'], ['DS-5', wt, 'sid-old']]));
@@ -177,8 +177,11 @@ const spawnCtx = (state, extra = {}) => {
   const subsFile = join(U, 'subscriptions.md');
   writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`opencode-go\` | \`plus\` | \`${keyFile}\` | \`unused\` |`, '',
     '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`plus\` | \`-\` | \`Go Plus\` | \`${EP}\` |`, ''].join('\n'));
-  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS };
-  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile });
+  // The repo's config §3 opencode-go row names the model (DS-1452), so its content may go to it.
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, '## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| `opencode-go` | models | `no` | `kimi-k3.1-pro eu zero-retention` |\n');
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
   const loginDir = join(T, 'login-ds1277');
   mkdirSync(loginDir, { recursive: true });
   const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
@@ -189,7 +192,7 @@ const spawnCtx = (state, extra = {}) => {
   t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
     j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
   t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
-  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
 // AC3: a killed worker whose worktree has gone is marked failed and nothing starts.
@@ -213,7 +216,7 @@ const spawnCtx = (state, extra = {}) => {
   await spawnHandoff(ctx, tk, pick);
   t('AC4 nothing failed or parked', `${rec.failed.length} ${ctx.report.parked.length}`, '0 0');
   t('AC4 its running row is recorded as at the merge-base', j(rec.running), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
-    'handoff=null', 'last_round=null', 'cleared=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
+    'handoff=null', 'last_round=null', 'cleared=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'preflight_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
     'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null']]]));
   t('AC4 no other queue write', j(rec.q), '[]');
   t('AC4 one spawn, of the new session, with its briefing', j(rec.spawns.map((s) => s.args.slice(1))), j([['DS-7', wt, 'sid-new', join(state, 'briefings', 'DS-7.md')]]));

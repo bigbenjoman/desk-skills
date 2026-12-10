@@ -142,7 +142,8 @@ const zenv = { HOME: join(Z, 'home'), DESK_HOME: join(Z, 'deskhome'), DESK_CONFI
 // A machine cap the fixture repos' workers together never fill, so each batch's own slots decide;
 // person-use on, so desk-q shows the mode a batch recorded (it never does on a machine that has not opted in).
 const SIZING = '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 100` | x |\n';
-writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n`);
+const PERSON_ON = `${SIZING}| person-use | \`on\` | x |\n| person-use-floor | \`1\` | x |\n`;
+writeFileSync(zenv.DESK_MACHINE, PERSON_ON);
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 
 // One repo: its config, queue, triage sizes and history. `history` is [size, hours] per merged
@@ -491,6 +492,19 @@ const modeOf = (s) => s.split('\n').find((l) => l.startsWith('you\'re using this
 t('DS-1064 AC3 with no cloud-able ticket waiting, the mode line does not say cloud first',
   modeOf(Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 })), 'you\'re using this computer: local cap 1 · since 09:05');
 t('DS-1064 AC4 with a cloud-able ticket waiting, it does', modeOf(inUse), 'you\'re using this computer: local cap 1, cloud first · since 09:05');
+// DS-1504 AC5: person-use-floor raised mid-episode shows at once, though the record still holds floor 1.
+writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n| person-use-floor | \`2\` | x |\n`);
+{
+  const s = Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 });
+  t('DS-1504 AC5 the mode line shows the floor the pass applies now, not the one recorded', modeOf(s), 'you\'re using this computer: local cap 2 · since 09:05');
+  // AC3: the lowered cap names the ready tickets it holds back (P-3, which the cap of 3 would start) and
+  // the setting that changes it.
+  t('DS-1504 AC3 AC5 the repo row\'s cap shows that floor, the ready tickets waiting on it and the setting',
+    s.includes('cap 2 (set 3; you\'re using this computer, 1 ready wait on it; desk-env machine set person-use-floor=<n> sets the least)'), true);
+  const home = JSON.stringify(Q.homeJson(Q.loadRepos(FIXED), { all: true, now: FIXED }));
+  t('DS-1504 AC3 so does its home row', home.includes('"cap_now":2,"cap_why":"you\'re using this computer, 1 ready wait on it; desk-env machine set person-use-floor=<n> sets the least"'), true);
+}
+writeFileSync(zenv.DESK_MACHINE, PERSON_ON);
 {
   // A batch still holding an "on" record from before its machine's row went off (its pass has not
   // run since) shows nothing on a machine with no person-use row, or with it off.

@@ -144,8 +144,10 @@ check "DS-320 then it is resumed in its own session as the same try, and the fla
 # that subscription's key file and model, never on a Claude login's; while its endpoint refuses a
 # start it waits, its try kept. goresume <case>: a stopped try that ran on #1 Go Plus.
 GOEP=opencode-go/kimi-k3.1-pro
+# gorow: the repo's config §3 opencode-go row names that model (DS-1452), so its content may go to it.
+gorow(){ printf '| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |\n' >> "$C/config.md"; }
 goresume(){
-  : > "$T/spawns"; fresh "$1"; feature; fixrow yes
+  : > "$T/spawns"; fresh "$1"; feature; fixrow yes; gorow
   conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); age_log
   node "$B/queue.mjs" set-batch "base_fix=$(jq -c --arg k "$T/$1-usage/keys/plus.key" --arg m "$GOEP" '.base_fix + {resume: "maintenance", model: $m, go: {n: 1, name: "plus", key_file: $k, model: $m, label: "#1 Go Plus"}}' "$DESK_QUEUE")" >/dev/null
 }
@@ -163,7 +165,7 @@ check "DS-1274 a Go try resumes on its subscription's key file and model, as the
 # A base fix try on a repo that codes on the Go subscription (its coding default here) starts there,
 # and the pass records go and model on base_fix itself, so a maintenance stop resumes it there with no
 # hand-written record. The key check goes to a closed local port: a key not checked stops nothing.
-: > "$T/spawns"; fresh bgostart; feature; fixrow yes
+: > "$T/spawns"; fresh bgostart; feature; fixrow yes; gorow
 sed 's/| `unused` |$/| `default` |/' "$U/subscriptions.md" > "$T/bgostart-subs.md"
 gopass(){ age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$T/bgostart-subs.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1); rc=$?; }
 conflict; gopass; sid=$(jq -r .base_fix.running "$DESK_QUEUE")
@@ -261,6 +263,15 @@ conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event "$(( $
 out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1390 AC3 a dry run with a try at a lifted usage limit says it would resume it, and finishes the pass" \
   '[[ "$out" == *"base conflict fix (dry run): would resume session $sid on feat/x, which exited at the 5-hour usage limit"* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "RESUME" "$T/spawns"'
+
+# DS-1512 AC2: a red base's repair queued in a batch of 1 whose one slot the sync's conflict fix takes
+# before the spawn loop still starts that pass, in a slot of its own; the ticket queued before it waits.
+: > "$T/spawns"; fresh brepair; fixrow yes; conflict
+node "$B/queue.mjs" set-batch concurrency=1 >/dev/null
+node "$B/queue.mjs" add R-9 >/dev/null; node "$B/queue.mjs" set R-9 state=triaged branch=fix/R-9 admitted_by=base-red >/dev/null
+pass
+check "DS-1512 AC2 the conflict fix takes the free slot, and the repair still starts that pass" \
+  'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && grep -q "^R-9 " "$T/spawns" && ! grep -q "^T-1 " "$T/spawns"'
 
 # DS-1034 AC2: a spawn of the fix worker that is refused spends no try, and the next pass tries again;
 # after 3 refused starts the conflict is the person's, naming the file and why.

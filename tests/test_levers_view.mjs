@@ -85,6 +85,20 @@ const evalRow = (lever, o = {}) => ({
 const cell = (v, lever, repo = 'desk-skills') => v.panels.board.levers.find((l) => l.lever === lever).cells.find((c) => c.repo === repo);
 const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } : r));
 
+// DS-1441 AC5: in an auto repo where preflight has no evaluation on record, its haiku value is not
+// drawn, and the lever says why; once a row weighs it, nothing is held.
+{
+  const none = cell(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } })), 'preflight');
+  t('DS-1441 AC5 with no evaluation on record, the preflight cell holds haiku back and says why', JSON.stringify(none.held), JSON.stringify({ values: ['haiku'], why: 'haiku is not drawn until preflight has an evaluation on record in desk-skills' }));
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const html = Object.values(renderPages(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } })))).join('\n');
+  t('DS-1441 AC5 and the Levers page shows it on the lever', html.includes('Haiku is not drawn until preflight has an evaluation on record in desk-skills.'), true);
+  const weighed = cell(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('preflight')]) } })), 'preflight');
+  t('DS-1441 with one, nothing is held', weighed.held ?? null, null);
+  const notEnrolled = cell(view(machine({ repos: REPOS, files: {} })), 'preflight');
+  t('DS-1441 a repo not set to auto draws nothing, so nothing is said held', notEnrolled.held ?? null, null);
+}
+
 // AC1: below the minimum sample, no verdict, the label says how far, and the interval is there.
 {
   const v = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } }));
@@ -150,6 +164,20 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   t('DS-1000 AC4 the other levers are unaffected', cell(view(m), 'codex').state, 'off');
   w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker models | \`default\` | \`default finder=opus\` |\n`);
   t('DS-1036 finder=opus, none of its models: finder-model reads off, as any lever with no evaluation yet', cell(view(m), 'finder-model').state, 'off');
+}
+// DS-1456 AC12: a repo at `cloud local=<n>%` reads the levers needing local workers eligible, noting
+// they are for its local share only; at plain cloud they stay ineligible.
+{
+  const m = machine({ repos: autoRepos });
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud local=25%\` |\n`);
+  const c = cell(view(m), 'handoff-threshold');
+  t('DS-1456 AC12 at a local share the cell is not ineligible', c.state, 'off');
+  t('DS-1456 AC12 and notes the local share only', c.share_only, 'local share only');
+  t('DS-1456 AC12 a lever needing nothing local carries no note', cell(view(m), 'codex').share_only, undefined);
+  const table = (await import('../desk/bin/levers-slices.mjs')).leversSlice(view(m)).levers.find((l) => l.lever === 'handoff-threshold');
+  t('DS-1456 AC12 the Levers table keeps the note', table?.cells.find((x) => x.repo === 'desk-skills')?.share_only, 'local share only');
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud\` |\n`);
+  t('DS-1456 AC11 at plain cloud it reads ineligible', cell(view(m), 'handoff-threshold').state, 'ineligible');
 }
 // DS-1000 AC4: the daily evaluation still writes the ineligible lever a trial row; the view keeps
 // saying why rather than reading it as testing, and a kept lever keeps its result.
@@ -436,7 +464,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('dedupe: a lever\'s fp_reset leaves no ticket out of the cost trend', c.to_date, 20);
   t('dedupe: nor out of the fix tries trend', v.panels.trends.metrics.fixes.callouts.to_date, 0);
   t('dedupe: a pin mismatch is still left out', v.panels.cost.this_week.usd_per_admitted, 20);
-  t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"other":0}');
+  t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"cloud usage missing":0,"other":0}');
   t('dedupe: each ticket once', v.panels.data_quality.tickets, 4);
   // An older evaluation's copy sorts after the newer one by name: the newer copy still wins.
   const m2 = machine({ files: {
@@ -983,6 +1011,23 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1068 AC2 the read starts no more than a day before the first daily point', sinceOf(late, 'Europe/London') >= Date.parse('2026-10-24T00:00:00Z'), true);
 }
 
+// DS-1445 AC8: the week's cloud sessions and the share whose usage capture is missing.
+{
+  const { recordEnded } = await import('../desk/bin/cloud-worker.mjs');
+  const root = scratch('levers-view-cloud-');
+  const now = Date.parse('2026-12-09T12:00:00Z');
+  const day = 86_400_000;
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 1, output: 2, cache_read: 3, cache_write: 4, model: 'm', why: null };
+  const rec = (session, daysAgo, usage, extra = {}) => ({ key: session.toUpperCase(), session, branch: `b-${session}`, at: new Date(now - daysAgo * day).toISOString(), via: 'archive', usage, ...extra });
+  mkdirSync(join(root, 'acme__a'), { recursive: true });
+  mkdirSync(join(root, 'acme__b'), { recursive: true });
+  recordEnded(join(root, 'acme__a'), [rec('s1', 1, read), rec('s2', 2, unread), rec('s3', 10, unread), rec('s4', 1, unread, { via: 'abandoned', writer: {} })], now);
+  recordEnded(join(root, 'acme__b'), [rec('s5', 3, read), rec('s6', 6, unread)], now);
+  const got = V.cloudCapture([{ slug: 'acme__a' }, { slug: 'acme__b' }, { slug: 'acme__none' }], root, now - 7 * day, now);
+  t('DS-1445 AC8 the week\'s cloud sessions across repos, the missing ones and their share', JSON.stringify(got), JSON.stringify({ sessions: 4, missing: 2, missing_share: 0.5 }));
+  t('DS-1445 AC8 a week with no cloud session has no share', JSON.stringify(V.cloudCapture([{ slug: 'acme__none' }], root, now - 7 * day, now)), JSON.stringify({ sessions: 0, missing: 0, missing_share: null }));
+}
 {
   // The hold-hours panel: the shipped tickets' usage holds by cause, read from the repo's stuck intervals,
   // and the Trends slice carries it for this computer only.
@@ -999,6 +1044,26 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1447 the Trends slice carries it', S.trendsSlice(v).hold_hours?.shipped, 1);
   const empty = view(machine(), { holdInputs: { tickets: () => [], lines: [] } }).panels.hold_hours;
   t('DS-1447 AC4 nothing shipped: the panel is empty, each cause no data', j([empty.state, empty.causes.every((c) => c.hours == null)]), j(['empty', true]));
+}
+
+{
+  // The quota panel: each shipped ticket's use of the limits, its band from the ticket's Size, and the
+  // Trends slice carries it for this computer only.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const Q = await import('../desk/bin/quota-per-ticket.mjs');
+  const M = 'claude-opus-test', A = 'a@example.com';
+  const out = (units) => ({ [M]: { input: 0, output: units * 20_000, cache_read: 0, cache_write: 0 } });
+  const quotaInputs = {
+    lines: [{ repo: DS, ticket: 'DS-1', account: A, models: out(2), tokens: out(2)[M] }], requests: [], weights: { logins: { bench: { fitted_at: '2026-12-01', models: { [M]: { output: 50 } } } } },
+    shipped: (slug) => (slug === DS ? [{ key: 'DS-1', merged_at: iso(10 * HOUR), band: 'L' }, { key: 'DS-2', merged_at: iso(5 * HOUR), band: 'XXL', location: 'cloud' }, { key: 'DS-3' }] : []),
+  };
+  const q = view(machine(), { quotaInputs }).panels.quota;
+  t('DS-1446 the panel reads the merged tickets only, each with its Size as its band', j([q.state, q.tickets.map((x) => [x.key, x.band])]), j(['ok', [['DS-1', 'L'], ['DS-2', Q.UNSIZED]]]));
+  t('DS-1446 AC7 a cloud ticket with no captured line reads incomplete', q.tickets.find((x) => x.key === 'DS-2').state, Q.INCOMPLETE);
+  t('DS-1446 AC1 with no readings, the ticket\'s use is not enough data, never 0', q.tickets[0].accounts[A].seven_day.reason, Q.NOT_ENOUGH);
+  t('DS-1446 the Trends slice carries it', S.trendsSlice(view(machine(), { quotaInputs })).quota?.tickets.length, 2);
+  t('DS-1446 with no weights on record the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, weights: {} } }).panels.quota.note, Q.NO_WEIGHTS);
+  t('DS-1446 transcripts still being read: the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, pending: 2 } }).panels.quota.note, Q.READING);
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

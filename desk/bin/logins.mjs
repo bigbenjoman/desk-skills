@@ -590,15 +590,18 @@ export function claudeAccount(l) {
   return { email: text(a?.emailAddress), plan: text(a?.planDisplayName) };
 }
 
-// Why a folder under a tool's logins folder is not a login, or null when it is one. A name ending in
-// .lock, .tmp or .bak is never one, whatever it holds. Any other is one only once it holds a sign-in:
+// The ending that makes a folder's name never a login's, whatever it holds (.lock, .tmp, .bak), or null.
+// install.sh's gh wrapper step reads it too.
+export const scratchEnding = (dir) => basename(dir).match(/\.(lock|tmp|bak)$/i)?.[0] ?? null;
+
+// Why a folder under a tool's logins folder is not a login, or null when it is one. A scratchEnding name
+// is never one. Any other is one only once it holds a sign-in:
 // Claude's .credentials.json or an oauthAccount in its .claude.json (macOS keeps the credentials in the
 // keychain), Codex's auth.json. A process started with CLAUDE_CONFIG_DIR on a stray path leaves a folder
 // with only a fresh .claude.json, which is not a subscription to sign in to.
-const SCRATCH = /\.(lock|tmp|bak)$/i;
 export function notALogin(tool, dir) {
-  const scratch = basename(dir).match(SCRATCH);
-  if (scratch) return `its name ends in ${scratch[0]}`;
+  const scratch = scratchEnding(dir);
+  if (scratch) return `its name ends in ${scratch}`;
   const signedIn = tool === 'claude'
     ? existsSync(join(dir, '.credentials.json')) || !!readJson(join(dir, '.claude.json'))?.oauthAccount
     : existsSync(join(dir, 'auth.json'));

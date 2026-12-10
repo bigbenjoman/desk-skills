@@ -9,6 +9,7 @@
 import { mkdirSync, writeFileSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { get as httpGet } from 'node:http';
 import { pathToFileURL } from 'node:url';
 import {
   BIN,
@@ -58,10 +59,10 @@ putActa();
 const LV = join(I.env.HOME, '.desk-autopilot', 'levers');
 const WHERE = 'studia-web lever-evals.jsonl line 214';
 const FAILED654 = { at: minsAgo(1), error: { file: '/x/acme__studia-web/lever-evals.jsonl', line: 214, message: 'Unexpected token' }, where: WHERE };
-function levers654({ line = null, age = 5, page = true, pageAge = null, failed = null } = {}) {
+function levers654({ line = null, age = 5, page = true, pageAge = null, failed = null, panels = undefined } = {}) {
   rmSync(LV, { recursive: true, force: true });
   mkdirSync(LV, { recursive: true });
-  if (line) writeFileSync(join(LV, 'view.json'), JSON.stringify({ v: 1, generated_at: minsAgo(age), repos: [], line }));
+  if (line) writeFileSync(join(LV, 'view.json'), JSON.stringify({ v: 1, generated_at: minsAgo(age), repos: [], line, ...(panels ? { panels } : {}) }));
   if (page) writeFileSync(join(LV, 'index.html'), '<!doctype html>');
   if (page && pageAge != null) utimesSync(join(LV, 'index.html'), new Date(minsAgo(pageAge)), new Date(minsAgo(pageAge)));
   writeFileSync(join(LV, 'build.json'), JSON.stringify({ v: 1, attempted_at: minsAgo(failed ? 1 : age), ...(failed ? { failed } : {}) }));
@@ -69,10 +70,13 @@ function levers654({ line = null, age = 5, page = true, pageAge = null, failed =
 const TODAY654 = { state: 'today', on_auto: 0, repos: 4, pinned: [{ lever: 'preflight', repo: 'desk-skills' }], needs_you: 0 };
 const WORKING654 = { state: 'working', on_auto: 1, repos: 4, pinned: [], cheaper_pct: 4.1, kept: 3, testing: 2, needs_you: 0 };
 const at654 = (m) => new Date(NOW - m * 60000).toTimeString().slice(0, 5);
-// Home's Levers line, drawn: as plain text, and as written with its SGR codes.
+// The origin a stubbed serveLevers gives, as desk-q's does once it listens (DS-1492 AC6).
+const AT1492 = 'http://127.0.0.1:4567/';
+const served1492 = async () => ({ server: null, origin: AT1492 });
+// Home's Levers line, drawn with the pages served: as plain text, and as written with its SGR codes.
 async function leversLine654(opts) {
   levers654(opts);
-  const s = screen({ kind: 'overview', all: false }, 200, () => NOW);
+  const s = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: served1492 });
   await sleep(20);
   s.ui.finish(0);
   const raw = lastFrame(s).find((l) => /^[○●▼▲] Levers /.test(l.replace(ANSI, ''))) ?? '';
@@ -86,11 +90,19 @@ t('DS-654 AC6 too early', L654.text, '○ Levers too early to say │ testing 2 
 L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4.1% cheaper per ticket\x1b[39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
+// DS-1445 AC8: the week's share of cloud sessions whose usage was never collected, once there were any.
+L654 = await leversLine654({ line: WORKING654, panels: { data_quality: { cloud_capture: { sessions: 4, missing: 1, missing_share: 0.25 } } } });
+t('DS-1445 AC8 the Levers line shows the share of the week\'s cloud sessions missing their usage', L654.text,
+  '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · cloud usage missing 25% of 4 this week │ Open Levers ↗');
+L654 = await leversLine654({ line: WORKING654, panels: { data_quality: { cloud_capture: { sessions: 0, missing: 0, missing_share: null } } } });
+t('DS-1445 AC8 with no cloud session this week it says nothing of them', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
+L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
-// DS-1422 AC1: Open Levers is an OSC 8 hyperlink to the built page's file URL, so a terminal that does
-// not pass a click through (VS Code's) opens it on ctrl+click or cmd+click.
-t('DS-1422 AC1 Open Levers is an OSC 8 link to the page\'s file URL, around the underlined run only',
-  `${L654.raw.endsWith(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
+// DS-1422 AC1: Open Levers is an OSC 8 hyperlink, so a terminal that does not pass a click through
+// (VS Code's) opens it on ctrl+click or cmd+click. DS-1492 AC6: to the page's http URL, which VS Code
+// hands to the browser, not its file URL, which VS Code opens as source.
+t('DS-1492 AC6 Open Levers is an OSC 8 link to the served page\'s http URL, around the underlined run only',
+  `${L654.raw.endsWith(`\x1b]8;;${AT1492}index.html\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
 L654 = await leversLine654({ line: { ...WORKING654, state: 'needs_you', needs_you: 1 } });
 t('DS-654 AC8 one lever needs you, in the needs-you magenta', `${L654.text} | ${L654.raw.includes('\x1b[1;38;5;176m1 needs you\x1b[22;39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you │ Open Levers ↗ | true');
@@ -114,7 +126,7 @@ L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);
 t('DS-1422 AC1 the last good page is a hyperlink to it, though v tries the build again first',
-  L654.raw.includes(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07`), true);
+  L654.raw.includes(`\x1b]8;;${AT1492}index.html\x07`), true);
 L654 = await leversLine654({ line: { ...WORKING654, cheaper_pct: -2.3 } });
 t('DS-654 AC19 dearer than the baseline, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 2.3% dearer per ticket\x1b[39m')}`,
   '▲ Levers 2.3% dearer per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
@@ -123,7 +135,7 @@ t('DS-654 no page built yet', L654.text, '○ Levers page not built yet │ Buil
 // A page just past the 10-minute rebuild, waiting for the next supervisor tick, is no fault.
 L654 = await leversLine654({ line: WORKING654, age: 15 });
 t('DS-654 a page 15 minutes old reads as current, not as a stopped supervisor', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
-t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes('\x1b]8;;file:'), true);
+t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes(`\x1b]8;;${AT1492}`), true);
 // Home at 60, 80 and 120 columns keeps the Levers line whole where it fits, and cuts a
 // longer one after a whole field with " …", never inside one or after a separator.
 {
@@ -190,6 +202,134 @@ t('DS-654 AC17 and rebuilds an old page first, saying so', run654(['levers'], { 
 t('DS-654 AC17 a page over 10 minutes old is rebuilt first too', run654(['levers'], { line: WORKING654, age: 15 }, { line: WORKING654, age: 0 }), 'Updating Levers… Opened Levers in your browser. Built just now. | 1');
 t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the page\'s path', run654(['levers', '--plain'], { line: WORKING654 }),
   `▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers\n${join(LV, 'index.html')} | 0`);
+
+// The system opener, with the computer it runs on stubbed: which command opens a page, and what desk-q says when none does.
+{
+  const CMD = '/mnt/c/Windows/System32/cmd.exe', WIN = '\\\\wsl.localhost\\Ubuntu\\home\\a\\index.html';
+  const wsl1492 = { plat: 'linux', wsl: true, env: { DESK_WSL_CONF: '/nonexistent' }, has: () => false, winTool: (n) => (n === 'cmd.exe' ? CMD : null), winPathOf: () => WIN };
+  const tries = (target, o = {}) => JSON.stringify(Q.openPlan(target, { ...wsl1492, ...o }).tries.map(([c, a]) => [c, a]));
+  t('DS-1492 AC1 on WSL with no wslview a file opens through cmd.exe under the automount root, given its Windows path', tries('/home/a/index.html'), JSON.stringify([[CMD, ['/c', 'start', '', WIN]]]));
+  t('DS-1492 AC1 wslview goes first where installed, cmd.exe after it', tries('/home/a/index.html', { has: (n) => n === 'wslview' }), JSON.stringify([['wslview', ['/home/a/index.html']], [CMD, ['/c', 'start', '', WIN]]]));
+  t('DS-1492 AC1 a URL keeps its address, its & escaped for cmd.exe', tries('https://x.test/a?b=1&c=2'), JSON.stringify([[CMD, ['/c', 'start', '', 'https://x.test/a?b=1^&c=2']]]));
+  // desk's one WSL test (notify.mjs isWsl) decides, which reads the kernel only on Linux.
+  const shownOn = (env) => Q.openPlan('/home/a/index.html', { ...wsl1492, wsl: undefined, env: { DESK_WSL_CONF: '/nonexistent', ...env } }).shown;
+  if (process.platform === 'linux') t('DS-1492 AC1 WSL_DISTRO_NAME alone reads as WSL', shownOn({ WSL_DISTRO_NAME: 'Ubuntu' }), WIN);
+  t('DS-1492 AC1 DESK_WSL=0 still says not WSL, though WSL_DISTRO_NAME is set', shownOn({ WSL_DISTRO_NAME: 'Ubuntu', DESK_WSL: '0' }), '/home/a/index.html');
+  const said = (o, run) => { try { Q.systemOpener('/home/a/index.html', { ...wsl1492, ...o, run }); return 'opened'; } catch (e) { return Q.couldNotOpen('/home/a/index.html', e); } };
+  t('DS-1492 AC1 cmd.exe exiting 0 is opened', said({}, () => ({ status: 0 })), 'opened');
+  t('DS-1492 AC2 an opener still running when the wait ends has opened it, as xdg-open waits on a browser it started',
+    said({ wsl: false, has: (n) => n === 'xdg-open' }, () => ({ error: Object.assign(new Error('spawnSync xdg-open ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGTERM' })), 'opened');
+  t('DS-1492 AC2 cmd.exe exiting non-zero says it could not open, with the Windows path', said({}, () => ({ status: 1 })), `Could not open ${WIN}: cmd.exe exited 1`);
+  t('DS-1492 AC2 an opener that cannot start says so too', said({ has: (n) => n === 'wslview' }, () => ({ error: Object.assign(new Error('spawn'), { code: 'ENOENT' }), status: null })), `Could not open ${WIN}: wslview ENOENT; cmd.exe ENOENT`);
+  t('DS-1492 AC2 neither wslview nor cmd.exe found', said({ winTool: () => null }, () => ({ status: 0 })), `Could not open ${WIN}: neither wslview nor cmd.exe is on PATH or under /mnt/c/`);
+  t('DS-1492 AC3 Linux with no xdg-open says the same, with the path', said({ wsl: false }, () => ({ status: 0 })), 'Could not open /home/a/index.html: xdg-open is not on PATH, and nothing else here opens it');
+  levers654({ line: WORKING654 });
+  const out = Q.run(['levers'], { now: NOW, opener: (u) => Q.systemOpener(u, { ...wsl1492, run: () => ({ status: 1 }) }), rebuild: () => {}, say: () => {} });
+  t('DS-1492 AC2 desk-q levers never says Opened when the page did not open', out, `Could not open ${WIN}: cmd.exe exited 1`);
+
+  // AC4: the check desk-q runs as it starts and in its audit, and Home's red line naming the keys.
+  const NO_XDG = 'xdg-open is not on PATH, and nothing else here opens it';
+  const linux = { plat: 'linux', wsl: false, has: () => false };
+  t('DS-1492 AC4 with no opener the check says why', Q.openerBroken(linux), NO_XDG);
+  t('DS-1492 AC4 xdg-open on PATH, cmd.exe under the automount root, or macOS: nothing to say',
+    JSON.stringify([Q.openerBroken({ ...linux, has: (n) => n === 'xdg-open' }), Q.openerBroken(wsl1492), Q.openerBroken({ plat: 'darwin' })]), '[null,null,null]');
+  t('DS-1492 AC4 on WSL with neither wslview nor cmd.exe it says so', Q.openerBroken({ ...wsl1492, winTool: () => null }), 'neither wslview nor cmd.exe is on PATH or under /mnt/c/');
+  // The clipboard writer y runs: clip.exe first on WSL, and why none can run.
+  const NO_COPY = 'neither wl-copy nor xclip is on PATH';
+  const CLIP = '/mnt/c/Windows/System32/clip.exe';
+  const wslClip = { ...wsl1492, winTool: (n) => (n === 'clip.exe' ? CLIP : null) };
+  t('DS-1492 AC4 on WSL y tries clip.exe first, then wl-copy and xclip', JSON.stringify(Q.copyPlan(wslClip).tries.map(([c]) => c)), JSON.stringify([CLIP, 'wl-copy', 'xclip']));
+  const { windowsPath } = await import(pathToFileURL(join(dirname(BIN), 'wsl-tools.mjs')).href);
+  // An automount root of the suite's own, never the real /mnt/ (DS-1497's guard fails a suite that finds one there).
+  const conf1492 = join(I.T, 'wsl-1492.conf'), ownClip = join(I.T, 'automount-1492', 'c', 'Windows', 'System32', 'clip.exe');
+  writeFileSync(conf1492, `[automount]\nroot = ${join(I.T, 'automount-1492')}/\n`);
+  const realClip = (n) => windowsPath(n, { env: { DESK_WSL_CONF: conf1492 }, has: () => false, exists: (f) => f === ownClip });
+  t('DS-1492 AC4 with clip.exe off PATH, y still finds it under the automount root', Q.copyPlan({ ...wsl1492, winTool: realClip }).tries[0]?.[0], ownClip);
+  const ran1492 = [];
+  Q.systemCopier('claude', null, { ...wslClip, run: (bin, args, o) => ran1492.push(`${bin} ${o.input}`) });
+  t('DS-1492 AC4 on WSL y copies through clip.exe', ran1492.join(' | '), `${CLIP} claude`);
+  t('DS-1492 AC4 with no clipboard command the check says why', Q.copierBroken(linux), NO_COPY);
+  t('DS-1492 AC4 on WSL with no clip.exe either it says so', Q.copierBroken({ ...wsl1492, winTool: () => null }), `${NO_COPY}, nor clip.exe on PATH or under /mnt/c/`);
+  t('DS-1492 AC4 xclip on PATH, clip.exe under the automount root, or macOS: nothing to say',
+    JSON.stringify([Q.copierBroken({ ...linux, has: (n) => n === 'xclip' }), Q.copierBroken(wslClip), Q.copierBroken({ plat: 'darwin' })]), '[null,null,null]');
+  t('DS-1492 AC4 DESK_PLATFORM stands in for the platform, as everywhere in desk: darwin has nothing to say on any host',
+    JSON.stringify(Q.keysBroken({ env: { DESK_PLATFORM: 'darwin' }, has: () => false })), '[]');
+  const raw1492 = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200, broken: Q.keysBroken(linux) });
+  t('DS-1492 AC4 Home shows each program that cannot run on a line naming the keys it breaks',
+    lines(raw1492).filter((l) => l.includes('✕ keys')).map((l) => l.replace(/^note +/, '').replace(/\s+/g, ' ').trim()).join(' / '),
+    `✕ keys v, o and g open nothing here: the page opener cannot run (${NO_XDG}). / ✕ keys y may copy nothing here: no clipboard command can run (${NO_COPY}), so it relies on the terminal taking OSC 52.`);
+  // As desk-q starts with the system's opener: the check runs once, and Home's lines are red, tag and text.
+  let checks1492 = 0;
+  const H = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, keysCheck: () => { checks1492++; return Q.keysBroken(linux); } });
+  await sleep(20);
+  const h1492 = H.output.buf.split('\x1b[H').at(-1);
+  H.ui.finish(0);
+  t('DS-1492 AC4 desk-q checks the keys\' programs as it starts, and Home shows each in red, tag and text',
+    `${checks1492} ${h1492.split('\x1b[38;5;210m✕ keys').length - 1} ${h1492.includes('\x1b[38;5;210mv, o and g open nothing') && h1492.includes('\x1b[38;5;210my may copy nothing')}`, '1 2 true');
+  t('DS-1492 AC4 with the opener working, Home has no such line', lines(Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30, width: 200 })).some((l) => l.includes('✕ keys')), false);
+
+  // AC5: each key that opens a page, with no opener installed, says it could not open and gives the path.
+  const noOpener = (u) => Q.systemOpener(u, linux);
+  levers654({ line: WORKING654 });
+  const V = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: noOpener });
+  await sleep(20);
+  await V.press('v');
+  t('DS-1492 AC5 v with no opener says Levers could not open, with its path', V.frame().join(' ').replace(/\s+/g, ' ').includes(`Could not open ${join(LV, 'index.html')}: ${NO_XDG}`), true);
+  V.ui.finish(0);
+  const O = screen({ kind: 'ticket', slug: 'acme__voicepa', key: 'VPL-3' }, 200, () => NOW, Q, { opener: noOpener });
+  await sleep(20);
+  await O.press('o');
+  t('DS-1492 AC5 o on a ticket with no opener says the Jira page could not open, with its address', O.frame().find((l) => l.startsWith('Could not open')),
+    `Could not open https://acme.atlassian.net/browse/VPL-3: ${NO_XDG}`);
+  O.ui.finish(0);
+
+  // AC6: from VS Code's terminal, the link and v open the page over http, never as a file:// link.
+  levers654({ line: WORKING654 });
+  const U = screen({ kind: 'overview', all: false }, 200, () => NOW);
+  await sleep(20);
+  t('DS-1492 AC6 outside VS Code nothing is served, and Open Levers stays the page\'s file URL (DS-1422)',
+    U.output.buf.includes(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07`), true);
+  U.ui.finish(0);
+  const P = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: () => new Promise(() => {}) });
+  await sleep(20);
+  t('DS-1492 AC6 while the pages are still to be served, Open Levers is no link at all, never a file:// one', P.output.buf.includes('\x1b]8;;'), false);
+  P.ui.finish(0);
+  const linkIn = async (term) => {
+    if (term) process.env.TERM_PROGRAM = term; else delete process.env.TERM_PROGRAM;
+    const s = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { opener: Q.systemOpener, keysCheck: () => [] });
+    await sleep(100);
+    s.ui.finish(0);
+    return /\x1b\]8;;(\w+):/.exec(s.output.buf.split('\x1b[H').at(-1))?.[1] ?? 'none';
+  };
+  const was1492 = process.env.TERM_PROGRAM;
+  t('DS-1492 AC6 desk-q serves the pages itself in VS Code\'s terminal only: an http link there, a file link elsewhere',
+    `${await linkIn('vscode')} ${await linkIn('iTerm.app')} ${await linkIn(null)}`, 'http file file');
+  if (was1492 === undefined) delete process.env.TERM_PROGRAM; else process.env.TERM_PROGRAM = was1492;
+  const S = screen({ kind: 'overview', all: false }, 200, () => NOW, Q, { leversServe: served1492 });
+  await sleep(20);
+  await S.press('v');
+  t('DS-1492 AC6 v opens the served page at its http URL', S.opened.join(' '), `${AT1492}index.html`);
+  S.ui.finish(0);
+  const { serveLevers } = await import(pathToFileURL(join(dirname(BIN), 'levers-refresh.mjs')).href);
+  const { server, origin } = await serveLevers(LV);
+  writeFileSync(join(LV, 'index.html'), '<!doctype html><title>Levers</title>');
+  const get = (path, host) => new Promise((ok, fail) => {
+    httpGet({ host: '127.0.0.1', port: new URL(origin).port, path, headers: host ? { host } : {} }, (r) => {
+      let b = '';
+      r.on('data', (c) => { b += c; });
+      r.on('end', () => ok(`${r.statusCode}${r.statusCode === 200 ? ` ${r.headers['content-type']} ${b}` : ''}`));
+    }).on('error', fail);
+  });
+  t('DS-1492 AC6 serveLevers listens on a loopback port', /^http:\/\/127\.0\.0\.1:\d+\/$/.test(origin), true);
+  t('DS-1492 AC6 it serves the page as html', await get('/index.html'), '200 text/html; charset=utf-8 <!doctype html><title>Levers</title>');
+  t('DS-1492 AC6 it serves a page by its forwarded name too (VS Code forwards the port to localhost)', (await get('/index.html', 'localhost:9123')).slice(0, 3), '200');
+  t('DS-1492 AC6 it serves nothing but the page files: view.json, a path out of the folder, and another host are each a 404',
+    [await get('/view.json'), await get('/..%2F..%2F.bashrc'), await get('/index.html', `rebound.example:${new URL(origin).port}`)].join(' '), '404 404 404');
+  await new Promise((ok) => server.close(ok));
+  const again = await serveLevers(LV);
+  t('DS-1492 AC6 the next desk-q listens on the same port, so a Levers tab left open works again', again.origin, origin);
+  again.server.close();
+}
 
 // ---- DS-701: desk-q --json, the same views as data
 // Home's JSON and its plain screen for this process's fixture world, read at one clock and one
@@ -716,6 +856,38 @@ try {
   t('#1940 AC2 only the park counts toward n tickets need you', `${Q.needsRows(r1940).map((x) => x.t.key).join()} ${ov1940.find((l) => l.startsWith('◆ '))?.startsWith('◆ 1 ticket')}`, 'U-3 true');
   t('#1940 a condition desk cannot read needs the person, with the release command',
     Q.shownState({ tickets: {} }, { key: 'U-9', ...until1940('whenever', 'x') }, r1940.ctx), 'needs');
+}
+
+// DS-1500 AC3: ? opens a screen listing every action with its key, under a heading for what it acts on;
+// ↑↓ scroll it, ? or esc closes it, and the keys line offers it.
+{
+  const { ACTIONS, GROUPS } = await import(pathToFileURL(join(dirname(BIN), 'desk-q-actions.mjs')).href);
+  const s = screen({ kind: 'overview', all: false }, 120, () => NOW);
+  await sleep(20);
+  t('DS-1500 AC3 the keys line offers ? help', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  // Rows 24 cut the list, so it is read a screen at a time, scrolling to its end.
+  const seen = new Set();
+  await s.press('?');
+  for (let i = 0; i < 80; i++) { s.frame().forEach((l) => seen.add(l.trimEnd())); await s.press('\x1b[B'); }
+  s.frame().forEach((l) => seen.add(l.trimEnd()));
+  const all = [...seen];
+  t('DS-1500 AC3 each group has its heading', GROUPS.filter(([, label]) => !all.includes(label)).map(([, label]) => label).join(), '');
+  t('DS-1500 AC3 every action is listed with its key',
+    ACTIONS.filter((a) => !all.some((l) => l.startsWith(`  ${a.key}`) && (a.key.length > 14 || l.includes(a.does.split(' ').slice(0, 3).join(' '))))).map((a) => a.id).join(), '');
+  t('DS-1500 AC3 the help screen names its own keys', s.frame().at(-1), '↑↓ scroll · ? or esc close · q quit');
+  await s.press('?');
+  t('DS-1500 AC3 ? again closes it, back on Home', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  await s.press('?');
+  await s.press('\x1b');
+  t('DS-1500 AC3 esc closes it too', s.frame().some((l) => / · \? help · q quit$/.test(l)), true);
+  // The row selected under the ? screen is still selected once it closes.
+  const top = s.selected();
+  await s.press('\x1b[B');
+  const picked = s.selected();
+  await s.press('?');
+  await s.press('?');
+  t('DS-1500 AC3 closing ? keeps the row selected under it', `${picked !== top} ${s.selected() === picked}`, 'true true');
+  s.ui.finish(0);
 }
 
 finish();

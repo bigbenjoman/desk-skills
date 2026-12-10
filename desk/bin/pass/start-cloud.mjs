@@ -5,7 +5,10 @@
 import { readTriage } from '../batch-state.mjs';
 import {
   CLOUD_NO_EFFORT,
+  CLOUD_NO_ENV_FLAG,
+  NO_OWN_ENV,
   carryGone,
+  cliNamesEnvironment,
   cloudFixMsg,
   cloudFixPrompt,
   cloudFixWait,
@@ -18,6 +21,7 @@ import {
   handOver,
   readEnded,
   readPending,
+  readUsageKey,
   relayFor,
   sendCloud,
   shotsRef,
@@ -140,12 +144,28 @@ function cloudReview(ctx) {
 // local worker on the fallback takes it, and every cloud-eligible ticket after it this pass runs here
 // too (cloudGap).
 function fallbackCloudLocal(ctx, t, login, why) {
-  const { q, report } = ctx;
-  const at = new Date().toISOString();
+  const { report } = ctx;
   ctx.fallbackCloudFailed = { why: `a cloud start on claude ${login.name} failed (${why})`, fix: null };
-  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
-    `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
+  placedLocal(ctx, t, `the fallback login ${login.name} could not start a cloud session`);
   report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
+}
+// Ticket `t` back to waiting, placed on this computer for `why` (start_place local, so placement never
+// sends it to the cloud again), where a local worker takes it.
+function placedLocal(ctx, t, why) {
+  const at = new Date().toISOString();
+  ctx.q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`, `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+}
+// Why no session of this repo may start in the cloud, or null: config §3b "Cloud environment" names no
+// environment id of its own (NO_OWN_ENV), another repo at `cloud` names the same one (as plan-batch
+// refuses), the installed CLI cannot pass one (CLOUD_NO_ENV_FLAG), or this pass's start in it was refused
+// (ctx.cloudEnvRefused). Read once a pass, as no answer changes within it.
+function noOwnEnvironment(ctx, env) {
+  if (!env?.id) return NO_OWN_ENV;
+  if (ctx.cloudEnvRefused) return ctx.cloudEnvRefused;
+  if (!ctx.cloudEnvShared) { try { ctx.cloudEnvShared = ctx.E.cloudEnvSharers(env.id, { self: ctx.GH_REPO }); } catch { ctx.cloudEnvShared = []; } }
+  if (ctx.cloudEnvShared.length) return `cloud environment ${env.id} is ${ctx.cloudEnvShared.join(' and ')}'s too (config §3b "Cloud environment"), and each repo needs one of its own`;
+  ctx.cliNamesEnv ??= cliNamesEnvironment();
+  return ctx.cliNamesEnv ? null : CLOUD_NO_ENV_FLAG;
 }
 // The pairs that put back what a cloud start's recordRunning wrote (`running`, plus the state and clocks it
 // adds, pass.mjs), from ticket `t` as it was read, when an environment outage holds the start. No stored
@@ -174,6 +194,33 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     try { E.parseWorkerEffort(E.configValues('worker-effort')); } catch (e) { park(e.message); return; }
     park(CLOUD_NO_EFFORT); return;
   }
+  // Config §3b "Cloud environment": with one, the session checks it runs there, and starts what its
+  // triage record says verifying it needs (cloud-worker.mjs servicesSection).
+  let cloudEnvRow;
+  try { cloudEnvRow = E.cloudEnvironment(); } catch (e) { park(e.message); return; }
+  // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
+  // branch, and the ticket keeps pr_at, so it stays on that PR, with the try out to it in `cloud.fix`.
+  const f = cloudPrHere(t) && t.fix && !t.fix.finished ? t.fix : null;
+  // A session starts only in the repo's own environment. Kept out of the cloud for `why`, a first session
+  // waits here (placedLocal); a handoff or a fix try on its cloud PR is pinned here, `back` putting back
+  // what recordRunning wrote, so a local worker carries it on from its pushed branch (fromCloudPr).
+  const notInCloud = (why, back = []) => {
+    if (!f && !handoff) {
+      placedLocal(ctx, t, why);
+      report.advanced.push(`${t.key}: not started in the cloud: ${why}. It runs on this computer instead`);
+      return;
+    }
+    const at = new Date().toISOString();
+    q('set', t.key, ...back.filter((p) => !/^(location|pinned)=/.test(p)), 'location=local', `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+    report.advanced.push(`${t.key}: ${f ? `its ${tryLabel(f)} on PR #${f.pr}` : 'its handoff'} not started in the cloud: ${why}. ` +
+      `Pinned to this computer (queue.mjs set ${t.key} location=auto clears that), where a local worker carries it on`);
+  };
+  const noEnv = noOwnEnvironment(ctx, cloudEnvRow);
+  if (noEnv) {
+    if (DRY) { report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noEnv})`); return; }
+    notInCloud(noEnv);
+    return;
+  }
   // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
   let handedOn = null;
   if (handoff) {
@@ -185,10 +232,6 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const refreshed = refreshTicketFile(ctx, t);
   let text;
   try { text = cloudTicketText(ctx, t.key); } catch (e) { park(`its ticket text could not be read (${e.message})`); return; }
-  // Config §3b "Cloud environment": with one, the session checks it runs there, and starts what its
-  // triage record says verifying it needs (cloud-worker.mjs servicesSection).
-  let cloudEnvRow;
-  try { cloudEnvRow = E.cloudEnvironment(); } catch (e) { park(e.message); return; }
   let needs = null;
   try { needs = cloudEnvRow ? ticketNeeds(readTriage(STATE, t.key)) : null; } catch { needs = ticketNeeds(null); }
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); ctx.cloudSpawned += 1; return; }
@@ -197,9 +240,6 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
-  // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
-  // branch, and the ticket keeps pr_at, so it stays on that PR, with the try out to it in `cloud.fix`.
-  const f = cloudPrHere(t) && t.fix && !t.fix.finished ? t.fix : null;
   const head = f ? cloudFixHead(ctx, f.pr) : null;
   if (head && !head.head) {
     sayWait('rerun', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not started in a new cloud session, since the PR's head could not be read (${head.why}), and its push is told from it. It stays queued; the next pass tries again`);
@@ -233,13 +273,20 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs });
+      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
-  const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
+  const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
+    // The CLI refused the repo's environment: never started without it. This ticket runs here, and so does
+    // every other this pass would start in the cloud.
+    if (s.environmentRefused) {
+      ctx.cloudEnvRefused = `claude --cloud refused --environment ${cloudEnvRow.id} (${s.error})`;
+      notInCloud(ctx.cloudEnvRefused, runningBack(t, running));
+      return;
+    }
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
     // An environment outage (pass/env-outage.mjs): not parked as a question, but put back as it was, so
     // it starts again, a handoff from its stage, once a probe start succeeds.

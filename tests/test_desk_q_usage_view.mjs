@@ -124,8 +124,11 @@ function open(start = { kind: 'overview', all: false }, columns = 126, color = f
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const copied = [];
-  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s) });
+  // With `noCopy` set, the system's copier runs on Linux with no clipboard program and no terminal.
+  const copied = [], at = { noCopy: false };
+  const missing = () => { throw Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' }); };
+  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }),
+    copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', wsl: false, run: missing }) : copied.push(s)) });
   const raw = () => output.buf.split('\x1b[H').at(-1).split('\r\n');
   const frame = () => raw().map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   const press = async (k) => { input.write(k); await sleep(20); };
@@ -133,7 +136,7 @@ function open(start = { kind: 'overview', all: false }, columns = 126, color = f
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
   // The selection moved down (or by `key`) onto the row starting `name`.
   const pick = async (name, key = DOWN) => { for (let i = 0; i < 10 && !named(frame().find((l) => l.startsWith('›')) ?? '', name); i++) await press(key); };
-  return { ui, frame, raw, press, until, pick, copied, done() { ui.finish(0); delete process.env.NO_COLOR; } };
+  return { ui, frame, raw, press, until, pick, copied, noCopy: (why) => { at.noCopy = why; }, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
 // Usage open on its first frame after the account check.
 async function usage(start, columns, color) {
@@ -160,7 +163,7 @@ const reviewsOf = (f, name) => rowOf(f, name)?.slice(69, 79).trimEnd() ?? null;
 // The message line(s) desk-q shows after a key, joined.
 const said = (f) => f.join('\n').replace(/\s+/g, ' ');
 // The footer line, which can wrap onto the next (never onto the keys line under it).
-const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 && i + 1 < f.length - 1 ? `${f[i]} ${f[i + 1]}` : f[i]; };
+const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 && i + 1 < f.length - 1 && !/^(move|act) {2}/.test(f[i + 1]) ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const ruleIn = (tool, name) => (new RegExp(`^\\| \`${tool}\` \\| \`${name}\` \\| [^|]+ \\| [^|]+ \\| \`([^\`]+)\` \\|$`, 'm').exec(subsText()) ?? [])[1];
@@ -207,7 +210,7 @@ t('DS-1280 AC2 AC3 the reviews default reads Codex and ◉ all under REVIEWS', r
 t('DS-1280 AC3 the other Codex login reads ○ in both', rowOf(f, 'alt'), row(0, '4', 'alt', 'Codex', 'n/a', '○', '○', '0% 12:00', '9% Fri 18:00'));
 t('DS-1280 AC4 no cell draws a bar', f.some((l) => /[█·]{3}/.test(l)), false);
 t('DS-1280 the headline names what codes and what reviews', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
-t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit');
+t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · ? help · q quit');
 const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room|d make default/;
 t('AC14 no rotation rule, legend, standby or d key appears', f.some((l) => rotation.test(l)), false);
 S.done();
@@ -221,7 +224,7 @@ t('DS-1280 AC10 SUBSCRIPTION and MODEL narrow first, each cut with …', `${firs
 t('DS-1280 AC10 and a row still too wide is cut with …', `${first.length} ${first.endsWith('…')}`, '80 true');
 t('DS-1280 AC10 the keys go on lines of their own, breaking between keys: the move line', f.at(-3), 'move  ↑↓ select · ←→ or 1–7 view');
 t('DS-1280 AC10 the act line', f.at(-2), 'act   c use for coding · r use for reviews · a add · x remove · : command');
-t('DS-1280 AC10 and the act line\'s last key under it', f.at(-1), '      q quit');
+t('DS-1280 AC10 and the act line\'s last keys under it', f.at(-1), '      ? help · q quit');
 S.done();
 
 // ---- DS-624 AC1-AC6: the repo table, on four more repos
@@ -267,7 +270,7 @@ f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(rowOf(f, 'web')) + 1], HINT);
 await S.pick('pr-ninja');
 t('DS-1282 AC13 a repo row selected with nothing to undo: the keys offer enter or c, r, a, : and q', S.frame().at(-1),
-  '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · q quit');
+  '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · ? help · q quit');
 await S.press('\r');
 // A menu offers no login the account check has not answered for yet.
 f = await S.until((x) => !x.some((l) => l.includes('Checking which subscriptions are signed in')));
@@ -366,7 +369,7 @@ t('DS-1280 AC6 the line names it, the workers started on it and those finishing 
   '✓ Coding now uses #2 Claude Max 5x (work@example.test). 0 workers started on it; 2 are finishing on #1 Claude Ultra (me@example.test). u undoes.'), true);
 t('DS-1280 AC6 no confirmation was asked: the view shows work coding for all', `${useOf(f, 'work@example.test')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
 t('DS-1280 AC6 the headline names the new coding default', f[3], 'Coding uses #2 Claude Max 5x (work@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
-t('DS-1280 AC6 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · u undo · : command · q quit');
+t('DS-1280 AC6 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · u undo · : command · ? help · q quit');
 await S.press('u');
 f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
 t('DS-1280 AC6 u: the old default codes again in the file', `${ruleIn('claude', 'personal')} ${ruleIn('claude', 'work')}`, 'default unused');
@@ -418,6 +421,14 @@ t('DS-1280 AC8 c on a signed-out login says why it can\'t be chosen, the file un
 await O.press('y');
 t('DS-472 AC11 y copies its sign-in command to the clipboard', O.copied.join('\n'), 'CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude');
 t('DS-472 AC11 and the footer says so', footer(O.frame(), 'Copied'), 'Copied the sign-in command: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude. Run it in another terminal, then /login.');
+O.noCopy(true);
+await O.press('y');
+{
+  const want = 'Could not copy the sign-in command (no clipboard command (wl-copy, xclip) worked). Run it in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude';
+  const got = O.frame().join(' ').replace(/\s+/g, ' ');
+  t('DS-1492 AC5 y with no clipboard program says it could not copy, and gives the command', got.slice(got.indexOf('Could not copy'), got.indexOf('Could not copy') + want.length), want);
+}
+O.noCopy(null);
 await O.pick('codexmain');
 await O.press('y');
 t('y on a signed-in login copies nothing and says why', `${O.copied.length} ${O.frame().some((l) => l.startsWith('codexmain is signed in, so there is no sign-in command to copy.'))}`, '1 true');
@@ -492,9 +503,9 @@ function limitReading(key, type, five, seven) {
   utimesSync(path, (FIXED - MIN) / 1000, (FIXED - MIN) / 1000);
 }
 const WAIT_LAST = '  Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.';
-const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit';
+const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · ? help · q quit';
 const USUAL = 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.';
-const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · q quit';
+const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · ? help · q quit';
 // pr-ninja (8 ready) and forewatt (3 ready) follow the default; solo, api and web are pinned to work.
 repo(null, 'work@example.test');
 config('acme__api', 'work@example.test');

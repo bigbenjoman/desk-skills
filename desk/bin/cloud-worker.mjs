@@ -17,8 +17,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { repoStateOf, configValues, isNone } from './desk-env.mjs';
-import { parseCommandItem, parseServicePort } from './config-schema.mjs';
+import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
+import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
+import { parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
@@ -37,13 +38,23 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // written before triage asked `needs_local` runs locally, so a ticket is never sent to the cloud on a
 // question nobody answered. `feature` is the ticket's part in a feature batch, when it has one: the
 // spine and a child owning acceptance specs are checked in a local worktree when they finish, so either
-// runs locally. `effort` is whether the effort lever is on.
-//   -> { where: 'local' | 'cloud', why: string | null }
-export function placement(rec, location, { feature = null, effort = false, env = null } = {}) {
+// runs locally. `effort` is whether the effort lever is on. A session starts only in the repo's own
+// environment (`claude --cloud --environment <env.id>`), so with no id in the row (NO_OWN_ENV), or a CLI
+// whose `claude --help` lists no --environment (`cli` false, cliNamesEnvironment; null is unread), every
+// ticket runs locally: one environment shared by several repos lets each read the others' secrets.
+// `share` is the local share of a `cloud local=<n>%` Worker location (config-schema.mjs
+// parseLocalShare): a ticket with no reason of its own to stay here is drawn into it by its `key` alone
+// (inLocalShare), and runs here with `share` set.
+//   -> { where: 'local' | 'cloud', why: string | null, share?: true }
+export const NO_OWN_ENV = 'the repo has no cloud environment of its own: config §3b "Cloud environment" names no environment id';
+export const CLOUD_NO_ENV_FLAG = 'the installed Claude Code CLI cannot name an environment: `claude --help` lists no --environment';
+export function placement(rec, location, { feature = null, effort = false, env = null, cli = null, share = 0, key = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
   const need = ticketNeeds(rec);
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
+  if (!env?.id) why.push(NO_OWN_ENV);
+  if (cli === false) why.push(CLOUD_NO_ENV_FLAG);
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
   if (need.browser && !env?.browser) why.push(env ? `it renders, and ${lacks('browser')}` : 'it renders: its screenshots need the browser lock and a local dev server');
@@ -56,7 +67,17 @@ export function placement(rec, location, { feature = null, effort = false, env =
   if (typeof rec?.needs_local === 'string' && rec.needs_local.trim()) why.push(`${rec.needs_local.trim()}${stale}`);
   else if (rec?.needs_local === true) why.push('triage says it needs this computer');
   else if (!rec || !('needs_local' in rec)) why.push('its triage record does not say whether it needs this computer (re-run triage.sh --force to place it)');
+  // The effort lever is no reason of the ticket's own: a ticket in the share runs here whatever it says.
+  if (!why.some((w) => w !== CLOUD_NO_EFFORT) && inLocalShare(key, share)) return { where: 'local', why: LOCAL_SHARE_WHY, share: true };
   return why.length ? { where: 'local', why: why.join('; ') } : { where: 'cloud', why: null };
+}
+
+export { LOCAL_SHARE, LOCAL_SHARE_WHY };
+// Whether ticket `key` is in a local share of `share`%: a draw that depends on the key alone, so a
+// ticket dropped and admitted again lands on the same side.
+export function inLocalShare(key, share) {
+  if (!(share > 0) || key == null) return false;
+  return createHash('sha256').update(String(key)).digest().readUInt32BE(0) / 2 ** 32 * 100 < share;
 }
 
 // Where a placed ticket runs, as the batch plan and a mid-batch admit both say it: `runs: <where>`, and
@@ -367,8 +388,10 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
 // release's commit (installed.json): with `review` too, the session first rebuilds its plugin from it
 // (deskPluginStep) and stamps that build's commit. `lfs` is whether the repository keeps files in Git
-// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL).
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false }) {
+// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL). `usage` is the installer's id
+// (readUsageKey): the brief ends with the desk brief marker naming it, which the environment's usage
+// hook reads (cloud-usage-hook.mjs); null leaves the marker out, and the session's usage uncaptured.
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, usage = null }) {
   const built = review ? deskPluginStep(desk) : [];
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
@@ -397,6 +420,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
     ...(handoff ? ['', '## Where the earlier session left it', '',
       'An earlier session worked this ticket on another computer and handed it on: what it recorded is below. Its stage numbers are that computer\'s workflow: follow the steps above, starting from where it got to.', '',
       String(handoff).trim()] : []),
+    ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');
 }
 
@@ -449,19 +473,25 @@ export function firstRunPrompt(out) {
 // CLI refuses (a non-zero exit) while it carries any of them is made again without the ones its
 // message names, or without all of them where it names none, until one is not refused: each dropped
 // flag is listed in `refused` as { flag, value, message }, and a dropped mode also marks `modeRefused:
-// true`. A start refused with none left returns the first refusal.
+// true`. A start refused with none left returns the first refusal. `environment` is the repo's own
+// environment id (config §3b "Cloud environment"), passed as `--environment` before them and never
+// dropped: a session without it would run in whatever environment the login saved, which may hold
+// another repo's secrets. A refusal naming `--environment` or the id returns at once, marked `environmentRefused:
+// true`, and is never made again without it.
 //   -> parseCloudStart's result
-export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+export function startCloud(prompt, { claude = 'claude', name = null, mode = null, flags = [], environment = null, platform = process.platform, timeout = 120_000, env = process.env, cwd } = {}) {
+  const pinned = environment ? [{ flag: '--environment', value: String(environment) }] : [];
   let extra = [...flags.filter(([f, v]) => f && v != null && String(v) !== '').map(([flag, value]) => ({ flag, value: String(value) })),
     ...(mode ? [{ flag: '--permission-mode', value: mode }] : [])];
   const refused = [];
   let first = null;
   for (;;) {
-    const [got, no] = startCloudOnce(prompt, { claude, name, extra, platform, timeout, env, cwd });
+    const [got, no] = startCloudOnce(prompt, { claude, name, extra: [...pinned, ...extra], platform, timeout, env, cwd });
     if (!no) {
       if (!refused.length) return got;
       return { ...got, refused, ...(refused.some((x) => x.flag === '--permission-mode') ? { modeRefused: true } : {}) };
     }
+    if (pinned.length && [pinned[0].flag, pinned[0].value].some((w) => String(got.error).includes(w))) return { ...got, environmentRefused: true, ...(refused.length ? { refused } : {}) };
     first ??= got;
     if (!extra.length) return first;
     const named = extra.filter((x) => String(got.error).includes(x.flag));
@@ -526,8 +556,9 @@ export const CLOUD_COST_UNKNOWN = 'cost unknown (cloud)';
 export const CLOUD_COST_WHY = 'Claude Code reports no tokens or cost for a cloud session, and no OpenTelemetry collector is set up for one, so its cost is unknown: its session URL is beside it.';
 
 // Why a cloud session's token record (worker-cost.mjs noTokens) has every figure and the model null:
-// desk passes a session no model, and nothing reports its tokens.
-export const CLOUD_USAGE_WHY = 'Claude Code reports no tokens, cost or model for a cloud session, and no OpenTelemetry collector is set up for one';
+// Claude Code reports none, and its usage hook's ref (collectCloudUsage) has not been collected: the
+// environment has no hook, the brief no marker, or the session pushed none.
+export const CLOUD_USAGE_WHY = 'Claude Code reports no tokens, cost or model for a cloud session, and no usage ref from its usage hook has been collected';
 export const CLOUD_TOKENS_UNKNOWN = 'unknown (cloud)';
 
 // A cloud ticket's ETA, as time from its session's start: its saved first estimate's span from start
@@ -901,7 +932,7 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
 // each is claimed naming `claim`, the id desk gave it (writerId). `lfs` as cloudPrompt's.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false }) {
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false, usage = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
@@ -917,6 +948,8 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = 
     `## The ticket`,
     '',
     String(text ?? '').trim(),
+    // A fix try's session is a session desk started too: its usage hook pushes its usage as a first start's does.
+    ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');
 }
 
@@ -1041,6 +1074,10 @@ export function claudeHelp({ claude = 'claude', timeout = 30_000, env = process.
   const r = spawnSync(claude, ['--help'], { encoding: 'utf8', timeout, stdio: ['ignore', 'pipe', 'pipe'], env });
   return r.error || r.status ? '' : String(r.stdout ?? '');
 }
+// Whether `claude --help` lists `--environment <environment_id>` (Claude Code 2.1.340), which starts a
+// cloud session in a named environment: without it no session can be kept to the repo's own (placement).
+export const environmentListed = (help) => /(^|\s)--environment(?![\w-])/m.test(String(help ?? ''));
+export const cliNamesEnvironment = (opts = {}) => environmentListed(claudeHelp(opts));
 
 // Ends cloud session `session`: `claude archive <session>` where `archive` (archiveListed), else nothing:
 // no message is sent to a finished session (issue-1965), which is left idle and watched for a push.
@@ -1065,6 +1102,128 @@ export function cloudPushedAfter(rec, heads) {
   if (!rec?.branch || rec.error || rec.pushed_at) return null;
   const now = heads.get(rec.branch) ?? null;
   return now && now !== (rec.head ?? null) ? now : null;
+}
+
+// ---- cloud usage, from the usage hook's refs ----------------------------------------------------------
+// The installer's key, one per person across repos, beside the repos' configs, chmod 600: { installer,
+// public, private } (cloud-usage-hook.mjs newKey). cloud-env.mjs script makes it and puts its public half
+// in the environment's setup script; the pass names its installer in each brief and decrypts with it.
+export const usageKeyPath = (root = deskConfigRoot()) => join(root, 'cloud-usage-key.json');
+export function readUsageKey(path = usageKeyPath()) {
+  try {
+    const k = JSON.parse(readFileSync(path, 'utf8'));
+    return k?.public && k.private && installerOf(k.public) === k.installer ? k : null;
+  } catch { return null; }
+}
+export function ensureUsageKey(path = usageKeyPath()) {
+  const had = readUsageKey(path);
+  if (had) return had;
+  const k = newKey();
+  mkdirSync(dirname(path), { recursive: true });
+  writeJsonAtomic(path, k, { mode: 0o600 });
+  return k;
+}
+
+// A usage payload's tokens as an ended record's `usage` (worker-cost.mjs tokenRecord's shape, with each
+// model's tokens, and each model's tokens by kind where the hook recorded them), or null where it holds none.
+export function payloadUsage(p) {
+  const t = p?.tokens;
+  if (!t || !['input', 'output', 'cache_read', 'cache_write'].every((k) => Number.isFinite(t[k]))) return null;
+  const mt = p.model_tokens && typeof p.model_tokens === 'object' && Object.keys(p.model_tokens).length ? p.model_tokens : null;
+  return { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write, model: p.model ?? null, why: null, models: p.models ?? {}, ...(mt ? { model_tokens: mt } : {}) };
+}
+
+// The ledger line (usage-ledger.mjs) of an ended cloud session `e` whose payload `p` was collected: the
+// same fields as a local worker's, `location` cloud, with what a cloud session does not report null. Its
+// login and account are the session's own: the ended record's `login` (finishedCloud), else the ticket's
+// `cloud.login` (start-cloud.mjs), never the ticket's top-level `login`, which is a local start's.
+export function cloudLedgerLine({ repo, batch, e, t = null, p, usage }) {
+  const ms = Date.parse(p.ended_at ?? '') - Date.parse(p.started_at ?? '');
+  const run = `${e.session}@${p.started_at ?? 'unknown'}`;
+  const who = e.login ?? t?.cloud?.login ?? null;
+  const email = typeof who?.email === 'string' && who.email.trim() ? who.email.trim().toLowerCase() : null;
+  const line = {
+    v: 1, at: p.ended_at ?? p.at ?? e.at, repo, batch, ticket: e.key, round: null, pr: t?.result?.pr ?? null, session: e.session, run,
+    started_at: p.started_at ?? null, ended_at: p.ended_at ?? null, caller: 'worker', location: 'cloud', start: 'fresh', start_stage: null, stage: null, finders: null,
+    model: usage.model, effort: null, runner: 'claude', subscription: null, login: who?.name ?? null, account: email,
+    tokens: { input: usage.input, output: usage.output, cache_read: usage.cache_read, cache_write: usage.cache_write }, models: usage.models,
+    ...(usage.model_tokens ? { model_tokens: usage.model_tokens } : {}), why: null,
+    usd: null, preflight_usd: null, ms: Number.isFinite(ms) && ms >= 0 ? ms : null, windows: null,
+    arms: null, arm_applied: false, arm_why: null, escalated: false, escalation: null, stopped_mid: false, allowance: null,
+  };
+  return { id: `usage:${e.key}:${run}:${createHash('sha256').update(JSON.stringify(line.tokens)).digest('hex').slice(0, 12)}`, ...line };
+}
+
+const gitRun = (cwd) => (args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 60_000 });
+const gitWhy = (r) => String(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').filter(Boolean).at(-1) ?? `exit ${r.status}`;
+
+// How far a usage ref's stamp (the session's clock) may run past the pass's record of its end.
+export const USAGE_STAMP_SKEW_MS = 5 * 60_000;
+const stampMs = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14), +s.slice(14, 17));
+
+// Collects this installer's usage refs on origin (cloud-usage-hook.mjs) into the ended records of
+// `stateDir` and the usage ledger, then deletes them. Each stop pushes the whole session so far, so a
+// session's newest ref is its total. Sessions on one branch follow each other, so a ref is the session's
+// whose end it is stamped by: after the end before it, and no later than its own (USAGE_STAMP_SKEW_MS
+// either side). Of an ended record still missing its usage, the newest ref in its span fills it: its
+// ledger line goes to `append` (usage-ledger.mjs recordCloudUsage's, which writes each id once), then the
+// record takes it, then that span's refs are deleted; a step that fails leaves the record missing, and
+// the next pass repeats it. Refs in the span of a record already filled are left over from a delete that
+// failed, and are deleted. A ref stamped after a branch's last end is a session still running: left for
+// a later pass. A record of a session given up on (via `abandoned`, pass.mjs lateCloudPush) is a watch,
+// not an end, so it spans nothing, and its own usage stays missing. A ref that does not decrypt with this
+// installer's key, or names another branch, is left in place and records nothing, as is every ref under
+// another installer, which is never listed. Nothing is read with no key, or with no session ended in the
+// last CLOUD_END_WATCH_MS still missing its usage.
+//   -> report lines: what was collected, and what could not be
+export function collectCloudUsage({ cwd, stateDir, repo, batch = null, tickets = {}, append, key = readUsageKey(), git = gitRun(cwd), now = Date.now() }) {
+  if (!key) return [];
+  const ended = [...readEnded(stateDir).values()].filter((e) => e.branch && e.via !== 'abandoned' && Number.isFinite(Date.parse(e.at ?? '')));
+  const missing = (e) => e.usage?.input == null;
+  if (!ended.some((e) => missing(e) && now - Date.parse(e.at) <= CLOUD_END_WATCH_MS)) return [];
+  const prefix = `${USAGE_REF_ROOT}${key.installer}/`;
+  const ls = git(['ls-remote', 'origin', `${prefix}*`]);
+  if (ls.status !== 0) return [`cloud usage: origin's usage refs could not be read (${gitWhy(ls)}); the next pass tries again`];
+  const byBranch = new Map();
+  for (const l of ls.stdout.split('\n')) {
+    const [sha, ref] = l.trim().split(/\s+/);
+    const u = parseUsageRef(ref);
+    if (!u || u.installer !== key.installer || !/^[0-9a-f]{40}$/.test(sha ?? '')) continue;
+    if (!byBranch.has(u.branch)) byBranch.set(u.branch, []);
+    byBranch.get(u.branch).push({ sha, ref, stamp: u.stamp, ms: stampMs(u.stamp) });
+  }
+  const out = [];
+  const del = (refs) => git(['push', '--quiet', '--no-verify', 'origin', '--delete', ...refs.map((r) => r.ref)]);
+  for (const [branch, all] of byBranch) {
+    const ends = ended.filter((x) => x.branch === branch).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    for (const [i, e] of ends.entries()) {
+      const from = i ? Date.parse(ends[i - 1].at) + USAGE_STAMP_SKEW_MS : -Infinity;
+      const to = Date.parse(e.at) + USAGE_STAMP_SKEW_MS;
+      const refs = all.filter((r) => r.ms > from && r.ms <= to).sort((a, b) => a.stamp.localeCompare(b.stamp));
+      if (!refs.length) continue;
+      if (!missing(e)) {
+        const d = del(refs);
+        if (d.status !== 0) out.push(`cloud usage: ${e.key}'s usage is recorded, but ${refs.length} leftover usage ref(s) could not be deleted (${gitWhy(d)}); the next pass tries again`);
+        continue;
+      }
+      const newest = refs.at(-1);
+      const f = git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', 'origin', newest.ref]);
+      const blob = f.status === 0 ? git(['cat-file', 'blob', `${newest.sha}:${PAYLOAD_FILE}`]) : f;
+      if (blob.status !== 0) { out.push(`cloud usage: ${e.key}'s ${newest.ref} could not be fetched (${gitWhy(blob)}); the next pass tries again`); continue; }
+      let p = null;
+      try { p = JSON.parse(open(blob.stdout, key.private)); } catch { /* another key's, or not a payload */ }
+      const usage = p?.branch === branch ? payloadUsage(p) : null;
+      if (!usage) { out.push(`cloud usage: ${e.key}'s ${newest.ref} does not open with this installer's key as a payload for ${branch}: left in place, nothing recorded`); continue; }
+      try {
+        append([cloudLedgerLine({ repo, batch, e, t: tickets[e.key] ?? null, p, usage })]);
+        recordEnded(stateDir, [{ ...e, usage, usage_ref: newest.ref }], now);
+      } catch (err) { out.push(`cloud usage: ${e.key}'s usage could not be recorded (${String(err?.message ?? err).split('\n')[0]}); the next pass tries again`); continue; }
+      const d = del(refs);
+      out.push(d.status === 0 ? `cloud usage: ${e.key}'s session ${e.url ?? e.session} used ${usage.input + usage.output + usage.cache_read + usage.cache_write} tokens; its ${refs.length} usage ref(s) deleted`
+        : `cloud usage: ${e.key}'s usage is recorded, but its usage refs could not be deleted (${gitWhy(d)}): the next pass tries again`);
+    }
+  }
+  return out;
 }
 
 // ---- an abandoned session watched while its new writer works the PR (pass.mjs lateCloudPush) ----------

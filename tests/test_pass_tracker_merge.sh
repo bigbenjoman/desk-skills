@@ -378,7 +378,8 @@ check "DS-314 AC1 a PR the pass undrafted and a person put back to draft is not 
   '[ "$(readied 701)" = 0 ] && [ "$(field U-1 undraft.call)" = "\"held\"" ] && [ "$(field U-1 undraft.pr)" = 701 ]'
 check "DS-314 AC2 and it is put to the person as held, undrafting it the way to release it" \
   'echo "$out" | grep -q "U-1: HELD — PR #701 stays draft: it was put back to draft after the pass undrafted it. Undraft #701 to release it; the merge driver then merges it once it is green (gh pr ready 701 --repo acme/widgets)"'
-check "DS-314 the pass's own undraft settles it with no read of the PR's events" '! grep -q "^api .*/issues/701/events" "$T/gh-calls"'
+# DS-1490: its events are read even so, for a reason posted with the redraft (a fix try's); with none it stays held.
+check "DS-314 DS-1490 its events are read for a reason posted with the redraft, and with none the pass's own undraft record still holds it" 'grep -q "^api .*/issues/701/events" "$T/gh-calls" && [ "$(field U-1 undraft.call)" = "\"held\"" ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-314 AC1 a later pass leaves it draft too" '[ "$(readied 701)" = 0 ] && [ "$(field U-1 undraft.call)" = "\"held\"" ]'
 # The person undrafts it.
@@ -708,5 +709,42 @@ check "DS-1216 AC2 a ticket the pass may not move goes to needs-you as one item 
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 AC2 so does one the merge driver merged and left where it was" '! grep -q "^transition DD-8" "$T/dd-calls" && [ "$(jq "[.asks[] | select(.text | contains(\"desk-jira transition DD-8\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
 check "DS-1216 AC2 and it is asked once: the step is no longer due" '[ "$(field DD-4 tracker_done)" != "\"due\"" ] && [ "$(jq "[.asks[] | select(.text | contains(\"DD-4\"))] | length" "$T/state-dd/asks.json")" = 1 ]'
+
+# ---- DS-1458: a park the routed steps route to another person is theirs for the rest of the pass.
+# RT-1 is the person's, parked on a design call with a recommended option the pass may take (§3
+# autopilot-judgement yes). The routed steps run first and route it to the Designer (§3 jira-route yes);
+# the parked-ticket loop later in the same pass must leave it to them: no take, no answer, no requeue.
+sed -e '/^## 4\. Tracker/,$d' -e "s#^\(| \`pr-images\` .*\)\$#\1\\
+| \`jira-route\` | Route a step to its owner | \`ask\` | \`yes\` |\\
+| \`autopilot-judgement\` | Take calls | \`yes\` | \`yes\` |#" "$T/config.md" > "$T/config-rt.md"
+printf '\n## 1. Identity\n| Field | Value |\n|---|---|\n| Name | `Avi Tester` |\n| Jira account id | `acc-me` |\n' >> "$T/config-rt.md"
+printf '\n## 4. People\n| Field | Value |\n|---|---|\n| Designer | `Joni Park` |\n' >> "$T/config-rt.md"
+printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `RT-[0-9]+` |\n' >> "$T/config-rt.md"
+export DESK_CONFIG="$T/config-rt.md" DESK_QUEUE="$T/queue-rt.json" DESK_AUTOPILOT_STATE="$T/state-rt"
+mkdir -p "$T/state-rt/logs"; : > "$T/rt-calls"; echo acc-me > "$T/rt-assignee"
+# A desk-jira whose RT-1 is assigned to whoever $T/rt-assignee names, with no comments, and one user
+# named Joni Park; an assign moves it.
+cat > "$T/stub/desk-jira" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/rt-calls"
+case "\$1" in
+  get) printf '{"key":"%s","fields":{"summary":"Pricing card","description":"","status":{"name":"In Progress","statusCategory":{"key":"indeterminate"}},"assignee":{"accountId":"%s","displayName":"someone"}}}\n' "\$2" "\$(cat "$T/rt-assignee")" ;;
+  comments) echo '[]' ;;
+  users) printf 'acc-joni\tJoni Park\n' ;;
+  assign) echo "\$3" > "$T/rt-assignee" ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/desk-jira"
+RTQ='RT-1: which layout should the pricing card use, the grid (recommended) or the list? This is a design call.'
+q init rt; q add RT-1
+q set RT-1 state=parked lane=A "park={\"kind\":\"question\",\"question\":\"$RTQ\",\"since\":\"2026-11-20T07:00:00Z\",\"recommends\":{\"question\":\"The grid or the list?\",\"options\":[\"the grid\",\"the list\"],\"chose\":\"the grid\",\"category\":\"design\"}}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1458 a park routed this pass is routed to the Designer, assigned to them in Jira" \
+  '[ "$(field RT-1 park.routed.to)" = "\"Joni Park\"" ] && [ "$(cat "$T/rt-assignee")" = acc-joni ] || { echo "     calls: $(tr "\n" "," < "$T/rt-calls")"; false; }'
+check "DS-1458 and the parked-ticket loop in the same pass leaves it parked and routed: its recommendation is not taken" \
+  '[ "$(field RT-1 state)" = "\"parked\"" ] && [ "$(field RT-1 park.routed.answered)" = null ] && [ "$(field RT-1 auto_answered)" = null ] && ! echo "$out" | grep -qF "RT-1: took the recommended option"'
+check "DS-1458 and its Jira assignee stays the Designer: one assign, none back to the person" \
+  '[ "$(grep -c "^assign RT-1" "$T/rt-calls")" = 1 ] && [ "$(cat "$T/rt-assignee")" = acc-joni ]'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

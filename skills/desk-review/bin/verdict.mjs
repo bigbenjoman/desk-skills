@@ -115,6 +115,12 @@
 // kind and a visible line after the markers gives the why, so a reader tells a narrowed round from
 // one that read the whole branch. It never decides clean.
 //
+// A seat the rereview-seats lever dropped that ran in shadow on a sampled round (desk-env seats) is
+// "status": "shadow". Its findings are refuted and kept here, never counted, never posted and never a
+// DUPLICATE's target from a counted seat. Of its P0s and P1s confirmed, those no other seat's finding
+// (not REJECTED) cites in the same file within SHADOW_NEAR lines are the arm's misses: --findings adds
+// both counts, for the levers evaluation (desk/bin/levers-evaluate.mjs shadowSignal).
+//
 // The rules, each a false clean otherwise:
 //   - every count is computed here; a count the caller leaves out is refused, never read as zero;
 //   - a CONFIRMED or UNREFUTED finding is outstanding, and counts in its p field;
@@ -149,7 +155,10 @@ const RANGE_WHY_MAX = 300
 const REPO_PATH = (p) => typeof p === 'string' && !!p && !/[\r\n]/.test(p) && !p.startsWith('/')
 // With the codex lever on, the model and effort each codex role ran at, as `desk-codex settings` prints them.
 const CODEX_ROLES = ['finder', 'refuter']
+const CODEX_FAULT_MAX = 400
 const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
+// The model a codex role's calls ran, as `desk-codex: ran <model> at <effort>` names it.
+const CODEX_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 // With more than one Codex login, the logins the calls ran on, as `desk-codex: on Codex login <name>` names them.
 // A found login is named after its folder, so a name is any text on one line with no edge spaces.
 const codexLogins = (s) => typeof s === 'string' && s.split(', ').every((n) => n && n === n.trim() && !/[\u0000-\u001f]/.test(n))
@@ -189,6 +198,10 @@ export function settlingEntry(entry, gap) {
 const POST_MERGE_NEEDS = ['production', 'staging', 'deployed', 'device', 'third-party', 'ops', 'person']
 const POST_MERGE_STEP_MAX = 300
 const SEAT = ['role', 'agent', 'vendor', 'status', 'reason', 'note', 'fallback']
+const SEAT_STATUSES = ['ran', 'died', 'shadow']
+// A shadow finding and another seat's in the same file this many lines apart or fewer are one finding,
+// as desk/bin/shadow-review.mjs LINE_NEAR matches a local review's against a cloud one's.
+const SHADOW_NEAR = 3
 const FINDING = ['id', 'seat', 'severity', 'where', 'title', 'result', 'refuted_by', 'duplicate_of', 'deferred', 'carried', 'fixed', 'follow_up', 'anchor', 'check', 'semantic', 'checked']
 const ONE_LINE = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s)
 // Why a finding's check is malformed, or null: one command (test or command), or one text assertion on
@@ -295,14 +308,32 @@ export function tally(r) {
     if (!s.role || typeof s.role !== 'string') no(`seats[${i}].role is required`)
     if (seats.has(s.role)) no(`seat ${s.role} is listed twice`)
     if (!VENDORS.includes(s.vendor)) no(`seat ${s.role}: vendor must be one of ${VENDORS.join(', ')}`)
-    if (s.status !== 'ran' && s.status !== 'died') no(`seat ${s.role}: status must be ran or died`)
+    if (!SEAT_STATUSES.includes(s.status)) no(`seat ${s.role}: status must be ran, died or shadow`)
+    if (s.status === 'shadow' && s.role === 'correctness') no('seat correctness runs on every round, so it is never in shadow')
     if (s.fallback != null && typeof s.fallback !== 'boolean') no(`seat ${s.role}: fallback must be true or false`)
     if (s.reason != null && (s.status !== 'died' || typeof s.reason !== 'string' || !s.reason.trim())) no(`seat ${s.role}: reason says why a seat died, as "timed out"`)
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'ran', 'fault'], 'codex')
+    // A configured model the reviews subscription would not serve (desk-codex exit 78, DS-1474): the
+    // fault line desk-codex printed, so a verdict that ran same-vendor for it says why.
+    if ('fault' in r.codex && !(ONE_LINE(r.codex.fault) && r.codex.fault.length <= CODEX_FAULT_MAX)) no(`codex.fault is the configuration fault desk-codex printed, on one line, within ${CODEX_FAULT_MAX} characters`)
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
+    if ('ran' in r.codex) {
+      keysOf(r.codex.ran, CODEX_ROLES, 'codex.ran')
+      for (const [role, model] of Object.entries(r.codex.ran)) {
+        // null: its calls printed "ran a model codex did not report", so there is no model to compare.
+        if (model === null) continue
+        if (!CODEX_MODEL.test(String(model))) no(`codex.ran.${role} is the model desk-codex printed its ${role} calls ran ("desk-codex: ran <model> at <effort>")`)
+        // A call on another model than the row names has failed (desk-codex exit 77): never a clean seat.
+        const want = role in r.codex ? String(r.codex[role]).split(':')[0] : null
+        if (!want || model === want) continue
+        const why = `codex.ran.${role} is ${model}, not ${want}, the model config §3b Codex review names for the ${role}, so its calls failed (desk-codex exit 77)`
+        if (role === 'finder' && [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran')) no(`${why}: the codex seat is "status": "died", with the reason desk-codex printed`)
+        if (role === 'refuter' && r.findings?.some?.((f) => f?.refuted_by === 'codex')) no(`${why}: no finding is refuted by codex; those it answered are UNREFUTED`)
+      }
+    }
     if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
     if ('subscription' in r.codex && !SUBSCRIPTION.test(String(r.codex.subscription))) no('codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
@@ -313,6 +344,11 @@ export function tally(r) {
     // before desk-codex named subscriptions has none a worker could truthfully add.
     const desk = CODEX_ROLES.some((role) => role in r.codex)
     if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => (s.vendor === 'codex' || s.role === 'codex') && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
+    // So is the model each role's calls on Codex ran, which the record names (DS-1451 AC2): a finder seat
+    // that ran there, and a refuter that refuted a finding. null where codex reported none.
+    const onCodex = { finder: [...seats.values()].some((s) => s.role === 'codex' && (s.vendor ?? 'codex') === 'codex' && s.status === 'ran'),
+      refuter: !!r.findings?.some?.((f) => f?.refuted_by === 'codex') }
+    if (desk && !r[SAVED_ROUND]) for (const role of CODEX_ROLES) if (onCodex[role] && role in r.codex && !(r.codex.ran && role in r.codex.ran)) no(`codex.ran.${role} is required where the ${role} ran on Codex through desk-codex: add the model its calls printed ("desk-codex: ran <model> at <effort>"), or null where they printed "ran a model codex did not report"`)
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -329,6 +365,8 @@ export function tally(r) {
     const seat = seats.get(f.seat)
     if (!seat) no(`${name}: seat ${f.seat} is not in seats`)
     if (seat.status === 'died') no(`${name}: seat ${f.seat} died, so it raised nothing`)
+    const shadow = seat.status === 'shadow'
+    if (shadow && (f.carried || f.deferred || f.fixed)) no(`${name}: seat ${f.seat} ran in shadow, so its finding is never outstanding: not carried, deferred or fixed`)
     if (!SEVERITIES.includes(f.severity)) no(`${name}: severity must be one of ${SEVERITIES.join(', ')}`)
     if (f.deferred != null && typeof f.deferred !== 'boolean') no(`${name}: deferred must be true or false`)
     if (f.carried != null && typeof f.carried !== 'boolean') no(`${name}: carried must be true or false`)
@@ -367,12 +405,13 @@ export function tally(r) {
     // An unproven premise is reported, never refuted and never counted.
     if (f.severity === 'PREMISE') return
     if (!RESULTS.includes(f.result)) no(`${name}: result must be one of ${RESULTS.join(', ')}`)
+    // A shadow seat's refutation is no part of this verdict, so it never makes the run same-vendor.
     if (f.result === 'UNREFUTED') {
       if (f.refuted_by != null) no(`${name}: an UNREFUTED finding has no refuted_by`)
-      cross = false
+      if (!shadow) cross = false
     } else if (!anchorless && !f.checked) {
       if (!VENDORS.includes(f.refuted_by)) no(`${name}: refuted_by must be the refuter's vendor, one of ${VENDORS.join(', ')}, not its agent (${JSON.stringify(f.refuted_by ?? null)})`)
-      if (f.refuted_by === seat.vendor) cross = false
+      if (f.refuted_by === seat.vendor && !shadow) cross = false
     }
     if (f.result === 'DUPLICATE' && (f.duplicate_of == null || f.duplicate_of === f.id)) no(`${name}: a DUPLICATE names the finding it duplicates in duplicate_of`)
     if (f.result !== 'DUPLICATE' && f.duplicate_of != null) no(`${name}: only a DUPLICATE has duplicate_of`)
@@ -380,6 +419,7 @@ export function tally(r) {
   const byId = new Map(r.findings.map((f) => [f.id, f]))
   const RANK = { P0: 0, P1: 1, P2: 2 }
   const counted = (f) => f.result === 'CONFIRMED' || f.result === 'UNREFUTED'
+  const inShadow = (f) => seats.get(f.seat).status === 'shadow'
   const carried = []
   // Each counted finding's check, or semantic where it has none: the checks line.
   const checks = []
@@ -390,10 +430,13 @@ export function tally(r) {
       const target = byId.get(f.duplicate_of)
       if (!target) no(`finding ${f.id}: duplicate_of ${f.duplicate_of} is not in findings`)
       if (target.result === 'DUPLICATE') no(`finding ${f.id}: duplicate_of ${f.duplicate_of} is itself a DUPLICATE; name the finding that stands`)
+      // Merged into a finding nobody counts, a counted seat's finding would drop out of the counts.
+      if (!inShadow(f) && inShadow(target)) no(`finding ${f.id}: duplicate_of ${f.duplicate_of} is a shadow seat's, which is never counted; keep ${f.id} and mark the shadow one the DUPLICATE`)
       // Dropped only when the finding it duplicates is counted at the same severity or higher; a
       // duplicate of a rejected finding, or of a milder one, still stands.
       if (counted(target) && RANK[target.severity] <= RANK[f.severity]) continue
     }
+    if (inShadow(f)) continue
     // A carried P2 leaves the blocking counts, so a verdict whose only outstanding findings are
     // carried reads clean to every gate, including one committed before carrying existed.
     if (f.carried) carried.push(f)
@@ -405,6 +448,19 @@ export function tally(r) {
     }
     if (f.result === 'UNREFUTED') n.unrefuted++
     if (f.deferred) n.deferred++
+  }
+  // The shadow sample, null with no seat in shadow: its P0s and P1s confirmed (or merged into a counted
+  // finding), and of those confirmed alone the ones no other seat's standing finding cites near: the misses.
+  const shadowSeats = [...seats.values()].filter((s) => s.status === 'shadow').map((s) => s.role)
+  let shadow = null
+  if (shadowSeats.length) {
+    const cite = (w) => { const m = /^([^\s:]+)(?::(\d+))?/.exec(String(w ?? '')); return m ? { path: m[1], line: m[2] == null ? null : Number(m[2]) } : null }
+    const near = (a, b) => { const x = cite(a), y = cite(b); return !!x && !!y && x.path === y.path && (x.line == null || y.line == null || Math.abs(x.line - y.line) <= SHADOW_NEAR) }
+    const standing = r.findings.filter((f) => !inShadow(f) && f.severity !== 'PREMISE' && f.result !== 'REJECTED')
+    const merged = (f) => f.result === 'DUPLICATE' && !inShadow(byId.get(f.duplicate_of)) && counted(byId.get(f.duplicate_of))
+    const confirmed = r.findings.filter((f) => inShadow(f) && (f.severity === 'P0' || f.severity === 'P1') && (f.result === 'CONFIRMED' || merged(f)))
+    const missed = confirmed.filter((f) => f.result === 'CONFIRMED' && !standing.some((a) => near(f.where, a.where)))
+    shadow = { seats: shadowSeats, confirmed: confirmed.length, missed: missed.length }
   }
   let restsOn = null
   if (r.rests_on != null) {
@@ -439,15 +495,25 @@ export function tally(r) {
   const died = [...seats.values()].filter((s) => s.status === 'died').map((s) => (s.reason ? `${s.role} (${s.reason.trim()})` : s.role))
   n.partial += died.length
   const fallback = [...seats.values()]
-    .filter((s) => s.fallback === true || (NAMED_SEATS.includes(s.role) && s.agent === 'general-purpose'))
+    .filter((s) => s.status !== 'shadow' && (s.fallback === true || (NAMED_SEATS.includes(s.role) && s.agent === 'general-purpose')))
     .map((s) => s.role)
-  const refuters = [...new Set(r.findings.filter((f) => f.severity !== 'PREMISE' && f.refuted_by != null).map((f) => f.refuted_by))]
-  const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING).length
-  return { sha, round: r.round, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
+  const refuters = [...new Set(r.findings.filter((f) => f.severity !== 'PREMISE' && f.refuted_by != null && !inShadow(f)).map((f) => f.refuted_by))]
+  const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING && !inShadow(f)).length
+  // The codex seat's own figures, which the codex lever's guardrails weigh: whether it ran, its CONFIRMED
+  // P0 and P1 findings, and of the round's CONFIRMED findings, how many are its and raised by no other
+  // seat (none of theirs is a DUPLICATE of it; one of its own that is a DUPLICATE is not its). A seat in
+  // shadow posts nothing, so its findings count in neither.
+  const confirmed = r.findings.filter((f) => f.severity !== 'PREMISE' && f.result === 'CONFIRMED' && !inShadow(f))
+  const echoed = new Set(r.findings.filter((f) => f.result === 'DUPLICATE' && f.seat !== 'codex' && !inShadow(f)).map((f) => f.duplicate_of))
+  const codexFound = confirmed.filter((f) => f.seat === 'codex')
+  const codexSeat = { runs: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') ? 1 : 0,
+    p0_p1: codexFound.filter((f) => f.severity === 'P0' || f.severity === 'P1').length,
+    unique: codexFound.filter((f) => !echoed.has(f.id)).length, confirmed: confirmed.length }
+  return { sha, round: r.round, codexSeat, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
-    vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, codex: r.codex ?? null,
+    vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, shadow, codex: r.codex ?? null,
     // The cold-read seat read the diff whichever subscription ran it: a Claude or Go reviewer's is
     // same-vendor (DS-1279), but it still read.
     codexRead: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') }
@@ -596,7 +662,9 @@ const codexRuns = (t) => {
   const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
   const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
     + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
-  return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
+    + (Object.values(t.codex?.ran ?? {}).some((m) => m != null) ? ` · ran ${[...new Set(Object.values(t.codex.ran).filter((m) => m != null))].join(', ')}` : '')
+  const fault = t.codex?.fault ? ` · codex not run: ${t.codex.fault.trim().replace(/^(?:desk-codex: )?config fault: /, 'config fault: ').replace(/`/g, "'")}` : ''
+  return `${runs.length ? ` · codex ${runs.join(', ')}${on}` : on}${fault}`
 }
 
 // The PR body's line on how the review ran: its rounds, its vendor and its fallback seats.
@@ -611,12 +679,15 @@ const REVIEWERS = ['self', 'pr', 'audit']
 
 // The round's findings as one marker line the pass records in the ticket's findings file: the counts
 // the verdict attests, how many of them the round then fixed, whether it carried a clean review past a
-// base move (a targeted round), and who refuted (claude, codex, mixed, or null with nothing refuted).
+// base move (a targeted round), who refuted (claude, codex, mixed, or null with nothing refuted), the
+// codex seat's figures (tally's codexSeat), and on a round with seats in shadow what they confirmed and
+// what of it the round's own seats missed.
 export function findingsLine(r, reviewer) {
   if (!REVIEWERS.includes(reviewer)) no(`--reviewer must be one of ${REVIEWERS.join(', ')}`)
   const t = tally(r)
   return `AUTOPILOT_FINDINGS: ${JSON.stringify({ round: t.round, reviewer, head: t.sha, p0: t.n.p0, p1: t.n.p1, p2: t.n.p2,
-    fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor })}`
+    fixed: t.fixed, carried: !!t.targeted, refuter_vendor: t.refuterVendor, codex: t.codexSeat,
+    ...(t.shadow ? { shadow_confirmed: t.shadow.confirmed, shadow_missed: t.shadow.missed } : {}) })}`
 }
 
 // The PR body's section for the carried findings, file:line each, or '' when none are carried.

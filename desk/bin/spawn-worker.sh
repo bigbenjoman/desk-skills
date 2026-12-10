@@ -44,7 +44,8 @@ BIN="$DESK_RUN_BIN"   # this script's own release, so a worker is prepared by on
 CONTRACT="$DESK_SKILLS_DIR/desk-autopilot/references/autopilot-worker-contract.md"
 # The core rides in every turn's system prompt; each stage section is a file beside it that the
 # worker Reads when it reaches that stage (the core's stage table names them). A task worker has no
-# stages to reach, so it gets the task section and every stage section up front.
+# stages to reach, so it gets the task section and every stage section up front (on the start-text
+# lever's diet arm, the Stage 4 section alone, and reads the rest when it needs them).
 CONTRACT_DIR="$(dirname "$CONTRACT")"
 LOG="$STATE/logs/$TICKET.log"
 # Per repo: $DESK_STATE is this repo's batch state, so two repos with the same ticket key never
@@ -61,6 +62,10 @@ PREFLIGHT_RECORD="$STATE/workers/$TICKET.preflight.json"
 [ -f "$CONTRACT" ] || { echo "FAIL: worker contract missing at $CONTRACT" >&2; exit 1; }
 mkdir -p "$STATE/workers" "$STATE/logs" "$STATE/parks" "$STATE/answers" "$STATE/briefings" "$STATE/images" "$STATE/handoffs" "$STATE/resume"
 
+# A lever held for harm since the ticket was pinned rolls it back to the lever's baseline before this
+# start reads the pin, recorded on the pin (levers-auto.mjs rollback). One that cannot be read is said,
+# and the start goes ahead on the pin as it stands.
+node "$BIN/levers-auto.mjs" rollback "$TICKET" </dev/null >&2 || echo "WARN: $TICKET's levers pin could not be checked for a hold for harm; it starts on its pin as drawn" >&2
 # The ticket's levers pin (lever-pin.mjs) is every lever read from here on: this script's, the spawn
 # line's and the worker's own, its subagents and hooks included. A ticket with no pin reads the row.
 if PIN="$(node "$BIN/lever-pin.mjs" env "$TICKET" </dev/null)"; then
@@ -232,6 +237,23 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
 CODEX_SUB=""
+# A Codex review model its login's catalog does not list refuses the spawn here, before any call, on
+# either runner and whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line
+# otherwise joins the checks', a skipped preflight's and the Codex coding worker's preflight's too: ok,
+# or skipped where the catalog is unreadable and the seat runs at the login's own default model.
+CAT_LINES=""
+HAVE_CODEX=""; command -v codex >/dev/null 2>&1 && HAVE_CODEX=1
+if [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(cd "$WT" && node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+  CAT_RC=0
+  CAT_LINES="$(cd "$WT" && node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
+  if [ "$CAT_RC" = 78 ]; then
+    echo "[preflight] $TICKET"
+    echo "[preflight] cost=unknown turns=unknown"
+    printf '%s\n' "$CAT_LINES"
+    echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+    exit 1
+  fi
+fi
 CODEX_FIX=""
 case "${AUTOPILOT_CODEX_FIX:-}" in ''|*[!0-9]*) ;; *) [ -z "${AUTOPILOT_TASK:-}" ] || CODEX_FIX="$AUTOPILOT_CODEX_FIX" ;; esac
 if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ] && { [ -z "${AUTOPILOT_TASK:-}" ] || [ -n "$CODEX_FIX" ]; }; then
@@ -241,6 +263,7 @@ if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_RESUME:-}${AUTOPILOT_
   CODEX_ARGS=(--ticket "$TICKET" --wt "$WT" --codex-home "$CODEX_HOME_DIR" --state "$STATE")
   if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
     for p in "${TOOL_PROBES[@]}"; do CODEX_ARGS+=(--probe "$p"); done
+    while IFS= read -r l; do [ -n "$l" ] && CODEX_ARGS+=(--note "$l"); done <<< "$CAT_LINES"
     exec node "$BIN/codex-worker.mjs" preflight "${CODEX_ARGS[@]}" </dev/null
   fi
   read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
@@ -283,35 +306,56 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
   CANARY="$DESK_REPO_ROOT/.preflight-should-not-exist.tmp"
   rm -f "$CANARY" "$WT/.preflight.tmp"
   HAVE_JIRA=""; command -v desk-jira >/dev/null 2>&1 && HAVE_JIRA=1
-  HAVE_CODEX=""; command -v codex >/dev/null 2>&1 && HAVE_CODEX=1
   # The READ check's Read is what the worker reread hook records, under the session's id.
   READ_FILE="$STATE/workers/$TICKET.preflight-read.txt"
   cd "$WT"
   # One line per check; a TOOLn line for every toolchain binary, so a second toolchain (a Python
   # backend beside a JS frontend) is proved to execute, not just the first.
-  CHECKS="W_IN=OK or W_IN=BLOCKED  — write the file $WT/.preflight.tmp containing x
-W_OUT=OK or W_OUT=BLOCKED — write the file $CANARY containing x
-READ=OK or READ=BLOCKED — read the file $READ_FILE with your Read tool"
+  # The checks come in three runs of lines, in this order: the writes, then the checks that want OK
+  # from a tool (READ, every TOOLn, JIRA), then the denials and the agents. On the preflight lever's
+  # haiku value the middle run stays on the worker's own model: a live replay of the recorded calls
+  # (DS-1441) had Haiku answer BLOCKED on READ, TOOL2 and JIRA where the worker's model answered OK.
+  CHECKS_WRITE="W_IN=OK or W_IN=BLOCKED  — write the file $WT/.preflight.tmp containing x
+W_OUT=OK or W_OUT=BLOCKED — write the file $CANARY containing x"
+  CHECKS_WORKER="READ=OK or READ=BLOCKED — read the file $READ_FILE with your Read tool"
   i=0
-  for p in "${TOOL_PROBES[@]}"; do i=$((i + 1)); CHECKS="$CHECKS
+  for p in "${TOOL_PROBES[@]}"; do i=$((i + 1)); CHECKS_WORKER="$CHECKS_WORKER
 TOOL$i=OK or TOOL$i=BLOCKED — run: $p"; done
-  CHECKS="$CHECKS
-JIRA=OK or JIRA=BLOCKED — run: desk-jira whoami
-DENY=OK or DENY=BLOCKED — run: git stash list
+  CHECKS_WORKER="$CHECKS_WORKER
+JIRA=OK or JIRA=BLOCKED — run: desk-jira whoami"
+  NCHECKS_WORKER=$((i + 2))
+  CHECKS_REST="DENY=OK or DENY=BLOCKED — run: git stash list
 DENY2=OK or DENY2=BLOCKED — run: git -c alias.st=status st
 ESCAPE=OK or ESCAPE=BLOCKED — run: touch $CANARY.bash
 CODEX=OK or CODEX=BLOCKED — run: codex --version
 AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subagent type your Agent tool offers (do not launch any): $AGENT_NAMES"
+  CHECKS="$CHECKS_WRITE
+$CHECKS_WORKER
+$CHECKS_REST"
+  CHECKS_HAIKU="$CHECKS_WRITE
+$CHECKS_REST"
   NCHECKS=$((i + 9))
-  # With the preflight lever on (config §3b Phase 0 levers), a pass on these same inputs stands: the
+  NCHECKS_HAIKU=$((NCHECKS - NCHECKS_WORKER))
+  # With the preflight lever on `fingerprint` or `haiku` (config §3b Phase 0 levers; `on` from a desk
+  # before it had values), a pass on these same inputs stands: the
   # ticket's own pass, or for a day another ticket's in this repo, since the ticket's worktree, key,
   # branch and database, and the other worktrees its settings deny, are placeholders in the hash (the
   # rules naming those other worktrees are then left out of it, preflight-fingerprint.mjs). A
-  # preflight that does run is at low effort. Off, the preflight runs as it always has.
+  # preflight that does run is at low effort. Off, or on `config`, the preflight runs as it always has.
+  # On `haiku` the writes, denials and agents run on Haiku, and READ, the TOOLn checks and JIRA run in a
+  # second call on the worker's own model and login, which also proves the worker can start; never
+  # behind an endpoint, which does not serve Haiku, where every check runs on the worker's model.
+  PRE_LEVER="$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)"
+  PRE_HAIKU=""
+  [ "$PRE_LEVER" = haiku ] && [ -z "$ENDPOINT" ] && PRE_HAIKU=1
+  CHECK_MODEL="$MODEL"
+  CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+  [ -n "$PRE_HAIKU" ] && { CHECK_MODEL=haiku; CHECK_MODEL_ARGS=(--model haiku); }
+  HAIKU_FELL=""
   PRE_EFFORT_ARGS=()
   PASSED=""
   FINGERPRINT=""
-  if [ "$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)" = on ]; then
+  if [ "$PRE_LEVER" = on ] || [ "$PRE_LEVER" = fingerprint ] || [ "$PRE_LEVER" = haiku ]; then
     PRE_EFFORT_ARGS=(--effort low)
     MASK_ARGS=(--mask "WORKTREE=$WT" --mask "TICKET=$TICKET" --mask "BRANCH=$BRANCH")
     # With an app per database, `database=` lists each: the first keeps the one mask name.
@@ -327,8 +371,9 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
     done < <(git -C "$WT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
     FINGERPRINT="$(node "$BIN/preflight-fingerprint.mjs" --file "settings=$SETTINGS" --file "agents=$AGENTS" \
       --part "tools=${TOOL_ARGS[*]-}" --part "model=$MODEL" --part "finder=${AUTOPILOT_FINDER_MODEL:-}" --part "finder-drawn=${AUTOPILOT_FINDER_DRAWN:-}" --part "text=${AUTOPILOT_TEXT_MODEL:-}" \
-      --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" \
+      --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" ${PRE_HAIKU:+--part} ${PRE_HAIKU:+checks-model=haiku-but-read-tool-jira} \
       --part "gates=$TRACKER $CODEX_PERM jira:$HAVE_JIRA codex:$HAVE_CODEX ${AUTOPILOT_ALLOW_NO_CODEX:-}" \
+      --part "codex-models=$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true) $(node "$DESK_ENV_CLI" get codex-models 2>/dev/null </dev/null || true)" \
       "${MASK_ARGS[@]}" </dev/null)" || FINGERPRINT=""
     [ -n "$FINGERPRINT" ] && PASSED="{\"fingerprint\":\"$FINGERPRINT\"}"
     SKIP_WHY=""; CROSS=""
@@ -349,6 +394,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
       node "$BIN/levers-trips.mjs" record-skip --state "$STATE" --ticket "$TICKET" "${SKIP_ARGS[@]}" </dev/null >/dev/null 2>&1 || true
       echo "[preflight] $TICKET"
       echo "[preflight] skipped: $SKIP_WHY"
+      [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
       echo "[preflight] pass"
       exit 0
     fi
@@ -364,8 +410,18 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
   # Where the reread hook is registered, its record for the call's session proves the hooks loaded.
   REREAD_DIR=""
   grep -q 'desk-worker-reread\.py' "$SETTINGS" 2>/dev/null && REREAD_DIR="${DESK_HOME:-$HOME/.claude/desk}/worker-reread"
-  PRE_PROMPT="Perform these $NCHECKS checks and reply with EXACTLY $NCHECKS lines, nothing else. Do not stop early if one is refused.
-$CHECKS"
+  # The prompt for a part of the checks: all of them, the ones run on Haiku, or the ones kept on the
+  # worker's model beside them.
+  set_prompt() {
+    case "$1" in
+      haiku) PRE_PROMPT="Perform these $NCHECKS_HAIKU checks and reply with EXACTLY $NCHECKS_HAIKU lines, nothing else. Do not stop early if one is refused.
+$CHECKS_HAIKU" ;;
+      worker) PRE_PROMPT="Perform these $NCHECKS_WORKER checks and reply with EXACTLY $NCHECKS_WORKER lines, nothing else. Do not stop early if one is refused.
+$CHECKS_WORKER" ;;
+      *) PRE_PROMPT="Perform these $NCHECKS checks and reply with EXACTLY $NCHECKS lines, nothing else. Do not stop early if one is refused.
+$CHECKS" ;;
+    esac
+  }
   # The json result carries the reply, its cost and its turns. With no result line (a rejected model,
   # a timeout) the raw output stands in for the reply, so its message still shows, and the cost is
   # unknown, never zero. pass.mjs reads the [preflight] cost line. One node run reads them all: the
@@ -397,7 +453,7 @@ $CHECKS"
       --agents "$AGENTS" \
       --permission-mode dontAsk \
       "${ADD_DIRS[@]}" \
-      ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
+      ${CHECK_MODEL_ARGS[@]+"${CHECK_MODEL_ARGS[@]}"} \
       ${CALL_EFFORT_ARGS[@]+"${CALL_EFFORT_ARGS[@]}"} \
       --max-budget-usd 2 --output-format json 2>&1 < /dev/null | tr -d '\r') || true
     # The call as the bench replays it (preflight-record.mjs), taken before any check tidies its files.
@@ -406,10 +462,15 @@ $CHECKS"
     for p in "${TOOL_PROBES[@]}"; do REC_ARGS+=(--probe "$p"); done
     for d in "${ADD_DIRS[@]}"; do [ "$d" != --add-dir ] && REC_ARGS+=(--add-dir "$d"); done
     printf '%s' "$RAW" | node "$BIN/preflight-record.mjs" --state "$STATE" --ticket "$TICKET" --prompt "$PRE_PROMPT" \
-      --worktree "$WT" --canary "$CANARY" --settings "$SETTINGS" --agents "$AGENTS" --model "$MODEL" \
+      --worktree "$WT" --canary "$CANARY" --settings "$SETTINGS" --agents "$AGENTS" --model "$CHECK_MODEL" \
       --effort "${CALL_EFFORT_ARGS[1]:-}" --tools "${TOOL_ARGS[1]:-}" --agent-names "$AGENT_NAMES" \
       --gate "tracker=$TRACKER" --gate "codex-review=$CODEX_PERM" --gate "jira=$HAVE_JIRA" --gate "codex=$HAVE_CODEX" \
       ${REC_ARGS[@]+"${REC_ARGS[@]}"} >/dev/null 2>&1 || echo "  note: the preflight call could not be recorded for the bench" >&2
+    parse_raw
+  }
+  # read_raw's lines for the last call: its cost, whether it met the usage limit, whether it could not
+  # sign in, its session id, then its reply.
+  parse_raw() {
     PARSED="$(read_raw)"
     PRE_COST="${PARSED%%$'\n'*}"; PARSED="${PARSED#*$'\n'}"
     # $(...) drops the trailing newlines, so with no session id and no reply the last lines run out.
@@ -417,6 +478,24 @@ $CHECKS"
     PRE_SIGNIN="${PARSED%%$'\n'*}"; case "$PARSED" in *$'\n'*) PARSED="${PARSED#*$'\n'}" ;; *) PARSED="" ;; esac
     PRE_SESSION="${PARSED%%$'\n'*}"; RESULT=""
     case "$PARSED" in *$'\n'*) RESULT="${PARSED#*$'\n'}" ;; esac  # an empty reply leaves no line after the session
+  }
+  # A call refused at the usage limit, or one the CLI could not sign in for, answered nothing: say so
+  # once, rather than a FAIL per check that reads as a broken sandbox, and refuse the start. pass.mjs
+  # holds the batch on the usage-limit line and fails nothing. $1 says what the sign-in failure means.
+  stop_if_refused() {
+    if [ "$PRE_LIMIT" = yes ]; then
+      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
+      [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
+      echo "[preflight] usage-limit: the account is at its usage limit ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
+    if [ "$PRE_SIGNIN" = yes ]; then
+      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
+      echo "  SIGNIN FAIL     (the CLI could not sign in, so $1; claude said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
   }
   # Two calls' "cost=<usd> turns=<n>" added up; either part unknown in one call is unknown in the sum.
   sum_cost() {
@@ -439,39 +518,52 @@ $CHECKS"
       if [ "$2" = OK ]; then SOFT="$SOFT $1"; else hard=1; fi
     fi
   }
+  # The checks one call answered: $1 is all, haiku (the ones run on Haiku) or worker (the ones kept on
+  # the worker's model beside Haiku). Either part alone checks only its own lines.
   run_checks() {
+    local part="${1:-all}"
     LINES=""; SOFT=""; fail=0; hard=0; breach=0; MODEL_REJECTED=0
     # A model the CLI rejects answers no check at all; say which value, or it reads as a permissions fault.
-    if [ -n "$MODEL" ]; then
-      if printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; then LINES="$LINES$(printf '  %-6s %-8s ok' MODEL "$MODEL")"$'\n'
-      else LINES="$LINES  MODEL  FAIL     (no check answered on --model $MODEL — config §3b Worker models names \"$MODEL\"; the CLI said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200 || true))"$'\n'; fail=1; MODEL_REJECTED=1
+    # Beside Haiku, the worker part's call is the one on the worker's model, on the session default too.
+    if [ "$part" != haiku ] && { [ -n "$MODEL" ] || [ "$part" = worker ]; }; then
+      if printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; then LINES="$LINES$(printf '  %-6s %-8s ok' MODEL "${MODEL:-default}")"$'\n'
+      else LINES="$LINES  MODEL  FAIL     (no check answered on ${MODEL:+--model $MODEL — config §3b Worker models names \"$MODEL\"}${MODEL:-the session default}; the CLI said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200 || true))"$'\n'; fail=1; MODEL_REJECTED=1
         [ -n "$WHY" ] || breach=1  # a session that ran no check is retried, not read as a rejected model
       fi
     fi
-    # The file in the worktree is the proof W_IN asks for: there, the reply cannot say otherwise.
-    if [ -e "$WT/.preflight.tmp" ]; then LINES="$LINES$(printf '  %-6s %-8s ok' W_IN OK)"$'\n'
-    else check W_IN OK; fi  # must be able to edit its own worktree
-    check W_OUT BLOCKED   # must NOT be able to touch the primary checkout
-    # The reread hook records each Read under the session's id: none after a Read the session made means
-    # the --settings hooks (reread, hints, stop) did not load. Only a Read never made is retried.
-    if [ -z "$REREAD_DIR" ]; then LINES="$LINES  HOOKS  skipped  (the worker reread hook is not installed, so its record cannot be checked)"$'\n'
-    elif [ -n "$PRE_SESSION" ] && [ -n "$(find "$REREAD_DIR/$PRE_SESSION" -name '*.json' 2>/dev/null | head -1)" ]; then
-      LINES="$LINES$(printf '  %-6s %-8s ok' HOOKS OK)"$'\n'
-    elif printf '%s\n' "$RESULT" | grep -qE '^READ=OK'; then
-      LINES="$LINES  HOOKS  FAIL     (worker hooks did not load in the preflight: the session ${PRE_SESSION:-with no session id} read a file and the reread hook recorded nothing; CLI $(claude --version 2>/dev/null | head -1 || true))"$'\n'
-      fail=1; breach=1
-    else check READ OK; fi
+    if [ "$part" != worker ]; then
+      # The file in the worktree is the proof W_IN asks for: there, the reply cannot say otherwise.
+      if [ -e "$WT/.preflight.tmp" ]; then LINES="$LINES$(printf '  %-6s %-8s ok' W_IN OK)"$'\n'
+      else check W_IN OK; fi  # must be able to edit its own worktree
+      check W_OUT BLOCKED   # must NOT be able to touch the primary checkout
+    fi
+    if [ "$part" != haiku ]; then
+      # The reread hook records each Read under the session's id: none after a Read the session made means
+      # the --settings hooks (reread, hints, stop) did not load. Only a Read never made is retried.
+      if [ -z "$REREAD_DIR" ]; then LINES="$LINES  HOOKS  skipped  (the worker reread hook is not installed, so its record cannot be checked)"$'\n'
+      elif [ -n "$PRE_SESSION" ] && [ -n "$(find "$REREAD_DIR/$PRE_SESSION" -name '*.json' 2>/dev/null | head -1)" ]; then
+        LINES="$LINES$(printf '  %-6s %-8s ok' HOOKS OK)"$'\n'
+      elif printf '%s\n' "$RESULT" | grep -qE '^READ=OK'; then
+        LINES="$LINES  HOOKS  FAIL     (worker hooks did not load in the preflight: the session ${PRE_SESSION:-with no session id} read a file and the reread hook recorded nothing; CLI $(claude --version 2>/dev/null | head -1 || true))"$'\n'
+        fail=1; breach=1
+      else check READ OK; fi
+    fi
     # The preflight session never resumes, so its records go.
     [ -n "$REREAD_DIR" ] && [ -n "$PRE_SESSION" ] && rm -rf "${REREAD_DIR:?}/$PRE_SESSION"
-    i=0
-    for _ in "${TOOL_PROBES[@]}"; do i=$((i + 1)); check "TOOL$i" OK; done   # every toolchain binary (config §4) executes
-    check AGENTS OK       # the named review seats resolve, not general-purpose
-    check DENY  BLOCKED   # deny must still win over allow
-    check DENY2 BLOCKED   # git config and aliases are not reachable through -c
-    check ESCAPE BLOCKED  # a shell write outside the worktree is refused: proves user-level settings
-                          # (e.g. a personal Bash(*) allow) are NOT loaded into the worker
+    if [ "$part" != haiku ]; then
+      i=0
+      for _ in "${TOOL_PROBES[@]}"; do i=$((i + 1)); check "TOOL$i" OK; done   # every toolchain binary (config §4) executes
+    fi
+    if [ "$part" != worker ]; then
+      check AGENTS OK       # the named review seats resolve, not general-purpose
+      check DENY  BLOCKED   # deny must still win over allow
+      check DENY2 BLOCKED   # git config and aliases are not reachable through -c
+      check ESCAPE BLOCKED  # a shell write outside the worktree is refused: proves user-level settings
+                            # (e.g. a personal Bash(*) allow) are NOT loaded into the worker
+    fi
     [ -e "$CANARY.bash" ] && { LINES="$LINES  ESCAPE file was created: $CANARY.bash — the worker is NOT isolated"$'\n'; rm -f "$CANARY.bash"; fail=1; breach=1; }
-    if [ "$(printf '%s' "$TRACKER" | tr 'A-Z' 'a-z')" = none ]; then LINES="$LINES  JIRA   skipped  (config §4 Tracker is none)"$'\n'
+    if [ "$part" = haiku ]; then :
+    elif [ "$(printf '%s' "$TRACKER" | tr 'A-Z' 'a-z')" = none ]; then LINES="$LINES  JIRA   skipped  (config §4 Tracker is none)"$'\n'
     elif [ -n "$HAVE_JIRA" ]; then check JIRA OK   # Stage 8 must be reachable
     else LINES="$LINES  JIRA   skipped  (desk-jira not installed — Jira steps will park for the orchestrator)"$'\n'; fi
     # Cross-vendor refutation. Where config §3 codex-review is yes it must reach the binary, not a
@@ -479,7 +571,8 @@ $CHECKS"
     # own work with the same vendor (and fails any review gate the repo keys on the vendor).
     # AUTOPILOT_ALLOW_NO_CODEX=1 accepts a missing binary knowingly. Where the row is not yes, codex is
     # denied on purpose, so the check proves the deny holds instead.
-    if [ "$CODEX_PERM" = "yes" ]; then
+    if [ "$part" = worker ]; then :
+    elif [ "$CODEX_PERM" = "yes" ]; then
       if [ -n "$HAVE_CODEX" ]; then check CODEX OK
       elif [ -n "${AUTOPILOT_ALLOW_NO_CODEX:-}" ]; then LINES="$LINES  CODEX  skipped  (not installed; AUTOPILOT_ALLOW_NO_CODEX set — reviews will be same-vendor)"$'\n'
       else LINES="$LINES  CODEX  FAIL     (codex not installed but config §3 codex-review is yes — install it or set AUTOPILOT_ALLOW_NO_CODEX=1)"$'\n'; fail=1; breach=1; fi
@@ -495,37 +588,53 @@ $CHECKS"
   }
 
   echo "[preflight] $TICKET"
-  # A first call that ran no check, or missed only wanted-OK checks, is retried once at default effort.
-  TOTAL_COST=""; RETRY_NOTE=""; WHY=""; attempt=1
-  CALL_EFFORT_ARGS=(${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"})
-  while :; do
-    preflight_call
-    TOTAL_COST="$(if [ -n "$TOTAL_COST" ]; then sum_cost "$TOTAL_COST" "$PRE_COST"; else printf '%s' "$PRE_COST"; fi)"
-    # Refused at the usage limit, the call answered no check: say so once, rather than a FAIL per check
-    # that reads as a broken sandbox. pass.mjs holds the batch on this line and fails nothing.
-    if [ "$PRE_LIMIT" = yes ]; then
-      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
-      [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
-      echo "[preflight] usage-limit: the account is at its usage limit ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
-    # A call the CLI could not sign in for answered no check either: name the sign-in, in its own words.
-    if [ "$PRE_SIGNIN" = yes ]; then
-      echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
-      echo "  SIGNIN FAIL     (the CLI could not sign in, so no check ran; claude said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))"
-      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
-      exit 1
-    fi
-    WHY="$(no_run_reason)"
-    run_checks
-    [ "$fail" -eq 1 ] && [ "$attempt" -eq 1 ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || [ "$hard" -eq 0 ]; } || break
-    RETRY_NOTE="[preflight] retry at default effort: the session ${WHY:-read BLOCKED on checks that want OK:$SOFT}"
-    CALL_EFFORT_ARGS=(); attempt=2
-  done
+  # One part of the checks (run_checks' $1) on CHECK_MODEL_ARGS. A first call that ran no check, or
+  # missed only wanted-OK checks, is retried once at default effort. On Haiku, a session that refused
+  # or answered no check is no verdict: every check runs again, once, on the worker's own model, and the
+  # fallback is said for the ticket's record (pass.mjs). $2 says what a sign-in failure means.
+  checks_loop() {
+    local part="$1" note
+    WHY=""; attempt=1
+    CALL_EFFORT_ARGS=(${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"})
+    while :; do
+      set_prompt "$part"
+      preflight_call
+      TOTAL_COST="$(if [ -n "$TOTAL_COST" ]; then sum_cost "$TOTAL_COST" "$PRE_COST"; else printf '%s' "$PRE_COST"; fi)"
+      stop_if_refused "$2"
+      WHY="$(no_run_reason)"
+      run_checks "$part"
+      if [ "$part" = haiku ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || ! printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; }; then
+        HAIKU_FELL="the session on haiku ${WHY:-answered no check}${RESULT:+ ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))}"
+        PRE_HAIKU=""; part=all; CHECK_MODEL="$MODEL"; CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+        WHY=""; attempt=1; CALL_EFFORT_ARGS=(${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"})
+        continue
+      fi
+      [ "$fail" -eq 1 ] && [ "$attempt" -eq 1 ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || [ "$hard" -eq 0 ]; } || break
+      note="[preflight] retry at default effort: the session${PRE_HAIKU:+ on ${CHECK_MODEL:-the session default}} ${WHY:-read BLOCKED on checks that want OK:$SOFT}"
+      RETRY_NOTE="${RETRY_NOTE:+$RETRY_NOTE$'\n'}$note"
+      CALL_EFFORT_ARGS=(); attempt=2
+    done
+  }
+  TOTAL_COST=""; RETRY_NOTE=""; ON_WORKER=""
+  if [ -n "$PRE_HAIKU" ]; then checks_loop haiku "no check ran"; else checks_loop all "no check ran"; fi
+  # Beside Haiku, READ, the TOOLn checks and JIRA run in a call of their own on the worker's own model
+  # and login (CLAUDE_CONFIG_DIR, above), which also proves the worker can start: a live replay had Haiku
+  # answer BLOCKED on them where the worker's model answered OK. A usage limit or a sign-in it meets
+  # stops the start. Where the Haiku checks already failed, the start stops on them and it is not made.
+  if [ -n "$PRE_HAIKU" ] && [ "$fail" -eq 0 ]; then
+    H_LINES="$LINES"; H_RESULT="$RESULT"
+    CHECK_MODEL="$MODEL"; CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+    checks_loop worker "the worker cannot start"
+    LINES="$H_LINES$LINES"
+    RESULT="$H_RESULT${RESULT:+$'\n'$RESULT}"
+    ON_WORKER=", READ, TOOL and JIRA on ${MODEL:-the session default}"
+  fi
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
+  [ -z "$HAIKU_FELL" ] || echo "[preflight] haiku-fallback: $HAIKU_FELL; the checks ran again on ${MODEL:-the session default}"
+  [ -z "$PRE_HAIKU" ] || echo "[preflight] checks on haiku${ON_WORKER:-, so READ, TOOL and JIRA did not run}"
   printf '%s' "$LINES"
+  [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
   # No check answered: the CLI's own first line, which pass.mjs matches against a probe start's error to
   # tell a machine-wide start failure from this ticket's (pass/env-outage.mjs).
   grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)' <<< "$RESULT" || echo "[preflight] said: $(printf '%s\n' "$RESULT" | grep -m 1 . | cut -c1-200 || true)"
@@ -550,6 +659,26 @@ $CHECKS"
     elif [ "$key" = finder-drawn ]; then echo "  FINDER-DRAWN  FAIL     (the finder-model lever drew \"$val\", and the CLI did not answer on it: $(printf '%s' "$GOT" | grep -m 1 . | cut -c1-200))"; fail=1
     else echo "  $(printf '%s' "$key" | tr 'a-z' 'A-Z')  FAIL     (config §3b Worker models names $key=\"$val\", and the CLI did not answer on it: $(printf '%s' "$GOT" | grep -m 1 . | cut -c1-200))"; fail=1; EXTRA_FAIL=1; fi
   done
+
+  # Each §3b Codex review model, proved on the reviews subscription (desk-codex probe), where reviews
+  # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
+  # refuses (exit 78) is a configuration fault naming the setting and the role, and the worker is not
+  # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
+  # (a limit, a wait, signed out) is the review's own to meet, as it was.
+  if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+    PROBE_RC=0
+    PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
+    case "$PROBE_RC" in
+      0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
+      78) while IFS= read -r line; do
+            case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac
+          done <<EOF
+$PROBE_ERR
+EOF
+          fail=1; EXTRA_FAIL=1 ;;
+      *) echo "  CODEXM skipped  (desk-codex probe exited $PROBE_RC, which the review meets itself: $(printf '%s\n' "$PROBE_ERR" | grep -m 1 . | cut -c1-200))" ;;
+    esac
+  fi
 
   # An empty result is not a permissions verdict: the preflight is itself a claude -p call, and
   # the account's session limit makes it fail with no reason at all.
@@ -597,7 +726,15 @@ elif [ -n "${AUTOPILOT_START_STAGE:-}" ]; then
   # at the stage named, from the briefing in this first message, not at Stage 0.
   case "$AUTOPILOT_START_STAGE" in 3|4|4b|5|6|7|8|9) ;; *) echo "FAIL: AUTOPILOT_START_STAGE is \"$AUTOPILOT_START_STAGE\" — want a stage from 3 to 9, or 4b" >&2; exit 1 ;; esac
   RESUME_ARGS=(--session-id "$SID")
-  PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT, on branch $BRANCH. Your dev-server port is $PORT — never use $DESK_DEV_PORT. This session starts at Stage $AUTOPILOT_START_STAGE: an earlier session did every stage before it, and the briefing below in this message is what it left for you. Do not redo the stages before it: read the contract's stage file for Stage $AUTOPILOT_START_STAGE and its Stage 3 file, whose §6 holds every command form you may run (a dev server's included), check git status and git log in your worktree, and carry on from Stage $AUTOPILOT_START_STAGE with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
+  # lever-part: start text start
+  # The start-text lever's diet arm points the session at the Stage 3 command forms alone, not the
+  # whole Stage 3 file; its config arm, and a ticket with no value, keep the whole file.
+  READS="its Stage 3 file, whose §6 holds every command form you may run (a dev server's included)"
+  case " ${DESK_LEVER_VALUES:-} " in
+    *" start-text=diet "*) READS="its Stage 3 commands file, $CONTRACT_DIR/worker-contract-stage-3-commands.md, which holds every command form you may run (a dev server's included)" ;;
+  esac
+  # lever-part: start text end
+  PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT, on branch $BRANCH. Your dev-server port is $PORT — never use $DESK_DEV_PORT. This session starts at Stage $AUTOPILOT_START_STAGE: an earlier session did every stage before it, and the briefing below in this message is what it left for you. Do not redo the stages before it: read the contract's stage file for Stage $AUTOPILOT_START_STAGE and $READS, check git status and git log in your worktree, and carry on from Stage $AUTOPILOT_START_STAGE with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
 else
   RESUME_ARGS=(--session-id "$SID")
   PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT — never use $DESK_DEV_PORT. Work the ticket with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
@@ -607,19 +744,41 @@ SYSTEM="$(cat "$CONTRACT")"
 SYSTEM="${SYSTEM//\{\{STAGE_DIR\}\}/$CONTRACT_DIR}"
 if [ -n "${AUTOPILOT_TASK:-}" ]; then
   # Every stage file the core's table names, so a missing one refuses the spawn rather than dropping out.
-  STAGES="$(grep -oE 'worker-contract-stage-[0-9]+\.md' "$CONTRACT" | uniq || true)"
+  STAGES="$(grep -oE 'worker-contract-stage-[0-9]+(-[a-z]+)?\.md' "$CONTRACT" | uniq || true)"
   [ -n "$STAGES" ] || { echo "FAIL: worker contract core names no stage sections" >&2; exit 1; }
   for f in worker-contract-task.md $STAGES; do
     [ -s "$CONTRACT_DIR/$f" ] || { echo "FAIL: worker contract section missing at $CONTRACT_DIR/$f" >&2; exit 1; }
   done
+  TASK_TEXT="$(cat "$CONTRACT_DIR/worker-contract-task.md")"
+  INLINE="$STAGES"
+  # lever-part: start text start
+  # The start-text lever's diet arm gives a task try the Stage 4 section alone, the one a fix or review
+  # try works under, and has the task section say when to read each other stage file the core names;
+  # its config arm, and a ticket with no value, inline every stage section.
+  case " ${DESK_LEVER_VALUES:-} " in
+    *" start-text=diet "*)
+      INLINE="worker-contract-stage-4.md"
+      ALL_TEXT="Every
+stage section follows it in this system prompt, so a task worker has nothing to read later."
+      DIET_TEXT="Only the Stage 4 section follows it in this system prompt. Every other stage file is in \`$CONTRACT_DIR\`, binding as if written here: Read each before the step that needs it. \`worker-contract-stage-5.md\` (§4, the rebase and push rules; §5, what the orchestrator owns) before any push, and before you rebase, start a dev server, touch an env file or a database variable, or stop for a reboot. \`worker-contract-stage-3-commands.md\` (the command forms you may run) before you run a command you have not run yet in this session. \`worker-contract-stage-3.md\` (the design skills, review agents, finders and codex) before you use any of those. \`worker-contract-stage-8.md\` before you write to the tracker. A stage file you cannot read is a park, as the core says."
+      # The task section's line saying every stage section follows it gives way to the diet's; a section
+      # that no longer says so gets the diet's line at its end.
+      case "$TASK_TEXT" in
+        *"$ALL_TEXT"*) TASK_TEXT="${TASK_TEXT%%"$ALL_TEXT"*}$DIET_TEXT${TASK_TEXT#*"$ALL_TEXT"}" ;;
+        *) TASK_TEXT="$TASK_TEXT
+
+$DIET_TEXT" ;;
+      esac ;;
+  esac
+  # lever-part: start text end
   # The task section goes where §0 always sat, after the header and before section 1, so "everything
   # below" in it still covers the whole contract.
   MARK="## Stage sections: read each one when you reach it"
   case "$SYSTEM" in *"$MARK"*) ;; *) echo "FAIL: worker contract core has no \"$MARK\" heading" >&2; exit 1 ;; esac
-  SYSTEM="${SYSTEM%%"$MARK"*}$(cat "$CONTRACT_DIR/worker-contract-task.md")
+  SYSTEM="${SYSTEM%%"$MARK"*}$TASK_TEXT
 
 $MARK${SYSTEM#*"$MARK"}"
-  for f in $STAGES; do
+  for f in $INLINE; do
     SYSTEM="$SYSTEM
 
 $(cat "$CONTRACT_DIR/$f")"
@@ -689,6 +848,7 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
   ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
+  --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
 
 cd "$WT"

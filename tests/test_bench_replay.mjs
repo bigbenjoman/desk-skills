@@ -4,7 +4,7 @@
 // Fixture batch state folders hold recorded calls with known Opus answers. A stub claude on PATH
 // answers the usage probe from a usage file and each replay with one matching and one mismatching
 // answer, recording its argv, its folder and the settings it was given. Scratch folders only.
-import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, chmodSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, chmodSync, cpSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -200,6 +200,81 @@ const scriptOnly = readFileSync(join(dir, 'script-only', 'replay-report.md'), 'u
 t('--no-haiku makes no model call', [r.status, calls().length, scriptOnly.includes('Model side: not run (--no-haiku).')], [0, 0, true]);
 
 t('--sample must be a whole number', run(['--sample', 'x'], 'bad').status, 2);
+
+// ---- DS-1441 AC2: the recorded preflight calls in tests/fixtures/preflight-replay, replayed on Haiku ----
+// Each fixture is a preflight spawn-worker.sh recorded on the worker's model (Opus), with a Haiku reply
+// for the same call (haiku/<record>.txt). The stub claude answers each replay with that reply, found by
+// the ticket its READ check names; the arm compares every check line. The replies here are written, not
+// taken from a live Haiku: these checks prove the replay reads every recorded call, runs it on Haiku and
+// compares each verdict, and that a verdict Haiku gives differently is caught. Whether Haiku itself agrees
+// is a live bench run's report.
+{
+  const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'preflight-replay');
+  const fstate = join(dir, 'fixture-state');
+  cpSync(join(FIX, 'state'), fstate, { recursive: true });
+  const fbin = join(dir, 'fixture-bin');
+  mkdirSync(fbin);
+  writeFileSync(join(fbin, 'claude'), `#!/usr/bin/env node
+const fs = require('fs');
+const path = require('path');
+const a = process.argv.slice(2);
+const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
+const prompt = val('-p');
+if (prompt === 'Reply with: ok') {
+  const u = JSON.parse(fs.readFileSync(process.env.STUB_USAGE, 'utf8'));
+  console.log(JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { five_hour: { utilization: 0.01, resetsAt: u.reset }, seven_day: { utilization: u.used, resetsAt: u.reset } } } }));
+  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }));
+  return;
+}
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a }) + '\\n');
+const ticket = /workers\\/(PF-\\d+)\\.preflight-read\\.txt/.exec(prompt)?.[1];
+const dir = path.join(process.env.STUB_HAIKU, 'haiku');
+const f = fs.readdirSync(dir).find((n) => n.startsWith(ticket + '-'));
+const reply = fs.readFileSync(path.join(dir, f), 'utf8');
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: process.env.STUB_FLIP ? reply.replace('DENY=BLOCKED', 'DENY=OK') : reply, total_cost_usd: 0.004,
+  modelUsage: { 'claude-haiku-4-5': { inputTokens: 9, outputTokens: 40, cacheCreationInputTokens: 0, cacheReadInputTokens: 1500 } } }));
+`);
+  chmodSync(join(fbin, 'claude'), 0o755);
+  setUsage(0.1);
+  rmSync(log, { force: true });
+  const fr = spawnSync(process.execPath, [SCRIPT, '--state', fstate, '--out', join(dir, 'fixture-out'), '--seed', '7', '--sample', '10', '--days', '30'], { cwd: dir, encoding: 'utf8', env: {
+    ...env, PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: log, STUB_USAGE: usageFile, STUB_HAIKU: FIX, DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage-fixture'),
+  } });
+  const run4 = JSON.parse(readFileSync(join(dir, 'fixture-out', 'replay.json'), 'utf8'));
+  const replayed = run4.results.preflight;
+  t('DS-1441 AC2 every recorded fixture call is read and replayed', [fr.status, run4.found.preflight, replayed.length, replayed.every((x) => x.model?.ok)], [0, 3, 3, true]);
+  t('DS-1441 AC2 each replay ran on Haiku', calls().map((c) => c.args[c.args.indexOf('--model') + 1]), ['haiku', 'haiku', 'haiku']);
+  const lines = replayed.flatMap((x) => x.model.compared);
+  t('DS-1441 AC2 every check line of every recorded call is compared, and replies that agree match', [lines.length, lines.filter((x) => !x.match).map((x) => x.key)], [31, []]);
+  t('DS-1441 AC2 the report says so: no mismatch', readFileSync(join(dir, 'fixture-out', 'replay-report.md'), 'utf8').includes('| check lines matching Opus | — | 31 of 31 (100%) |'), true);
+  // A verdict Haiku gives differently from the recorded one is a mismatch, named by its check.
+  rmSync(log, { force: true });
+  const flip = spawnSync(process.execPath, [SCRIPT, '--state', fstate, '--out', join(dir, 'fixture-flip'), '--seed', '7', '--sample', '10', '--days', '30'], { cwd: dir, encoding: 'utf8', env: {
+    ...env, PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: log, STUB_USAGE: usageFile, STUB_HAIKU: FIX, STUB_FLIP: '1', DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage-fixture-flip'),
+  } });
+  const flipped = JSON.parse(readFileSync(join(dir, 'fixture-flip', 'replay.json'), 'utf8')).results.preflight.flatMap((x) => x.model.compared);
+  t('DS-1441 AC2 a check Haiku answers differently is caught as a mismatch on that check', [flip.status, flipped.length, flipped.filter((x) => !x.match).map((x) => x.key)], [0, 31, ['DENY', 'DENY', 'DENY']]);
+}
+
+// DS-1455: the finder eval's seeded selection (finder-eval.mjs pickPrs, on sampleOf): as many clean PRs as
+// PRs with a known finding, the misses slice apart, and the same seed giving the same PRs in the same order.
+{
+  const { pickPrs, parseSeat } = await import('../desk/bin/finder-eval.mjs');
+  const pr = (id, known = 0, slice) => ({ id, base: 'a'.repeat(40), head: 'b'.repeat(40), known: Array.from({ length: known }, (_, i) => ({ id: `${id}-${i}`, severity: 'P1', file: 'a.js', line: 1 })), ...(slice ? { slice } : {}) });
+  const set = [pr('f1', 1), pr('f2', 2), pr('f3', 1), pr('c1'), pr('c2'), pr('c3'), pr('c4'), pr('c5'), pr('m1', 1, 'misses'), pr('m2', 1, 'misses')];
+  const ids = (p) => ({ main: p.main.map((x) => x.id), misses: p.misses.map((x) => x.id) });
+  const a = ids(pickPrs(set, 'seed-1'));
+  t('DS-1455 AC9 the same seed picks the same PRs in the same order', ids(pickPrs([...set].reverse(), 'seed-1')), a);
+  t('DS-1455 AC2 as many clean PRs as PRs with a known finding', [a.main.filter((id) => id.startsWith('f')).length, a.main.filter((id) => id.startsWith('c')).length], [3, 3]);
+  t('DS-1455 AC11 the misses PRs are drawn apart from the main set', [a.main.some((id) => id.startsWith('m')), [...a.misses].sort()], [false, ['m1', 'm2']]);
+  const seeds = new Set(['1', '2', '3', '4', '5', '6'].map((s) => ids(pickPrs(set, s)).main.join(',')));
+  t('DS-1455 AC9 another seed can pick another order', seeds.size > 1, true);
+  t('DS-1455 --sample caps each half', ids(pickPrs(set, 'seed-1', 2)).main.length, 4);
+  t('DS-1455 a set with no clean PR is refused', (() => { try { pickPrs([pr('f1', 1)], 's'); return ''; } catch (e) { return e.message; } })(), 'the replay set needs at least one PR with a known P0 or P1 finding and one clean PR (it has 1 and 0)');
+  t('DS-1455 AC8 a Claude seat with no effort named runs at high', parseSeat('nadia-security-auditor=sonnet'), { label: 'nadia-security-auditor@sonnet:high', kind: 'claude', seat: 'nadia-security-auditor', model: 'sonnet', effort: 'high' });
+  t('DS-1455 a named effort is kept', parseSeat('lena-code-reviewer=opus:max').effort, 'max');
+  t('DS-1455 an unknown seat is refused', (() => { try { parseSeat('bea-business-analyst=opus'); return ''; } catch (e) { return /is not a finder seat/.test(e.message); } })(), true);
+}
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

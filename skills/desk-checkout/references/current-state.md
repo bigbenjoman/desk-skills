@@ -31,27 +31,50 @@ seen by them.
 
 ## A claim about when a change reaches production
 
-**A claim about when a merged change reaches production** ("from the next deploy") **is read from
-the latest production deploy first**, in a repo the GitHub collector read:
+**A claim that a merged change is live, or when it reached production, names the first release the
+GitHub collector gave** on that PR's line, and that release's time: "live since v1.3.0, 15:35", never
+the latest deploy when an earlier release carried it. A release is read in this order, each source
+only where the one before has no records at all: the repo's own published GitHub releases, read
+straight from the repo; else a successful GitHub deployment to a production environment where §4
+Production is set (`desk-env get production`; read as the post-merge watch reads it, `ship-times.mjs`:
+a change the newest production deployment no longer holds is rolled back, not live); else a
+successful run of §4 Deploy workflow (`desk-env get deploy-workflow`) on §0 Default branch. What the
+line says, and what the draft does with it:
 
-1. Its newest successful GitHub deployment to production. The list has no status filter and comes
-   newest first, so walk it:
-   `gh api -X GET "repos/<owner/name>/deployments" -f environment=production -f per_page=10`, and
-   for each deployment in turn read
-   `gh api -X GET "repos/<owner/name>/deployments/<id>/statuses" -f per_page=1` (its latest
-   status). Take the first whose latest status is `success`: a newer one that failed or is still
-   queued or in progress is skipped, never compared. The environment may be named `Production`.
-2. With no successful deployment found, the newest successful run of the deploy workflow on the
-   repo's default branch (§0 Default branch, `desk-env get default-branch`;
-   `gh workflow list --repo <owner/name>` names the workflow):
-   `gh run list --repo <owner/name> --workflow <file> --branch <default> --status success --limit 1 --json headSha,updatedAt`.
+- `first release <name> at <time>`: the change is live since then. Say so with that release, never
+  "from the next deploy".
+- `no release yet (<why>)`: no release since the merge holds it. It may be said as merged and not yet
+  released; never as live.
+- `no release data`: the repo publishes no GitHub release and its config defines none (Production
+  and Deploy workflow unset or `none`, or no desk config). The line says only that it merged,
+  and the draft makes no release claim for it: not live, not waiting for a deploy.
+- `release not read (<why>)`: the line says only that it merged, and the claim goes under **Check
+  before posting** with why.
 
-The change is live when that deploy's commit contains the PR's merge commit
-(`gh pr view <n> --repo <owner/name> --json mergeCommit`, then
-`gh api "repos/<owner/name>/compare/<merge sha>...<deploy sha>" --jq .status` is `ahead` or
-`identical`). Then its line says it is live and since when, never "from the next deploy"; only a
-merge the latest deploy does not contain is still waiting for one.
+A PR merged after the collectors ran has no such line: read it the same way, or say only that it merged.
 
-When neither read finds a deploy, the line says only that it merged, and the deploy claim goes
-under **Check before posting** with why ("no production deployment or deploy workflow run found in
-owner/repo").
+## A figure taken from a Claude session
+
+**A figure the post takes from a Claude session** (a count of bugs, tests, tickets, PRs) is checked
+before it is written, against that session's latest reply and its own records. A session's mid-day
+summary may say "6 serious bugs in 5 PRs" when the record it kept later says 5 in 4, one refuted:
+the post states the later one.
+
+```bash
+python3 $S/claude_activity.py --day $D $W --session <8-char id> --tail 1
+```
+
+It prints the session's `records:` line, then its last reply with its time. The line lists the
+record files the session wrote (`Write`, `Edit`) or named by a path with a slash in its replies in
+the window, each `written` or `named` with its time: every one inside the session's own directory
+and not in another configured repo. A record elsewhere is only counted (`N outside the session's directory, not listed`), and
+is never read: it may belong to a repo whose §3 rows bar it, or hold credentials.
+
+- **Read each record file it lists.** The value with the latest time wins: the record's time on the
+  line, or its file's modified time if later, against the reply's.
+- **A session whose line says `none named or written`** is checked against its latest reply alone:
+  never look for, or assume, a record it did not name.
+- **Neither readable** (the session withheld, its file gone or unreadable, or its only records
+  outside its directory): the figure may stay, and goes under **Check before posting** with its
+  session and why it could not be checked ("6 serious bugs, from session 1a2b3c4d: its transcript is
+  withheld, §3 read-transcripts is no").

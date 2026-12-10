@@ -1,5 +1,6 @@
 // suite: skill eval harness (task set with and without a skill, keep/trim/drop)
 // layer: L2
+// covers: desk/bin/skill-eval.mjs desk/bin/finder-eval.mjs
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
@@ -188,6 +189,198 @@ t('a task needs checks', /no checks/.test(throws(() => loadTasks(taskSet('nochec
 t('a check needs exactly one kind', /exactly one/.test(throws(() => loadTasks(taskSet('twokinds', [{ id: 'a', prompt: 'p', checks: [{ name: 'x', contains: 'a', absent: 'b' }] }])))), true);
 t('ids are unique', /twice/.test(throws(() => loadTasks(taskSet('dup', [{ id: 'a', prompt: 'p', checks: [{ name: 'x', contains: 'a' }] }, { id: 'a', prompt: 'p', checks: [{ name: 'x', contains: 'a' }] }])))), true);
 t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--max-budget-usd', '1']).status, 2);
+
+// ---- DS-1455: finder mode ---------------------------------------------------------------------------
+// A scratch repo with five reviewed PRs (two with a known finding, two clean, one in the misses slice), a
+// stub claude answering per seat and PR title (and per endpoint, by its base URL), a fake codex behind
+// the real desk-codex, and a stub endpoint provider. Scratch HOME, config and state only.
+{
+  const tj = (name, got, want) => t(name, JSON.stringify(got), JSON.stringify(want));
+  const F = join(dir, 'finders');
+  const repo = join(F, 'repo');
+  mkdirSync(repo, { recursive: true });
+  const g = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).stdout.trim();
+  g('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'a.js'), 'a\n'.repeat(30));
+  writeFileSync(join(repo, 'AGENTS.md'), '# rules\n');
+  g('add', '-A'); g('commit', '-q', '-m', 'base');
+  const base = g('rev-parse', 'HEAD');
+  const head = (name) => { g('checkout', '-q', '--detach', base); writeFileSync(join(repo, `${name}.js`), `${name}\n`); g('add', '-A'); g('commit', '-q', '-m', name); return g('rev-parse', 'HEAD'); };
+  const prs = [
+    { id: 'f1', title: 'flag one', description: 'DESC-F1 the author wrote this', base, head: head('f1'), known: [{ id: 'K1', severity: 'P1', file: 'a.js', line: 12 }] },
+    { id: 'f2', title: 'flag two', base, head: head('f2'), known: [{ id: 'K2', severity: 'P0', file: 'b.js', line: 5 }] },
+    { id: 'c1', title: 'clean one', base, head: head('c1'), known: [] },
+    { id: 'c2', title: 'clean two NADIA-OVER-BUDGET', base, head: head('c2'), known: [] },
+    { id: 'm1', title: 'missed one', base, head: head('m1'), slice: 'misses', known: [{ id: 'K3', severity: 'P1', file: 'c.js', line: 3 }] },
+  ];
+  const RULE = { min_recall: 0.5, max_false_positive_share: 0.2 };
+  const evalFile = (name, data) => { const f = join(F, `${name}.json`); writeFileSync(f, JSON.stringify(data)); return f; };
+  const EVAL = evalFile('replay', { pass_rule: RULE, house_asks: 'ASK-1 check the money', prs });
+
+  // The seats' agent files, from this repo's agents/, in a scratch HOME.
+  const home = join(F, 'home');
+  mkdirSync(join(home, '.claude', 'agents'), { recursive: true });
+  for (const n of ['lena-code-reviewer', 'nadia-security-auditor', 'ada-devils-advocate']) writeFileSync(join(home, '.claude', 'agents', `${n}.md`), readFileSync(join(dirname(SCRIPT), '..', '..', 'agents', `${n}.md`)));
+  // The Codex login's catalog lists the row's models (DS-1481): without one, desk-codex runs every role
+  // at the login's own default and the codex seat would not run at config §3b Codex review's finder row.
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  writeFileSync(join(home, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'm-find', priority: 1 }, { slug: 'm-ref', priority: 2 }] }));
+
+  const fbin = join(F, 'bin');
+  mkdirSync(fbin);
+  const FIND = (sev, at, title) => `FINDING\nseverity: ${sev}\nfile: ${at}\ntitle: ${title}\ndetail: d\nevidence: ${at}\nsuggested_fix: none\n`;
+  writeFileSync(join(fbin, 'claude'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
+const prompt = val('-p'), agent = val('--agent');
+const head = require('child_process').execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
+const endpoint = /^http:\\/\\/127\\.0\\.0\\.1/.test(process.env.ANTHROPIC_BASE_URL || '');
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ args: a, cwd: process.cwd(), head, base: process.env.ANTHROPIC_BASE_URL || null }) + '\\n');
+const F = ${JSON.stringify(FIND.toString())};
+const find = eval(F);
+const title = (/^## Intent\\n\\n(.*)$/m.exec(prompt) || [])[1] || '';
+let reply = 'NO FINDINGS';
+if (agent === 'ada-devils-advocate' && prompt.includes('refute-dies')) process.exit(1);
+if (agent === 'lena-code-reviewer' && title.startsWith('refuter dies')) reply = '**FINDING**\\nseverity: P1\\nfile: a.js:2\\ntitle: refute-dies\\ndetail: first line\\nsecond line\\nevidence: a.js:2\\nsuggested_fix: none\\n';
+else if (agent === 'ada-devils-advocate') reply = prompt.includes('spurious-lena') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
+else if (agent === 'lena-code-reviewer' && endpoint) reply = title.startsWith('flag one') ? find('P1', 'a.js:11', 'k1') : title.startsWith('flag two') ? find('P0', 'b.js:5', 'k2') : title.startsWith('clean one') ? find('P1', 'gone.js:3', 'not at head') : 'NO FINDINGS';
+else if (agent === 'lena-code-reviewer') reply = title.startsWith('flag one') ? find('P1', 'a.js:12', 'k1') : title.startsWith('clean one') ? find('P1', 'a.js:1', 'spurious-lena') : title.startsWith('missed one') ? find('P1', 'c.js:4', 'k3') : 'NO FINDINGS';
+else if (agent === 'nadia-security-auditor') {
+  if (title.includes('NADIA-OVER-BUDGET')) { console.log(JSON.stringify({ type: 'result', subtype: 'error_max_budget_usd', is_error: true, result: '', total_cost_usd: 0.5 })); process.exit(1); }
+  reply = title.startsWith('flag two') ? find('P0', 'b.js:6', 'k2') : 'NO FINDINGS';
+}
+console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: reply + '\\nFILES READ: a.js', total_cost_usd: 0.01 }));
+`);
+  writeFileSync(join(fbin, 'codex'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+const out = a[a.indexOf('--output-last-message') + 1];
+const prompt = a[a.length - 1];
+const brief = fs.readFileSync(/brief in (\\S+) and/.exec(prompt)[1], 'utf8');
+fs.appendFileSync(process.env.CODEX_LOG, JSON.stringify({ args: a, brief }) + '\\n');
+const find = eval(${JSON.stringify(FIND.toString())});
+const title = (/^## Intent\\n\\n(.*)$/m.exec(brief) || [])[1] || '';
+fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1') : title.startsWith('clean two') ? find('P1', 'c2.js:1', 'codex spurious') : 'NO FINDINGS');
+`);
+  for (const b of ['claude', 'codex']) chmodSync(join(fbin, b), 0o755);
+  const cfg = join(F, 'config.md');
+  writeFileSync(cfg, `## 0. Repo
+| Field | Value |
+|---|---|
+| GitHub repo | \`acme/widgets\` |
+| Default branch | \`main\` |
+
+## 3. Permissions
+| Key | Capability | Recommended | Your setting |
+|---|---|---|---|
+| \`codex-review\` | Cross-vendor refutation | \`yes\` | \`yes\` |
+
+## 3b. Cost and autonomy
+| Field | Recommended | Your setting |
+|---|---|---|
+| Phase 0 levers | \`none\` | \`codex\` |
+| Codex review | \`none\` | \`finder=m-find:medium refuter=m-ref:low timeout=20\` |
+`);
+  const keyFile = join(F, 'go.key');
+  writeFileSync(keyFile, 'sk-test-finder-eval\n');
+  chmodSync(keyFile, 0o600);
+  const providersFile = join(F, 'providers.json');
+  writeFileSync(providersFile, JSON.stringify({ providers: { 'opencode-go': { base_url: 'http://127.0.0.1:9/go', key_file: keyFile } } }));
+  const flog = join(F, 'claude.jsonl'), clog = join(F, 'codex.jsonl');
+  const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)));
+  const finders = (args) => {
+    rmSync(flog, { force: true }); rmSync(clog, { force: true });
+    return spawnSync(process.execPath, [SCRIPT, '--finders', '--repo', repo, '--max-budget-usd', '0.5', '--total-budget-usd', '50', '--providers', providersFile, ...args], { cwd: F, encoding: 'utf8', env: {
+      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md') } });
+  };
+  const SEATS = ['--seat', 'lena-code-reviewer=opus', '--seat', 'nadia-security-auditor=sonnet', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro', '--seat', 'codex'];
+
+  // AC5: no pass rule, no run.
+  let fr = finders(['--eval', evalFile('norule', { prs }), ...SEATS, '--out', join(F, 'out-norule')]);
+  t('DS-1455 AC5 an eval file with no pass rule is refused', fr.status, 2);
+  t('DS-1455 AC5 the refusal names the missing rule', /refusing to start: eval file .*norule\.json records no pass_rule/.test(fr.stderr), true);
+  tj('DS-1455 AC5 nothing runs', [read(flog).length, read(clog).length, existsSync(join(F, 'out-norule'))], [0, 0, false]);
+
+  const out1 = join(F, 'out-1');
+  fr = finders(['--eval', EVAL, ...SEATS, '--seed', 's1', '--out', out1]);
+  t('DS-1455 the finder eval runs to completion', fr.status, 0);
+  const rep = readFileSync(join(out1, 'report.md'), 'utf8');
+  const rl = rep.split('\n');
+  t('DS-1455 the report is printed to the terminal', fr.stdout.includes('# Finder eval:') && fr.stdout.includes(`report: ${join(out1, 'report.md')}`), true);
+  const calls1 = read(flog);
+  const seatCalls = calls1.filter((c) => c.args.includes('--agent') && c.args[c.args.indexOf('--agent') + 1] !== 'ada-devils-advocate');
+  const headOf = Object.fromEntries(prs.map((p) => [p.title, p.head]));
+  const titleOf = (c) => /^## Intent\n\n(.*)$/m.exec(c.args[c.args.indexOf('-p') + 1])[1];
+  // AC1
+  t('DS-1455 AC1 every Claude and endpoint seat runs once per PR', seatCalls.length, 15);
+  t('DS-1455 AC1 each runs at the PR\'s recorded head', seatCalls.every((c) => c.head === headOf[titleOf(c)]), true);
+  t('DS-1455 AC1 each is given the agents file and runs as its seat', seatCalls.every((c) => existsSync(c.args[c.args.indexOf('--agents') + 1]) && JSON.parse(readFileSync(c.args[c.args.indexOf('--agents') + 1], 'utf8'))[c.args[c.args.indexOf('--agent') + 1]]?.prompt), true);
+  const p1 = seatCalls[0].args[seatCalls[0].args.indexOf('-p') + 1];
+  tj('DS-1455 AC1 the prompt is Phase 3\'s: the diff command, the FINDING format, the server-set paragraph', [p1.includes(`git diff ${base}...HEAD`), p1.includes('severity: P0 | P1 | P2 | PREMISE'), p1.includes('Where the diff branches on a value an API or server state sets')], [true, true, true]);
+  t('DS-1455 AC1 the server-set paragraph searches the reviewed head, not a literal <TIP>', [p1.includes('<TIP>'), /field>" HEAD`/.test(p1)].join(), 'false,true');
+  const agentsJson = JSON.parse(readFileSync(seatCalls[0].args[seatCalls[0].args.indexOf('--agents') + 1], 'utf8'));
+  t('DS-1455 AC1 the agents file carries no model of its own, so --model decides', Object.values(agentsJson).some((a) => 'model' in a), false);
+  t('DS-1455 AC1 the intent carries the PR description, and the house asks follow the bar', [seatCalls.filter((c) => titleOf(c) === 'flag one').every((c) => c.args[c.args.indexOf('-p') + 1].includes('DESC-F1 the author wrote this')), p1.includes('## What review here consistently asks for\n\nASK-1 check the money')].join(), 'true,true');
+  t('DS-1455 AC1 the repo\'s instructions files at head are named, paths only', p1.includes('Repo instructions files (paths, not contents): AGENTS.md.'), true);
+  t('DS-1455 AC1 the codex brief has no literal <TIP> either', read(clog).some((c) => c.brief.includes('<TIP>')), false);
+  t('DS-1455 AC1 the seat is read-only, with git\'s read commands alone', seatCalls.every((c) => c.args[c.args.indexOf('--allowedTools') + 1] === 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)'), true);
+  t('DS-1455 AC1 the worktrees are removed after the run', g('worktree', 'list').split('\n').length, 1);
+  // AC2, AC4
+  const row = (label) => rl.find((l) => l.startsWith(`| ${label} | `) && l.includes('Pass rule') === false && /%|—/.test(l) && rl.indexOf(l) > rl.indexOf('## Main set') && rl.indexOf(l) < rl.indexOf('## Unique finds'));
+  t('DS-1455 AC2 recall of known P0/P1 and false positives after refutation, each with an interval', row('lena-code-reviewer@opus:high'), '| lena-code-reviewer@opus:high | 1/2 50% (9%–91%) | 1 | 1/4 25% (5%–70%) | **fail**: PRs with a false positive 25% > 20% |');
+  t('DS-1455 AC4 the report states the rule from the eval file', rl.includes('Pass rule (from the eval file, recorded before the run): recall ≥ 50% and PRs with a false positive ≤ 20%.'), true);
+  // AC6: codex through desk-codex finder, refuted by Claude, scored like a Claude seat.
+  const cx = read(clog);
+  tj('DS-1455 AC6 the codex seat runs through desk-codex finder once per PR, at its head, with the codex brief', [cx.length, cx.every((c) => c.args.includes('--cd') && c.brief.includes('Argue that this change should not ship'))], [5, true]);
+  t('DS-1455 AC6 codex is scored like a Claude seat', row('codex'), '| codex | 1/2 50% (9%–91%) | 0 | 0/4 0% (0%–49%) | **pass**: recall ≥ 50% and PRs with a false positive ≤ 20% |');
+  // AC7
+  const ep = seatCalls.filter((c) => c.base);
+  tj('DS-1455 AC7 the endpoint seat runs behind the local proxy on its model', [ep.length, ep.every((c) => /^http:\/\/127\.0\.0\.1:\d+$/.test(c.base) && c.args[c.args.indexOf('--model') + 1] === 'kimi-k3.1-pro')], [5, true]);
+  t('DS-1455 AC7 the endpoint seat is scored like a Claude seat', row('lena-code-reviewer@opencode-go/kimi-k3.1-pro:none'), '| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | 2/2 100% (34%–100%) | 0 | 0/4 0% (0%–49%) | **pass**: recall ≥ 50% and PRs with a false positive ≤ 20% |');
+  // AC8
+  const nadia = seatCalls.filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'nadia-security-auditor');
+  t('DS-1455 AC8 Sonnet with no effort named runs at high', nadia.every((c) => c.args[c.args.indexOf('--model') + 1] === 'sonnet' && c.args[c.args.indexOf('--effort') + 1] === 'high'), true);
+  t('DS-1455 AC8 the report states every seat\'s effort', ['| lena-code-reviewer@opus:high | claude | opus | high |', '| nadia-security-auditor@sonnet:high | claude | sonnet | high |',
+    '| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | endpoint | opencode-go/kimi-k3.1-pro | none (the endpoint takes none) |', '| codex | desk-codex finder | config §3b Codex review | m-find:medium |'].every((l) => rl.includes(l)), true);
+  // AC10
+  t('DS-1455 AC10 a run stopped at its per-run cap is reported as not run', rl.some((l) => /^- nadia-security-auditor@sonnet:high on c2: not run: stopped at its \$0\.5 per-run cap/.test(l)), true);
+  t('DS-1455 AC10 and its seat gets no result against the rule', /^\| nadia-security-auditor@sonnet:high \| .*\| \*\*no result\*\*: 1 of 4 runs did not finish \|$/.test(rl.find((l) => l.startsWith('| nadia-security-auditor@sonnet:high | 1/')) ?? ''), true);
+  // AC3
+  const uniq = rep.slice(rep.indexOf('## Unique finds'), rep.indexOf('## Misses slice'));
+  t('DS-1455 AC3 a confirmed finding no other seat raised is listed under its seat', /### lena-code-reviewer@opus:high\n\n- c1: P1 a\.js:1 spurious-lena \(confirmed\)/.test(uniq), true);
+  t('DS-1455 AC3 a refuted finding is not', uniq.includes('c2.js'), false);
+  t('DS-1455 AC3 a finding citing no line at head is not', uniq.includes('gone.js'), false);
+  const refutes = calls1.filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
+  tj('DS-1455 AC2 a finding citing no line at head is rejected without a refuter call; the rest go with their mechanism', [refutes.length, refutes.every((c) => /mechanism: d\n {3}evidence: /.test(c.args[c.args.indexOf('-p') + 1]))], [2, true]);
+  t('DS-1455 AC3 a known finding two seats found is no one\'s unique find', uniq.includes('K2'), false);
+  // AC11
+  const main = rl.find((l) => l.startsWith('PRs, in the order the seed drew them: '));
+  tj('DS-1455 AC11 the misses PR is not in the main set', [main.includes('m1'), main.split(': ')[1].split(', ').sort().join(',')], [false, 'c1,c2,f1,f2']);
+  t('DS-1455 AC11 the misses slice is scored apart', rl.includes('| lena-code-reviewer@opus:high | 1/1 100% (21%–100%) | 0 |'), true);
+  // AC9
+  const again = finders(['--eval', EVAL, '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-2')]);
+  const order = (o) => readFileSync(join(o, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('PRs, in the order'));
+  tj('DS-1455 AC9 the same seed picks the same PRs in the same order', [again.status, order(join(F, 'out-2'))], [0, main]);
+  t('DS-1455 AC9 the seed is in the report', rep.includes('Seed s1 ·'), true);
+  // A refuter that fails leaves the run unfinished, never a finished run full of false positives.
+  const dies = finders(['--eval', evalFile('dies', { pass_rule: RULE, prs: [prs[0], { id: 'r1', title: 'refuter dies', base, head: head('r1'), known: [] }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-dies')]);
+  const dl = readFileSync(join(F, 'out-dies', 'report.md'), 'utf8').split('\n');
+  t('DS-1455 a failed refuter is listed under runs not finished', [dies.status, dl.includes('- lena-code-reviewer@opus:high on r1: failed: its refutation: claude exited 1')].join(), '0,true');
+  t('DS-1455 and its seat gets no result, not a fail', dl.some((l) => l.startsWith('| lena-code-reviewer@opus:high | ') && l.endsWith('| **no result**: 1 of 2 runs did not finish |')), true);
+  const dref = read(flog).find((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
+  t('DS-1455 a decorated FINDING header is read, with its multi-line mechanism', /mechanism: first line\nsecond line\n/.test(dref?.args[dref.args.indexOf('-p') + 1] ?? ''), true);
+  // Only metered seats are budgeted: once the first Claude run spends the whole-run budget, the
+  // remaining Claude run is not run, and the zero-cost endpoint seat still runs on every PR.
+  const spentOut = join(F, 'out-spent');
+  const spent = finders(['--eval', evalFile('spent', { pass_rule: RULE, prs: [prs[1], prs[3]] }), '--seat', 'lena-code-reviewer=opus', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro',
+    '--total-budget-usd', '0.5', '--seed', 's1', '--out', spentOut]);
+  const sc = read(flog).filter((c) => c.args.includes('--agent') && c.args[c.args.indexOf('--agent') + 1] === 'lena-code-reviewer');
+  tj('DS-1455 a spent budget stops the Claude seat but not the endpoint seat', [spent.status, sc.filter((c) => !c.base).length, sc.filter((c) => c.base).length], [0, 1, 2]);
+  t('DS-1455 and the Claude run it stopped is reported as not run', readFileSync(join(spentOut, 'report.md'), 'utf8').split('\n').some((l) => /^- lena-code-reviewer@opus:high on (f2|c2): not run: the \$0\.5 whole-run budget cannot fit it/.test(l)), true);
+  t('DS-1455 and the endpoint seat has a full result', /^\| lena-code-reviewer@opencode-go\/kimi-k3\.1-pro:none \| 1\/1 /.test(readFileSync(join(spentOut, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('| lena-code-reviewer@opencode-go/kimi-k3.1-pro:none | 1/')) ?? ''), true);
+}
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
 process.exit(fails ? 1 : 0);
