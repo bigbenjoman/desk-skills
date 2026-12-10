@@ -28,6 +28,14 @@ A session in a configured repo is summarised only when that repo's §3 read-tran
 `yes` (or `ask` and passed with --include <slug>); a session in no configured repo follows
 the current repo's row.
 
+A session whose transcript was last written to within the current repo's §3b "Check-out: still
+running (minutes)" (read with `desk-env get`; unset is its default, 15) is still running: its block
+says "still running (last activity HH:MM)" and, in place of how it ended, prints its latest replies
+up to now in full, as --session --tail does (read past the window's end when it ends before now, a
+check-out written the morning after), so its latest state reaches the draft as work in progress. A
+session that loads the desk-checkout skill from the window's start on is never marked: what follows
+the load is the check-out itself.
+
 Every source and its permission: references/sources.md.
 
 Usage:
@@ -387,6 +395,47 @@ def work_size(s):
     return sum(s["tools"].values()) + a["subagents"] + a["workflow_agents"]
 
 
+SECTION_ROW = "checkout-section-share"
+
+
+def section_share():
+    """(share, note): the current repo's §3b Check-out section share as a whole percent, read through
+    `desk-env get --json` (its value, else the default the schema declares for it), with a note naming
+    where it came from; share None, and the note why, where it cannot be read."""
+    cmd = desk_repos.desk_env_cmd()
+    if not cmd or CURRENT is None or not CURRENT.config_path:
+        return None, "no desk config for this repo"
+    out, _ = desk_repos._run(cmd + ["get", "--json", SECTION_ROW], {"DESK_CONFIG": CURRENT.config_path, "DESK_SLUG": CURRENT.slug})
+    try:
+        row = json.loads(out or "")["rows"][SECTION_ROW]
+    except (ValueError, KeyError, TypeError):
+        return None, f"desk-env get {SECTION_ROW} printed no row"
+    if row.get("errors"):
+        return None, "; ".join(str(e.get("error", e)) if isinstance(e, dict) else str(e) for e in row["errors"])
+    raw, note = (row.get("value"), "set") if row.get("set") else (row.get("default"), "unset, its default")
+    if not re.fullmatch(r"\d+", str(raw or "").strip()):
+        return None, f"{SECTION_ROW} reads {raw!r}, not a whole number"
+    if int(str(raw).strip()) > 100:
+        return None, f"{SECTION_ROW} reads {raw}, over 100"
+    return int(str(raw).strip()), note
+
+
+def section_line(sessions):
+    """The line under the session blocks that says how big an item's work must be for a section."""
+    share, note = section_share()
+    label = "config §3b Check-out section share"
+    if share is None:
+        return f"section share: not read ({note}); every item keeps one bullet"
+    total = sum(work_size(s) for s in sessions if scope_and_repo(s["cwd"])[0] == "this")
+    if share == 0 or not total:
+        why = "0% turns sections off" if share == 0 else "no work for this check-out in the window"
+        return f"section share: {share}% ({label}, {note}); {why}, so every item keeps one bullet"
+    need = -(-total * share // 100)  # rounded up: an item reaches the share only with at least this much
+    return (f"section share: {share}% ({label}, {note}) of this check-out's work in the window, {total} "
+            f"(the sum of its sessions' work: lines), is {need}; an item whose sessions' work sums to {need} "
+            f"or more gets a section, every other item one bullet")
+
+
 def read_session(path, since, until, drafting_from=None):
     """One session's activity in [since, until). With drafting_from, also its last skill load in
     [drafting_from, since) as "drafted": main() works out from those which session drafted the
@@ -396,6 +445,7 @@ def read_session(path, since, until, drafting_from=None):
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
         "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
+        "path": path, "loaded_self": False, "running": None,
     }
     cut = until
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -410,6 +460,8 @@ def read_session(path, since, until, drafting_from=None):
             if drafting_from is not None and drafting_from <= when < since and loads_self(entry) \
                     and in_scope(entry.get("cwd")):
                 s["drafted"] = when  # only a load for this check-out, not another repo's
+            if when >= since and loads_self(entry):
+                s["loaded_self"] = True  # a check-out drafted here, in the window or after it: never still running
             if not (since <= when < until):
                 continue
             if loads_self(entry):
@@ -603,6 +655,53 @@ def find_files(since):
     return [f for f in files if os.path.getmtime(f) >= since.timestamp()]
 
 
+STILL_RUNNING_ROW = "checkout-still-running"
+
+
+def still_running_minutes(repo):
+    """(minutes, note): the repo's §3b Check-out: still running (minutes), read with desk-env get. Unset,
+    or not a whole number, is the row's own default from the schema. (None, note) when it cannot be
+    read at all (no desk-env, no config), so no session is marked and the output says why."""
+    cmd = desk_repos.desk_env_cmd()
+    if not cmd or repo is None or not repo.config_path:
+        return None, f"§3b {STILL_RUNNING_ROW} not read (no desk config for this repo): no session marked still running"
+    out, rc = desk_repos._run(cmd + ["get", "--json", STILL_RUNNING_ROW],
+                              {"DESK_CONFIG": repo.config_path, "DESK_SLUG": repo.slug})
+    try:
+        row = json.loads(out)["rows"][STILL_RUNNING_ROW]
+    except (TypeError, ValueError, KeyError):
+        return None, f"§3b {STILL_RUNNING_ROW} not read (desk-env get exit {rc}): no session marked still running"
+    value = row.get("parsed") if row.get("set") and not row.get("errors") else None
+    if value is None:
+        try:
+            value = int(row.get("default"))
+        except (TypeError, ValueError):
+            return None, f"§3b {STILL_RUNNING_ROW} has no default: no session marked still running"
+    return value, ""
+
+
+def mark_running(s, minutes, now):
+    """Set s["running"] to the transcript's last write when it falls within `minutes` of now. A session
+    that loaded the desk-checkout skill from the window's start on is the check-out being drafted, so
+    it is never marked."""
+    if not minutes or s["loaded_self"]:
+        return
+    try:
+        last = datetime.fromtimestamp(os.path.getmtime(s["path"])).astimezone()
+    except OSError:
+        return
+    if now - last <= timedelta(minutes=minutes):
+        s["running"] = last
+
+
+def print_latest(s, n):
+    """A still-running session's latest replies up to now, in full as --tail prints them."""
+    texts = s.get("latest") or s["texts"]
+    print(f"latest replies ({min(n, len(texts))}, in full; still running, so this work is in progress, not finished):")
+    for when, text in texts[-n:]:
+        print(f"  [{when.astimezone():%H:%M}] {text[:2500]}")
+
+
 def tail_mode(prefix, since, until, n):
     matches = [f for f in find_files(since) if os.path.basename(f).startswith(prefix)]
     if not matches:
@@ -652,6 +751,13 @@ def main():
     previous = since != until - timedelta(days=1)
     drafting_from = datetime.combine(since.date(), time.min).astimezone() if previous else None
     read = [read_session(path, since, until, drafting_from) for path in find_files(drafting_from or since)]
+    minutes, running_note = still_running_minutes(CURRENT)
+    now = datetime.now().astimezone()
+    for s in read:
+        mark_running(s, minutes, now)
+        if s["running"] and until <= now:
+            # The window ended before now (a check-out the morning after): its latest replies are read up to now.
+            s["latest"] = read_session(s["path"], since, now + timedelta(seconds=1))["texts"]
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
@@ -697,7 +803,8 @@ def main():
         scope = scope_suffix(s["cwd"])
         edits = sum(n for t, n in s["tools"].items() if t in EDIT_TOOLS)
         span = f"{s['first'].astimezone():%H:%M}–{s['last'].astimezone():%H:%M}"
-        print(f"## {repo_label(s['cwd'])}  [{span}, interactive{scope}, session {s['id'][:8]}]")
+        running = f", still running (last activity {s['running']:%H:%M})" if s["running"] else ""
+        print(f"## {repo_label(s['cwd'])}  [{span}, interactive{scope}, session {s['id'][:8]}{running}]")
         if s["branches"]:
             print("branches: " + ", ".join(b for b, _ in s["branches"].most_common(4)))
         if s["tickets"]:
@@ -720,6 +827,8 @@ def main():
                 print(f"  - {turn['when'].astimezone():%H:%M} asked: {asked}")
                 if turn["reply"]:
                     print(f"    replied: {shorten(turn['reply'], args.reply_chars)}")
+            if s["running"] and (s.get("latest") or s["texts"]):
+                print_latest(s, args.tail)
             print()
             continue
         prompts = s["prompts"]
@@ -732,7 +841,9 @@ def main():
                 prompts = [prompts[i] for i in picked]
             for p in prompts:
                 print("  - " + shorten(p, args.prompt_chars))
-        if s["texts"]:
+        if s["running"] and (s.get("latest") or s["texts"]):
+            print_latest(s, args.tail)
+        elif s["texts"]:
             print("ended with: " + shorten(s["texts"][-1][1], 600))
         print()
     if batch:
@@ -743,12 +854,15 @@ def main():
             n = len(batch[key])
             print(f"- {key}: {', '.join(stages)} ({n} session{'s' if n > 1 else ''})")
         print()
+    print(section_line(sessions))
     if unjoined:
         print(f"({unjoined} headless session{'s' if unjoined > 1 else ''} naming no ticket omitted)")
     if workers:
         print(f"({len(workers)} short headless autopilot/preflight sessions omitted)")
     for note, n in sorted(withheld.items()):
         print(f"({n} session{'s' if n > 1 else ''} withheld: {note})")
+    if running_note:
+        print(f"({running_note})")
 
 
 if __name__ == "__main__":

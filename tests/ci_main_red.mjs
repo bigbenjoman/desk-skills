@@ -34,11 +34,17 @@
 //     issue labelled ci-slow naming each suite over its CPU budget, and one labelled ci-flaky naming
 //     each that failed then passed its retry, each assigned to OWNER as the red-main issue is. Neither
 //     turns main red, so neither is ever ci-main-red's. RUN_URL and RUN_SHA name the run.
+//   node tests/ci_main_red.mjs fixture-dates
+//     opens one issue labelled fixture-expiry, assigned to OWNER, naming each fixed timestamp the static
+//     stage's dates check allows that goes off within 30 days (tests/fixture_dates.mjs expiring), or
+//     extends the open one with a comment naming those it does not name yet (DS-1519). The tree read is
+//     FIXTURE_DATES_ROOT, else this checkout; FIXTURE_DATES_NOW (ISO) stands in for the clock.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleepSync } from '../desk/bin/dir-lock.mjs';
+import { expiring, futureStamps } from './fixture_dates.mjs';
 
 // The lane runs every 6 hours, so two missed runs read stale.
 const STALE_MS = 12 * 3600e3;
@@ -175,6 +181,19 @@ export function suiteIssue(kind, items, issue, run) {
   return { action: issue == null ? 'create' : 'comment', body };
 }
 
+// The fixture-expiry issue: what the dates check allows that goes off within 30 days (DS-1519).
+export const FIXTURE_ISSUE = { label: 'fixture-expiry', color: 'C5DEF5', description: 'a suite\'s fixed timestamp goes off within 30 days', title: 'fixture timestamps going off within 30 days' };
+export const stampKey = (s) => `${s.file}:${s.line} ${s.ts}`;
+// What the open issue (null when none), whose body and comments are `seen`, gets for `items`
+// (fixture_dates.mjs expiring): null when the issue already names each.
+// -> { action: 'create' | 'comment', body } | null
+export function fixtureIssue(items, issue, seen = '') {
+  const fresh = items.filter((s) => !seen.includes(stampKey(s)));
+  if (!fresh.length) return null;
+  const body = `Fixed timestamps in suites that read the real clock, going off within 30 days (tests/fixture_dates.mjs):\n${fresh.map((s) => `- \`${stampKey(s)}\` ${s.what}`).join('\n')}\n\nMove each before then: date the block's fixture from its own clock, or have it read the file's fixed NOW.\n`;
+  return { action: issue == null ? 'create' : 'comment', body };
+}
+
 // A read that GitHub answers with a 5xx (a 502 is a blip) is tried again, 4 attempts in all with the wait
 // doubling from 2 s (2, 4, 8 s); RETRY_WAIT_MS sets the first wait (the tests set it to 0). A 4xx, or any
 // other failure, is not retried. Only reads are: a write that failed with a 5xx may have landed, and
@@ -242,6 +261,21 @@ function suites(dir, env) {
       process.exitCode = 1;
     }
   }
+}
+function fixtureDates(env, now) {
+  const { label, color, description, title } = FIXTURE_ISSUE;
+  const root = env.FIXTURE_DATES_ROOT || join(dirname(fileURLToPath(import.meta.url)), '..');
+  const items = expiring(futureStamps(root, now), now);
+  console.log(`${label}: ${items.map(stampKey).join(', ') || 'none'}`);
+  if (!items.length) return;
+  const row = openIssueRow(label, color, description);
+  const issue = row?.number ?? null;
+  const seen = issue == null ? '' : `${row.body ?? ''}\n${gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`, '--paginate', '--jq', '.[].body'])}`;
+  const d = fixtureIssue(items, issue, seen);
+  if (!d) { console.log(`${label}: #${issue} names each already`); return; }
+  const n = d.action === 'create' ? createIssue(label, title, d.body) : (gh(['issue', 'comment', String(issue), '--body', d.body]), issue);
+  if (env.OWNER) assignTo(n, env.OWNER);
+  console.log(`${label}: ${d.action} #${n}`);
 }
 const recordedLate = (r) => `**tests** finished **${r.conclusion}** on main at ${sha7(r)}: ${r.url}\n\nRecorded late: the alarm run for it could not read GitHub, so a later one adds it here.\n`;
 const runList = (wf, more = []) => JSON.parse(gh(['run', 'list', '--workflow', wf, '--branch', 'main', '--status', 'completed', ...more, '--json', FIELDS]));
@@ -319,6 +353,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const now = Date.now();
   if (cmd === 'alarm') alarm(process.env, now);
   else if (cmd === 'suites' && args[0]) suites(args[0], process.env);
+  else if (cmd === 'fixture-dates') fixtureDates(process.env, process.env.FIXTURE_DATES_NOW ? Date.parse(process.env.FIXTURE_DATES_NOW) : now);
   else if (cmd === 'nightly-due') {
     const runs = runList('nightly-macos.yml', ['--limit', '50']);
     // Newest first until the run that tested a commit: a red one only if its shards started.
@@ -338,5 +373,5 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const sha = nightlyTarget(runList('tests.yml', ['--event', 'push', '--limit', '20']), head, jobsOf);
     console.log(`sha=${sha}`);
     if (args.includes('--github-output')) appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);
-  } else { console.error('usage: ci_main_red.mjs alarm | nightly-target --head <sha> [--github-output] | nightly-due [--head <sha>] [--github-output] | suites <dir>'); process.exit(2); }
+  } else { console.error('usage: ci_main_red.mjs alarm | nightly-target --head <sha> [--github-output] | nightly-due [--head <sha>] [--github-output] | suites <dir> | fixture-dates'); process.exit(2); }
 }

@@ -105,7 +105,7 @@ export const searchWords = (what) => [...new Set(String(what).toLowerCase().matc
 export const JIRA_SIZES = ['XS', 'S', 'M', 'L'];
 // A new Jira ticket's label: serious where the defect stopped or misrouted work, display where it only
 // misreported it. One the model leaves out or misspells is serious, so a defect is never filed as cosmetic
-// on a guess.
+// on a guess, and a group holding a finding desk itself logged as serious (`label`) is serious whatever it says.
 export const FINDING_LABELS = ['serious', 'display'];
 export const findingLabel = (v) => { const l = String(v ?? '').trim().toLowerCase(); return FINDING_LABELS.includes(l) ? l : 'serious'; };
 
@@ -210,7 +210,7 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
       design: echoed ? 'No UI.' : clean(g.design) || 'No UI.',
       outOfScope: (!echoed && clean(g.out_of_scope)) || 'Anything the findings below do not name.', verification: (!echoed && clean(g.verification)) || 'The targeted suites for the files it changes. CI runs the full suite.',
       findings: fs,
-      ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: findingLabel(g.label) } : {}) });
+      ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: fs.some((f) => f.label === 'serious') ? 'serious' : findingLabel(g.label) } : {}) });
   }
   return { comments, issues, dropped };
 }
@@ -266,8 +266,8 @@ export const ghRun = (args, input) => {
   return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: `${r.stderr ?? ''}`.trim() || r.error?.message || `exit ${r.status}` };
 };
 
-// desk-jira, as a run's filer: {project, search(words), comment(key, body), create(title, body, size, label),
-// admit(key)}, each -> {ok, out, err} (search's out a [{key, title, state}], create's the new key; admit's
+// desk-jira, as a run's filer: {project, search(words), comment(key, body), link(key, type, other), recent(days) -> [{key, text}],
+// create(title, body, size, label), admit(key)}, each -> {ok, out, err} (search's out a [{key, title, state}], create's the new key; admit's
 // {ok} or {ok: false, err}). Where
 // desk's home repo's §4 Tracker is jira, whether this runs in that repo or in a client repo: desk's
 // findings about itself are then the home repo's tickets. From a client repo the home repo's config is
@@ -326,6 +326,20 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
       } catch (e) { return { ok: false, out: [], err: `unreadable search result (${e.message})` }; }
     },
     comment: (key, body) => refusal('jira-comment') ?? withBodyFile(body, (f) => jiraRun(['comment', key, f])),
+    // An issue link (desk-jira link's arguments), under §3 jira-edit.
+    link: (key, type, other) => refusal('jira-edit') ?? jiraRun(['link', key, type, other]),
+    // The project's open tickets and those created in the last `days`: out [{key, text}], `text` the
+    // description as Jira's v3 search gives it.
+    recent: (days = 14) => {
+      const r = jiraRun(['search', `project = ${project} AND (statusCategory != Done OR created >= -${Number(days) || 14}d) ORDER BY created DESC`, '100', '--json', '--fields=description']);
+      if (!r.ok) return r;
+      try {
+        const list = (JSON.parse(r.out || '{}').issues ?? []).filter((i) => typeof i?.key === 'string').map((i) => ({
+          key: i.key, text: i.fields?.description ?? '',
+        }));
+        return { ok: true, out: list };
+      } catch (e) { return { ok: false, out: [], err: `unreadable search result (${e.message})` }; }
+    },
     create: (title, body, size = 'S', label = 'serious') => {
       const no = refusal('jira-create');
       if (no) return no;

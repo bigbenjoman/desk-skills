@@ -48,7 +48,11 @@ AUTOPILOT_PREFLIGHT=1 ~/.claude/desk/bin/spawn-worker.sh <TICKET> <worktree> pre
 ```
 
 With the `preflight` lever on (config §3b Phase 0 levers), a ticket whose last preflight passed on
-the same inputs skips it; delete `<state dir>/workers/<TICKET>.preflight.json` to force one.
+the same inputs skips it; delete `<state dir>/workers/<TICKET>.preflight.json` to force one. A ticket
+drawn on the lever's `haiku` value runs the write, deny, codex and agent checks on Haiku, and `READ`,
+the `TOOLn` checks and `JIRA` on its own model and login, where Haiku over-blocks them; where Haiku
+refuses or answers no check, every check runs again on its own model and the ticket records
+`preflight_fallback=haiku`.
 A preflight session that ran no check (no reply, or no tool turn), or that read BLOCKED only on
 checks that should be OK, is run once more at default effort; a boundary failure is never retried.
 The preflight session also reads one file, and where `desk-worker-reread.py` is installed it fails
@@ -105,15 +109,24 @@ step by pointing `~/.claude/desk/current` at it; `~/.claude/desk/bin` and `templ
 `current`, so a pass started before an install finishes on the release it started with. The newest
 three releases are kept, and `./install.sh --rollback` makes the one before the current one current.
 The release watch (`release-watch.mjs`) stands behind each release the auto-release installs. Once a
-release has 10 tickets finished on it, or 72 hours have passed since it went in (whichever comes
-first), it compares that release's tickets with the previous release's. It looks at fix tries per ticket, parked
-hours per ticket, post-merge reverts, and parks in an error class the previous release never parked in.
+release has 10 tickets started on it finished in any one repo, or 72 hours have passed since it went
+in (whichever comes first), it compares that release's tickets with the previous release's. A ticket is the sample of the
+release its worker first started on, so one begun on the release before and finished on this one is
+neither's (the baseline takes only tickets that ran on the release before alone), and only its fix
+tries, parks and reverts from the release's install on count. A fix try the person started (a needs-you
+answer, a resume with an instruction, a review sent back) is counted apart, not as the release's. It
+looks at fix tries per ticket, parked hours per ticket, post-merge reverts, and parks in an error class
+the previous release never parked in, each repo against its own tickets on the previous release.
 The trips are the lever registry's: a post-merge revert trips at once. Fix tries and parked hours
-trip past their guardrail margin, and a new error class trips too, but each of those three only once
-both releases have 10 tickets. A trip pins the previous release (install.sh keeps the release before
+trip past their guardrail margin, and a new error class trips too, but each of those three only in a
+repo with 10 tickets on both releases; a repo with fewer is not judged. A trip pins the previous release (install.sh keeps the release before
 each one not yet judged, past the newest three) and opens one revert PR for every merge between the two releases. It also raises one
-needs-you item naming the merges, the metric and the evidence. The pin holds the auto-release and the
-maintenance window's update until main carries the revert, or until the PR is closed unmerged.
+needs-you item naming the merges, the metric, the tickets each side was weighed on and `desk-q rollback --unpin`,
+pushed once unless §3b Push notification when a batch needs you is `no`. The pin holds the auto-release and the
+maintenance window's update of what the rollback covers (the tripped release, the releases after it
+and main as it was then) until main carries the revert, or until the PR is closed unmerged; a main
+merged past that which passes the auto-release's check is installed, which lifts the pin, and is
+watched as any other release. The push goes out once, from the desk-skills repo's supervisor.
 `desk-q rollback <commit>` (7 or more hex digits) does the same on demand for the release installed
 at `<commit>`, and `desk-q rollback --unpin` lifts a pin.
 Each repo's queue and the other state under `~/.claude/desk` never move. It records the commit it installed in `~/.claude/desk/installed.json`, rewrites and
@@ -143,3 +156,30 @@ nothing changes, at most 270), and `desk-q delta <repo>` prints only what change
 desk-q reads the same row: a repo at `session` is shown as run by its session, with a red band naming
 that session once its loop stops with work left, and desk-q offers `supervisor on` only on a computer
 where a supervisor can run (launchd, or a systemd user manager that answers).
+
+## Promised flows
+
+Tests prove a code path works, not that it runs on a live computer. The flow registry,
+`FLOWS` in `desk/bin/promises.mjs`, lists each flow these pages and the skills promise happens on
+its own: the supervisor's tick and pass, the merge driver keeping running, rerunning red runs and
+merging on green, the code record in supervisor.json and a tick moving an old-code driver onto the
+new code, notifications, the check-in digest, the release check, auto-release and an install
+reloading the supervisor agents, the release watch and its rollback on a trip, the maintenance
+window, graduation, the update notice, the handoff file, a fresh worker after a worker's handoff, a
+lost `/loop` re-armed, a killed worker resumed, findings filing, the desk-q audit, the ledger compare
+and its restore of queue.json, the base sync and the baseline checks, an epic's close-out, a finished
+batch's archive, the requeue after a worker's workflow run, check builds, live reads, image uploads
+and their retry, capture tries, undrafting, the merge driver holding a PR for review feedback, the
+WSL reclaim and desk-skills' scheduled workflows and main's record job.
+Each row names the line that promises it, the evidence it leaves
+(a file, a log line or a workflow run) and how often that evidence must
+appear. A flow that runs only when something calls for it (an archive once a batch is ready, an
+upload once a worker captured screenshots) also names that call, and is owed only once it has
+happened. `desk-env promises` prints, for this
+computer and repo, each flow's last evidence and whether it is inside its window: `working`,
+`BROKEN`, or `n/a` where the flow is not owed here (a WSL-only flow on macOS, a supervisor flow in a
+repo whose batches a session runs, a pass while the batch is idle, an upload nothing called for). A broken flow with an open ticket names it; `desk-env promises
+--findings` adds a finding for each of the others. A new promise in these pages needs its row,
+unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
+the answer to an epic's plan has none, since that answer is saved like any other in the batch's
+briefings, so it has no row.

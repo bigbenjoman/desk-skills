@@ -1,0 +1,294 @@
+// suite: promises: the registry of flows desk promises happen on their own, and the checker that reads their evidence
+// layer: L1
+// covers: desk/bin/promises.mjs
+// The registry's rows are well formed; check() reads each evidence kind from scratch files and a fake
+// GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
+// flow no open ticket covers, with an id stable across runs.
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, spanWords } from '../desk/bin/promises.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+
+// AC1: every row names its promise, its source, its evidence and its window.
+t('AC1 the registry lists flows', FLOWS.length >= 15, true);
+t('AC1 every row is well formed', FLOWS.flatMap(rowErrors), []);
+t('AC1 ids are unique', FLOWS.length, new Set(FLOWS.map((f) => f.id)).size);
+t('AC1 every source is a guide page or a skill\'s file, with its line', FLOWS.filter((f) => !/^(docs\/guide\/[\w-]+\.md|skills\/[\w-]+\/(SKILL|references\/[\w-]+)\.md):\d+$/.test(f.source)).map((f) => f.id), []);
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const sourceLine = (s) => { const [file, n] = s.split(':'); return readFileSync(join(root, file), 'utf8').split('\n')[Number(n) - 1] ?? null; };
+t('AC1 every source line is in its file', FLOWS.filter((f) => !sourceLine(f.source)?.trim()).map((f) => f.id), []);
+t('AC1 the registry covers a timer, a pass step, a graduation, an alert, a reclaim and an install',
+  ['supervisor-tick', 'supervisor-pass', 'graduation', 'notification', 'vmmem-reclaim', 'auto-release'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { kind: 'tweet' } }), [
+  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow']);
+
+t('spans read', [parseSpan('15m'), parseSpan('2h'), parseSpan('1d'), parseSpan('soon')], [900000, 7200000, 86400000, null]);
+t('spans print in the largest unit', [spanWords(90_000), spanWords(26 * 3600_000), spanWords(3 * 86400_000)], ['2m', '26h', '3d']);
+t('a JSON line gives its at', lineTime('{"at":"2026-12-09T10:00:00.000Z","x":1}'), Date.parse('2026-12-09T10:00:00.000Z'));
+t('a text line gives the time it starts with', [lineTime('[2026-12-09T10:00:00Z] tick: 2 batches'), lineTime('== 2026-12-09T10:00:00Z pass: exit 0')], [Date.parse('2026-12-09T10:00:00Z'), Date.parse('2026-12-09T10:00:00Z')]);
+t('a time quoted inside a line is not the line\'s', lineTime('health: github answered with a server error since 2026-12-01T00:00:00Z'), null);
+t('a line with no time gives null', lineTime('tick done'), null);
+t('a bad when last is named', rowErrors({ id: 'x', what: 'x', source: 's', window: '1h', evidence: { kind: 'file', path: 'p' }, when: { last: [['p', 'f']] } }), ['x: when last ["p","f"] is not [path, field, value]']);
+
+// AC2 / AC3: check() over scratch evidence.
+const S = scratch('promises-');
+const dirs = { state: join(S, 'state'), desk: join(S, 'desk'), autopilot: join(S, 'ap') };
+for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
+const now = Date.parse('2026-12-09T12:00:00Z');
+const at = (iso) => { const s = Date.parse(iso) / 1000; return [s, s]; };
+writeFileSync(join(dirs.state, 'beat.json'), '{}'); utimesSync(join(dirs.state, 'beat.json'), ...at('2026-12-09T11:55:00Z'));
+writeFileSync(join(dirs.state, 'old.json'), '{}'); utimesSync(join(dirs.state, 'old.json'), ...at('2026-12-01T00:00:00Z'));
+writeFileSync(join(dirs.state, 'a.log'), '{"at":"2026-12-09T11:00:00Z","msg":"reclaim ran"}\n{"at":"2026-12-09T11:50:00Z","msg":"other"}\n');
+writeFileSync(join(dirs.state, 'b-1.log'), '2026-12-08T01:00:00Z tick\n');
+writeFileSync(join(dirs.state, 'b-2.log'), '2026-12-09T11:58:00Z tick\n');
+writeFileSync(join(dirs.state, 'supervisor.log'), '== 2026-12-09T11:30:00Z pass: exit 11 (idle)\nmaintenance: draining since 2026-12-09T09:00:00Z\nhealth: all checks pass\n== 2026-12-09T11:33:00Z idle maintenance:\nrelease: waiting\n');
+writeFileSync(join(dirs.state, 'supervisor.json'), '{"idle":null,"driver":{"pid":12}}\n');
+writeFileSync(join(dirs.state, 'idle.json'), '{"idle":"fingerprint"}\n');
+writeFileSync(join(dirs.state, 'passes.jsonl'), '{"eligible":0}\n{"eligible":3}\n');
+
+const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md', window, evidence, ...extra });
+const flows = [
+  row('fresh-file', { kind: 'file', path: '<state>/beat.json' }),
+  row('stale-file', { kind: 'file', path: '<state>/old.json' }, '1d'),
+  row('stale-covered', { kind: 'file', path: '<state>/old.json' }, '1d', { ticket: 'DS-1432' }),
+  row('missing-file', { kind: 'file', path: '<state>/nope.json' }),
+  row('log-line', { kind: 'log', path: '<state>/a.log', pattern: 'reclaim ran' }),
+  row('glob-newest', { kind: 'log', path: '<state>/b-*.log', pattern: 'tick' }, '15m'),
+  row('mac-only', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { platform: 'darwin' } }),
+  row('wsl-only', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { wsl: true } }),
+  row('by-row', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { rows: [['slot-candidates', 'on'], ['batches-run-by', 'supervisor']] } }),
+  row('by-not-none', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { rows: [['maintenance-window', '!none']] } }),
+  row('by-machine', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { machine: ['release-channel', 'early'] } }),
+  row('by-perm', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { perm: 'desk-file-findings' } }),
+  row('header-timed', { kind: 'log', path: '<state>/supervisor.log', pattern: '^health: ' }),
+  row('not-idle', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { last: [['<state>/supervisor.json', 'idle', null]] } }),
+  row('idle', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/idle.json', 'idle', null]] } }),
+  row('by-jsonl', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/passes.jsonl', 'eligible', '0']] } }),
+  row('by-nested', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { last: [['<state>/supervisor.json', 'driver.pid', '!null']] } }),
+  row('no-file', { kind: 'file', path: '<state>/nope.json' }, '1h', { when: { last: [['<state>/gone.json', 'driver.pid', '!null']] } }),
+  row('workflow', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>' }, '1d'),
+  row('workflow-passed', { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, '7d'),
+  row('gh-down', { kind: 'workflow', workflow: 'gone.yml', repo: 'o/other' }, '1d'),
+];
+const ghCalls = [];
+const gh = (args) => {
+  ghCalls.push(args.join(' '));
+  if (args.includes('o/other')) return null;
+  return [{ createdAt: '2026-12-07T00:00:00Z', conclusion: 'failure' }, { createdAt: '2026-12-03T00:00:00Z', conclusion: 'success' }];
+};
+const values = { 'batches-run-by': 'session', 'slot-candidates': 'on', 'maintenance-window': 'none' };
+const ctx = { dirs, now, platform: 'linux', wsl: false, ghRepo: 'o/r', homeRepo: 'o/home', gh, row: (id) => values[id] ?? null, machine: () => null, perm: () => 'yes' };
+const rows = check(flows, ctx);
+const by = Object.fromEntries(rows.map((r) => [r.id, r]));
+const st = (id) => by[id].state;
+
+t('AC2 a file inside its window is working', [st('fresh-file'), by['fresh-file'].last], ['ok', '2026-12-09T11:55:00.000Z']);
+t('AC2 a file older than its window is late', [st('stale-file'), by['stale-file'].why], ['late', 'last 9d ago, window 1d']);
+t('AC2 no file at all is never', [st('missing-file'), by['missing-file'].why], ['never', 'no file evidence: <state>/nope.json']);
+t('AC2 a log line is timed by its own at, not the file', by['log-line'].last, '2026-12-09T11:00:00.000Z');
+t('AC2 a glob takes the newest matching line of any file', [st('glob-newest'), by['glob-newest'].last], ['ok', '2026-12-09T11:58:00.000Z']);
+t('a macOS flow is not owed on Linux', [st('mac-only'), by['mac-only'].why], ['n/a', 'only on darwin']);
+t('a WSL flow is not owed off WSL', st('wsl-only'), 'n/a');
+t('a flow owed only under config values names the one unmet', [st('by-row'), by['by-row'].why], ['n/a', 'only where batches-run-by is supervisor']);
+t('a !value is unmet by that value', [st('by-not-none'), by['by-not-none'].why], ['n/a', 'only where maintenance-window is not none']);
+t('a machine value unset is unmet', [st('by-machine'), by['by-machine'].why], ['n/a', 'only where the machine\'s release-channel is early']);
+t('a flow owed under a granted §3 key is checked', st('by-perm'), 'never');
+t('a log line with no time of its own takes its report header\'s, not a time quoted above it', by['header-timed'].last, '2026-12-09T11:30:00.000Z');
+t('a flow owed while a field is unset is checked when it is', st('not-idle'), 'ok');
+t('a batch recorded idle owes no pass', [st('idle'), by.idle.why], ['n/a', 'only while idle.json\'s idle is unset']);
+t('a JSON-lines gate reads the last line', [st('by-jsonl'), by['by-jsonl'].why], ['n/a', 'only while passes.jsonl\'s eligible is 0']);
+t('a dotted field reads a nested value', st('by-nested'), 'ok');
+t('a gate file that is not there is unmet', st('no-file'), 'n/a');
+t('a workflow run past its window is late, read in the home repo', [st('workflow'), by.workflow.last, ghCalls.some((c) => c.startsWith('run list --repo o/home --workflow nightly-macos.yml'))], ['late', '2026-12-07T00:00:00.000Z', true]);
+t('a workflow with a conclusion takes the newest run that ended so', [st('workflow-passed'), by['workflow-passed'].last], ['ok', '2026-12-03T00:00:00.000Z']);
+t('no home repo known is unread', check([row('w', { kind: 'workflow', workflow: 'x.yml', repo: '<home-repo>' })], { ...ctx, homeRepo: null })[0].state, 'unread');
+t('GitHub not answering is unread, not broken', [st('gh-down'), by['gh-down'].why], ['unread', 'GitHub did not answer for gone.yml in o/other']);
+t('a malformed row is unread, naming why, not thrown', [check([row('x', { kind: 'log', path: 'p', pattern: '(' })], ctx)[0]].map((r) => [r.state, r.why])[0],
+  ['unread', 'malformed row: x: log evidence pattern does not compile']);
+
+// AC3: the report prints each flow, its last evidence and whether it is in its window.
+const lines = reportLines(rows);
+t('AC3 one line per flow, a header and a count', lines.length, flows.length + 2);
+t('AC3 a working flow prints its last evidence', lines.find((l) => l.startsWith('fresh-file')).replace(/\s+/g, ' '), 'fresh-file 2026-12-09 11:55Z (5m ago) 1h working');
+t('AC3 a never-seen flow prints never and BROKEN', /never .*BROKEN: no file evidence/.test(lines.find((l) => l.startsWith('missing-file'))), true);
+t('AC2 a broken flow with an open ticket names it', /BROKEN \(open: DS-1432\)/.test(lines.find((l) => l.startsWith('stale-covered'))), true);
+t('AC3 the count line', lines.at(-1), '7 working, 5 broken (1 with an open ticket), 8 not owed here, 1 unread');
+
+// AC2: a finding for each broken flow no ticket covers, stable across runs.
+const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
+t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
+t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
+t('the finding reads as a finding', Object.keys(found[0]).sort(), ['at', 'evidence', 'fix', 'id', 'source', 'ticket', 'what']);
+t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md), but its evidence last appeared 9d ago, outside its 1d window');
+t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
+
+// AC1 (fix try 1): every flow the guide and the skill promise has its row, including the ten the review named.
+t('AC1 the audit, ledger, archive, code, base sync, requeue, uploads, undraft, merge and handoff flows have rows',
+  ['desk-q-audit', 'ledger-compare', 'batch-archive', 'supervisor-code', 'base-sync', 'run-requeue', 'pr-images', 'pr-ready', 'merge-on-green', 'handoff-file'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('a bad trigger is named', rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'pr', search: 's' } })), ['x: trigger kind "pr" is not one of file, log']);
+t('a trigger log with no pattern is named', rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'log', path: 'p' } })), ['x: trigger has no pattern']);
+t('a list of paths is a path', rowErrors(row('x', { kind: 'log', path: ['a', 'b'], pattern: 'y' })), []);
+
+// Triggers, globbed folders, a captured time and a lever, over scratch evidence.
+mkdirSync(join(dirs.state, 'batches', 'EP-1'), { recursive: true });
+mkdirSync(join(dirs.state, 'batches', '.done', 'EP-0'), { recursive: true });
+writeFileSync(join(dirs.state, 'batches', 'EP-1', 'supervisor.log'), '== 2026-12-09T08:00:00Z archive: batch EP-1 is ready to archive, but its merge driver holds it\n');
+writeFileSync(join(dirs.state, 'batches', '.done', 'EP-0', 'supervisor.log'), '== 2026-12-09T11:59:00Z archive: batch EP-0 is ready to archive\n');
+writeFileSync(join(dirs.state, 'trig.log'), '== 2026-12-09T11:00:00Z called\n== 2026-12-09T11:30:00Z done\n== 2026-12-09T11:40:00Z called\n');
+writeFileSync(join(dirs.state, 'merges.log'), '00:52:48Z #2064 issue-1976 merged at 2026-12-09T10:52:47.000Z;eta\n');
+const tflows = [
+  row('t-none', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '1h', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: 'nobody' } }),
+  row('t-pending', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '1h', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: 'called' } }),
+  row('t-late', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '10m', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: 'called' } }),
+  row('t-met', { kind: 'log', path: '<state>/trig.log', pattern: 'done' }, '10m', { trigger: { kind: 'log', path: '<state>/trig.log', pattern: '11:00:00Z called' } }),
+  row('t-never', { kind: 'file', path: '<state>/nope.json' }, '1h', { trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'ready to archive' } }),
+  row('two-paths', { kind: 'log', path: ['<state>/nope.log', '<state>/batches/*/supervisor.log'], pattern: 'archive' }, '1d'),
+  row('captured', { kind: 'log', path: '<state>/merges.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' }, '1d'),
+  row('by-lever', { kind: 'file', path: '<state>/beat.json' }, '1h', { when: { lever: 'ledger' } }),
+  row('no-checkout', { kind: 'file', path: '<checkout>/.handoffs/*.md' }, '1d'),
+];
+const levers = new Set();
+const tctx = { ...ctx, lever: (k) => levers.has(k) };
+const tby = Object.fromEntries(check(tflows, tctx).map((r) => [r.id, r]));
+t('a flow nothing called for is n/a', [tby['t-none'].state, /^nothing has called for it here/.test(tby['t-none'].why)], ['n/a', true]);
+t('a flow called for inside its window is not yet owed', [tby['t-pending'].state, tby['t-pending'].why], ['ok', 'called for 20m ago, due within 1h']);
+t('a flow called for past its window with only older evidence is late', [tby['t-late'].state, tby['t-late'].last, /^called for 20m ago/.test(tby['t-late'].why)], ['late', '2026-12-09T11:30:00.000Z', true]);
+t('evidence at or after the call is working', [tby['t-met'].state, tby['t-met'].why], ['ok', null]);
+t('a call in a globbed folder with no evidence since is never, and an archived folder is not read', [tby['t-never'].state, /4h ago/.test(tby['t-never'].why)], ['never', true]);
+t('a list of paths reads each, a folder glob included', tby['two-paths'].last, '2026-12-09T08:00:00.000Z');
+t('a line is timed by what its at group captured', tby.captured.last, '2026-12-09T10:52:47.000Z');
+t('a flow under a lever that is off is n/a', [tby['by-lever'].state, tby['by-lever'].why], ['n/a', 'only while the ledger lever is on']);
+levers.add('ledger');
+t('and is checked once it is on', check([tflows[7]], tctx)[0].state, 'ok');
+t('no checkout known finds no evidence', tby['no-checkout'].state, 'never');
+t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-late']], tflows, '2026-12-09T12:00:00Z')[0].what,
+  'desk promises "t-late" (docs/guide/autopilot.md), but it was called for 20m ago (<state>/trig.log /called/), and no <state>/trig.log /done/ since');
+
+// AC1 (fix try 2): the eight more flows the review found in the guide and the skill have rows.
+t('AC1 the install reload, old-code driver, rerun, epic close-out, handoff spawn, loop re-arm, record job and release trip flows have rows',
+  ['install-reload', 'driver-old-code', 'ci-rerun', 'epic-close-out', 'handoff-spawn', 'loop-rearm', 'ci-record', 'release-trip'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+const flow = (id) => FLOWS.find((f) => f.id === id);
+const matches = (id, line, part = 'evidence') => new RegExp(flow(id)[part].pattern).test(line);
+// Each pattern matches the line its code writes (the files named), and not a line that is not it.
+t('the old-code restart reads installed.mjs restartDriver\'s line', matches('driver-old-code', 'merge driver for o__r batch EP-1: restarted on the new code (pid 1 -> 2) for DS-1'), true);
+t('the rerun reads rerun.sh\'s weighing lines', ['#12 red + completed -> rerun --failed on run 99', '#12 "tests" still red after 2 reruns at abc — not rerunning again', '#12 red, cooling down (4m left)'].map((l) => matches('ci-rerun', `10:00:00Z ${l}`)), [true, true, true]);
+t('the rerun is called for by merge-driver.sh\'s red line, not its update line', [matches('ci-rerun', '10:00:00Z #12 red at abc123456: tests failed', 'trigger'), matches('ci-rerun', '10:00:00Z #12 red at abc123456 on tests, red on main too', 'trigger')], [true, false]);
+t('the close-out is called for by the last slice\'s gate passing', [matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 2: 3 of 3 children, the last): every acceptance spec', 'trigger'), matches('epic-close-out', 'BASE GATE: passed on feat/x at abc (slice 1: 2 of 3 children): every', 'trigger')], [true, false]);
+t('the handoff spawn reads the pass\'s spawned and advanced lines', [matches('handoff-spawn', 'spawned: DS-1 fresh session from Stage 4b (handed off) port=3101'), matches('handoff-spawn', 'spawned: DS-2 port=3100 | DS-1 fresh session from Stage 7 (handed off) port=3101'), matches('handoff-spawn', 'advanced: DS-1 → 7/9 | DS-1 handed off at the end of Stage 6: queued for a fresh session from Stage 7', 'trigger')], [true, true, true]);
+t('the release trip reads the watch\'s own lines', [matches('release-trip', 'release watch: desk abc -> def tripped: 10 ticket(s)', 'trigger'), matches('release-trip', 'release watch: desk abc -> def clean: 0 ticket(s)', 'trigger'), matches('release-trip', 'release watch: raised a needs-you item: desk release def rolled back')], [true, false, true]);
+t('the record job is read on main pushes that passed', [flow('ci-record').evidence.branch, flow('ci-record').evidence.event, flow('ci-record').evidence.conclusion], ['main', 'push', 'success']);
+check([row('w', { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push' })], ctx);
+t('a workflow row with a branch and an event asks gh for only those runs', ghCalls.at(-1).startsWith('run list --repo o/home --workflow tests.yml --branch main --event push'), true);
+
+// The loop re-arm and the install reload over scratch evidence.
+const L = join(dirs.state, 'loop-tick.json');
+const loopFlow = [{ ...flow('loop-rearm'), when: undefined }];
+writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z"}');
+t('a lost loop told 3h ago and never re-armed is broken', check(loopFlow, ctx)[0].state, 'never');
+writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z","rearmed_at":"2026-12-09T09:20:00.000Z"}');
+t('a re-armed loop is working, timed by its re-arm', [check(loopFlow, ctx)[0].state, check(loopFlow, ctx)[0].last], ['ok', '2026-12-09T09:20:00.000Z']);
+writeFileSync(L, '{"pass":"2026-12-09T09:00:00.000Z","session":"s","told_at":"2026-12-09T09:10:00.000Z","why":"no /loop in this session"}');
+utimesSync(L, ...at('2026-12-09T09:30:00Z'));
+t('a session that recorded why it could not re-arm is working', check(loopFlow, ctx)[0].state, 'ok');
+const H = join(S, 'home', '.config', 'systemd', 'user');
+mkdirSync(H, { recursive: true });
+writeFileSync(join(dirs.desk, 'installed.json'), '{}'); utimesSync(join(dirs.desk, 'installed.json'), ...at('2026-12-09T10:00:00Z'));
+writeFileSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ''); utimesSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ...at('2026-12-08T10:00:00Z'));
+const reloadFlow = [{ ...flow('install-reload'), when: undefined }];
+const hctx = { ...ctx, dirs: { ...dirs, home: join(S, 'home') } };
+t('an agent unit older than the last install is broken', [check(reloadFlow, hctx)[0].state, /^called for 2h ago/.test(check(reloadFlow, hctx)[0].why)], ['late', true]);
+utimesSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ...at('2026-12-09T10:00:05Z'));
+t('one rewritten after it is working', check(reloadFlow, hctx)[0].state, 'ok');
+
+// AC1 (fix try 3): the seven more flows the review found have rows, each reading the line its code writes.
+t('AC1 the check build, live read, feedback-first, baseline, resume, capture, upload retry and ledger restore flows have rows',
+  ['check-build', 'live-read', 'merge-feedback-first', 'baseline-checks', 'worker-resume', 'capture-try', 'upload-retry', 'ledger-restore'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('every row is well formed', FLOWS.flatMap(rowErrors), []);
+t('the check build is called for by its start and met by the checks\' re-run (pass.mjs startCheckBuild)', [
+  matches('check-build', 'undraft: PR #12 (DS-1) stays draft: red only on build (started from the pass\'s clean checkout of origin/main at abc123456, /x, with DESK_CHECK_TREE /y; pid 42)', 'trigger'),
+  matches('check-build', 'undraft: PR #12 (DS-1) stays draft: built (run(s) 991, 992)'),
+  matches('check-build', 'fix tries: PR #12 (DS-1) is out of draft: its check build `make x` could not start: ENOENT'),
+  matches('check-build', 'undraft: PR #12 (DS-1) stays draft: red only on build (started from the pass\'s clean checkout of origin/main at abc, /x, with DESK_CHECK_TREE /y; pid 42)')], [true, true, true, false]);
+t('the live read is called for by its start and met by the requeue (pass.mjs live reads)', [
+  matches('live-read', '  DS-1: live read gateway-models started from the pass\'s clean checkout of origin/main at abc123456: left parked', 'trigger'),
+  matches('live-read', '  DS-1: live read gateway-models ran from the pass\'s clean checkout of origin/main abc123456, and what it printed is in /f.json: requeued'),
+  matches('live-read', '  DS-1: live read gateway-models running at origin/main abc123456: left parked')], [true, true, false]);
+t('feedback-first is called for by a green PR with changes requested and met by the driver\'s hold or resolve', [
+  matches('merge-feedback-first', '  DS-1: CHANGES REQUESTED — PR #12 is out of draft and green, but changes are requested on it', 'trigger'),
+  matches('merge-feedback-first', '10:00:00Z #12 has outstanding review feedback (CHANGES_REQUESTED, 1 unresolved) — work it first; not merging'),
+  matches('merge-feedback-first', '10:00:00Z #12 resolved desk-review thread P2 x: the clean desk-review verdict at abc settles it')], [true, true, true]);
+t('the baseline is called for by a base that moved and met by its record (batch-base.mjs decideBaseline)', [
+  matches('baseline-checks', 'base sync: merged 3 commit(s) from main into feat/x', 'trigger'),
+  matches('baseline-checks', 'base sync: feat/x already has everything in main', 'trigger'),
+  matches('baseline-checks', 'baseline: recorded feat/x at abc123456789: 2 typecheck, 0 lint'),
+  // A "not recorded" is a wait (report.mjs), printed indented under "waiting, nothing for you to do:".
+  matches('baseline-checks', '  baseline: not recorded for feat/x at abc: dirty — workers run the full Typecheck and Lint')], [true, false, true, true]);
+t('the resume is called for by a kill and met by the resumed spawn (advance.mjs, start-local.mjs)', [
+  matches('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume', 'trigger'),
+  matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
+  matches('worker-resume', 'spawned: DS-1 resumed after the usage limit lifted — x; session s')], [true, true, false]);
+t('the capture try is met by its spawn', [matches('capture-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
+  matches('capture-try', 'undraft: PR #12 (DS-1) stays draft: after.png: a capture worker takes it at the next pass', 'trigger')], [true, true]);
+t('an upload crash promising a retry calls for it and is not itself the retry (liveness.mjs)', [
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which puts them to the person; its whole output is saved in /l'),
+  matches('upload-retry', 'advanced: DS-1 images → #12'),
+  matches('upload-retry', 'advanced: DS-1 images → #12, 2 cell(s) left for the undraft step (tags saved in /s)'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 wait: the shared browser profile is in use, so the next pass tries again without counting a try'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 (dry run): would join the machine\'s upload queue'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 wait in the machine\'s upload queue: x'),
+  matches('upload-retry', 'advanced: DS-1 images → #12 wait: GitHub\'s rate limit throttled the upload, so it is tried again by the next pass without counting a try')],
+  [true, false, true, true, true, false, false, false, false]);
+t('AC1 the Done move, blocker release and fix try flows have rows',
+  ['tracker-done', 'blocker-release', 'fix-try'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('the Done move is called for by a merge and met by the driver or the pass, not by a failure (merge-driver.sh close_merged, tracker-done.mjs)', [
+  matches('tracker-done', '10:00:00 #12 DS-1 merged at 2026-12-09T10:00:00Z', 'trigger'),
+  matches('tracker-done', '10:00:01 #12 DS-1 moved to Done (read back; §3 jira-close-own-merged)'),
+  matches('tracker-done', '10:00:01 #12 DS-1 left as it is: #13 still open on the key'),
+  matches('tracker-done', '10:00:01 #12 DS-1 not moved to Done: it merged into feat/x, so it is Done once the promotion PR takes it to the default branch'),
+  matches('tracker-done', 'advanced: DS-1 PR #12 merged → tracker: moved it from In Review to Done (§3 jira-close-own-merged)'),
+  matches('tracker-done', '10:00:01 #12 DS-1 not moved to Done: open PRs could not be listed (x)'),
+  matches('tracker-done', '10:00:01 #12 DS-1 transition sent but it reads In Review, not Done — check it by hand'),
+  matches('tracker-done', '10:00:01Z #12 DS-1 already Done'),
+  // hold_done's failure: its parenthesised why holds ", so it is Done once".
+  matches('tracker-done', '10:00:01Z #12 DS-1 not moved to Done (it merged into feat/x, so it is Done once the promotion PR takes it to the default branch), and the hold could not be recorded on the queue — move it by hand once it ships'),
+  // The refused claim: the driver did not merge.
+  matches('tracker-done', '10:00:01Z #12 NOT merged: o/r#12 is already claimed by someone (2026-12-09T10:00:00Z, at abc123456789): not merging — backing off 10m')],
+  [true, true, true, true, true, false, false, true, false, false]);
+t('the blocker release is called for by a due release and met by the driver or the pass (merge-driver.sh release_chain, pass.mjs)', [
+  matches('blocker-release', 'release due: DS-2 (every blocker merged; the merge driver releases it on its next loop)', 'trigger'),
+  matches('blocker-release', '10:00:00 merged: DS-1#12 -> RELEASED DS-2 moved to the front'),
+  matches('blocker-release', 'released: DS-2, every blocker merged (DS-1) and no merge driver is running; DS-2 moved to the front'),
+  matches('blocker-release', 'release due (dry run): DS-2 would be released, every blocker merged (DS-1)')], [true, true, true, false]);
+t('the fix try is called for by the pass sending it and met by its spawn, local or cloud (pass.mjs, start-cloud.mjs)', [
+  matches('fix-try', 'advanced: fix try 2 of 6: DS-1 sent for PR #12 — the red check "tests"', 'trigger'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 2 of 6 on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 3 of 6 (escalated: clean rebuild from the ticket) on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 in a cloud session on x (fix try 2 of 6 on PR #12, from its pushed branch)'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (review try 1 of 2 on PR #12); ok'),
+  // An escalated try (fix-tries.mjs ESCALATIONS), on both sides.
+  matches('fix-try', 'advanced: fix try 2 of 3 (escalated: rebuild on the base): DS-1 requeued for PR #12 — the red check "tests"', 'trigger'),
+  matches('fix-try', 'spawned: DS-1 port=3101 db=none model=default (fix try 2 of 3 (escalated: rebuild on the base) on PR #12); ok'),
+  // Sent to the ticket's live cloud session (start-cloud.mjs sendCloudFix), alone or joined; not its dry run.
+  matches('fix-try', 'spawned: DS-1: fix try 2 of 6 on PR #12 sent to its cloud session https://x'),
+  matches('fix-try', 'spawned: DS-2 port=3101 | DS-1: fix try 2 of 3 (escalated: rebuild on the base) on PR #12 sent to its cloud session s'),
+  matches('fix-try', 'spawned: DS-1 (dry run: its fix try 2 of 6 on PR #12 not sent to cloud session s)')],
+  [true, true, true, true, false, false, true, true, true, true, false]);
+// The ledger restore over scratch files: a log newer than every queue is one no pass rebuilt from.
+const Q = join(S, 'queue');
+mkdirSync(join(Q, 'ledger'), { recursive: true });
+writeFileSync(join(Q, 'ledger', 'events.jsonl'), '{}\n'); utimesSync(join(Q, 'ledger', 'events.jsonl'), ...at('2026-12-09T10:00:00Z'));
+writeFileSync(join(Q, 'queue.json'), '{}'); utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T09:00:00Z'));
+const ledgerFlow = [{ ...flow('ledger-restore'), when: undefined }];
+const qctx = { ...ctx, dirs: { ...dirs, queue: Q } };
+t('a ledger left ahead of queue.json past the window is broken', check(ledgerFlow, qctx)[0].state, 'late');
+utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T10:00:01Z'));
+t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].state, 'ok');
+
+if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

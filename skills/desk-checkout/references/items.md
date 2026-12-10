@@ -66,6 +66,10 @@ each signal from its source, never from a session's narration:
   the names vary by project, so read the status). A PR `CLOSED` without merging (the collector's
   `closed unmerged`) is not shipped: it is reported only as a dead end or with what replaced it. An
   `OPEN` PR, draft or not, is `(in review)` or `WIP`, not shipped.
+- **Still running**: work from a session the Claude collector marks `still running (last activity
+  HH:MM)` (§3b `checkout-still-running` minutes: its transcript was written to that recently) is
+  `WIP` or in progress, never done or finished, unless GitHub or Jira show it so. Its latest
+  replies, printed in full, are its state now.
 - **Security, production or launch-blocking** needs a source that says so: a priority or label
   (`security`, `P0`, `P1`, `blocker`), a production deploy or incident, or a launch ticket it blocks.
 - **Unblocked others** needs a named person, team or pipeline that was waiting on it.
@@ -100,6 +104,29 @@ Each item carries:
 
 Never list every PR in a large group: give the count and the two or three numbers a reader would
 open. Counts follow step 4: over the post's window, the user's own unless worded otherwise.
+
+## The largest work gets a section
+
+An item whose work reaches the **section share** of the window gets a short section instead of one
+bullet. The Claude collector's `section share:` line, under its session blocks, gives the share (config
+§3b Check-out section share, read with `desk-env get checkout-section-share`; unset is its default,
+30%), this check-out's work in the window and the size an item needs. An item's size is the sum of the
+`work:` lines of every session behind it: the sessions joined to it by ticket key, PR number or an
+artifact they published (step 3). When that sum is at least the size the line gives, the item is
+written as:
+
+- a **lead line**: the problem, the change and its state, as any item's bullet;
+- **Decisions**: what was decided, and why, in a sub-bullet each;
+- **Measured**: what was measured, each figure with its sample size ("p90 of 20 CI runs", "3 of 40
+  tickets"); a figure with no sample size in its source is left out, never given one;
+- **Next**: what happens next, and who, with the person named.
+
+A sub-bullet with nothing behind it in the sources is left out, never padded. Every other item, and
+every item when the line says every item keeps one bullet (no item reaches the share, the share is
+`0`, or the row could not be read, which goes under **Check before posting** with the line's reason),
+keeps the one-bullet form. A section follows the same rules as any other item, the sensitivity rules
+below included: a sensitive detail is cut from its sub-bullet (a spend figure is never a **Measured**
+line), and work that is itself sensitive gets no section, as it gets no item.
 
 ## A sensitive detail drops the detail, not the item
 

@@ -53,7 +53,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, tripHeldFor, trialId, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
@@ -87,7 +87,6 @@ const OUTCOME_STATES = Object.freeze(['done', 'parked', 'failed']);
 // Park classes the parks guardrail does not count (the registry's `excludes`).
 const PARK_EXCLUDES = GUARDRAILS['fix-tries-parks'].excludes;
 
-export const evalsFile = (state) => join(state, 'lever-evals.jsonl');
 export const evidenceDir = (state) => join(state, 'levers-evidence');
 export const pooledFile = (root = autopilotRoot()) => join(leversDir(root), 'pooled-evals.jsonl');
 const snake = (k) => k.replace(/-/g, '_');
@@ -124,6 +123,7 @@ export const MECHANISMS = Object.freeze({
   'handoff-threshold': { num: (r) => r.cost, den: () => 1, merged: true },
   'worker-model': { num: (r) => r.cost, den: () => 1, merged: true },
   'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
+  'rereview-seats': { num: (r) => r.cost, den: () => 1, merged: true },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
@@ -165,7 +165,8 @@ function shareOf(events, levers, now) {
 
 // Each guardrail's per-ticket value (null when not recorded), and how the arms compare against its
 // margin: `diff` the on arm's mean less the off arm's, worse below the margin; `ratio` on over off,
-// worse above it.
+// worse above it, or below it where `below` is set. A ratio with `den` is a rate: the sum of the values
+// over the sum of `den` on each arm, rather than a mean per ticket.
 const parksCounted = (r) => Object.entries(r.parks_by_class ?? {}).filter(([c]) => !PARK_EXCLUDES.includes(c)).reduce((n, [, v]) => n + v, 0);
 export const GUARDS = Object.freeze({
   acceptance: { kind: 'diff', margin: -GUARDRAILS.acceptance.margin.max_drop_points / 100, value: (r) => (r.merged_at ? 1 : 0) },
@@ -176,6 +177,12 @@ export const GUARDS = Object.freeze({
   'parked-hours': { kind: 'ratio', margin: GUARDRAILS['parked-hours'].margin.max_rate_ratio, value: (r) => (Number.isFinite(r.parked_hours) ? r.parked_hours : null) },
   // A lever's own guardrails, their margins from the registry entry declaring them.
   interruptions: { kind: 'ratio', margin: ownGuardrail('interruptions')?.margin.max_rate_ratio ?? null, value: (r) => (Number.isFinite(r.interruptions) ? r.interruptions : null) },
+  // The codex lever's: its seat's confirmed P0 and P1 findings per run, and its unique share of the
+  // confirmed findings, each read from the rounds that recorded the seat's figures.
+  'codex-p0-p1': { kind: 'ratio', below: true, margin: ownGuardrail('codex-p0-p1')?.margin.min_rate_ratio ?? null,
+    value: (r) => (Number.isFinite(r.codex_p0_p1) && Number.isFinite(r.codex_runs) ? r.codex_p0_p1 : null), den: (r) => fin(r.codex_runs) },
+  'codex-unique-share': { kind: 'ratio', below: true, margin: ownGuardrail('codex-unique-share')?.margin.min_rate_ratio ?? null,
+    value: (r) => (Number.isFinite(r.codex_unique) && Number.isFinite(r.codex_confirmed) ? r.codex_unique : null), den: (r) => fin(r.codex_confirmed) },
   // A Stage 7 lever's: the times Stage 7 ran again on the ticket.
   redo: { kind: 'ratio', margin: REDO_GUARDRAIL.margin.max_rate_ratio, value: (r) => (Number.isFinite(r.stage7_redos) ? r.stage7_redos : null) },
 });
@@ -189,14 +196,15 @@ const guardMetric = (name) => GUARDRAILS[name]?.metric ?? (name === 'redo' ? RED
 const metricOf = (g) => g.metric ?? guardMetric(g.name);
 
 // ---- the sequential stop rule (lever-sprt.mjs) -----------------------------------------------------------
-// A finder lever is judged on its shadow sample, and a worker model lever on each band's non-convergence.
+// A lever whose dropped seats run in shadow (the registry's `shadow`: a finder model lever, or
+// rereview-seats) is judged on its shadow sample, and a worker model lever on each band's non-convergence.
 // `lever` is a registry entry, or a pair trial's two.
 const anyLever = (lever, model) => [lever].flat().some((l) => l?.model === model);
-export const isFinder = (lever) => anyLever(lever, 'finder');
+export const isShadowed = (lever) => [lever].flat().some((l) => !!l?.shadow || l?.model === 'finder');
 const isRouted = (lever) => anyLever(lever, 'worker');
-// Whether a finder lever's arm carries a shadow sample: only then is it judged on it, its review P0/P1
+// Whether a shadowed lever's arm carries a shadow sample: only then is it judged on it, its review P0/P1
 // guardrail set aside; with none it keeps that guardrail.
-const onShadow = (rows, lever) => isFinder(lever) && rows.some((r) => r.on && Number.isFinite(r.shadow_confirmed) && Number.isFinite(r.shadow_missed));
+const onShadow = (rows, lever) => isShadowed(lever) && rows.some((r) => r.on && Number.isFinite(r.shadow_confirmed) && Number.isFinite(r.shadow_missed));
 // A ticket's band: its size (XS to XL), or `unsized`.
 export const bandOf = (r) => r.size ?? 'unsized';
 // A ticket that did not converge: more than two model-sensitive fix tries (conflict and the person's own
@@ -211,7 +219,7 @@ const testedGuards = (rows, names, lever) => Object.keys(GUARDS).filter((name) =
 // The signals of a lever's own a trial over `rows` is tested on: its shadow sample and each band.
 const ownCount = (rows, lever) => (onShadow(rows, lever) ? 1 : 0) + (isRouted(lever) ? bandsOf(rows).length : 0);
 // The boundaries a trial over `rows` tests its signals against, each family's ALPHA split across its
-// members: `shared`, the guardrails of `names` it is tested on; `own`, a finder lever's shadow sample and a
+// members: `shared`, the guardrails of `names` it is tested on; `own`, a shadowed lever's shadow sample and a
 // worker model lever's bands. A lever with signals of its own is so bounded by ALPHA per family; its
 // identical-arms hold rate, all signals together, is simulated in tests/test_lever_sprt.mjs.
 export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = null } = {}) => ({
@@ -221,10 +229,11 @@ export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = nu
 
 // The sequential test of guardrail `g` over rows with its value: a rate at its margin against an equal
 // rate; acceptance as the share not accepted, at the off arm's share (with half a ticket added) plus its
-// drop margin.
+// drop margin. A rate with `den` is counted over its denominator, as its estimate is, never per ticket: a
+// row with none (a ticket whose codex seats all died) moves neither.
 export const guardTest = (rows, name, boundary) => guardSprt(rows.filter((r) => GUARDS[name].value(r) != null), GUARDS[name], boundary);
 function guardSprt(rows, g, boundary) {
-  if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary });
+  if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary, ...(g.den ? { exposure: g.den } : {}) });
   const drop = -g.margin;
   return sequentialTest(rows, {
     value: (r) => { const v = g.value(r); return v == null ? null : 1 - v; },
@@ -233,17 +242,19 @@ function guardSprt(rows, g, boundary) {
   });
 }
 
-// A finder lever's shadow-miss signal: rows on its arm carrying `shadow_confirmed` (the confirmed findings
-// its shadow sample found) and `shadow_missed` (how many of them the arm missed).
+// A shadowed lever's shadow-miss signal: rows on its arm carrying `shadow_confirmed` (the confirmed findings
+// its shadow sample found) and `shadow_missed` (how many of them the arm missed), both summed as
+// `confirmed` and `missed` for the Levers page.
 export function shadowSignal(rows, boundary) {
   const k = (r) => r.shadow_missed;
   const n = (r) => r.shadow_confirmed;
   const base = { name: 'shadow-misses', kind: 'sequential', scope: 'repo', metric: SHADOW_MISSES.metric, margin: SHADOW_MISSES.p1, lo90: null, hi90: null, p_worse: null };
   const have = rows.filter((r) => r.on && Number.isFinite(k(r)) && Number.isFinite(n(r)));
   const N = have.reduce((x, r) => x + n(r), 0);
-  if (!N) return { ...base, est: null, status: 'no_data', sprt: null };
+  if (!N) return { ...base, est: null, confirmed: 0, missed: 0, status: 'no_data', sprt: null };
+  const K = have.reduce((x, r) => x + k(r), 0);
   const t = binomialTest(have, { k, n, p0: SHADOW_MISSES.p0, p1: SHADOW_MISSES.p1, boundary });
-  return { ...base, est: r4(have.reduce((x, r) => x + k(r), 0) / N), status: t.crossed ? 'breached' : 'ok', sprt: sprtView(t) };
+  return { ...base, est: r4(K / N), confirmed: N, missed: K, status: t.crossed ? 'breached' : 'ok', sprt: sprtView(t) };
 }
 
 // A worker model lever's non-convergence, one signal per band with tickets on both arms: tested against
@@ -435,6 +446,12 @@ export function withOutcomes(rows, batches, now = Date.now()) {
     const parked = stuckOf(r, Number.isFinite(from) ? from : -Infinity);
     const missing = [];
     let review = 0;
+    // A round that ran seats in shadow (verdict.mjs findingsLine) adds what they confirmed and what of it
+    // the arm's seats missed; with no such round the row carries neither.
+    let shadow = null;
+    // The codex seat's figures summed over the rounds that printed them (findings.mjs `codex`); null where
+    // none did, so a ticket reviewed before they were printed is no figure, never a seat that found nothing.
+    let seat = null;
     const f = findingsPath(state, r.key);
     const lines = [];
     if (existsSync(f)) {
@@ -445,13 +462,20 @@ export function withOutcomes(rows, batches, now = Date.now()) {
         if (!d || typeof d !== 'object') continue;
         lines.push(d);
         if (!d.carried) review += fin(d.p0) + fin(d.p1);
+        if (!d.carried && Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed)) {
+          shadow = { shadow_confirmed: (shadow?.shadow_confirmed ?? 0) + d.shadow_confirmed, shadow_missed: (shadow?.shadow_missed ?? 0) + d.shadow_missed };
+        }
+        if (!d.carried && d.codex && typeof d.codex === 'object') {
+          seat ??= { runs: 0, p0_p1: 0, unique: 0, confirmed: 0 };
+          for (const k of Object.keys(seat)) seat[k] += fin(d.codex[k]);
+        }
       }
     }
     // A round the recorder noted as missing or unreadable (findings.mjs recordFindings), and never
     // recorded since at its head and round, leaves the count partial: never read as clean. Read
     // whether or not the findings file exists: a ticket whose only round was lost has none.
     const gaps = readJsonl(runsPath(state, r.key)).rows.filter((n) => n.findings_unreadable || (n.findings_missing && stillMissing(lines, n.findings_missing)));
-    if (gaps.length) { review = null; missing.push(runsPath(state, r.key)); }
+    if (gaps.length) { review = null; seat = null; missing.push(runsPath(state, r.key)); }
     else if (!existsSync(f) && r.merged_at) { review = null; missing.push(f); }
     if (!postMerge.has(state)) {
       let recs = existsSync(postMergePath(state)) ? readPostMerge(state) : null;
@@ -470,7 +494,8 @@ export function withOutcomes(rows, batches, now = Date.now()) {
       pm = mine.filter((x) => x.kind === 'revert' || (x.kind === 'red_main' && !recovered.has(x.run?.id))).length;
     }
     else if (r.merged_at) { pm = null; missing.push(recs?.incomplete ? `${postMergePath(state)} (its latest scan is incomplete)` : postMergePath(state)); }
-    return { ...r, review_p0_p1: review, post_merge: pm, parked_hours: parked, ...(missing.length ? { outcome_missing: missing } : {}) };
+    return { ...r, review_p0_p1: review, post_merge: pm, parked_hours: parked, codex_runs: seat?.runs ?? null, codex_p0_p1: seat?.p0_p1 ?? null,
+      codex_unique: seat?.unique ?? null, codex_confirmed: seat?.confirmed ?? null, ...(shadow ?? {}), ...(missing.length ? { outcome_missing: missing } : {}) };
   });
   return { rows: out, newest: { findings: newestFindings, post_merge: newestScan } };
 }
@@ -496,9 +521,15 @@ function rowFps(r, lever, map = null) {
   return (starts.length ? starts : p ? [p] : []).map((x) => mapFp(map, lever, x));
 }
 
+// A cloud ticket whose session ended with its usage not captured (cloud-worker.mjs collectCloudUsage):
+// left out of every arm, never counted as zero, ahead of the incomplete cost it also has.
+export const CLOUD_USAGE_MISSING = 'cloud usage missing';
+export const cloudUsageMissing = (r) => r.location === 'cloud' && r.tokens?.input == null;
+
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
 export function excludedWhy(r, lever, fp, map = null) {
   if (r.pin_mismatch) return 'pin_mismatch';
+  if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
   if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
@@ -559,10 +590,18 @@ export function mechanismEstimate(all, lever, { seed, scope, registry = REGISTRY
 
 // The week a ticket was admitted in, counted in whole weeks since the epoch; null with no admission.
 const weekOf = (at) => { const t = Date.parse(at ?? ''); return Number.isFinite(t) ? Math.floor(t / WEEK_MS) : null; };
+// The factorial arms a row's ticket drew, but `lever`'s own: { <lever>: 1 on, 0 off }, so the cost fit
+// takes each as a term and its interaction with the arm weighed (lever-stats.mjs costRatio).
+export function factorialArms(r, lever, registry = REGISTRY) {
+  const out = {};
+  for (const [k, a] of Object.entries(r.pin?.arms ?? {})) if (k !== lever && registry[k]?.layer === 'factorial') out[k] = armOn(registry[k], a) ? 1 : 0;
+  return out;
+}
 // The cost ratio on against off over `rows`, from the Student-t fit with repo, band and admission week as
-// covariates, with its interval and each arm's mean dollars per ticket. Callers pass merged tickets only.
-export function costEstimate(rows, { seed, scope }) {
-  const fit = (rs) => costRatio(rs.map((r) => ({ cost: r.cost, on: r.on, repo: r.slug, size: bandOf(r), week: weekOf(r.admitted_at) })));
+// covariates, and each factorial arm the tickets drew beside `lever` with its interaction, with its
+// interval and each arm's mean dollars per ticket. Callers pass merged tickets only.
+export function costEstimate(rows, { seed, scope, lever = null, registry = REGISTRY }) {
+  const fit = (rs) => costRatio(rs.map((r) => ({ cost: r.cost, on: r.on, repo: r.slug, size: bandOf(r), week: weekOf(r.admitted_at), factorial: factorialArms(r, lever, registry) })));
   const draws = bootstrap(strata(rows), fit, { random: seededRandom(seedOf(seed)) });
   const iv = interval(draws);
   const mean = (xs) => (xs.length ? r4(xs.reduce((n, r) => n + r.cost, 0) / xs.length) : null);
@@ -598,7 +637,7 @@ export function timeEstimate(rows, { seed, scope }) {
 
 // Each guardrail over one repo's rows: estimate, interval, the probability it is worse than its
 // margin, its sequential test (`sprt`, lever-sprt.mjs) and its status as the Levers view words it: breached
-// once the test has crossed. A finder lever's (`lever`, its registry entry, or a pair trial's two) arm
+// once the test has crossed. A shadowed lever's (`lever`, its registry entry, or a pair trial's two) arm
 // with a shadow sample is judged on its misses in place of its review P0/P1 guardrail; a worker model
 // lever gets each band's non-convergence.
 export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARDRAILS), lever = null }) {
@@ -608,13 +647,13 @@ export function guardrailEstimates(rows, { seed, minN, names = Object.keys(GUARD
     const none = { name, scope: 'repo', est: null, lo90: null, hi90: null, margin: g.margin, p_worse: null };
     if (name === 'review-p0-p1' && onShadow(rows, lever)) return { ...none, status: 'not_applicable' };
     const have = rows.filter((r) => g.value(r) != null);
-    const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value);
+    const stat = g.kind === 'diff' ? (rs) => meanDiff(rs, g.value) : (rs) => rateRatio(rs, g.value, g.den);
     const est = stat(have);
     if (est == null) return { ...none, status: 'no_data' };
     const sprt = sprtView(guardTest(rows, name, boundary.shared));
     // A ratio over an off arm with none to divide by has no figure yet: too early, unless its test crossed.
     if (!Number.isFinite(est)) return { ...none, sprt, status: sprt.crossed ? 'breached' : 'too_early' };
-    const worse = g.kind === 'diff' ? (d) => d < g.margin : (d) => d > g.margin;
+    const worse = g.kind === 'diff' || g.below ? (d) => d < g.margin : (d) => d > g.margin;
     const iv = interval(bootstrap(strata(have), stat, { random: seededRandom(seedOf(`${seed}|${name}`)) }), worse);
     const out = { name, scope: 'repo', est: r4(est), lo90: r4(iv.lo90), hi90: r4(iv.hi90), margin: g.margin, p_worse: r4(iv.p), sprt };
     return { ...out, status: guardrailStatus(out, n, minN) };
@@ -797,13 +836,29 @@ const shortName = (state, p) => {
   return rel && !rel.startsWith('..') && !isAbsolute(rel) ? rel : basename(p);
 };
 const excludedCounts = (rows) => {
-  const out = { pin_mismatch: 0, cost_incomplete: 0, fp_reset: 0 };
+  const out = { pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, cost_incomplete: 0, fp_reset: 0 };
   for (const r of rows) if (r.excluded) out[r.excluded] += 1;
   return out;
 };
 
+// Whether a quality-risk lever on trial in repo `r` is outside its trials: its levers row (`r.trial`,
+// desk-env rowTrial) does not enrol it with `trial:<lever>`. A repo given no `trial` enrols every one.
+const unenrolled = (r, lever, s, registry) => Array.isArray(r.trial) && registry[lever]?.layer === 'quality-risk' && s.state === 'trial' && !r.trial.includes(lever);
+// A worker lever's trial open in repo `r`: on trial there, enrolled, with a ticket drawn under it.
+//   -> { lever, id } | null
+function openWorkerTrial(r, registry) {
+  for (const [lever, l] of Object.entries(registry)) {
+    if (l.model !== 'worker' || r.states[lever] !== 'auto') continue;
+    const s = r.byLever[lever];
+    if (s?.state !== 'trial' || unenrolled(r, lever, s, registry)) continue;
+    const id = trialId(r.slug, lever, s);
+    if ((r.log.events ?? []).some((e) => e.kind === 'assign' && e.trial_ids?.[lever] === id)) return { lever, id };
+  }
+  return null;
+}
+
 // Evaluates every `auto` repo in `repos` and returns what it wrote. Each repo is { slug, name, state,
-// states: { <lever>: 'pinned' | 'auto' | 'off' }, rows, batches }: its per-ticket rows (phase0-report
+// states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever] (its row's `trial:` names), rows, batches }: its per-ticket rows (phase0-report
 // perTicket) and its batches' state folders. Writes nothing for a repo already evaluated `today`.
 //   -> { day, rows: [eval row], events: [event], pooled: [pooled row] }
 export function evaluate({
@@ -834,7 +889,7 @@ export function evaluate({
     for (const lever of levers) {
       if (r.states[lever] !== 'auto') continue;
       const s = r.byLever[lever];
-      if (!EVALUATED.includes(s.state)) continue;
+      if (!EVALUATED.includes(s.state) || unenrolled(r, lever, s, registry)) continue;
       plan.push({ r, lever, s, rows: leverRows(r.outcomes.rows, r.slug, lever, s, fingerprints[lever] ?? null, registry, fpMap) });
     }
   }
@@ -847,7 +902,7 @@ export function evaluate({
     const pooled = (rs, sd) => ({
       n: sampleOf(rs),
       mechanism: mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'pooled', registry }),
-      cost: costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'pooled' }),
+      cost: costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'pooled', lever, registry }),
       time: timeEstimate(rs, { seed: `${sd}|time`, scope: 'pooled' }),
     });
     const reg = registry[lever];
@@ -878,7 +933,8 @@ export function evaluate({
         const st = r.byLever[lever];
         const last = r.prior.filter((x) => x.lever === lever && x.n).at(-1);
         const kept = last ? { n: last.n, mechanism: last.mechanism, cost: last.cost, ...(last.time ? { time: last.time } : {}), guardrails: last.guardrails, evidence_from: last.eval_id, evidence_file: last.evidence_file, evidence_sha256: last.evidence_sha256 } : {};
-        lines.push({ ...base, ...kept, state: st.state, decision: 'hold', reason_code: 'not_evaluated', reason: `${lever} is ${st.state} in ${r.name}${st.at ? ` since ${st.at.slice(0, 10)}` : ''}`, next: { earliest_change: null, needs: 'a change by hand' } });
+        const why = unenrolled(r, lever, st, registry) ? `${lever} is not enrolled in ${r.name}'s trials: its levers row does not name trial:${lever}` : `${lever} is ${st.state} in ${r.name}${st.at ? ` since ${st.at.slice(0, 10)}` : ''}`;
+        lines.push({ ...base, ...kept, state: st.state, decision: 'hold', reason_code: 'not_evaluated', reason: why, next: { earliest_change: null, needs: unenrolled(r, lever, st, registry) ? `trial:${lever} named in the levers row` : 'a change by hand' } });
         continue;
       }
       const { s } = p;
@@ -889,7 +945,7 @@ export function evaluate({
       // One arm against its comparison: the pooled estimates for a trial, the repo's guardrails.
       const weigh = (rs, pl, sd) => ({
         mechanism: pl ? pl.mechanism : mechanismEstimate(rs, lever, { seed: `${sd}|mechanism`, scope: 'repo', registry }),
-        cost: pl ? pl.cost : costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'repo' }),
+        cost: pl ? pl.cost : costEstimate(merged(rs), { seed: `${sd}|cost`, scope: 'repo', lever, registry }),
         time: pl ? pl.time : timeEstimate(rs, { seed: `${sd}|time`, scope: 'repo' }),
         guardrails: guardrailEstimates(rs, { seed: sd, minN, names: Object.keys(reg.guardrails), lever: reg }),
         n: { ...sampleOf(rs), pooled_on: (pl?.n ?? sampleOf(rs)).on, pooled_off: (pl?.n ?? sampleOf(rs)).off, excluded: excludedCounts(p.rows) },
@@ -903,7 +959,10 @@ export function evaluate({
       const quality = reg.layer === 'quality-risk' && ['trial', 'reverted'].includes(s.state);
       const audits = quality ? auditCount(r.audits, s.state === 'trial' ? trialId(r.slug, lever, s) : p.rows[0]?.pin?.trial_ids?.[lever] ?? null) : null;
       const auditP0 = quality && s.state === 'reverted' && (r.log.events ?? []).filter((e) => e.lever === lever && e.id === s.id).some((e) => e.reason_code === 'audit_p0');
-      const decideOn = (w, probability) => decide({ state: s.state, n: w.n, minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, frozen, incomplete: named, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
+      // A model lever's minimum per arm pools its tickets across every repo weighing it; its guardrails are
+      // still read on this repo's tickets alone.
+      const nFor = (w) => (reg.model && s.state !== 'adopted' && w.n.pooled_on != null ? { ...w.n, on: w.n.pooled_on, off: w.n.pooled_off } : w.n);
+      const decideOn = (w, probability) => decide({ state: s.state, n: nFor(w), minN, maxN: DECISION_RULE.max_per_arm, mechanism: w.mechanism, cost: w.cost, time: w.time, guardrails: w.guardrails, frozen, incomplete: named, changedAt, priorReverts, now, holdbackWeeks: reg.ramp.holdback_weeks, audits, auditP0, probability });
       // A valued lever's values are weighed at once: each clears the rule's probability shared among them.
       const others = isValued(reg) ? reg.values.filter((v) => v !== reg.baseline) : [];
       const pRequired = r4(1 - (1 - DECISION_RULE.probability) / Math.max(1, others.length));
@@ -924,6 +983,12 @@ export function evaluate({
         d = decideOn(w);
         // A valued lever keeps the value it was adopted on when it settles.
         if (isValued(reg) && s.value) d = { ...d, value: s.value };
+      }
+      // The instrument rule: a finder lever does not adopt while a worker lever's trial is open in the repo,
+      // as the adopt would move the baseline that trial's arms are weighed against.
+      const open = d.decision === 'adopt' && reg.model === 'finder' ? openWorkerTrial(r, registry) : null;
+      if (open) {
+        d = { decision: 'hold', to: null, reason_code: 'instrument_trial_open', reason: `would adopt (${d.reason}), but the ${open.lever} trial ${open.id} is open in ${r.name}, and a finder adopt would move the baseline it is weighed against`, next: { earliest_change: null, needs: `the ${open.lever} trial ${open.id} to adopt or stop` }, ...(d.value ? { value: d.value } : {}) };
       }
       // A lever desk turned off whose evidence a recount changed is not judged again: Ben decides.
       const waiting = OFF_STATES.includes(s.state) ? recountWaiting(r.log.events, lever) : null;
@@ -1045,7 +1110,7 @@ function evaluatePair({ r, pt, today, at, now, frozen, registry, written }) {
   const rows = r.outcomes.rows.filter((x) => ['on', 'off'].includes(x.pin?.arms?.[key]) && x.pin?.trial_ids?.[key] === pt.id && outcomeIn(x))
     .map((x) => ({ ...x, slug: x.slug ?? r.slug, on: x.pin.arms[key] === 'on', excluded: excludedWhy(x, null, null) }));
   const used = rows.filter((x) => !x.excluded);
-  const cost = costEstimate(merged(used), { seed: `${evalId}|cost`, scope: 'repo' });
+  const cost = costEstimate(merged(used), { seed: `${evalId}|cost`, scope: 'repo', registry });
   const time = timeEstimate(used, { seed: `${evalId}|time`, scope: 'repo' });
   const paired = pt.levers.map((l) => registry[l]).filter(Boolean);
   const names = [...new Set(paired.flatMap((l) => Object.keys(l.guardrails ?? GUARDRAILS)))];
@@ -1169,7 +1234,7 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
   const repos = E.configuredRepos(configRoot).map((c) => {
     let items = null;
     try { items = E.repoConfigValues(c.slug, 'levers', configRoot); } catch { /* read as off */ }
-    return { ...c, states: E.rowStates(items) };
+    return { ...c, states: E.rowStates(items), trial: E.rowTrial(items) };
   }).filter((c) => Object.values(c.states).includes('auto'));
   if (!repos.length) return { status: 'none', line: null };
   const lock = join(leversDir(root), 'evaluate.lock.d');
@@ -1181,7 +1246,7 @@ export function evaluateDue({ now = Date.now(), root = autopilotRoot(), configRo
     const full = repos.map((c) => {
       const state = join(root, c.slug);
       const { rows, batches } = rowsFor({ slug: c.slug, ghRepo: c.ghRepo, now });
-      return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, rows, batches };
+      return { slug: c.slug, ghRepo: c.ghRepo ?? null, name: (c.ghRepo ?? c.slug).split('/').pop(), state, states: c.states, trial: c.trial, rows, batches };
     });
     const w = evaluate({ repos: full, now, tz, root });
     const changes = w.events.filter((e) => e.kind === 'transition').map((e) => `${e.lever} ${e.from} → ${e.to} in ${e.repo}`);
