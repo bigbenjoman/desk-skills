@@ -268,15 +268,14 @@ t('DS-1502 AC3 a value it takes is written, with the previous copy kept, and rea
 const soloConfig = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
 for (let i = 0; i < 40 && !S.frame().find((l) => l.startsWith('›'))?.includes('└ in solo'); i++) await S.press('\x1b[A');
 t('DS-1498 AC1: solo\'s row under slot-candidates reads on, from its config', S.frame().find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on (repo config)'), true);
-// DS-1502 AC3: e on a repo's row starts that repo's set, not the machine profile's.
-await S.press('e');
-t('DS-1502 AC3 e on a repo\'s row types <repo> set <setting> after :', S.frame().some((l) => l.startsWith(':solo set slot-candidates ')), true);
-await S.press('\x1b');
 await S.press('o');
 f = await S.until((x) => x.some((l) => l.startsWith('✓ slot-candidates is off in solo.')));
 t('DS-1498 AC2: o on a repo\'s row switches it in that repo\'s config and reads it back',
   [f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (repo config)'), E.repoBehaviours('slot-candidates').find((x) => x.slug === slug).value, existsSync(`${soloConfig}.bak`)], [true, 'off', true]);
 t('DS-1498 AC2: the machine profile is left alone', deskEnv('machine', 'get', 'slot-candidates').code, 3);
+// DS-1502 AC3: e on a repo's row starts that repo's set, not the machine profile's.
+await S.press('e');
+t('DS-1502 AC3 e on a repo\'s row types <repo> set <setting> after :', S.frame().some((l) => l.startsWith(':solo set slot-candidates ')), true);
 S.done();
 repoConfig();
 // Opening the view knew every setting there is, so the next look lists none of them.
