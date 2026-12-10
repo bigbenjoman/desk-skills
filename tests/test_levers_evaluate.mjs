@@ -511,6 +511,8 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
+const unenrolledQ = evalsOf('acme__one').filter((x) => x.layer === 'quality-risk');
+t('DS-1454 AC10 the daily run reads each row\'s trial: items: `auto` alone weighs no quality-risk lever', [unenrolledQ.length > 0, unenrolledQ.every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:'))], [true, true]);
 t('AC15 its line names what it did', /^levers evaluate: 52 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
@@ -1435,6 +1437,93 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     'wrappers in trialdigest lost 60 of its 70 trial ticket(s) when its code fingerprint changed (whole to part): those run on the old code are left out and its count restarts');
   t('DS-1195 AC5 a reset that keeps at least half a trial\'s tickets has no digest line', changeLine({ ...reset[0], dropped: 35 }), null);
   t('DS-1195 AC5 nor does one recorded before the counts were', changeLine({ ...reset[0], counted: undefined, lever_state: undefined }), null);
+}
+
+// ---- DS-1454: the draw rules' evaluation side ----------------------------------------------------------------
+{
+  const { ENTRIES, loadRegistry } = await import('../desk/bin/lever-registry.mjs');
+  const { rollbackPin } = await import('../desk/bin/levers-auto.mjs');
+  const { factorialArms, costEstimate } = await import('../desk/bin/levers-evaluate.mjs');
+  // wrappers stood in for a finder model lever: its values a model against `config`, weighed as before.
+  const FIND = loadRegistry({ ...ENTRIES, wrappers: { ...ENTRIES.wrappers, model: 'finder', values: ['config', 'sonnet'], baseline: 'config' } });
+  const ev2 = (repos, registry = FIND) => evaluate({ repos, now: NOW, tz: 'UTC', root: join(T, `pooled-1454-${++seq}`), frozen: false, fingerprints: FP, registry });
+  const finderArms = ['sonnet', 'config'];
+
+  // AC2: a finder lever whose row would adopt is refused while a worker lever's trial is open in the repo.
+  const I2 = 'acme__instrument';
+  const i2rows = arms(I2, initial(I2), 30, better.on, better.off, finderArms);
+  append(I2, { kind: 'assign', actor: 'levers-auto', reason_code: 'assigned_at_admission', reason: 'drew worker-model config', at: at(-25), ticket: 'W-1', arms: { 'worker-model': 'config' }, trial_ids: { 'worker-model': `${I2}/worker-model/initial` }, set: [] });
+  ev2([repo(I2, i2rows)]);
+  const i2 = wrappersRow(I2);
+  t('AC2 a finder lever that would adopt is refused while the worker-model trial is open', [i2.decision, i2.state, i2.reason_code], ['hold', 'trial', 'instrument_trial_open']);
+  t('AC2 the refusal names the open trial', [i2.reason.includes(`the worker-model trial ${I2}/worker-model/initial is open`), i2.next.needs], [true, `the worker-model trial ${I2}/worker-model/initial to adopt or stop`]);
+  t('AC2 nothing is written to the log for it', transitionOf(I2).length, 0);
+  t('AC2 the reason code has its wording', reasonWording('instrument_trial_open') != null, true);
+  const I2b = 'acme__instrumentfree';
+  ev2([repo(I2b, arms(I2b, initial(I2b), 30, better.on, better.off, finderArms))]);
+  t('AC2 with no worker-model ticket drawn the finder lever adopts', wrappersRow(I2b).decision, 'adopt');
+
+  // AC7: a model lever on trial in two repos pools its minimum per arm across both; each repo's guardrails
+  // read its own tickets alone.
+  const P7a = 'acme__poola';
+  const P7b = 'acme__poolb';
+  ev2([repo(P7a, arms(P7a, initial(P7a), 20, better.on, better.off, finderArms)),
+    repo(P7b, arms(P7b, initial(P7b), 20, (i) => ({ ...better.on(i), ci_reds: 3 }), better.off, finderArms))]);
+  const p7a = wrappersRow(P7a);
+  const p7b = wrappersRow(P7b);
+  t('AC7 20 per arm in each repo, 40 pooled: the model lever is past its minimum of 30', [p7a.reason_code !== 'below_min_sample', p7a.n.on, p7a.n.pooled_on], [true, 20, 40]);
+  const ci = (x) => x.guardrails.find((g) => g.name === 'ci-reds');
+  t('AC7 each repo\'s guardrails read its own 40 tickets: the breach in one holds it for harm there alone', [ci(p7a).sprt.checks, ci(p7a).sprt.crossed, ci(p7b).sprt.checks, ci(p7b).sprt.crossed, p7a.reason_code, p7b.reason_code], [40, false, 40, true, 'adopt_conditions_unmet', 'held_for_harm']);
+  const P7c = 'acme__poolc';
+  const P7d = 'acme__poold';
+  ev2([repo(P7c, arms(P7c, initial(P7c), 20, better.on, better.off)), repo(P7d, arms(P7d, initial(P7d), 20, better.on, better.off))], REGISTRY);
+  t('AC7 a lever that is not a model lever still needs its minimum in the repo', wrappersRow(P7c).reason_code, 'below_min_sample');
+
+  // AC8 and AC9: a hold for harm rolls back an in-flight ticket on the lever's arm; any other hold does not.
+  const pin = { set: ['worker-model'], arms: { 'worker-model': 'sonnet' }, trial_ids: { 'worker-model': 'r8/worker-model/initial' }, values: { 'worker-model': 'sonnet' }, fp: {}, block: null, at: at(-3) };
+  const harm = { id: 'h1', kind: 'needs_you', lever: 'worker-model', reason_code: 'held_for_harm', state_id: null, guardrail: 'post-merge', at: at(-1) };
+  const back = rollbackPin(pin, { slug: 'r8', events: [harm], now: new Date(NOW) });
+  t('AC8 held for harm: the ticket starts on the baseline value, off the set', [back.values['worker-model'], back.set], ['config', []]);
+  t('AC8 the rollback is recorded on the ticket, and its draw kept', [back.rollbacks['worker-model'], back.arms['worker-model']], [{ arm: 'sonnet', to: 'config', at: new Date(NOW).toISOString(), reason_code: 'held_for_harm', event_id: 'h1', guardrail: 'post-merge' }, 'sonnet']);
+  t('AC8 a ticket rolled back is not rolled back again', rollbackPin(back, { slug: 'r8', events: [harm] }), null);
+  t('AC8 a ticket on the baseline arm is left as it is', rollbackPin({ ...pin, set: [], arms: { 'worker-model': 'config' }, values: { 'worker-model': 'config' } }, { slug: 'r8', events: [harm] }), null);
+  const heldPin = { set: ['wrappers'], arms: { wrappers: 'adopted' }, trial_ids: { wrappers: 'r8/wrappers/a1' } };
+  const adoptedState = { id: 'a1', kind: 'transition', lever: 'wrappers', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions', at: at(-5) };
+  t('AC8 an adopted lever held for harm rolls back its holdback\'s adopted arm', rollbackPin(heldPin, { slug: 'r8', events: [adoptedState, { ...harm, lever: 'wrappers', state_id: 'a1' }] })?.set, []);
+  for (const code of ['trip_held', 'revert_held_no_bound']) {
+    t(`AC9 held for ${code}: the pin is unchanged`, rollbackPin(pin, { slug: 'r8', events: [{ ...harm, reason_code: code }] }), null);
+  }
+  t('AC8 a hold for harm Ben has answered rolls back no ticket', rollbackPin(pin, { slug: 'r8', events: [harm, { id: 'k1', kind: 'override', lever: 'worker-model', to: 'trial', actor: 'ben', reason_code: 'ben_override', at: at(-0.5) }] }), null);
+  const { pinDisagrees } = await import('../desk/bin/lever-pin.mjs');
+  t('AC8 a start before the rollback, which ran the lever, still agrees with the rolled-back pin', [pinDisagrees(back.set, ['worker-model'], back.rollbacks), pinDisagrees(back.set, [], back.rollbacks)], [false, false]);
+  t('AC8 a start off the pin on another lever still disagrees', pinDisagrees(back.set, ['codex'], back.rollbacks), true);
+  t('AC9 a hold for harm in an earlier run of the lever\'s state does not roll back a ticket drawn under this one', rollbackPin({ ...pin, trial_ids: { 'worker-model': 'r8/worker-model/t2' } }, { slug: 'r8', events: [{ id: 't2', kind: 'override', lever: 'worker-model', to: 'trial', actor: 'ben', reason_code: 'ben_override', at: at(-2) }, harm] }), null);
+
+  // AC10: an evaluation of a repo whose row names no quality-risk lever with trial: enrols none.
+  const E10 = 'acme__unenrolled';
+  const e10 = repo(E10, arms(E10, initial(E10), 5));
+  evaluate({ repos: [{ ...e10, trial: ['codex'] }], now: NOW, tz: 'UTC', root: join(T, 'pooled-1454-e10'), frozen: false, fingerprints: FP });
+  const q10 = evalsOf(E10).filter((x) => x.layer === 'quality-risk');
+  t('AC10 a quality-risk lever the row does not enrol is not weighed, saying so', q10.filter((x) => x.lever !== 'codex').every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:')), true);
+  t('AC10 the one it names is weighed', q10.find((x) => x.lever === 'codex').reason_code, 'below_min_sample');
+
+  // AC12: the cost ratio takes the factorial arms and their interaction with the arm weighed.
+  const FAC = loadRegistry({ ...ENTRIES, memory: { ...ENTRIES.memory, layer: 'factorial' } });
+  t('AC12 a row\'s factorial arms, but the lever weighed', [factorialArms({ pin: { arms: { memory: 'on', wrappers: 'off', codex: 'on' } } }, 'wrappers', FAC), factorialArms({ pin: { arms: { memory: 'on' } } }, 'memory', FAC)], [{ memory: 1 }, {}]);
+  // The arm does nothing; the factorial lever doubles cost, and with the arm on triples it. It is on for
+  // most of the arm's tickets and few of the others', so a fit without its terms reads the arm as dearer.
+  const mix = [];
+  for (let i = 0; i < 80; i++) {
+    const on = i < 40;
+    const f = on ? i % 5 !== 0 : i % 5 === 0;
+    mix.push({ cost: 10 * (f ? (on ? 3 : 2) : 1) * (1 + ((i % 7) - 3) * 0.01), on, repo: 'a', size: 'S', week: 1, factorial: { memory: f ? 1 : 0 } });
+  }
+  const plain = costRatio(mix.map(({ factorial, ...r }) => r));
+  const withTerms = costRatio(mix);
+  t(`AC12 without the factorial terms the arm reads dearer (${plain?.toFixed(2)}); with them and their interaction it reads even (${withTerms?.toFixed(2)})`, [plain > 1.5, Math.abs(withTerms - 1) < 0.05], [true, true]);
+  const viaPins = costEstimate(mix.map((r, i) => ({ cost: r.cost, on: r.on, slug: 'a', size: 'S', admitted_at: at(-10), merged_at: at(-1), key: `X-${i}`, pin: { arms: { wrappers: r.on ? 'on' : 'off', memory: r.factorial.memory ? 'on' : 'off' } } })), { seed: 'ac12', scope: 'repo', lever: 'wrappers', registry: FAC });
+  t('AC12 the evaluation\'s cost estimate reads the factorial arms from each ticket\'s pin', Math.abs(viaPins.ratio - 1) < 0.05, true);
+  t('AC12 a factorial arm no ticket varies on is left out, so the fit stands', Math.abs(costRatio(doubled.map((r) => ({ ...r, factorial: { memory: 1 } }))) - 2) < 0.05, true);
 }
 
 // DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.

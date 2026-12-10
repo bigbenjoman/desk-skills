@@ -318,12 +318,14 @@ const baseFixDue = (q) => (startDue(q.base_fix) && (!startsNothing(q) || q.pass.
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
 // Deals `free` of a repo's §3b cap slots one at a time among `claims` ({ want, got, running, last,
-// batch, self }), each to the open claim running the fewest with what it has been dealt; ties go to the
+// batch, self, urgent }), first to a claim with `urgent` tickets (unblocking desk's own health) not yet
+// dealt for, then each to the open claim running the fewest with what it has been dealt; ties go to the
 // oldest last start (none first), then a named batch before the standing one, then this batch. Adds to
 // each claim's `got`.
 function dealSlots(free, claims) {
   const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
-  const before = (a, b) => (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
+  const urgentLeft = (c) => ((c.urgent ?? 0) > c.got ? 1 : 0);
+  const before = (a, b) => urgentLeft(b) - urgentLeft(a) || (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
     || (a.batch == null) - (b.batch == null) || (b.self ? 1 : 0) - (a.self ? 1 : 0);
   for (let n = 0; n < free; n++) {
     const open = claims.filter((c) => c.got < c.want);
@@ -343,14 +345,15 @@ function dealSlots(free, claims) {
 //   running   this batch's running workers
 //   wanted    the slots this pass would otherwise fill
 //   last      when this batch last started a worker (its queue's last_start), or null
+//   urgent    this batch's tickets ready to start that unblock desk's own health, dealt to first
 //   batches   otherBatches() of this repo
 // -> { room, line }   room is Infinity, and line null, with no other batch live or running
-export function repoBudget({ batch = null, running, wanted = 0, last = null, cap, batches = [] }) {
+export function repoBudget({ batch = null, running, wanted = 0, last = null, urgent = 0, cap, batches = [] }) {
   const shown = batches.filter((o) => o.error || o.live || o.running > 0);
   if (!shown.length) return { room: Infinity, line: null };
   let all = running;
   const each = [`${batchLabel(batch)} (this pass) ${running}`];
-  const self = { self: true, batch, running, want: Math.max(0, wanted), last, got: 0 };
+  const self = { self: true, batch, running, want: Math.max(0, wanted), last, urgent, got: 0 };
   const claims = [self];
   for (const o of shown) {
     if (o.error) {
@@ -381,12 +384,15 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
 // counted by `sideOf(slug)`, which pass.mjs gives (levers-audit.mjs and shadow-review.mjs import too
 // much to import here without a cycle); without one they count as none. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
+// `urgentOf(stateDir, ticket)` (pass/budget.mjs deskTierIn) says whether a ready ticket unblocks desk's own
+// health: their count is `urgent`, which repoBudget deals to first.
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
-  bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0 } = {}) {
+  bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0, urgentOf = () => false } = {}) {
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
-    const held = latestLine(batchStateDir(stateRoot, slug, batch))?.held_by;
+    const dir = batchStateDir(stateRoot, slug, batch);
+    const held = latestLine(dir)?.held_by;
     // Its repo's own drain limit, read only when one of its tickets stopped for a reboot.
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
@@ -398,6 +404,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
       running: runningIn(q),
       ready: (startsNothing(q) ? 0 : tickets.filter(ready).length) + baseFixDue(q),
+      urgent: startsNothing(q) ? 0 : tickets.filter((t) => ready(t) && urgentOf(dir, t)).length,
       share: batchConcurrency(q, limits).n,
       cap: limits.cap,
       repoSide: sideOf(slug),

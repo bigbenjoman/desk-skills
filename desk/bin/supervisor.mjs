@@ -131,7 +131,7 @@ import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, ticketPrOpen } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, sweptByTickets, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -455,7 +455,7 @@ const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
 const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
-  || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
+  || !sweptByTickets(standing ? null : 'named', q) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
 // Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
 // with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
@@ -550,7 +550,7 @@ const sentThisTick = new Set();
 // <repo state>/once-pushed.json (the newest ONCE_KEEP), so it is not sent again when it drops out of a
 // pass's pushes and comes back, as main's failed release does while main moves and stays red, nor by a
 // batch that was idle when it went out.
-const ONCE_EVER = ['digest:', 'release-failed-'];
+const ONCE_EVER = ['digest:', 'release-failed-', 'release-rollback-'];
 const ONCE_PUSHED = 'once-pushed.json';
 const ONCE_KEEP = 200;
 const onceEver = (key) => ONCE_EVER.some((p) => key.startsWith(p));

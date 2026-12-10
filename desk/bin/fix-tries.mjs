@@ -331,7 +331,8 @@ function spentOnRed(done, { pr, head, draft }, mine, notMine, ctx, checks, base 
 // A try withdrawn before its worker started (queue.mjs withdraw) counts against none either, nor does
 // one given back as failed while its environment held (refundsFor, `refunded`).
 const ownCount = (x) => x.extra || x.withdrawn || x.refunded || x.kind === 'rereview' || x.kind === 'capture' || x.kind === 'protected' || x.kind === 'diagnosis';
-export const triesMade = (done) => (done ?? []).filter((x) => !ownCount(x)).length;
+export const madeTries = (done) => (done ?? []).filter((x) => !ownCount(x));
+export const triesMade = (done) => madeTries(done).length;
 // No try is left: FIX_TRIES_MAX made, or one already made at this head (triedHere).
 const spent = (done, triedHere) => triesMade(done) >= FIX_TRIES_MAX || triedHere;
 const nextTry = (done, pr, head, fix) => ({ call: 'requeue', fix: { try: triesMade(done) + 1, of: FIX_TRIES_MAX, pr, head, ...fix } });
