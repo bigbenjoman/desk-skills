@@ -221,6 +221,11 @@
 //                                             take the preview-build slot for §4 Vercel's team before a push
 //                                             that starts a preview build, waiting up to <s> (default 600)
 //                                             for the one in flight; nothing to take with no team (exit 0)
+//   node desk-env.mjs promises [--json] [--findings]
+//                                             each flow desk promises happens on its own (promises.mjs FLOWS),
+//                                             its last evidence and whether it is inside its window;
+//                                             --findings logs a finding for each broken flow no open
+//                                             ticket covers (refused in a worker)
 //   node desk-env.mjs subscription [--json]   print the Claude subscription this repo's work runs on as
 //                                             SUBSCRIPTION=, LOGIN=, FOLDER=, CONFIG_DIR= and SOURCE=:
 //                                             DESK_SUBSCRIPTION, then its coding pin (`row`: subscriptions.md's
@@ -1379,6 +1384,23 @@ try {
       if (r.status !== 0) { console.error(`desk-env tree-status: ${(r.stderr || 'git status failed').trim()}`); process.exit(3); }
       const changes = treeStatus(r.stdout, { run });
       if (changes.length) { console.log(changes.join('\n')); process.exit(1); }
+      break;
+    }
+    case 'promises': {
+      // promises [--json] [--findings]: each flow desk promises happens on its own, its last evidence
+      // and whether that is inside its window (promises.mjs). --findings adds a finding to this repo's
+      // findings log for each broken flow no open ticket covers.
+      if (args.some((a) => !['--json', '--findings'].includes(a))) { console.error('usage: desk-env promises [--json] [--findings]'); process.exit(2); }
+      if (args.includes('--findings') && process.env.DESK_AUTOPILOT_WORKER === '1') {
+        console.error('desk-env promises --findings: refused in an autopilot worker; print a DESK_FINDING line for each instead.');
+        process.exit(4);
+      }
+      const P = await import('./promises.mjs');
+      const rows = P.check(P.FLOWS, P.liveContext(await import('./desk-env.mjs')));
+      const added = args.includes('--findings') ? (await import('./findings-log.mjs')).addFindings(P.findingsFor(rows, P.FLOWS), stateDir()) : [];
+      if (args.includes('--json')) { console.log(JSON.stringify({ flows: rows, findings: added.map((f) => f.id) }, null, 2)); break; }
+      for (const l of P.reportLines(rows)) console.log(l);
+      if (args.includes('--findings')) console.log(`${added.length} finding(s) added to ${stateDir()}/findings.jsonl`);
       break;
     }
     // lever-part: seats start
