@@ -8,7 +8,6 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FLOWS, check, findingsFor, lineTime, parseSpan, reportLines, rowErrors, sourceParts, spanWords } from '../desk/bin/promises.mjs';
-import { buildMap } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -34,10 +33,8 @@ t('AC1 every source phrase is found in its doc', FLOWS.filter((f) => sourceLine(
 t('AC1 a citation names its doc and phrase', sourceParts('docs/guide/autopilot.md "every 3 minutes"'), { doc: 'docs/guide/autopilot.md', phrase: 'every 3 minutes' });
 t('AC1 a line-number citation is malformed', [sourceParts('docs/guide/autopilot.md:82'), rowErrors({ id: 'x', what: 'x', source: 'docs/guide/autopilot.md:82', window: '1h', evidence: { kind: 'file', path: 'p' } })],
   [null, ['x: source "docs/guide/autopilot.md:82" is not <doc>.md "<quoted phrase>"']]);
-// AC2: a PR changing a doc a row cites runs this suite (tests/scope_sections.mjs, which plans CI's shards).
-const cited = [...new Set(FLOWS.map((f) => sourceParts(f.source)?.doc).filter(Boolean))];
-const claims = buildMap([...cited, 'desk/bin/promises.mjs', 'tests/test_promises.mjs'], (p) => readDoc(p) ?? '').claims;
-t('AC2 every doc a row cites is claimed by this suite', cited.filter((d) => ![...(claims.get(d) ?? [])].some((s) => s.endsWith('test_promises.mjs'))), []);
+// AC2: the covers line above claims every doc a row may cite, so a PR changing one runs this suite;
+// tests/test_scope_sections.mjs checks that against CI's own scope decision for each cited doc.
 // AC3: the recurrence check: lines added above a cited phrase leave its citation good.
 const doc = 'docs/guide/x.md', cite = `${doc} "runs a pass every 3 minutes"`;
 let text = '# X\n\nThe supervisor runs a pass every 3 minutes.\nIt appends each report.\n';
