@@ -107,6 +107,10 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
+  KEY_W,
+  helpLines,
+} from './desk-q-actions.mjs';
+import {
   ADD_KINDS,
   BAND,
   BOLD,
@@ -143,6 +147,7 @@ import {
   costCheck,
   costNameOf,
   costsParts,
+  couldNotOpen,
   countOf,
   cut,
   cutSegs,
@@ -161,6 +166,7 @@ import {
   isCommand,
   isWrite,
   itemFor,
+  keysBroken,
   leversDue,
   loadOrRefuse,
   logPath,
@@ -200,6 +206,7 @@ import {
   supervisorState,
   supplierPageParts,
   supplierParts,
+  systemCopier,
   systemOpener,
   takesText,
   target,
@@ -236,7 +243,10 @@ import {
   currentRelease,
   readInstalled,
 } from './installed.mjs';
-import { pageState } from './levers-refresh.mjs';
+import {
+  pageState,
+  serveLevers,
+} from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
@@ -276,7 +286,6 @@ import {
   withValues,
 } from './whats-new.mjs';
 import {
-  execFileSync,
   spawn,
 } from 'node:child_process';
 import {
@@ -331,15 +340,6 @@ function jiraUrlFor(slug, key) {
   const site = repoConfigValue(slug, 'jira-site');
   if (!site || /^none$/i.test(site)) return null;
   return `https://${site.replace(/^https?:\/\//, '').replace(/\/+$/, '')}/browse/${key}`;
-}
-
-// Text onto the clipboard: pbcopy on macOS, else wl-copy or xclip, else the terminal's own clipboard
-// through an OSC 52 sequence written to `out` when it is a terminal. Throws when none can.
-function systemCopier(text, out = null) {
-  const tries = process.platform === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
-  for (const [bin, args] of tries) { try { execFileSync(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
-  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
-  throw new Error(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
 }
 
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each
@@ -460,6 +460,13 @@ function keyLines(s, w) {
   });
 }
 
+// The ? screen: every action desk-q takes (desk-q-actions.mjs), grouped by what it acts on, each key bold.
+function helpScreen(w) {
+  const foot = helpLines(w).map((l) => (l.blank ? '' : l.heading ? segLine([[l.heading, BOLD]])
+    : segLine([['  ', null], [l.key.padEnd(KEY_W), BOLD], ['  ', null], [l.does, null]])));
+  return { badge: '', head: [dim('Every action desk-q takes, by what it acts on.'), ''], rows: [], foot, keys: '↑↓ scroll · ? or esc close · q quit' };
+}
+
 // Labels joined by `sep`, each with the columns it covers (from, up to end), so a click's column
 // finds its label.
 function spans(parts, sep) {
@@ -490,7 +497,9 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
-  restart = restartInstalled, goKeyWith = checkGoKey, holdsReads = false, entered = false, frameKey = null,
+  restart = restartInstalled, goKeyWith = checkGoKey, keysCheck = keysBroken,
+  leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
+  holdsReads = false, entered = false, frameKey = null,
 } = {}) {
   // `holdsReads`: no draw starts a process; each slow read answers from what it last read and is read
   // again in the background (build-memo.mjs), and the screen is read and drawn again as one lands.
@@ -523,6 +532,17 @@ export function interactive({
   };
   let repos = reload();
   if (scope != null) scope = repos[0].slug;
+  // Checked once as it starts: each outside program a key runs that cannot run here, shown in red on Home.
+  const broken = opener === systemOpener ? keysCheck() : null;
+  // In VS Code, the Levers pages' http origin once serveLevers listens, for the link and v (null till then:
+  // no link); elsewhere undefined, and both use the file.
+  let leversAt = leversServe ? null : undefined, leversServer = null;
+  leversServe?.().then(({ server, origin }) => {
+    if (done) { server?.close(); return; }
+    leversServer = server;
+    leversAt = origin;
+    draw();
+  }, () => {});
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
   function widen(always = false) {
     if (scope == null || (!always && inScope())) return;
@@ -542,6 +562,9 @@ export function interactive({
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
+  // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it;
+  // `helpWas`, the selection and scroll under it, put back when it closes.
+  let help = false, helpWas = null;
   // `landTimer`: a reread and draw due once held reads land (landedSoon). `home0`, `tab0`: the place and
   // view the screen opened on; `startFrame` the last frame drawn of them; `readsKept` once the reads of
   // a first draw with none out are kept.
@@ -616,7 +639,8 @@ export function interactive({
     const w = width();
     const r = view.slug ? repoOf(view.slug) : null;
     const esc = view.kind === 'overview' ? '' : 'esc back · ';
-    const cmdKeys = `: command · ${esc}q quit`;
+    const cmdKeys = `: command · ? help · ${esc}q quit`;
+    if (help) return helpScreen(w);
     if (view.slug && !r) return { head: ['That repo is no longer set up here.'], rows: [], foot: [], keys: cmdKeys };
     keepTab();
     if (tab === 'usage' && hasTabs()) {
@@ -666,7 +690,7 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details, broken, leversAt }), ...claude(shownRepos(repos, view.all)),
         keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
@@ -795,7 +819,8 @@ export function interactive({
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
     if (reading) held = text; else output.write(text);
-    if (frameKey && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
+    // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
+    if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
   }
 
@@ -1427,6 +1452,7 @@ export function interactive({
   function onMouse(b, x, y) {
     if (done || !layout || cmd != null || picking || ask || resolveOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
+    if (help) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1506,6 +1532,7 @@ export function interactive({
     clearInterval(probeTimer);
     clearInterval(addTimer);
     clearTimeout(flush);
+    leversServer?.close();
     clearTimeout(landTimer);
     if (startFrame) saveFrame(frameKey, startFrame.cols, startFrame.rows, startFrame.text);
     if (holdsReads) releaseReads();
@@ -1522,14 +1549,14 @@ export function interactive({
   // message says what happened. desk-q stays open.
   function openLevers() {
     const p = pageState({ now: clock() });
-    if (!leversDue(p)) { msg = openLeversPage(p, opener); return; }
+    if (!leversDue(p)) { msg = openLeversPage(p, opener, undefined, leversAt); return; }
     if (leversBusy) { msg = 'Still updating Levers…'; return; }
     leversBusy = true;
     msg = 'Updating Levers…';
     leversWith(() => {
       leversBusy = false;
       if (done) return;
-      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt);
+      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt, leversAt);
       draw();
     });
   }
@@ -1573,6 +1600,14 @@ export function interactive({
       else if (key.name === 'backspace') cmd = cmd.slice(0, -1);
       else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') cmd += str;
       return frame();
+    }
+    // The ? screen takes only its own keys: ↑↓ scroll it, ? or esc close it, q quits.
+    if (help) {
+      if (str === '?' || key.name === 'escape') { help = false; ({ sel, selId, scroll } = helpWas); msg = ''; }
+      else if (str === 'q') return finish(0);
+      else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
+      else return;
+      return draw();
     }
     if (picking && usageTab()) return pickKey(str, key);
     if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
@@ -1636,6 +1671,7 @@ export function interactive({
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
     else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
+    else if (str === '?') { helpWas = { sel, selId, scroll }; help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
     else if (str === 's' && view.kind === 'overview' && tab === 'queue') {
@@ -1678,20 +1714,20 @@ export function interactive({
     } else if (str === 'o' && (bySupplier() || (view.kind === 'overview' && tab === 'costs'))) {
       const x = rows[sel];
       if (!x?.bill) msg = x ? `No billing page to open for ${x.id.replace(/^(cost|supplier) /, '')}.` : 'No row to open the bill of.';
-      else { try { opener(x.bill); msg = `Opened ${x.bill}`; } catch (e) { msg = `Could not open ${x.bill}: ${describeCrash(e)}`; } }
+      else { try { opener(x.bill); msg = `Opened ${x.bill}`; } catch (e) { msg = couldNotOpen(x.bill, e); } }
     } else if (str === 'o' && view.kind === 'supplier') {
       const url = screen?.bill;
       if (!url) msg = `No ${SUPPLIER_BILL[view.supplier]} page to open for ${view.name}.`;
-      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = `Could not open ${url}: ${describeCrash(e)}`; } }
+      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = couldNotOpen(url, e); } }
     } else if (str === 'o' && view.kind === 'ticket') {
       const url = jiraUrlFor(repoOf(view.slug)?.slug ?? view.slug, view.key);
       if (!url) msg = `No Jira site in ${repoOf(view.slug)?.name ?? view.slug}'s config, so there is nothing to open.`;
-      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = `Could not open ${url}: ${describeCrash(e)}`; } }
+      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = couldNotOpen(url, e); } }
     } else if (str === 'g' && view.kind === 'ticket') {
       const r = repoOf(view.slug);
       const pr = r ? prToOpen(r, view.key, selId) : null;
       if (!pr) msg = `${view.key} has no PR in CI to open.`;
-      else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = `Could not open ${pr.url}: ${describeCrash(e)}`; } }
+      else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = couldNotOpen(pr.url, e); } }
     } else return;
     draw();
   }
