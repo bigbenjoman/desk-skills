@@ -329,6 +329,7 @@ import {
   ticketlessTitle,
   ticketlessWaiver,
   untrustedByLogin,
+  userOnlyPriorities,
 } from './desk-env.mjs';
 import { dayAndTime } from './desk-q-eta.mjs';
 import {
@@ -467,6 +468,11 @@ import {
   readRearm,
 } from './loop-tick.mjs';
 import { LEASE_KINDS } from './machine.mjs';
+import {
+  MACOS_WORKFLOW,
+  macosWait,
+  macosWaitText,
+} from './maintenance.mjs';
 import {
   CONTRACT_KEYS,
   byRoot,
@@ -2394,6 +2400,25 @@ function pageItems(batches, { home = false } = {}) {
     since: timeOf(p.at) } }];
 }
 
+// ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
+// While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
+// newer commit, every repo runs old desk code, so it is one item naming the reason and the shard. It is
+// listed and counted as the lease trial's is (machineHome), and put off in desk's home. done records
+// nothing: the release that installs a newer commit drops it.
+const MACOS_WAIT = 'macos-wait';
+function macosWaitItems(repos, named, now) {
+  let w = null;
+  try { w = macosWait(); } catch { return []; }
+  const r = w && machineHome(repos, now);
+  if (!r || (named && named.slug !== r.slug)) return [];
+  return [{ r, dir: deskHome(), t: { key: MACOS_WAIT }, item: { kind: MACOS_WAIT, repoLevel: true,
+    need: `${macosWaitText(w)}, so merged fixes do not run on this machine. ${w.fault ? 'Fix what stops that shard' : 'Find why the lane has not passed'}, then run it again (gh workflow run ${MACOS_WORKFLOW} --ref main), and say done`,
+    actions: [['done', 'the next release that installs a newer commit drops this item'], ['not-now']],
+    since: timeOf(w.since) } }];
+}
+// The wait's item as this list counts it (machineCount). -> { slug, shown, putOff }, or null
+export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWaitItems(repos, null, now)[0]);
+
 // ---- the end of the lease trial (leases.mjs trialOf): one item for the machine --------------------
 // Once a trial has run TRIAL_DAYS and a kind is still in shadow, the person decides which kinds turn
 // on, with each kind's clashes over the trial. It is listed under the first batch desk-q's home screen
@@ -2418,6 +2443,13 @@ export function leaseTrialAsk(now = Date.now()) {
 // desk-q and this list both take it from every loaded repo. -> its slug, or null.
 const readable = (b) => !b.error && b.q;
 export const leaseTrialHome = (repos) => (shownRepos(repos, false).find(readable) ?? shownRepos(repos, true).find(readable) ?? repos.find(readable))?.slug ?? null;
+// A machine item's row in `repos`, under its home slug (leaseTrialHome). A list for one repo loads only
+// that repo (loadRepos' `others`), but the home is the machine's, so it is then taken from a full load,
+// and a load that holds another repo's home has no row for it. -> the row, or null.
+function machineHome(repos, now) {
+  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+  return (slug && machineRow(repos, slug)) ?? null;
+}
 // The lease-kinds row with `on` kinds set on and every other kind as it is now.
 const leaseRow = (modes, on) => LEASE_KINDS.map((k) => `${k}=${on.includes(k) ? 'on' : modes[k]}`).join(',');
 // Each answer: the kinds it turns on. -> { <action>: kinds }.
@@ -2428,10 +2460,8 @@ function trialChoices(a) {
 function leaseTrialItems(repos, named, now) {
   const a = leaseTrialAsk(now);
   if (!a) return [];
-  // A list for one repo loads only that repo (loadRepos' `others`), but the home is the machine's.
-  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
-  if (!slug || (named && named.slug !== slug)) return [];
-  const r = repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
+  const r = machineHome(repos, now);
+  if (!r || (named && named.slug !== r.slug)) return [];
   const dm = (t) => dayAndTime(t).split(' ').slice(1, 3);
   const [d1, m1] = dm(a.trial.start), [d2, m2] = dm(a.trial.ends);
   const span = m1 === m2 ? `${d1} to ${d2} ${m2}` : `${d1} ${m1} to ${d2} ${m2}`;
@@ -2463,14 +2493,16 @@ function leaseTrialItems(repos, named, now) {
     note: `Clashes caught: ${counts}. ${kept ? 'If you turn them on, any kind goes back' : 'Any kind goes back'} to trial with one command: desk-env machine set lease-kinds=${back}`,
     actions, since: a.trial.ends } }];
 }
-// The trial's item as this list counts it: the repo it is listed under, `shown` 1 while it is listed
+// A machine item's row under its home slug: the repo's own row, else its first readable batch.
+const machineRow = (repos, slug) => repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
+// A machine item as this list counts it: the repo it is listed under, `shown` 1 while it is listed
 // and `putOff` 1 while it is put off, both 0 once dropped. -> { slug, shown, putOff }, or null with no item.
-export function leaseTrialCount(repos, now = Date.now()) {
-  const [s] = leaseTrialItems(repos, null, now);
+function machineCount(s) {
   if (!s) return null;
   const st = lookupItem(readRegister(s.dir), putOffKey(s.r, s.t, s.item)).status;
   return { slug: s.r.slug, shown: st === 'put_off' || st === 'dismissed' ? 0 : 1, putOff: st === 'put_off' ? 1 : 0 };
 }
+export const leaseTrialCount = (repos, now = Date.now()) => machineCount(leaseTrialItems(repos, null, now)[0]);
 // Records an answer to the trial's item: lease-kinds set in the machine profile, then the trial restarted.
 function leaseTrialAnswer(verb, now, say) {
   const a = leaseTrialAsk(now);
@@ -2537,7 +2569,7 @@ function proposalAnswer(i, verb, text, reads, now, say) {
   if (verb === 'promote' && !to) return say(false, 'promote needs the value to set, as promote "P1", since the proposal names none.');
   const pr = [].concat(repoConfigValues(i.r.slug, 'jira-priority') ?? []).map(String);
   const field = pr.find((v) => /^customfield_\d+$/.test(v.trim()))?.trim() ?? 'priority';
-  const top = [].concat(repoConfigValues(i.r.slug, 'jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase());
+  const top = userOnlyPriorities(i.r.slug);
   const done = [];
   const run = (what, args) => {
     try { reads.jira(i.r, args); done.push(what); return null; }
@@ -3458,6 +3490,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of proposalItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.
@@ -3739,7 +3772,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4279,6 +4312,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
+  if (i.kind === MACOS_WAIT) return say(true, 'noted: this item goes once the macOS lane passes a newer commit and the next release installs it; done records nothing.');
   if (i.kind === 'step' && verb === 'admit') return say(true, `nothing recorded. Run /desk-admit ${i.step} in ${rootOf(i.r)}; what waits on it stays held until it is Done.`);
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);
   if (i.kind === ARTIFACTS) return artifactsDone(i, say);

@@ -76,13 +76,9 @@ export function priorityOf(items) {
   const names = list.filter((v) => !/customfield_\d+/.test(v)).map((v) => v.replace(/\s*=\s*\d+$/, '')).filter(Boolean);
   return { field, names, order: names.length ? names.map((v) => v.toLowerCase()) : STANDARD };
 }
-// §4 Priorities only you set, in lower case.
-export function userOnlyPriorities() {
-  return new Set([].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()).filter((v) => v && !E.isNone(v)));
-}
 // The highest of `names`, from index `from` on, that is not in `reserved` (lower case), or null: the
 // priority a ticket desk files sits at.
-export const highestFilable = (names, reserved, from = 0) => names.slice(from).find((n) => !reserved.has(n.toLowerCase())) ?? null;
+export const highestFilable = (names, reserved, from = 0) => names.slice(from).find((n) => !reserved.includes(n.toLowerCase())) ?? null;
 const valueOf = (v) => String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
 // Where an issue's priority sits in `order`: an unset or unknown value ranks after every listed one.
 export function rankOf(issue, { field, order }) {
