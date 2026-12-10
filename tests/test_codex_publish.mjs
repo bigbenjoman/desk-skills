@@ -19,7 +19,6 @@ import {
   emptyQuestion,
   fixCommitMessage,
   gitConfigDigest,
-  keysWithheld,
   patchPaths,
   prBody,
   prePushFailure,
@@ -27,6 +26,7 @@ import {
   secretQuestion,
   secretsIn,
   setupFiles,
+  ticketShown,
   titleFrom,
 } from '../desk/bin/codex-publish.mjs';
 import { codexMark, cloudMark, decideTrackerSteps } from '../desk/bin/pass/tracker-steps.mjs';
@@ -95,7 +95,13 @@ mkdirSync(other);
   t('a denied path that holds a key is withheld on its own, and every other one still named', j(shown.map((d) => d.path)), j([...c.denied.map((d) => d.path), '[a path withheld: its name holds what looks like a key, see the worktree]', 'to-key']));
   t('... and so is a reason that holds one', [shown.at(-1).why, deniedQuestion('DS-9', shown).includes(key)].join(' | '), 'its reason is withheld too | false');
   writeFileSync(join(wt, '.env'), 'API_SECRET=hunter2-hunter2\n');
-  t('a criterion that holds a key or an env file\'s value is withheld, and the others kept', j(keysWithheld(wt, ['AC1: a', `AC2: ${key}`, 'AC3: hunter2-hunter2'], '(withheld)')), j(['AC1: a', '(withheld)', '(withheld)']));
+  const told = (rec) => ticketShown(wt, 'DS-9', rec);
+  t('the ticket\'s title and criteria go as they are with no key in them', j(told({ title: 'feat: DS-9 a', criteria: ['AC1: a', 'AC2: b'] })), j({ title: 'feat: DS-9 a', criteria: ['AC1: a', 'AC2: b'] }));
+  t('a title holding a key, or an env file\'s value, is replaced', [told({ title: `feat: DS-9 ${key}` }).title, told({ title: 'feat: DS-9 hunter2-hunter2' }).title].join(' | '), 'feat: DS-9 Codex build | feat: DS-9 Codex build');
+  t('a criterion holding one is withheld on its own', j(told({ title: 'x', criteria: ['AC1: a', `AC2: ${key}`] }).criteria), j(['AC1: a', '(a criterion withheld: it holds what looks like a key)']));
+  const pem = [`-----BEGIN ${'PRIVATE'} KEY-----`, ...Array.from({ length: 4 }, () => 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'), `-----END ${'PRIVATE'} KEY-----`];
+  t('a private key over several criteria lines withholds them all', j(told({ title: 'x', criteria: criteriaFrom(`h2. Acceptance criteria\n# AC1: a\n${pem.join('\n')}\n`) }).criteria), j(["(withheld: the ticket's criteria hold what looks like a key)"]));
+  t('a record with no criteria has none', j(told({ title: 'x' }).criteria), '[]');
   t('... and a path holding an env file\'s value', deniedShown(wt, [{ path: '.claude/hunter2-hunter2', why: 'x' }])[0].path.includes('hunter2'), false);
 }
 

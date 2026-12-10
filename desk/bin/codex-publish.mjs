@@ -220,9 +220,19 @@ export function secretsIn(wt, { envFiles = [], added = '', final = '' } = {}) {
 const keyKinds = (text, values) => [...keyPrefixesIn(text), ...(values.some((v) => text.includes(v)) ? ['a value from an env file'] : [])];
 
 // `texts`, each one that holds what looks like a key replaced by `as`.
-export function keysWithheld(wt, texts, as, { envFiles = [] } = {}) {
+function keysWithheld(wt, texts, as, { envFiles = [] } = {}) {
   const values = envValues(wt, envFiles);
   return texts.map((x) => (keyKinds(x, values).length ? as : x));
+}
+
+// What a patch record holds of its ticket's text, as the commit and the PR may show it: its title and its
+// criteria, each withheld where it holds what looks like a key. The criteria are read joined too: a key
+// over several lines (a private key) shows in none of them alone.
+export function ticketShown(wt, key, rec, opts) {
+  const [title] = keysWithheld(wt, [rec.title || `feat: ${key} Codex build`], `feat: ${key} Codex build`, opts);
+  const each = keysWithheld(wt, rec.criteria ?? [], '(a criterion withheld: it holds what looks like a key)', opts);
+  const [joined] = keysWithheld(wt, [each.join('\n')], null, opts);
+  return { title, criteria: joined === null ? ["(withheld: the ticket's criteria hold what looks like a key)"] : each };
 }
 
 // checkPatch's denied paths as a park or a report may show them: a path, or a reason (a link's target),

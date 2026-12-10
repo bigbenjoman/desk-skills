@@ -858,6 +858,8 @@ codex_park C-4 src/c.txt
 codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
 # C-15 puts a name like a key under a denied folder, beside a plain .env.
 codex_park C-15 src/c.txt .env; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1%.0s' $(seq 18))"
+# C-16's ticket summary holds what looks like a key.
+codex_park C-16 src/c.txt; jq '.codex_patch.title = "feat: C-16 use gh\("p_" + "A1" * 18)"' "$T/state-rc/parks/C-16.json" > "$T/rc-c16" && mv "$T/rc-c16" "$T/state-rc/parks/C-16.json"
 codex_park C-6 src/c.txt
 codex_park C-7 src/c.txt
 # C-8: a pass committed its patch and was cut off in its checks, which committed on top and left a file:
@@ -913,6 +915,8 @@ check "DS-1304 AC4 its commit and PR body name the subscription by number and pl
   'git -C "$T/wt/C-1" log -1 --format=%B | grep -qF "Coded by Codex subscription #4 (plan: pro)" && head -1 "$T/state-rc/pr-bodies/C-1.md" | grep -qF "C-1, coded by Codex subscription #4 (plan: pro)"'
 check "DS-1304 its PR body lists the ticket's criteria, one holding what looks like a key withheld" \
   'grep -qxF -- "- AC1: makes c" "$T/state-rc/pr-bodies/C-1.md" && grep -qxF -- "- (a criterion withheld: it holds what looks like a key)" "$T/state-rc/pr-bodies/C-1.md" && ! grep -qF A1A1A1 "$T/state-rc/pr-bodies/C-1.md"'
+check "DS-1304 a ticket summary holding what looks like a key reaches neither the commit nor the PR's title" \
+  '[ "$(git -C "$T/wt/C-16" log -1 --format=%s)" = "feat: C-16 Codex build" ] && grep -qE "^pr create .*--head fix/C-16 --title feat: C-16 Codex build --body-file " "$T/rc-gh.log" && ! grep -qF A1A1A1 "$T/rc-gh.log"'
 check "DS-1304 AC2 a patch writing .env commits and pushes nothing, and parks naming the path" \
   '[ "$(git -C "$T/wt/C-2" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-2 >/dev/null && [ "$(field C-2 state)" = "\"parked\"" ] && field C-2 park.question | grep -qF ".env (an env file, which a worker may not read or write)"'
 check "DS-1304 AC3 an empty patch pushes nothing and parks with the worker's final message" \
@@ -947,8 +951,8 @@ check "DS-1304 a draft opened at this commit by a pass killed before recording i
   '[ "$(field C-14 state)" = "\"done\"" ] && [ "$(field C-14 result.pr)" = 93 ] && [ "$(field C-14 tracker_by)" = "\"codex\"" ] && [ "$(field C-14 codex_built.n)" = 4 ] && ! grep -q "^pr create.*fix/C-14" "$T/rc-gh.log"'
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 3 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
+check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 4 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

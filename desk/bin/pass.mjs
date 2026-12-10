@@ -320,7 +320,6 @@ import {
   emptyQuestion,
   fixCommitMessage,
   gitConfigDigest,
-  keysWithheld,
   movedQuestion,
   patchPaths,
   prBody as codexPrBody,
@@ -328,6 +327,7 @@ import {
   prePushQuestion,
   secretQuestion,
   secretsIn,
+  ticketShown,
 } from './codex-publish.mjs';
 import { withCodexSessions } from './codex-worker.mjs';
 import {
@@ -4054,6 +4054,7 @@ function publishCodexPatch(t) {
   const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
   let envFiles = [];
   try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
+  const fromTicket = ticketShown(wt, t.key, rec, { envFiles });
   // The untracked files worktree setup put here before the attempt (codex-worker.mjs `setup`): an env file
   // among them, unchanged, is no part of the patch, nor a change to its worktree after the commit.
   const keep = Array.isArray(rec.setup) ? rec.setup.filter((k) => k && typeof k.path === 'string' && typeof k.sha256 === 'string') : [];
@@ -4086,7 +4087,7 @@ function publishCodexPatch(t) {
       }
     }
     // Hooks off: the patch could have changed one (a gitignored hooks folder is not in its paths).
-    const commit = add.ok ? shOut('git', ['-C', wt, ...NO_HOOKS, 'commit', '--no-verify', '-q', '-m', fixPr ? fixCommitMessage(t.key, fixPr, rec) : commitMessage(rec.title || `feat: ${t.key}`, rec)]) : add;
+    const commit = add.ok ? shOut('git', ['-C', wt, ...NO_HOOKS, 'commit', '--no-verify', '-q', '-m', fixPr ? fixCommitMessage(t.key, fixPr, rec) : commitMessage(fromTicket.title, rec)]) : add;
     if (!commit.ok) return left(`its commit was refused (${lastLine(commit.out)})`);
     committed = sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true });
   }
@@ -4174,8 +4175,8 @@ function publishCodexPatch(t) {
     return true;
   }
   const r = pushDraft(t, {
-    title: rec.title || null,
-    body: codexPrBody({ key: t.key, rec: { ...rec, criteria: keysWithheld(wt, rec.criteria ?? [], '(a criterion withheld: it holds what looks like a key)', { envFiles }) }, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean) }),
+    title: fromTicket.title,
+    body: codexPrBody({ key: t.key, rec: { ...rec, criteria: fromTicket.criteria }, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean) }),
     summary: (n) => `draft PR #${n} opened by the pass from its Codex worker's patch (${codedBy(rec)})`,
     fields: ['tracker_steps=due', 'tracker_by=codex', built],
     noHooks: true,
