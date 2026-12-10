@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { heldFile } from './build-memo.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
@@ -981,9 +982,10 @@ export const cloudWall = (cloud) => {
 // the same file (`pending`), under the same lock, since an archived batch is no longer listed: the
 // standing batch's pass and item take them. `stateDir` is any batch's state folder.
 const archivedPath = (stateDir) => join(repoStateOf(stateDir), 'cloud-archived.json');
-const readFile = (stateDir) => {
+// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+const readFile = (stateDir) => heldFile(['cloud archived', archivedPath(stateDir)], () => {
   try { const f = JSON.parse(readFileSync(archivedPath(stateDir), 'utf8')); return f && typeof f === 'object' ? f : {}; } catch { return {}; }
-};
+});
 
 // The session ids the person has said are archived, as a Set; none when the file is missing or unreadable.
 export const readArchived = (stateDir) => { const f = readFile(stateDir); return new Set(Array.isArray(f.sessions) ? f.sessions : []); };

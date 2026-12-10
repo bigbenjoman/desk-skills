@@ -62,9 +62,15 @@ desk-q --json home              # the same figures as JSON, for scripts
 desk-q --profile home           # how long a view takes to build, and its slowest functions
 ```
 
-desk-q opens on the screen it last showed in a terminal of that size, then fills in. The slow answers
-(git, the supervisor's state, the Claude session registry) are read in the background and the screen
-redraws as they arrive, so a key press never waits on them. To make that possible it keeps one file,
+desk-q opens on the screen it last showed, cut to fit if the terminal has changed size, then fills in.
+The slow answers (git, the supervisor's state, the Claude session registry) are read in the background
+and the screen redraws as they arrive, so a key press never waits on them. The files a screen reads
+are read once each time the queues are reread, so changing view, tab or row draws from what desk-q
+already holds, and a view you have seen draws at once. Started on one repo (`desk-q storefront`), it
+holds only that repo: the first time you leave it (esc to home, or Costs, Usage or What's new) the
+screen says `Reading the queues…` for a moment while it reads the rest. A change you make from the
+screen (a subscription's default, a setting switched on) is read back before the screen says it is
+saved. To make that possible it keeps one file,
 `~/.desk-autopilot/machine/desk-q-start.json`, holding that last screen and the commands each view
 asked. If a screen is slow, `desk-q --profile <view>` (`home`, a repo, `<repo> show <KEY>`, or
 `--json home`) builds the view and lists the functions it spent the most time in.
