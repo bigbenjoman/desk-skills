@@ -163,8 +163,8 @@ For each item, settle:
   posting** as read earlier in the run. Read only in a repo the GitHub collector read (its
   `read-own-work` `yes`, or `ask` and the user agreed). Never read a PR in any other repo: its
   state stays as its source gave it.
-  **Read each ticket again as you write its bullet, with every PR naming its key, and the latest
-  deploy before any deploy claim**: `references/current-state.md` says how.
+  **Read each ticket again as you write its bullet, with every PR naming its key, and give a
+  release claim the collector's first release**: `references/current-state.md` says how.
   **A setting, config row or other change that is not a PR is read from its source too**, before
   its line says when it was made, starts or takes effect: the config file (`desk-env get <id>`,
   and its git log for when it changed), the settings file, or the tracker. A session's narration of

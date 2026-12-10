@@ -95,7 +95,7 @@ t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status)
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
 t('AC16 it is a transition event with its reason code', [a1t[0].kind, a1t[0].reason_code, a1t[0].actor], ['transition', 'adopt_all_conditions', 'levers-auto']);
-t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, cost_incomplete: 2, fp_reset: 0 }]);
+t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, cost_incomplete: 2, fp_reset: 0 }]);
 const e = a1t[0];
 t('AC11 the line holds n per arm, both estimates with 90% intervals, each guardrail, the commit range, the fingerprint and the reason',
   [e.n.on != null && e.n.off != null, ['est', 'lo90', 'hi90'].every((k) => Number.isFinite(e.mechanism[k])), ['ratio', 'lo90', 'hi90'].every((k) => Number.isFinite(e.cost[k])),
@@ -106,8 +106,8 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
-t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
+t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
@@ -369,6 +369,10 @@ t('an arm with fewer merged tickets than the minimum holds, however many parked'
   t('AC7 a finder lever\'s review P0/P1 guardrail reads not applicable', [signal(fm, 'review-p0-p1')?.status, signal(fm, 'review-p0-p1')?.est], ['not_applicable', null]);
   t('AC7 its missed confirmed findings cross the binomial boundary', [signal(fm, 'shadow-misses')?.sprt.crossed, signal(fm, 'shadow-misses')?.status], [true, 'breached']);
   t('AC7 and the lever holds for harm', [decideOn(fm).decision, decideOn(fm).reason_code], ['hold', 'held_for_harm']);
+  // DS-1438 AC9: rereview-seats is judged on its shadow sample as a finder lever is, the misses counted for the Levers page.
+  const rr = guardrailEstimates(fRows((i) => (i % 2 ? 1 : 0)), { seed: 's', minN: 30, lever: REGISTRY['rereview-seats'] });
+  t('DS-1438 AC9 rereview-seats: the arm\'s misses cross the boundary, with their count, and review P0/P1 is set aside',
+    [signal(rr, 'shadow-misses')?.status, signal(rr, 'shadow-misses')?.missed, signal(rr, 'shadow-misses')?.confirmed, signal(rr, 'review-p0-p1')?.status], ['breached', 20, 80, 'not_applicable']);
   // AC8: fewer findings on the finder arm, and no shadow misses past the boundary: the arm scores no better for it.
   const fc = guardrailEstimates(fRows((i) => (i % 20 === 0 ? 1 : 0)), { seed: 's', minN: 30, lever: FINDER });
   t('AC8 fewer findings on a finder arm with few shadow misses: no estimate scores the arm on its findings, and the shadow sample has not crossed',
@@ -507,7 +511,7 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
-t('AC15 its line names what it did', /^levers evaluate: 48 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 52 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -562,6 +566,12 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   t('a parked ticket whose only round was lost, with no findings file, is a gap, not clean', got[2], null);
   t('a carried line does not clear a lost round', got[3], null);
   t('a parked ticket with no rounds and no notes counts none', got[4], 0);
+  // DS-1438 AC9: each round that ran seats in shadow adds what they confirmed and what of it the arm missed.
+  put('S-1', [line(H1, 1, 'self', { shadow_confirmed: 1, shadow_missed: 1 }), line(H2, 2, 'pr', { shadow_confirmed: 2, shadow_missed: 0 }), line(H2, 2, 'pr', { from: H1, carried: true, shadow_confirmed: 5, shadow_missed: 5 })], []);
+  put('S-2', [line(H1, 1)], []);
+  const sh = withOutcomes(['S-1', 'S-2'].map((key) => ({ key, batch: 'gaps', state: 'parked', merged_at: null })), [{ name: 'gaps', state: st }]).rows;
+  t('DS-1438 AC9 a ticket\'s shadow rounds sum, a carried line left out; one with none carries no shadow figures',
+    sh.map((r) => [r.shadow_confirmed, r.shadow_missed]), [[3, 1], [undefined, undefined]]);
 
   // DS-1451: the codex seat's figures, summed over the rounds that printed them; none printed is no figure.
   const seatOf = (o) => ({ codex: o });
@@ -1427,6 +1437,19 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1195 AC5 nor does one recorded before the counts were', changeLine({ ...reset[0], counted: undefined, lever_state: undefined }), null);
 }
 
+// DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
+{
+  const { excludedWhy: why, CLOUD_USAGE_MISSING } = await import('../desk/bin/levers-evaluate.mjs');
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 10, output: 2, cache_read: 30, cache_write: 4, model: 'm', why: null };
+  const cloud = { location: 'cloud', cost: 0, cost_complete: false, tokens: unread };
+  t('DS-1445 AC7 the reason is "cloud usage missing"', CLOUD_USAGE_MISSING, 'cloud usage missing');
+  t('DS-1445 AC7 a cloud ticket with no captured usage is left out, for any lever and for the ticket-wide reading', [why(cloud, 'worker-model', null), why(cloud, null, null)], [CLOUD_USAGE_MISSING, CLOUD_USAGE_MISSING]);
+  t('DS-1445 AC7 a cloud row with no token record at all reads the same', why({ location: 'cloud', cost_complete: false }, 'worker-model', null), CLOUD_USAGE_MISSING);
+  t('DS-1445 a pin mismatch still comes first', why({ ...cloud, pin_mismatch: true }, null, null), 'pin_mismatch');
+  t('DS-1445 a cloud ticket whose usage was captured is not "cloud usage missing"', why({ ...cloud, tokens: read }, null, null), 'cost_incomplete');
+  t('DS-1445 a local ticket is never "cloud usage missing"', [why({ location: 'local', cost: 1, cost_complete: true, tokens: unread }, null, null), why({ location: 'local', cost: 1, cost_complete: false, tokens: unread }, null, null)], [null, 'cost_incomplete']);
+}
 // DS-1437: the start-text lever is weighed on desk text bytes per start (the system prompt, first message,
 // --agents file and desk skill files read before the first edit), over the starts that recorded all four,
 // and its row reports each arm's bytes per start.

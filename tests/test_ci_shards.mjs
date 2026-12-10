@@ -4,11 +4,12 @@
 // related.sh, or ci_shard_run.sh) must take them from tests/plan_shards.mjs: a step of its own that writes the matrix, or a
 // matrix that is the output of the `needs` job whose step does. It must have timeout-minutes of 40 or less.
 import { readdirSync, readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { basename, join, dirname } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseWorkflow, jobSteps, mapping, unquote } from '../desk/bin/workflow-yaml.mjs';
-import { plan, readDurations } from './plan_shards.mjs';
-import { repoMap } from './scope_sections.mjs';
+import { MACOS_DURATIONS, describe } from './plan_shards.mjs';
+import { MACOS_SHARD_TIMEOUT_MIN } from '../desk/bin/maintenance.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -48,18 +49,26 @@ t('AC3 the workflows run suites in at least one job (the reader finds them)', fu
 for (const id of ['shard', 'bash32_shard']) t(`AC3 the reader checks tests.yml job ${id}`, checked.includes(`tests.yml ${id}`), true);
 
 // ---- DS-1412: the macOS lane's plan, its shard timeout and its compare_pass replay -------------------
-// The plan is at the committed durations, which are Linux timings: the check holds the plan inside
-// timeout-minutes, and the smoke replay (PASS_CMP_FULL '0') is what keeps the lane near that plan.
+// The plan is at the durations the macOS lane recorded (--macos): every planned shard keeps MAC_MARGIN
+// minutes of its timeout-minutes in hand, and the smoke replay (PASS_CMP_FULL '0') is what keeps the
+// lane near that plan.
+const MAC_MARGIN = 30;
 const mac = parseWorkflow(readFileSync(join(W, 'nightly-macos.yml'), 'utf8')).jobs;
 const macJob = (id) => mac.find((j) => j.id === id);
 const planCall = runs(macJob('plan')).join('\n').match(/plan_shards\.mjs([^\n]*)--github-output/)?.[1] ?? '';
 const flag = (k) => Number(planCall.match(new RegExp(`--${k} (\\d+)`))?.[1] ?? 1);
 const runStep = jobSteps(macJob('shard')).find((s) => /tests\/ci_shard\.sh/.test(text(s.run)));
 const atOnce = Number(text(runStep?.run).match(/tests\/ci_shard\.sh (\d+)/)?.[1]);
-const macPlan = plan(repoMap(R).suites.map((s) => s.file), readDurations(), flag('shards'), flag('jobs'));
-const macSlowest = Math.max(...macPlan.shards.map((x) => x.seconds));
+// The plan step's own command, run with --json in place of --github-output.
+const cli = spawnSync(process.execPath, [join(R, 'tests/plan_shards.mjs'), ...planCall.trim().split(/\s+/).filter(Boolean), '--json'], { encoding: 'utf8' });
+let macPlan = { shards: [] };
+try { macPlan = JSON.parse(cli.stdout); } catch { /* the from check below fails */ }
+const over = macPlan.shards.filter((x) => x.seconds > MAC_MARGIN * 60).map((x) => `shard ${x.shard}/${macPlan.shards.length} at ${(x.seconds / 60).toFixed(1)} min`);
 t('DS-1412 AC4 the macOS plan has as many lanes per shard as ci_shard.sh runs suites at once', [flag('jobs'), flag('jobs') === atOnce], [atOnce, true]);
-t(`DS-1412 AC4 its slowest planned shard at the committed durations (${(macSlowest / 60).toFixed(1)} min) fits the shard job's timeout-minutes (${timeout(macJob('shard'))})`, macSlowest <= timeout(macJob('shard')) * 60, true);
+t('DS-1429 AC1 the macOS lane plans from the durations it recorded', [macPlan.from, macPlan.shards.length], [`the committed tests/${basename(MACOS_DURATIONS)}`, flag('shards')]);
+t(`DS-1429 AC1 every macOS shard planned at those durations is within ${MAC_MARGIN} of its ${timeout(macJob('shard'))} minutes (${describe(macPlan).split('\n')[0]})`, over, []);
+t(`DS-1429 AC1 ${MAC_MARGIN} minutes is inside the shard job's timeout-minutes`, MAC_MARGIN < timeout(macJob('shard')), true);
+t('DS-1429 AC2 the release step reads a shard as timed out at the shard job\'s timeout-minutes', MACOS_SHARD_TIMEOUT_MIN, timeout(macJob('shard')));
 t('DS-1412 AC3 the macOS lane plans from the committed durations and runs only the smoke compare_pass replay they record',
   [/--durations/.test(planCall), unquote(mapping(runStep?.env?.block ?? []).PASS_CMP_FULL?.value ?? '')], [false, '0']);
 t('DS-1412 AC5 no Linux workflow opts out of the full compare_pass replay', ['tests.yml', 'base-tests.yml'].filter((f) => /PASS_CMP_FULL/.test(readFileSync(join(W, f), 'utf8'))), []);
