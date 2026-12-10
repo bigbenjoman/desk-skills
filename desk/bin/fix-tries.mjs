@@ -1014,8 +1014,8 @@ const settling = (head) => ({ call: 'wait', why: `its fix tries at ${String(head
 // preview platform failing (blocked, "retry later", a queue timing out), not for each PR's code. A line
 // that points at a file (an annotation with a path, or a `file:line`) is build output and never one, and
 // a workflow job with no error line to compare is not one either; a platform's own status (no Actions
-// run) with no description is compared by its empty line. PRs red on the check with another line go
-// their own way.
+// run) with no description is compared by its empty line. An aggregate job is compared by the job it
+// reports (outageSource). PRs red on the check with another line go their own way.
 export const OUTAGE_PRS = 2;
 // The hold reruns the check on one PR at a time: the merge driver's rerun gap after the hold begins,
 // doubling after each rerun that did not turn it green, up to the pass interval of a batch with nothing
@@ -1042,6 +1042,20 @@ export function outageText(c) {
 export const outageLine = (text) => normaliseLine(String(text).replace(/https?:\/\/\S+/g, '<url>')
   .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '<id>')).toLowerCase().replace(/\d+/g, '#');
 const isFailed = (c) => FAILED.has(String(c?.conclusion ?? '').toLowerCase());
+// The job a red check's platform line is read from: the check itself, or, where it is an aggregate job
+// that only reports another (a job of its own run that failed and had completed by the time it started,
+// as a job waiting on it with `needs` does), the first such job to complete. An aggregate's own log is
+// its summary script, the same on every PR, so comparing it would make any red upstream an outage.
+// checks: the PR's latest checks (latestPerCheck).
+export function outageSource(c, checks) {
+  const start = Date.parse(c?.startedAt ?? '');
+  if (c?.runId == null || Number.isNaN(start)) return c;
+  const done = (x) => Date.parse(x.completedAt ?? '');
+  const upstream = (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
+    && isFailed(x) && done(x) <= start);
+  upstream.sort((a, b) => done(a) - done(b) || a.name.localeCompare(b.name));
+  return upstream[0] ?? c;
+}
 // Each open PR's red checks that read as their platform's: [{ name, line, text, key, branch, pr, head, run, running }],
 // `running` where another job of its run has not completed, so no rerun is made of it yet.
 // desk-gate.yml's verdict job.
@@ -1064,9 +1078,10 @@ function platformReds(prs, lists) {
       seen.add(name);
       // The failing check the gate counted, by its run: never a same-named one in an advisory workflow,
       // and a required check is kept whatever workflow reports it.
-      const c = latestPerCheck(checks).find((x) => x.name === name && isFailed(x) && (f.runId == null || String(x.runId) === String(f.runId)));
+      const latest = latestPerCheck(checks);
+      const c = latest.find((x) => x.name === name && isFailed(x) && (f.runId == null || String(x.runId) === String(f.runId)));
       if (!c) continue;
-      const text = outageText(c);
+      const text = outageText(outageSource(c, latest));
       if (text == null) continue;
       const running = c.runId != null && checks.some((x) => String(x.runId) === String(c.runId) && x.status !== 'completed');
       out.push({ name, line: outageLine(text), text, key: t?.key ?? null, branch: t?.branch ?? null, pr: s.pr, head: s.head ?? null, run: c.runId ?? null, running });
