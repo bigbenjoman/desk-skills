@@ -396,7 +396,10 @@ only there. It runs on the Codex login whose weekly reading the quota guard take
 and spends none of the USD budget. Its tokens come from its own session log, kept as
 `codex-session.jsonl`. Every tool call the sandbox refused is listed under `refusals` in its
 `result.json`, and the run is still scored on its hidden tests. The report gives the Claude and Codex
-allowances separate rows.
+allowances separate rows. A caller's Codex arm with `system` text gets it at the head of its prompt,
+kept as `system.md` as a Claude arm's is. A stored result for any arm with `system` text whose folder
+has no `system.md` ran without it: the bench marks it void and runs it again, and the report counts a
+void run as not run.
 
 `--fable` adds a fifth side, `fable`, on Claude Fable. Before you use it, confirm usage credits are
 switched off in the settings of every Claude account desk signs in with. A headless request that
