@@ -24,9 +24,24 @@ import { baseArg, fileAtRef } from './prose_baseline_guard.mjs';
 // The files a new promise is looked for in.
 export const inScope = (path) => /^docs\/guide\/[^/]+\.md$/.test(path) || /^skills\/[^/]+\/SKILL\.md$/.test(path);
 
-// What says a flow happens on its own: a schedule, a tick or pass doing something, an install or
-// session start doing it, a later pass retrying. A sentence that matches is a promise to be registered.
+// Who runs a flow on their own, and what they do: an actor followed, in the same clause, by one of
+// these verbs ("the merge driver reruns completed red runs", "a pass that finds … rebuilds it").
+const ACTOR = '(merge driver|driver|pass|`?pass\\.mjs`?|tick|supervisor|auto-release|release watch|watchdog|`?record`? job|trip|[\\w-]+\\.yml`?)';
+const DOES = '(runs|reruns|merges|moves|undrafts|uploads|pushes|archives|records|rewrites|reloads|restarts|opens|comments|pins|installs|skips|disarms|resolves|requeues|resumes|rebuilds|compares|files|fills|audits|stands behind|retries|releases|spawns|starts|stops|syncs|drops|builds|sends|sets|holds|keeps)';
+
+// What says a flow happens on its own: a schedule, an actor above doing something, a later pass
+// retrying, something done to a ticket or batch on its own. A sentence that matches is a promise to be
+// registered. Every registered promise's sentence matches (tests/test_promises_guard.mjs).
 export const PROMISE = new RegExp([
+  `\\b(the|a|an|each|every|its) ${ACTOR}('s)?\\b[^.;|]{0,80}?\\b${DOES}\\b`,
+  `(^|[\\s(/\`])${ACTOR} ${DOES}\\b`,
+  '\\b(is|are) (archived|checked|moved|resumed|requeued|rebuilt|undrafted|retried|released|restarted|reloaded)\\b',
+  '\\b(reloads|restarts|reruns|undrafts|requeues|rebuilds) (each|every|it|them|the|a)\\b',
+  '\\bkeeps [^.;|]{0,40}\\brunning\\b',
+  '\\b\\w+ing\\b[^.;|]{0,40}\\bevery (pass|tick)\\b',
+  '\\brun once (at|per)\\b',
+  '\\bonce (a|each) [^.;|]{0,40}\\b(has passed|passes)\\b',
+  '\\b(stays open|waits until|before it spawns|graduates?)\\b',
   '\\bevery \\d+ (seconds?|minutes?|hours?|days?)\\b',
   '\\bevery (minute|hour|day|week|night|tick)\\b',
   '\\b(each|every|a|the) (supervisor )?(tick|pass)( \\w+)? (runs|checks|compares|keeps|merges|pushes|uploads|undrafts|archives|stops|starts|restarts|records|requeues|sends|files|fills|audits|rebuilds|reruns|moves|releases|retries|drops|opens|appends|builds|resumes)\\b',

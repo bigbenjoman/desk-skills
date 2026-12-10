@@ -27,7 +27,13 @@ t('the files in scope are the guide\'s pages and each skill\'s SKILL.md',
   ['docs/guide/autopilot.md', 'skills/desk-pr/SKILL.md', 'skills/desk-pr/references/opening.md', 'docs/guide/x/y.md', 'README.md'].map(inScope), [true, true, false, false, false]);
 t('what reads as a promise', ['Its agent runs a pass every 3 minutes.', 'Each pass uploads the images.', 'The next pass retries it.',
   'Once a day the supervisor runs it.', 'It runs at most once a day.', 'It opens weekly.', 'The weekly maintenance window drains.', 'It uploads automatically.', 'At session start it checks.'].map((s) => PROMISE.test(s)), Array(9).fill(true));
-t('what does not', ['The pass reads the queue.', 'Run every pass as `pass.mjs --json`.', 'Use whenever the user asks for a daily update.', 'Its share of the weekly window.', 'The tick is what runs.'].map((s) => PROMISE.test(s)), Array(5).fill(false));
+t('the registry\'s own wordings read as promises', ['The merge driver reruns completed red runs.', 'A pass that finds the ledger behind rebuilds it from the log.',
+  'The merge driver merges on green, pinned to the head.', 'Its `record` job opens one issue labelled ci-slow.', 'The release watch stands behind each release the auto-release installs.',
+  'When the last child merges, the epic\'s own criteria are checked.', 'It keeps the batch\'s merge driver running.', 'A blocked ticket waits until its blocker\'s PR merges.'].map((s) => PROMISE.test(s)), Array(8).fill(true));
+// Every promise the registry holds is worded so the guard would have caught it added without its row.
+const sentenceOf = (f) => { const ss = sentences(readFileSync(join(R, f.source.split(':')[0]), 'utf8')); const q = f.quote.replace(/\s+/g, ' '); return ss.find((x) => x.includes(q)) ?? ss.find((x) => x.length > 20 && q.includes(x)); };
+t('DS-1466 AC1 every registered promise\'s sentence reads as a promise', FLOWS.filter((f) => !PROMISE.test(sentenceOf(f) ?? '')).map((f) => f.id), []);
+t('what does not', ['The pass reads the queue.', 'Run every pass as `pass.mjs --json`.', 'Use whenever the user asks for a daily update.', 'Its share of the weekly window.', 'A worker reads the briefing and prints its plan.'].map((s) => PROMISE.test(s)), Array(5).fill(false));
 
 // ---- AC1: a promise added to docs/guide or a SKILL.md needs its row ---------------------------------
 const BASE = { 'docs/guide/a.md': 'Intro.\n\nThe supervisor runs a pass every 3 minutes.\n', 'skills/s/SKILL.md': '| row | the pass reads it |\n' };

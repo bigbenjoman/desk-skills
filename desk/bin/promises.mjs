@@ -87,7 +87,7 @@ export const FLOWS = Object.freeze([
     window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
   { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/SKILL.md:165', quote: 'the check-in digest, once a §3b "Check-in times" slot has passed',
     window: '1d', evidence: { kind: 'file', path: '<autopilot>/digest/*.md' } },
-  { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md:136', quote: 'Until the lane passes one, the installed version stays where it is',
+  { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md:136', quote: 'which means all of its shards succeeded on that commit',
     window: '1h', evidence: { kind: 'file', path: '<autopilot>/maintenance/release.json' }, when: SUPERVISED },
   { id: 'auto-release', what: 'the auto-release installs each commit the macOS lane has passed', source: 'docs/guide/development.md:135', quote: 'The auto-release installs only a commit the macOS lane has passed',
     window: '2d', evidence: { kind: 'file', path: '<desk>/installed.json' }, ticket: 'DS-1429' },
