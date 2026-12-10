@@ -209,12 +209,12 @@ const { PassThrough } = await import('node:stream');
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
-function open(columns = 140) {
+function open(columns = 140, opts = {}) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const ui = Q.interactive({ input, output, exit() {}, refreshMs: 600000, probeMs: 600000, probeWith: async () => ({ ran: true }), loginsWith: (a, done) => done({ code: 0, out: '{"logins":[]}', err: '' }) });
+  const ui = Q.interactive({ input, output, exit() {}, refreshMs: 600000, probeMs: 600000, probeWith: async () => ({ ran: true }), loginsWith: (a, done) => done({ code: 0, out: '{"logins":[]}', err: '' }), ...opts });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   const press = async (k) => { input.write(k); await sleep(20); };
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
@@ -277,6 +277,26 @@ t('DS-1498 AC2: the machine profile is left alone', deskEnv('machine', 'get', 's
 await S.press('e');
 t('DS-1502 AC3 e on a repo\'s row types <repo> set <setting> after :', S.frame().some((l) => l.startsWith(':solo set slot-candidates ')), true);
 S.done();
+// DS-1526: with reads held, as bin/desk-q opens the screen, the switch's own frame shows what it wrote.
+// desk-env machine set runs as a child process, so its write reaches no file this process holds: the
+// frame that says the setting is on must already read it on.
+{
+  writeFileSync(SEEN, JSON.stringify({ opened: null, seen: {} }));
+  // DS-1502 AC3's e checks above leave person-use on: start this block from off, written to the profile.
+  t('DS-1526 person-use starts off', [deskEnv('machine', 'set', 'person-use=off').code, deskEnv('machine', 'get', 'person-use').out], [0, 'off']);
+  const H = open(140, { holdsReads: true });
+  await sleep(20);
+  await H.press('7');
+  for (let i = 0; i < 20 && !H.frame().find((l) => l.startsWith('›'))?.slice(2).startsWith('person-use '); i++) await H.press(DOWN);
+  t('DS-1526 with reads held, person-use reads off', H.frame().find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (machine profile)'), true);
+  await H.press('o');
+  f = await H.until((x) => x.some((l) => l.startsWith('✓ person-use is on here.') || l.startsWith('Not turned')));
+  t('DS-1526 with reads held, the frame that says it is on shows its row on', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on (machine profile)'), true);
+  await H.press('o');
+  f = await H.until((x) => x.some((l) => l.startsWith('✓ person-use is off here.') || l.startsWith('Not turned')));
+  t('DS-1526 and the frame that says it is off shows its row off', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (machine profile)'), true);
+  H.done();
+}
 repoConfig();
 // Opening the view knew every setting there is, so the next look lists none of them.
 t('opening it records every setting there is as known', W.readSeen(SEEN).known, BEHAVIOURS.map((b) => b.name));
