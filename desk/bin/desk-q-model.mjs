@@ -395,6 +395,10 @@ import {
   turnOn,
 } from './run-by.mjs';
 import {
+  holdOf as shadowHoldOf,
+  shadowItems,
+} from './shadow-review.mjs';
+import {
   TARGETS,
   shipTimes,
 } from './ship-times.mjs';
@@ -404,7 +408,6 @@ import {
   resortable,
   unstarted,
 } from './spawn-order.mjs';
-import { holdOf as shadowHoldOf, shadowItems } from './shadow-review.mjs';
 import * as ST from './stuck-time.mjs';
 import {
   holderText,
