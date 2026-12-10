@@ -6,8 +6,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
-import { askCovered, dropComment, dropCovered, droppedWhy, DROP_LABEL } from '../desk/bin/covered.mjs';
-import { coveredAnswers, coveredDrops, readmitCovered, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
+import { askCovered, dropComment, dropCovered, droppedWhy, DROP_LABEL, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/covered.mjs';
+import { coveredAnswers, coveredDrops, readmitCovered } from '../desk/bin/intake.mjs';
 import { leftOut } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
 

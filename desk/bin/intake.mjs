@@ -89,7 +89,7 @@ import * as E from './desk-env.mjs';
 import { isEpic, blockersFact, openLanded } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
-import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, READMIT_FILE, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
+import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -1763,7 +1763,6 @@ function wakeSupervisor() {
 // is acted on once, recorded in the repo's <state>/covered-readmit.json by its ask id; an admit a usage
 // limit or a busy intake stopped is tried again at a later tick. Answers older than READMIT_WINDOW_MS are
 // left to the person.
-export { READMIT_FILE, READMIT_WINDOW_MS };
 const pendingAnswers = (state, now, choices) => {
   const done = readmitDone(state);
   return answeredAsks(E.repoStateOf(state)).flatMap((a) => {
