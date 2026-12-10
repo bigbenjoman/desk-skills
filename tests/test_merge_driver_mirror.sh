@@ -224,5 +224,29 @@ check "DS-1248 AC3: the carried-holds epic PR is held for the person, its green 
   '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #308 HELD: its children carried §4 Merge holds into feat/E" && [ "$(jq -r .promotion.hold_green.head "$DESK_QUEUE")" = "$SHA308" ]'
 check "DS-1248 AC3: over two loops, unchanged, it is gated once and its verdict reused on the second" \
   '[ "$(gated "$SHA308")" = 1 ] && echo "$out" | grep -q "#308 verdict reused at e30888888"'
+q set-batch promotion.owner=null; m=$(mark); mirror_sync; MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1248 AC1: the look at its owner reads the mirror too, so the unchanged epic PR sends no GitHub read" \
+  '[ "$(jq -r .promotion.owner.head "$DESK_QUEUE")" = "$SHA308" ] && [ -z "$(after "$m" | grep -E "(^| )308( |$)|$SHA308")" ]'
+
+# ---- a feature's promotion PR, green in the mirror's copy, leaves draft only after one live read shows it so ----
+SHA309=e309999999999999999999999999999999999999
+{ cat "$T/config-prod-no.md"; printf '\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Promotion owner | `on` |\n'; } > "$T/config-po.md"
+: > "$T/merges.log"; : > "$T/gh.log"; rm -rf "$SD" "$T/mirror"; q init mr-feature
+q set-batch base=feat/E feature=true 'promotion={"pr":309}' "gate={\"state\":\"passed\",\"sha\":\"$SHA309\"}"
+q add T-32 Story A; q set T-32 branch=fix/T-32 state=done result.pr=311 merged_at=2026-11-06T10:00:00Z
+vp 309 "$SHA309" "$CLEAN"
+jq -n --arg s "$SHA309" --arg pl "$T/vp-309.json" \
+  '{ "309": { head: "feat/E", base: "main", sha: $s, state: "open", draft: true, title: "Feature: promote feat/E to main", payload: $pl, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
+OWNER_FIELDS=state,isDraft,headRefOid,baseRefName,statusCheckRollup,autoMergeRequest
+drafted(){ jq -r '."309".draft' "$T/prs.json"; }
+RV_TICKETS="T-32"; RV_CONFIG="$T/config-po.md"; mirror_sync
+jq '."309".checks = [["test", "FAILURE"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1248: a check failed on GitHub since the mirror's copy: the promotion PR stays in draft" \
+  '[ "$(drafted)" = true ] && echo "$out" | grep -q "#309 promotion PR: GitHub'\''s live read does not show it open and green at e30999999"'
+jq '."309".checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+m=$(mark); mirror_sync; MERGE_DRIVER_PROMOTION_SECS=0 rvloop
+check "DS-1248: green on GitHub too, it leaves draft after one live read" \
+  '[ "$(drafted)" = false ] && [ "$(after "$m" | grep -c "^pr view 309 .*--json $OWNER_FIELDS$")" = 1 ]'
 
 finish mirror
