@@ -199,7 +199,10 @@ export const ENTRIES = Object.freeze({
     mechanism: metric('dollars per start', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
     code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder')],
-    preconditions: [Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` })],
+    preconditions: [
+      Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` }),
+      Object.freeze({ id: 'worker-location', want: 'local', status: 'review runs in the cloud', why: 'a cloud session\'s review never gets the pin, and runs its finders on §3b Worker models\' finder=' }),
+    ],
   },
   // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
   // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
@@ -520,6 +523,33 @@ export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsize
 export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
 // The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
 export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
+
+// The arms a levers row names for each valued lever's trial (`trial:<lever>=<arm>[,<arm>]`, desk-env
+// leverStates `arms`), checked: the trial draws the lever's baseline and those arms alone. A row naming
+// a value the lever does not have, or arms of a lever with none, is refused, and that lever reads as
+// off (`states`, its `trial` dropped). One naming every value but the baseline draws as if it named none.
+//   -> { states, trial, arms: { <lever>: [arm but the baseline] }, refused: { <lever>: message } }
+export function trialArms({ states = {}, trial = [], arms = {} } = {}, registry = REGISTRY) {
+  const out = { arms: {}, refused: {} };
+  for (const [name, named] of Object.entries(arms ?? {})) {
+    const l = registry[name];
+    if (!l) continue;
+    const row = `trial:${name}=${named.join(',')}`;
+    if (!isValued(l)) { out.refused[name] = `${row} names arms, but ${name} has none, only on and off; ${name} reads as off`; continue; }
+    const others = l.values.filter((v) => v !== l.baseline);
+    const bad = named.filter((v) => !l.values.includes(v));
+    const drawn = others.filter((v) => named.includes(v));
+    if (bad.length || !drawn.length) {
+      out.refused[name] = `${row} names ${bad.length ? `${bad.join(', ')}, not ${bad.length === 1 ? 'one' : 'any'} of ${name}'s values` : `no value of ${name}'s but its baseline`} (${others.join(', ')}, beside its baseline ${l.baseline}); ${name} reads as off`;
+      continue;
+    }
+    if (drawn.length < others.length) out.arms[name] = drawn;
+  }
+  const off = Object.keys(out.refused);
+  return { states: Object.fromEntries(Object.entries(states ?? {}).map(([n, s]) => [n, off.includes(n) ? 'off' : s])), trial: (trial ?? []).filter((n) => !off.includes(n)), ...out };
+}
+// The values a valued lever's trial draws: its values, or with arms named (trialArms) its baseline and those.
+export const trialValues = (l, arms) => (arms?.length ? l.values.filter((v) => v === l.baseline || arms.includes(v)) : l.values);
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each
