@@ -28,7 +28,9 @@ t('the wait is 2 hours', RED_PR_WAIT_MS, 2 * 3_600_000);
   );
   t('DS-1496 AC3 each ticket waiting 2 hours or more on a PR in conflict or failing checks, longest first',
     redPrWaits(r, NOW).map((w) => `${w.key} #${w.pr} ${w.red} ${w.ms / 3_600_000}h`),
-    ['UNREAD #12 in conflict 4h', 'DIRTY #10 in conflict 3h', 'CHECKS #11 failing checks 2.5h', 'CONFLICTING #17 in conflict 2h']);
+    ['STARTED #18 in conflict 6h', 'UNREAD #12 in conflict 4h', 'DIRTY #10 in conflict 3h', 'CHECKS #11 failing checks 2.5h', 'CONFLICTING #17 in conflict 2h']);
+  t('DS-1496 AC3 a try whose worker stopped and that waits for one again is named as waiting to carry on, the rest to start',
+    redPrWaits(r, NOW).map((w) => `${w.key} ${w.waits}`), ['STARTED to carry on', 'UNREAD to start', 'DIRTY to start', 'CHECKS to start', 'CONFLICTING to start']);
 }
 t('DS-1496 AC3 a repo with no rows names none', redPrWaits({}, NOW), []);
 

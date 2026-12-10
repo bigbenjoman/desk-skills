@@ -107,7 +107,8 @@ ticket, a fronted start held for a slot, then a resume or handoff still go ahead
 killed fix try waiting to resume is checked against its PR before a fix try not yet started takes the
 slot. The re-sort lays them first too, and desk-q marks them
 `unblocks desk` or `finishes its PR`. A ticket whose PR has been in conflict or failing checks for 2
-hours while its fix try waits to start is named on desk-q's home tab with that wait.
+hours while its fix try waits to start, or to carry on after its worker stopped, is named on desk-q's
+home tab with that wait.
 
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
