@@ -208,7 +208,10 @@ import {
   currentRelease,
   readInstalled,
 } from './installed.mjs';
-import { pageState, serveLevers } from './levers-refresh.mjs';
+import {
+  pageState,
+  serveLevers,
+} from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
