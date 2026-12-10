@@ -38,6 +38,7 @@ import {
   prStatusOf,
   promotionWords,
   readJsonOrRefuse,
+  routedOpen,
   sessionClaim,
   slotHeldBy,
   spinePark,
@@ -318,6 +319,10 @@ import {
   homePinnedLinesOn,
 } from './machine.mjs';
 import {
+  macosWait,
+  macosWaitText,
+} from './maintenance.mjs';
+import {
   latest as latestMerge,
   readLog as readMergeLog,
   shortSha,
@@ -329,6 +334,7 @@ import {
   followCheckText,
   itemKey,
   leaseTrialCount,
+  macosWaitCount,
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
@@ -369,6 +375,7 @@ import {
 import {
   FINISHED,
   blockersOf,
+  repairWaitLine,
 } from './queue-states.mjs';
 import {
   attachArchive,
@@ -552,7 +559,7 @@ function stateOf(q, t, ctx, seen) {
   const ph = parkHold(q, t, ctx, seen);
   if (ph) return ph.k;
   if (worktreeBusy(t)) return 'needs';
-  if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t, ctx)) return 'waiting';
+  if (answeredPark(t, ctx) || readPark(t, ctx) || clearsPark(t, ctx) || routedOpen(t)) return 'waiting';
   // A park a live session claimed is that session's, in any lane; plan-first work that has not waited
   // unclaimed past its wait yet needs nobody either.
   // A park a batch session claimed (needs-you.mjs claim) is being handled by it.
@@ -600,6 +607,8 @@ const clearsText = (t) => (restating(t.park.clears_when)
   ? `waiting on the decider to restate its clears-when "${t.park.clears_when.text}": it reaches you if the decider records none, or after an hour with no restate`
   : `waiting on ${describeCond(t.park.clears_when)}: a pass requeues it then`);
 const answeredText = (q) => `answered: waiting for ${q?.batch ? `session ${q.batch}` : 'the batch session'} to requeue it`;
+// A park routed to another person (pass/route-steps.mjs): who it waits on, and since when.
+export const routedText = (h) => `waiting on ${h.to}${h.role ? ` (${String(h.role).replace(/-/g, ' ')})` : ''} since ${String(h.at ?? '?').slice(0, 16).replace('T', ' ')}Z, routed to them in Jira`;
 // A triaged ticket the last pass would not spawn because its worktree is in use (pass.mjs busyWorktree,
 // recorded as `worktree_busy`): uncommitted changes, unpushed commits or another process working in it.
 // No pass clears that, so it needs the person until a pass finds the worktree clean and drops the record.
@@ -890,6 +899,9 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
   // check once, naming every PR it holds, so the PR itself is not a second item.
   if (gateHeldAt(t)) return merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]);
+  // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
+  // waits on them, not on the person, and needs-you lists it for information only.
+  if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);
@@ -1674,16 +1686,21 @@ export function shownRepos(repos, all) {
   return [...live, ...quiet];
 }
 
-// One repo's batches as one: named with the repo, its counts their sums, its last pass the latest,
-// its workers their total within the repo's cap. Each row keeps its batch as `b`, which acts on it.
-// A repo whose only batch is its standing one is that batch. A batch whose queue cannot be read is
-// left out of the sums and kept in `unreadable`; the row is unreadable only when every batch is.
+// One repo's batches as one: named with the repo, its counts their sums, its last pass the latest of
+// a batch with work left (of any batch when none has), so a finished batch's idle or stopped loop
+// never hides one still working, its workers their total within the repo's cap. Each row keeps its
+// batch as `b`, which acts on it. A repo whose only batch is its standing one is that batch. A batch
+// whose queue cannot be read is left out of the sums and kept in `unreadable`; the row is unreadable
+// only when every batch is.
 export function repoRow(bs) {
   if (bs.length === 1 && !bs[0].batch) return bs[0];
-  const ok = bs.filter((b) => !b.error);
-  const lead = (ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
+  const ok = bs.filter((b) => !b.error), working = ok.filter(unfinished);
+  const lead = (working.length ? working : ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
   const tag = (b, xs) => xs.map((x) => ({ ...x, b }));
-  return { ...lead, name: lead.repo, word: lead.repo, id: lead.slug, batch: null, batches: ok,
+  // Idle only with every batch finished, since the latest of them.
+  const sinces = ok.map((b) => b.stall?.idle?.since).filter((s) => s != null);
+  const stall = lead.stall?.idle ? { ...lead.stall, idle: { since: sinces.length ? Math.max(...sinces) : null } } : lead.stall;
+  return { ...lead, name: lead.repo, stall, word: lead.repo, id: lead.slug, batch: null, batches: ok,
     unreadable: ok.length ? bs.filter((b) => b.error) : [], error: ok.length ? null : lead.error,
     rows: ok.flatMap((b) => tag(b, b.rows)), prs: ok.flatMap((b) => tag(b, b.prs)), done: ok.reduce((a, b) => a + b.done, 0),
     triaging: [...new Set(ok.flatMap((b) => b.triaging ?? []))].sort(),
@@ -3026,6 +3043,9 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
         : pct >= 0 ? [`▼ Levers ${pct.toFixed(1)}% cheaper per ticket`, STATE_SGR.running] : [`▲ Levers ${(-pct).toFixed(1)}% dearer per ticket`, WARN];
       segs = [head, BAR, ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing), ...needs];
     }
+    // The week's cloud sessions whose usage was never collected (levers-view.mjs cloudCapture).
+    const cc = p.view.panels?.data_quality?.cloud_capture;
+    if (cc?.sessions) segs.push([' · ', GREY], ...fig('cloud usage missing ', `${Math.round(100 * cc.missing / cc.sessions)}%`), [` of ${cc.sessions} this week`, GREY]);
     segs.push(...link('Open Levers'));
   }
   // Only "Open Levers" and "Open the last good page" promise no build.
@@ -4183,6 +4203,14 @@ export function staleReleaseLines(installed, { width = null, plain = false } = {
   const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
+// The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
+// (maintenance.mjs macosWait): how long, the reason and the shard. -> note lines, none while it has not
+// or release.json cannot be read
+export function macosWaitLines({ width = null, now = Date.now(), wait } = {}) {
+  let w = wait;
+  if (w === undefined) { try { w = macosWait({ at: now }); } catch { w = null; } }
+  return w ? noteLines([warnNote(STALE_TAG, `${macosWaitText(w, now)}. `, 'needs-you has it')], STALE_TAG.length, width) : [];
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4216,6 +4244,13 @@ export function baseFailingText(f, when = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
     `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
 }
+// A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
+// nothing into the base until it lands (queue-states.mjs repairWaitLine).
+export function repairWaitNotes(r, now = Date.now()) {
+  const line = repairWaitLine(r.q?.base_red, now);
+  return line ? [{ tag: `▲ ${r.repo}`, sgr: FAIL, text: [[`${r.batch != null ? `${batchName(r)}: ` : ''}${line}`, null]] }] : [];
+}
+
 function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
@@ -4381,17 +4416,16 @@ function handOverNote(r) {
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
-// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, which is the
-// machine's and counted once, in the row /desk-needs-you lists it under, live or put off as it lists
-// it. Each row is counted once per call of this, so the header, the table, the key line and the JSON
-// drawn from one call agree. -> (r) -> needsCount's figures
+// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question and the wait on
+// macOS, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
+// line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 function homeNeeds(repos, now) {
-  const trial = leaseTrialCount(repos, now);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {
-      const c = needsCount(r);
-      seen.set(r.slug, r.slug === trial?.slug ? { ...c, shown: c.shown + trial.shown, putOff: c.putOff + trial.putOff } : c);
+      seen.set(r.slug, machine.filter((m) => m.slug === r.slug).reduce((c, m) => ({ ...c, shown: c.shown + m.shown, putOff: c.putOff + m.putOff }), needsCount(r)));
     }
     return seen.get(r.slug);
   };
@@ -4520,7 +4554,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const out = claude?.limit ? claude : null;
   const leases = leaseNotes(repos, now);
   const notes = [...(out ? [defaultOutNote(out, now)] : []), ...leases.warn, ...list.flatMap((r) => (r.unreadable ?? []).map((b) => warnNote(`▲ ${r.name}`, unreadableText(b)))),
-    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
+    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => repairWaitNotes(r, now)), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));
@@ -5071,6 +5105,7 @@ function needSegs(r, x, now = Date.now()) {
   const rw = t.state === 'parked' ? reviewWaitOf(t.park) : null;
   if (rw) return reviewWaitSegs(rw, t.fix?.pr ?? t.result?.pr ?? null);
   if (clearsPark(t, r.ctx)) return [[clearsText(t), null]];
+  if (routedOpen(t)) return [[routedText(routedOpen(t)), null]];
   if (k === 'waiting' && slotWait(t)) return [[slotWaitText(t), null]];
   if (k === 'waiting' && r.ctx?.priorityFor?.(t)) return [[priorityWaitWords(r.ctx.priorityFor(t)), null]];
   if (k === 'ready') return [[readyWhy(r, t), null]];
@@ -5569,6 +5604,7 @@ function moveOf(r, row, k, t, h, now) {
     return { text: `Moves without you: a pass runs ${what} on this computer, then requeues it with what it printed.` };
   }
   if (clearsPark(t, r.ctx)) return { text: `Moves without you: ${capital(clearsText(t))}.` };
+  if (routedOpen(t)) return { text: `Not yours: ${capital(routedText(routedOpen(t)))}, with the ask "${q}". Once they answer on the ticket, a pass records the answer, assigns it back to you and resumes it.` };
   if (slotWait(t)) return { text: `Moves without you: ${slotWaitText(t)}. Its Stage ${t.handoff_stage ?? '?'} session starts once ${slotHeldBy(t) ? 'one frees' : 'that ticket stops running'}.` };
   if (higher) return { text: `Moves without you: ${priorityWaitWords(higher)} (config §3b "Queue order: priority"). A pass starts it once ${higher} has started or left the queue.` };
   if (planFirstClaim(t)) {

@@ -44,7 +44,8 @@ BIN="$DESK_RUN_BIN"   # this script's own release, so a worker is prepared by on
 CONTRACT="$DESK_SKILLS_DIR/desk-autopilot/references/autopilot-worker-contract.md"
 # The core rides in every turn's system prompt; each stage section is a file beside it that the
 # worker Reads when it reaches that stage (the core's stage table names them). A task worker has no
-# stages to reach, so it gets the task section and every stage section up front.
+# stages to reach, so it gets the task section and every stage section up front (on the start-text
+# lever's diet arm, the Stage 4 section alone, and reads the rest when it needs them).
 CONTRACT_DIR="$(dirname "$CONTRACT")"
 LOG="$STATE/logs/$TICKET.log"
 # Per repo: $DESK_STATE is this repo's batch state, so two repos with the same ticket key never
@@ -61,6 +62,10 @@ PREFLIGHT_RECORD="$STATE/workers/$TICKET.preflight.json"
 [ -f "$CONTRACT" ] || { echo "FAIL: worker contract missing at $CONTRACT" >&2; exit 1; }
 mkdir -p "$STATE/workers" "$STATE/logs" "$STATE/parks" "$STATE/answers" "$STATE/briefings" "$STATE/images" "$STATE/handoffs" "$STATE/resume"
 
+# A lever held for harm since the ticket was pinned rolls it back to the lever's baseline before this
+# start reads the pin, recorded on the pin (levers-auto.mjs rollback). One that cannot be read is said,
+# and the start goes ahead on the pin as it stands.
+node "$BIN/levers-auto.mjs" rollback "$TICKET" </dev/null >&2 || echo "WARN: $TICKET's levers pin could not be checked for a hold for harm; it starts on its pin as drawn" >&2
 # The ticket's levers pin (lever-pin.mjs) is every lever read from here on: this script's, the spawn
 # line's and the worker's own, its subagents and hooks included. A ticket with no pin reads the row.
 if PIN="$(node "$BIN/lever-pin.mjs" env "$TICKET" </dev/null)"; then
@@ -614,7 +619,15 @@ elif [ -n "${AUTOPILOT_START_STAGE:-}" ]; then
   # at the stage named, from the briefing in this first message, not at Stage 0.
   case "$AUTOPILOT_START_STAGE" in 3|4|4b|5|6|7|8|9) ;; *) echo "FAIL: AUTOPILOT_START_STAGE is \"$AUTOPILOT_START_STAGE\" — want a stage from 3 to 9, or 4b" >&2; exit 1 ;; esac
   RESUME_ARGS=(--session-id "$SID")
-  PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT, on branch $BRANCH. Your dev-server port is $PORT — never use $DESK_DEV_PORT. This session starts at Stage $AUTOPILOT_START_STAGE: an earlier session did every stage before it, and the briefing below in this message is what it left for you. Do not redo the stages before it: read the contract's stage file for Stage $AUTOPILOT_START_STAGE and its Stage 3 file, whose §6 holds every command form you may run (a dev server's included), check git status and git log in your worktree, and carry on from Stage $AUTOPILOT_START_STAGE with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
+  # lever-part: start text start
+  # The start-text lever's diet arm points the session at the Stage 3 command forms alone, not the
+  # whole Stage 3 file; its config arm, and a ticket with no value, keep the whole file.
+  READS="its Stage 3 file, whose §6 holds every command form you may run (a dev server's included)"
+  case " ${DESK_LEVER_VALUES:-} " in
+    *" start-text=diet "*) READS="its Stage 3 commands file, $CONTRACT_DIR/worker-contract-stage-3-commands.md, which holds every command form you may run (a dev server's included)" ;;
+  esac
+  # lever-part: start text end
+  PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT, on branch $BRANCH. Your dev-server port is $PORT — never use $DESK_DEV_PORT. This session starts at Stage $AUTOPILOT_START_STAGE: an earlier session did every stage before it, and the briefing below in this message is what it left for you. Do not redo the stages before it: read the contract's stage file for Stage $AUTOPILOT_START_STAGE and $READS, check git status and git log in your worktree, and carry on from Stage $AUTOPILOT_START_STAGE with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
 else
   RESUME_ARGS=(--session-id "$SID")
   PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT — never use $DESK_DEV_PORT. Work the ticket with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
@@ -624,19 +637,41 @@ SYSTEM="$(cat "$CONTRACT")"
 SYSTEM="${SYSTEM//\{\{STAGE_DIR\}\}/$CONTRACT_DIR}"
 if [ -n "${AUTOPILOT_TASK:-}" ]; then
   # Every stage file the core's table names, so a missing one refuses the spawn rather than dropping out.
-  STAGES="$(grep -oE 'worker-contract-stage-[0-9]+\.md' "$CONTRACT" | uniq || true)"
+  STAGES="$(grep -oE 'worker-contract-stage-[0-9]+(-[a-z]+)?\.md' "$CONTRACT" | uniq || true)"
   [ -n "$STAGES" ] || { echo "FAIL: worker contract core names no stage sections" >&2; exit 1; }
   for f in worker-contract-task.md $STAGES; do
     [ -s "$CONTRACT_DIR/$f" ] || { echo "FAIL: worker contract section missing at $CONTRACT_DIR/$f" >&2; exit 1; }
   done
+  TASK_TEXT="$(cat "$CONTRACT_DIR/worker-contract-task.md")"
+  INLINE="$STAGES"
+  # lever-part: start text start
+  # The start-text lever's diet arm gives a task try the Stage 4 section alone, the one a fix or review
+  # try works under, and has the task section say when to read each other stage file the core names;
+  # its config arm, and a ticket with no value, inline every stage section.
+  case " ${DESK_LEVER_VALUES:-} " in
+    *" start-text=diet "*)
+      INLINE="worker-contract-stage-4.md"
+      ALL_TEXT="Every
+stage section follows it in this system prompt, so a task worker has nothing to read later."
+      DIET_TEXT="Only the Stage 4 section follows it in this system prompt. Every other stage file is in \`$CONTRACT_DIR\`, binding as if written here: Read each before the step that needs it. \`worker-contract-stage-5.md\` (§4, the rebase and push rules; §5, what the orchestrator owns) before any push, and before you rebase, start a dev server, touch an env file or a database variable, or stop for a reboot. \`worker-contract-stage-3-commands.md\` (the command forms you may run) before you run a command you have not run yet in this session. \`worker-contract-stage-3.md\` (the design skills, review agents, finders and codex) before you use any of those. \`worker-contract-stage-8.md\` before you write to the tracker. A stage file you cannot read is a park, as the core says."
+      # The task section's line saying every stage section follows it gives way to the diet's; a section
+      # that no longer says so gets the diet's line at its end.
+      case "$TASK_TEXT" in
+        *"$ALL_TEXT"*) TASK_TEXT="${TASK_TEXT%%"$ALL_TEXT"*}$DIET_TEXT${TASK_TEXT#*"$ALL_TEXT"}" ;;
+        *) TASK_TEXT="$TASK_TEXT
+
+$DIET_TEXT" ;;
+      esac ;;
+  esac
+  # lever-part: start text end
   # The task section goes where §0 always sat, after the header and before section 1, so "everything
   # below" in it still covers the whole contract.
   MARK="## Stage sections: read each one when you reach it"
   case "$SYSTEM" in *"$MARK"*) ;; *) echo "FAIL: worker contract core has no \"$MARK\" heading" >&2; exit 1 ;; esac
-  SYSTEM="${SYSTEM%%"$MARK"*}$(cat "$CONTRACT_DIR/worker-contract-task.md")
+  SYSTEM="${SYSTEM%%"$MARK"*}$TASK_TEXT
 
 $MARK${SYSTEM#*"$MARK"}"
-  for f in $STAGES; do
+  for f in $INLINE; do
     SYSTEM="$SYSTEM
 
 $(cat "$CONTRACT_DIR/$f")"
@@ -706,6 +741,7 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
   ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
+  --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
 
 cd "$WT"

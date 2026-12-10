@@ -92,8 +92,8 @@ here. Where there are none to read:
   "from tomorrow".
 - Don't describe a ticket as the user last left it. Read its status and every PR naming its key
   as you write it: a teammate's fix since then makes an ask in it moot.
-- Don't write "from the next deploy" without reading the latest production deploy. A merge it
-  already contains is live.
+- Don't credit a change to the latest deploy. Name the first release the collector gave for it,
+  and on `no release data` make no release claim.
 - Don't list every ticket key raised in bulk triage.
 - Don't use em-dashes as connectors; use a spaced hyphen ` - `, a colon or a full stop.
 - Don't use reflexive hedges like "I think" or "possibly". State real uncertainty once, with what

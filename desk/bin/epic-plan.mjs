@@ -20,6 +20,7 @@ import { NOT_NOW } from './not-now.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { callLogin } from './call-login.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
+import { priorityOf } from './candidates.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DRAFT_TIMEOUT_MS = 10 * 60 * 1000;
@@ -167,14 +168,16 @@ function headerOf(line, known) {
   return null;
 }
 
-// A draft's parts: {summary, type, headers: [{key, value}], blocks: [KEY], body}. `keys` are the lower-case
-// names of the fields this spine carries, headers as well as the filing ones. With no `size` among them a
-// `Size:` line belongs to the body, as its first line, where triage reads it.
+// A draft's parts: {summary, type, headers: [{key, value}], blocks: [KEY], body, lines, headerLines}. `keys`
+// are the lower-case names of the fields this spine carries, headers as well as the filing ones. With no
+// `size` among them a `Size:` line belongs to the body, as its first line, where triage reads it. `lines`
+// is the trimmed draft's lines, and `headerLines` [{line, key, value}] the ones taken as headers, by index.
 export function parseDraft(draft, { keys = [] } = {}) {
   const lines = String(draft).trim().split('\n');
   const sizeField = keys.includes('size');
   const known = (k) => FILING_KEY.test(k) || keys.includes(k);
   const headers = [];
+  const headerLines = [];
   const taken = new Set();
   let sizeLine = null;
   // Reads headers from line `from`, past any other labelled line, up to the first line of prose: where it stopped.
@@ -186,6 +189,7 @@ export function parseDraft(draft, { keys = [] } = {}) {
       const h = headerOf(l, known);
       if (h) {
         taken.add(i);
+        headerLines.push({ line: i, ...h });
         if (h.key === 'size' && !sizeField) sizeLine = l; else headers.push(h);
       } else if (CONTEXT_LINE.test(l) || !LABELLED.test(l)) break;
     }
@@ -210,6 +214,8 @@ export function parseDraft(draft, { keys = [] } = {}) {
     headers,
     blocks: [...new Set(headers.filter((h) => h.key === 'blocks').flatMap((h) => h.value.match(ISSUE_KEY) ?? []))],
     body: [...(sizeLine ? [sizeLine] : []), ...lines.filter((_, i) => !taken.has(i))].join('\n').trim(),
+    lines,
+    headerLines,
   };
 }
 
@@ -247,29 +253,93 @@ function fieldKeys(id, catalog) {
     .filter(Boolean).map((k) => k.toLowerCase());
 }
 
-// One required field, for a person or a drafter to read.
-function fieldLine(id, catalog) {
+// §4 Priorities only you set, lower-cased: none for a `none` row or one that cannot be read, as desk-jira
+// reads it.
+const userOnly = () => { try { return E.userOnlyPriorities(); } catch { return []; } };
+
+// The field desk-jira guards with that row: §4 Priority's custom field, else Jira's own priority.
+const priorityField = () => {
+  if (process.env.JIRA_PRIORITY_FIELD) return process.env.JIRA_PRIORITY_FIELD;
+  try { return priorityOf(E.configValues('jira-priority')).field; } catch { return 'priority'; }
+};
+
+// Whether `text` holds `word` as a whole word, in any case.
+const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(String(text ?? ''));
+
+// Whether the person's `edit` explicitly asks to set the priority to `value`, a §4 Priorities only you
+// set value, so that it is their approval of it. Nothing approves by default: only an imperative that
+// asks, in one clause on its own, to set the field to the value does. A wording this does not take only
+// means the value is taken out and the person is asked for it again, while one it wrongly took would
+// file a priority only they set that they never gave. So the edit must:
+// - hold a clause (split at sentence ends, commas, "then" and "and") that is, whole, a setting verb
+//   on the priority field, the spine or "it", with the value: "set the priority to P0", "change Launch
+//   Priority to P0", "make it P0", "use P0 for the priority", optionally followed by where ("… on the
+//   spine"). A mention or a description of the value ("P0", "Launch Priority: P0", "its Launch
+//   Priority is P0") asks for nothing, and neither does "start the epic";
+// - be otherwise made only of clauses that start the batch ("then start the batch");
+// - and hold no negation, reversal or doubt word anywhere ("do not", "cancel the change to P0", "undo",
+//   "revert", "P0?", "if"), name no other of the field's `values` ("P1 or P0"), and have those `values`
+//   known (Jira's list, else §4 Priority's names): with none, another value the edit names cannot be
+//   seen, so nothing is approved.
+const NEGATION = /\b(?:not|no|never|none|nor|neither|nothing|nobody|nowhere|without|except|excluding|avoid|instead|rather|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't|undo|undone|revert|reverted|reverse|reversed|cancel|cancelled|canceled|roll|rollback|retract|withdraw|scrap|discard|drop|remove|delete|clear|back|off|lower|demote|ignore|skip|forget|old|previous|former|current|was|were|had|wrong|mistake|mistaken|oops|actually|wait)\b|n't\b|n['’]t\b/i;
+const DOUBT = /\?|\b(?:if|once|when|whenever|unless|until|after|before|should|could|would|might|may|maybe|perhaps|whether|later|suggest\w*|consider\w*|propos\w*)\b/i;
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const LEAD = /^(?:(?:edit|ok|okay|yes|please|then|and|so)\b[:,]?\s*)+/i;
+// Never "its": "set its priority to P0" may mean the parent epic's.
+const DET = '(?:(?:the|this)\\s+)?';
+// Only the spine (or its draft) is the target: "the epic's priority is P0" reports the parent's.
+const PLACE = '(?:spine|draft)';
+const FOLLOW = /^(?:start|run|launch|begin|kick off|go)(?:\s+(?:the|this|it))?(?:\s+(?:batch|plan|work))?(?:\s+now)?$/i;
+// `field` is the priority field's name ("Launch Priority"); the field slot is that name or "priority",
+// never another field's name ("Release Priority") or a free word ("rejected priority: P0").
+export const asksFor = (edit, value, values = [], field = '') => {
+  const text = String(edit ?? '').trim();
+  const v = String(value ?? '').trim();
+  if (!v || !values.length) return false;
+  if (NEGATION.test(text) || DOUBT.test(text)) return false;
+  if (values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o))) return false;
+  const name = String(field ?? '').trim().split(/\s+/).filter(Boolean).map(escapeRe).join('\\s+');
+  const FIELD = `(?:${name ? `${name}|` : ''}priority)`;
+  const OBJ = `(?:it|this|${DET}${PLACE}(?:['’]s)?(?:\\s+${FIELD})?|${DET}${FIELD})`;
+  const WHERE = `(?:\\s+(?:on|for|in)\\s+${DET}${PLACE})?`;
+  const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
+  // Imperatives only: a verb that sets, its object, and the value. No form is a bare value or a description.
+  const assign = new RegExp(`^(?:(?:set|change|move|raise|bump|update)\\s+${OBJ}\\s+(?:to|as|at)\\s+${q}|(?:make|mark)\\s+${OBJ}\\s+(?:as\\s+)?${q}|use\\s+${q}\\s+(?:for|as)\\s+${DET}(?:${PLACE}(?:['’]s)?\\s+)?${FIELD})${WHERE}$`, 'i');
+  const clauses = text.split(/[.;!\n,]+|\s+(?=(?:then|and)\b)/i).map((c) => c.trim().replace(LEAD, '').trim()).filter(Boolean);
+  return clauses.some((c) => assign.test(c)) && clauses.every((c) => assign.test(c) || FOLLOW.test(c));
+};
+
+// One required field, for a person or a drafter to read. The drafter is never offered a value of §4
+// Priorities only you set; the person's own edit may give one (`withUserOnly`), as their answer is
+// that row's approval.
+function fieldLine(id, catalog, { withUserOnly = false } = {}) {
   const name = catalog.names[id];
   let values = catalog.allowed[id] ?? [];
-  if (rowNames('jira-priority', id)) {
-    let top = [];
-    try { top = [].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).toLowerCase()); } catch { /* none to leave out */ }
+  if (!withUserOnly && id === priorityField()) {
+    const top = userOnly();
     values = values.filter((v) => !top.includes(v.toLowerCase()));
   }
   return `${name ? `${name} (${id})` : id}${values.length ? `, one of ${values.join(', ')}` : ''}`;
 }
+
+// The §4 Priorities only you set value `spine` (readSpine) carries, as written, or null.
+const topValue = (spine) => {
+  const v = spine.fields.map((f) => f.split('=')).find(([id]) => id === priorityField())?.slice(1).join('=').trim();
+  return v && userOnly().includes(v.toLowerCase()) ? v : null;
+};
 
 // What filing `draft` sends, and what it lacks: its parts, plus {fields: [`id=value`], missing: [line]}.
 // Reads Jira only where the repo has fields to carry. The draft's type decides which it needs, and a field
 // line can come before its Type line, so every type's names are known to the one parse.
 function readSpine(draft, env) {
   const any = spineFields();
-  if (!any.length) return { ...parseDraft(draft), fields: [], missing: [], unread: null };
+  if (!any.length) return { ...parseDraft(draft), fields: [], missing: [], invalid: [], unread: null };
   const catalog = fieldCatalog(null, env);
   const keys = any.flatMap((id) => fieldKeys(id, catalog));
   const parsed = parseDraft(draft, { keys });
   const fields = [];
   const absent = [];
+  const invalid = [];
   let forType = null;
   const typeCatalog = () => (forType ??= fieldCatalog(parsed.type, env));
   // A placeholder such as `None` is a value where Jira offers it as one.
@@ -279,8 +349,25 @@ function readSpine(draft, env) {
     const value = parsed.headers.find((h) => named.includes(h.key) && h.value && (!NO_VALUE.test(h.value) || offered(id, h.value)))?.value;
     if (value) fields.push(`${id}=${value}`);
     else absent.push(id);
+    const allowed = value ? typeCatalog().allowed[id] ?? [] : [];
+    if (allowed.length && !offered(id, value)) invalid.push(`${typeCatalog().names[id] ?? catalog.names[id] ?? id} has no value ${value}: it accepts ${allowed.join(', ')}`);
   }
-  return { ...parsed, fields, missing: absent.map((id) => fieldLine(id, typeCatalog())), unread: catalog.why };
+  // Asked of the person, who may give a value only they set.
+  return { ...parsed, fields, missing: absent.map((id) => fieldLine(id, typeCatalog(), { withUserOnly: true })), invalid, unread: catalog.why };
+}
+
+// `draft` without a header giving a §4 Priorities only you set value, so the person is asked for it: the
+// drafter may not choose one, nor an editor the person's edit did not ask to. Only a line the draft's
+// header walk took is dropped (parseDraft, read as readSpine reads it), never a body line that reads alike.
+function withoutTop(draft, env) {
+  const top = userOnly();
+  const any = spineFields();
+  if (!top.length || !any.includes(priorityField())) return draft;
+  const catalog = fieldCatalog(null, env);
+  const named = fieldKeys(priorityField(), catalog);
+  const p = parseDraft(draft, { keys: any.flatMap((id) => fieldKeys(id, catalog)) });
+  const drop = new Set(p.headerLines.filter((h) => named.includes(h.key) && top.includes(h.value.toLowerCase())).map((h) => h.line));
+  return drop.size ? p.lines.filter((_, i) => !drop.has(i)).join('\n') : draft;
 }
 
 // What the person is asked when a spine lacks a field it must carry.
@@ -289,8 +376,8 @@ const missingText = (spine) => `its spine has no value for ${spine.missing.join(
 // The drafter's or editor's section on the fields the spine must carry, opening with `lead`; empty where
 // it must carry none.
 const DRAFT_FIELDS = 'Write each as its own `Name: value` header line, by the name or id given here. Where the epic has a value for a field the spine shares, such as a priority, use it. Leave out any you cannot work out: the person is asked for it. Do not guess.';
-const EDIT_FIELDS = 'A field the edit gives a value for goes in the draft as its own `Name: value` header line, by the name or id given here.';
-function fieldsSection(lead, env) {
+const EDIT_FIELDS = 'A field the edit gives a value for goes in the draft as its own `Name: value` header line, by the name or id given here. Where a field lists its values, a value not among them is one the field does not have: apply none of the edit, and say so naming the values listed.';
+function fieldsSection(lead, env, opts) {
   const need = spineFields('Story');
   const all = [...new Set([...need, ...spineFields('Task')])];
   if (!all.length) return [];
@@ -300,7 +387,7 @@ function fieldsSection(lead, env) {
     '',
     lead,
     '',
-    ...all.map((id) => `- ${fieldLine(id, catalog)}`),
+    ...all.map((id) => `- ${fieldLine(id, catalog, opts)}`),
     '',
   ];
 }
@@ -373,7 +460,7 @@ async function draft({ epic, state, children, env, claude }) {
   const r = c.refused ?? await runLater(claude, headlessArgs(prompt), c.env, { timeout: DRAFT_TIMEOUT_MS });
   if (r.error || r.status !== 0) return { why: `the plan drafter failed (${lastLine(r)})`, called };
   const p = readDraft(r.stdout);
-  return p.why ? { ...p, called } : { plan: { epic, spine: null, draft: p.draft, owners: p.owners, contributors: p.contributors, untestable: p.untestable }, cost: p.cost, called };
+  return p.why ? { ...p, called } : { plan: { epic, spine: null, draft: withoutTop(p.draft, env), owners: p.owners, contributors: p.contributors, untestable: p.untestable }, cost: p.cost, called };
 }
 
 // plan-batch's verdict on the children, in the batch: {message, needs_person} or {why}.
@@ -526,7 +613,7 @@ const DISCARD_WITH = /^(?:discard(?: it)?|reject(?:ed)?)\b[\s:;,.!()–—-]*([\
 export const discardReason = (text, children = []) => {
   const m = DISCARD_WITH.exec(String(text ?? '').trim());
   const why = m?.[1].trim();
-  return why && !children.some((c) => new RegExp(`(^|[^\\w-])${c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(why)) ? why : null;
+  return why && !children.some((c) => holdsWord(why, c)) ? why : null;
 };
 // What an answer asks for: 'start', 'discard', or 'edit' (anything else).
 export const answerKind = (text, children = []) => {
@@ -592,11 +679,16 @@ function linkRefusal(blocks) {
 
 // Files the drafted spine under the epic (desk-jira's gate, §3 jira-create): {key} or {why}. Everything
 // that can refuse it without Jira is asked first, so a refusal leaves nothing filed.
-function fileSpine({ epic, state, env, draft }) {
+// `approved` ({value, said}): the §4 Priorities only you set value the person's own edit gave, and
+// their words, passed as --approved when the spine carries that value.
+function fileSpine({ epic, state, env, draft, approved }) {
   const grant = E.permission('jira-create');
   if (grant !== 'yes') return { why: `filing its spine needs config §3 ${E.permissionKey('jira-create')} to be "yes" (it is "${grant}")` };
   const spine = readSpine(draft, env);
   if (spine.missing.length) return { why: missingText(spine) };
+  const given = topValue(spine);
+  const yes = given && approved?.value && given.toLowerCase() === String(approved.value).toLowerCase()
+    ? ['--approved', `set to ${given} by the person's answer to the plan for ${epic} in /desk-needs-you: ${cut(String(approved.said ?? '').replace(/\s+/g, ' ').trim(), 300)}`] : [];
   if (!spine.summary) return { why: 'its spine draft has no summary line' };
   const noLink = linkRefusal(spine.blocks);
   if (noLink) return { why: noLink };
@@ -608,9 +700,14 @@ function fileSpine({ epic, state, env, draft }) {
   const file = join(state, 'spine.md');
   writeFileSync(file, `${spine.body || spine.summary}\n`);
   // desk-jira sends a body only from inside the repo, $DESK_STATE or a temp dir.
-  const r = run('desk-jira', ['create', spine.type, spine.summary, file, `parent=${epic}`, ...spine.fields], { ...env, DESK_STATE: state });
+  const r = run('desk-jira', ['create', spine.type, spine.summary, file, `parent=${epic}`, ...spine.fields, ...yes], { ...env, DESK_STATE: state });
   const key = E.createdJiraKey(r.stdout);
-  return r.status === 0 && key ? { key } : { why: `filing its spine was refused (${lastLine(r)})` };
+  // A key printed is a spine filed, even where a step after it failed (recording an approval on it):
+  // kept, so the next start does not file a second one, and the failure is said.
+  // The failure is stderr's last line: stdout ends on what desk-jira read back of the filed spine.
+  const failed = String(r.stderr ?? '').trim().split('\n').pop() || lastLine(r);
+  if (key) return r.status === 0 ? { key } : { key, note: `its spine ${key} was filed, though desk-jira then failed: ${failed.replace(/^desk-jira: /, '')}` };
+  return { why: `filing its spine was refused (${lastLine(r)})` };
 }
 
 // Links the filed spine to each ticket its draft's Blocks line names: null, or why not. Run on every
@@ -627,8 +724,21 @@ function linkSpine({ spine, env, draft }) {
 }
 
 // Seeds the batch with `children` (and, in feature mode, the spine, filed first) and takes the epic out
-// of it: -> {lines} or {why}.
-function startPlan({ epic, state, env, children }) {
+// of it: -> {lines} or {why}. A note fileSpine left on the filed spine (an approval it could not record)
+// is kept in feature.json beside the key until it is said, on whichever answer this start gives, as a
+// start cut short after filing never files again.
+function startPlan(args) {
+  const r = seedPlan(args);
+  const path = join(args.state, 'feature.json');
+  const plan = readJson(path, null);
+  const note = plan?.spine_note;
+  if (!note) return r;
+  const { spine_note: _said, ...rest } = plan;
+  writeFileSync(path, `${JSON.stringify(rest, null, 2)}\n`);
+  return r.why ? { why: `${r.why}; ${note}` } : { ...r, lines: [r.lines[0], note, ...r.lines.slice(1)] };
+}
+
+function seedPlan({ epic, state, env, children }) {
   let v = planOf(children, env);
   if (v.why) return v;
   // Asked before the spine is filed, so a plan that cannot start leaves nothing in Jira.
@@ -643,10 +753,10 @@ function startPlan({ epic, state, env, children }) {
     spine = plan.spine;
     // Filed once: a start that stops after filing finds its key here next time.
     if (!spine) {
-      const f = fileSpine({ epic, state, env, draft: plan.draft });
+      const f = fileSpine({ epic, state, env, draft: plan.draft, approved: plan.approved });
       if (f.why) return f;
       spine = f.key;
-      writeFileSync(path, `${JSON.stringify({ ...plan, spine }, null, 2)}\n`);
+      writeFileSync(path, `${JSON.stringify({ ...plan, spine, ...(f.note ? { spine_note: f.note } : {}) }, null, 2)}\n`);
     }
     const unlinked = linkSpine({ spine, env, draft: plan.draft });
     if (unlinked) return { why: unlinked };
@@ -689,7 +799,7 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   const plan = before?.draft ? before : null;
   let planText = '';
   try { planText = readFileSync(planFile(state), 'utf8'); } catch { /* the prompt says so */ }
-  const prompt = editPrompt({ epic, edit, planText, plan, children, fields: plan ? fieldsSection(EDIT_FIELDS, env) : [] });
+  const prompt = editPrompt({ epic, edit, planText, plan, children, fields: plan ? fieldsSection(EDIT_FIELDS, env, { withUserOnly: true }) : [] });
   writeFileSync(join(state, 'plan-edit.prompt.md'), prompt);
   const r = headless(claude, prompt, env);
   if (r.error || r.status !== 0) return { why: `your edit was not applied: the plan editor failed (${lastLine(r)})` };
@@ -698,7 +808,34 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   if (e.cannot) return { why: `your edit could not be applied: ${e.cannot}` };
   const kept = children.filter((c) => !e.drop.includes(c));
   if (!kept.length) return { why: 'your edit could not be applied: it leaves no child to build' };
-  if (e.plan) writeFileSync(path, `${JSON.stringify(e.plan, null, 2)}\n`);
+  if (e.plan) {
+    const spine = readSpine(e.plan.draft, env);
+    if (spine.invalid.length) return { why: `your edit could not be applied: ${spine.invalid.join('; ')}` };
+    // A priority only the person sets is approved by their own edit only when the edit changed the
+    // spine's priority to it and explicitly asks to set it (asksFor). One already there keeps an earlier edit's approval of that
+    // same value. Any other such value (left by an earlier editor, or by a plan drafted before the
+    // drafter lost it: withoutTop) is taken out of the draft, so the person is asked for it, and any
+    // other approval is dropped. A mention or description of the value approves nothing, nor does an
+    // edit that names it to refuse or undo it, or beside another of the field's values.
+    const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
+    const top = topValue(spine);
+    const old = readSpine(plan.draft, env);
+    const had = old.fields.map((f) => f.split('=')).find(([id]) => id === priorityField())?.slice(1).join('=').trim() ?? null;
+    // The field's values as Jira lists them, else as §4 Priority names them; with neither, none, and
+    // asksFor approves nothing.
+    const catalog = top ? fieldCatalog(spine.type, env) : null;
+    const listed = catalog?.allowed[priorityField()] ?? [];
+    const named = () => { try { return priorityOf(E.configValues('jira-priority')).names; } catch { return []; } };
+    const values = listed.length ? listed : top ? named() : [];
+    const set = top && !same(top, had) && asksFor(edit, top, values, catalog.names[priorityField()]);
+    const keep = top && same(top, had) && same(plan.approved?.value, top);
+    if (set) e.plan.approved = { value: top, said: String(edit) };
+    else if (!keep) {
+      delete e.plan.approved;
+      if (top && !plan.spine) e.plan.draft = withoutTop(e.plan.draft, env);
+    }
+    writeFileSync(path, `${JSON.stringify(e.plan, null, 2)}\n`);
+  }
   const v = planOf(kept, env);
   const qs = v.why ? [v.why] : epicQuestions(v, epic);
   if (qs.length) {

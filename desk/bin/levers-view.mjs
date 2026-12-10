@@ -51,10 +51,18 @@ import { readAsks } from './ask-ledger.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { readLines, readUsageLog } from './usage-ledger.mjs';
 import { holdFigures, repoIntervals } from './hold-hours.mjs';
+import { BANDS, CALIBRATION_DAYS, NO_WEIGHTS, READING, localRequests, quotaFigures, requestsCachePath } from './quota-per-ticket.mjs';
+import { weightsPath } from './usage-files.mjs';
+import { claudeLogins } from './claude-logins.mjs';
+import { loginAccount } from './logins.mjs';
+import { worktreeDirs } from './cache-report.mjs';
+import { sizeOf } from './desk-q-eta.mjs';
+import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
-import { excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { CLOUD_USAGE_MISSING, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
 import { ticketHours, ticketSpend, timeMissing } from './phase0-report.mjs';
 import { quantile } from './quantile.mjs';
@@ -133,8 +141,12 @@ export function timeView(t, minN) {
 
 // A guardrail's status from its probability of being worse than its margin: breached may show before
 // the minimum sample, because the revert rule fires early; ok and watching may not. One with no
-// estimate but a probability, or recorded too early, has no figure yet: too early, never breached.
+// estimate but a probability, or recorded too early, has no figure yet: too early, never breached. One
+// whose sequential test crossed its boundary is breached; one that does not apply to the lever, or a
+// signal read by its sequential test alone (levers-evaluate.mjs), keeps the status it was written with.
 export function guardrailStatus(g, n, minN) {
+  if (g?.sprt?.crossed) return 'breached';
+  if (g?.status === 'not_applicable' || g?.kind === 'sequential') return g.status ?? 'no_data';
   if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
   if (!g || (g.p_worse == null && g.est == null)) return 'no_data';
   if (g.p_worse != null && g.p_worse >= DECISION_RULE.probability) return 'breached';
@@ -493,10 +505,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
   // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
-  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
+  // breach held for want of a bound, or a hold for harm, is asked while its trial runs, which `levers decide`
+  // refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: ['revert_held_no_bound', 'held_for_harm'].includes(e.reason_code) ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
@@ -538,8 +551,9 @@ const errs = (...reads) => reads.flat(Infinity).map((x) => x?.error).filter(Bool
 
 // The view model for the inputs under `root` and the configs under `configRoot`, as of `now`.
 // `changeLogs`, given, stands in for reading each repo's change log: (repo) -> { log, error }.
-// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }.
-export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null } = {}) {
+// `holdInputs`, given, stands in for what the hold-hours panel reads: { tickets(slug), lines }; `quotaInputs`
+// for what the quota panel reads (quotaPanel).
+export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(), now = Date.now(), tz = Intl.DateTimeFormat().resolvedOptions().timeZone, generatedAt = Date.now(), changeLogs = null, holdInputs = null, quotaInputs = null } = {}) {
   const configured = configuredRepos(configRoot);
   const names = shownNames(configured.map((r) => r.slug));
   const repos = configured.map((r, i) => readRepo({ ...r, root: configRoot, name: names[i] }, root));
@@ -729,13 +743,14 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
 
   // P8 data quality.
   // Ticket-wide reasons only: a lever's own (fp_reset) is that lever's evaluation's, on its row.
-  const excluded = { cost_incomplete: 0, pin_mismatch: 0, other: 0 };
+  const excluded = { cost_incomplete: 0, pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, other: 0 };
   for (const r of rows) if (r.excluded) excluded[Object.hasOwn(excluded, r.excluded) ? r.excluded : 'other'] += 1;
   const starts = rows.flatMap((r) => r.start_records ?? []);
   const dataQuality = panel(rows.length ? 'ok' : 'empty', {
     tickets: rows.length, excluded, excluded_total: Object.values(excluded).reduce((n, v) => n + v, 0),
     starts: starts.length, starts_with_claude_version: starts.filter((s) => s.claude_version).length,
     desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))].sort(),
+    cloud_capture: cloudCapture(configured, root, weekAgo, now),
   }, rowErrors);
 
   // P3 cost per admitted ticket.
@@ -793,7 +808,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), quota: quotaPanel(repos, configRoot, now, quotaInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -815,6 +830,33 @@ function holdHoursPanel(repos, root, now, inputs) {
   }
 }
 
+// Each shipped ticket's use of the usage limits at calibrated weights, the calibration, the unexplained
+// share and the band-standardised trend (quota-per-ticket.mjs), for the local Trends page only. `inputs`,
+// given, stands in for what it reads: { lines, requests, pending, weights, shipped(slug), accountOfLogin }.
+const readJsonOr = (f, empty) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return empty; } };
+function quotaPanel(repos, configRoot, now, inputs) {
+  try {
+    const read = (fn, empty) => { try { return fn(); } catch { return empty; } };
+    // The caller's own CLAUDE_CONFIG_DIR is left out: the logins on this computer, not the one this runs on.
+    const logins = inputs ? [] : read(() => claudeLogins({ ...process.env, CLAUDE_CONFIG_DIR: '' }), []);
+    const accountOfLogin = inputs?.accountOfLogin ?? ((name) => { const l = logins.find((x) => x.name === name); return l ? loginAccount(l).key : null; });
+    let requests = inputs?.requests ?? [], pending = inputs?.pending ?? 0;
+    if (!inputs) {
+      const cache = readJsonOr(requestsCachePath(), { files: {} });
+      const got = localRequests({ logins: logins.map((l) => ({ dir: l.dir, account: loginAccount(l).key })), from: now - CALIBRATION_DAYS * DAY_MS, worktrees: read(() => worktreeDirs(configRoot), []), cache });
+      ({ requests, pending } = got);
+      read(() => { mkdirSync(join(requestsCachePath(), '..'), { recursive: true }); writeJsonAtomic(requestsCachePath(), cache); });
+    }
+    const shippedOf = inputs?.shipped ?? ((slug) => allBatches(slug).flatMap((b) => repoTickets(slug, [b]).map((t) => ({ ...t, band: sizeOf(b.state, t.key) }))));
+    const shipped = repos.flatMap((r) => read(() => shippedOf(r.slug), []).filter((t) => t.merged_at && Number.isFinite(Date.parse(t.merged_at)))
+      .map((t) => ({ slug: r.slug, repo: r.name, key: t.key, merged_at: t.merged_at, band: BANDS.includes(t.band) ? t.band : undefined, cloud: ranInCloud(t) })));
+    const figures = quotaFigures({ lines: inputs?.lines ?? read(() => readLines(readUsageLog()), []), requests, weights: inputs?.weights ?? readJsonOr(weightsPath(), {}), shipped, accountOfLogin, now, pending });
+    return panel(figures.tickets.length ? 'ok' : 'empty', { ...figures, pending, note: pending ? READING : figures.weights ? null : NO_WEIGHTS });
+  } catch (e) {
+    return panel('error', {}, [{ file: requestsCachePath(), line: null, message: e.message }]);
+  }
+}
+
 // Each repo's merged PR time by stage (merge-stages.mjs summary), for the repos with any recorded:
 // { repos: [{ name, prs, stages: { <stage>: { n, median, p75 } }, outage, learned }] }, `learned` the outside
 // reviewer's re-reviews and undraft-to-approval time before and after the learned review bar, or null.
@@ -830,7 +872,8 @@ function mergeStagesPanel(configured, root) {
 // Each repo's latest per-arm report under `key` (levers-evaluate.mjs: `ask_report`, the asks' tokens and
 // dollars per ticket by step, pushes, digests, the share defaulted and the median answer latency;
 // `handoff_report`, tickets, dollars and handoffs per ticket; `value_report`, a model lever's tickets,
-// dollars per ticket and each value's decision against the baseline), for each lever whose evaluation carries
+// dollars per ticket and each value's decision against the baseline; `start_text_report`, tickets, starts and
+// desk text bytes per start), for each lever whose evaluation carries
 // one, with that lever's baseline arm: { repos: [{ name, lever, at, state, baseline, arms: { <arm>: report } }] }.
 function armPanel(repos, latest, key) {
   return {
@@ -953,6 +996,17 @@ function changeLogPanel(repos, read, tz) {
   entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : 0));
   entries.forEach((e, i) => { e.n = i + 1; });
   return panel(entries.length ? 'ok' : 'empty', { entries }, errors);
+}
+
+// The week's cloud sessions and the share whose usage was not captured (cloud-worker.mjs
+// collectCloudUsage): every session the pass ended in [from, now) across the repos, by its ended record.
+// One recorded abandoned is left out, as its branch's newer session takes the branch's usage ref.
+//   -> { sessions, missing, missing_share } (null with no session)
+export function cloudCapture(configured, root, from, now) {
+  const ended = configured.flatMap((r) => [...readEnded(join(root, r.slug)).values()])
+    .filter((e) => e.via !== 'abandoned' && Date.parse(e.at) >= from && Date.parse(e.at) < now);
+  const missing = ended.filter((e) => e.usage?.input == null).length;
+  return { sessions: ended.length, missing, missing_share: ended.length ? round(missing / ended.length, 4) : null };
 }
 
 // Each repo's time parked by cause (stuck-time.mjs weekSummary) this ISO week and last, for the repos

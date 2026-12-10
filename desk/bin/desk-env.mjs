@@ -47,7 +47,7 @@ import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STAN
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
+  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
@@ -789,11 +789,13 @@ export function configValues(id) {
   return configValuesIn(parseConfig(), id);
 }
 
-// A list row's items, lowercased: [] when the row is unset or `none`, and with no config. Read from
-// this repo's config, or from repo `slug`'s (under `root`) where one is given.
+// A list row's items, lowercased: [] when the row is unset or `none`. Read from this repo's config, or
+// from repo `slug`'s (under `root`) where one is given. Throws where the config or the row cannot be read.
+const loweredRow = (id, slug = null, root = deskConfigRoot()) =>
+  [].concat((slug == null ? configValues(id) : repoConfigValues(slug, id, root)) ?? []).filter((v) => v && !isNone(v)).map((v) => String(v).trim().toLowerCase());
+// The same, [] where it cannot be read.
 function labelsRow(id, slug = null, root = deskConfigRoot()) {
-  try { return [].concat((slug == null ? configValues(id) : repoConfigValues(slug, id, root)) ?? []).filter((v) => v && !isNone(v)).map((v) => String(v).trim().toLowerCase()); }
-  catch { return []; }
+  try { return loweredRow(id, slug, root); } catch { return []; }
 }
 // §4 Person-step labels: the labels marking a ticket as a step only the person takes, which holds the
 // merge of a ticket it blocks (batch-state.mjs labelPark, personStep).
@@ -801,6 +803,9 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Priorities only you set, lowercased: [] when unset or `none`. A row that cannot be read throws, so
+// a caller about to file at a priority stops rather than taking one only the person sets.
+export function userOnlyPriorities(slug = null) { return loweredRow('jira-priority-user-only', slug); }
 // §4 Refactor labels: the labels marking a ticket as a refactor, which plan-batch sends from a batch on
 // a base to the standing batch under §3b "Feature main first". Unset is `refactor`; `none` is none.
 export function refactorLabels() {
@@ -1208,18 +1213,20 @@ export function finderModel(env = process.env) {
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
 // `row`; `row` is the row as written, null when unset.
-//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, unknown, invalid }
+//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], unknown, invalid }
 export function leverStates(env = process.env) {
   const pin = env.DESK_LEVERS != null;
   const items = pin ? [env.DESK_LEVERS] : leverItems();
   const r = leverRow(items);
-  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), unknown: r.unknown, invalid: r.invalid };
+  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: pin || r.invalid ? [] : r.trial, unknown: r.unknown, invalid: r.invalid };
 }
 // Each lever's state from a parsed levers row (`leverRow`): `auto: false` reads a pin, where `auto`
 // never applies. `rowStates` is the same for any repo's row items, as the evaluation reads them.
 const statesOfRow = (r, { auto = true } = {}) =>
   Object.fromEntries(LEVERS.map((n) => [n, r.on.includes(n) ? 'pinned' : auto && r.auto && !r.invalid ? 'auto' : 'off']));
 export const rowStates = (items) => statesOfRow(leverRow(items));
+// The quality-risk levers a repo's row enrols in its trials (`trial:<lever>` beside `auto`), as levers-auto.mjs reads them.
+export const rowTrial = (items) => { const r = leverRow(items); return r.invalid ? [] : r.trial; };
 // A slug's name without its owner: the part after the first `__`, or the slug with none.
 export const shortName = (slug) => slug.split('__').slice(1).join('__') || slug;
 // A configured repo's directories from its own config: §2 Repo root, and §2 Worktrees directory, else
@@ -1274,6 +1281,25 @@ export function codexReview() {
 // §3b Codex risky paths, read by parseCodexRiskyPaths (config-schema.mjs) with the codex lever on.
 export function codexRiskyPaths() {
   try { return parseCodexRiskyPaths(configValues('codex-risky-paths')); } catch (e) { if (e instanceof NoRepoConfigError) return []; throw e; }
+}
+
+// §3 opencode-go in a parsed config (this repo's by default), read by parseOpencodeGo (config-schema.mjs):
+// the OpenCode Go models that may be sent repo content. No config at all reads as the row unset.
+//   -> [{ model, region }], [] unset or `no`; throws DeskConfigError on a span it refuses
+function opencodeGoModels(parsed) {
+  const items = parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS['opencode-go'])]?.items;
+  return parseOpencodeGo(!items || unset(items[0]) ? [] : items);
+}
+// Why an OpenCode Go start on `model` (with or without its `opencode-go/`) may not run under the §3
+// opencode-go row of `parsed`, or null where the row names it.
+export function goModelWhy(model, parsed = parseConfig()) {
+  const name = String(model).replace(/^opencode-go\//, '');
+  let allowed;
+  try { allowed = opencodeGoModels(parsed); } catch (e) { if (e instanceof DeskConfigError) return e.message.replace(/^desk: /, ''); throw e; }
+  const where = parsed.exists ? 'config §3 opencode-go' : `config §3 opencode-go (no config at ${parsed.path ?? configPathHint()})`;
+  if (!allowed.length) return `${where} names no OpenCode Go model, so no repo content may be sent to OpenCode Go`;
+  if (allowed.some((a) => a.model === name)) return null;
+  return `${where} does not name ${name} (it names ${allowed.map((a) => a.model).join(', ')}), so no repo content may be sent to it`;
 }
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
@@ -1989,6 +2015,38 @@ export const reclaimLogFile = () => RC.reclaimLogPath(HOME);
 // figure VMMEM-HIGH is judged on, by the watch (harmSample) and the pass's release (vmmemNow) alike.
 const vmmemOf = (m) => ({ usedGiB: m ? (m.MemTotal - m.MemFree) / GiB : NaN, grantGiB: m ? m.MemTotal / GiB : NaN });
 export const vmmemNow = () => ({ ...vmmemOf(linuxMeminfo()), rssGiB: rssGiB() });
+// Windows' own free memory, which on a WSL host can run out while the VM is still under its grant,
+// and then the /mnt/c mount fails and every session on it stops.
+// Read through powershell.exe as { gib, why }: gib null where it cannot be read, `why` saying how.
+export const WIN_FREE_FLOOR_GIB = 2;
+export const WIN_FREE_CLEAR_READINGS = 2;
+export function windowsFreeGiB() {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB'],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, cwd: '/' });
+  const out = outOrNull(r);
+  if (out == null) return { gib: null, why: r.error ? String(/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message) : r.signal ? `killed by ${r.signal}` : `exit ${r.status}` };
+  // A Windows locale with a decimal comma prints 1,2 for 1.2.
+  const gib = Number(out.replace(/\r/g, '').trim().replace(',', '.'));
+  return Number.isFinite(gib) && gib >= 0 && out.trim() !== '' ? { gib, why: null } : { gib: null, why: `it printed "${clip(out, 60)}"` };
+}
+// One Windows free memory reading in, the pass's hold out. Under `floorGiB` holds spawns; once held,
+// the hold stays until `clearReadings` readings in a row are back over it, so one good reading on a
+// host hovering at the line does not let a spawn through. A reading that fails holds nothing and leaves
+// the count where it was. state: { held, over }  ->  { state, hold (the reason, or null), line (to report, or null) }
+export function windowsFreeStep(prev, { gib, why = null }, { floorGiB = WIN_FREE_FLOOR_GIB, clearReadings = WIN_FREE_CLEAR_READINGS } = {}) {
+  const was = { held: prev?.held === true, over: Number.isInteger(prev?.over) && prev.over > 0 ? prev.over : 0 };
+  if (!Number.isFinite(gib)) {
+    return { state: was, hold: null, line: `Windows free memory: could not be read${why ? ` (${why})` : ''}, so it holds no spawn this pass` };
+  }
+  const g = gib.toFixed(1);
+  if (gib < floorGiB) return { state: { held: true, over: 0 }, hold: `memory: Windows free memory is ${g}G, under ${floorGiB}G on this WSL host`, line: null };
+  if (!was.held) return { state: { held: false, over: 0 }, hold: null, line: null };
+  const over = was.over + 1;
+  if (over >= clearReadings) {
+    return { state: { held: false, over: 0 }, hold: null, line: `Windows free memory: ${g}G, over ${floorGiB}G for ${clearReadings} readings in a row, so its hold on spawns is lifted` };
+  }
+  return { state: { held: true, over }, hold: `memory: Windows free memory is ${g}G, back over ${floorGiB}G for ${over} of the ${clearReadings} readings in a row that lift its hold`, line: null };
+}
 // The Windows user's .wslconfig as a path inside WSL: DESK_WSLCONFIG where set (tests), else
 // %USERPROFILE% read through cmd.exe and turned into a WSL path; null where either cannot be read.
 export function wslconfigPath() {
@@ -2682,8 +2740,8 @@ export function invalidRows(parsed) {
   for (const e of ROWS) {
     let items;
     if (e.kind === 'perm') {
-      const raw = parsed.sections['3']?.byKey[norm(e.label)]?.value;
-      items = unset(raw) ? null : [raw];
+      const row = parsed.sections['3']?.byKey[norm(e.label)];
+      items = unset(row?.value) ? null : readsAsList(e) ? row.items : [row.value];
     } else if (e.kind === 'table') {
       items = tableItemsIn(parsed, e.id);
     } else {
@@ -3385,7 +3443,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

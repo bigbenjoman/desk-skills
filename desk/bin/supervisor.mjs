@@ -55,7 +55,9 @@
 //     once its Jira ticket was edited (intake.mjs readmit);
 //   - then, where config §3 sentry-read is `yes`, runs the Sentry watcher (sentry-watch.mjs) at most
 //     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
-//     one investigator at a time, or hands the issue to the check-in digest; its lines follow intake's;
+//     one investigator at a time, or hands the issue to the check-in digest; each tick, whatever
+//     sentry-read says now, it records what each investigator found and stops one past its time; its
+//     lines follow intake's;
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -92,6 +94,8 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
+// (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
 // Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
 // early-channel computer it records which new behaviour settings read on and opens the flip PR of each
 // one due; each PR it opens goes in the standing batch's decision log, so the check-in digest lists it.
@@ -161,6 +165,7 @@ import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runByValue } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
+import { reclaimTick } from './vmmem-reclaim.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { findStalls, noteTick, pushStalls } from './repo-stall.mjs';
@@ -545,7 +550,7 @@ const sentThisTick = new Set();
 // <repo state>/once-pushed.json (the newest ONCE_KEEP), so it is not sent again when it drops out of a
 // pass's pushes and comes back, as main's failed release does while main moves and stays red, nor by a
 // batch that was idle when it went out.
-const ONCE_EVER = ['digest:', 'release-failed-'];
+const ONCE_EVER = ['digest:', 'release-failed-', 'release-rollback-'];
 const ONCE_PUSHED = 'once-pushed.json';
 const ONCE_KEEP = 200;
 const onceEver = (key) => ONCE_EVER.some((p) => key.startsWith(p));
@@ -684,6 +689,7 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  reclaimCheck(batches[0].state);
   graduationDaily(batches[0].state);
   prStatusTick(batches);
   batches.forEach((b, i) => {
@@ -904,6 +910,20 @@ function spendCheck(standing) {
     : [`failed: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} spend check:`, ...lines]); } catch { /* nowhere to say it */ }
+}
+
+// The WSL page-cache reclaim on the gap (vmmem-reclaim.mjs reclaimTick), every tick, idle batches
+// included, so it never depends on a session's `desk-env mem watch`. Off the machine profile's
+// vmmem-reclaim row `on`, or off WSL, it does nothing. A run, or a check that failed, is logged.
+function reclaimCheck(standing) {
+  let line;
+  try {
+    if (!E.wslOrNot()) return;
+    const everyMs = (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
+    line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'supervisor', everyMs });
+  } catch (e) { line = `VMMEM-RECLAIM: failed (supervisor): ${describeCrash(e)}`; }
+  if (!line) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }
 }
 
 // A named batch's archive check (batch.mjs): what it says goes in the batch's own log, and an archive in
@@ -1190,11 +1210,12 @@ function runReadmit() {
   return intakeLines('readmit', 'readmit failed');
 }
 
-// The Sentry watcher (sentry-watch.mjs), where §3 sentry-read is `yes`: the lines for the report,
-// empty when no poll was due. Each Sentry call has its own minute; this bounds the whole poll.
+// The Sentry watcher (sentry-watch.mjs), where §3 sentry-read is `yes` or it has a register, whose
+// investigators it settles whatever the grant says now: the lines for the report, empty when nothing
+// was due. Each Sentry call has its own minute; this bounds the whole poll.
 const SENTRY_TIMEOUT_MS = 5 * 60 * 1000;
 function runSentryWatch() {
-  if (E.permission('sentry-read') !== 'yes') return [];
+  if (E.permission('sentry-read') !== 'yes' && !existsSync(join(E.stateDir(), 'sentry.json'))) return [];
   const r = spawnSync(process.execPath, [join(HERE, 'sentry-watch.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: SENTRY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
     return [`sentry: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
