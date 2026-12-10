@@ -114,6 +114,10 @@
 //                                                     A parked ticket's key takes its question on: desk-q
 //                                                     shows it under Waiting as being handled by <session>
 //                                                     until it is answered or parks again
+//   needs-you.mjs claim [<repo>] <item> --for <person>
+//                                                     a follow item claimed for a person, not a session:
+//                                                     shown as checking (<person>) until it is done, or for
+//                                                     §3b Release idle claims after (hours) from the claim
 //
 // Two items are the repo's rather than a ticket's, and are named in place of one: `unset:<key>`, every
 // ticket parked naming a §3 row the repo's config does not set (done requeues them once it is set), and
@@ -1846,10 +1850,14 @@ const GATE_WORDS = { main: 'the default branch has', production: 'production run
 // the session's transcript has changed within the repo's §3b "Release idle claims after (hours)", counted
 // from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
 // transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
-// none is live.
+// none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
+// it was made, and with 0 never.
 export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
   const c = claimOf(register, key);
-  return c && claimLive(transcriptOf(c.session), c.at, claimHoursOf(r.slug).hours, now) ? c : null;
+  if (!c) return null;
+  const { hours } = claimHoursOf(r.slug);
+  if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
+  return claimLive(transcriptOf(c.session), c.at, hours, now) ? c : null;
 }
 // A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
 // desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
@@ -3687,7 +3695,7 @@ const runLine = (r) => {
 const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
 const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge that session took on.`).join('')
+  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
   + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
   + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
@@ -4574,8 +4582,12 @@ export function ask({ word, text, until = [], options = [], recommend = null, ap
 // idle claims after (hours)" (liveClaim). `item` is its key (follow:<KEY>…) or the ticket it is about,
 // where that names one item. A parked ticket's key claims its question: desk-q shows it under Waiting
 // as being handled by <session> (parkClaim).   -> { ok, line }
-export function claim({ word = null, item, session, now = Date.now(), repos = loadRepos(now, word) }) {
-  if (!SESSION_ID.test(String(session ?? ''))) return { ok: false, line: `--by wants a session id (letters, digits, - and _), not "${session ?? ''}"` };
+// With `person` in place of `session` (claim --for), a follow item is claimed for a person rather than a
+// session: listed as checking (<person>) until done or the claim lapses (liveClaim).
+export function claim({ word = null, item, session = null, person = null, now = Date.now(), repos = loadRepos(now, word) }) {
+  if (person != null) {
+    if (!SESSION_ID.test(String(person))) return { ok: false, line: `--for wants a person's name as one word (letters, digits, - and _), not "${person}"` };
+  } else if (!SESSION_ID.test(String(session ?? ''))) return { ok: false, line: `--by wants a session id (letters, digits, - and _), not "${session ?? ''}"` };
   const c = collect({ word, now, repos, reads: null, ciRed: null });
   const follows = [...c.items, ...c.checking].filter((y) => y.kind === 'follow');
   const exact = follows.filter((y) => y.t.key === item || y.t.key === `${FOLLOW}${item}`);
@@ -4588,6 +4600,12 @@ export function claim({ word = null, item, session, now = Date.now(), repos = lo
   if (!hits.length) return { ok: false, line: `no check after merge or parked ticket${where} is listed as ${item}, so nothing was claimed: claim takes a follow item's key or a parked ticket's (needs-you.mjs list shows them).` };
   if (hits.length > 1) return { ok: false, line: `${item} names ${hits.length} items${where} (${hits.map((y) => `${y.t.key}${c.named ? '' : ` in ${y.r.name}`}`).join(', ')}): claim one by its key${c.named ? '' : ' and repo'}.` };
   const [i] = hits;
+  if (person != null) {
+    if (i.parked) return { ok: false, line: `${i.r.repo} ${i.t.key} is a parked ticket, which a session takes on (--by <session>), not a person, so nothing was claimed.` };
+    addClaim({ item: i.t.key, person, ticket: i.ticket, at: new Date(now).toISOString() }, i.r.stateDir);
+    const { hours } = claimHoursOf(i.r.slug);
+    return { ok: true, line: `${i.r.repo} ${i.t.key}: claimed for ${person}. desk-q shows it as checking (${person}) and leaves it out of your count until it is done${hours > 0 ? `, or for ${hours} hours (§3b Release idle claims after)` : ''}.` };
+  }
   // A park the orchestrator holds, or that waits on the person's approval, is settled only by its
   // release or approval (as queue.mjs park --claimed-by refuses); one that needs the person for a reason
   // a claim does not settle (a stalled handoff, a busy worktree) would stay in Needs you.
@@ -4677,13 +4695,13 @@ export function run(argv, { reads } = {}) {
       if (!res.ok) return end(EXIT.SHOW_PERSON);
     } else if (cmd === 'ask-status' && rest.length === 2 && /^(ask:)?\d+$/.test(rest[1])) {
       lines.push(askStatus({ word: rest[0], id: Number(rest[1].replace(/^ask:/, '')) }).line);
-    } else if (cmd === 'claim' && rest.indexOf('--by') >= 1 && rest.indexOf('--by') <= 2 && rest.length === rest.indexOf('--by') + 2) {
-      const by = rest.indexOf('--by');
-      const [word, item] = by === 2 ? rest : [null, rest[0]];
-      const res = claim({ word, item, session: rest[by + 1] });
+    } else if (cmd === 'claim' && rest.length >= 3 && rest.length <= 4 && ['--by', '--for'].includes(rest.at(-2))) {
+      const [word, item] = rest.length === 4 ? rest : [null, rest[0]];
+      const who = rest.at(-1);
+      const res = claim({ word, item, ...(rest.at(-2) === '--for' ? { person: who } : { session: who }) });
       lines.push(res.line);
       if (!res.ok) return end(EXIT.SHOW_PERSON);
-    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session>\n`);
+    } else return end(EXIT.SHOW_PERSON, `usage: needs-you.mjs list [--json] [--no-settle] [<repo>] | record <repo> <TICKET> <action> ["<text>"] [--by decider] | move <repo> <TICKET> <batch> | left [<repo>] | queued [<repo>] | ${ASK_USAGE.replace('needs-you.mjs ', '')} | ask-status <repo> <id> | claim [<repo>] <item> --by <session> | --for <person>\n`);
   } catch (e) { return end(EXIT.SHOW_PERSON, `${e.message}\n`); }
   return end(0);
 }

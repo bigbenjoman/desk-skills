@@ -23,6 +23,13 @@
 //   desk-q <repo> move <KEY> <n>         put it at position n of the unfinished tickets
 //   desk-q <repo> workers <n>            the batch's worker count (queue.mjs set-batch), up to the cap
 //   desk-q <repo> supervisor [on|off]    the repo's supervisor: its status, or install or uninstall it
+//   desk-q <repo> supervisor install     run-by.mjs ensure: the supervisor installed and loaded where it is
+//                                        not, then this computer's GitHub mirror; on failure, the retry
+//   desk-q <repo> claim <item> <who>     a check after merge claimed (needs-you.mjs claim) for the session
+//                                        of that id, or with none here, for the person of that name
+//   desk-q <repo> set <row> <value>...   one row of the repo's config changed or added (desk-env row set),
+//                                        checked against its form, the previous copy kept
+//   desk-q machine set <key>=<value>...  values in this computer's machine profile (desk-env machine set)
 //   desk-q resolve <repo> <id> <option> ["<text>"]
 //                                        a needs-you item answered: the option by its number in
 //                                        needs-you.mjs list or its name, recorded by needs-you.mjs record
@@ -74,7 +81,9 @@
 // is made then, with the label it is listed under. What's new's o switches a setting on or off with
 // desk-env's machine set, or on a repo's row with desk-env's repo set, each keeping the file's previous
 // copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
-// status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
+// status, or with install run-by.mjs ensure, and changes no config row or approval. claim (k on a Queue's
+// check after merge) is needs-you.mjs claim; set and machine set (e on What's new starts one) are
+// desk-env row set and machine set, each keeping the file's previous copy and printing what it read back. The other writes are a repo's <state>/eta.jsonl,
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
 // delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
 // each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
@@ -124,6 +133,7 @@ import {
   FAINT,
   GREY,
   LABEL,
+  LOCAL_KINDS,
   NEEDS_YOU_MJS,
   OPT_BOLD,
   OPT_GOOD,
@@ -672,7 +682,7 @@ export function interactive({
         try { markOpened(); } catch (e) { msg = `Could not record that What's new was opened: ${describeCrash(e)}`; }
       }
       const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since, all: withValues(BEHAVIOURS) });
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o switch on or off · enter details · ' : ''}${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o switch on or off · e set a value · enter details · ' : ''}${cmdKeys}` };
     }
     // The Claude usage line is pinned above the keys, not in the header: every repo shown on home,
     // one repo's own, or none for a repo with no batch.
@@ -1358,6 +1368,21 @@ export function interactive({
       if (!done) draw();
     });
   }
+  // e: the command that sets the selected setting, typed after : for the person to finish with its value:
+  // on a repo's row under the setting, or on a repo's screen, a repo setting's row in that repo's config,
+  // else this computer's machine profile.
+  function editLine(x) {
+    const r = x?.setting;
+    if (!r) return null;
+    const name = !r.configRow ? null : x.repo ? repoOf(x.repo.slug)?.repo ?? x.repo.repo : view.kind === 'repo' ? repoOf(view.slug)?.repo : null;
+    return name ? `${name} set ${r.name} ` : `machine set ${r.name}=`;
+  }
+  // k on a check after merge: the claim command, typed after : for the person to add the session or person.
+  function claimLine(x) {
+    if (!x?.item?.startsWith('follow:')) { msg = 'Select a check after merge first: k claims it for a session or a person.'; return null; }
+    return `${x.word} claim ${x.item} `;
+  }
+  const startCmd = (line) => { cmd = line; msg = ''; return frame(); };
 
   // ---- resolving a needs-you item ----
   // n reads the selected item's options from needs-you.mjs list --json, then opens the options strip,
@@ -1590,7 +1615,7 @@ export function interactive({
       const here = () => { try { return resolveRepo(repos, w) != null; } catch { return false; } };
       if (scope != null && (w == null || !here())) widen(true);
       const v = target(repos, words);
-      if (v.kind === 'supervisor') act(v);
+      if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) act(v);
       else if (v.kind === 'levers') openLevers();
       else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (v.kind === 'resolve') startResolve(v);
@@ -1674,6 +1699,9 @@ export function interactive({
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') switchKey(rows[sel]);
+    else if (newsTab() && str === 'e') { const c = editLine(rows[sel]); if (c) return startCmd(c); }
+    else if (str === 'k' && resolvesHere()) { const c = claimLine(rows[sel]); if (c) return startCmd(c); }
+    else if (str === 's' && view.kind === 'repo' && tab === 'queue') act({ kind: 'supervisor', slug: repoOf(view.slug)?.slug ?? view.slug, op: 'install' });
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
