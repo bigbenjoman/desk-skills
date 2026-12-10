@@ -11,8 +11,10 @@ by the most work, and its last. No token count, cost or usage figure is printed.
 instead: its key (from the branch name, else the most-mentioned), the stages reached and the
 session count. The output is evidence for a check-out, not the check-out itself, so it stays terse.
 
-A session that loads the desk-checkout skill is cut off at that point, so the drafting
-session never reports itself and needs no session ID. When the window starts at a
+A session that loads the desk-checkout skill (a Skill call naming it, bare or plugin-prefixed, or
+its body from its own directory; never another skill whose arguments or body only mention it) is
+cut off at that point, and its block says where and how, so the drafting session never reports
+itself and needs no session ID. When the window starts at a
 previous check-out, the session that drafted that one (its skill load the last before the
 post, on the post's day) is cut off at its load too.
 
@@ -90,6 +92,7 @@ RECORD_PATH = re.compile(r"(?<![\w/.~:@-])((?:~|\.{1,2})?/?(?:[\w.~-]+/)+[\w.-]+
 PR_IN_COMMAND = re.compile(r"gh pr (?:merge|ready|view|edit|checks|review|comment|close)\s+(?:-\S+\s+\S+\s+)*#?(\d{3,5})\b")
 PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 SELF_MARKER = "desk-checkout"
+SKILL_BASE = re.compile(r"\s*Base directory for this skill:\s*(\S+)")
 # What a session produced, read from the result of the tool call that made it.
 ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[\w-]+")
 # An artifact tool action or name part that only looks at artifacts, or removes one: never a publish.
@@ -180,16 +183,24 @@ def assistant_parts(entry):
 
 
 def loads_self(entry):
-    """True when this entry is the desk-checkout skill being loaded."""
-    if entry.get("type") == "assistant":
-        for c in (entry.get("message") or {}).get("content") or []:
+    """How this entry loads the desk-checkout skill, or None: a Skill call naming it, bare or
+    plugin-prefixed, or a skill body from its own directory. Another skill whose arguments or body
+    only mention desk-checkout is not a load."""
+    content = (entry.get("message") or {}).get("content") or []
+    if entry.get("type") == "assistant" and isinstance(content, list):
+        for c in content:
             if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Skill":
-                if SELF_MARKER in json.dumps(c.get("input", {})):
-                    return True
+                skill = str((c.get("input") or {}).get("skill") or "").strip()
+                if skill.lstrip("/").split(":")[-1] == SELF_MARKER:
+                    return f"the Skill tool loaded {skill}"
     if entry.get("type") == "user":
-        raw = json.dumps((entry.get("message") or {}).get("content", ""))[:600]
-        return "Base directory for this skill" in raw and SELF_MARKER in raw
-    return False
+        texts = [content] if isinstance(content, str) else \
+            [c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text"]
+        for text in texts:
+            m = SKILL_BASE.match(text)
+            if m and re.split(r"[\\/]", m.group(1).rstrip("/\\"))[-1] == SELF_MARKER:
+                return f"its skill body from {m.group(1)}"
+    return None
 
 
 def shorten(text, limit):
@@ -445,7 +456,7 @@ def read_session(path, since, until, drafting_from=None):
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
         "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
-        "path": path, "loaded_self": False, "running": None,
+        "path": path, "loaded_self": False, "running": None, "cut": None,
     }
     cut = until
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -464,8 +475,10 @@ def read_session(path, since, until, drafting_from=None):
                 s["loaded_self"] = True  # a check-out drafted here, in the window or after it: never still running
             if not (since <= when < until):
                 continue
-            if loads_self(entry):
+            how = loads_self(entry)
+            if how:
                 cut = when
+                s["cut"] = (when, how)
                 break  # everything after this is the check-out being drafted
             s["cwd"] = entry.get("cwd") or s["cwd"]
             s["entrypoint"] = entry.get("entrypoint") or s["entrypoint"]
@@ -805,6 +818,9 @@ def main():
         span = f"{s['first'].astimezone():%H:%M}–{s['last'].astimezone():%H:%M}"
         running = f", still running (last activity {s['running']:%H:%M})" if s["running"] else ""
         print(f"## {repo_label(s['cwd'])}  [{span}, interactive{scope}, session {s['id'][:8]}{running}]")
+        if s["cut"]:
+            print(f"cut at {s['cut'][0].astimezone():%H:%M}: desk-checkout loaded here ({s['cut'][1]}), "
+                  "so nothing after it is read")
         if s["branches"]:
             print("branches: " + ", ".join(b for b, _ in s["branches"].most_common(4)))
         if s["tickets"]:
