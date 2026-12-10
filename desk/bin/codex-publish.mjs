@@ -33,7 +33,7 @@ export const WORKER_ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|T
 
 // The DESK_ variables that place desk's config, state and locks, which the pre-push script's desk-env
 // and with-lock.sh read: paths and names, never a key.
-const CHECKS_DESK_KEEP = /^DESK_(HOME|CONFIG|CONFIG_FILE|CONFIG_ROOT|AUTOPILOT_STATE|QUEUE|BATCH|REPO_DIR|REPO_OVERRIDE|SKILLS_DIR|LOCK_DIR|MACHINE)$/;
+const CHECKS_DESK_KEEP = /^(DESK_(HOME|CONFIG|CONFIG_FILE|CONFIG_ROOT|QUEUE|BATCH|REPO_DIR|REPO_OVERRIDE|SKILLS_DIR|LOCK_DIR|MACHINE)|DESK_AUTOPILOT_STATE)$/;
 
 // The environment the supervisor runs a patch's pre-push checks in: the worker's allow-list, plus the
 // DESK_ variables above where none holds a key, marked as a worker's, and with git never prompting.
