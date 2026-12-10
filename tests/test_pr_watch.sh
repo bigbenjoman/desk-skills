@@ -15,11 +15,11 @@ PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: $out"; fi; }
 
 # The fake gh answers `pr view <n>` from $T/pr-<n>.json, logs each call, and fails like gh for a PR
-# with no file. `run list` answers from $T/runs.json, else no runs.
+# with no file. `run list` answers from $T/runs.json, else no runs, then runs $T/on-runs if there is one.
 cat > "$T/bin/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "$*" >> "$GH_LOG"
-if [ "$1 $2" = "run list" ]; then cat "$GH_DIR/runs.json" 2>/dev/null || echo '[]'; exit 0; fi
+if [ "$1 $2" = "run list" ]; then cat "$GH_DIR/runs.json" 2>/dev/null || echo '[]'; [ -f "$GH_DIR/on-runs" ] && bash "$GH_DIR/on-runs"; exit 0; fi
 [ "$1 $2" = "pr view" ] || { echo "fake gh: unexpected $*" >&2; exit 2; }
 f="$GH_DIR/pr-$3.json"
 [ -f "$f" ] || { echo "GraphQL: Could not resolve to a PullRequest with the number of $3. (repository.pullRequest)" >&2; exit 1; }
@@ -73,6 +73,14 @@ pr 16 OPEN $SHA1 "[$(cr 'tests (ubuntu)' COMPLETED SUCCESS 301),$(cr tests COMPL
 echo '[{"databaseId":301,"name":"tests","workflowName":"tests","status":"completed","conclusion":"failure"}]' > "$T/runs.json"
 wait_exit
 check "AC1 the run done: the late check is counted and named" '[ $rc -eq 0 ] && [[ "$out" == "PR #16 checks done on 1111111: 1 of 2 failed: tests (failure)" ]]'
+
+# The run finishes, and its late check reports, between the watch's read of the PR and its read of the
+# runs: the verdict is drawn from the PR read again, so the late check is not missed.
+pr 17 OPEN $SHA1 "[$(cr 'tests (ubuntu)' COMPLETED SUCCESS 401)]"
+echo '[{"databaseId":401,"name":"tests","workflowName":"tests","status":"completed","conclusion":"failure"}]' > "$T/runs.json"
+printf '%s\n' "$(declare -f pr cr)" "T='$T'" "pr 17 OPEN $SHA1 \"[\$(cr 'tests (ubuntu)' COMPLETED SUCCESS 401),\$(cr tests COMPLETED FAILURE 401)]\"" 'rm -f "$T/on-runs"' > "$T/on-runs"
+watch_bg checks 17; wait_exit
+check "AC1 a check reported between the PR read and the runs read is counted" '[ $rc -eq 0 ] && [[ "$out" == "PR #17 checks done on 1111111: 1 of 2 failed: tests (failure)" ]]'
 rm -f "$T/runs.json"
 
 pr 15 OPEN $SHA1 "[]"

@@ -612,11 +612,21 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
 
   // DS-1454 AC8: a lever held for harm rolls back the tickets in flight on its arm at their next start
   // (spawn-worker.sh runs `levers-auto.mjs rollback` before it reads the pin); AC9: any other hold does not.
-  const onLever = TRIAL.find((l) => queue().tickets['Q-1'].levers.arms[l] === 'on');
-  const offLever = TRIAL.find((l) => queue().tickets['Q-1'].levers.arms[l] === 'off');
+  // admit draws from the system's random source, so with three trial levers one draw in eight has none
+  // on (and one in eight none off): Q-1 is set on its first trial lever and off its second, so the cases
+  // below are always met.
+  const [onLever, offLever] = TRIAL;
+  {
+    const q1 = queue();
+    const lv = q1.tickets['Q-1'].levers;
+    lv.arms = { ...lv.arms, [onLever]: 'on', [offLever]: 'off' };
+    lv.set = [...new Set([...(lv.set ?? []).filter((l) => l !== offLever), onLever])];
+    writeFileSync(QUEUE, JSON.stringify(q1));
+  }
+  const drawn = queue().tickets['Q-1'].levers;
   append('acme__widgets', { kind: 'needs_you', lever: onLever, actor: 'levers-evaluate', reason_code: 'trip_held', reason: 'held for your call', state_id: null, at: NOW.toISOString() });
   r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);
-  t('DS-1454 AC9 a trip held for Ben\'s call leaves the pin unchanged', [r.status, JSON.stringify(queue().tickets['Q-1'].levers) === JSON.stringify(pin), r.stdout], [0, true, '']);
+  t('DS-1454 AC9 a trip held for Ben\'s call leaves the pin unchanged', [r.status, JSON.stringify(queue().tickets['Q-1'].levers) === JSON.stringify(drawn), r.stdout], [0, true, '']);
   append('acme__widgets', { kind: 'needs_you', lever: onLever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
   append('acme__widgets', { kind: 'needs_you', lever: offLever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
   r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);

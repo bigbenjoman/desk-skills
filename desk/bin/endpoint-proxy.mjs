@@ -7,9 +7,10 @@
 // the proxy is started with) with the key in its place; any other is answered 401 and never sent.
 // Requests and responses pass through otherwise unchanged apart from the host and the encoding asked
 // for (identity, so the body can be read). Claude Code keeps no field of a response it does not know,
-// and Go reports a request's allowance only in its response, so with an allowance file, after each 2xx
-// POST to /v1/messages, the file is rewritten as a JSON list, one value per response in order: its
-// `usage.opencode.allowance`, or null where it carries none. Nothing about a request (its headers, its key)
+// and Go reports a request's allowance only in its response, so with an allowance file, after each
+// POST to /v1/messages, the file is rewritten as a JSON list, one value per response in order: a 2xx
+// response's `usage.opencode.allowance`, or null where it carries none, and { error: <status> } for an
+// upstream error (responseValue). Nothing about a request (its headers, its key)
 // is written anywhere. Sent SIGTERM (the caller's timeout), it ends the command's process group too.
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -37,6 +38,12 @@ export function bodyAllowance(text, contentType = '') {
   }
   return found;
 }
+
+// The value a Messages response adds to the allowance file: a 2xx response's allowance, null where it
+// carries none, and { error: <status> } for any other answer, so a run an upstream error cut short says
+// so (bench-quota.mjs allowanceOf).
+export const responseValue = (status, text, contentType) =>
+  (status >= 200 && status < 300 ? bodyAllowance(text, contentType) ?? null : { error: status });
 
 const isMessages = (req) => req.method === 'POST' && /\/v1\/messages$/.test(new URL(req.url, 'http://x').pathname);
 
@@ -76,12 +83,13 @@ function main([keyFile, file, command, ...args]) {
         up.on('data', (c) => { chunks.push(c); res.write(c); });
         up.on('end', () => {
           res.end();
-          if (!isMessages(req) || up.statusCode < 200 || up.statusCode >= 300) return;
-          values.push(bodyAllowance(Buffer.concat(chunks).toString('utf8'), up.headers['content-type']) ?? null);
+          if (!isMessages(req)) return;
+          values.push(responseValue(up.statusCode, Buffer.concat(chunks).toString('utf8'), up.headers['content-type']));
           save();
         });
       });
     send.on('error', (e) => {
+      if (isMessages(req)) { values.push({ error: 502 }); save(); }
       if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ type: 'error', error: { type: 'proxy_error', message: `the endpoint proxy could not reach ${upstream.origin}: ${e.code ?? e.message}` } }));
     });

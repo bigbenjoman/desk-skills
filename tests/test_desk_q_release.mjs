@@ -177,6 +177,11 @@ t('DS-1421 AC1 and desk-q did not restart or exit', `${said.restart} ${said.exit
 const selected = () => (last().find((l) => l.startsWith('›')) ?? '').slice(2);
 for (let i = 0; i < 10 && !selected().startsWith('rho '); i++) { input.write('\x1b[B'); await sleep(20); }
 for (let i = 0; i < 20 && !selected().startsWith('rho '); i++) { input.write('\x1b[A'); await sleep(20); }
+input.write('r');
+f = await until((x) => x.some((l) => l.includes('REVIEWED BY for rho')));
+t('r on a repo row opens its reviewer menu while relB waits, and restarts nothing', `${f.some((l) => l.includes('REVIEWED BY for rho'))} ${said.restart}`, 'true 0');
+input.write('\x1b');
+await until((x) => !x.some((l) => l.includes('┌──')));
 input.write('\r');
 f = await until((x) => x.some((l) => l.includes('┌──')));
 t('DS-1421 AC2 rho\'s dropdown is open', f.some((l) => l.includes('┌──')), true);

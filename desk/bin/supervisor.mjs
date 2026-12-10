@@ -284,7 +284,8 @@ function install(interval, reload = false) {
   const exits = exitsDir();
   // launchd and systemd both watch a folder that is not there yet; it only means no worker exit wakes a tick.
   try { mkdirSync(exits, { recursive: true }); } catch { /* the interval still runs every tick */ }
-  const env ={ PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin', DESK_REPO_DIR: root };
+  // A release folder on PATH (its gh-shim) is named through ~/.claude/desk/bin, which outlives it.
+  const env = { PATH: E.stablePath(process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'), DESK_REPO_DIR: root };
   for (const k of PASS_ON) if (process.env[k]) env[k] = process.env[k];
   // The desk version the agent was loaded at, so a tick can tell its plist or service predates the install.
   const version = readInstalled()?.commit;
