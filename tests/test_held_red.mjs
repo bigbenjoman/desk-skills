@@ -24,15 +24,14 @@ import {
   FORMAT_REFUSAL,
   updateBranch,
 } from '../desk/bin/pass/undraft-run.mjs';
+import { scratch } from './scratch.mjs';
 import {
-  mkdtempSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const CONF = join(mkdtempSync(join(tmpdir(), 'held-red-')), 'desk-config.json');
+const CONF = join(scratch('held-red-'), 'desk-config.json');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
