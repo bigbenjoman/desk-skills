@@ -102,7 +102,10 @@ expedited one or a start fronted for a free slot included, comes a ticket whose 
 fix try (a conflict, checks or review fix): its work is out and needs only finishing. An expedited
 ticket's extra slot stays its own. Each of
 those two kinds starts highest §4 Priority first, whatever "Queue order: priority" says, and a ticket in
-neither never holds one in them by priority. The re-sort lays them first too, and desk-q marks them
+neither never holds one in them by priority. Among those of one kind at one priority, an expedited
+ticket, a fronted start held for a slot, then a resume or handoff still go ahead of a new start, so a
+killed fix try waiting to resume is checked against its PR before a fix try not yet started takes the
+slot. The re-sort lays them first too, and desk-q marks them
 `unblocks desk` or `finishes its PR`. A ticket whose PR has been in conflict or failing checks for 2
 hours while its fix try waits to start is named on desk-q's home tab with that wait.
 

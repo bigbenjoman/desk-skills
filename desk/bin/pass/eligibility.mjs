@@ -40,11 +40,15 @@ const goesFirst = (r) => toResume(r) || toHandoff(r);
 // user placed included; expedited tickets keep their queue order, the order they were admitted in.
 // A ticket that unblocks desk's own release, merging or health goes ahead of all of those, then a fix
 // try on its own PR (`firsts`, pass/budget.mjs firstsOf), each of those two kinds highest priority first.
-// An expedited ticket's extra slot stays its own (pass.mjs ticketsFor).
-const TIER_RANK = { [FIRST_TIERS.desk]: 5, [FIRST_TIERS.finishing]: 4 };
-const rankOf = (r, firsts = {}) => TIER_RANK[firsts[r.key]?.tier] ?? (r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
-const inTierOrder = (firsts = {}) => (a, b) => rankOf(b, firsts) - rankOf(a, firsts)
-  || (TIER_RANK[firsts[a.key]?.tier] ? firsts[a.key].rank - firsts[b.key].rank : 0);
+// An expedited ticket's extra slot stays its own (pass.mjs ticketsFor). Within one of those two kinds at
+// one priority the order above still holds, so a killed fix try waiting to resume goes ahead of a fix try
+// not yet started: its session is checked against its PR, and ended where the PR closed, before the
+// slots go to new starts.
+const rankOf = (r) => (r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
+const tierOf = (r, firsts) => firsts[r.key]?.tier ?? FIRST_TIERS.none;
+const inTierOrder = (firsts = {}) => (a, b) => tierOf(b, firsts) - tierOf(a, firsts)
+  || (tierOf(a, firsts) > FIRST_TIERS.none ? firsts[a.key].rank - firsts[b.key].rank : 0)
+  || rankOf(b) - rankOf(a);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;

@@ -556,6 +556,16 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   const exp = byKey(triaged('E1', { expedited: true }), triaged('E2', { expedited: true }), triaged('E3', { expedited: true }));
   t('DS-1496 expedited tickets with no first tier keep their queue order beside fix tries',
     keys(eligibility(snap(exp, { firsts: { E3: { tier: 1, rank: 0 } } })).spawnable).join(), 'E3,E1,E2');
+  // A killed fix try waiting to resume is a fix try on its own PR too: among those at one priority it
+  // still goes ahead of the ones not yet started, as a resume goes ahead of a new ticket.
+  const tries = byKey(triaged('F1'), triaged('F2'), triaged('R', { resume: 'pending' }), triaged('H', { handoff: 'pending' }), triaged('N'));
+  const same = { F1: { tier: 1, rank: 1 }, F2: { tier: 1, rank: 1 }, R: { tier: 1, rank: 1 }, H: { tier: 1, rank: 1 } };
+  t('DS-1496 among fix tries at one priority a resume and a handoff go ahead of the ones not yet started',
+    keys(eligibility(snap(tries, { firsts: same })).spawnable).join(), 'R,H,F1,F2,N');
+  t('DS-1496 AC1 a higher-priority fix try still goes ahead of a lower-priority one waiting to resume',
+    keys(eligibility(snap(tries, { firsts: { ...same, F2: { tier: 1, rank: 0 } } })).spawnable).join(), 'F2,R,H,F1,N');
+  t('DS-1496 fix tries whose priority does not read keep the resume first',
+    keys(eligibility(snap(tries, { firsts: Object.fromEntries(Object.keys(same).map((k) => [k, { tier: 1 }])) })).spawnable).join(), 'R,H,F1,F2,N');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
