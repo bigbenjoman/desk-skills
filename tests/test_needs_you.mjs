@@ -3184,6 +3184,44 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
     `${chiDone.ok} ${/ base-push: done is not an action for a put-off base-push item, so nothing was recorded\. It takes approve, and drop closes it\.$/.test(chiDone.line)} ${/Put off · 1\b/.test(bpScr())}`, 'false true true');
 }
 
+// DS-1552 AC1 AC2: a claimed check the batch's archive waits on (its ticket stamped promoted_at by the
+// archive check) names that wait and its age, comes first in the claiming session's own list, and lapses
+// once the claim has held the wait past §3b Release idle claims after, however active the session is.
+{
+  const state = join(env.HOME, '.desk-autopilot', 'acme__hold1552');
+  const TR = join(env.HOME, '.claude', 'projects', '-x', 'sess-1552.jsonl');
+  mkdirSync(dirname(TR), { recursive: true });
+  writeFileSync(TR, '{}\n');
+  put('hold1552', { port: 4552, beat: 1, supervised: true, merge: 'yes', tickets: {
+    'H-1': { state: 'done', lane: 'A', result: { pr: 91 }, merged_at: minsAgo(30 * 60), promoted_at: minsAgo(20 * 60), pr_status: { pr: 91, state: 'MERGED', merged_at: minsAgo(30 * 60) },
+      follow_on: [{ step: 'check the Sentry cron reports ok', row: null }] },
+  } });
+  const r1552 = () => loadRepos().find((r) => r.slug === 'acme__hold1552');
+  NN.addClaim({ item: 'follow:H-1', session: 'sess-1552', ticket: 'H-1', at: new Date(NOW - 60 * 60e3).toISOString() }, state);
+  t('DS-1552 holdingOf names the batch archive and when it began waiting', N.holdingOf(r1552().q, 'follow:H-1')?.flow, 'batch hold1552-batch\'s archive');
+  t('DS-1552 nothing waits on a check whose ticket the archive check has not stamped', N.holdingOf({ batch: 'b', tickets: { X: { merged_at: minsAgo(5), follow_on: [{ step: 's' }] } } }, 'follow:X'), null);
+  const c = N.collect({ word: 'hold1552' });
+  t('DS-1552 AC1 a claim held for an hour is live, and its checking entry carries what it holds',
+    c.checking.map((i) => `${i.t.key} ${i.claim.session} ${i.holding?.flow}`).join(), 'follow:H-1 sess-1552 batch hold1552-batch\'s archive');
+  const other = N.listText(c, Date.now(), 'sess-other');
+  t('DS-1552 AC1 the claim\'s line in needs-you names what waits on it and for how long',
+    /Checking \(sess-1552\): follow:H-1, a check after merge that session took on, holding batch hold1552-batch's archive for 20h\./.test(other), true);
+  const mine = N.listText(N.collect({ word: 'hold1552' }), Date.now(), 'sess-1552').split('\n');
+  t('DS-1552 AC1 the claiming session\'s list shows it first, under claimed by you, holding the archive',
+    `${mine[0]} | ${/ follow:H-1 follow 20h \| .*Sentry cron.* \| holding batch hold1552-batch's archive for 20h: check it, then record \S+ follow:H-1 done/.test(mine[1])} | ${mine.slice(2).some((l) => l.includes('Checking (sess-1552)'))}`,
+    'Claimed by you, holding batch hold1552-batch\'s archive: | true | false');
+  // Held 13 hours, with the session still writing its transcript: released to the person all the same.
+  NN.addClaim({ item: 'follow:H-1', session: 'sess-1552', ticket: 'H-1', at: new Date(NOW - 13 * 3600e3).toISOString() }, state);
+  writeFileSync(TR, '{}\n');
+  const late = N.collect({ word: 'hold1552' });
+  t('DS-1552 AC2 a claim that has held the archive past 12 hours lapses though its session is active: the check is the person\'s again',
+    `${late.checking.length} ${late.items.some((i) => i.t.key === 'follow:H-1')}`, '0 true');
+  t('DS-1552 AC2 heldPast counts from the claim or the start of the wait, whichever is later, and 0 never releases',
+    [N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 12, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 3600e3 }, 12, NOW),
+      N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, { since: NOW - 20 * 3600e3 }, 0, NOW), N.heldPast({ at: new Date(NOW - 13 * 3600e3).toISOString() }, null, 12, NOW)].join(),
+    'true,false,false,false');
+}
+
 // issue-1745 AC2: a parked ticket's question a batch session claims (claim <KEY> --by <session>) is a
 // Waiting row, "being handled by <session>", out of the count; parked again after the claim, it needs
 // the person again.

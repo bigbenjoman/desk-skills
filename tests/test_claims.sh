@@ -5,7 +5,8 @@
 # session's transcript under ~/.claude/projects has been still: past config §3b "Release idle claims
 # after (hours)", a ticket whose worktree is clean is requeued with its branch kept and pushed once,
 # and one with uncommitted changes stays claimed and says so once. A live session changes nothing, and
-# the row at 0 never releases. Runs the real pass.mjs with stub claude and gh. Scratch HOME only.
+# the row at 0 never releases. A check after merge the batch's archive waits on is released past the
+# hours however active its session (DS-1552). Runs the real pass.mjs with stub claude and gh. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
@@ -156,5 +157,25 @@ check "DS-244 a dirty claim made clean goes back to the workers" '[ "$(field K-2
 git -C "$T/wt/K-6" clean -qf
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-244 a claim on a ticket parked for its size is never released to a worker, made clean or not" '[ "$(field K-6 state)" = "\"parked\"" ] && ! grep -q "K-6 went back" <<< "$out"'
+
+# ---- DS-1552 AC2: a check after merge the batch's archive waits on (its ticket stamped promoted_at) goes
+# back to the person once a claim has held that wait past the hours, however active the claiming session.
+session sid-orch now
+node -e '
+const fs = require("fs"); const p = process.argv[1]; const q = JSON.parse(fs.readFileSync(p, "utf8"));
+const at = "2026-01-01T00:00:00Z";
+const merged = (key, pr) => ({ key, story: "Story", lane: "A", state: "done", added_at: at, result: { pr }, merged_at: at, promoted_at: at,
+  pr_status: { pr, state: "MERGED", merged_at: at }, follow_on: [{ step: "check the invoice totals look right", row: null }] });
+q.tickets["K-13"] = merged("K-13", 13); q.tickets["K-14"] = merged("K-14", 14);
+fs.writeFileSync(p, JSON.stringify(q));' "$DESK_QUEUE"
+node --input-type=module -e '
+const { addClaim } = await import(process.argv[1]);
+addClaim({ item: "follow:K-13", session: "sid-orch", ticket: "K-13", at: "2026-01-01T00:00:00Z" }, process.argv[2]);
+addClaim({ item: "follow:K-14", session: "sid-orch", ticket: "K-14" }, process.argv[2]);' "$B/not-now.mjs" "$T/state"
+claim_of(){ node --input-type=module -e 'const N = await import(process.argv[1]); console.log(N.claimOf(N.readRegister(process.argv[2]), process.argv[3])?.session ?? "none")' "$B/not-now.mjs" "$T/state" "$1"; }
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1552 AC2 a claim holding the archive past 12h is released though its session is active, the reason stated" '[ "$(claim_of follow:K-13)" = none ] && grep -q "follow:K-13: released session sid-orch.s claim: it has held batch claims.s archive past 12h (§3b Release idle claims after (hours)), so needs-you lists the check for you again" <<< "$out"'
+check "DS-1552 AC2 the person is told once, with the reason" '[ "$(grep -c "^PUSH: .*follow:K-13 is yours again: session sid-orch.s claim has held batch claims.s archive past 12h" <<< "$out")" = 1 ]'
+check "DS-1552 AC2 a claim made since the wait began, inside the hours, stays" '[ "$(claim_of follow:K-14)" = sid-orch ] && ! grep -q "follow:K-14: " <<< "$out"'
 
 echo "claims: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

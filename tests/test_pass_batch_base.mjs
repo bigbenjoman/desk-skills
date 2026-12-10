@@ -479,6 +479,24 @@ const baseline = (fields = {}, answers = {}) => drive(decideBaseline, {
   t('a dry run says it would record', j(lines(baseline({ dry: true }))), j(['baseline (dry run): would record feat/x at aaaaaaaaaaaa']));
 }
 
+// A stuck base sync on needs-you is read again by every pass, with no ticket to spawn and the
+// base not behind, and cleared once the sync goes through; one a merged promotion carried says so.
+{
+  const stuck = { since: 'x', base: 'feat/x', source: 'main', behind: 0, frozen: 0, why: 'the base worktree /wt/feat-x holds 199 commit(s) origin\'s feat/x does not: push or drop them there', path: WT };
+  const idle = snap({ feature: true, base_sync_stuck: stuck }, { willSpawn: false, frozen: 0 });
+  const as = sync(idle, { behind: 0, sync: { ok: true, merged: 0 } });
+  t('DS-1538 AC1 the stuck item is read again with nothing to spawn', types(as).includes('sync'), true);
+  t('DS-1538 AC1 and cleared once the base matches origin', j(batchWrites(as)), j(['base_sync_stuck=null']));
+  t('DS-1538 with no stuck item, nothing to spawn and the base current, nothing syncs', types(sync(snap({ feature: true }, { willSpawn: false }), { behind: 0 })).includes('sync'), false);
+  const promoted = { ref: 'refs/desk/base-backup/base-feat-x/abcdefabcdef', sha: 'abcdefabcdef'.padEnd(40, '0'), count: 199, pr: 4067, merged_at: '2026-12-08T10:00:00Z' };
+  const moved = sync(idle, { behind: 0, sync: { ok: true, merged: 0, promoted } });
+  t('DS-1538 AC1 a worktree a merged promotion carried says where its commits are kept', lines(moved)[0],
+    'base sync: the base worktree held 199 commit(s) origin\'s feat/x does not, none newer than PR #4067\'s merge into main at 2026-12-08T10:00:00Z, which carries them, so they are saved on refs/desk/base-backup/base-feat-x/abcdefabcdef (abcdefabcdef) and the worktree moved to origin\'s feat/x');
+  t('DS-1538 AC1 and puts nothing on needs-you', j(batchWrites(moved)), j(['base_sync_stuck=null']));
+  const still = { ok: false, reason: 'error', why: `${stuck.why}; PR #4067 merged feat/x into main at 2026-12-08T10:00:00Z, and 1 of them are newer than that merge: 0123456789ab after the merge` };
+  t('DS-1538 AC2 a commit newer than the merge keeps the item, naming it', written(sync(idle, { behind: 0, sync: still }), 'base_sync_stuck')?.why, still.why);
+}
+
 // AC5: the decisions start no process, call no git, gh or Jira, and write nothing, the queue included.
 {
   const { out, threw, calls } = withNoIo(() => [

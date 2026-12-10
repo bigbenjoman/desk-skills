@@ -394,6 +394,13 @@ export function idleRole({ summary = '', why = '' }, people = {}, { me = null } 
   return stepRole({ text: summary, people, me }) ?? (DECISION_WORD.test(why) ? 'product-owner' : 'infra-owner');
 }
 
+// The ask's way out for a left-out ticket whose word is a false match ("policy" naming a policy page):
+// admitting it anyway, naming the word.
+export function admitAnyway({ key, why = '' }) {
+  const word = /\("([^"]+)" in its /.exec(String(why))?.[1];
+  return `If ${word ? `"${word}"` : 'the word'} does not mean that here, admit it anyway with /desk-admit ${key}.`;
+}
+
 // How a left-out ticket's could_do says its owner did not resolve.
 const COULD_NOT = 'desk could not route it: ';
 // The default reads and writes routeIdle makes.
@@ -462,13 +469,13 @@ export function routeIdle({ state, left, perm, people, me = null, meAccount = nu
     if (o.kind === 'could_do') {
       const why = o.why ? `${COULD_NOT}${o.why}` : `config §3 jira-route is "${perm}", so desk left it with you`;
       if (dry) { out.push(`${l.key}: left out as outside work, and ${who} could take it, but ${why} (dry run)`); continue; }
-      x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}: ${who} could take that step, but ${why}. Route it to them yourself, or admit it with /desk-admit ${l.key}.`, l.key);
+      x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}: ${who} could take that step, but ${why}. Route it to them yourself. ${admitAnyway(l)}`, l.key);
       keep(l.key, { ...entry, could_do: true, why });
       out.push(`${l.key}: left out as outside work, and ${who} could take it, but ${why}: named once in needs-you`);
     } else if (o.kind === 'dry') {
       out.push(`${l.key}: left out as outside work: would route it to ${who} (dry run)`);
     } else if (o.kind === 'ask') {
-      x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}. ${routeRecommendation(l.key, who, o.body)}`, l.key);
+      x.ask(`${l.key}, your own assigned ticket in no batch, was left out of the free-slot candidates as ${l.why}. ${routeRecommendation(l.key, who, o.body)}. ${admitAnyway(l)}`, l.key);
       keep(l.key, { ...entry, account: o.account, body: o.body });
       out.push(`${l.key}: left out as outside work, for ${who}, and config §3 jira-route is "ask": recommended once in needs-you, with the comment drafted`);
     } else if (o.kind === 'failed') {

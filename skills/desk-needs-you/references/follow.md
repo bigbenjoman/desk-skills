@@ -34,8 +34,11 @@ settles a step another holds.
 Before you start running steps, take the item on, so desk-q shows it as `checking (<session>)` and
 leaves it out of the user's count meanwhile: `node ~/.claude/desk/bin/needs-you.mjs claim <repo>
 <item> --by <your session id>`. The claim ends with `done`, or once your session has been idle past
-§3b Release idle claims after (hours). Claim only an item you are about to run: while the claim lasts
-it is off the user's list, so a step you then leave to them is asked in this session.
+§3b Release idle claims after (hours). On a check the batch's archive waits on, it also ends once it
+has held that wait for those hours, however active your session is. Your own `needs-you.mjs list`
+shows such a claim first, under `Claimed by you, holding <what waits>`, with how long it has waited.
+Claim only an item you are about to run: while the claim lasts it is off the user's list, so a step
+you then leave to them is asked in this session.
 
 When every step ran clean, `record` the item `done` without asking, and say what each run showed.
 Otherwise ask, and say in the question which steps you settled and how. Where the PR's evidence
