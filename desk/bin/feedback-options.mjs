@@ -1,4 +1,4 @@
-// A needs-you item for review feedback the fix tries left open (DS-1521): what the feedback says, and
+// A needs-you item for review feedback the fix tries left open: what the feedback says, and
 // the options that settle it, each one carried out by desk. needs-you.mjs itemOf builds the item from
 // these, and record carries out the one the person picks:
 //
@@ -10,10 +10,9 @@
 //
 // The findings come from the last feedback try on the PR, which quotes each thread and the review body
 // whole; else from the stuck reason or the merge note. A review body is quoted, never named by its label.
-import { bodyQuote, personFeedbackFix } from './fix-tries.mjs';
+import { BODY_LABEL as LABEL, bodyQuote, personFeedbackFix } from './fix-tries.mjs';
 
 const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
-const LABEL = /^(\S+)'s review body: /;
 // A GitHub login: letters, digits and single hyphens, at most 39 characters.
 const LOGIN = /^[A-Za-z\d](?:[A-Za-z\d]|-(?=[A-Za-z\d])){0,38}$/;
 export const isLogin = (s) => LOGIN.test(String(s ?? ''));
@@ -22,6 +21,19 @@ export const isLogin = (s) => LOGIN.test(String(s ?? ''));
 // feedbackFix) and the merge driver's note (`review feedback: …`, desk-q prWhy code feedback).
 export const STUCK_FEEDBACK = /^review feedback still open[^:]*: (.+)$/;
 const CHANGES_ONLY = /^changes requested, which only the reviewer clears/;
+
+// A stuck reason's named findings, split on its `; ` and joined again where a finding's own text holds
+// one: inside a quote, or a part that opens no finding (a thread's place, a body's label or quote).
+const OPENS = /^(?:"|a PR-level thread\b|\S+'s review body\b|the review body\b|\S+ "|\S+:\d+$)/;
+export function reasonParts(named) {
+  const out = [];
+  for (const p of String(named ?? '').split('; ')) {
+    const prev = out.at(-1);
+    if (prev != null && (prev.split('"').length % 2 === 0 || !OPENS.test(p))) out[out.length - 1] = `${prev}; ${p}`;
+    else out.push(p);
+  }
+  return out.map(one).filter(Boolean);
+}
 
 // The findings ticket `t`'s open feedback names, each { id, text, body, whole, login }: the threads and
 // review-body findings its feedback try on PR `pr` quoted, else what `why` (its stuck reason, or the
@@ -39,16 +51,17 @@ export function feedbackFindings(t, { pr, why = '', note = '' } = {}) {
     return { changes: false, reviewer, source: 'try', findings: f.threads.filter((x) => one(x.text) && !(x.whole && listed)).map((x) => ({ id: x.id ?? null, text: one(x.text),
       ...(x.body ? { body: true } : {}), ...(x.whole ? { whole: true } : {}), login: LABEL.exec(one(x.text))?.[1] ?? reviewer })) };
   }
-  // The stuck reason names them after its dash, `; `-joined; a review body by its quote (or, from before
-  // DS-1521, by its label alone, which `label` marks for the listing to read).
+  // The stuck reason names them after its dash, `; `-joined: a thread as threadLine does, a review body's
+  // finding by its label, the body whole by its quote (or, in an older reason, by its label alone, which
+  // `label` marks for the listing to read).
   if (m) {
     const named = m[1].includes(' — ') ? m[1].slice(m[1].indexOf(' — ') + 3) : '';
-    const whole = /^(\S+'s|the) review body\b/.exec(m[1]);
-    const parts = named ? named.split('; ').map(one).filter(Boolean) : [];
-    return { changes: false, reviewer, source: 'reason', findings: parts.map((text) => {
+    return { changes: false, reviewer, source: 'reason', findings: reasonParts(named).map((text) => {
       const label = /^(\S+)'s review body$|^the review body$/.exec(text);
       if (label) return { id: null, text, body: true, whole: true, label: true, login: label[1] ?? reviewer };
-      if (/^".*"$/.test(text) && whole) return { id: null, text, body: true, whole: true, login: reviewer };
+      if (/^".*"$/.test(text)) return { id: null, text, body: true, whole: true, login: reviewer };
+      const lab = LABEL.exec(text);
+      if (lab) return { id: null, text, body: true, login: lab[1] ?? reviewer };
       return { id: null, text, login: reviewer };
     }) };
   }
@@ -204,7 +217,7 @@ export function feedbackAnswer(verb, text, item, ctx) {
     const l = live();
     if (l.error) return say(false, l.error);
     const fix = personFeedbackFix(t, { pr, head: t.pr_status?.head, threads: l.findings, external: t.fix?.kind === 'feedback' ? t.fix.external ?? null : null });
-    if (!fix) return say(false, `GitHub shows no finding of PR #${pr}'s still open, so nothing was sent; the next pass reads the PR again.`);
+    if (!fix) return say(false, `GitHub shows no open thread matching PR #${pr}'s findings now (resolved, or their text changed), so nothing was sent; the next pass reads the PR again.`);
     const no = ctx.send(fix);
     if (no) return say(false, no);
     const back = ctx.queued();
@@ -220,7 +233,7 @@ export function feedbackAnswer(verb, text, item, ctx) {
   const l = live();
   if (l.error) return say(false, l.error);
   const picked = l.findings.filter((f) => p.picked.some((y) => y.text === f.text));
-  if (!picked.length) return say(false, `GitHub shows ${p.picked.length === 1 ? 'its thread' : 'their threads'} resolved already, so nothing was posted; the next pass reads the PR again.`);
+  if (!picked.length) return say(false, `GitHub shows no open thread matching ${p.picked.length === 1 ? 'it' : 'them'} now (resolved, or its text changed), so nothing was posted; the next pass reads the PR again.`);
   const done = picked.map((f) => postOn(f, needsText ? p.text : ACCEPT_TEXT));
   ctx.dropCache();
   const ok = done.every((d) => d.ok);

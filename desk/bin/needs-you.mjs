@@ -3070,7 +3070,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     // Held by nothing but a person's approval: once asked for, there is nothing to do but wait for it.
     const ask = approvalAsk(t, prWhy(r, t) ?? {});
     if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done', null, PR_DONE]), approval: true };
-    // Review feedback the fix tries left open: what it says, and the options that settle it (DS-1521).
+    // Review feedback the fix tries left open: what it says, and the options that settle it.
     const fb = feedbackOf(r, t, stuck, reads);
     if (fb) return { kind: 'pr', need: fb.need, note, feedback: fb.findings, ...(fb.all ? { feedbackAll: true } : {}), actions: [...fb.actions, SEND_BACK, ['done', null, PR_DONE], ['not-now']] };
     // A check build desk ran that failed is the branch's to fix, so a worker on the PR is recommended.
@@ -3818,7 +3818,7 @@ const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue']
 // The actions record takes the person's text for: `needs` refuses one without it; promote's may name the
 // value, and a not-now's or waiting's who owns the put-off (put-off-owner.mjs).
 const FEEDBACK_VERBS = ['fix', 'reply', 'accept', 'hand'];
-export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs', override: 'needs', move: 'needs', reply: 'needs', promote: 'may', 'not-now': 'may', waiting: 'may' };
+export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs', override: 'needs', move: 'needs', reply: 'needs', accept: 'may', promote: 'may', 'not-now': 'may', waiting: 'may' };
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
@@ -4028,7 +4028,7 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (!g.ok) return say(true, `recorded done (${how}), so it is off your list; its merge time was not recorded (${g.out}), which the next pass records.`);
     return say(true, `recorded done (${how}), so it is off your list and the tickets held behind it can start.`);
   };
-  // Review feedback settled as the person picked (feedback-options.mjs feedbackAnswer, DS-1521): hand with no
+  // Review feedback settled as the person picked (feedback-options.mjs feedbackAnswer): hand with no
   // login named hands it to the person the item names. Handed on, it waits on them under their name.
   const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
     r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix,

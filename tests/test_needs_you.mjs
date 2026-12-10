@@ -1071,6 +1071,10 @@ put('fb1521', { port: 4302, beat: 1, supervised: true, merge: 'yes', tickets: {
   'F-2': greenPr(99, { fix_tries: spentTries, stuck: { why: labelOnly, pr: 99, head: 'h99' } }),
   'F-3': greenPr(100, { fix_tries: spentTries, stuck: { why: 'review feedback still open after 2 fix tries: 2 unresolved threads — src/a.ts:1 "P1 one"; src/b.ts:2 "P2 two"', pr: 100, head: 'h100' } }),
   'F-4': greenPr(101, { fix_tries: spentTries, merge_blocked: 'review feedback: 2 unresolved threads on a green PR, first src/a.ts:1 "P1 one"' }),
+  // The last try was not a feedback one, so the findings are read from the reason: a thread whose first
+  // line holds "; ", and a finding listed in a review body, whose own text holds one too.
+  'F-5': greenPr(103, { fix_tries: spentTries, fix: { try: 2, kind: 'checks', pr: 103, head: 'h103' },
+    stuck: { why: 'review feedback still open after 2 fix tries: 1 unresolved thread — src/c.ts:3 "P1 one; and two"; alice\'s review body: P1: drops rows; the rest', pr: 103, head: 'h103' } }),
 } });
 onGitHub(99, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h99', reviews: [{ author: { login: 'agent-pullbot' }, body: waitBody, submittedAt: minsAgo(5) }] });
 const fb = Object.fromEntries(N.collect({ word: 'fb1521' }).items.map((i) => [i.t.key, i]));
@@ -1121,6 +1125,16 @@ const f3 = queueOf('fb1521').tickets['F-3'];
 t('DS-1521 AC2 fix sends the open findings to a worker as the person\'s feedback try, read back from the queue', `${fixed.ok} ${f3.state} ${f3.fix?.kind} ${f3.fix?.person} ${f3.fix?.threads.map((x) => x.id).join('+')}`, 'true triaged feedback true TA+TB');
 const fixedAll = N.record({ word: 'fb1521', ticket: 'F-4', action: 'fix', reads: fbReads() });
 t('DS-1521 AC2 fix on a merge note, which names its first thread only, sends every thread open now', `${fixedAll.ok} ${queueOf('fb1521').tickets['F-4'].fix?.threads.map((x) => x.id).join('+')}`, 'true TA+TB');
+t('DS-1521 AC1 findings read from a stuck reason keep a "; " inside their own text, and a body finding as the body\'s', fb['F-5']?.need.includes('(1) src/c.ts:3 "P1 one; and two"; (2) alice\'s review: P1: drops rows; the rest.'), true);
+const fbC = { threads: { threads: [{ id: 'TC', text: 'src/c.ts:3 "P1 one; and two"' }], err: '' } };
+ghCalls.length = 0;
+const onThread = N.record({ word: 'fb1521', ticket: 'F-5', action: 'reply', text: '1: Fixed in a3.', reads: fbReads(fbC) });
+t('DS-1521 AC2 a reply to a thread named in a stuck reason posts on that thread', `${onThread.ok} ${ghCalls.map((a) => a.find((x) => String(x).startsWith('id=')) ?? a[1]).join(',')}`, 'true id=TC,id=TC');
+ghCalls.length = 0;
+const onBody = N.record({ word: 'fb1521', ticket: 'F-5', action: 'accept', text: '2', reads: fbReads(fbC) });
+t('DS-1521 AC2 accept "2" on a body finding from a stuck reason posts a PR comment quoting it', `${onBody.ok} ${ghCalls.length} ${ghCalls[0]?.slice(0, 3).join(' ')} ${ghCalls[0]?.at(-1).split('\n')[0]}`, 'true 1 pr comment 103 > alice\'s review: P1: drops rows; the rest');
+const gone = N.record({ word: 'fb1521', ticket: 'F-5', action: 'reply', text: '1: Fixed.', reads: fbReads({ threads: { threads: [], err: '' } }) });
+t('DS-1521 AC2 a thread GitHub no longer shows open is said as such, never as resolved for sure', `${gone.ok} ${/no open thread matching it now \(resolved, or its text changed\)/.test(gone.line)}`, 'false true');
 t('DS-1521 AC2 fix says what it sent and what happens next', fixed.line, 'fb1521 F-3: sent its 2 findings to a worker on PR #100 for one more try (the queue shows its feedback try recorded and the ticket requeued, triaged); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.');
 
 // ---- DS-351 AC2: an epic admitted with no session waits on its drafted plan as one item, and its
@@ -5959,8 +5973,15 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
 // ---- DS-1521 AC5, the recurrence check: every item the suite built, of every kind, states the thing to
 // resolve rather than a placeholder label; open review feedback offers an option desk carries out, and
 // done is never recommended beside one; and every done says what desk checks once it is said.
+// Each part lists the kinds it builds, and every kind needs-you.mjs returns must be in one part's list, so a
+// kind added to the code, or one a part stops building, fails here.
 {
-  const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)/;
+  // The kinds no other block lists, built here so either part reads them.
+  put('kinds1521', { port: 4799, beat: 1, supervised: true,
+    batch: { base_red: { branch: 'main', since: minsAgo(120), repair_wait: { key: 'base-red-main', since: minsAgo(60), every_ms: 60000, why: 'no slot is free' } } },
+    tickets: { 'K-1': { state: 'triaged', lane: 'A' } }, triage: { 'K-1': { priority_proposal: { label: 'urgent', line: 'Priority: P1', to: 'High' } } } });
+  N.collect({ word: 'kinds1521' });
+  const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)|its text was not recorded/;
   const SETTLES = ['fix', 'reply', 'accept', 'hand'];
   const CHECKS = /\b(reads?|checks?|checked|finds?|records?|notes?|drops?|leaves?|goes|lifts?|clears?|starts?|sends?)\b/;
   const verb = ([a]) => a.split(' ')[0];
@@ -5975,8 +5996,17 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     if (acts.length && acts.every((a) => a === 'not-now')) bad.push(`${i.t.key} ${i.kind}: not-now is its only option`);
   }
   t('DS-1521 AC5 every item built says what to resolve, offers what settles it, and says what done checks', [...new Set(bad)].join('\n'), '');
-  t(`DS-1521 AC5 the check read items of every kind (${[...kinds].sort().join(', ')})`, ['approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr',
-    'reviewer', 'session', 'spine', 'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-page', 'worktree'].filter((k) => !kinds.has(k)).join(), '');
+  const BOTH = ['proposal', 'repair-wait'];
+  const BUILT = {
+    1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
+      'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-page', 'worktree'],
+    2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted'],
+  };
+  // A usage hold is the list's note, never an item (DS-1300), so collect lists no item of its kind.
+  const NOT_LISTED = ['usage'];
+  t(`DS-1521 AC5 part ${PART} builds every kind it lists (it built ${[...kinds].sort().join(', ')})`, BUILT[PART].filter((k) => !kinds.has(k)).join(), '');
+  const source = new Set([...readFileSync(new URL('../desk/bin/needs-you.mjs', import.meta.url), 'utf8').matchAll(/\bkind: '([a-z-]+)'/g)].map((m) => m[1]));
+  t('DS-1521 AC5 every kind needs-you.mjs returns is built by one part', [...source].filter((k) => ![...BUILT[1], ...BUILT[2], ...NOT_LISTED].includes(k)).join(), '');
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

@@ -1956,8 +1956,10 @@ export function personFeedbackFix(t, { pr, head, threads, external = null }) {
 // A whole review body item's text (bodyItems) as a stuck reason quotes it: its words without the label,
 // cut to BODY_QUOTE_MAX, in quotes; '' for a body with no words.
 const BODY_QUOTE_MAX = 240;
+// The label a review body item's text opens with (bodyItems), its login captured where it names one.
+export const BODY_LABEL = /^(?:(\S+)'s|the) review body: /;
 export const bodyQuote = (text) => {
-  const s = String(text ?? '').replace(/^\S+'s review body: |^the review body: /, '').replace(/\s+/g, ' ').trim();
+  const s = String(text ?? '').replace(BODY_LABEL, '').replace(/\s+/g, ' ').trim();
   return s ? `"${s.length > BODY_QUOTE_MAX ? `${s.slice(0, BODY_QUOTE_MAX - 1)}…` : s}"` : '';
 };
 
