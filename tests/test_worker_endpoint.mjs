@@ -17,11 +17,12 @@ for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLA
 const goConfig = (cell) => `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`;
 const configFile = join(dir, 'config.md');
 writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us zero-retention`'));
-Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile });
+// DESK_OPENCODE_USAGE_URL: each start reads Go's usage meter, and nothing listens there, so none reaches OpenCode.
+Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile, DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/' });
 mkdirSync(process.env.HOME, { recursive: true });
 const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
-const { goUse, readLedger } = await import('../desk/bin/bench-quota.mjs');
+const { goUse, readLedger, record } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
 const EP = 'opencode-go/kimi-k3.1-pro';
 
@@ -140,9 +141,21 @@ t('DS-1200 AC6 a resume on a folder holding a Claude login is refused before cla
 rmSync(join(s1, '.credentials.json'));
 t('DS-1200 AC4 a resume is refused once the allowance has no room', [await start({ resume: true, settings: { cap: 0.4, reserve: 10 } }), readFileSync(claudeLog, 'utf8') === ran], [1, true]);
 
-// A response with no allowance makes the line unknown, which holds the model's draws.
+// A response with no allowance counts what the others carried (DS-1495); only one the bench cannot read,
+// or a run neither its responses nor the meter can say, makes the line unknown, which holds the model's draws.
 t('ledger line: no response yet counts nothing', ledgerLine({ id: 'x' }, []), { id: 'x', allowance: 0, responses: 0 });
-t('ledger line: a response with no allowance is unknown, with why', ledgerLine({ id: 'x' }, [0.1, null], { ended: 0 }).why, 'response 2 of 2 carries no opencode.allowance');
+t('DS-1495 AC1 ledger line: a response with no allowance counts the rest, with how many carried none', ledgerLine({ id: 'x' }, [0.1, null], { ended: 0 }), { id: 'x', ended: '1970-01-01T00:00:00.000Z', allowance: 0.1, responses: 2, missing: 1 });
+t('ledger line: a response the bench cannot read is unknown, with why', ledgerLine({ id: 'x' }, [0.1, 'x'], { ended: 0 }).why, 'response 2 of 2\'s opencode.allowance is "x", a shape the bench cannot read');
+// AC4: a worker whose responses carried none, or an upstream error cut short, is read from the meter at its
+// end, and the model's next start goes ahead where the windows have room.
+const meterLine = (values, after) => ledgerLine({ id: 'w', account: `opencode-go:${EP}`, limit: 60, at: new Date().toISOString(), meter_before: { monthly: 10, resetsAt: 2e9 } }, values, { ended: Date.now(), meter: () => after });
+t('DS-1495 AC2 ledger line: only nulls at its end is the meter\'s rise times the limit', [meterLine([null, null], { monthly: 11, resetsAt: 2e9 }).allowance, meterLine([null], { monthly: 11, resetsAt: 2e9 }).method], [0.6, 'meter']);
+t('DS-1495 AC2 ledger line: cut short by an upstream error, read from the meter too', meterLine([0.1, { error: 502 }], { monthly: 10, resetsAt: 2e9 }).allowance, 0.1);
+t('DS-1495 AC3 ledger line: the meter unreadable leaves it unknown, naming settle', /meter cannot be read after it \(OpenCode answered HTTP 500\): settle it with node bench-quota\.mjs settle w <usd>$/.test(meterLine([null], { why: 'OpenCode answered HTTP 500' }).why ?? ''), true);
+const meterLedger = join(dir, 'ledger-meter.jsonl');
+record(meterLine([null], { monthly: 11, resetsAt: 2e9 }), meterLedger);
+record({ ...meterLine([0.1, null], { why: 'never read' }), id: 'w2' }, meterLedger);
+t('DS-1495 AC4 the next start on the model goes ahead where the windows have room', endpointStartWhy(EP, { providers, results, ledger: meterLedger, settings }), null);
 t('ledger line: a line still open carries when its spend was read', ledgerLine({ id: 'x' }, [0.1], { seen: 0 }), { id: 'x', seen: '1970-01-01T00:00:00.000Z', allowance: 0.1, responses: 1 });
 // AC4: a worker running longer than a window still has its spend counted in it, from when it was read.
 const H = 3_600_000;

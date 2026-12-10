@@ -104,9 +104,15 @@ window on the row serving the model. The 5-hour window is 20% of that limit, the
 month 100%, and the cap and reserve apply to each window. A run's `quota.points` is its share of the
 weekly window, and `quota.windows` holds its share of each window. Every stop line and report row
 for Go says it counts the bench's own use only, since use of the plan outside the bench is invisible
-to it. The bench stops before the next run on that model, naming the model and the reason, when a
-response's allowance is missing, is not a finite non-negative number or has a shape it does not know,
-or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
+to it. A response that carries no allowance does not stop the bench: the run counts what its other
+responses carried, and its ledger line says how many carried none (`missing`). Where none carried one,
+or an upstream error cut the run short (the proxy records each error response by its status), the run is
+read from Go's usage meter instead: the rise in its monthly `percent` across the run, read as the run
+starts and ends, times the model's monthly limit, never less than what its responses did report. That
+line says `method: "meter"`. The bench stops before the next run on that model, naming the model and
+the reason, when the meter cannot be read either (the stop names the meter's error and the `settle`
+command below), when a response's allowance is not a finite non-negative number or has a shape it does
+not know, or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
 holds that model's runs until the run is 30 days old, or until it is settled with
 `node bench-quota.mjs settle <run id, or a unique part of it> <usd> [why]`, which appends the run's
 line with those dollars as its allowance and the reason given. State what the run counted, from the

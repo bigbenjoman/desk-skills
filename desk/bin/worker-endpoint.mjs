@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { both, keyPaths, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
 import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimit } from './bench-gate.mjs';
-import { GO, accountFor, allowanceOf, armVendor, ledgerPath, readLedger, record } from './bench-quota.mjs';
+import { GO, accountFor, allowanceOf, armVendor, goSpend, ledgerPath, meterField, readGoMeter, readLedger, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
 import { goModelWhy, parseConfig } from './desk-env.mjs';
@@ -114,20 +114,27 @@ export function addDenies(settingsPath, keyFile) {
 }
 
 // A start's ledger line, given the allowance values the proxy has recorded so far: a run with no
-// response yet has counted nothing, and one whose responses cannot be read is unknown, which holds the
-// model's draws as the bench's unreadable runs do. A line still open carries `seen`, when its values
-// were read, so the guard's windows place its spend then rather than at its start (bench-quota.mjs goUse).
-export function ledgerLine(entry, values, { ended = null, seen = null } = {}) {
+// response yet has counted nothing, and while it runs it counts the allowance its responses carried and
+// how many carried none. At its end, a run whose responses cannot say what it spent (no response carried
+// one, or an upstream error cut it short) is read from Go's usage meter (bench-quota.mjs goSpend, `meter`
+// reading it now against the entry's `meter_before`). A response of a shape the bench cannot read, or a
+// meter that cannot be read either, leaves the line unknown, which holds the model's draws as the bench's
+// unreadable runs do. A line still open carries `seen`, when its values were read, so the guard's
+// windows place its spend then rather than at its start (bench-quota.mjs goUse).
+export function ledgerLine(entry, values, { ended = null, seen = null, meter = () => ({ why: 'no meter read was given' }) } = {}) {
   const done = ended != null ? { ended: new Date(ended).toISOString() } : seen != null ? { seen: new Date(seen).toISOString() } : {};
   if (!Array.isArray(values) || !values.length) return { ...entry, ...done, allowance: 0, responses: 0 };
   const a = allowanceOf(values);
   if (a.why) return { ...entry, ...done, allowance: null, responses: values.length, why: a.why };
-  return { ...entry, ...done, allowance: a.usd, responses: values.length };
+  if (ended == null || !a.meter) return { ...entry, ...done, allowance: a.usd, responses: values.length, ...(a.missing ? { missing: a.missing } : {}), ...(a.errors ? { errors: a.errors } : {}) };
+  const s = goSpend(values, { limit: entry.limit, before: entry.meter_before, read: meter, id: entry.id });
+  if (s.why) return { ...entry, ...done, allowance: null, responses: values.length, why: s.why };
+  return { ...entry, ...done, ...s.fields, allowance: s.allowance };
 }
 
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null, meter = readGoMeter }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
   const row = goRowWhy(model, config);
   if (row) return refuse(row);
@@ -151,14 +158,15 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   // repo's own subscription key, whose spend the bench key's guard counts only where it is that key
   // (bench-quota.mjs benchLines).
   const entry = { id: `worker:${ticket}:${session}:${started}`, account: a.account.key, name: a.account.name, model: a.account.model,
-    ticket, session, worker: true, keyFile: ep.endpoint.keyFile, ...(keyFile ? { subscription: true } : {}), limit: a.limit, at: new Date(started).toISOString(), points: null };
+    ticket, session, worker: true, keyFile: ep.endpoint.keyFile, ...(keyFile ? { subscription: true } : {}), limit: a.limit, at: new Date(started).toISOString(), points: null,
+    meter_before: meterField(meter(ep.endpoint.keyFile)) };
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);
   const [node, ...proxy] = proxyCommand(ep.endpoint.keyFile, allowanceFile, command);
   const child = spawnFn(node, [...proxy, ...args], { stdio: 'inherit', env: e });
   const update = (ended = null) => {
-    const line = ledgerLine(entry, readAllowance(allowanceFile), ended == null ? { seen: now() } : { ended });
+    const line = ledgerLine(entry, readAllowance(allowanceFile), ended == null ? { seen: now() } : { ended, meter: () => meter(ep.endpoint.keyFile) });
     if (ended == null && line.responses === last.responses && line.allowance === last.allowance) return;
     record(line, ledger);
     last = line;
