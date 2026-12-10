@@ -19,7 +19,7 @@ the user once, then re-run with the flag the note names (`--include <slug>`, `--
 | **Calendar** | Google Calendar connector | `read-calendar` | The candidate meetings |
 | **Meeting notes** | Gmail connector, Gemini notes | `read-calendar` | Decisions and actions from each meeting, and whether the user spoke |
 | **Slack** | Slack connector | `read-slack-public`; DMs and private channels need `read-slack-own` | What they already announced, asks they made, and their previous check-out |
-| **Peer sessions** | `ListAgents`, then one read-only `SendMessage` question to each peer session (SKILL.md step 2) | `ask-peer-sessions`, of the repo the check-out is written from; unset reads as `no` | Leads only: settings changed, measurements and decisions made in another live session that left no PR, ticket or commit. Each is checked against what it cites before it goes in |
+| **Peer sessions** | `ListAgents`, then one read-only `SendMessage` question to each peer session (`references/peer-sessions.md`) | `ask-peer-sessions`, of the repo the check-out is written from; unset reads as `no` | Leads only: settings changed, measurements and decisions made in another live session that left no PR, ticket or commit. Each is checked against what it cites before it goes in |
 
 To run every collector once, in one call, with the window from the previous check-out (`W=` when
 none was found):
@@ -29,6 +29,11 @@ S=~/.claude/skills/desk-checkout/scripts; D=auto; W="--since <its ISO time> --si
 python3 $S/jira_activity.py --day $D $W; python3 $S/github_activity.py --day $D $W
 python3 $S/worklog_activity.py --day $D $W; python3 $S/claude_activity.py --day $D $W --window-turns
 ```
+
+**Side projects.** To keep tooling (a skills repo, an internal framework) apart as a side
+project, set `DESK_CHECKOUT_SIDE_REPOS` (comma-separated `owner/repo`) and
+`DESK_CHECKOUT_SIDE_ROOTS` (comma-separated directories) in your shell or the `env` block of
+`~/.claude/settings.json`. The collectors then mark that work as a side project.
 
 **Searches that hit the cap.** GitHub's search returns at most 1000 results. Each search pages to
 that, and `github_activity.py` lists any search cut short under **Searches cut short**, with how many
