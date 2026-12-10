@@ -376,6 +376,13 @@ const { threw, calls } = withNoIo(() => {
       j([types(setUp.actions).includes('place'), setUp.verdict.place?.where]), j([false, 'local']));
     const back = step(snap(able('C', { result: { pr: 31 } }), { cloudSlots: 4 }));
     t('issue-1587 one back for more work on its PR runs here, not the cloud', back.verdict.how, 'local');
+    // DS-1512 AC2: a cloud-able red base's repair goes to a free cloud session, and with the cloud full
+    // takes the local slot it was given, the person's use of the computer and the local reserve aside.
+    const full = { cloudSlots: 0, cloudRunning: 4, localSpare: false, personUse: true, reserve: 2 };
+    const repair = able('R', { admitted_by: 'base-red' });
+    t('DS-1512 AC2 a cloud-able repair goes to a free cloud session', step(snap(repair)).verdict.how, 'cloud');
+    t('DS-1512 AC2 with the cloud full it starts on this computer', step(snap(repair, full)).verdict.how, 'local');
+    t('DS-1512 AC2 the same ticket, not a repair, waits for the cloud', j(step(snap(able('C'), full)).verdict), j({ type: 'skip', key: 'C', full: true, cloud: true }));
   }
 });
 t('AC10 the step starts no process and writes nothing', j(calls), '[]');

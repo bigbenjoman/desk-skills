@@ -540,6 +540,29 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   const ended = ticketSlotsOf(slotsSnap(e, { running: 1, ownBaseFix: 1, cap: 5, expedite: { key: 'X', paced: false } }), before.slots, { baseFixLive: false, baseFixOn: false, plainSlots: before.plainSlots });
   t('DS-208 AC4 a base fix ended mid-pass earns no extra slot', j([before.slots, before.plainSlots, ended.slots, ended.plain]), j([2, 1, 1, 1]));
 }
+// DS-1512: a red base's repair starts ahead of every candidate, and never waits for a slot.
+{
+  const repair = triaged('R', { admitted_by: 'base-red' });
+  const order = eligibility(snap(byKey(triaged('X', { expedited: true }), triaged('F', { fronted: true, front_waits: 3 }), triaged('P', { resume: 'pending' }), triaged('A'), repair)));
+  t('DS-1512 AC1 the repair goes first, ahead of the expedited, fronted and resumed tickets', keys(order.spawnable).join(), 'R,X,F,P,A');
+  const e = eligibility(snap(byKey(triaged('A'), repair)));
+  const full = (more = {}) => slots(slotsSnap(e, { running: 2, expedite: { key: 'R', paced: false, repair: true }, ...more }));
+  // AC2: every slot taken, the §3b cap and the machine's budget included: one slot of its own, above them all.
+  const capped = full({ cap: 2 });
+  t('DS-1512 AC2 at the §3b cap the repair still gets its own slot', j([capped.slots, capped.plainSlots, capped.expedite]), j([1, 0, { key: 'R', extra: true, why: null, repair: true }]));
+  const machine = full({ machineCap: 2, machineProfiled: true, otherRepos: [] });
+  t('DS-1512 AC2 a full machine budget does not hold it', machine.slots, 1);
+  const tk = ticketSlotsOf(slotsSnap(e, { running: 2, cap: 2, expedite: { key: 'R', paced: false, repair: true } }), capped.slots, { baseFixLive: false, baseFixOn: false, plainSlots: capped.plainSlots, repair: true });
+  t('DS-1512 AC2 ticketSlotsOf keeps that slot, the repair\'s alone', j([tk.slots, tk.plain]), j([1, 0]));
+  t('DS-1512 AC2 and the report says it started above every count', expediteLine(capped.expedite, { started: true, share: 2, cap: 2 }).line,
+    'R: a red base\'s repair, started in its own slot above every count (the batch\'s own number of 2, the §3b cap of 2); nothing running was stopped');
+  // A hold on every spawn is no slot: it still holds the repair.
+  t('DS-1512 AC2 the memory gate still holds it', full({ cap: 2, memory: { avail: 5, start: 8 } }).slots, 0);
+  t('DS-1512 AC2 the maintenance window still holds it', full({ cap: 2, maintHold: true }).slots, 0);
+  t('DS-1512 AC2 a worker count of 0 is still a pause', full({ concurrency: 0, running: 0 }).slots, 0);
+  // With a slot free it takes that one, and gets no second.
+  t('DS-1512 AC2 with an own slot free it takes that one', j([full({ running: 1 }).slots, full({ running: 1 }).expedite]), j([1, null]));
+}
 
 // ---- DS-1496: desk's own fixes, then PRs that only need finishing, go first ----
 {

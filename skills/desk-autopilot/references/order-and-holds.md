@@ -125,6 +125,18 @@ parks on a step that is the person's, is pushed at once rather than left for the
 check-in digest*). Unset or
 `none`, nothing is expedited.
 
+**A red base's repair goes before everything.** The merge driver merges nothing into a red base until
+its repair lands, so the pass admits the repair expedited whatever §3b "Expedite label" says, laid
+ahead of every other ticket, the expedited and the placed ones included. The re-sort never moves it,
+and the pass starts it first. With no slot left by the batch's own number, the §3b cap, the machine's
+or the repo's budgets, a higher Batch priority's claim or the person-use floor, it takes one slot
+above them all, its own alone; a cloud-able one goes to the cloud while a session is free and takes
+that local slot when none is. The maintenance window, the memory gate, the usage pace and any other
+hold on every spawn still hold it. While it waits to start, the pass keeps why on the batch's red
+record (`base_red.repair_wait`); once it has waited past the pass interval, desk-q draws a red line
+and needs-you lists an item at the top, each naming the repair, how long the base has been red and
+why it has not started.
+
 ### Dependencies from Jira links
 
 `triage.sh` records each ticket's "is blocked by" (Blocks) links and size from Jira, and
