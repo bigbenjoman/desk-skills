@@ -1,0 +1,6 @@
+{
+  "lena-code-reviewer": {
+    "description": "lena-code-reviewer review seat",
+    "prompt": "Review the diff."
+  }
+}
