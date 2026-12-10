@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads, slotOwn, ownWaitLines, ownWaitText, OWN_WAIT_MS, OWN_GAP_MS, OWN_WAIT_PREFIX } from '../desk/bin/candidates.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
+import { repositoryOf } from '../desk/bin/desk-q-eta.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -143,6 +144,10 @@ t('AC1 a value written with its option id is searched and ranked by its name', p
   const once = [];
   list({ ...reads, description: (k) => { once.push(k); return reads.description(k); } });
   t('DS-1545 a description read for the word is not read again for the offer', once.filter((k) => k === 'SV-5570').length, 1);
+  const named = (v) => ({ names: { customfield_1: 'Repository ' }, fields: { customfield_1: v } });
+  t('DS-1545 the Repository field is read by its name, a select or a multi-select as text, empty or absent as null',
+    [repositoryOf(named({ value: 'studia-web' })), repositoryOf(named([{ value: 'a' }, { name: 'b' }])), repositoryOf(named([])), repositoryOf({ names: {}, fields: {} })],
+    ['studia-web', 'a, b', null, null]);
 }
 t('AC1 a row naming no field ranks Jira\'s own priority by its own names', rankOf({ fields: { priority: { name: 'High' } } }, priorityOf(['none'])), 1);
 t('AC1 the field is read from the row', priorityOf(PRIORITY), { field: 'customfield_10300', names: ['P0', 'P1', 'P2'], order: ['p0', 'p1', 'p2'] });

@@ -26,20 +26,20 @@ node ~/.claude/desk/bin/candidates.mjs
 ```
 
 It lists §4 Jira project's unstarted Bugs and self-contained Tasks (no open "is blocked by" link, and
-not a child of an epic whose feature batch is running): first those already assigned to the person
+not a child of an epic whose feature batch is running): first those assigned to the person
 §1 names (§1 Jira account id, else the signed-in Jira user), under
 `your unstarted assigned tickets … ready to admit`, then the unassigned ones, each by §4 Priority, then
-Bugs before Tasks, then newest, clean unassigned ones first. One whose summary or labels read as a
+Bugs before Tasks, then newest, clean unassigned ones first. Others' tickets are not listed. One whose summary or labels read as a
 decision or as access, key or infra work outside the repo is left out naming the word, unless it names
 a repo file or its Repository field names this repo. One a merged PR or default-branch commit names
-shows as `already on main (PR #n)`, not offered. One an open PR names is left out as
+shows `already on main (PR #n)`, not offered. One an open PR names is left out as
 `open PR #n by <author>` when someone but §1 GitHub handle opened it, and offered flagged
 `open PR #n` when the person did, with `node ~/.claude/desk/bin/queue.mjs adopt <KEY> <n> --filed`,
-which takes it in on that PR for the merge driver (admitting would open a second PR). With the
+which takes it in on that PR for the merge driver (admitting opens a second PR). With
 open PRs unread, each says it is unchecked. One missing its Acceptance criteria or Design section says so, and one naming a
 file a PR merged in the last 7 days changed names that PR as possible overlap. Show the list, ask
 which to admit, then run steps 0 and 1 for those chosen (that adopt command for one flagged so); it
-admits nothing itself. Exit 3: the repo has no Jira tracker or project to list from; say so. While a
+admits nothing itself. Exit 3: no Jira tracker or project to list from; say so. While a
 slot stays free, the pass prints under `free slot:` the person's own, the whole list with config §3b
 "Propose candidates for a free slot" on, and with "Admit candidates for a free slot" on too, admits
 the first clean candidate itself (one a run), naming what it admitted and refused.

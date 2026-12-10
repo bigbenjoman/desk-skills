@@ -42,7 +42,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { addAsk, readAsks, removeAsk } from './asks.mjs';
 import { jiraSearch } from './jira-search.mjs';
-import { blockersFact, MERGED_WINDOW } from './desk-q-eta.mjs';
+import { blockersFact, MERGED_WINDOW, repositoryOf } from './desk-q-eta.mjs';
 import { keyPattern } from './batch-state.mjs';
 import { lintTicket } from './ticket-lint.mjs';
 import { mergedNaming, prNames } from './recoveries.mjs';
@@ -359,9 +359,7 @@ export function defaultReads({ repo, root, base }) {
       if (r.status !== 0) return { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
       let issue;
       try { issue = JSON.parse(r.stdout); } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
-      const field = Object.entries(issue?.names ?? {}).find(([, n]) => /^repository$/i.test(String(n).trim()))?.[0];
-      const v = field ? issue.fields?.[field] : null;
-      return { ok: true, text: String(issue?.fields?.description ?? ''), repository: [].concat(v ?? []).map(valueOf).filter(Boolean).join(', ') || null };
+      return { ok: true, text: String(issue?.fields?.description ?? ''), repository: repositoryOf(issue) };
     },
     repoFiles: () => {
       const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
