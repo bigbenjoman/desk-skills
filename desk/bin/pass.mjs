@@ -1320,7 +1320,10 @@ import {
   probeShared,
   usageDir,
 } from './usage-probe.mjs';
-import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
+import {
+  reclaimBeforeHold,
+  reclaimTick,
+} from './vmmem-reclaim.mjs';
 import {
   DEAD_ROOTS_ROW,
   buildGraph,
@@ -5257,9 +5260,18 @@ const TMPFS = (() => {
 report.recovered.push(...TMPFS.lines);
 // VMMEM-HIGH with the machine profile's WSL reclaim on (vmmem-reclaim.mjs): one reclaim first (none on
 // a dry run), then vmmem read again, and the signal holds only while the VM is still over its line.
-// With the reclaim off, or off WSL, it holds as before.
+// With the reclaim off, or off WSL, it holds as before. With no VMMEM-HIGH held, the pass checks the
+// gap and reclaims when it is due (reclaimTick, none on a dry run), so a batch a session runs gets the
+// reclaim without its `desk-env mem watch` too.
 const VMMEM = (() => {
-  if (!HARM_HELD.some((h) => h.signal === 'VMMEM-HIGH') || !E.wslOrNot()) return { lines: [], over: true };
+  if (!E.wslOrNot()) return { lines: [], over: true };
+  if (!HARM_HELD.some((h) => h.signal === 'VMMEM-HIGH')) {
+    if (DRY) return { lines: [], over: true };
+    try {
+      const line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'pass' });
+      return { lines: line ? [line] : [], over: true };
+    } catch (e) { return { lines: [`VMMEM-RECLAIM: failed (pass): ${String(e?.message ?? e).split('\n')[0]}`], over: true }; }
+  }
   try {
     return reclaimBeforeHold({ settings: E.reclaimSettings(), vmmemShare: E.harmThresholds().vmmemShare, read: E.vmmemNow, file: E.reclaimLogFile(), dry: DRY });
   } catch (e) { return { lines: [`VMMEM-RECLAIM: failed before VMMEM-HIGH holds spawns (${String(e?.message ?? e).split('\n')[0]}), so its hold stands`], over: true }; }
