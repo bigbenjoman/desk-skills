@@ -673,5 +673,20 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('DS-1161 AC3 nor is one its last pass held on a running ticket\'s files, while one held for slots is', ready(), 1);
 }
 
+// DS-1496 AC2: a ready ticket that unblocks desk's own health takes the repo's shared slot first, from
+// whichever of its batches it is in.
+{
+  fresh();
+  repo('acme__a', { conc: '2 / 3', share: 2, running: 1, ready: 1 });
+  const x1 = batchOf('acme__a', 'X-1', { running: 1, ready: 1 });
+  const room = (urgent, urgentOf) => B.repoBudget({ cap: 3, batch: 'X-1', running: 1, wanted: 1, urgent,
+    batches: B.otherBatches({ self: x1, now: NOW, urgentOf }).filter((o) => o.slug === 'acme__a') }).room;
+  t('DS-1496 AC2 with no urgent ticket the named batch takes the tie as before', room(0, () => false), 1);
+  t('DS-1496 AC2 an urgent ticket in the standing batch takes the slot', room(0, (dir, t) => t.key === 'Y-1'), 0);
+  t('DS-1496 AC2 urgentOf reads the batch\'s own state directory', (() => { let seen = null; room(0, (dir) => { seen = dir; return false; }); return seen; })(),
+    join(env.HOME, '.desk-autopilot', 'acme__a'));
+  t('DS-1496 AC2 an urgent ticket in this batch keeps the slot against an ordinary one', room(1, () => false), 1);
+}
+
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');
 process.exit(fails ? 1 : 0);

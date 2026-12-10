@@ -700,6 +700,9 @@ import {
   collisionHolds,
   configuredPlaces,
   countElsewhere,
+  deskTierIn,
+  firstTierOf,
+  firstsOf,
   placesFor,
   priorityRankOf,
 } from './pass/budget.mjs';
@@ -1195,6 +1198,7 @@ import {
 } from './shadow-review.mjs';
 import { shipTimes } from './ship-times.mjs';
 import {
+  FIRST_TIERS,
   deferringOrder,
   holdsWriteGuard,
   inheritedRank,
@@ -1316,7 +1320,10 @@ import {
   probeShared,
   usageDir,
 } from './usage-probe.mjs';
-import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
+import {
+  reclaimBeforeHold,
+  reclaimTick,
+} from './vmmem-reclaim.mjs';
 import {
   DEAD_ROOTS_ROW,
   buildGraph,
@@ -5253,9 +5260,18 @@ const TMPFS = (() => {
 report.recovered.push(...TMPFS.lines);
 // VMMEM-HIGH with the machine profile's WSL reclaim on (vmmem-reclaim.mjs): one reclaim first (none on
 // a dry run), then vmmem read again, and the signal holds only while the VM is still over its line.
-// With the reclaim off, or off WSL, it holds as before.
+// With the reclaim off, or off WSL, it holds as before. With no VMMEM-HIGH held, the pass checks the
+// gap and reclaims when it is due (reclaimTick, none on a dry run), so a batch a session runs gets the
+// reclaim without its `desk-env mem watch` too.
 const VMMEM = (() => {
-  if (!HARM_HELD.some((h) => h.signal === 'VMMEM-HIGH') || !E.wslOrNot()) return { lines: [], over: true };
+  if (!E.wslOrNot()) return { lines: [], over: true };
+  if (!HARM_HELD.some((h) => h.signal === 'VMMEM-HIGH')) {
+    if (DRY) return { lines: [], over: true };
+    try {
+      const line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'pass' });
+      return { lines: line ? [line] : [], over: true };
+    } catch (e) { return { lines: [`VMMEM-RECLAIM: failed (pass): ${String(e?.message ?? e).split('\n')[0]}`], over: true }; }
+  }
   try {
     return reclaimBeforeHold({ settings: E.reclaimSettings(), vmmemShare: E.harmThresholds().vmmemShare, read: E.vmmemNow, file: E.reclaimLogFile(), dry: DRY });
   } catch (e) { return { lines: [`VMMEM-RECLAIM: failed before VMMEM-HIGH holds spawns (${String(e?.message ?? e).split('\n')[0]}), so its hold stands`], over: true }; }
@@ -5633,7 +5649,7 @@ let ELIGIBILITY = null;
 runSteps({
   name: 'eligibility',
   snapshot: () => ({
-    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
+    tickets: fresh.tickets, firsts: firstsOf(CTX, heldRankOf), budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
@@ -5990,7 +6006,9 @@ const SLOTS_SNAP = {
   machineCeiling: MACHINE_CEILING, weight: WEIGHT,
   repoWeights: MACHINE_CAP == null || MACHINE_CEILING == null ? {} : repoWeights(otherRepos.map((o) => o.slug), {
     ceiling: MACHINE_CEILING, cap: MACHINE_CAP, raw: (slug) => (slug === REPO_SLUG ? E.configValue('worker-memory') : repoWeightRaw(slug)) }),
-  otherRepos, repoBatches: otherBatches({ self: QUEUE_FILE, queues: otherRepos.filter((o) => o.slug === REPO_SLUG) }),
+  otherRepos, repoBatches: otherBatches({ self: QUEUE_FILE, queues: otherRepos.filter((o) => o.slug === REPO_SLUG), urgentOf: (dir, t) => deskTierIn(CTX, dir, t) }),
+  // Its tickets that unblock desk's own health, which the repo's shared slots go to first (borrow.mjs repoBudget).
+  urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) === FIRST_TIERS.desk).length,
   batch: E.batchName(), lastStart: fresh.last_start ?? null, maintHold: MAINT.hold,
   memPool: MEM_POOL,
 };
@@ -7325,7 +7343,7 @@ const priorityHeldBy = (t, ahead) => {
     localSpare: LOCAL_SPARE, personUse: PERSON.on, able: cloudStartable, slotless });
   if (!pool) return null;
   const { hold, holds, lapsed } = timedPriorityHold(t.key, { mode: PRIORITY.mode, rank: heldRankOf, waiting, pending: pool.pending, free: pool.free, files: (k) => budgetFiles(CTX, k),
-    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon, sweep: isSweepKey }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
+    blocks: (a, b) => reach(a, blockerSucc[a] ?? [], blockerSucc).has(b), soon: startsSoon, sweep: isSweepKey, tier: (k) => firstTierOf(CTX, k) }, { holds: holdsLive(t), now: PASS_AT, maxH: PRIORITY_MAX.hours });
   weighed.add(t.key);
   setHolds(t, holds);
   for (const l of lapsed) sayWait('priority', priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
