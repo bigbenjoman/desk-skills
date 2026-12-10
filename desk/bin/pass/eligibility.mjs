@@ -21,6 +21,7 @@
 //                      (machineLine) and the memory reservations (memLine, null where none are read)
 import { parseBudget } from '../desk-env.mjs';
 import { keysOf } from '../desk-q-model.mjs';
+import { isBaseRedRepair } from '../queue-states.mjs';
 import { borrowPlan, machineBudget, repoBudget } from '../borrow.mjs';
 import { memBudget } from '../mem-lease.mjs';
 import { readyToStart, say, usageHeldText, toResume, toHandoff, frontFirst } from './shared.mjs';
@@ -36,8 +37,9 @@ const goesFirst = (r) => toResume(r) || toHandoff(r);
 // But a start fronted in the spawn order and held for a free local slot at FRONT_WAITS_FIRST passes in a
 // row goes ahead of those, so resumes taking every freed slot in turn never starve it. An expedited
 // ticket (config §3b Expedite label, queue-writer.mjs toExpedited) goes ahead of all of them, a ticket the
-// user placed included; expedited tickets keep their queue order, the order they were admitted in.
-const rankOf = (r) => (r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
+// user placed included; expedited tickets keep their queue order, the order they were admitted in. A red
+// base's repair goes ahead of every one: the merge driver merges nothing until it lands.
+const rankOf = (r) => (isBaseRedRepair(r) ? 4 : r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;
@@ -186,6 +188,8 @@ function expediteOf(s, slots, machine, repo, unlocked) {
 // loop said held it, where it did. -> { cause, line }, or null with nothing to say.
 export function expediteLine(e, { started, share, cap, why = null }) {
   if (!e) return null;
+  if (e.repair && started) return { cause: null, line: `${e.key}: a red base's repair, started in its own slot above every count (the batch's own number of ${share}, the §3b cap of ${cap}); nothing running was stopped` };
+  if (e.repair) return { cause: 'rerun', line: `${e.key}: a red base's repair, its own slot was kept for it but it did not start this pass${why ? ` (${why})` : ''}; no other ticket took the slot, and the next pass tries again` };
   if (e.extra && started) return { cause: null, line: `${e.key}: expedited, started in one extra slot above the batch's own number of ${share} (${share + 1} of the §3b cap of ${cap}); nothing running was stopped` };
   if (e.extra) return { cause: 'rerun', line: `${e.key}: expedited, its extra slot was kept for it but it did not start this pass${why ? ` (${why})` : ''}; no other ticket took the slot, and the next pass tries again` };
   return { cause: 'slot', line: `${e.key}: expedited, but no extra slot above the batch's own number of ${share}: ${e.why}` };
@@ -253,23 +257,41 @@ export function decideSlots(s) {
   const slots = s.maintHold || repoUnlocked ? 0 : Math.min(plan.slots, machine.room, repo.room, capRoom);
   const machineLine = workers.line + (s.machineCap != null && s.lockWhy ? ` (counted without the lock: ${s.lockWhy})` : '');
   const repoLine = repoUnlocked ? `repo workers: nothing starts this pass: the repo's batches share its §3b cap, and ${s.lockWhy}` : repo.line;
-  const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
   // The slots without an expedited ticket's extra one (shareOf): what every other ticket is held to.
   const plainSlots = s.maintHold || repoUnlocked ? 0 : Math.min(planOf({ ...s, expedite: null }, s.running).slots, machine.room, repo.room);
+  if (repairSlotDue(s, slots, repoUnlocked)) {
+    return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots: 1, plainSlots: 0, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
+      priorityRoom, priorityLine: plan.priorityLine ?? null, expedite: { key: s.expedite.key, extra: true, why: null, repair: true } }];
+  }
+  const expedite = expediteOf(s, slots, machine, repo, repoUnlocked ? repoLine : null);
   return [{ type: 'slots', plan, machine, repo, baseRepo, repoUnlocked, slots, plainSlots, machineLine, machineAll: workers.all ?? null, repoLine, memLine: mem.line,
     priorityRoom, priorityLine: plan.priorityLine ?? null, expedite }];
+}
+
+// A red base's repair ready to start on this computer (`s.expedite.repair`) never waits for a slot: with
+// none left by the counts above (the batch's own number, the §3b cap, the machine's and the repo's
+// budgets, a higher Batch priority's claim), it takes one slot above them all, its own alone. What holds
+// every spawn still holds it: the maintenance window, the memory gate, the usage pace, any spawn hold,
+// and a repo count made without its lock. A worker count of 0 is a pause, which this does not undo.
+function repairSlotDue(s, slots, unlocked) {
+  const lowMemory = !!s.memory && s.memory.start > 0 && s.memory.avail < s.memory.start;
+  return !!s.expedite?.repair && slots <= 0 && !s.expedite.paced && s.concurrency > 0
+    && !s.maintHold && !s.spawnHeld && !lowMemory && !unlocked;
 }
 
 // The slots a ticket worker may take: a base conflict fix worker still at it holds one of the batch's
 // own number; the machine and repo budgets have counted it already. In a batch of 1 it holds the batch's
 // one worker, from the pass that starts it, and no ticket borrows a way round that. `plainSlots`
-// (decideSlots) leaves out an expedited ticket's extra slot, as `plain` does.
+// (decideSlots) leaves out an expedited ticket's extra slot, as `plain` does. `repair` is whether
+// decideSlots gave a red base's repair its slot above every count (repairSlotDue), which stands whatever
+// the plan says.
 //   -> {workers, plan, slots, plain: the slots any ticket but the expedited one may take}
-export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn, plainSlots = slots }) {
+export function ticketSlotsOf(s, slots, { baseFixLive, baseFixOn, plainSlots = slots, repair = false }) {
   const workers = s.running + (baseFixLive ? 1 : 0);
   const on = s.borrowOn && !((baseFixLive || baseFixOn) && s.concurrency === 1);
   // A base fix the sync ended this pass no longer fills the batch's own number, so it earns no extra slot.
   const plan = planOf({ ...s, ownBaseFix: baseFixLive ? 1 : 0 }, workers, on, baseFixLive ? 1 : 0);
   const bare = planOf({ ...s, expedite: null }, workers, on, baseFixLive ? 1 : 0);
-  return { workers, plan, slots: Math.min(slots, plan.slots), plain: Math.min(plainSlots, bare.slots, slots, plan.slots) };
+  const plain = Math.min(plainSlots, bare.slots, slots, plan.slots);
+  return { workers, plan, slots: repair ? Math.max(plain + 1, Math.min(slots, plan.slots)) : Math.min(slots, plan.slots), plain };
 }

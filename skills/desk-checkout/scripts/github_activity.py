@@ -9,6 +9,14 @@ leaves the merge to the person (both read against that repo's own config). For e
 everyone's (the latter only for a configured repo whose own §3 read-others is `yes`, or `ask`
 and passed with --include-others <slug>), so a post's merged count says whose PRs it means.
 
+Each merged PR of yours names the first release that carried it and that release's time, where a
+release is read in this order, each source used only where the one before has no records at all: the
+repo's own published GitHub releases, read straight from the repo (the first that holds the merge),
+then §4 Production (the first successful GitHub deployment to a production environment that holds it,
+as ship-times.mjs reads it), then §4 Deploy workflow (the first successful run of that workflow on §0
+Default branch that holds it). A repo with no published release and neither row set says "no release
+data", and a check-out makes no release claim for that PR.
+
 Issues are listed too: those you opened, closed or commented on in the window, in every repo read,
 grouped by scope, then repo, then label (or, with none, the title's `prefix:`, else a `#NNNN` or a
 title word shared with another such issue, else `other`). On a repo whose §4 Tracker is `none` they
@@ -42,6 +50,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 sys.dont_write_bytecode = True  # a __pycache__ in the installed skill reads as a user edit to install.sh
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -270,6 +279,94 @@ def pr_state(repo, number, cfg=None, login=None):
     return f"{'draft, ' if data.get('isDraft') else ''}{review}, {checks}" + (f"; {hold}" if hold else "")
 
 
+def unset(value):
+    """True for a config value that is unset, `none` or a TODO."""
+    v = (value or "").strip().strip("`")
+    return not v or re.match(r"(none|todo)\b", v, re.I) is not None
+
+
+SLACK = timedelta(hours=1)  # clock slack: nothing made this long before the merge can hold it
+RELEASE_PAGES = 10
+
+
+def pages(path, rows_of, older):
+    """Rows of a newest-first GitHub list, page by page, until a short page or one whose last row
+    `older` says is from before the merge; raises GhFailed, also past RELEASE_PAGES pages."""
+    out = []
+    for page in range(1, RELEASE_PAGES + 1):
+        rows = rows_of(json.loads(gh_call("api", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}") or "null"))
+        out += rows
+        if len(rows) < 100 or older(rows[-1]):
+            return out
+    raise GhFailed(f"more than {RELEASE_PAGES} pages of {path.split('?')[0]}")
+
+
+def holds(repo, merge_sha, head):
+    """Whether commit or tag `head` contains merge_sha, read from GitHub's compare; raises GhFailed."""
+    data = json.loads(gh_call("api", f"repos/{repo}/compare/{merge_sha}...{quote(head, safe='')}") or "{}")
+    return data.get("status") in ("ahead", "identical")
+
+
+def first_release(repo, number, merged_at, cfg):
+    """The first release holding a merged PR (see the module docstring for the order):
+    `first release <name> at <time>`, `no release yet (<why>)`, `release not read (<why>)`, or
+    `no release data` where the repo publishes no release and its config defines none."""
+    get = (lambda k: cfg.get(k)) if cfg else (lambda k: None)
+    prod, workflow = get("production"), get("deploy-workflow")
+    merged = parse_time(merged_at)
+    since = merged - SLACK
+    try:
+        # The repo's own releases, newest first: the list runs back past the merge, so an empty one
+        # means the repo publishes none and the config's sources are read instead.
+        rows = [r for r in pages(f"repos/{repo}/releases", lambda r: r or [],
+                                 lambda r: bool(r.get("published_at")) and parse_time(r["published_at"]) < since)
+                if not r.get("draft") and r.get("published_at")]
+        if not rows and unset(prod) and unset(workflow):
+            return "no release data"
+        pr = json.loads(gh_call("api", f"repos/{repo}/pulls/{number}") or "{}")
+        merge_sha = pr.get("merge_commit_sha")
+        if not merge_sha:
+            return "release not read (no merge commit is known for it)"
+        found = None
+        if rows:
+            source = "no published GitHub release holds it"
+            cands = sorted((r for r in rows if parse_time(r["published_at"]) >= since), key=lambda r: r["published_at"])
+            found = next(((r["tag_name"], r["published_at"]) for r in cands if holds(repo, merge_sha, r["tag_name"])), None)
+            return release_line(found, source)
+        if not unset(prod):
+            # Read as the post-merge watch reads it (ship-times.mjs: deployment records on a
+            # production environment, a rollback is not live), so the two never disagree.
+            raw = desk_repos.run_for(cfg, "ship-times.mjs", "first", repo, str(number), merged_at, merge_sha, timeout=180)
+            got = json.loads(raw) if raw else {"state": "unread", "why": "ship-times.mjs could not run"}
+            if got.get("state") == "unread":
+                return f"release not read ({got.get('why')})"
+            source = got.get("why") or "no production deployment holds it"
+            dep = got.get("deployment") or {}
+            found = (f"{dep.get('environment') or 'production'} deployment of {str(dep.get('sha'))[:7]}", got["at"]) if got.get("state") == "live" else None
+            # Only a repo with no production deployment record at all falls through to its deploy
+            # workflow: one that has them (a rollback included) is answered by them.
+            if found or got.get("recorded", True) or unset(workflow):
+                return release_line(found, source)
+        if not unset(workflow):
+            branch = (get("default-branch") or "main").strip("`")
+            source = f"no successful {workflow} run on {branch} holds it"
+            rows = pages(f"repos/{repo}/actions/workflows/{quote(workflow.strip('`'), safe='')}/runs?branch={quote(branch, safe='')}&status=success",
+                         lambda r: (r or {}).get("workflow_runs") or [], lambda r: parse_time(r["created_at"]) < since)
+            cands = sorted((r for r in rows if parse_time(r["created_at"]) >= since), key=lambda r: r["updated_at"])
+            found = next(((f"{workflow.strip('`')} run #{r.get('run_number', r.get('id'))} ({r['head_sha'][:7]})", r["updated_at"])
+                          for r in cands if holds(repo, merge_sha, r["head_sha"])), None)
+        return release_line(found, source)
+    except (GhFailed, ValueError, KeyError, TypeError) as e:
+        return f"release not read ({str(e) or type(e).__name__})"
+
+
+def release_line(found, source):
+    """A release `(name, time)` as its line, or `no release yet (<source>)` where none was found."""
+    if not found:
+        return f"no release yet ({source})"
+    return f"first release {found[0]} at {parse_time(found[1]).astimezone():%-d %b %H:%M}"
+
+
 def my_commits_in_window(repo, number, login, since, until):
     raw = gh("api", f"repos/{repo}/pulls/{number}/commits", "--paginate")
     count = 0
@@ -389,6 +486,7 @@ def main():
             events.append("opened")
         if within(merged_at):
             events.append("merged")
+            events.append(first_release(repo, pr["number"], merged_at, desk_repos.scope_for_repo_name(repo, repos)[1]))
         elif pr["state"] == "closed" and within(pr.get("closed_at")):
             events.append("closed unmerged")
         elif pr["state"] == "open":
