@@ -19,10 +19,11 @@
 // kept for it, held from pruning while it may be needed, made current again, and what runs moved onto
 // it), opens one revert PR reverting every merge between the two releases, and raises one needs-you
 // item naming the merges, the metric, the tickets each side was weighed on and how to unpin, pushed once
-// where §3b Push notification allows (rollbackPush). The pin holds a reinstall of the tripped release,
-// and of anything older, until main carries the revert PR's merge, or the PR is closed unmerged (the
-// person kept the release); a newer main that passes the auto-release's check is installed past it, and
-// its install lifts the pin, so that release is watched as any other. `desk-q rollback <commit>` does the
+// where §3b Push notification allows (rollbackPush), from the repo the item went to. The pin holds what
+// the rollback covers (the tripped release, the releases after it, main as it was then, and anything
+// older) until main carries the revert PR's merge, or the PR is closed unmerged (the person kept the
+// release); a main merged past that which passes the auto-release's check is installed, and its install
+// lifts the pin, so that release is watched as any other. `desk-q rollback <commit>` does the
 // same on demand. A rollback takes the auto-release's lock, so it never interleaves with an install.
 //
 // Its state is release-watch.json beside the auto-release's: each release judged, with the ticket keys
@@ -130,14 +131,20 @@ const finishedAt = (r) => Date.parse(r.merged_at ?? '') || Math.max(0, ...(r.sta
 // The repo a row is from.
 const repoOf = (r) => r.slug ?? '?';
 // The first WINDOW_TICKETS rows whose outcome is in and whose worker first started on `commit`, in the
-// order they finished.
-export const ticketsOn = (rows, commit) => rows.filter((r) => outcomeIn(r) && startCommit(r) === commit)
+// order they finished. With `only`, a row any of whose starts ran on another commit is left out: the
+// previous release's baseline takes no ticket that also ran on the release it is weighed against, so
+// one begun on the one and finished on the other is neither's sample.
+export const ticketsOn = (rows, commit, { only = false } = {}) => rows
+  .filter((r) => outcomeIn(r) && startCommit(r) === commit && (!only || commitStarts(r).every((x) => x.desk_commit === commit)))
   .sort((a, b) => finishedAt(a) - finishedAt(b)).slice(0, WINDOW_TICKETS);
+// `rows` by repo, as [slug, rows], in slug order.
+const byRepo = (rows) => [...new Set(rows.map(repoOf))].sort().map((slug) => [slug, rows.filter((r) => repoOf(r) === slug)]);
 
-// Release `rel`'s window at `now`: closed once WINDOW_TICKETS of the tickets started on it are in, or
-// WINDOW_HOURS after it went in. -> { closed, tickets }
+// Release `rel`'s window at `now`: closed once one repo has WINDOW_TICKETS tickets started on it in, as
+// each repo is judged on its own (compare), or WINDOW_HOURS after it went in. `tickets` are the fullest
+// repo's. -> { closed, tickets }
 export function windowOf(rel, rows, now) {
-  const tickets = ticketsOn(rows, rel.to);
+  const tickets = byRepo(rows).map(([, mine]) => ticketsOn(mine, rel.to)).reduce((a, b) => (b.length > a.length ? b : a), []);
   return { closed: tickets.length >= WINDOW_TICKETS || now - Date.parse(rel.at) >= WINDOW_HOURS * HOUR_MS, tickets };
 }
 
@@ -212,7 +219,7 @@ const label = (m) => `${m.tickets} ticket(s), fix tries ${m.fix_tries?.toFixed(2
 // Release `rel`'s figures beside the previous release's, and the trips among them, each repo weighed
 // against its own tickets on the previous release (DS-1517): a repo with fewer than MIN_TICKETS on either
 // side is not judged. Its own error parks and fix tries count from its install; the previous release's
-// tickets' every park and try is the baseline. A post-merge revert is a hard trip in any repo.
+// tickets that ran on it alone (ticketsOn `only`), every park and try of theirs, are the baseline. A post-merge revert is a hard trip in any repo.
 //   -> { now: figures, before: figures (each over every repo), repos: { <slug>: { now, before, judged } },
 //        trips: [{ metric, repo, why }], note }
 export function compare(rel, rows) {
@@ -221,10 +228,9 @@ export function compare(rel, rows) {
   const trips = [];
   const nowAll = [];
   const beforeAll = [];
-  for (const slug of [...new Set(rows.map(repoOf))].sort()) {
-    const mine = rows.filter((r) => repoOf(r) === slug);
+  for (const [slug, mine] of byRepo(rows)) {
     const nowT = ticketsOn(mine, rel.to);
-    const beforeT = ticketsOn(mine, rel.from);
+    const beforeT = ticketsOn(mine, rel.from, { only: true });
     if (!nowT.length && !beforeT.length) continue;
     nowAll.push(...nowT);
     beforeAll.push(...beforeT);
@@ -362,7 +368,10 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
   // A revert PR an earlier rollback of the same release opened is still the one the pin waits for.
   const earlier = s.pinned?.tripped === tripped ? s.pinned.pr ?? null : null;
   if (pinned) {
-    s.pinned = { commit: pinned, tripped, pr: pr.ok ? pr.pr : earlier, at: new Date(now).toISOString() };
+    // `covers`: the newest commit the rollback undoes, main's head as the checkout last read it (the
+    // releases installed after the tripped one were rolled back with it). Only a commit past it gets by
+    // the pin (pinBlocks).
+    s.pinned = { commit: pinned, tripped, covers: coveredHead(src, dir, tripped), pr: pr.ok ? pr.pr : earlier, at: new Date(now).toISOString() };
     // install.sh records no move back, so the watch records when the pinned release went live again: no
     // earlier than any change already recorded, as an install this pass made is timed after its `now`.
     const last = Math.max(now, ...liveChanges(readReleases(dir), s.rollbacks).map((r) => r.at));
@@ -379,13 +388,30 @@ export function rollBack({ dir, src, tripped, previous, metric, evidence, sample
     + (pr.ok ? 'Merge it to keep the rollback, or close it unmerged to keep the release.' : `Revert those merges by hand${pinned ? ', then run desk-q rollback --unpin' : ''}.`)
     + (pinned ? ` The pin holds only ${short(tripped)}: the next release past it that passes the auto-release's check is installed and watched. To lift it now: desk-q rollback --unpin` : '');
   const w = readWatch(dir);
-  w.notice = { key: `release-rollback-${short(tripped)}`, text, at: new Date(now).toISOString() };
+  // The push goes out from the repo the needs-you item is raised in, once (rollbackPush).
+  w.notice = { key: `release-rollback-${short(tripped)}`, text, at: new Date(now).toISOString(), by: noticeRepo(src) };
   writeWatch(dir, w);
   if (state) {
     try { addAsk(state, text, now); lines.push(`release watch: raised a needs-you item: ${text}`); }
     catch (e) { lines.push(`release watch: could not raise the needs-you item (${e.message}): ${text}`); }
   } else lines.push(`release watch: no repo to raise the needs-you item in: ${text}`);
   return { lines, pinned, pr: pr.ok ? pr.pr : null };
+}
+
+// The repo slug of the desk-skills checkout `src` (its origin), else the repo this runs in, else null.
+function noticeRepo(src) {
+  const ownerRepo = E.ownerRepoFromUrl(run('git', ['-C', src, 'config', '--get', 'remote.origin.url']).out);
+  if (ownerRepo) return E.slugOf(ownerRepo);
+  try { return E.repoSlug(); } catch { return null; }
+}
+// The newest of `tripped`, the releases recorded after it and origin/main as the checkout `src` last
+// fetched it: what a rollback of `tripped` covers.
+function coveredHead(src, dir, tripped) {
+  const sha = (ref) => (ref ? run('git', ['-C', src, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]).out || null : null);
+  const ancestor = (a, b) => a === b || run('git', ['-C', src, 'merge-base', '--is-ancestor', a, b]).ok;
+  let head = tripped;
+  for (const c of [...readReleases(dir).map((r) => r.to), 'refs/remotes/origin/main'].map(sha)) if (c && ancestor(head, c)) head = c;
+  return head;
 }
 
 // ---- the pass's step -----------------------------------------------------------------------------------
@@ -434,18 +460,20 @@ export function watchRelease({ dir, src, at = new Date(), rowsFor = machineRows,
 }
 
 // Whether the pin holds the auto-release's install of `to`: a reason, or null. The pin lifts once main
-// carries the revert PR's merge (and `to` has it), or the PR was closed unmerged. It holds only the
-// tripped release and what is older: a `to` past it (main merged more since, fixes among them) is not
-// held, and its install lifts the pin (recordRelease).
+// carries the revert PR's merge (and `to` has it), or the PR was closed unmerged. It holds what the
+// rollback covers (the tripped release, the releases after it rolled back with it, and main as it was
+// then): a `to` past all of that (main merged more since, fixes among them) is not held, and its
+// install lifts the pin (recordRelease).
 export function pinBlocks({ dir, src, to }) {
   const why = pinReason({ dir, src, to });
-  return why && !pastTripped(src, readWatch(dir).pinned?.tripped, to) ? why : null;
+  const p = readWatch(dir).pinned;
+  return why && !pastCovered(src, p?.covers ?? p?.tripped, to) ? why : null;
 }
-// Whether commit `to` is a later commit than `tripped`: `tripped` is its ancestor, and it is not `tripped`.
-function pastTripped(src, tripped, to) {
-  if (!tripped || !to) return false;
+// Whether commit `to` is a later commit than `covers`: `covers` is its ancestor, and it is not `covers`.
+function pastCovered(src, covers, to) {
+  if (!covers || !to) return false;
   const sha = run('git', ['-C', src, 'rev-parse', '--verify', '-q', `${to}^{commit}`]).out;
-  return !!sha && sha !== tripped && run('git', ['-C', src, 'merge-base', '--is-ancestor', tripped, sha]).ok;
+  return !!sha && sha !== covers && run('git', ['-C', src, 'merge-base', '--is-ancestor', covers, sha]).ok;
 }
 function pinReason({ dir, src, to }) {
   const s = readWatch(dir);
@@ -466,10 +494,12 @@ function pinReason({ dir, src, to }) {
 }
 
 // The push for the last rollback, once its needs-you item is raised: [{ key, text }], sent once per key
-// (supervisor.mjs), or [] where §3b Push notification when a batch needs you is `no`.
-export function rollbackPush({ dir, pushRow = () => E.configValue('push-notify') } = {}) {
+// (supervisor.mjs) and only from the repo the item went to (`self`, the repo this pass runs for), as
+// every repo's pass reads the machine's watch state; [] where §3b Push notification when a batch
+// needs you is `no`.
+export function rollbackPush({ dir, self = null, pushRow = () => E.configValue('push-notify') } = {}) {
   const n = readWatch(dir).notice;
-  if (!n?.key || !n.text) return [];
+  if (!n?.key || !n.text || !n.by || n.by !== self) return [];
   let row = null;
   try { row = pushRow(); } catch { /* an unreadable row reads as its default, yes */ }
   return /^no$/i.test(String(row ?? '').trim()) ? [] : [{ key: n.key, text: n.text }];
