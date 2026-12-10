@@ -819,4 +819,19 @@ check "DS-610 AC3 TODO: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attrib
 settings '`bash tests/run.sh`'
 check "DS-610 AC3 unset: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
 
+# DS-1503 AC2 (fix try 5): where a base merge has fixes to run (config-schema.mjs mergeFixRows), a
+# ticket's worker may not bring the base in with gh pr update-branch, whatever §3 pr-update-branch says.
+upd3(){ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `pr-update-branch` | Update branch | `yes` | `yes` |\n'; }
+denies(){ jq -e --arg r "$1" '.permissions.deny | index($r)' "$T/ws.json" >/dev/null 2>&1; }
+settings '`bash tests/run.sh`' '' "$(upd3)"
+check "DS-1503 no fix rows set: §3 pr-update-branch yes still grants gh pr update-branch" '[ $rc -eq 0 ] && allows "Bash(gh pr update-branch:*)"'
+settings '`bash tests/run.sh`' '| Format | `node fmt.mjs --fix` |' "$(upd3)"
+check "DS-1503 AC2 §4 Format set: gh pr update-branch denied though §3 says yes, and no CONFIG_DENIED line for it" \
+  '[ $rc -eq 0 ] && ! allows "Bash(gh pr update-branch:*)" && denies "Bash(gh pr update-branch:*)" && [[ "$out" != *"CONFIG_DENIED: "*"update-branch"* ]]'
+settings '`bash tests/run.sh`' '| Codegen | `node gen.mjs` |
+| Checks a format or codegen run fixes | `Static checks: codegen` |' "$(upd3)"
+check "DS-1503 AC2 §4 Codegen set and a check mapped to codegen: gh pr update-branch denied" '[ $rc -eq 0 ] && ! allows "Bash(gh pr update-branch:*)" && denies "Bash(gh pr update-branch:*)"'
+settings '`bash tests/run.sh`' '| Codegen | `node gen.mjs` |' "$(upd3)"
+check "DS-1503 §4 Codegen set but no check mapped to codegen: gh pr update-branch still granted" '[ $rc -eq 0 ] && allows "Bash(gh pr update-branch:*)"'
+
 echo "worker-settings: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

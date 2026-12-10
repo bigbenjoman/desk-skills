@@ -422,6 +422,7 @@ import {
   ticketShots,
 } from './evidence.mjs';
 import {
+  failingSuites,
   fixClass,
   releasedHold,
 } from './failure-class.mjs';
@@ -1025,6 +1026,7 @@ import {
 } from './pass/unblock.mjs';
 import {
   cancelStuck,
+  formatOnMerge,
   markGateHold,
   outageRerunRun,
   readOutageHold,
@@ -8597,11 +8599,13 @@ function withHistory(s, was) {
 // grounded in them (fix-tries.mjs withFailLines). Every failed job also keeps each path its failed log
 // names (`log_paths`) and those on its error lines (`log_fail_paths`), for the rerun a failure naming none
 // of the PR's files gets: the error lines are only the first few, and a runner's headings can fill them.
+// And the suites its log names failing with their FAIL lines (`log_suites`, `log_fail_lines`,
+// failure-class.mjs failingSuites), which a Fable try's diagnosis must name one of.
 function withErrors(s, was) {
   if (s.state !== 'OPEN') return s;
   const logReads = (c, old, needErrors) => {
-    const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths);
-    if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, ...(needErrors ? { log_errors: old.log_errors } : {}) };
+    const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths) && Array.isArray(old?.log_suites);
+    if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, log_suites: old.log_suites, log_fail_lines: old.log_fail_lines ?? [], ...(needErrors ? { log_errors: old.log_errors } : {}) };
     if (!c.runId) return {};
     // A job's failed-steps log gh failed is not asked for again (BASE_DISK); kept apart from the job's
     // whole log (base-reads.mjs jobTests), a different read.
@@ -8609,7 +8613,9 @@ function withErrors(s, was) {
       const r = shOut('gh', ['run', 'view', String(c.runId), '--repo', GH_REPO, '--job', String(c.jobId), '--log-failed'], { maxBuffer: 64 * 1024 * 1024 });
       return r.ok ? r.out : unreadFailure(r.code, r.out) ? undefined : null;
     });
-    return log != null ? { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) } : {};
+    if (log == null) return {};
+    const fails = failingSuites(log);
+    return { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), log_suites: fails.suites, log_fail_lines: fails.lines, ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) };
   };
   const checks = s.checks.map((c) => {
     if (!c.jobId || !FAILED.has(c.conclusion)) return c;
@@ -9053,7 +9059,7 @@ const faultOf = (f) => {
 };
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
-const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
+const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes', formatBase: formatOnMerge(E) } : {});
 // Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
 // `marked` is since when this machine's workers post marked as workers, which redraftAsk reads a reason by.
 const draftHold = (t, n) => {

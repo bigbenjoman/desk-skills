@@ -79,6 +79,8 @@ import {
 } from './borrow.mjs';
 import {
   askedKeys,
+  freshRead,
+  heldFile,
   holdReads,
   namedRead,
   newBuild,
@@ -492,6 +494,10 @@ import {
   readdirSync,
   statSync,
 } from 'node:fs';
+import {
+  readdir,
+  stat,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import {
   basename,
@@ -691,7 +697,7 @@ function holdContext(r) {
   const finished = (key) => rowStage(r.stateDir, r.q.tickets[key], r.last).done === true;
   // Whether ticket `key`'s log holds a worker's AUTOPILOT_DONE, read as pass.mjs alreadyFinished reads
   // it before a respawn: the whole log, and no "9/9 done" stage standing in for the marker.
-  const printedDone = (key) => { try { return saidDone(readFileSync(join(r.stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; } };
+  const printedDone = (key) => { const p = join(r.stateDir, 'logs', `${key}.log`); return heldFile(['said done', p], () => { try { return saidDone(readFileSync(p, 'utf8')); } catch { return false; } }); };
   // The Jira status category ticket `key`'s triage record last read for its blocker `b`, or undefined.
   const blockerCategory = (key, b) => (triageOf(r, key)?.blockers ?? []).find((x) => x?.key === b)?.category;
   // Whether queued ticket `t` has a triage record and a pass has run since it was added (one with no
@@ -859,7 +865,9 @@ function rootWords(b, key) {
   if (bt.state === 'running') return ` (running, stage ${b.ctx?.stage?.(key) ?? '?'})`;
   if (bt.state === 'done' && bt.result?.pr != null) {
     const m = prNeed(b.q, bt, b.ctx ?? NOBODY, null);
-    const what = m.k !== 'needs' ? m.k : ['hold', 'green', 'running'].includes(m.why?.code) ? 'your merge' : 'needs you';
+    // A held head that is not green is not yet the person's merge (DS-1503).
+    const merge = ['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green');
+    const what = m.k !== 'needs' ? m.k : merge ? 'your merge' : 'needs you';
     return ` (PR #${bt.result.pr}, ${what})`;
   }
   return groupOf(shownState(b.q, bt, b.ctx ?? NOBODY)) === 'needs' ? ' (needs you)' : '';
@@ -926,6 +934,20 @@ export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
 const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
+// A held head's check state (DS-1503), from prNeed's own read of its checks (evaluateGate, as the fix
+// tries read them), so the hold and the red route never disagree on what is red: { state, names, text }
+// with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
+// those still to finish) or `missing` (text: why it is not green, a required check that never reported).
+export function heldChecks(gate) {
+  const red = [...new Set(gate.failing.map((f) => f.name))];
+  if (red.length) return { state: 'failing', names: red, text: null };
+  if (gate.state === 'pass') return { state: 'green', names: [], text: null };
+  if (gate.state === 'pending') return { state: 'running', names: [...new Set(gate.pending.map((f) => f.name ?? f))], text: null };
+  return { state: 'missing', names: [], text: gate.reasons[0] ?? 'checks not green' };
+}
+// heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
+export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
+  : c.state === 'running' ? 'running' : `not green: ${c.text}`);
 function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   const needs = (why, ...segs) => ({ k: 'needs', why, segs }), merging = (...segs) => ({ k: 'merging', segs });
@@ -944,12 +966,24 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
   // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names
   // one) and leaves it for a person, so the item says the hold's step.
-  const hold = parseHoldNote(t.merge_blocked);
-  if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold check failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
-  if (holdConfigGap(hold)) return needs({ code: 'hold', ...hold }, [`merge hold with no check desk runs: ${hold.why}`, WARN], [' · give the hold a check (/desk-update)', null]);
-  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
   const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
+  // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
+  // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
+  // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
+  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
+  // A required check its workflow never runs on this base the pass records as ps.untriggered.
+  const checks = ps.checks ?? [];
+  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
+  const red = [...new Set(gate.failing.map((f) => f.name))];
+  const hold = parseHoldNote(t.merge_blocked);
+  const held = hold && { ...hold, checks: heldChecks(gate) };
+  if (held && !(held.checks.state === 'failing' && triesLeft)) {
+    const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
+    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [tail ? ' · settle it; merge it once its checks are green' : ' · settle it, then merge it', null]);
+    if (holdConfigGap(hold)) return needs({ code: 'hold', ...held }, [`merge hold with no check desk runs: ${hold.why}`, WARN], ...(tail ? [tail] : []), [' · give the hold a check (/desk-update)', null]);
+    return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [tail ? ' · take that step; merge it once its checks are green' : ' · take that step, then merge it', null]);
+  }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
   const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));
@@ -969,11 +1003,6 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
     if (made >= FIX_TRIES_MAX) return needs({ code: 'conflict', base: ctx.base }, [`still in conflict with ${ctx.base} after ${FIX_TRIES_MAX} fix tries`, FAIL]);
     return merging([`merge conflict with ${ctx.base}`, FAIL], [` · the next pass sends it to a worker, try ${made + 1} of ${FIX_TRIES_MAX}`, null]);
   }
-  const checks = ps.checks ?? [];
-  // Red as the fix tries read it (evaluateGate): a failed advisory check holds nothing and gets no worker.
-  // A required check its workflow never runs on this base the pass records as ps.untriggered.
-  const gate = evaluateGate(checks, { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps.untriggered ?? {} });
-  const red = [...new Set(gate.failing.map((f) => f.name))];
   if (red.length) {
     // Red only on an outside reviewer's gate while that reviewer is down: nothing failed and nothing is
     // rerun, so it waits on the reviewer (one repo-level ask on needs-you), its rerun count untouched.
@@ -1259,26 +1288,30 @@ export const throughOnRecord = (q, p) => blockerThrough(q.tickets?.[p], () => pr
 export const TRIAGE_LIVE_MS = 5 * 60 * 1000;
 // Its last 64 KB holds the result line and the usage-limit event before it.
 const TRIAGE_TAIL = 64 * 1024;
-// Each triage log of a ticket not in the queue: { key, fresh, end }, `end` null while it runs, else
+// Every triage log in `dir`: [{ key, at, end }], `at` its mtime, `end` null while it runs, else
 // { limit, resetsAt } (usage-limit.mjs), limit true where Claude refused it at a limit it never resumed from.
-function triageLogs(stateDir, q, now) {
-  const dir = join(stateDir, 'triage');
+function readTriageLogs(dir) {
   let names;
   try { names = readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4))
+  return names.filter((n) => n.endsWith('.log')).map((n) => n.slice(0, -4)).flatMap((k) => {
+    const file = join(dir, `${k}.log`);
+    let st;
+    try { st = statSync(file); } catch { return []; }
+    let text = '';
+    try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
+    const l = usageLimit(text).last;
+    const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
+    return [{ key: k, at: st.mtimeMs, end }];
+  });
+}
+// Each triage log of a ticket not in the queue: { key, fresh, end }. The folder is read once a refresh
+// while desk-q holds its reads (build-memo.mjs heldFile), for triagingKeys and triageWaits both.
+function triageLogs(stateDir, q, now) {
+  const dir = join(stateDir, 'triage');
+  return heldFile(['triage logs', dir], () => readTriageLogs(dir))
     // Live tickets only: an archived one, found behind them (attachArchive), can be admitted again.
-    .filter((k) => !(q?.tickets && Object.hasOwn(q.tickets, k)))
-    .flatMap((k) => {
-      const file = join(dir, `${k}.log`);
-      let st;
-      try { st = statSync(file); } catch { return []; }
-      const fresh = now - st.mtimeMs < TRIAGE_LIVE_MS;
-      let text = '';
-      try { text = tailText(file, TRIAGE_TAIL, st.size); } catch { /* unread: taken as running */ }
-      const l = usageLimit(text).last;
-      const end = l?.kind === 'limit' && !l.resumed ? { limit: true, resetsAt: l.resetsAt } : endedNormally(text) ? { limit: false } : null;
-      return [{ key: k, fresh, end }];
-    });
+    .filter((x) => !(q?.tickets && Object.hasOwn(q.tickets, x.key)))
+    .map((x) => ({ key: x.key, fresh: now - x.at < TRIAGE_LIVE_MS, end: x.end }));
 }
 export function triagingKeys(stateDir, q, now = Date.now()) {
   return triageLogs(stateDir, q, now).filter((x) => x.fresh && !x.end).map((x) => x.key).sort();
@@ -1321,7 +1354,8 @@ const laneOf = (t, tr) => t.lane || tr?.lane || '?';
 // A running ticket's stage: its worker's last marker, so it is never behind the worker, else the last
 // pass's reading of the queue. `log` says which; `at` is when the worker said it, or the last pass.
 function rowStage(stateDir, t, last) {
-  const s = t.state === 'running' ? logStage(join(stateDir, 'logs', `${t.key}.log`)) : null;
+  const p = join(stateDir, 'logs', `${t.key}.log`);
+  const s = t.state === 'running' ? heldFile(['log stage', p], () => logStage(p)) : null;
   return s ? { ...s, log: true } : { stage: t.stage ?? null, label: t.stage ?? null, at: last, log: false };
 }
 
@@ -1389,27 +1423,56 @@ function loadAll(now, word) {
 // folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
 // *.log) and the read-only clones (ref/) are left out: workers write them all the time.
 const UNSTAMPED = new Set(['logs', 'ref']);
-function stampOf(path, depth, out) {
-  let st;
-  try { st = statSync(path); } catch { out.push(`${path} -`); return; }
+// The stamp's walk, written once: it yields each ['stat' | 'readdir', path] it needs and is sent the
+// answer, or an Error, so stateStamp answers it synchronously and stateStampAsync without blocking.
+function* stampOf(path, depth, out) {
+  const st = yield ['stat', path];
+  if (st instanceof Error) { out.push(`${path} -`); return; }
   out.push(`${path} ${st.mtimeMs} ${st.size}`);
   if (!depth || !st.isDirectory()) return;
-  let names = [];
-  try { names = readdirSync(path).sort(); } catch { /* stamped by its own time */ }
-  for (const n of names) if (!UNSTAMPED.has(n) && !n.endsWith('.log')) stampOf(join(path, n), depth - 1, out);
+  const names = yield ['readdir', path];
+  for (const n of names instanceof Error ? [] : names.sort()) if (!UNSTAMPED.has(n) && !n.endsWith('.log')) yield* stampOf(join(path, n), depth - 1, out);
 }
-function stateStamp() {
+function* stampWalk() {
   const out = [];
   const repos = join(deskConfigRoot(), 'repos');
-  stampOf(repos, 2, out);
-  let slugs = [];
-  try { slugs = readdirSync(repos).sort(); } catch { /* no repo set up */ }
-  for (const slug of slugs) {
-    for (const b of listBatches(slug)) { stampOf(dirname(b.queue), 1, out); stampOf(b.state, 1, out); }
+  yield* stampOf(repos, 2, out);
+  const slugs = yield ['readdir', repos];
+  for (const slug of slugs instanceof Error ? [] : slugs.sort()) {
+    for (const b of listBatches(slug)) { yield* stampOf(dirname(b.queue), 1, out); yield* stampOf(b.state, 1, out); }
   }
-  stampOf(uploadQueueFile(), 0, out);
-  stampOf(machineProfilePath(), 0, out);
+  yield* stampOf(uploadQueueFile(), 0, out);
+  yield* stampOf(machineProfilePath(), 0, out);
+  // The subscriptions file too: a default or a pin changed from another terminal shows at the next tick.
+  yield* stampOf(subscriptionsPath(), 0, out);
   return out.join('\n');
+}
+const SYNC_FS = { stat: statSync, readdir: readdirSync };
+const ASYNC_FS = { stat, readdir };
+// Read from the disk itself, never a build's held index of files (build-memo.mjs freshRead): it is how
+// an open screen learns that the index is stale.
+const stateStamp = () => freshRead(stampNow);
+function stampNow() {
+  const walk = stampWalk();
+  let step = walk.next();
+  while (!step.done) {
+    let answer;
+    try { answer = SYNC_FS[step.value[0]](step.value[1]); } catch (e) { answer = e; }
+    step = walk.next(answer);
+  }
+  return step.value;
+}
+// stateStamp's string, read without blocking: an open screen's tick takes it, so a key pressed
+// meanwhile is answered at once.
+async function stateStampAsync() {
+  const walk = stampWalk();
+  let step = walk.next();
+  while (!step.done) {
+    let answer;
+    try { answer = await ASYNC_FS[step.value[0]](step.value[1]); } catch (e) { answer = e; }
+    step = walk.next(answer);
+  }
+  return step.value;
 }
 
 // A batch's names, as loadBatch gives them: its repo's for the standing batch, else its own with its base.
@@ -3162,7 +3225,8 @@ const leversDue = (p) => !p.page || p.old || !!leversFault(p);
 const NO_READING = { five_hour: null, seven_day: null, at: null, none: [] };
 export function usageOf(repos, now, shown = repos) {
   const logins = loginsNow(repos, now);
-  const own = readUsage({ dirs: stateDirs({ self: usageDir() }), login: lineLogin(), now });
+  const login = lineLogin();
+  const own = heldFile(['usage reading', usageDir(), login?.configDir ?? null], () => readUsage({ dirs: stateDirs({ self: usageDir() }), login, now }));
   const reading = logins?.claude ? logins.claude.reading ?? NO_READING : own;
   const pace = (r) => usagePace({ setting: pacingSetting(repoConfigValue(r.slug, 'usage-pacing')), usage: own.seven_day, now });
   const heldBy = shown.filter((r) => r.q && !r.error && ((p) => p.hold && !p.bad)(pace(r))).map((r) => r.name);
@@ -4783,10 +4847,10 @@ function leaseNotes(repos, now) {
     ? { tag: '▲ leases', sgr: WARN, text: [[`${capital(printable(e.message))}.`, null]], ...(reset ? { more: [[['Move it aside and start an empty one:', null]]], cmd: RESET_COMMAND } : {}) }
     : warnNote('▲ leases', `The leases could not be read: ${printable(String(e?.message ?? e))}.`));
   try {
-    for (const l of peek({ env: LEASE_ENV, now: () => now }).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
+    for (const l of heldFile(['lease store'], () => peek({ env: LEASE_ENV, now: () => now })).filter((x) => overdue(x, now))) warn.push(stuckNote(l, repos, now));
   } catch (e) { broken(e, true); }
   let log;
-  try { log = readLog(); } catch (e) { broken(e, false); return { warn, trial }; }
+  try { log = heldFile(['lease log'], () => readLog()); } catch (e) { broken(e, false); return { warn, trial }; }
   const t = trialOf(log);
   for (const k of LEASE_KINDS) {
     let mode;
@@ -5116,11 +5180,15 @@ export function archiveSession(r, t, now = Date.now()) {
 // The worker slots a batch's ready tickets start in: its own number, or with §3b "Borrow idle workers"
 // on, as many more as the pass's own plan would borrow (borrow.mjs borrowPlan, after the other live
 // batches' first claims on the machine's free slots), and never above the cap the last pass ran under
-// (capNow). The other batches are read once a build, as the pass reads them (otherBatches).
+// (capNow). The other batches are read once a build, as the pass reads them (otherBatches), and while
+// reads are held once until the next reread.
 const borrows = (r) => { try { return borrowSetting(repoConfigValue(r.slug, 'borrow-idle')).on; } catch { return false; } };
-const othersOf = (r) => remember(['desk-q borrow others', r.slug, r.batch ?? null], () => {
-  try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
-});
+const othersOf = (r) => {
+  const key = ['desk-q borrow others', r.slug, r.batch ?? null];
+  return heldFile(key, () => remember(key, () => {
+    try { return otherBatches({ self: r.queuePath ?? batchPaths(r.slug, r.batch ?? null).queue }); } catch (e) { return [{ slug: r.slug, error: e.message }]; }
+  }));
+};
 // With borrowing off too, a live batch of higher Batch priority below its own number with ready tickets
 // takes the free machine slots first, as the pass's plan yields them (`yielded`).
 //   -> { n, yielded }
@@ -6965,7 +7033,7 @@ export const OPT_ON = SELECT_BG, OPT_BOLD = `1;${SELECT_BG}`, OPT_GREY = `${GREY
 export const forgetLogins = () => { lastLogins = null; };
 
 // What the screen draws with, beside what is exported where it is defined.
-export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
+export { LABEL, cut, cutSegs, wrap, stateStamp, stateStampAsync, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_ROLE, addingName,
   usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, LOCAL_KINDS, target, apply, supervisorState,

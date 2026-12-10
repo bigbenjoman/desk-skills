@@ -15,6 +15,7 @@
 import { readFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
+import { heldFile } from './build-memo.mjs';
 import { fileURLToPath } from 'node:url';
 import { stateDir, ghRepo, SAFE_ID } from './desk-env.mjs';
 
@@ -175,9 +176,13 @@ export function appendDecisions(entries, dir = stateDir()) {
 }
 
 // The decision log split into taken calls, checks made instead of asking, and the overrides recorded
-// against taken calls. A torn line is no entry.
+// against taken calls. A torn line is no entry. Held while desk-q holds its reads (build-memo.mjs
+// heldFile): read it, never change it.
 export function readDecisions(dir = stateDir()) {
   const path = decisionsPath(dir);
+  return heldFile(['decisions', path], () => decisionsIn(path));
+}
+function decisionsIn(path) {
   const all = [];
   if (existsSync(path)) {
     for (const line of readFileSync(path, 'utf8').split('\n')) { try { const e = JSON.parse(line); if (e) all.push(e); } catch { /* a torn line */ } }

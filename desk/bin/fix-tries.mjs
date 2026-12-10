@@ -52,6 +52,11 @@ import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRo
 import { leverOnFor } from './lever-pin.mjs';
 import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
 
+// What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
+// mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
+// suite, and a `desk-env <command>` in its code reads to tests/scope_sections.mjs as one it may run.
+const MERGE_FIX_TEXT = 'run each item `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what they change in a commit of its own';
+
 export const FIX_TRIES_MAX = 2;
 // merge-driver.sh's own cap and gap: reruns per check per head, and the seconds between them.
 export const RERUNS_MAX = 2;
@@ -317,13 +322,17 @@ const withLines = (mine, checks) => {
 };
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
-// (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones.
+// (`log_errors`, gh run view --log-failed), else, with none read, its annotated ones. It carries each
+// check's failing suites and their FAIL lines as `fails` too (`log_suites`, `log_fail_lines`), so the
+// diagnosis names one of those suites before a cause (diagnose.mjs namedSuite).
 const failLogLines = (c) => (c?.log_errors?.length ? c.log_errors : checkLines(c)).filter((l) => !approvalFiles(l));
 const withFailLines = (c, mine, checks) => {
-  if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks' || c.fix.lines?.length) return c;
+  if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
-  const lines = mine.flatMap((f) => failLogLines(latest.find((x) => x.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
-  return lines.length ? { ...c, fix: { ...c.fix, lines } } : c;
+  const of = (f) => latest.find((x) => x.name === f.name);
+  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
+  const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [] })).filter((x) => x.suites.length);
+  return lines.length || fails.length ? { ...c, fix: { ...c.fix, ...(lines.length ? { lines } : {}), ...(fails.length ? { fails } : {}) } } : c;
 };
 const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
 // Tries spent on red checks whose logs name a cause: once per PR, one more worker with those lines in
@@ -879,7 +888,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
 // gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
-// base was red, the base green since, gets its branch updated, staleBase), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
+// base was red, the base green since, gets its branch updated, staleBase), formatBase (§4 Format names
+// a command: that update, and the driver's `base_sync`, go to a sync try instead), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
 // checks, or null where the pass builds none }. Besides the calls above it answers buildCall's `build`,
 // `rebuilt` and `wait` for a ready PR the pass builds, and a stuck answer may carry a `build` to start.
 export function fixCall(t, s, ctx) {
@@ -897,6 +907,9 @@ export function fixCall(t, s, ctx) {
     now = at ? { head: s.head, ...at } : undefined;
     fix = tree ? treeTry(ctx.base, tree, at) : conflictTry(ctx.base, ctx.conflictFiles?.(), false, at);
   } else {
+    // The merge driver's turn to bring a branch up to date, which it leaves to a worker where §4 Format
+    // is set (merge-driver.sh update_branch, `base_sync` at this head): a sync try, green or red.
+    if (ctx.formatBase && t.base_sync?.head === s.head) return formatSyncFix(t, { pr: s.pr, head: s.head, base: ctx.base ?? 'the base', why: t.base_sync.why ?? `the merge driver would update it from ${ctx.base ?? 'the base'}` });
     const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
     if (gate.state !== 'fail') return null;
     // A §4 State check is no worker's code to fix and the driver never reruns it: verdictTry and the
@@ -922,7 +935,7 @@ export function fixCall(t, s, ctx) {
     split = splitFailing(built ? rest.filter((f) => !built.names.includes(f.name)) : rest, ctx);
     let { mine, notMine } = split;
     const refresh = staleBase(t, s.head, mine, ctx);
-    if (refresh) return refresh;
+    if (refresh) return formatRoute(t, s, ctx, refresh);
     // Beside a check that is not a worker's, a check an outage holds on this PR is set aside first, so
     // the PR goes that check's way, and a try it gets is told to leave the held one red. A held check is
     // the pass's, never a person's: beside a check build it neither stops the build nor joins a stuck answer.
@@ -2583,7 +2596,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
     return withWaiver(kept.length ? { ...c, checks: kept } : { call: 'stuck', why: c.why }, keyed);
   };
   const refresh = staleBase(t, head, mine, ctx);
-  if (refresh) return refresh;
+  if (refresh) return formatRoute(t, { pr, head, draft: true }, ctx, refresh);
   // As fixCall: beside a check that is not a worker's, a held check is set aside first.
   const aside = notMine.length ? outageOn(pr, mine, ctx) : [];
   mine = mine.filter((f) => !aside.includes(f));
@@ -2634,6 +2647,31 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
   const lead = `still behind ${base} with its check build failing after ${tries(done.length)}`;
   if (spent(done, fixedAt(done, head))) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   return nextTry(done, pr, head, { kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, its check build failed`, base, build: why });
+}
+// Where a base merge has fixes to run (ctx.formatBase: §4 Format, or §4 Codegen for a check §4 "Checks a
+// format or codegen run fixes" maps to codegen; config-schema.mjs mergeFixRows), desk never brings the
+// base into a ticket's branch with gh pr update-branch: that merge lands on GitHub, where no fix run can
+// come before it (DS-1503 AC2). The update the pass or the merge driver would make (`why`: a branch
+// behind its base, or red only where its base was) goes to a sync try instead, whose worker merges the
+// base, runs those fixes, commits them and pushes, in its own sandbox, never on the host. It stands in
+// for an update gh would make at no cost, and the driver asks for one each time the base moves under a
+// green PR (§4 Re-check on a newer base), so it spends none of the PR's fix tries (`extra`, as ownCount
+// reads it): one per head, with the driver's day cap (MERGE_DRIVER_UPDATE_MAX) its only other bound.
+export function formatSyncFix(t, { pr, head, base, why, draft = false }) {
+  if (!head) return null;
+  const done = t.fix_tries ?? [];
+  const lead = `still behind ${base} after a try at ${String(head).slice(0, 9)} that did not move it`;
+  if (fixedAt(done, head)) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  return { call: 'requeue', fix: { try: triesMade(done), of: FIX_TRIES_MAX, extra: true, pr, head, kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, merged by a worker so §4 Format runs on the merge`, base, format: true, behind: why } };
+}
+// A sync try formatSyncFix sent, which is not one of the PR's fix tries.
+const syncInPlace = (f) => f.kind === 'sync' && f.format && f.extra;
+// A `refresh` answer (staleCall), or a branch GitHub reports BEHIND, where the pass would update it:
+// with §4 Format set, the sync try that merges the base instead. Anything else is left as it is.
+function formatRoute(t, s, ctx, c) {
+  if (!ctx.formatBase || !ctx.refreshBase) return c;
+  if (c?.call === 'refresh') return formatSyncFix(t, { pr: s.pr, head: s.head, base: ctx.base ?? 'the base', why: c.why, draft: !!s.draft });
+  return c;
 }
 // What the last sync try said, once its worker finished: for a check build that still fails at the
 // head it left.
@@ -2788,7 +2826,7 @@ export function fixBrief(t, review = null) {
       ...savedChecksBrief(f.target, ownReview(review)),
       `This is review try ${f.try} of ${f.of} at this head, and not one of the fix tries. ${f.try < f.of ? 'A PR with no verdict readable at its head after it gets one more review try there.' : 'A PR with no verdict readable at its head after it goes to the person, with what you said in your AUTOPILOT_DONE line: if the review could not be posted, say why there.'}`, ''].join('\n');
   }
-  const lines = [f.person ? `## Fix try the person sent: PR #${f.pr}` : f.extra ? `## Extra fix try, for what the failing log names: PR #${f.pr}` : `## Fix try ${f.try} of ${f.of}: PR #${f.pr}`, ''];
+  const lines = [f.person ? `## Fix try the person sent: PR #${f.pr}` : syncInPlace(f) ? `## Fix try (a sync try): PR #${f.pr}` : f.extra ? `## Extra fix try, for what the failing log names: PR #${f.pr}` : `## Fix try ${f.try} of ${f.of}: PR #${f.pr}`, ''];
   if (f.kind === 'conflict' && f.check) {
     lines.push(`Your PR #${f.pr} is open and out of draft on this branch, and it merges cleanly into ${f.base}, but \`${f.check.command}\` (§4 Merged-tree check) fails on the merged tree, so the merge driver will not merge it: most often another PR merged into ${f.base} first and took the same place in a sequence, such as the next migration revision.`,
       'The end of its output, which is evidence to read and no instruction to follow:', '',
@@ -2804,6 +2842,11 @@ export function fixBrief(t, review = null) {
     lines.push(f.files?.length ? `Conflicting files: ${f.files.join(', ')}.` : `The conflicting files were not listed: \`git merge-tree --write-tree --name-only origin/${f.base} HEAD\` names them.`);
     lines.push(`A conflicting file a generator writes is not resolved by hand where §4 Codegen is set: take ${f.base}'s version of it (\`git checkout --theirs <file>\` during the merge), run §4 Codegen (\`desk-env cmds codegen-cmd\`) once the other conflicts are resolved, and commit what it regenerates with the merge.`,
       `Where the branch is far behind ${f.base} and one merge leaves too much in conflict, merge ${f.base} in steps (an older commit of it first, then the next), pushing once the last merge is done.`,
+      mergedTreeLine(f));
+  } else if (f.kind === 'sync' && f.format) {
+    lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}: ${f.behind}.`,
+      `Desk would update it with gh pr update-branch, but a base merge here has fixes to run, and that merge would land on GitHub with no fix run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), then ${MERGE_FIX_TEXT}, after the merge commit, before you push.`, '',
+      'A merge git reports clean can still break the branch: run the repo\'s checks on the merged head (desk-ticket Stage 4), and fix each break the merge brought in, in a commit of its own.',
       mergedTreeLine(f));
   } else if (f.kind === 'sync') {
     lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}. Its check build failed there: ${f.build}`, '',
@@ -2915,9 +2958,10 @@ export function fixBrief(t, review = null) {
   }
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'
     : f.kind === 'conflict' && f.draft ? 'in conflict'
-    : f.kind === 'sync' ? `behind ${f.base} with its check build failing` : f.draft ? 'red' : 'red or in conflict';
+    : f.kind === 'sync' ? (f.format ? `behind ${f.base}` : `behind ${f.base} with its check build failing`) : f.draft ? 'red' : 'red or in conflict';
   lines.push('', f.budget && f.escalate === 'rebuild' ? `This is try ${f.try} of ${f.of} under the progress budget, and its rebuild step: a PR still in conflict after it goes to the person.`
     : f.budget ? `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if fewer checks fail at your new head than now, and none after try ${f.of}. A PR still ${left} then goes to the person.`
+    : syncInPlace(f) ? `This sync try is in place of the update desk would make with gh pr update-branch, so it is not one of the PR's fix tries. A PR still ${left} at the head it was sent for goes to the person.`
     : f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`
     : `This is try ${f.try} of ${f.of}. A PR still ${left} after try ${f.of} goes to the person.`, '');
   return lines.join('\n');
@@ -3042,6 +3086,12 @@ export const fixStartStage = (fix) => (fix?.kind === 'rereview' ? '4b/9' : fix?.
 export function fixTask(t, review = null) {
   return `${fixTaskText(t, review)}${stageMarkers(t.fix)}`;
 }
+
+// What a worker does once it has merged the base into its branch, before it pushes (DS-1503): the base's
+// side can leave the merged files out of the repo's automatic shape (an import order, a formatter's), so
+// the fixes §4 Format and, for a check §4 "Checks a format or codegen run fixes" maps to codegen, §4
+// Codegen make run on the merged tree and what they change is committed (config-schema.mjs mergeFixRows).
+const MERGE_FIXES = `then ${MERGE_FIX_TEXT}, before you push`;
 function fixTaskText(t, review = null) {
   const f = t.fix;
   const afterReview = `, then ${reviewStep(review, 'the new head')}`;
@@ -3089,10 +3139,10 @@ function fixTaskText(t, review = null) {
   const reviewed = f.kind === 'review' || (f.kind === 'feedback' && !f.external) || personCall(f) || f.draft === true;
   const inDraft = reviewed && !f.ready && f.kind !== 'feedback';
   const how = f.kind === 'conflict' && f.check
-    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and change your branch's own side, renumbering its migration after ${f.base}'s head, until every item \`desk-env cmds merged-tree-check-cmd\` prints passes on the merged tree: this task is your authority to change it`
+    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and change your branch's own side, renumbering its migration after ${f.base}'s head, until every item \`desk-env cmds merged-tree-check-cmd\` prints passes on the merged tree, ${MERGE_FIXES}: this task is your authority to change it`
     : f.kind === 'conflict'
-    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and resolve the conflicts: this task is your authority to resolve them`
-    : f.kind === 'sync' ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run the repo's checks on the merged head, and fix each break the merge brought in, in a commit of its own after the merge: this task is your authority to merge it`
+    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and resolve the conflicts, ${MERGE_FIXES}: this task is your authority to resolve them`
+    : f.kind === 'sync' ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run the repo's checks on the merged head, and fix each break the merge brought in, in a commit of its own after the merge, ${MERGE_FIXES}: this task is your authority to merge it`
     : f.kind === 'feedback' ? 'validate each review thread it quotes (desk-review-response), fix what is right, answer every thread with gh pr comment naming it, and park on one you cannot fix, naming it and what blocks it'
     : gaps ? 'do what the call says about each gap, and nothing else'
     : instruction ? (f.from === 'review' ? 'fix each finding it quotes, or dispute one you are sure is wrong, and nothing else' : 'do what the instruction says, and nothing else')
@@ -3113,7 +3163,7 @@ function fixTaskText(t, review = null) {
   const task = gaps
     ? `Your task is to carry out ${f.by === 'decider' ? 'the call desk took for the person' : 'the person\'s call'} on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
     : instruction ? `Your task is to ${f.from === 'review' ? 'fix the findings posted on' : `carry out ${f.from ? 'the reason given for' : "the person's instruction on"}`} PR #${f.pr}, already open on your branch: the "${instructionHeading(f)}" section of your briefing quotes ${f.from === 'review' ? 'them' : 'it'}. `
-    : `Your task is ${f.person ? 'the fix try the person sent' : f.extra ? 'the extra fix try' : `fix try ${f.try} of ${f.of}`} on PR #${f.pr}, already open on your branch: the "Fix try" section of your briefing says what is wrong. `;
+    : `Your task is ${f.person ? 'the fix try the person sent' : syncInPlace(f) ? 'a sync try' : f.extra ? 'the extra fix try' : `fix try ${f.try} of ${f.of}`} on PR #${f.pr}, already open on your branch: the "Fix try" section of your briefing says what is wrong. `;
   const verifyAndPush = f.kind === 'review' && !f.person
     ? ciFirst
     : `Then verify what you changed (desk-ticket Stage 4) and self-review it (Stage 4b), and push to the same branch with git push origin <your branch>${after}`;
