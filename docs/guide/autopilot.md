@@ -178,4 +178,6 @@ repo whose batches a session runs, a pass while the batch is idle, an upload not
 --findings` adds a finding for each of the others. A new promise in these pages needs its row,
 unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
 the answer to an epic's plan has none, since that answer is saved like any other in the batch's
-briefings, so it has no row.
+briefings, so it has no row. Each row quotes its promise's words, and CI holds every pull request to
+the registry (`tests/promises_guard.mjs`): one that adds a promise to these pages or a skill's
+SKILL.md fails until a row quotes it, and one that removes a promise fails until its row goes too.

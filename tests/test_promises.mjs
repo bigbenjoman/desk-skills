@@ -21,10 +21,12 @@ t('AC1 every source is a guide page or a skill\'s file, with its line', FLOWS.fi
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const sourceLine = (s) => { const [file, n] = s.split(':'); return readFileSync(join(root, file), 'utf8').split('\n')[Number(n) - 1] ?? null; };
 t('AC1 every source line is in its file', FLOWS.filter((f) => !sourceLine(f.source)?.trim()).map((f) => f.id), []);
+const flat = (s) => s.replace(/\s+/g, ' ');
+t('DS-1466 every row\'s quote is in its source file', FLOWS.filter((f) => !flat(readFileSync(join(root, f.source.split(':')[0]), 'utf8')).includes(flat(f.quote ?? '\0'))).map((f) => f.id), []);
 t('AC1 the registry covers a timer, a pass step, a graduation, an alert, a reclaim and an install',
   ['supervisor-tick', 'supervisor-pass', 'graduation', 'notification', 'vmmem-reclaim', 'auto-release'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
 t('a bad row is named', rowErrors({ id: 'X y', window: '3 weeks', evidence: { kind: 'tweet' } }), [
-  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow']);
+  'id "X y" is not kebab-case', 'X y: no what', 'X y: no source', 'X y: no quote', 'X y: window "3 weeks" is not <n>m|h|d', 'X y: evidence kind "tweet" is not one of file, log, workflow']);
 
 t('spans read', [parseSpan('15m'), parseSpan('2h'), parseSpan('1d'), parseSpan('soon')], [900000, 7200000, 86400000, null]);
 t('spans print in the largest unit', [spanWords(90_000), spanWords(26 * 3600_000), spanWords(3 * 86400_000)], ['2m', '26h', '3d']);
@@ -32,7 +34,7 @@ t('a JSON line gives its at', lineTime('{"at":"2026-12-09T10:00:00.000Z","x":1}'
 t('a text line gives the time it starts with', [lineTime('[2026-12-09T10:00:00Z] tick: 2 batches'), lineTime('== 2026-12-09T10:00:00Z pass: exit 0')], [Date.parse('2026-12-09T10:00:00Z'), Date.parse('2026-12-09T10:00:00Z')]);
 t('a time quoted inside a line is not the line\'s', lineTime('health: github answered with a server error since 2026-12-01T00:00:00Z'), null);
 t('a line with no time gives null', lineTime('tick done'), null);
-t('a bad when last is named', rowErrors({ id: 'x', what: 'x', source: 's', window: '1h', evidence: { kind: 'file', path: 'p' }, when: { last: [['p', 'f']] } }), ['x: when last ["p","f"] is not [path, field, value]']);
+t('a bad when last is named', rowErrors({ id: 'x', what: 'x', source: 's', quote: 'q', window: '1h', evidence: { kind: 'file', path: 'p' }, when: { last: [['p', 'f']] } }), ['x: when last ["p","f"] is not [path, field, value]']);
 
 // AC2 / AC3: check() over scratch evidence.
 const S = scratch('promises-');
@@ -50,7 +52,7 @@ writeFileSync(join(dirs.state, 'supervisor.json'), '{"idle":null,"driver":{"pid"
 writeFileSync(join(dirs.state, 'idle.json'), '{"idle":"fingerprint"}\n');
 writeFileSync(join(dirs.state, 'passes.jsonl'), '{"eligible":0}\n{"eligible":3}\n');
 
-const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md', window, evidence, ...extra });
+const row = (id, evidence, window = '1h', extra = {}) => ({ id, what: id, source: 'docs/guide/autopilot.md', quote: id, window, evidence, ...extra });
 const flows = [
   row('fresh-file', { kind: 'file', path: '<state>/beat.json' }),
   row('stale-file', { kind: 'file', path: '<state>/old.json' }, '1d'),
