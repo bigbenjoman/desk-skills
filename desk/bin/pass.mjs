@@ -78,6 +78,7 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
+  redSigField,
   repairAfter,
   repairTicket,
   repairTriage,
@@ -488,6 +489,7 @@ import {
 import {
   ghCallPath,
   identityOf,
+  workerPostsMarkedSince,
 } from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
@@ -1184,13 +1186,17 @@ import {
   triagedScope,
 } from './scope-report.mjs';
 import {
+  alreadyFiled as shadowFiledAlready,
   enroll as shadowEnroll,
   followUpVia,
   heldLabel as shadowHeldLabel,
+  nextDue as shadowNextDue,
+  overdue as shadowOverdue,
   readTrial as readShadowTrial,
   runShadows,
   shadowAhead,
   shadowFile,
+  shadowHoldLimit,
   shadowItems,
   shadowOn,
   shadowsRunning,
@@ -1215,7 +1221,7 @@ import {
   releasedHolds,
   resortLine,
   shadowFirstLine,
-  shadowFirstSlots,
+  shadowSlotPlan,
   sweepFiles,
   sweepLapseLine,
   sweepWaitMaxH,
@@ -1453,6 +1459,9 @@ const SHOWN_BIN = E.binDir();
 // The set-up state, queue writers and report sinks every handler reads (pass/ctx.mjs), built once.
 const CTX = passCtx({ state: E.stateDir(), writer: () => QW, run: queueCommand(BIN), flushLines: writeLines });
 const { state: STATE, dry: DRY, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec } = CTX;
+// Since when this machine's workers post marked as workers (gh-calls.mjs workerPost): this pass at the
+// latest, as the wrapper put on PATH above is its workers' too. A dry run reads it and keeps none.
+const POSTS_MARKED_SINCE = workerPostsMarkedSince({ create: !DRY });
 const QUEUE_FILE = E.queueFile();
 // What the ask ledger could not record this pass (ask-ledger.mjs), for the report's end.
 const askLines = [];
@@ -4808,27 +4817,43 @@ function redRunHolds(w) {
   }
   return unread ? { holds: null, merge, why: unread } : { holds: false, merge };
 }
-// Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
-// still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
-// (cap_asked, with the spell it was asked in, cap_spell) so a later pass of that spell, or a done on it, does
-// not raise it again; a later spell past the cap asks afresh, as green may have taken the ask off. -> the batch line.
+// Past the cap on repairs of one failure (base-red.mjs redSignature), no further one starts for it: the
+// person is asked once, on needs-you, naming what it blocks (every merge into the base), the failing
+// suite and its FAIL lines, the repairs that merged and their PRs, what to do, and what desk does while
+// it waits. Its text changes with the red's run (its URL and FAIL lines move on a rerun or a new failing
+// push), so an ask is found again by what does not: a cap ask on needs-you for this base (isCapAsk) naming
+// the same capped repairs is the one item, raised once until green takes it off (capAsksOf), whatever its
+// run says now. The ask is also marked on the newest merged repair's row (cap_asked, with the spell it was
+// asked in, cap_spell) where that row is still live to take it. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
-  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const b = BASE_RED.branch;
+  const files = [...new Set(BASE_RED.checks.flatMap((c) => c.files ?? []))];
+  const lines = [...new Set(BASE_RED.checks.flatMap((c) => c.lines ?? []))];
+  const runs = BASE_RED.checks.filter((c) => c.url).map((c) => `${c.name}: ${c.url}`);
+  const failing = `${files.length ? `suite ${files.map((f) => `"${f}"`).join(', ')}` : 'no test file named in its log'}`
+    + `${lines.length ? `, at ${lines.map((l) => `"${l}"`).join('; ')}` : ''}${runs.length ? ` (run ${runs.join(', ')})` : ''}`;
+  const prs = chain.cap.map((m) => (m.result?.pr != null ? `PR #${m.result.pr}` : m.key)).join(' and ');
+  const text = `${b} is still red on ${jobs} after ${chain.cap.length} repairs of that same failure merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: `
+    + `blocked: every merge into ${b}, as the merge driver merges nothing into it until it reads green. `
+    + `Failing: ${failing}. `
+    + `Recommended: read why ${prs} did not hold, then fix ${b} by hand with a PR into it, or requeue a repair once you know why it keeps failing. `
+    + `Meanwhile desk holds every PR into ${b}${BASE_PUSH.ok ? ', starts a repair for any different failure' : ''}, and takes this item off once ${b} reads green.`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (newest.cap_asked != null && newest.cap_spell === BASE_RED.since) asked = 'asked on needs-you';
+  const open = readAsks(E.repoStateOf(STATE)).find((a) => isCapAsk(String(a?.text ?? ''), b) && String(a.text).includes(` hours (${repairs}), ${CAP_ASK_STOP}: `));
+  if (open || (newest.cap_asked != null && newest.cap_spell === BASE_RED.since)) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
-      // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
+      // A row archived since cannot take the mark; the ask found again by its repairs (above) keeps it one item.
       qTry(['set', newest.key, `cap_asked=${id}`, `cap_spell=${BASE_RED.since}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
-  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, so no further repair starts: ${asked}`;
+  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, failing as it did for them, so no further repair starts for that failure: ${asked}`;
 }
 // The repair admitted, as before any rerun; `note` says why no rerun held it, where one was weighed.
 // While an earlier spell's repair of this base is still open (being worked, parked included, or done with
@@ -4880,6 +4905,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
+  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
+  if (r.ok) qTry(['set', key, redSigField(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
@@ -6541,13 +6568,20 @@ const reviewLimit = () => Math.min(reviewSlots(), PRIORITY_ROOM);
 // A shadow review holding a merge (shadow-review.mjs shadowAhead) starts before a new ticket takes a free
 // local slot (DS-1240): new tickets take one fewer than reviewLimit, and the review takes it after the
 // loop. Pacing holds both, so nothing is kept then. Its PR's state is read only where a review is due.
+// Past §3b "Shadow review hold limit" unstarted (SHADOW_OVERDUE) it takes the very next slot that frees:
+// a resume or handoff leaves it one too, and the batch's own number does not bound it (shadowPlan).
+const SHADOW_LIMIT = shadowHoldLimit(E.configValue('shadow-hold-limit'));
 const SHADOW_AHEAD = (() => {
-  if (REPO_SLUG == null || PACE.hold || !spawnableLocal.length) return null;
+  if (REPO_SLUG == null || PACE.hold) return null;
   try {
-    return shadowAhead(shadowItems(REPO_SLUG), { prState: (pr) => sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state', '--jq', '.state'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) || null });
+    const items = shadowItems(REPO_SLUG);
+    if (!spawnableLocal.length && !shadowOverdue(shadowNextDue(items), SHADOW_LIMIT.minutes * 60_000)) return null;
+    return shadowAhead(items, { prState: (pr) => sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state', '--jq', '.state'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) || null });
   } catch { return null; }
 })();
-const localSlots = shadowFirstSlots(Math.min(ticketSlots, PERSON_ROOM), reviewLimit(), SHADOW_AHEAD);
+const SHADOW_OVERDUE = shadowOverdue(SHADOW_AHEAD, SHADOW_LIMIT.minutes * 60_000);
+const shadowPlan = () => shadowSlotPlan({ ahead: SHADOW_AHEAD, overdue: SHADOW_OVERDUE, limit: reviewLimit(), machine: MACHINE.room, repo: REPO.room, person: PERSON_ROOM, priority: PRIORITY_ROOM });
+const localSlots = shadowPlan().newSlots(Math.min(ticketSlots, PERSON_ROOM));
 // Whether that review's slot cost a new ticket one: the first refused a local slot is named once it starts.
 const shadowKept = SHADOW_AHEAD != null && localSlots < Math.min(ticketSlots, PERSON_ROOM);
 // A fix try sent to its live cloud session, or waiting on that session's archive, takes no local slot.
@@ -6564,9 +6598,11 @@ let BASE_TOOK = 0;
 // A red base's repair also gets back any slot a base worker started before the loop took from it.
 const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !== EXPEDITE_SLOT?.key ? EXTRA_SLOT : 0)
   + (isBaseRedRepair(t) ? BASE_TOOK : 0);
-// A red base's repair is held by neither the person-use floor nor a shadow review's kept slot.
+// A red base's repair is held by neither the person-use floor nor a shadow review's kept slot, an
+// overdue review's held resume slot included.
 const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : Math.min(ticketsFor(t), localSlots));
-const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: ticketsFor(t), localSlots: localFor(t), attempts });
+const resumeFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : shadowPlan().resumeSlots(ticketsFor(t)));
+const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: resumeFor(t), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
 // pass freed an own slot instead).
 const EXPEDITE_SAID = EXPEDITE_SLOT?.extra && !EXTRA_SLOT ? null : EXPEDITE_SLOT;
@@ -7521,7 +7557,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     logPreflight(t.key, pre.cost);
     if (envOutage(t.key, { pre })) break;
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
-    markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
+    markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true', `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`] });
     continue;
   }
 
@@ -7553,7 +7589,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
     'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
     // No tier at `default`: nothing ran on one, so a requeue has nothing to raise.
-    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
+    `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
     // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
     'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
     // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
@@ -7607,7 +7643,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
@@ -8760,11 +8796,13 @@ const faultOf = (f) => {
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
-// Whether a person put a draft back: { hold } as personHold gives it, or { unread } with why the PR's events could not say.
+// Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
+// `marked` is since when this machine's workers post marked as workers, which redraftAsk reads a reason by.
 const draftHold = (t, n) => {
   const ev = shOut('gh', ['api', '--paginate', `repos/${GH_REPO}/issues/${n}/events?per_page=100`, '--jq', REDRAFT_JQ]);
   if (!ev.ok) return { unread: ev.out.split('\n').pop() };
-  return { hold: personHold(t, n, ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; })) };
+  const redrafts = ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; });
+  return { hold: personHold(t, n, redrafts), redrafts, marked: POSTS_MARKED_SINCE };
 };
 const git = (args) => shOut('git', ['-C', MAIN, ...args]);
 const UNDRAFT_HANDLERS = {
@@ -9274,13 +9312,14 @@ if (!DRY) {
 // While the GitHub budget holds spawns (health.mjs budgetHold) neither starts either: both are local workers.
 // Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
-const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
+// A shadow review past its hold limit (SHADOW_OVERDUE) is not bound by the batch's own number (`batch`).
+const reviewRoom = ({ batch = true } = {}) => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
   : HEALTH.budgetHold ? HEALTH.budgetHold.text
   : lowMemory || usageStop || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
-  || attempts >= reviewSlots() ? 'no room'
+  || (batch ? attempts >= reviewSlots() : attempts >= PERSON_ROOM) ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
-const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= reviewLimit() - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
+const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= shadowPlan().room - 1 ? `the slot is kept for ${SHADOW_AHEAD.key}, holding PR #${SHADOW_AHEAD.pr}'s merge` : null);
 if (!DRY) {
   try {
     const au = await runAudits({
@@ -9337,10 +9376,26 @@ if (!DRY) {
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
         cleanup: endReview,
-        room: reviewRoom,
+        room: () => reviewRoom({ batch: shadowPlan().batchCapped }),
+        holdLimitMs: SHADOW_LIMIT.minutes * 60_000,
+        // A ticket in the tracker, open or filed in the last 14 days, that already links the merged PR
+        // and cites one of the findings' file:line stands as the follow-up (shadow-review.mjs alreadyFiled).
+        filed: (item, findings) => {
+          let tickets = [];
+          if (onJira) {
+            const r = jiraFor(E, GH_REPO)?.recent(14);
+            if (!r?.ok) return null;
+            tickets = r.out;
+          } else {
+            const r = ghFindingsRun(['issue', 'list', '--repo', GH_REPO, '--state', 'all', '--search', `${item.pr} in:body`, '--json', 'number,body,state,createdAt', '--limit', '50']);
+            if (!r.ok) return null;
+            try { tickets = JSON.parse(r.out).filter((i) => i.state === 'OPEN' || Date.now() - Date.parse(i.createdAt) < 14 * 86_400_000).map((i) => ({ key: `#${i.number}`, text: i.body ?? '' })); } catch { return null; }
+          }
+          return shadowFiledAlready(tickets, item, findings, { repo: GH_REPO });
+        },
         // A P0/P1 found on a PR merged before its review was logged: one follow-up in the repo's tracker
         // under §3 jira-create (Jira) or gh-issue-create (GitHub issues) at `yes`; at any other value no one
-        // is here to answer, so it goes on needs-you once.
+        // is here to answer, so it goes on needs-you once, as does one the tracker refused twice.
         followUp: (() => {
           const id = onJira ? 'jira-create' : 'gh-issue-create';
           let grant = 'no';
@@ -9360,9 +9415,13 @@ if (!DRY) {
               const r = ghIssueCreate(ghFindingsRun, GH_REPO, title, body);
               return r.ok ? { ok: true, ref: `#${r.ref}` } : { ok: false, why: `gh issue create: ${r.err}` };
             },
+            // The body names the merged PR's ticket, so desk-jira's lint wants the two linked: the new
+            // ticket is blocked by that one, which is done already, so nothing waits on it.
+            link: (ref, item) => (onJira && /^[A-Z][A-Z0-9]*-\d+$/.test(String(item.ticket ?? '')) ? jiraFor(E, GH_REPO)?.link(ref, 'blocked-by', item.ticket) : null),
           });
         })(),
       });
+      if (SHADOW_LIMIT.bad) out.push(SHADOW_LIMIT.bad);
       if (sr.line) out.push(sr.line);
       const ahead = shadowKept && slotFull.length && sr.started.find((i) => i.key === SHADOW_AHEAD.key && i.pr === SHADOW_AHEAD.pr);
       if (ahead) out.push(shadowFirstLine(ahead, slotFull[0]));
@@ -10458,6 +10517,9 @@ if (!DRY) {
       const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
       lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
     } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
+  } else {
+    // A clean audit says so too: it is the evidence desk-env promises reads that the audit still runs.
+    lines.push(`desk-q audit: ${id} clean`);
   }
 }
 lines[tableAt] = sh('node', [join(BIN, 'queue.mjs'), 'render'], { tolerant: true });

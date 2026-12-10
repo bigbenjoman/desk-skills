@@ -1,0 +1,472 @@
+// The flows desk promises happen on their own (a timer, a pass step, a graduation, an alert, a reclaim,
+// an install), each with the evidence it leaves when it runs and the window that evidence must appear
+// in, and the one checker that reads them. `desk-env promises` prints the report.
+//
+// A row's evidence is one of these kinds, read by evidenceTime and no per-row code:
+//   file      the newest modification time of `path` (a `*` in any part matches any name; `path` may
+//             be a list of such paths)
+//   log       the time of the last line in `path` matching `pattern`: the time its named group `at`
+//             captured, else its `at`/`ts`/`time` field when the line is JSON, else a timestamp it
+//             starts with (`== <time>`, `[<time>]`), else that of the nearest such line above it (a
+//             supervisor report's header), else the file's mtime
+//   workflow  the newest run of the workflow file `workflow` in `repo`, with `conclusion`, on `branch`
+//             and from `event` where each is given
+// `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
+// `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
+// checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
+// (its ledger beside it, each named batch's queue under batches/). A `repo` is `owner/name`,
+// `<gh-repo>` (this repo, the default) or `<home-repo>` (desk's home repo, the origin of the checkout
+// desk installs from).
+//
+// `when` names what must hold for the flow to be owed on this machine (an unmet one reports the row
+// n/a, with why): `platform` (darwin|linux), `wsl` (true), `rows` ([[config id, value]...]),
+// `machine` ([machine profile key, value]), `perm` (a §3 key that must be yes), `lever` (a lever that
+// must be on), `last` ([[path,
+// field, value]...]: a field of a JSON file, or of a JSON-lines file's last line, dotted for a nested
+// one, so a flow that runs only with work is owed only while there is some); a value `!<v>` means
+// set and not <v>, and in `last` `null` means unset. `ticket` names the open ticket already covering
+// a flow known to be broken: the report prints it instead of adding a finding.
+//
+// A flow that runs only when something calls for it (an archive once a batch is ready, an upload once
+// a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
+// With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
+// time, and only once the trigger is older than the window is its absence broken.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { findingEntry } from './findings-log.mjs';
+import { tailText } from './harvest.mjs';
+
+const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
+
+const KINDS = ['file', 'log', 'workflow'];
+const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm', 'lever', 'last'];
+const TRIGGER_KINDS = ['file', 'log'];
+
+const RUN_BY_SUPERVISOR = ['batches-run-by', 'supervisor'];
+const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
+// A batch a pass reported idle runs no pass until its queue changes (supervisor.mjs), so no pass is owed.
+const NOT_IDLE = ['<state>/supervisor.json', 'idle', null];
+const PASSING = { ...SUPERVISED, last: [NOT_IDLE] };
+const SUPERVISOR_LOG = '<state>/supervisor.log';
+// Every batch's pass log: the standing batch's, and each named batch's under batches/.
+const BATCH_LOGS = [SUPERVISOR_LOG, '<state>/batches/*/supervisor.log'];
+// Every repo's pass logs on this machine: a step that runs in whichever repo's pass comes first.
+const MACHINE_LOGS = ['<autopilot>/*/supervisor.log', '<autopilot>/*/batches/*/supervisor.log'];
+// An install: install.sh's record step writes this before it restarts what runs.
+const INSTALLED = { kind: 'file', path: '<desk>/installed.json' };
+// A session's loop record, the standing batch's and each named batch's (loop-tick.mjs TICK_FILE).
+const LOOP_TICKS = ['<state>/loop-tick.json', '<state>/batches/*/loop-tick.json'];
+// The uploader's line for images it placed in a PR, bounded so a dry run or a wait (busy profile,
+// throttle, upload queue) is not read as an upload: pr-images and upload-retry both read it.
+const IMAGES_PLACED = 'images → #\\d+(?=$| \\||, \\d+ cell)';
+
+export const FLOWS = Object.freeze([
+  { id: 'supervisor-tick', what: 'the supervisor ticks every 3 minutes', source: 'docs/guide/autopilot.md:86',
+    window: '15m', evidence: { kind: 'file', path: '<state>/orchestrators/*.json' }, when: SUPERVISED },
+  { id: 'supervisor-pass', what: 'each tick runs a pass and appends its report to supervisor.log', source: 'docs/guide/autopilot.md:87',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z pass: exit' }, when: PASSING },
+  { id: 'pass-metrics', what: 'each pass appends its line to passes.jsonl', source: 'docs/guide/autopilot.md:69',
+    window: '1h', evidence: { kind: 'file', path: '<state>/passes.jsonl' }, when: PASSING },
+  { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:92',
+    window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' },
+    when: { ...SUPERVISED, perm: 'autopilot-merge', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:92',
+    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
+  { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md:63',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
+  { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md:12',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^free slot: ' },
+    when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE, ['<state>/passes.jsonl', 'eligible', '0']] } },
+  { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md:12',
+    window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
+  { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/SKILL.md:63',
+    window: '1d', evidence: { kind: 'file', path: '<autopilot>/digest/*.md' } },
+  { id: 'release-check', what: 'each tick compares main with the installed release', source: 'docs/guide/development.md:135',
+    window: '1h', evidence: { kind: 'file', path: '<autopilot>/maintenance/release.json' }, when: SUPERVISED },
+  { id: 'auto-release', what: 'the auto-release installs each commit the macOS lane has passed', source: 'docs/guide/development.md:135',
+    window: '2d', evidence: { kind: 'file', path: '<desk>/installed.json' }, ticket: 'DS-1429' },
+  { id: 'release-watch', what: 'the release watch judges each release the auto-release installs', source: 'docs/guide/autopilot.md:111',
+    window: '2d', evidence: { kind: 'file', path: '<autopilot>/maintenance/release-watch.json' }, ticket: 'DS-1429' },
+  { id: 'maintenance-window', what: 'the maintenance window opens each week and updates desk', source: 'docs/guide/autopilot.md:120',
+    window: '8d', evidence: { kind: 'log', path: '<autopilot>/maintenance/maintenance.log', pattern: 'window .*(opened|missed)' }, when: { rows: [['maintenance-window', '!none']] } },
+  { id: 'graduation', what: 'a new setting on for 7 days on an early computer graduates', source: 'docs/guide/shipping-changes.md:40',
+    window: '8d', evidence: { kind: 'file', path: '<desk>/behaviour-on.json' }, when: { machine: ['release-channel', 'early'] }, ticket: 'DS-1463' },
+  { id: 'update-check', what: 'the first session each day says when desk-skills has new commits', source: 'docs/guide/install.md:35',
+    window: '2d', evidence: { kind: 'file', path: '<desk>/update-check.last' } },
+  { id: 'vmmem-reclaim', what: 'the WSL page-cache reclaim runs when vmmem is 3 GiB over RSS, at most every 5 minutes', source: 'skills/desk-autopilot/references/concurrency-and-memory.md:211',
+    window: '1d', evidence: { kind: 'file', path: '<autopilot>/vmmem-reclaim.jsonl' }, when: { wsl: true, machine: ['vmmem-reclaim', 'on'] }, ticket: 'DS-1432' },
+  { id: 'macos-lane', what: 'every 6 hours main\'s head runs every suite on macOS', source: 'docs/guide/development.md:127',
+    window: '12h', evidence: { kind: 'workflow', workflow: 'nightly-macos.yml', repo: '<home-repo>', conclusion: 'success' }, ticket: 'DS-1429' },
+  { id: 'ci-main-red', what: 'a red or stale main keeps a ci-main-red issue open, checked daily', source: 'docs/guide/development.md:134',
+    window: '2d', evidence: { kind: 'workflow', workflow: 'ci-main-red.yml', repo: '<home-repo>' } },
+  { id: 'aws-fallback-watch', what: 'the AWS fallback watchdog runs every 10 minutes', source: 'docs/guide/skills.md:171',
+    window: '1h', evidence: { kind: 'workflow', workflow: 'aws-fallback-watch.yml', repo: '<home-repo>' } },
+  { id: 'ci-overflow', what: 'CI overflow sends queued jobs to AWS, checked every 10 minutes', source: 'docs/guide/skills.md:177',
+    window: '1h', evidence: { kind: 'workflow', workflow: 'ci-overflow.yml', repo: '<home-repo>' } },
+  { id: 'desk-q-audit', what: 'each pass audits what desk-q shows against the queue', source: 'docs/guide/shipping-changes.md:12',
+    window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^desk-q audit: (?!did not run)' }, when: PASSING },
+  { id: 'ledger-compare', what: 'each pass compares queue.json with the queue rebuilt from the ledger', source: 'docs/guide/autopilot.md:68',
+    window: '1h', evidence: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"ledger_diffs":\\d' }, when: { ...PASSING, lever: 'ledger' } },
+  { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md:97',
+    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z batch \\S+ archived: ' },
+    trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'archive: batch \\S+ is ready to archive' }, when: SUPERVISED },
+  { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md:126',
+    window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
+  { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md:127',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|\\S+ already has everything|.* recreated at )' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base drift: \\S+ is \\d+ behind' }, when: { ...SUPERVISED, perm: 'batch-base-push' } },
+  { id: 'run-requeue', what: 'the first pass after a worker\'s workflow run finishes requeues it', source: 'skills/desk-autopilot/SKILL.md:132',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed.*: requeued' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
+  { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md:135',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: IMAGES_PLACED },
+    trigger: { kind: 'file', path: '<state>/images/*/*' }, when: { ...SUPERVISED, perm: 'pr-images' } },
+  { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md:137',
+    window: '3d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
+  { id: 'merge-on-green', what: 'the merge driver merges an undrafted PR once it is green', source: 'skills/desk-autopilot/SKILL.md:139',
+    window: '2d', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
+  { id: 'handoff-file', what: 'the handoff hook writes .handoffs/<date>.md once a session\'s context passes its threshold', source: 'docs/guide/install.md:38',
+    window: '14d', evidence: { kind: 'file', path: '<checkout>/.handoffs/*.md' } },
+  // supervisor.mjs install --reload rewrites the agent's unit or plist, after the record step wrote installed.json.
+  { id: 'install-reload', what: 'an install rewrites and reloads each loaded supervisor agent on the current node', source: 'docs/guide/autopilot.md:124',
+    window: '1h', evidence: { kind: 'file', path: ['<home>/.config/systemd/user/com.desk-skills.supervisor.*.service', '<home>/Library/LaunchAgents/com.desk-skills.supervisor.*.plist'] },
+    trigger: INSTALLED, when: SUPERVISED },
+  // A driver install.sh left mid-loop, or one an install could not restart, is the tick's to move.
+  { id: 'driver-old-code', what: 'a merge driver still on old code after an install is restarted on the new code once it waits between loops', source: 'docs/guide/autopilot.md:127',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^merge driver for .+: restarted on the new code' },
+    trigger: INSTALLED, when: { ...SUPERVISED, last: [['<state>/supervisor.json', 'code.driver.old_code', 'true']] } },
+  // merge-driver.log lines carry only a time of day, so both read as the log's last write: this catches
+  // a driver that met red PRs and never weighed a rerun, the way rerun.sh logs each weighing.
+  { id: 'ci-rerun', what: 'the merge driver reruns a red PR\'s completed runs', source: 'skills/desk-autopilot/SKILL.md:131',
+    window: '1d', evidence: { kind: 'log', path: '<state>/merge-driver.log',
+      pattern: '#\\d+ (red \\+ completed -> rerun|red, cooling down|red, but \\d+ check\\(s\\) still running|".+" still red after \\d+ reruns|red with nothing a rerun could fix|rerun of .* refused|red at \\S+ on .*(no rerun|rerun as usual)|at \\S+ (waits on an approval|reran its state check))' },
+    trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ red at \\S+: ' },
+    when: { ...SUPERVISED, perm: 'ci-rerun', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  { id: 'epic-close-out', what: 'once an epic\'s last child merges, the epic\'s own criteria are checked', source: 'docs/guide/autopilot.md:28',
+    window: '1h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^close-out: ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^BASE GATE: passed on .*, the last\\)' }, when: SUPERVISED },
+  { id: 'handoff-spawn', what: 'after a worker hands off, the next pass starts a fresh worker at the same stage', source: 'docs/guide/install.md:48',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: (.* )?\\S+ (fresh session from Stage \\S+ \\(handed off|in a cloud session on )' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^advanced: .*handed off .*: queued for a fresh session from Stage' }, when: SUPERVISED },
+  // Told: the hook asked the session to re-arm its lost loop. Then the re-arm, or the session's why it could not.
+  { id: 'loop-rearm', what: 'a session told its /loop is lost re-arms it, and the re-arm is logged for needs-you', source: 'docs/guide/install.md:43',
+    window: '2h', evidence: { kind: 'log', path: LOOP_TICKS, pattern: '"rearmed_at":"(?<at>[^"]+)"|"why":"' },
+    trigger: { kind: 'log', path: LOOP_TICKS, pattern: '"told_at":"(?<at>[^"]+)"' } },
+  // The record job fails the run when it cannot record, so a green main push run is one whose job recorded.
+  { id: 'ci-record', what: 'each push to main runs the record job, which opens or comments the ci-slow and ci-flaky issues', source: 'docs/guide/development.md:162',
+    window: '2d', evidence: { kind: 'workflow', workflow: 'tests.yml', repo: '<home-repo>', branch: 'main', event: 'push', conclusion: 'success' } },
+  { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md:117',
+    window: '1h', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: raised a needs-you item: ' },
+    trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
+  // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
+  { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md:98',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
+  { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md:99',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .*( ran from the pass\'s clean checkout .*: requeued|did not run|exited -?\\d|stopped before it finished|printed \\d+ bytes|has no record|is no longer in config)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .* started from the pass\'s clean checkout' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['live-reads', '!none']] } },
+  // The pass sees changes requested on a green ready PR; the driver holds it (disarming any auto-merge
+  // first) or resolves the desk-review threads a clean verdict settles. merge-driver.log lines carry no date.
+  { id: 'merge-feedback-first', what: 'the merge driver holds a PR with review feedback, disarming its auto-merge, and resolves the desk-review threads a clean verdict settles', source: 'skills/desk-autopilot/SKILL.md:140',
+    window: '1h', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ (has outstanding review feedback|resolved desk-review thread|could not resolve desk-review thread)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: ': CHANGES REQUESTED — PR #\\d+ is out of draft and green' },
+    when: { ...SUPERVISED, perm: 'merge-feedback-first', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  // "recorded" goes out unindented; "not recorded" is a wait, printed indented under "waiting, ...".
+  { id: 'baseline-checks', what: 'a batch with a base records the base\'s Typecheck and Lint errors before it spawns', source: 'skills/desk-autopilot/SKILL.md:104',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^\\s*baseline: (recorded|not recorded) ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|.* recreated at )' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
+  { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md:93',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
+  { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md:164',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
+  // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
+  { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md:164',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'image upload to PR #\\d+ crashed [^|]*the next pass tries it again' },
+    when: { ...SUPERVISED, perm: 'pr-images' } },
+  // Logged first, then queue.json: a log newer than every queue is one a pass has not yet rebuilt from.
+  { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md:76',
+    window: '1h', evidence: { kind: 'file', path: ['<queue>/queue.json', '<queue>/batches/*/queue.json'] },
+    trigger: { kind: 'file', path: '<queue>/ledger/events.jsonl' }, when: { ...PASSING, lever: 'ledger-record' } },
+  // The driver moves a ticket it merged (close_merged), or leaves it with why, or holds the move for the
+  // pass (hold_done), which then makes it (pass/tracker-done.mjs). A failure to move is not the flow:
+  // the driver's lines are anchored at the start log() writes, so "NOT merged: … is already claimed" and
+  // hold_done's "not moved to X (…), and the hold could not be recorded" are not read as one.
+  { id: 'tracker-done', what: 'a ticket whose last open PR merged is moved to §4 Done state, by the merge driver or else by the pass', source: 'skills/desk-autopilot/SKILL.md:172',
+    window: '1d', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS],
+      pattern: '^(\\S+ )?#\\d+ \\S+ (moved to .+ \\(read back; §3 jira-close-own-merged\\)|already [^:(]+$|left as it is: |not moved to [^(]*: [^(]*, so it is Done once )|PR #\\d+ merged( → tracker: moved it from |, already |, left in |, its Done move left to the Done when step)' },
+    trigger: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ \\S+ merged at (?<at>\\S+Z)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['tracker', 'jira']], perm: 'jira-close-own-merged' } },
+  // A live driver releases a held ticket on its next loop (release_chain); with none, the pass does.
+  { id: 'blocker-release', what: 'a ticket held behind its blocker is let go once the blocker\'s PR merges', source: 'docs/guide/autopilot.md:27',
+    window: '1h', evidence: { kind: 'log', path: ['<state>/merge-driver.log', ...BATCH_LOGS], pattern: 'merged:.* -> RELEASED |^released: \\S+, every blocker merged' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^release due: \\S+ \\(every blocker merged' }, when: SUPERVISED },
+  // Sent: the pass's line naming the try, its label carrying any escalation (fix-tries.mjs tryLabel). Then
+  // its spawn, locally or in a new cloud session, or its send to the ticket's live session (sendCloudFix).
+  { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md:97',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
+      pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
+]);
+
+// '15m', '6h', '2d' as milliseconds; null for anything else.
+export function parseSpan(s) {
+  const m = /^(\d+)([mhd])$/.exec(String(s ?? '').trim());
+  return m ? Number(m[1]) * { m: MIN, h: HOUR, d: DAY }[m[2]] : null;
+}
+
+// A milliseconds span in the largest whole unit that reads it: 90s -> 1m, 26h -> 1d.
+export function spanWords(ms) {
+  if (ms == null) return '-';
+  if (ms < HOUR) return `${Math.max(0, Math.round(ms / MIN))}m`;
+  if (ms < 2 * DAY) return `${Math.round(ms / HOUR)}h`;
+  return `${Math.round(ms / DAY)}d`;
+}
+
+// Why a row is malformed, one string each; [] for a good one. The registry's own check.
+export function rowErrors(f) {
+  const out = [], ev = f?.evidence ?? {};
+  if (!/^[a-z0-9-]+$/.test(f?.id ?? '')) out.push(`id "${f?.id}" is not kebab-case`);
+  for (const k of ['what', 'source']) if (!f?.[k]) out.push(`${f?.id}: no ${k}`);
+  if (parseSpan(f?.window) == null) out.push(`${f?.id}: window "${f?.window}" is not <n>m|h|d`);
+  if (!KINDS.includes(ev.kind)) out.push(`${f?.id}: evidence kind "${ev.kind}" is not one of ${KINDS.join(', ')}`);
+  const pathErrors = (e, what) => {
+    const paths = [e.path].flat();
+    if (['file', 'log'].includes(e.kind) && (!paths.length || paths.some((p) => typeof p !== 'string' || !p))) out.push(`${f?.id}: ${what} has no path`);
+    if (e.kind === 'log') { try { new RegExp(e.pattern); } catch { out.push(`${f?.id}: ${what} pattern does not compile`); } if (!e.pattern) out.push(`${f?.id}: ${what} has no pattern`); }
+  };
+  pathErrors(ev, `${ev.kind} evidence`);
+  if (f?.trigger != null) {
+    if (!TRIGGER_KINDS.includes(f.trigger.kind)) out.push(`${f?.id}: trigger kind "${f.trigger.kind}" is not one of ${TRIGGER_KINDS.join(', ')}`);
+    else pathErrors(f.trigger, 'trigger');
+  }
+  if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
+  if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
+  if (f?.ticket != null && !/^[A-Z][A-Z0-9]*-\d+$/.test(f.ticket)) out.push(`${f?.id}: ticket "${f.ticket}" is not a key`);
+  for (const k of Object.keys(f?.when ?? {})) if (!WHEN_KEYS.includes(k)) out.push(`${f?.id}: when "${k}" is not one of ${WHEN_KEYS.join(', ')}`);
+  for (const l of f?.when?.last ?? []) if (!Array.isArray(l) || l.length !== 3 || !l[0] || !l[1]) out.push(`${f?.id}: when last ${JSON.stringify(l)} is not [path, field, value]`);
+  return out;
+}
+
+// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, checkout, home, queue }).
+// A placeholder with no folder known (no checkout) leaves the path naming nothing.
+function expand(path, dirs) {
+  if (Array.isArray(path)) return path.map((p) => expand(p, dirs));
+  const fill = (s, key) => s.replace(`<${key}>`, dirs[key] ?? '\0');
+  return ['state', 'desk', 'autopilot', 'checkout', 'home', 'queue'].reduce(fill, path);
+}
+
+// The files a path names: itself, or with a `*` in any of its parts, each match of that part in its
+// folder. A list of paths names the files of each.
+function filesOf(path) {
+  if (Array.isArray(path)) return path.flatMap(filesOf);
+  if (path.includes('\0')) return [];
+  if (!path.includes('*')) return existsSync(path) ? [path] : [];
+  const parts = path.split('/');
+  const at = parts.findIndex((p) => p.includes('*'));
+  const dir = parts.slice(0, at).join('/') || '/', rest = parts.slice(at + 1).join('/');
+  const re = new RegExp(`^${parts[at].split('*').map((s) => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
+  let names;
+  try { names = readdirSync(dir).filter((n) => re.test(n) && !(n.startsWith('.') && !parts[at].startsWith('.'))); } catch { return []; }
+  return names.flatMap((n) => (rest ? filesOf(join(dir, n, rest)) : [join(dir, n)]));
+}
+
+const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; } };
+const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
+
+// How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
+const TAIL_BYTES = 2 * 1024 * 1024;
+
+// A line's own time: a JSON line's at/ts/time field, else a timestamp the line starts with (after
+// `== ` or `[`); null with neither. A time quoted later in a line (`since <time>`) is not the line's.
+export function lineTime(line) {
+  try {
+    const o = JSON.parse(line);
+    for (const k of ['at', 'ts', 'time', 'started', 'startedAt']) {
+      const t = o?.[k] == null ? NaN : (typeof o[k] === 'number' ? o[k] : Date.parse(o[k]));
+      if (Number.isFinite(t)) return t;
+    }
+  } catch { /* not JSON */ }
+  const m = /^(?:== |\[)?(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)?)/.exec(line);
+  const t = m ? Date.parse(m[1].replace(' ', 'T')) : NaN;
+  return Number.isFinite(t) ? t : null;
+}
+
+// The time of the last line matching `re` across `files`: the time the match's group `at` captured,
+// else the line's own (lineTime), else the nearest timed line's above it, else its file's mtime.
+function lastLine(files, re) {
+  let best = null;
+  for (const p of files) {
+    let text;
+    try { text = tailText(p, TAIL_BYTES); } catch { continue; }
+    let above = null, hit;
+    for (const l of text.split('\n')) {
+      const own = lineTime(l);
+      const m = re.exec(l);
+      const said = m?.groups?.at ? Date.parse(m.groups.at) : NaN;
+      if (m) hit = (Number.isFinite(said) ? said : null) ?? own ?? above ?? mtime(p);
+      if (own != null) above = own;
+    }
+    if (hit != null && (best == null || hit > best)) best = hit;
+  }
+  return best;
+}
+
+// The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
+function ghJson(args) {
+  const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000 });
+  if (r.status !== 0) return null;
+  try { return JSON.parse(r.stdout); } catch { return null; }
+}
+
+// When the flow's evidence last appeared, as { at } (ms, or null for never), or { error } when it
+// could not be read at all (GitHub unreachable): a read that failed is not a flow that stopped.
+function evidenceTime(f, ctx) {
+  const ev = f.evidence, gh = ctx.gh ?? ghJson;
+  const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
+  if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
+  switch (ev.kind) {
+    case 'file': return { at: newest(filesOf(expand(ev.path, ctx.dirs)).map(mtime)) };
+    case 'log': return { at: lastLine(filesOf(expand(ev.path, ctx.dirs)), new RegExp(ev.pattern)) };
+    case 'workflow': {
+      const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
+      const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
+      if (!Array.isArray(runs)) return { error: `GitHub did not answer for ${ev.workflow} in ${repo(ev.repo)}` };
+      const run = runs.find((r) => !ev.conclusion || r.conclusion === ev.conclusion);
+      return { at: run ? Date.parse(run.createdAt) : null };
+    }
+    default: return { error: `unknown evidence kind ${ev.kind}` };
+  }
+}
+
+// Whether a value meets a `when` value: equal to it, or for `!<v>`, set and not equal to <v>.
+const meets = (got, want) => (want.startsWith('!') ? got != null && got !== want.slice(1) : got === want);
+const wantWords = (want) => (want.startsWith('!') ? `not ${want.slice(1)}` : want);
+
+// Why the flow is not owed on this machine, or null when it is.
+function notOwed(f, ctx) {
+  const w = f.when ?? {};
+  if (w.platform && ctx.platform !== w.platform) return `only on ${w.platform}`;
+  if (w.wsl && !ctx.wsl) return 'only on WSL';
+  for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return `only where ${id} is ${wantWords(want)}`;
+  if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return `only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`;
+  if (w.perm && ctx.perm(w.perm) !== 'yes') return `only where §3 ${w.perm} is yes`;
+  if (w.lever && !ctx.lever?.(w.lever)) return `only while the ${w.lever} lever is on`;
+  for (const [path, field, want] of w.last ?? []) {
+    const got = lastField(expand(path, ctx.dirs), field);
+    const ok = want === null ? got == null : want.startsWith('!') ? got != null && String(got) !== want.slice(1) : got != null && String(got) === want;
+    if (!ok) return `only while ${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`;
+  }
+  return null;
+}
+
+// A field of a JSON file, or of a JSON-lines file's last line, by a dotted name; null when unset or unread.
+function lastField(path, field) {
+  let o;
+  try {
+    const text = path.endsWith('.jsonl') ? tailText(path, 64 * 1024).trimEnd().split('\n').at(-1) : readFileSync(path, 'utf8');
+    o = JSON.parse(text);
+  } catch { return null; }
+  return field.split('.').reduce((v, k) => (v == null ? null : v[k] ?? null), o);
+}
+
+// One report row per flow: state ok (inside its window), late (evidence older than it), never (none
+// found), n/a (not owed here) or unread (the evidence could not be read, or the row is malformed, so
+// a bad pattern or window is named rather than thrown or read as a flow that stopped).
+export function check(flows, ctx, now = ctx.now ?? Date.now()) {
+  return flows.map((f) => {
+    const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
+    const bad = rowErrors(f);
+    if (bad.length) return { ...base, state: 'unread', why: `malformed row: ${bad.join('; ')}` };
+    const why = notOwed(f, ctx);
+    if (why) return { ...base, state: 'n/a', why };
+    const e = evidenceTime(f, ctx);
+    if (e.error) return { ...base, state: 'unread', why: e.error };
+    const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
+    if (f.trigger) {
+      // Owed only once called for, and then only evidence from that call on counts.
+      const called = evidenceTime({ evidence: f.trigger }, ctx).at;
+      if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
+      if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
+      const since = Math.max(0, now - called);
+      if (since <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(since)} ago, due within ${f.window}` };
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since` };
+    }
+    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}` };
+    const late = seen.age > parseSpan(f.window);
+    return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null };
+  });
+}
+
+const broken = (r) => r.state === 'late' || r.state === 'never';
+
+// Where the evidence is looked for, in words.
+function evidenceWords(f) {
+  const ev = f.evidence;
+  if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
+  const paths = [ev.path].flat().join(' or ');
+  if (ev.kind === 'file') return paths;
+  return `${paths} /${ev.pattern}/`;
+}
+
+const STATE_WORDS = { ok: 'working', late: 'BROKEN', never: 'BROKEN', 'n/a': 'n/a', unread: 'unread' };
+
+// The report: one line per flow, its last evidence and whether it is inside its window, then a count.
+export function reportLines(rows) {
+  const w = Math.max(...rows.map((r) => r.id.length), 4);
+  const out = [`${'flow'.padEnd(w)}  ${'last evidence'.padEnd(26)}  window  state`];
+  for (const r of rows) {
+    const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never';
+    const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : '';
+    out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${r.why ? `: ${r.why}` : ''}`);
+  }
+  const n = (s) => rows.filter((r) => (s === 'broken' ? broken(r) : r.state === s)).length;
+  out.push(`${n('ok')} working, ${n('broken')} broken (${rows.filter((r) => broken(r) && r.ticket).length} with an open ticket), ${n('n/a')} not owed here, ${n('unread')} unread`);
+  return out;
+}
+
+// A finding for each broken flow no open ticket covers. Its id is stable while the flow stays broken
+// at the same last evidence, so a report run again adds nothing new.
+export function findingsFor(rows, flows, at = new Date().toISOString()) {
+  return rows.filter((r) => broken(r) && !r.ticket).map((r) => {
+    const f = flows.find((x) => x.id === r.id);
+    return findingEntry({
+      id: `promise-${r.id}-${r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
+      source: 'promises', at,
+      finding: {
+        what: `desk promises "${f.what}" (${f.source}), but ${f.trigger ? `it was ${r.why}` : `its evidence ${r.state === 'never' ? 'was never found' : `last appeared ${spanWords(r.age)} ago, outside its ${f.window} window`}`}`,
+        evidence: [`desk/bin/promises.mjs flow ${r.id}`, evidenceWords(f), f.source],
+        fix: `find why ${r.id} stopped running on this machine and restore it, or correct the promise in ${f.source}`,
+      },
+    });
+  });
+}
+
+// The machine and repo the checker reads, built from desk-env: what desk-env promises passes check().
+export function liveContext(E) {
+  const home = homedir(), src = E.sourceCheckout();
+  const origin = src ? spawnSync('git', ['-C', src, 'remote', 'get-url', 'origin'], { encoding: 'utf8' }) : null;
+  // This repo's main checkout, whichever worktree desk-env runs in: the folder holding the common git dir.
+  const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
+  const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
+  return {
+    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
+      queue: quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null) },
+    platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
+    homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
+    row: (id) => quiet(() => E.rowValue(id).value, null),
+    machine: (k) => quiet(() => E.machineValue(k), null),
+    perm: (k) => quiet(() => E.permission(k), 'no'),
+    lever: (k) => quiet(() => E.leverOn(k), false),
+  };
+}
