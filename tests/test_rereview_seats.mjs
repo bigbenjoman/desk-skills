@@ -1,5 +1,5 @@
 // suite: rereview-seats lever (desk-review's seats per round on each arm, and the shadow sample)
-// layer: L1
+// layer: L2
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
