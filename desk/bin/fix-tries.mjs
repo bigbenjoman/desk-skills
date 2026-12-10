@@ -1942,6 +1942,25 @@ export function personReviewFix(t, { pr, head, why }) {
   return findings.length ? { try: n, of: n, kind: 'review', person: true, pr, head: head ?? null, what: 'review not clean: sent back by the person for one more try', findings } : null;
 }
 
+// A review feedback stuck reason's findings as the feedback fix the person sends back for one more try
+// (desk-needs-you `fix`), marked `person` as personReviewFix's is. threads: [{ id, text, body, whole }],
+// as a feedback try quotes them. null with none.
+export function personFeedbackFix(t, { pr, head, threads, external = null }) {
+  const left = (threads ?? []).filter((x) => x?.text);
+  if (!left.length) return null;
+  const n = triesMade(t.fix_tries) + 1;
+  return { try: n, of: n, kind: 'feedback', person: true, pr, head: head ?? null, what: 'review feedback: sent back by the person for one more try', decision: null,
+    threads: left.map(({ id, text, body, whole, open_only }) => ({ id: id ?? null, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}) })),
+    ...(external?.login ? { external } : {}) };
+}
+// A whole review body item's text (bodyItems) as a stuck reason quotes it: its words without the label,
+// cut to BODY_QUOTE_MAX, in quotes; '' for a body with no words.
+const BODY_QUOTE_MAX = 240;
+export const bodyQuote = (text) => {
+  const s = String(text ?? '').replace(/^\S+'s review body: |^the review body: /, '').replace(/\s+/g, ' ').trim();
+  return s ? `"${s.length > BODY_QUOTE_MAX ? `${s.slice(0, BODY_QUOTE_MAX - 1)}…` : s}"` : '';
+};
+
 // A ready PR the merge driver holds for review feedback under §3 merge-feedback-first (threads left
 // unresolved that no clean desk-review verdict settles, or changes requested) goes back to a fix
 // worker under the same tries as fixCall: one per head, FIX_TRIES_MAX per PR. The try quotes each
@@ -1968,8 +1987,10 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
     return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: changes requested, which only the reviewer clears, by reviewing it again` };
   }
   if (spent(done, fixedAt(done, head))) {
-    // The body's own text is named as the body, not quoted: its findings are the items beside it.
-    const named = left.map((x) => (x.whole ? `${external?.login ? `${external.login}'s` : 'the'} review body` : x.text)).join('; ');
+    // The body's own text is never named by its label alone (`what` already names the body): where it
+    // lists findings they say what it holds, and where it lists none it is quoted, cut.
+    const listed = left.some((x) => !x.id && !x.whole);
+    const named = left.flatMap((x) => (!x.whole ? [x.text] : listed ? [] : [bodyQuote(x.text) || `${external?.login ? `${external.login}'s` : 'the'} review body`])).join('; ');
     return { call: 'stuck', feedback: true, why: `review feedback still open after ${tries(triesMade(done))}: ${what}${named ? ` — ${named}` : ''}` };
   }
   return nextTry(done, pr, head, { kind: 'feedback', what: `review feedback: ${what}`, decision: decision ?? null, threads: left.map(({ id, text, last, body, whole, open_only }) => ({ id, text, ...(body ? { body: true } : {}), ...(whole ? { whole: true } : {}), ...(open_only ? { open_only: true } : {}), ...(last?.at ? { last_at: last.at } : {}) })), ...(external ? { external } : {}) });

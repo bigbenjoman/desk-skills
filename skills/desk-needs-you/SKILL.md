@@ -68,8 +68,7 @@ Call `AskUserQuestion` with **at most four questions**, taking items in list ord
   the user types it in "Other". A `parked` item has no `answer`: a typed answer to it is a
   resume, so it never stays parked once answered. A `session` item has none either: offer
   only the actions its line lists. A `pr` item whose review left gaps offers `answer`: the user's call on each gap, which
-  `record` posts on the PR and sends to a worker on it. An open PR's `resume` sends a worker an instruction, unposted.
-- `override <id>` takes the user's choice as its text.
+  `record` posts on the PR and sends to a worker on it. An open PR's `resume` sends a worker an instruction, unposted.- `override <id>` takes the user's choice as its text.
 - A `move` takes the batch's name (`standing` for the standing batch). Moving a ticket to another
   batch is a `move`, never a `resume`.
 
@@ -82,7 +81,7 @@ node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> <action> "<text>"
 node ~/.claude/desk/bin/needs-you.mjs record <repo> <TICKET> override <id> "<choice>"
 ```
 
-Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move` and
+Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `override`, `move`, `reply`,
 `promote`. Each prints what it records.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
@@ -95,7 +94,7 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
   blocker or PR head changes or it gains an action. One holding a ticket stays listed: ask the
   user for an owner, `not-now "<owner>"` (`"30d <owner>"`).
 - **`waiting`**: as `not-now`, until the PR gets an approval or its head moves.
-- **A refusal** (exit 11): show the line; offer to answer differently or skip it.
+- **A refusal** (exit 11): show the line; offer another answer or a skip.
 
 Never run `queue.mjs`, `answer.mjs` or `digest.mjs` yourself, or edit a queue: `record` does.
 

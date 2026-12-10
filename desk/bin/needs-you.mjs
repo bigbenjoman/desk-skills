@@ -391,6 +391,10 @@ import {
   ticketShots,
 } from './evidence.mjs';
 import { fixClass } from './failure-class.mjs';
+import {
+  feedbackAnswer,
+  feedbackItem,
+} from './feedback-options.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import {
   ANSWERED_ITEM,
@@ -541,6 +545,11 @@ import {
   check as templatesCheck,
   readRecord as templatesRecord,
 } from './repo-templates.mjs';
+import {
+  THREADS_QUERY,
+  dropThreads,
+  readThreads,
+} from './review-threads.mjs';
 import {
   isPerson as rowIsPerson,
   nameOf,
@@ -729,6 +738,21 @@ export const READS = {
   pr: (r, pr, more = '') => {
     try { return { v: JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', ghRepoOf(r), '--json', `state,mergedAt,isDraft,headRefOid${more}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })), err: '' }; }
     catch (e) { return { v: null, err: one(e.stderr || e.message) }; }
+  },
+  // The PR's open review threads as GitHub has them now, each { id, text } as the pass names a thread
+  // (review-threads.mjs readThreads): { threads, err }, threads null where it could not be read.
+  threads: (r, pr) => {
+    const [owner, name] = ghRepoOf(r).split('/');
+    const g = READS.gh(['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${pr}`, '-f', `query=${THREADS_QUERY}`]);
+    if (!g.ok) return { threads: null, err: g.out };
+    let read = null;
+    try { read = readThreads(JSON.parse(g.out), { handle: null, clean: null }); } catch { /* unreadable: said below */ }
+    return read ? { threads: [...read.resolve, ...read.left], err: '' } : { threads: null, err: 'GitHub answered with no pull request' };
+  },
+  // A gh command the person's choice carries out (a reply, a resolve, a PR comment, a review request): { ok, out }.
+  gh: (args) => {
+    try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }
+    catch (e) { return { ok: false, out: one(e.stderr || e.message) }; }
   },
   // The ticket's status category (`new`, `indeterminate`, `done`), read in the repo's own checkout so
   // its own Jira is the one asked.
@@ -957,6 +981,19 @@ const thenMerge = (r) => (r.ctx?.merges ? 'desk then merges it once its checks a
   : r.ctx?.batchMerges ? `it then ${BATCH_MERGES} (its merge driver, or the session relaying its merge lines)${r.ctx.mergeHolds ? HOLD_CAVEAT : ''} once its checks are green`
     : 'then merge it on GitHub once its checks are green');
 const REPAIRED = "desk's own repairs did not fix";
+// Done on an open PR: the person's own step on GitHub, read there and then (record's prDone).
+const UNCHANGED = ': unchanged, it stays on your list, noting what GitHub showed';
+const PR_DONE = 'if you settled it on GitHub yourself, done reads the PR there and then: merged, it is off your list; otherwise it stays, noting what GitHub showed';
+
+// An open PR held or stuck on review feedback its fix tries left (feedback-options.mjs): its findings
+// in plain words, the person to hand it to, and the options that settle it. null for any other PR.
+// `reads` lets a review body recorded by its label alone be read from GitHub, so its text is quoted.
+function feedbackOf(r, t, stuck, reads) {
+  const w = prWhy(r, t) ?? {};
+  return feedbackItem(t, { why: one(stuck?.why ?? ''), note: w.code === 'feedback' ? one(w.text) : null, repaired: REPAIRED, then: thenMerge(r),
+    me: repoConfigValue(r.slug, 'github-handle'), codeReviewer: repoConfigValue(r.slug, 'code-reviewer'),
+    reviews: reads ? () => { try { return reads.pr(r, t.result.pr, ',reviews')?.v?.reviews ?? null; } catch { return null; } } : null });
+}
 // A draft fix-tries.mjs captureTry left stuck: the screenshots still not taken, then what its worker said.
 const CAPTURE = /^(\d+) screenshot\(s\) still not taken after a capture try: (.+?)(?:; the capture try said: ([^]*))?$/;
 // Whether a draft's item is about its screenshots: what `done` on it reads is the body's cells.
@@ -2541,7 +2578,7 @@ const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error)
 // contract says each part of it after its text, so it is answered in one read.
 function askShape(a, now = new Date()) {
   const told = a.blocked ? ` Blocked: ${a.blocked}. Why you: ${a.why_you}. Recommended: ${a.recommendation}. If you are silent: ${a.if_silent}.` : '';
-  if (!(a.options?.length >= 2)) return { need: `${a.text}${told}`, actions: [['done', 'a session handed this to you; say done once it is done, and it leaves the list'], ['not-now']] };
+  if (!(a.options?.length >= 2)) return { need: `${a.text}${told}`, actions: [['done', 'a session handed this to you, and desk has no check for it: say done once it is done, and it leaves the list on your word'], ['not-now']] };
   const when = deadlineText(a, now);
   const ordered = a.recommended ? [a.recommended, ...a.options.filter((o) => o !== a.recommended)] : a.options;
   return { need: `${when ? `${a.text} (${when})` : a.text}${told}`, choice: true,
@@ -3009,7 +3046,7 @@ function itemOf(r, x, reads = null, finds = reads) {
   if (heldDraft(t)) {
     const n = t.result.pr;
     return { kind: 'held', need: `you put PR #${n} back to draft, so nothing undrafts or merges it: undraft it to release it (gh pr ready ${n} --repo ${r.slug.replace('__', '/')})`, note: doneNote(t),
-      actions: [['done', 'only you can undraft it; say done once you have'], ['not-now']] };
+      actions: [['done', 'only you can undraft it; once you have, done reads it on GitHub there and then: out of draft, it is released; still a draft, it stays on your list with that note'], ['not-now']] };
   }
   // An unmerged PR: only the person's step on GitHub moves it. A draft whose review left gaps also
   // takes their call on them, which a worker on the PR carries out.
@@ -3029,14 +3066,17 @@ function itemOf(r, x, reads = null, finds = reads) {
       return { kind: 'pr', need, note, actions: [...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', null, 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK,
         ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };
     }
-    if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done']);
+    if (reviewGapsHeld(t, stuck)) return openPr(['answer', 'say how to settle its review gaps; it is posted on the PR and a worker on the PR carries it out'], ...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your answer']] : []), ['done', null, PR_DONE]);
     // Held by nothing but a person's approval: once asked for, there is nothing to do but wait for it.
     const ask = approvalAsk(t, prWhy(r, t) ?? {});
-    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done']), approval: true };
+    if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done', null, PR_DONE]), approval: true };
+    // Review feedback the fix tries left open: what it says, and the options that settle it (DS-1521).
+    const fb = feedbackOf(r, t, stuck, reads);
+    if (fb) return { kind: 'pr', need: fb.need, note, feedback: fb.findings, ...(fb.all ? { feedbackAll: true } : {}), actions: [...fb.actions, SEND_BACK, ['done', null, PR_DONE], ['not-now']] };
     // A check build desk ran that failed is the branch's to fix, so a worker on the PR is recommended.
     if (stuck?.checks.some((c) => c.build)) {
       return { kind: 'pr', need, note, why_you: 'its fix tries ended stuck on the failed build, so only your resume, saying what to change, sends it back to a worker',
-        actions: [[SEND_BACK[0], 'desk built it and the build failed, which a change on its branch fixes: resume "<instruction>" sends it to a worker on the PR with what to fix', SEND_BACK[2]], ['done'], ['not-now']] };
+        actions: [[SEND_BACK[0], 'desk built it and the build failed, which a change on its branch fixes: resume "<instruction>" sends it to a worker on the PR with what to fix', SEND_BACK[2]], ['done', null, PR_DONE], ['not-now']] };
     }
     // A step off GitHub (a staging migration, a build desk does not run) has no recommendation: its need
     // names the step, and the item leaves the list once every check it is still stuck on is green.
@@ -3047,16 +3087,16 @@ function itemOf(r, x, reads = null, finds = reads) {
     }
     // Review findings in the code are a worker's to fix, so one more try goes to a worker on the PR.
     if (stuck && personReviewFix(t, { why: stuck.why })) {
-      return openPr(['fix', "its findings are in the code, which a worker can fix: fix sends it to a worker on the PR for one more try, and the review of its new head says whether they are gone"], ['done']);
+      return openPr(['fix', "its findings are in the code, which a worker can fix: fix sends it to a worker on the PR for one more try, and the review of its new head says whether they are gone"], ['done', null, PR_DONE]);
     }
     // A failing log that names its cause is code a person or a worker can fix, so no step only they can do.
-    if (stuck?.checks.some((c) => c.error)) return openPr(['done', 'desk\'s workers could not clear what its log names; say done once it is fixed, and the PR is checked on GitHub there and then']);
+    if (stuck?.checks.some((c) => c.error)) return openPr(['done', `desk's workers could not clear what its log names; say done once it is fixed, and the PR is checked on GitHub there and then${UNCHANGED}`]);
     // Desk's own upload crashed on every try: the saved output says why, and the files are still there.
     if (UPLOAD_CRASHED.test(String(t.undraft?.why ?? ''))) return openPr(['done', "desk's upload crashed on every try it gets, and its saved output says why; say done once no screenshot cell is left, and the PR is checked on GitHub there and then"]);
     // A hold with no check whose step an agent can check waits on a config change, not on the person's step.
     const w = prWhy(r, t);
-    if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', 'the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then']);
-    return openPr(['done', 'only you can do this step; say done once you have, and the PR is checked on GitHub there and then']);
+    if (w?.code === 'hold' && holdConfigGap(w)) return openPr(['done', `the hold needs a check in the config; say done once it has one, and the PR is checked on GitHub there and then${UNCHANGED}`]);
+    return openPr(['done', `only you can do this step; say done once you have, and the PR is checked on GitHub there and then${UNCHANGED}`]);
   }
   // A worktree the pass will not spawn into (desk-q worktreeBusy): only the person, or the session in
   // it, makes it clean, and the pass drops the record once it is.
@@ -3108,7 +3148,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     const why = f && !f.release ? `lifts its hold on ${h.lift} alone; ${f.open.length ? `it stays held behind ${andList(f.open)}` : 'it keeps its own park'}` : 'nothing else lets it start, and once you do the next pass can start it';
     return h.act
       ? { kind: 'held', need: h.text, ...(h.lift ? { lifts: h.lift } : {}), actions: [['start', why], ['not-now']] }
-      : { kind: 'held', need: h.text, actions: [['done', 'only you can do this step; say done once you have'], ['not-now']] };
+      : { kind: 'held', need: h.text, actions: [['done', 'only you can do this step; once you have, done notes it and the next pass reads the hold again: it starts once your step shows, and stays on your list until then'], ['not-now']] };
   }
   if (t.state === 'parked' && !isHeld(t)) {
     const need = parkNeed(t.park?.question) || 'parked, with no question recorded';
@@ -3777,7 +3817,8 @@ function namedFixturesText(r, ticket, text) {
 const ASK_ANSWERS = ['answer', 'resume', 'approve', 'reject', 'done', 'requeue'];
 // The actions record takes the person's text for: `needs` refuses one without it; promote's may name the
 // value, and a not-now's or waiting's who owns the put-off (put-off-owner.mjs).
-export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs', override: 'needs', move: 'needs', promote: 'may', 'not-now': 'may', waiting: 'may' };
+const FEEDBACK_VERBS = ['fix', 'reply', 'accept', 'hand'];
+export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs', override: 'needs', move: 'needs', reply: 'needs', promote: 'may', 'not-now': 'may', waiting: 'may' };
 
 // Records one answer: { ok, line, message } where `message` is what a live session must be sent.
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
@@ -3806,7 +3847,8 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     return answerClearsPark(r, queued, text, now);
   }
   if (!x) return offDrop() ?? movedOn(r, ticket, verb, text, now);
-  const item = itemOf(r, x, null, reads);
+  // A feedback option reads its review body from GitHub as the listing did, so the same options are offered.
+  const item = itemOf(r, x, FEEDBACK_VERBS.includes(verb) ? reads : null, reads);
   // move is taken on any parked or stopped item, listed or not, so one naming no running batch is
   // refused naming those that are.
   // A put-off ticket row can always be dropped (queue.mjs drop says if it cannot), so one whose premise
@@ -3986,6 +4028,13 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     if (!g.ok) return say(true, `recorded done (${how}), so it is off your list; its merge time was not recorded (${g.out}), which the next pass records.`);
     return say(true, `recorded done (${how}), so it is off your list and the tickets held behind it can start.`);
   };
+  // Review feedback settled as the person picked (feedback-options.mjs feedbackAnswer, DS-1521): hand with no
+  // login named hands it to the person the item names. Handed on, it waits on them under their name.
+  const feedbackDo = () => feedbackAnswer(verb, verb === 'hand' ? (text.trim() || id || item.actions.find(([a]) => a.startsWith('hand '))?.[0].slice(5) || '') : text, item, {
+    r, t: x.t, repo: ghRepoOf(r), reads, readPr, say, send: sendFix,
+    queued: () => { try { return JSON.parse(readFileSync(r.queuePath, 'utf8'))?.tickets?.[ticket]; } catch { return null; } },
+    waitOn: (login) => { addPutOff(putOffEntry({ ticket, ...putOffKey(r, x.t, item), by: `@${login}`, at: new Date(now).toISOString(), actions: verbsOf(item) }), r.stateDir); return notNowPath(r.stateDir); },
+    dropCache: () => dropThreads(join(repoStateOf(r.stateDir), 'cache'), ghRepoOf(r), x.t.result.pr) });
   switch (verb) {
     case 'answer': {
       if (item.kind === 'pr') return gapsAnswer();
@@ -4092,12 +4141,14 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     // One more review fix try, as the pass sends one. Requeued whoever runs the batch, as a gaps answer is.
     case 'fix': {
       const pr = x.t.result.pr;
+      if (item.feedback) return feedbackDo();
       const fix = personReviewFix(x.t, { pr, head: x.t.pr_status?.head, why: stuckOf(x.t, r.ctx)?.why });
       if (!fix) return say(false, `PR #${pr}'s stuck reason quotes no review finding, so nothing was sent.`);
       const no = sendFix(fix);
       if (no) return say(false, no);
       return say(true, `sent back to a worker on PR #${pr} for one more try at its findings; the review of its new head says whether they are gone.`);
     }
+    case 'reply': case 'accept': case 'hand': return feedbackDo();
     // Nothing spawns from a drop, so it is made here whoever runs the batch.
     case 'drop': { const q = queueCmd(r, ['drop', ticket]); return q.ok ? say(true, `${q.out} (queue.mjs drop); Jira is left as it is.`) : say(false, `drop refused: ${q.out}`); }
     case 'open': {

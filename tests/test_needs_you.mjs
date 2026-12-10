@@ -1,7 +1,7 @@
 // suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
 // budget: 90 DS-1418 (the unsplit suite ran 294 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; this part ran 62 s locally where the unsplit one ran 254, so about 72 at p90)
-// covers: desk/bin/needs-you.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
+// covers: desk/bin/needs-you.mjs desk/bin/feedback-options.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
 // that logs each call and then runs the real one. Nothing touches your real ~/.claude or state.
@@ -203,11 +203,17 @@ const STUB = {
 // collect and refresh as the suite calls them: on that batch's repos, loaded here as the CLI loads them, and
 // on STUB, unless the case passes its own reads (null too).
 const realReads = new Set(Object.values(NY.READS));
+// Every item a collect built in the suite, of every kind, for DS-1521 AC5's recurrence check at its end.
+const SEEN = [];
 const onStubs = (fn) => (o = {}) => {
   const reads = 'reads' in o ? o.reads : STUB;
   const counted = !Object.values(reads ?? {}).some((r) => realReads.has(r));
   if (counted) onStubDepth++;
-  try { return fn({ ...o, repos: o.repos ?? loadRepos(o.now ?? Date.now(), o.word ?? null), reads }); } finally { if (counted) onStubDepth--; }
+  try {
+    const out = fn({ ...o, repos: o.repos ?? loadRepos(o.now ?? Date.now(), o.word ?? null), reads });
+    if (Array.isArray(out?.items)) SEEN.push(...out.items);
+    return out;
+  } finally { if (counted) onStubDepth--; }
 };
 const N = { ...NY, collect: onStubs(NY.collect), refresh: onStubs(NY.refresh) };
 const queueOf = (name) => JSON.parse(readFileSync(join(env.DESK_HOME, 'repos', `acme__${name}`, 'queue.json'), 'utf8'));
@@ -1029,9 +1035,9 @@ put('xi', { port: 4300, beat: 1, supervised: true, merge: 'yes', tickets: {
   'X-5': greenPr(95, { fix_tries: spentTries, stuck: { why: 'review feedback still open after 2 fix tries: 1 unresolved thread — src/auth.ts:9 "P0 a hung DOB probe"', pr: 95, head: 'h95' } }),
 } });
 const xi = N.collect({ word: 'xi' }).items;
-t('DS-419 AC7 a PR out of fix tries for its feedback is the person\'s, naming the thread', xi.find((i) => i.t.key === 'X-5')?.need, 'PR #95 still has review feedback open desk\'s own repairs did not fix: 1 unresolved thread — src/auth.ts:9 "P0 a hung DOB probe". Answer and resolve it, or fix it on its branch; desk then merges it once its checks are green.');
+t('DS-419 AC7 a PR out of fix tries for its feedback is the person\'s, naming the thread', xi.find((i) => i.t.key === 'X-5')?.need, 'PR #95 still has review feedback open desk\'s own repairs did not fix: src/auth.ts:9 "P0 a hung DOB probe". Send it to a worker to fix, reply on it, or accept it as built; desk then merges it once its checks are green.');
 t('DS-347 AC3 a green PR the driver merges is not an item, and one it holds for a thread with no try left is', xi.filter((i) => !['X-4', 'X-5'].includes(i.t.key)).map((i) => `${i.t.key} ${i.kind}`).join(), 'X-2 pr');
-t('DS-347 AC3 its need names the PR, the thread\'s path and its first line', xi.find((i) => i.t.key === 'X-2')?.need, 'PR #92 is held for review: 1 unresolved thread on a green PR, first desk/bin/pass.mjs:970 "Why does this hold not show in desk-q?". Resolve or answer it; desk then merges it.');
+t('DS-347 AC3 its need names the PR, the thread\'s path and its first line', xi.find((i) => i.t.key === 'X-2')?.need, 'PR #92 is held for review: 1 unresolved thread on a green PR, first desk/bin/pass.mjs:970 "Why does this hold not show in desk-q?". Send it to a worker to fix, reply on it, or accept it as built; desk then merges it.');
 t('DS-419 AC1 a held thread with a fix try left is not the person\'s: a worker takes it', xi.some((i) => i.t.key === 'X-3'), false);
 t('DS-433 AC3 a green PR GitHub requires an approving review on asks the person for one', xi.find((i) => i.t.key === 'X-4')?.need, 'PR #94 waits on a person\'s approval: an approving review is required. Review and approve it on GitHub; desk then merges it.');
 t('DS-433 AC1 a green PR with no merge note, the driver\'s to merge, lists nothing', xi.some((i) => i.t.key === 'X-1'), false);
@@ -1053,7 +1059,69 @@ const xi420 = N.collect({ word: 'xi420' }).items;
 t('DS-420 AC2 a red fix PR that needs an approving review asks for the approval, not calling it a green feature', xi420.find((i) => i.t.key === 'Y-1')?.need,
   'PR #96 waits on a person\'s approval: an approving review is required. Review and approve it on GitHub; desk then merges it.');
 t('DS-420 AC1 a red PR held for a thread with no try left names the thread, not calling it green', xi420.find((i) => i.t.key === 'Y-2')?.need,
-  'PR #97 is held for review: 1 unresolved thread on a red PR, first src/a.ts:3 "P0 drops the row". Resolve or answer it; desk then merges it.');
+  'PR #97 is held for review: 1 unresolved thread on a red PR, first src/a.ts:3 "P0 drops the row". Send it to a worker to fix, reply on it, or accept it as built; desk then merges it.');
+
+// ---- DS-1521: open review feedback the fix tries left says what the feedback is, and offers options
+// desk carries out: fix, reply, accept, and hand to the person it waits on.
+const waitBody = "Review gate: waiting on @carol's full review round before this can merge.";
+const pullbotTry = (pr) => ({ try: 2, kind: 'feedback', pr, head: 'h1', external: { login: 'agent-pullbot', check: 'Review gate' }, threads: [{ id: null, body: true, whole: true, text: `agent-pullbot's review body: ${waitBody}` }] });
+const labelOnly = "review feedback still open after 2 fix tries: agent-pullbot's review body — agent-pullbot's review body";
+put('fb1521', { port: 4302, beat: 1, supervised: true, merge: 'yes', tickets: {
+  'F-1': greenPr(98, { fix_tries: spentTries, fix: pullbotTry(98), stuck: { why: labelOnly, pr: 98, head: 'h98' } }),
+  'F-2': greenPr(99, { fix_tries: spentTries, stuck: { why: labelOnly, pr: 99, head: 'h99' } }),
+  'F-3': greenPr(100, { fix_tries: spentTries, stuck: { why: 'review feedback still open after 2 fix tries: 2 unresolved threads — src/a.ts:1 "P1 one"; src/b.ts:2 "P2 two"', pr: 100, head: 'h100' } }),
+  'F-4': greenPr(101, { fix_tries: spentTries, merge_blocked: 'review feedback: 2 unresolved threads on a green PR, first src/a.ts:1 "P1 one"' }),
+} });
+onGitHub(99, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h99', reviews: [{ author: { login: 'agent-pullbot' }, body: waitBody, submittedAt: minsAgo(5) }] });
+const fb = Object.fromEntries(N.collect({ word: 'fb1521' }).items.map((i) => [i.t.key, i]));
+const names = (i) => i?.actions.map(([a, why]) => `${a}${why != null ? '*' : ''}`).join();
+t('DS-1521 AC1 a review body the try quoted is said in its own words, never by its label', fb['F-1']?.need,
+  `PR #98 still has review feedback open desk's own repairs did not fix: agent-pullbot's review: "${waitBody}". It waits on @carol: hand it to them, or fix, reply or accept it yourself; desk then merges it once its checks are green.`);
+t('DS-1521 AC1 a stuck reason from before that names the body by its label reads the body from GitHub', fb['F-2']?.need.includes(`agent-pullbot's review: "${waitBody}"`), true);
+t('DS-1521 AC2 a body that waits on another person recommends handing it to them, then fix, reply and accept', names(fb['F-1']), 'hand carol*,fix,reply,accept,resume,done,not-now');
+t('DS-1521 AC4 the recommended hand says why, and what happens next', fb['F-1']?.actions[0][1],
+  'the review waits on @carol, which no code change settles: hand posts a PR comment asking @carol for what is needed and requests their review on GitHub, and the PR stays here until their review clears it');
+t('DS-1521 AC2 threads in the code recommend fix, and number each finding', `${names(fb['F-3'])} | ${fb['F-3']?.need}`,
+  'fix*,reply,accept,resume,done,not-now | PR #100 still has review feedback open desk\'s own repairs did not fix: (1) src/a.ts:1 "P1 one"; (2) src/b.ts:2 "P2 two". Send it to a worker to fix, reply on it, or accept it as built; desk then merges it once its checks are green.');
+t('DS-1521 AC3 done is never recommended beside them, and says what it checks', fb['F-3']?.actions.find(([a]) => a === 'done').slice(1).join('|'),
+  '|if you settled it on GitHub yourself, done reads the PR there and then: merged, it is off your list; otherwise it stays, noting what GitHub showed');
+// Each option carried out, through reads that stand in for GitHub, and read back.
+const ghCalls = [];
+const fbReads = (o = {}) => ({ ...STUB,
+  threads: () => o.threads ?? { threads: [{ id: 'TA', text: 'src/a.ts:1 "P1 one"' }, { id: 'TB', text: 'src/b.ts:2 "P2 two"' }], err: '' },
+  gh: (args) => {
+    ghCalls.push(args);
+    if (args[0] === 'pr') return o.refuse === args[1] ? { ok: false, out: 'HTTP 422' } : { ok: true, out: args[1] === 'comment' ? 'https://github.com/acme/fb1521/pull/1#issuecomment-1' : '' };
+    return { ok: true, out: args.some((a) => String(a).includes('resolveReviewThread')) ? 'true' : 'https://github.com/acme/fb1521/pull/100#discussion_r1' };
+  } });
+const many = N.record({ word: 'fb1521', ticket: 'F-3', action: 'reply', text: 'Kept on purpose.', reads: fbReads() });
+t('DS-1521 AC2 a reply with two findings and none named posts nothing', `${many.ok} ${many.line} ${ghCalls.length}`, 'false fb1521 F-3: it names 2 findings, so say which: reply "<n>: <text>", so nothing was posted. 0');
+const replied = N.record({ word: 'fb1521', ticket: 'F-3', action: 'reply', text: '2: Kept on purpose: the row is dropped by design.', reads: fbReads() });
+t('DS-1521 AC2 reply posts on the finding\'s thread, resolves it, and reads it back', `${replied.ok} ${replied.line}`,
+  'true fb1521 F-3: src/b.ts:2 "P2 two": replied (https://github.com/acme/fb1521/pull/100#discussion_r1), and GitHub reads its thread resolved. The next pass reads the PR again and drops this item once nothing holds it.');
+t('DS-1521 AC2 the reply went on thread TB with the person\'s words, then TB was resolved', ghCalls.map((a) => `${a.find((x) => String(x).startsWith('id='))} ${a.find((x) => String(x).startsWith('body=')) ?? 'resolve'}`).join('; '),
+  'id=TB body=Kept on purpose: the row is dropped by design.; id=TB resolve');
+ghCalls.length = 0;
+const accepted = N.record({ word: 'fb1521', ticket: 'F-1', action: 'accept', reads: fbReads({ threads: { threads: [], err: '' } }) });
+t('DS-1521 AC2 accept on a review body with no thread posts a PR comment quoting it', `${accepted.ok} ${ghCalls[0]?.slice(0, 3).join(' ')} ${ghCalls[0]?.at(-1)}`,
+  `true pr comment 98 > agent-pullbot's review: "${waitBody}"\n\nAccepted as built: the person read this finding and is keeping the code as it is. Recorded through desk-needs-you.`);
+ghCalls.length = 0;
+onGitHub(98, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h98', reviewRequests: [] });
+const unasked = N.record({ word: 'fb1521', ticket: 'F-1', action: 'hand', text: 'carol', reads: fbReads() });
+t('DS-1521 AC2 hand that GitHub does not read back as a review request says so, and keeps the item', `${unasked.ok} ${/does not list them as a requested reviewer/.test(unasked.line)}`, 'false true');
+onGitHub(98, { state: 'OPEN', mergedAt: null, isDraft: false, headRefOid: 'h98', reviewRequests: [{ login: 'carol' }] });
+ghCalls.length = 0;
+const handed = N.record({ word: 'fb1521', ticket: 'F-1', action: 'hand', reads: fbReads() });
+t('DS-1521 AC2 hand comments to the person and requests their review, read back from GitHub', `${handed.ok} ${ghCalls.map((a) => a.slice(0, 2).join(' ')).join(', ')} ${ghCalls[1]?.at(-1)} ${/GitHub lists them as a requested reviewer/.test(handed.line)}`,
+  'true pr comment, pr edit carol true');
+t('DS-1521 AC2 the hand comment @-mentions them with what is needed', ghCalls[0]?.at(-1), `@carol, PR #98 waits on you for its review feedback:\n\n> agent-pullbot's review: "${waitBody}"\n\nHanded to you through desk-needs-you: your review settles it.`);
+t('DS-1521 AC2 once handed it waits on them, off the list', N.collect({ word: 'fb1521' }).items.some((i) => i.t.key === 'F-1'), false);
+const fixed = N.record({ word: 'fb1521', ticket: 'F-3', action: 'fix', reads: fbReads() });
+const f3 = queueOf('fb1521').tickets['F-3'];
+t('DS-1521 AC2 fix sends the open findings to a worker as the person\'s feedback try, read back from the queue', `${fixed.ok} ${f3.state} ${f3.fix?.kind} ${f3.fix?.person} ${f3.fix?.threads.map((x) => x.id).join('+')}`, 'true triaged feedback true TA+TB');
+const fixedAll = N.record({ word: 'fb1521', ticket: 'F-4', action: 'fix', reads: fbReads() });
+t('DS-1521 AC2 fix on a merge note, which names its first thread only, sends every thread open now', `${fixedAll.ok} ${queueOf('fb1521').tickets['F-4'].fix?.threads.map((x) => x.id).join('+')}`, 'true TA+TB');
+t('DS-1521 AC2 fix says what it sent and what happens next', fixed.line, 'fb1521 F-3: sent its 2 findings to a worker on PR #100 for one more try (the queue shows its feedback try recorded and the ticket requeued, triaged); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.');
 
 // ---- DS-351 AC2: an epic admitted with no session waits on its drafted plan as one item, and its
 // children held behind it are not items of their own.
@@ -1100,7 +1168,7 @@ t('#897 a PR item is aged from when it became the person\'s, not from its admit'
 
 t('DS-494 AC2 the item quotes the error line', e494['E-1']?.need, `PR #201: "${LINT}" is failing, and desk's own repairs did not fix it. "${LINT}" says: "ReferenceError: React is not defined". Fix it on its branch; desk then merges it once its checks are green.`);
 t('DS-494 AC2 and is not worded as a step only the person can do', /only you can/.test(e494['E-1']?.actions[0][1] ?? 'only you can'), false);
-t('DS-494 AC3 with no error line it is as today', `${e494['E-2']?.need} | ${e494['E-2']?.actions[0][1]}`, `PR #202: "${LINT}" is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. | only you can do this step; say done once you have, and the PR is checked on GitHub there and then`);
+t('DS-494 AC3 with no error line it is as today', `${e494['E-2']?.need} | ${e494['E-2']?.actions[0][1]}`, `PR #202: "${LINT}" is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green. | only you can do this step; say done once you have, and the PR is checked on GitHub there and then: unchanged, it stays on your list, noting what GitHub showed`);
 t('DS-375 AC1 a check gone green on the same head is no longer named', sg['S-1']?.need, `PR #101: "${LINT}" (failed at "Run eslint") is failing, and desk's own repairs did not fix it. Fix it on its branch; desk then merges it once its checks are green.`);
 t('DS-375 AC2 the item names the step the run failed at', sg['S-1']?.need.includes('(failed at "Run eslint")'), true);
 t('DS-375 AC1 a step on GitHub left: done is still recommended', `${sg['S-1']?.actions[0][0]} ${recommends(sg['S-1'])}`, 'done true');
@@ -1483,7 +1551,7 @@ t('DS-436 AC4 a P2 left after the review fix tries names the finding and the tri
 t('DS-436 AC4 and it can go back to a worker for one more try', p0['Q-9']?.actions[0][0], 'fix');
 t('DS-406 AC3 a review stuck on findings in the code recommends a fix worker, never that only the person can do it',
   `${p0['Q-7']?.actions.map(([a]) => a).join()} ${/worker/.test(p0['Q-7']?.actions[0][1] ?? '')} ${p0['Q-7']?.actions.some(([, why]) => /only you/.test(why ?? ''))}`, 'fix,done,resume,not-now true false');
-t('DS-406 AC4 a step outside the code is still worded as only the person\'s', p0['Q-6']?.actions[0][1], 'only you can do this step; say done once you have, and the PR is checked on GitHub there and then');
+t('DS-406 AC4 a step outside the code is still worded as only the person\'s', p0['Q-6']?.actions[0][1], 'only you can do this step; say done once you have, and the PR is checked on GitHub there and then: unchanged, it stays on your list, noting what GitHub showed');
 t('DS-406 AC4 so is a review stuck reason that quotes no finding', (() => { const q = queueOf('psi'); const was = q.tickets['Q-7'].stuck.why; q.tickets['Q-7'].stuck.why = 'review not clean after 2 fix tries (2 review): 1 P0';
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); const a = psi()['Q-7']?.actions.map(([v]) => v).join(); q.tickets['Q-7'].stuck.why = was;
   writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(q)); return a; })(), 'done,resume,not-now');
@@ -1689,7 +1757,7 @@ t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can chec
   p503['Q-11']?.need, 'PR #151 is under a merge hold, so desk never merges it itself: "skim the Confluence Sync dry-run comment first (AGENTS.md)" (frontend/e2e/**, 1 file(s), e.g. frontend/e2e/auth.spec.ts). Do what it asks first, then merge it on GitHub; the ticket is then done.');
 t('DS-1157 (DS-503 AC4) it never asks for a check in the config that nothing could name',
   `${/needs a check in the config/.test(JSON.stringify(p503['Q-11']?.actions ?? []))} ${p503['Q-11']?.actions[0][1]}`,
-  'false only you can do this step; say done once you have, and the PR is checked on GitHub there and then');
+  'false only you can do this step; say done once you have, and the PR is checked on GitHub there and then: unchanged, it stays on your list, noting what GitHub showed');
 t('DS-503 AC4 negative control: a person\'s hold with no routine is still the person\'s step', /^PR #141 is under a merge hold, so desk never merges it itself: "touches billing"/.test(p503['Q-1']?.need ?? ''), true);
 delete qhl.tickets['Q-11'];
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__psi', 'queue.json'), JSON.stringify(qhl));
@@ -5887,6 +5955,29 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   t('DS-1140 at shadow needs-you lists no dead root', N.collect({ word: 'deadroot' }).items.some((i) => i.kind === 'dead-root'), false);
 }
 
+
+// ---- DS-1521 AC5, the recurrence check: every item the suite built, of every kind, states the thing to
+// resolve rather than a placeholder label; open review feedback offers an option desk carries out, and
+// done is never recommended beside one; and every done says what desk checks once it is said.
+{
+  const PLACEHOLDER = /(\S+'s|\bthe) review body(?=[.;,]|$| —)/;
+  const SETTLES = ['fix', 'reply', 'accept', 'hand'];
+  const CHECKS = /\b(reads?|checks?|checked|finds?|records?|notes?|drops?|leaves?|goes|lifts?|clears?|starts?|sends?)\b/;
+  const verb = ([a]) => a.split(' ')[0];
+  const bad = [], kinds = new Set();
+  for (const i of SEEN) {
+    kinds.add(i.kind);
+    const acts = i.actions.map(verb), done = i.actions.find(([a]) => a === 'done');
+    if (PLACEHOLDER.test(i.need ?? '')) bad.push(`${i.t.key} ${i.kind}: its need holds a placeholder: ${i.need}`);
+    if (i.kind === 'pr' && /still has review feedback open|is held for review/.test(i.need ?? '') && !/changes requested|requested changes/.test(i.need) && !acts.some((a) => SETTLES.includes(a))) bad.push(`${i.t.key}: open review feedback with no option that settles it`);
+    if (done?.[1] != null && acts.some((a) => SETTLES.includes(a))) bad.push(`${i.t.key}: done recommended beside an option desk carries out`);
+    if (done && !CHECKS.test(done[1] ?? done[2] ?? '')) bad.push(`${i.t.key} ${i.kind}: done does not say what desk checks: ${done[1] ?? done[2] ?? '(nothing)'}`);
+    if (acts.length && acts.every((a) => a === 'not-now')) bad.push(`${i.t.key} ${i.kind}: not-now is its only option`);
+  }
+  t('DS-1521 AC5 every item built says what to resolve, offers what settles it, and says what done checks', [...new Set(bad)].join('\n'), '');
+  t(`DS-1521 AC5 the check read items of every kind (${[...kinds].sort().join(', ')})`, ['approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr',
+    'reviewer', 'session', 'spine', 'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-page', 'worktree'].filter((k) => !kinds.has(k)).join(), '');
+}
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
 process.exit(fails ? 1 : 0);

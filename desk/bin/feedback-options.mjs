@@ -1,0 +1,228 @@
+// A needs-you item for review feedback the fix tries left open (DS-1521): what the feedback says, and
+// the options that settle it, each one carried out by desk. needs-you.mjs itemOf builds the item from
+// these, and record carries out the one the person picks:
+//
+//   fix       sends a worker on the PR one more feedback try (fix-tries.mjs personFeedbackFix)
+//   reply     posts the person's reply on the finding's thread and resolves it, or, for a finding in a
+//             review body with no thread, posts it as a PR comment quoting the finding
+//   accept    the same, with an accepted-as-built reply
+//   hand <x>  posts a PR comment @-mentioning x with what is needed, and requests x's review on GitHub
+//
+// The findings come from the last feedback try on the PR, which quotes each thread and the review body
+// whole; else from the stuck reason or the merge note. A review body is quoted, never named by its label.
+import { bodyQuote, personFeedbackFix } from './fix-tries.mjs';
+
+const one = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
+const LABEL = /^(\S+)'s review body: /;
+// A GitHub login: letters, digits and single hyphens, at most 39 characters.
+const LOGIN = /^[A-Za-z\d](?:[A-Za-z\d]|-(?=[A-Za-z\d])){0,38}$/;
+export const isLogin = (s) => LOGIN.test(String(s ?? ''));
+
+// The reasons a PR is held or stuck on open review feedback: the stuck reason's form (fix-tries.mjs
+// feedbackFix) and the merge driver's note (`review feedback: …`, desk-q prWhy code feedback).
+export const STUCK_FEEDBACK = /^review feedback still open[^:]*: (.+)$/;
+const CHANGES_ONLY = /^changes requested, which only the reviewer clears/;
+
+// The findings ticket `t`'s open feedback names, each { id, text, body, whole, login }: the threads and
+// review-body findings its feedback try on PR `pr` quoted, else what `why` (its stuck reason, or the
+// merge note's text) names by text. -> { findings, changes, reviewer, source }: `changes` where the only
+// thing open is a review requesting changes, `reviewer` the outside reviewer the try read, or null, and
+// `source` where the findings were read: the `try`, the stuck `reason`, or the merge `note` (its first thread).
+export function feedbackFindings(t, { pr, why = '', note = '' } = {}) {
+  const f = t?.fix?.kind === 'feedback' && Number(t.fix.pr) === Number(pr) ? t.fix : null;
+  const reviewer = f?.external?.login ?? LABEL.exec(String(why).split(' — ')[1] ?? '')?.[1] ?? null;
+  const m = STUCK_FEEDBACK.exec(one(why));
+  if (m && CHANGES_ONLY.test(m[1])) return { findings: [], changes: true, reviewer };
+  if (f?.threads?.length) {
+    // A body's listed findings say what it holds, so the body whole is named only where it lists none.
+    const listed = f.threads.some((x) => x.body && !x.whole);
+    return { changes: false, reviewer, source: 'try', findings: f.threads.filter((x) => one(x.text) && !(x.whole && listed)).map((x) => ({ id: x.id ?? null, text: one(x.text),
+      ...(x.body ? { body: true } : {}), ...(x.whole ? { whole: true } : {}), login: LABEL.exec(one(x.text))?.[1] ?? reviewer })) };
+  }
+  // The stuck reason names them after its dash, `; `-joined; a review body by its quote (or, from before
+  // DS-1521, by its label alone, which `label` marks for the listing to read).
+  if (m) {
+    const named = m[1].includes(' — ') ? m[1].slice(m[1].indexOf(' — ') + 3) : '';
+    const whole = /^(\S+'s|the) review body\b/.exec(m[1]);
+    const parts = named ? named.split('; ').map(one).filter(Boolean) : [];
+    return { changes: false, reviewer, source: 'reason', findings: parts.map((text) => {
+      const label = /^(\S+)'s review body$|^the review body$/.exec(text);
+      if (label) return { id: null, text, body: true, whole: true, label: true, login: label[1] ?? reviewer };
+      if (/^".*"$/.test(text) && whole) return { id: null, text, body: true, whole: true, login: reviewer };
+      return { id: null, text, login: reviewer };
+    }) };
+  }
+  // The merge note: `<n> unresolved thread(s) on a <colour> PR, first <thread>`.
+  const first = /, first (.+)$/.exec(one(note))?.[1];
+  return { changes: false, reviewer, source: 'note', findings: first ? [{ id: null, text: first, login: null }] : [] };
+}
+
+// A finding as the item names it: a thread by its path, line and first line; a review body's finding as
+// that review's; the body whole by its quoted text.
+export function findingText(x) {
+  const who = x.login ? `${x.login}'s review` : 'the review';
+  if (x.whole) return x.label ? `${who} (its text was not recorded: open the PR to read it)` : `${who}: ${/^".*"$/.test(x.text) ? x.text : bodyQuote(x.text)}`;
+  if (x.body) return `${who}: ${x.text.replace(LABEL, '')}`;
+  return x.text;
+}
+// The findings in one line, numbered where there is more than one, as reply's `<n>:` picks them.
+export const findingsLine = (findings) => (findings.length === 1 ? findingText(findings[0])
+  : findings.map((x, i) => `(${i + 1}) ${findingText(x)}`).join('; '));
+
+// A GitHub login a §4 People row names: `Name (login)` or `@login`. null for none.
+export function peopleLogin(row) {
+  const s = String(row ?? '');
+  const m = /@([A-Za-z\d-]+)/.exec(s) ?? /\(([A-Za-z\d-]+)\)/.exec(s);
+  return m && isLogin(m[1]) ? m[1] : null;
+}
+// The person to hand the step to: one a review body's own text @-mentions (the reviewer waits on them),
+// else the §4 People code reviewer's login; never the reviewer itself or `me` (§1 GitHub handle).
+// -> { login, from: 'review' | 'people' } | null.
+export function handTarget(findings, { reviewer = null, me = null, codeReviewer = null } = {}) {
+  const not = new Set([reviewer, me].filter(Boolean).map((x) => x.toLowerCase()));
+  for (const x of findings.filter((y) => y.body)) {
+    for (const m of String(x.text).matchAll(/(?<![\w`/.@-])@([A-Za-z\d][A-Za-z\d-]*)/g)) {
+      if (isLogin(m[1]) && !not.has(m[1].toLowerCase())) return { login: m[1], from: 'review' };
+    }
+  }
+  const p = peopleLogin(codeReviewer);
+  return p && !not.has(p.toLowerCase()) ? { login: p, from: 'people' } : null;
+}
+
+// The options for open feedback on PR `pr`, recommended one first: [name, why, note] as itemOf's are.
+// `hand` from handTarget. A body that only waits on another person's review, or changes requested with
+// nothing left to fix, recommends handing it to them; findings in the code recommend fix.
+export function feedbackActions({ pr, findings, changes, hand }) {
+  const n = `PR #${pr}`;
+  const it = findings.length === 1 ? 'it' : 'them';
+  const waits = !!hand && (changes || (hand.from === 'review' && findings.length > 0 && findings.every((x) => x.whole)));
+  const fixWhy = `a worker can change the code ${findings.length === 1 ? 'the finding points' : 'each finding points'} at: fix sends ${it} to a worker on ${n} for one more try, desk replies on and resolves each thread it fixed, and the review of its new head says whether ${it} ${findings.length === 1 ? 'is' : 'are'} gone`;
+  const fix = findings.length ? [['fix', ...(waits ? [null, fixWhy.replace(/^a worker can/, 'if a code change settles it, a worker can')] : [fixWhy])]] : [];
+  const pick = findings.length > 1 ? ', naming the finding by its number first (reply "2: <text>")' : '';
+  const reply = findings.length ? [['reply', null, `reply "<text>" posts your reply on the finding's thread and resolves it${pick}; a finding in a review body has no thread, so it goes in a PR comment quoting the finding`]] : [];
+  const accept = findings.length ? [['accept', null, `posts "accepted as built" on ${findings.length === 1 ? "the finding's thread" : "each finding's thread (accept \"<n>\" takes one)"} and resolves it, or a PR comment quoting a finding with no thread`]] : [];
+  const handWhy = hand && `${changes ? 'only a reviewer clears a review that requested changes' : hand.from === 'review' ? `the review waits on @${hand.login}, which no code change settles` : `@${hand.login} is the code reviewer`}: hand posts a PR comment asking @${hand.login} for what is needed and requests their review on GitHub, and the PR stays here until their review clears it`;
+  const handOpt = hand ? [[`hand ${hand.login}`, ...(waits ? [handWhy] : [null, handWhy.replace(/^[^:]+: /, '')])]] : [];
+  return waits ? [...handOpt, ...fix, ...reply, ...accept] : [...fix, ...reply, ...accept, ...handOpt];
+}
+
+// An open PR's item where it is held or stuck on review feedback its fix tries left: { need, findings,
+// all (its findings are a merge note's first thread only), hand, actions }, or null for any other PR. ctx: { why (its stuck reason), note (the merge note's text,
+// where the merge driver holds it for feedback), repaired (how the need says desk's repairs failed),
+// then (what follows the person's step, for a stuck PR), me (§1 GitHub handle), codeReviewer (§4 People
+// row), reviews() -> the PR's reviews from GitHub, or null with no reads }.
+export function feedbackItem(t, { why = '', note = null, repaired, then, me = null, codeReviewer = null, reviews = null }) {
+  const pr = t.result.pr;
+  const stuckOn = STUCK_FEEDBACK.test(why);
+  if (!stuckOn && note == null) return null;
+  const read = feedbackFindings(t, { pr, why: stuckOn ? why : '', note: note ?? '' });
+  // A review body a stuck reason named by its label alone is quoted from that reviewer's latest review with any text.
+  let got;
+  const bodyOf = (x) => {
+    got ??= reviews?.() ?? [];
+    const body = got.filter((v) => one(v?.body) && (!x.login || String(v.author?.login ?? '').toLowerCase() === x.login.toLowerCase())).at(-1)?.body;
+    return body ? { ...x, label: false, text: `${x.login ? `${x.login}'s` : 'the'} review body: ${one(body)}` } : x;
+  };
+  const findings = read.findings.map((x) => (x.label && reviews ? bodyOf(x) : x));
+  const hand = handTarget(findings, { reviewer: read.reviewer, me, codeReviewer });
+  const actions = feedbackActions({ pr, findings, changes: read.changes, hand });
+  const what = read.changes ? 'a review requested changes, which only its reviewer clears, by reviewing it again'
+    : read.source === 'note' || !findings.length ? (stuckOn ? why.replace(/^[^:]*: /, '') : note) : findingsLine(findings);
+  const lead = stuckOn ? `PR #${pr} still has review feedback open ${repaired}` : `PR #${pr} is held for review`;
+  const first = actions.find(([, y]) => y != null)?.[0]?.split(' ')[0];
+  const step = first === 'hand' ? `It waits on @${hand.login}: hand it to them, or fix, reply or accept it yourself`
+    : first === 'fix' ? `Send it to a worker to fix, reply on it, or accept it as built${hand ? `, or hand it to @${hand.login}` : ''}`
+      : hand ? `Hand it to @${hand.login}, or settle it on GitHub` : 'Settle it on GitHub';
+  return { findings, all: read.source === 'note', hand, actions, need: `${lead}: ${what}. ${step}; ${stuckOn ? then : 'desk then merges it'}.` };
+}
+
+// What reply and accept post: on a thread, the text; as a PR comment, the finding quoted first.
+export const ACCEPT_TEXT = 'Accepted as built: the person read this finding and is keeping the code as it is. Recorded through desk-needs-you.';
+export const commentBody = (finding, text) => `${findingText(finding).split('\n').map((l) => `> ${l}`).join('\n')}\n\n${text}`;
+export const handBody = (login, pr, findings) => `@${login}, PR #${pr} waits on you for its review feedback:\n\n${findings.map((x) => `> ${findingText(x)}`).join('\n>\n')}\n\nHanded to you through desk-needs-you: your review settles it.`;
+
+// The findings a reply or accept names: `text` opening with `<n>:` (or, for accept, being `<n>`) picks
+// that one. -> { picked: [finding], text } | { error }.
+export function pickFindings(findings, text, { needsText }) {
+  const m = /^\s*(\d+)\s*(?::\s*([\s\S]*))?$/.exec(String(text ?? ''));
+  if (m && (m[2] != null || !needsText)) {
+    const i = Number(m[1]) - 1;
+    if (!findings[i]) return { error: `there is no finding ${m[1]}: it names ${findings.length}` };
+    return { picked: [findings[i]], text: String(m[2] ?? '').trim() };
+  }
+  if (needsText && findings.length > 1) return { error: `it names ${findings.length} findings, so say which: reply "<n>: <text>"` };
+  return { picked: findings, text: String(text ?? '').trim() };
+}
+
+// Carries out the person's pick on open-feedback item `item` (needs-you.mjs record), each step read back
+// from GitHub: fix, reply, accept or hand. Its findings are first matched with the PR's open threads
+// now: a thread finding by its id, else its text; one whose thread is resolved since is left out, and a
+// review body's finding has no thread. ctx: { r (its batch), t (the ticket), repo (owner/name), reads
+// (needs-you READS: threads, gh), readPr(pr, fields) -> { v }, say(ok, line), send(fix) -> null or why it was refused,
+// queued() -> the ticket's queue record now, waitOn(login) -> where it was put off, dropCache() }.
+export function feedbackAnswer(verb, text, item, ctx) {
+  const { t, repo, reads, say } = ctx;
+  const pr = t.result.pr;
+  const live = () => {
+    const read = reads.threads(ctx.r, pr);
+    if (!read.threads) return { error: `could not read PR #${pr}'s review threads from GitHub (${read.err}), so nothing was posted and it stays on your list.` };
+    const byId = new Map(read.threads.map((h) => [h.id, h])), byText = new Map(read.threads.map((h) => [h.text, h]));
+    // A merge note names only its first thread, so every thread open now is the feedback.
+    if (item.feedbackAll) return { findings: [...read.threads.map((h) => ({ id: h.id, text: h.text })), ...item.feedback.filter((f) => f.body)] };
+    return { findings: item.feedback.flatMap((f) => {
+      if (f.body) return [f];
+      const h = (f.id && byId.get(f.id)) || byText.get(f.text);
+      return h ? [{ ...f, id: h.id }] : [];
+    }) };
+  };
+  // One finding answered with `body`: a reply on its thread, then its resolve, or a PR comment quoting it.
+  const postOn = (f, body) => {
+    if (!f.id) {
+      const c = reads.gh(['pr', 'comment', String(pr), '--repo', repo, '--body', commentBody(f, body)]);
+      return c.ok ? { ok: true, line: `${findingText(f)}: it has no thread, so it went in a PR comment quoting it (${c.out || 'posted'})` }
+        : { ok: false, line: `${findingText(f)}: the PR comment was refused (${c.out})` };
+    }
+    const a = reads.gh(['api', 'graphql', '-f', 'query=mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{url}}}',
+      '-f', `id=${f.id}`, '-f', `body=${body}`, '--jq', '.data.addPullRequestReviewThreadReply.comment.url']);
+    if (!a.ok) return { ok: false, line: `${findingText(f)}: the reply was refused (${a.out})` };
+    const v = reads.gh(['api', 'graphql', '-f', 'query=mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}', '-f', `id=${f.id}`, '--jq', '.data.resolveReviewThread.thread.isResolved']);
+    return v.ok && v.out === 'true' ? { ok: true, line: `${findingText(f)}: replied (${a.out || 'posted'}), and GitHub reads its thread resolved` }
+      : { ok: false, line: `${findingText(f)}: replied (${a.out || 'posted'}), but GitHub did not resolve its thread (${v.out || 'no answer'}), so it stays open` };
+  };
+  if (verb === 'hand') {
+    const to = String(text ?? '').trim().replace(/^@/, '');
+    if (!isLogin(to)) return say(false, `hand needs a GitHub login to hand it to${to ? `, not "${one(to)}"` : ''}, so nothing was posted.`);
+    const c = reads.gh(['pr', 'comment', String(pr), '--repo', repo, '--body', handBody(to, pr, item.feedback ?? [])]);
+    if (!c.ok) return say(false, `the PR comment to @${to} was refused (${c.out}), so nothing was handed on and it stays on your list.`);
+    const q = reads.gh(['pr', 'edit', String(pr), '--repo', repo, '--add-reviewer', to]);
+    const asked = (ctx.readPr(pr, ',reviewRequests').v?.reviewRequests ?? []).some((y) => String(y?.login ?? '').toLowerCase() === to.toLowerCase());
+    if (!q.ok || !asked) return say(false, `posted the comment to @${to} on PR #${pr} (${c.out || 'posted'}), but GitHub ${q.ok ? 'does not list them as a requested reviewer' : `refused the review request (${q.out})`}, so ask them yourself; it stays on your list.`);
+    // It waits on them now, so it is put off under their name, and comes back once the PR changes.
+    return say(true, `posted a comment asking @${to} on PR #${pr} (${c.out || 'posted'}), and GitHub lists them as a requested reviewer. It is off your list while it waits on @${to} (${ctx.waitOn(to)}), and comes back if the PR changes and is still held.`);
+  }
+  if (verb === 'fix') {
+    const l = live();
+    if (l.error) return say(false, l.error);
+    const fix = personFeedbackFix(t, { pr, head: t.pr_status?.head, threads: l.findings, external: t.fix?.kind === 'feedback' ? t.fix.external ?? null : null });
+    if (!fix) return say(false, `GitHub shows no finding of PR #${pr}'s still open, so nothing was sent; the next pass reads the PR again.`);
+    const no = ctx.send(fix);
+    if (no) return say(false, no);
+    const back = ctx.queued();
+    const shows = back?.fix?.kind === 'feedback' && back.fix.person ? `the queue shows its feedback try recorded and the ticket requeued, ${back.state}` : 'requeued';
+    return say(true, `sent ${l.findings.length === 1 ? 'its finding' : `its ${l.findings.length} findings`} to a worker on PR #${pr} for one more try (${shows}); desk replies on and resolves each thread it fixes, and the review of its new head says whether any is left.`);
+  }
+  // reply "<text>" posts the person's words, accept the accepted-as-built reply, on the findings picked.
+  const needsText = verb === 'reply';
+  if (!item.feedback?.length) return say(false, `PR #${pr}'s item names no finding to ${needsText ? 'reply on' : 'accept'}, so nothing was posted.`);
+  const p = pickFindings(item.feedback, text, { needsText });
+  if (p.error) return say(false, `${p.error}, so nothing was posted.`);
+  if (needsText && !p.text) return say(false, 'reply needs the text to post.');
+  const l = live();
+  if (l.error) return say(false, l.error);
+  const picked = l.findings.filter((f) => p.picked.some((y) => y.text === f.text));
+  if (!picked.length) return say(false, `GitHub shows ${p.picked.length === 1 ? 'its thread' : 'their threads'} resolved already, so nothing was posted; the next pass reads the PR again.`);
+  const done = picked.map((f) => postOn(f, needsText ? p.text : ACCEPT_TEXT));
+  ctx.dropCache();
+  const ok = done.every((d) => d.ok);
+  return say(ok, `${done.map((d) => d.line).join('; ')}. ${ok ? 'The next pass reads the PR again and drops this item once nothing holds it.' : 'What failed is said above; the item stays on your list.'}`);
+}
