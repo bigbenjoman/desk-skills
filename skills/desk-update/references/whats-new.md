@@ -10,8 +10,8 @@ node ~/.claude/desk/bin/desk-q.mjs whats-new     # the behaviour settings shippe
                                                  # SHIPPED and HERE (its value and where it comes from)
 ```
 
-It is the same list desk-q's What's new view (7) shows, and printing it records nothing, so the view
-still lists them. HERE reads a machine setting's value on this computer, as `on (machine profile)` or
+It is the same list desk-q's What's new view (7) shows above every setting, and printing it records
+nothing, so the view still lists them. HERE reads a machine setting's value on this computer, as `on (machine profile)` or
 `off (default)`, and a repo setting's in each configured repo, as `on in all repos (repo config)` or
 `on in <repo> (repo config); off in <repo> (default)`, the same values `desk-env diff` prints in each
 repo. Report each row as one `NEW` line in §2's table, with what it does and its HERE text:
