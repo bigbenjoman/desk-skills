@@ -747,6 +747,39 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 and the assign record says it waits on the bench', handEvent.reason.endsWith(`; worker-model runs on config instead of ${EP}: waiting on the bench: no bench report has run ${EP}`), true);
 }
 
+// ---- DS-1441: the preflight lever's haiku value is drawn only once the lever has an evaluation on
+// record in the repo; until then its tickets draw config or fingerprint, and the assign record says why.
+{
+  const local = { 'worker-location': 'local', ledger: 'off' };
+  const pins = (slug, n, seed) => { const random = seededRandom(seed); return Array.from({ length: n }, (_, i) => assignPin(`${slug}-${i + 1}`, { slug, size: 'S', random, now: NOW, values: local }).pin); };
+  const before = pins('pf-new', 8, 41);
+  t('DS-1441 AC5 with no evaluation on record, no ticket is drawn haiku', before.some((p) => p.arms.preflight === 'haiku' || p.values?.preflight === 'haiku'), false);
+  t('DS-1441 AC5 each draws config or fingerprint, two of each in a block of four', ['config', 'fingerprint'].map((v) => before.filter((p) => p.arms.preflight === v).length), [4, 4]);
+  t('DS-1441 AC5 fingerprint is in the set, config is not', before.every((p) => p.set.includes('preflight') === (p.arms.preflight === 'fingerprint') && p.values.preflight === p.arms.preflight), true);
+  const firstAssign = read('pf-new', { kinds: ['assign'] }).events[0];
+  t('DS-1441 AC5 the assign record names the held value and why', [firstAssign.held?.preflight?.values, firstAssign.reason.includes('; haiku is not drawn until preflight has an evaluation on record in this repo')], [['haiku'], true]);
+  // Rows that only say why it was not weighed are no evaluation.
+  const stateOf = (slug) => dirname(logFile(slug));
+  const evals = (slug, rows) => { mkdirSync(stateOf(slug), { recursive: true }); appendFileSync(join(stateOf(slug), 'lever-evals.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join('')); };
+  evals('pf-unweighed', [{ lever: 'preflight', reason_code: 'not_evaluated', decision: 'hold' }, { lever: 'memory', reason_code: 'below_min_sample', decision: 'hold' }]);
+  t('DS-1441 AC5 a not_evaluated row, or another lever\'s, is no evaluation', pins('pf-unweighed', 8, 43).some((p) => p.arms.preflight === 'haiku'), false);
+  evals('pf-weighed', [{ lever: 'preflight', reason_code: 'below_min_sample', decision: 'hold' }]);
+  const after = pins('pf-weighed', 12, 47);
+  t('DS-1441 with an evaluation on record, haiku is drawn: each value four times in a block of twelve', ['config', 'fingerprint', 'haiku'].map((v) => after.filter((p) => p.arms.preflight === v).length), [4, 4, 4]);
+  t('DS-1441 a ticket drawn on haiku carries preflight=haiku and the lever on', after.filter((p) => p.arms.preflight === 'haiku').every((p) => p.values.preflight === 'haiku' && p.set.includes('preflight')), true);
+  t('DS-1441 and its assign records hold nothing back', read('pf-weighed', { kinds: ['assign'] }).events.some((e) => e.held), false);
+  // A levers row naming preflight pins it on fingerprint, beside auto or alone.
+  const autoPinned = assignPin('PF-ROW-1', { slug: 'pf-row', size: 'S', random: seededRandom(5), now: NOW, values: local, states: AUTO_PIN_STATES });
+  t('DS-1441 a row naming preflight beside auto pins it on fingerprint, with no warning', [autoPinned.pin.set.includes('preflight'), autoPinned.pin.values?.preflight, autoPinned.pin.arms.preflight ?? null, autoPinned.warning], [true, 'fingerprint', null, null]);
+  const rowOnly = assignPin('PF-ROW-2', { slug: 'pf-row', size: 'S', now: NOW, values: local, states: ROW_STATES });
+  t('DS-1441 a row naming it alone keeps it in the set, with no warning', [rowOnly.pin.set.includes('preflight'), rowOnly.warning], [true, null]);
+  // A log event from when it had two arms reads as its on arm's value.
+  append('pf-legacy', { kind: 'transition', lever: 'preflight', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions', reason: 'test', eval_id: 'evl_pf', evidence_file: 'levers-evidence/evl_pf.jsonl', at: daysAgo(60) });
+  t('DS-1441 an adopt from when it had two arms is kept on fingerprint', leverStatesIn(read('pf-legacy').events).preflight.value, 'fingerprint');
+  const legacy = assignPin('PF-LEG-1', { slug: 'pf-legacy', size: 'S', random: seededRandom(3), now: NOW, values: local });
+  t('DS-1441 so its tickets run on fingerprint, not a refused draw', [legacy.assigned, legacy.pin.values?.preflight, legacy.pin.set.includes('preflight')], [true, 'fingerprint', true]);
+}
+
 // ---- DS-1454: draw rules -----------------------------------------------------------------------------
 {
   const LOCAL = { 'worker-location': 'local' };

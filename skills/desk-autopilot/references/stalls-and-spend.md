@@ -238,6 +238,20 @@ name it a cross-ticket skip and the ticket whose pass it took. Any change runs o
 so does a spawn after a failure or a usage limit, which leave the ticket no record of its own (another
 ticket's pass can still stand for it), or with an input that cannot be read. Delete both records to force one. Off, every preflight runs as it did, with no `--effort`.
 
+**The `preflight` lever has three values.** `config` runs every preflight as the lever off does;
+`fingerprint` is the skip and low effort above, which a levers row naming `preflight` pins; `haiku`
+is `fingerprint` with the write, deny, codex and agent checks on Haiku. `READ`, every `TOOLn` and
+`JIRA` run in a second call on the worker's own model and login, because a live replay of recorded
+preflights had Haiku answer BLOCKED on them where the worker's model answered OK. That call's `MODEL`
+line still proves the worker can start. Its lines read `[preflight] checks on haiku, READ, TOOL and
+JIRA on <model>`; where a Haiku check already failed, the second call is not made and the start stops.
+A Haiku session that refuses or answers no check is no verdict: every check runs again, in one call,
+on the worker's model, the preflight
+says `[preflight] haiku-fallback: <why>`, and the ticket records `preflight_fallback=haiku`. A worker
+on an endpoint model runs its checks on that model, never Haiku. An `auto` repo draws `haiku` only
+once the lever has an evaluation on record in its `lever-evals.jsonl`; until then its tickets draw
+`config` or `fingerprint`, and the Levers page says why on the lever.
+
 **With the `effort` lever on, no ticket runs in a cloud session**, because nothing gives one an
 effort. At config §3b Worker location `cloud`, the plan keeps every ticket local and its `runs:` line
 says why, and a ticket already placed in the cloud parks at its start, as does one starting with a

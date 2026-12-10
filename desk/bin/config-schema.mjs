@@ -275,9 +275,10 @@ export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
-// The model a model lever's on arm meant while it had two arms, by lever: a log event or a ticket's pin
-// written then names `on` (or `off`, the baseline), never a value, and reads as this model.
-export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
+// The value a valued lever's on arm meant while it had two arms, by lever (a model, for a model lever):
+// a log event or a ticket's pin written then names `on` (or `off`, the baseline), never a value, and
+// reads as this value. Each such lever's baseline is `config`, which `off` reads as.
+export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
 export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
@@ -913,6 +914,7 @@ export const ROWS = Object.freeze([
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('checkout-still-running', '3b', 'Check-out: still running (minutes)', 'whole', '15', dflt('15')),
   v('checkout-section-share', '3b', 'Check-out section share (%)', 'whole', '30', dflt('30')),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
