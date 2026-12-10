@@ -6258,12 +6258,14 @@ export function resolvePlan(list, { word, key, pick, text = '' }) {
   if (needsText(action) && !text.trim()) return { item, action, needsText: true };
   return { item, action, args: recordArgs(item.batch, item.key, action, text) };
 }
-// needs-you.mjs run to its end: { code, out, err }.
-export function needsYouSync(args) {
+// A desk command run to its end in `at` ({ cwd, env }): { code, out, err }.
+export function nodeSync(script, args, at = { env: process.env }) {
   try {
-    return { code: 0, out: execFileSync(process.execPath, [NEEDS_YOU_MJS, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: needsYouEnv() }), err: '' };
+    return { code: 0, out: execFileSync(process.execPath, [script, ...args], { cwd: at.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env }), err: '' };
   } catch (e) { return { code: e.status ?? 1, out: String(e.stdout ?? ''), err: String(e.stderr ?? e.message) }; }
 }
+// needs-you.mjs run to its end: { code, out, err }.
+export const needsYouSync = (args) => nodeSync(NEEDS_YOU_MJS, args, { env: needsYouEnv() });
 // The needs-you list --json for `word`, unsettled so it reads no GitHub, or a Usage saying why not.
 export function needsList(word, res) {
   try { return JSON.parse(res.out); } catch { throw new Usage(`Could not read ${word}'s needs-you list: ${recordSaid(res)}`); }
@@ -6339,12 +6341,6 @@ function supervisor(r, op) {
 const BIN = dirname(fileURLToPath(import.meta.url));
 export const RUN_BY_MJS = join(BIN, 'run-by.mjs');
 export const DESK_ENV_CLI = join(BIN, 'desk-env-cli.mjs');
-// A desk command run to its end in `at` ({ cwd, env }): { code, out, err }.
-export function nodeSync(script, args, at = { env: process.env }) {
-  try {
-    return { code: 0, out: execFileSync(process.execPath, [script, ...args], { cwd: at.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: at.env }), err: '' };
-  } catch (e) { return { code: e.status ?? 1, out: String(e.stdout ?? ''), err: String(e.stderr ?? e.message).trim() }; }
-}
 const saidBy = (res) => [String(res.out ?? '').trim(), String(res.err ?? '').trim()].filter(Boolean).join('\n');
 
 // `<repo> supervisor install`: run-by.mjs ensure in the repo's own checkout, which installs and loads its
@@ -6356,7 +6352,7 @@ export function supervisorInstall(r, run = nodeSync) {
   const res = run(RUN_BY_MJS, ['ensure'], { cwd, env: { ...env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } });
   let o = null;
   try { o = JSON.parse(String(res.out ?? '').trim().split('\n').at(-1)); } catch { /* said below */ }
-  if (!o) throw new Usage(`${r.name}: the supervisor install said nothing readable${res.err ? `: ${res.err}` : ''}. Retry: ${again}`);
+  if (!o) throw new Usage(`${r.name}: the supervisor install said nothing readable${saidBy({ err: res.err }) ? `: ${saidBy({ err: res.err })}` : ''}. Retry: ${again}`);
   if (!o.ok) throw new Usage(`${r.name}: the supervisor could not be installed: ${o.error}. Retry: ${o.retry ?? again}`);
   const m = o.mirror;
   const mirror = !m ? '' : m.ok ? ` This computer's GitHub mirror is ${m.installed ? 'installed now' : 'already installed'}.`
