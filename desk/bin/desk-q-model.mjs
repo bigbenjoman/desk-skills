@@ -5141,9 +5141,12 @@ export function startHold(r, t) {
   // A ticket that starts in a cloud session waits on shared files, which the pass holds a cloud start
   // behind too (spawn-loop's file-budget step), then only on §3b "Cloud sessions at once", never on a
   // worker or machine slot, counted over every batch of its repo (loadRepos repoCloud). A resume or
-  // handoff of one runs here, so it waits as a local ticket does.
+  // handoff of one runs here, so it waits as a local ticket does. The pass records a spawn hold on it as
+  // on a local one (passSpawnHold).
   if (startsInCloud(t)) {
     if (held) return { kind: 'files', text: held };
+    const spawn = passSpawnHold(r, t.key);
+    if (spawn) return spawn;
     const limit = cloudLimit(r);
     if (limit.bad) return { kind: 'config', text: `waits for config §3b "Cloud sessions at once" to read as a whole number` };
     const busy = Math.max(r.repoCloud ?? 0, cloudRunning(r));

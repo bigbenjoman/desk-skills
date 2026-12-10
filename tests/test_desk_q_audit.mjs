@@ -374,6 +374,10 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
     pass: { hold: { ...hold('budget', 'the batch budget of $5 is spent: holds every spawn'), scope: 'batch' } }, agents: LIVE });
   agree('another hold held under the batch budget', B, 'SH-2', /held with every spawn by the batch budget of \$5 i/);
   t('DS-1533 AC3 the audit after the budget pass reads no ready-hold break', B.run('audit', 'shop').code, 0);
+  // A ticket that starts in a cloud session, held on usage by the pass, shows that hold too.
+  const U = world({ tickets: { 'SH-1': RUNNING, 'SH-2': { ...READY, cloud_ok: true } }, line: { held_by: { 'SH-2': 'usage' }, cap: CAP }, agents: LIVE });
+  agree('a cloud start held on usage', U, 'SH-2', /waits for the usage limit \(the last pass held/);
+  t('DS-1533 AC3 the audit after the cloud usage pass reads no ready-hold break', U.run('audit', 'shop').code, 0);
 }
 
 // ---- issue comment: a DIRTY PR with no conflict tries left shows as needs you, naming its file
