@@ -127,13 +127,20 @@ export function jobSteps(job) {
 // A job's steps in order, each by its `name:`, or null for a step with none.
 const stepNames = (job) => jobSteps(job).map((s) => (s.name?.value ? unquote(s.name.value) : null));
 
-// Each job in a repo's workflows, by the check name it reports under, with its steps (stepNames).
-export function workflowJobs(root) {
-  const dir = join(root, '.github', 'workflows');
+// The repo's workflow files in the checkout at `root`, [{ file, text }] with `file` the path from the
+// root, as gate.mjs readWorkflows reads them from GitHub; [] where the directory cannot be read, and a
+// file that cannot be read is left out.
+export function localWorkflows(root) {
+  const dir = join(String(root ?? ''), '.github', 'workflows');
   let files;
   try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
-  return files.flatMap((f) => {
-    try { return parseWorkflow(readFileSync(join(dir, f), 'utf8')).jobs.map((job) => ({ name: checkNameOf(job), steps: stepNames(job) })); } catch { return []; }
+  return files.flatMap((f) => { try { return [{ file: `.github/workflows/${f}`, text: readFileSync(join(dir, f), 'utf8') }]; } catch { return []; } });
+}
+
+// Each job in a repo's workflows, by the check name it reports under, with its steps (stepNames).
+export function workflowJobs(root) {
+  return localWorkflows(root).flatMap(({ text }) => {
+    try { return parseWorkflow(text).jobs.map((job) => ({ name: checkNameOf(job), steps: stepNames(job) })); } catch { return []; }
   });
 }
 

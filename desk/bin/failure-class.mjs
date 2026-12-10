@@ -105,6 +105,9 @@ export function runsState(runs) {
 //         job's failing run: base-reads.mjs testsAt) }
 // -> { red, latest (those of red that are not red at the merge base), unknown, mine (the checks a fix
 //      try takes), record (the hold to keep, or null) }
+// Whether a check a base red hold (`at`, the hold for this head) names is released: cleared at this head
+// already, or held and passing on the base's latest run of its job now.
+export const heldReleased = (at, name, read) => (at?.cleared ?? []).includes(name) || (!!at?.checks?.includes(name) && read.latestOnBase(name, { held: true }) === 'pass');
 export function baseSplit(failing, head, held, read) {
   const at = held?.head === head ? held : null;
   const cleared = [...(at?.cleared ?? [])];
@@ -112,7 +115,7 @@ export function baseSplit(failing, head, held, read) {
   for (const f of failing) {
     if (cleared.includes(f.name)) { mine.push(f); continue; }
     if (at?.checks?.includes(f.name)) {
-      if (read.latestOnBase(f.name, { held: true }) === 'pass') { cleared.push(f.name); mine.push(f); } else { red.push(f); if (at.latest?.includes(f.name)) latest.push(f); }
+      if (heldReleased(at, f.name, read)) { cleared.push(f.name); mine.push(f); } else { red.push(f); if (at.latest?.includes(f.name)) latest.push(f); }
       continue;
     }
     const state = read.atMergeBase(f.name);
