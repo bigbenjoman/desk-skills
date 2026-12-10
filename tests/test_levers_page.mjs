@@ -349,8 +349,9 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   const names = none.repos.map((r) => r.name);
   const listed = `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
   t('AC7 empty: three repos, in the view’s order', names.slice().sort().join(), 'ai-agents,desk-skills,studia-web');
-  t('AC7 empty: says nothing is tested, naming the repos and the setting', /<h2 id="vh">[^<]*<\/h2>/.exec(e)?.[0] ?? e.slice(0, 400), `<h2 id="vh">No lever trial has started in ${listed}: trials start once a repo’s Phase 0 levers row (config §3b) names auto.</h2>`);
-  t('AC7 empty: and each row', [...e.matchAll(/<li><span>([^<]*)</g)].map((m) => m[1]).join(' | '), names.map((n) => `${n}: its row reads none. Add auto in `).join(' | '));
+  const rows = none.repos.map((r) => r.row_at);
+  t('AC7 empty: says nothing is tested, naming the repos, the setting and each row', /<h2 id="vh">[^<]*<\/h2>/.exec(e)?.[0] ?? e.slice(0, 400), `<h2 id="vh">No lever trial is running in ${listed}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows.slice(0, -1).join(', ')} and ${rows.at(-1)}.</h2>`);
+  t('AC7 empty: and what each row reads', [...e.matchAll(/<li><span>([^<]*)</g)].map((m) => m[1]).join(' | '), names.map((n) => `${n}: its row reads none.`).join(' | '));
   t('AC7 empty: with no merged ticket, the tiles have no number yet', count(e, /<span class="st s-grey">No number yet<\/span><span class="cmp">No data yet\.<\/span>/g), 4);
 }
 
@@ -366,6 +367,8 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
     tk('DS-4', 11, { location: 'cloud', cost: 0, cost_complete: false, input: 0, tokens: { input: 1_000_000, output: 1, cache_read: 2_000_000, cache_write: 0 } }),
     // A cloud ticket whose usage was never captured: left out.
     tk('DS-5', 11, { location: 'cloud', cost: 0, cost_complete: false, input: 0, tokens: { input: null, output: null, cache_read: null, cache_write: null } }),
+    // A local ticket whose cost was not fully read: left out, and said so.
+    tk('DS-6', 11, { cost: 3, cost_complete: false }),
   ];
   const m = machine({ now: NOW1 });
   const v = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, measuredInputs: (r) => (r.slug === DS ? merged : []) });
@@ -377,16 +380,26 @@ function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {})
   t('DS-1493 AC1 time per ticket', tile('Time per ticket'), '24.0h');
   t('DS-1493 AC1 the chart draws the days with tickets', count(/<section class="card chart"[^]*?<\/section>/.exec(h)?.[0] ?? '', /<circle [^>]*class="pt"/g) > 0, true);
   t('DS-1493 AC1 named as not a trial, the pinned lever and both kinds of cloud ticket', /<div class="inote"><svg[^]*?<\/svg><span>([^<]*)<\/span><\/div>/.exec(h)?.[1],
-    'Not a trial: these figures are every ticket merged in the last 180 days, with preflight on by hand in desk-skills. 1 cloud ticket counts in every figure but cost: a cloud session reports no cost. 1 cloud ticket is left out of every figure: its usage is unknown.');
+    'Not a trial: these figures are every ticket merged in the last 180 days, with preflight on by hand in desk-skills. 1 cloud ticket counts in every figure but cost: a cloud session reports no cost. 1 cloud ticket is left out of every figure: its usage is unknown. 1 other ticket is left out of every figure: desk couldn’t read its full cost, or it ran with other levers than desk set.');
   const names = v.repos.map((r) => r.name);
-  t('DS-1493 AC2 the first line names the repos, the setting and the row', /<h2 id="vh">([^<]*)<\/h2>/.exec(h)?.[1],
-    `No lever trial has started in ${names.slice(0, -1).join(', ')} and ${names.at(-1)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto.`);
-  const ds = join(m.configRoot, 'repos', DS, 'config.md');
-  t('DS-1493 AC2 each repo says what its row reads and the line to change', [...h.matchAll(/<li><span>([^<]*)<span class="mono">([^<]*)</g)].map((x) => `${x[1]}${x[2]}`).join(' | '),
-    v.repos.map((r) => (r.name === 'desk-skills' ? `desk-skills: its row names preflight, so that lever is on for every ticket. Add auto in ${ds}:11`
-      : r.name === 'ai-agents' ? `ai-agents: its row reads none. Add auto in ${join(m.configRoot, 'repos', 'acme__ai-agents', 'config.md')}:11`
-        : `studia-web: it has no Phase 0 levers row. Add auto in ${join(m.configRoot, 'repos', 'acme__studia-web', 'config.md')}`)).join(' | '));
+  const rowAt = { 'desk-skills': `${join(m.configRoot, 'repos', DS, 'config.md')}:11`, 'ai-agents': `${join(m.configRoot, 'repos', 'acme__ai-agents', 'config.md')}:11`, 'studia-web': join(m.configRoot, 'repos', 'acme__studia-web', 'config.md') };
+  const at3 = names.map((n) => rowAt[n]);
+  t('DS-1493 AC2 the first line names the repos, the setting and the line of each config to change', /<main[^>]*>\s*<section class="verdict"[^>]*>(?:<div class="top">[^]*?<\/div>)?<h2 id="vh">([^<]*)<\/h2>/.exec(P.renderPages(v)['index.html'])?.[1],
+    `No lever trial is running in ${names.slice(0, -1).join(', ')} and ${names.at(-1)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${at3.slice(0, -1).join(', ')} and ${at3.at(-1)}.`);
+  t('DS-1493 AC2 each repo says what its row reads', [...h.matchAll(/<li><span>([^<]*)<\/span><\/li>/g)].map((x) => x[1]).join(' | '),
+    names.map((n) => (n === 'desk-skills' ? 'desk-skills: its row names preflight, so that lever is on for every ticket.'
+      : n === 'ai-agents' ? 'ai-agents: its row reads none.' : 'studia-web: it has no Phase 0 levers row.')).join(' | '));
   t('DS-1493 AC2 no more "once a repo is set to auto"', h.includes('set to auto'), false);
+  // A problem the verdict names, and a result desk can't read, stay on the start card.
+  const card = (view) => /<section class="verdict"[^]*?<\/section>/.exec(mainOf(P.renderPages(view)['index.html']))?.[0] ?? '';
+  const breached = card({ ...v, panels: { ...v.panels, guardrails: { ...v.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
+  t('DS-1493 a breached check an earlier trial left: badge, words and the setting on the start card',
+    `${breached.includes('A check over its limit')} ${/<p>The [^<]* check on preflight in desk-skills went over its limit\./.test(breached)} ${breached.includes('No lever trial is running')}`, 'true true true');
+  const broken = card({ ...v, line: { ...v.line, state: 'broken', error: { file: '/x/lever-evals.jsonl', line: 3 } } });
+  t('DS-1493 a result desk can’t read: the start card still leads, naming the file', `${broken.includes('No lever trial is running')} ${broken.includes('lever-evals.jsonl</span> can’t be read')}`, 'true true');
+  // Evidence an earlier trial left, with no repo on auto now: the measured tickets, still not a trial.
+  const leftover = V.buildView({ ...machine({ now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, measuredInputs: (r) => (r.slug === DS ? merged : []) });
+  t('DS-1493 evidence on record, no repo on auto: the figures are the measured tickets', `${leftover.panels.trends.measured?.days} ${leftover.panels.trends.metrics.cost.counts.to_date}`, '180 3');
   // A repo on auto keeps the trial figures alone.
   const auto = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, measuredInputs: () => { throw new Error('read with a repo on auto'); } });
   t('DS-1493 a repo on auto: trends read the evaluations’ evidence, not every merged ticket', `${auto.panels.trends.measured ?? 'none'} ${auto.panels.trends.metrics.cost.counts.to_date}`, `none ${six.panels.trends.metrics.cost.counts.to_date}`);

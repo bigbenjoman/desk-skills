@@ -62,7 +62,7 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { readQueue } from './batch-state.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { workerLogs } from './worker-cost.mjs';
-import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
+import { CLOUD_USAGE_MISSING, EVIDENCE_KEEP_DAYS, cloudUsageMissing, excludedWhy, priorRevertsOf, revertTarget } from './levers-evaluate.mjs';
 import { readEnded } from './cloud-worker.mjs';
 import { inputsOf, leverTally, writeSlices } from './levers-slices.mjs';
 import { spawnRecords, ticketHours, ticketRow, ticketSpend, timeMissing } from './phase0-report.mjs';
@@ -311,9 +311,10 @@ function viewRow(ticket, repo, tz, measured = false) {
   return { ...row, slug: row.slug ?? repo.slug, repo: repo.name, day: dayKey(Date.parse(row.admitted_at), tz), merged_day: merged, ...(why ? { excluded: why } : {}) };
 }
 
-// Every merged ticket of `batches` admitted in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
-// (phase0-report.mjs ticketRow): what the figures read while no repo is on auto, when no evaluation
-// writes evidence. Each is kept in `memo` as mergedSpend keeps its spend.
+// Every ticket of `batches` merged in the EVIDENCE_KEEP_DAYS before `now`, as its per-ticket row
+// (phase0-report.mjs ticketRow): what the figures read while no repo is on auto. Each is kept in `memo`
+// as mergedSpend keeps its spend, except a cloud row whose usage is not collected yet: collection lands
+// in the cloud state file, which the signature does not cover, so that row is read again next build.
 export function measuredRows(slug, batches, now, memo) {
   const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
   const out = [];
@@ -322,11 +323,14 @@ export function measuredRows(slug, batches, now, memo) {
     try { q = readQueue(b.queue); } catch { continue; }
     let records = null;
     for (const t of Object.values(everyTicket(q))) {
-      const at = Date.parse(t.added_at);
-      if (!t.merged_at || !(at >= since && at < now)) continue;
+      const at = Date.parse(t.merged_at);
+      if (!t.added_at || !(at >= since && at < now)) continue;
       const k = `${slug}|${b.name ?? ''}|${t.key}`;
       const sig = ticketSig(b.state, t);
-      out.push(memo.get(k, sig) ?? memo.put(k, sig, ticketRow({ q, state: b.state, slug, batch: b.name ?? null, t, records: (records ??= spawnRecords(b.state)) })));
+      const kept = memo.get(k, sig);
+      if (kept) { out.push(kept); continue; }
+      const row = ticketRow({ q, state: b.state, slug, batch: b.name ?? null, t, records: (records ??= spawnRecords(b.state)) });
+      out.push(cloudUsageMissing(row) ? row : memo.put(k, sig, row));
     }
   }
   return out;
@@ -823,12 +827,13 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     per_repo: perRepo, savings,
   }, [...rowErrors, ...errs(repos.map((r) => r.evals), baseRead)]);
 
-  // Trends. With no repo on auto no evaluation writes evidence, so with none on record they read every
-  // merged ticket desk has instead (`measured`): not a trial, with any lever pinned by hand on for all.
+  // Trends. With no repo on auto no trial runs, so they read every merged ticket desk has instead
+  // (`measured`), whatever evidence an earlier trial left: not a trial, with any lever pinned by hand on
+  // for all.
   let trendRows = rows;
   let measured = null;
   const measuredErrors = [];
-  if (repos.length && !rows.length && !repos.some((r) => r.enrol.auto)) {
+  if (repos.length && !repos.some((r) => r.enrol.auto)) {
     const memo = measuredInputs ? null : spendMemo(join(leversDir(root), MEASURED_FILE));
     const read = measuredInputs ?? ((r) => measuredRows(r.slug, allBatches(r.slug), now, memo));
     trendRows = repos.flatMap((r) => {
@@ -836,7 +841,11 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
     });
     memo?.save();
     const cloud = trendRows.filter((r) => r.location === 'cloud');
-    measured = { days: EVIDENCE_KEEP_DAYS, tickets: trendRows.length, pinned: pinnedList, cloud_counted: cloud.filter((r) => r.cost_unknown && !r.excluded).length, cloud_unknown: cloud.filter((r) => r.excluded === CLOUD_USAGE_MISSING).length };
+    measured = {
+      days: EVIDENCE_KEEP_DAYS, pinned: pinnedList, cloud_counted: cloud.filter((r) => r.cost_unknown && !r.excluded).length,
+      cloud_unknown: cloud.filter((r) => r.excluded === CLOUD_USAGE_MISSING).length,
+      left_out: trendRows.filter((r) => r.excluded && r.excluded !== CLOUD_USAGE_MISSING).length,
+    };
   }
   const trendFirst = measured ? trendRows.map((r) => r.day).sort()[0] ?? null : first;
   const metrics = Object.fromEntries(Object.entries(METRICS).map(([k, m]) => [k, trend(m, trendRows, m.base(baseline), today, trendFirst, m.base_why?.(baseline) ?? null)]));
