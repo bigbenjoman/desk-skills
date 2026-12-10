@@ -82,7 +82,10 @@
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
 import { describeCrash } from './batch-state.mjs';
-import { BEHAVIOURS, behaviourOf } from './behaviours.mjs';
+import {
+  BEHAVIOURS,
+  behaviourOf,
+} from './behaviours.mjs';
 import {
   askedKeys,
   holdReads,
