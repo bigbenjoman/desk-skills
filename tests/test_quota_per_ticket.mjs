@@ -109,14 +109,31 @@ const week = (units) => figs({ lines: [...readingLines, ...ticketLines, cloudLin
 t('AC5 captured cloud use that explains the rest matches', j([week(5).cloud.points, week(5).match]), j([5, true]));
 t('AC5 cloud use far from the rest does not', j([week(20).cloud.points, week(20).match]), j([20, false]));
 t('AC5 a week with no captured cloud use says so', week(0)?.reason ?? f.weeks.find((w) => w.account === A).reason, Q.NO_CLOUD);
-// The line the cloud writer itself makes (cloud-worker.mjs cloudLedgerLine): no account, its login's, and
-// `models` one total per model.
+// The line the cloud writer itself makes (cloud-worker.mjs cloudLedgerLine), from a ticket and ended record
+// shaped as a cloud start makes them: its login only under `cloud.login` (start-cloud.mjs) and on the ended
+// record (finishedCloud), never a top-level `login`, and the hook's payload (cloud-usage-hook.mjs totalUsage).
 const { cloudLedgerLine, payloadUsage } = await import('../desk/bin/cloud-worker.mjs');
-const written = (models) => cloudLedgerLine({ repo: 'acme__app', batch: null, e: { key: 'DS-7', session: 's1', at: iso(T0 + 8 * HOUR) }, t: { login: { name: 'w1' } },
-  p: { started_at: iso(T0 + 7 * HOUR), ended_at: iso(T0 + 8 * HOUR) }, usage: payloadUsage({ tokens: out(5)[MODEL], model: MODEL, models }) });
-const writtenWeek = (line) => figs({ lines: [...readingLines, ...ticketLines, line], accountOfLogin: (n) => (n === 'w1' ? A : null) }).weeks.find((w) => w.account === A);
-t('AC5 the cloud writer\'s line on one model is weighed and matched', j([writtenWeek(written({ [MODEL]: 100_000 })).cloud?.points, writtenWeek(written({ [MODEL]: 100_000 })).match]), j([5, true]));
-t('AC5 the cloud writer\'s line on two models is named as not weighed, never matched on part of it', writtenWeek(written({ [MODEL]: 90_000, [OTHER]: 10_000 })).reason, Q.CLOUD_UNWEIGHED);
+const cloudLogin = { name: 'w1', email: 'A@Example.com', config_dir: null };
+const payload = (byKind) => ({ tokens: Object.values(byKind).reduce((s, x) => ({ input: s.input + x.input, output: s.output + x.output, cache_read: s.cache_read + x.cache_read, cache_write: s.cache_write + x.cache_write }), { input: 0, output: 0, cache_read: 0, cache_write: 0 }),
+  model: MODEL, models: Object.fromEntries(Object.entries(byKind).map(([m, x]) => [m, x.input + x.output + x.cache_read + x.cache_write])), model_tokens: byKind });
+const written = (p, { e = { login: cloudLogin }, tk = { cloud: { session: 's1', login: cloudLogin } } } = {}) => cloudLedgerLine({ repo: 'acme__app', batch: null, e: { key: 'DS-7', session: 's1', at: iso(T0 + 8 * HOUR), ...e }, t: tk,
+  p: { started_at: iso(T0 + 7 * HOUR), ended_at: iso(T0 + 8 * HOUR) }, usage: payloadUsage(p) });
+const oneModel = written(payload(out(5)));
+t('the cloud writer\'s line takes its session\'s login and account, lowercased', j([oneModel.login, oneModel.account]), j(['w1', A]));
+t('the cloud writer\'s line takes the ticket\'s cloud login where its ended record has none', written(payload(out(5)), { e: {} }).account, A);
+t('the cloud writer\'s line never takes a local start\'s top-level login', j([written(payload(out(5)), { e: {}, tk: { login: { name: 'local' } } }).login]), j([null]));
+const writtenWeek = (line, extra = {}) => figs({ lines: [...readingLines, ...ticketLines, line], ...extra }).weeks.find((w) => w.account === A);
+t('AC5 the cloud writer\'s line on one model reaches its account\'s week, weighed and matched', j([writtenWeek(oneModel).cloud?.points, writtenWeek(oneModel).match]), j([5, true]));
+const W2 = { ...WEIGHTS, logins: { bench: { ...WEIGHTS.logins.bench, models: { ...WEIGHTS.logins.bench.models, [OTHER]: { input: null, output: 50, cache_read: 1, cache_write: 10 } } } } };
+const twoModels = written(payload({ ...out(4), [OTHER]: { input: 0, output: 20_000, cache_read: 0, cache_write: 0 } }));
+t('AC5 the cloud writer\'s line on two models is weighed by each one\'s tokens by kind, and matched', j([writtenWeek(twoModels, { weights: W2 }).cloud?.points, writtenWeek(twoModels, { weights: W2 }).match]), j([5, true]));
+const totalsOnly = { ...oneModel, model_tokens: undefined, models: { [MODEL]: 90_000, [OTHER]: 10_000 } };
+t('AC5 an older cloud line on two models with only their totals is named as not weighed, never matched on part of it', writtenWeek(totalsOnly).reason, Q.CLOUD_UNWEIGHED);
+const unowned = written(payload(out(5)), { e: {}, tk: {} });
+t('the cloud writer\'s line with no login found names none', j([unowned.login, unowned.account]), j([null, null]));
+t('AC5 a week holding a cloud line no account can be found for says so, never no cloud use', writtenWeek(unowned).reason, Q.CLOUD_NO_ACCOUNT);
+const unownedTicket = figs({ lines: [...readingLines, ...ticketLines, { ...unowned, ticket: 'DS-9' }] }).tickets.find((x) => x.key === 'DS-9');
+t('AC1 a ticket with a cloud line no account can be found for has no total, said as its own reason', j([unownedTicket.total.seven_day, unownedTicket.accounts[Q.UNOWNED].seven_day.reason, unownedTicket.accounts[A].seven_day.points]), j([null, Q.CLOUD_NO_ACCOUNT, 4]));
 
 // AC7: a cloud ticket without captured usage reads incomplete; with it, it counts.
 const cloudShipped = [{ ...shipped[0], key: 'DS-7', cloud: true }];

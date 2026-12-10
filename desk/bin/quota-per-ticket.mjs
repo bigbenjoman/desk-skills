@@ -44,6 +44,7 @@ export const NO_WEIGHTS = 'no calibration on record: run the quota calibration r
 export const NO_CLOUD = 'no captured cloud use in the week';
 export const CLOUD_UNWEIGHED = 'captured cloud use not weighed: a cloud session ran on more than one model and records only each one\'s total, or ran on a model with no weight';
 export const NO_LOCAL = 'no local request read for this account';
+export const CLOUD_NO_ACCOUNT = 'captured cloud use with no account: a cloud session\'s line names neither its login nor its account, so it cannot be put against any account';
 const DAY_MS = 24 * 3_600_000;
 const ms = (iso) => Date.parse(iso ?? '');
 const round = (v, dp = 2) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 10 ** dp) / 10 ** dp);
@@ -92,6 +93,10 @@ export function weighted(byModel, models) {
 const byKind = (m) => (m && typeof m === 'object' && Object.keys(m).length && Object.values(m).every((t) => t && typeof t === 'object') ? m : null);
 const lineModels = (l) => byKind(l?.model_tokens) ?? byKind(l?.models)
   ?? (l?.tokens && l.model && Object.keys(l.models ?? {}).every((m) => m === l.model) ? { [l.model]: l.tokens } : null);
+// A cloud line naming neither an account nor a login: one no account can be found for.
+const cloudUnowned = (l) => l?.location === 'cloud' && !(typeof l.account === 'string' && l.account.trim()) && !l.login;
+// The account key a ticket's figures put such lines under.
+export const UNOWNED = 'cloud:no account';
 
 // ---- readings and spans -------------------------------------------------------------------------------
 // Each account's readings from ledger lines (a local session's `windows` at its start and end), in time
@@ -205,11 +210,12 @@ export function ticketUse({ lines, shipped, calibration, weightsOf, accountOfLog
   return shipped.map((s) => {
     const mine = bySlugKey.get(`${s.slug}\0${s.key}`) ?? [];
     const accounts = {}, missing = new Set();
-    let unknown = 0;
+    let unknown = 0, unowned = 0;
     const sums = new Map();
     for (const l of mine) {
       const byModel = lineModels(l);
       if (!byModel) { unknown += 1; continue; }
+      if (cloudUnowned(l)) { unowned += 1; continue; }
       const a = lineAccount(l, accountOfLogin).key;
       const w = weighted(byModel, weightsOf(a)?.models);
       for (const m of w.missing) missing.add(m);
@@ -225,6 +231,11 @@ export function ticketUse({ lines, shipped, calibration, weightsOf, accountOfLog
         if (!v) total[window] = null;
         else if (total[window]) for (const k of ['points', 'lo', 'hi']) total[window][k] += v[k];
       }
+    }
+    // A cloud session no account can be found for leaves the ticket's total unknown, said as its own reason.
+    if (unowned) {
+      accounts[UNOWNED] = Object.fromEntries(QUOTA_WINDOWS.map((w) => [w, { reason: CLOUD_NO_ACCOUNT }]));
+      for (const w of QUOTA_WINDOWS) total[w] = null;
     }
     for (const w of QUOTA_WINDOWS) if (total[w]) for (const k of ['points', 'lo', 'hi']) total[w][k] = round(total[w][k]);
     const capturedCloud = mine.some((l) => l.location === 'cloud');
@@ -291,8 +302,12 @@ export function cloudMatch({ days, lines, calibration, weightsOf, accountOfLogin
     weeks.set(k, w);
     for (const f of ['points', 'lo', 'hi']) w[f] += d.unexplained[f];
   }
+  // The weeks holding a captured cloud line no account can be found for: any account's use in them may be
+  // that line's, so none of them reads as matched, or as having no cloud use.
+  const unowned = new Set();
   for (const l of lines ?? []) {
     if (l?.location !== 'cloud') continue;
+    if (cloudUnowned(l)) { unowned.add(weekStart(dayOf(ms(l.ended_at ?? l.at)))); continue; }
     const a = lineAccount(l, accountOfLogin).key;
     const w = weeks.get(`${a}\0${weekStart(dayOf(ms(l.ended_at ?? l.at)))}`);
     if (!w) continue;
@@ -303,6 +318,7 @@ export function cloudMatch({ days, lines, calibration, weightsOf, accountOfLogin
   }
   return [...weeks.values()].sort((a, b) => a.week.localeCompare(b.week) || a.account.localeCompare(b.account)).map((w) => {
     const unexplained = { points: round(w.points), lo: round(w.lo), hi: round(w.hi) };
+    if (unowned.has(w.week)) return { account: w.account, week: w.week, unexplained, reason: CLOUD_NO_ACCOUNT };
     if (w.unweighed) return { account: w.account, week: w.week, unexplained, reason: CLOUD_UNWEIGHED };
     if (!w.cloud) return { account: w.account, week: w.week, unexplained, reason: NO_CLOUD };
     const c = atFit(w.cloud, calibration[w.account]?.headless?.seven_day);
