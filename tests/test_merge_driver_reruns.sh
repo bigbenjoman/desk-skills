@@ -419,6 +419,10 @@ check "DS-1557 AC1: a BEHIND PR whose verdict at its head is not clean takes no 
 check "DS-1557 AC1: the clean PR after it takes the turn in the same loop" '[ "$(ups 1951)" = 1 ]'
 turn_prs BLOCKED lint QUEUED "$GAPS" BEHIND; turn_loop
 check "DS-1557 AC1: nor does one whose checks are running, so the clean PR after it takes the turn" '[ "$(ups 1951)" = 1 ] && echo "$out" | grep -q "#1950 not green yet (pending)"'
+# A required check ("test") that never reported starts only at a new head, which no review comes before.
+turn_prs BEHIND lint SUCCESS "$GAPS" BEHIND
+jq '."1950".checks = [["lint", "SUCCESS", 9950]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; turn_loop
+check "DS-1557: an unreviewed BEHIND PR a required check never reported on is updated, and gives its turn to the PR after it" '[ "$(ups 1950)" = 1 ] && [ "$(ups 1951)" = 1 ]'
 # B was green a loop ago (green-1951), so this loop may merge it.
 turn_prs BEHIND lint SUCCESS "$GAPS" CLEAN; echo "$SHA951 1" > "$SD/green-1951"; turn_loop
 check "DS-1557 AC3: with the first PR's verdict not clean, the clean green PR after it merges in the same loop" '[ "$(merged)" = 1951 ] && echo "$out" | grep -q "#1950 BEHIND at e95000000, but not next in order" && echo "$out" | grep -q "#1951 MERGED"'

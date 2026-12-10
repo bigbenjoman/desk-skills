@@ -1078,7 +1078,7 @@ queue_holds(){
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
 # past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
 # hold, is not at the day's update cap and has a clean review at its head (unreviewed; `reviewed` as the
-# 5th argument where the caller has read it). The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT
+# 5th argument where the caller has read it or updates it unreviewed). The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT
 # says why another is not. A PR that is not BEHIND claims it only while a check of its is running or once
 # past every hold before its merge. From try_pr's first claim on, each return without a merge gives it
 # back (next_release) or says in a `turn:` comment why not; test_merge_driver_reruns.sh checks that.
@@ -2062,7 +2062,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
-  local n="$1" key="$2" g pst kept sha ms state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" owner="a desk PR no ticket owns"
+  local n="$1" key="$2" g pst kept sha ms state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" fresh="" owner="a desk PR no ticket owns"
   # A feature's promotion PR merges the base into §0 Default branch as the epic PR does, under its key.
   EPIC_KEY=""; PROMO_KIND=""; PROMO_GRANT=""
   case "${3:-}" in epic|promotion) EPIC_KEY="$key"; PROMO_KIND="$3" ;; esac
@@ -2229,11 +2229,14 @@ EOF_RESOLVE
           rerun "$n" "$sha" "$g"; return 1
         fi
       fi
-      if ! next_in_order "$n" "$key" "$g" "$waived"; then
+      # A required check only a new head starts (gate.mjs unreported) comes before any review, so a PR missing
+      # one is updated unreviewed, and gives the turn back once asked.
+      fresh=""; [ "$(printf '%s' "$g" | jq -r .unreported)" = true ] && fresh=reviewed
+      if ! next_in_order "$n" "$key" "$g" "$waived" "$fresh"; then
         log "#$n BEHIND at ${sha:0:9}, but not next in order ($NOT_NEXT) — not updated this loop"
         return 1 # turn: it never took one
       fi
-      behind "$n" "$sha" "$key"; backed_off "$n" && next_release "$n"
+      behind "$n" "$sha" "$key"; if [ -n "$fresh" ] || backed_off "$n"; then next_release "$n"; fi
       # turn: kept while its update is in flight or waits to be made, so one PR at a time is updated
       return 1 ;;
   esac
@@ -2430,8 +2433,9 @@ EOF_RESOLVE
   else log "#$n gate GREEN at ${sha:0:9} — merging (pinned to that commit)"; fi
   # The ledger check, the merge and its record happen inside one merge lease hold for this base.
   blocked_clear "$key" "merge unconfirmed:"
-  # turn: kept, as the merge lease it waits for is one every merge into this base waits for
-  lease_take "$n" "$sha" "$want" || { unit_done 0; return 1; }
+  # A busy merge lease is one every merge into this base waits for, so the turn is kept; a ledger
+  # refusal, which backs this PR alone off (lease_take), gives it back.
+  lease_take "$n" "$sha" "$want" || { unit_done 0; backed_off "$n" && next_release "$n"; return 1; }
   # With the kind on, the merge call is bounded (desk_timeout: 124, or 137 where it outlived the TERM),
   # so the hold is too; in shadow it runs as before.
   local mcall=() mrc msecs="$MERGE_SECS" outside
