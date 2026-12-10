@@ -30,7 +30,15 @@ desk-q storefront workers 4     # change the batch's worker count
 desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
+desk-q --profile home           # how long a view takes to build, and its slowest functions
 ```
+
+desk-q opens on the screen it last showed in a terminal of that size, then fills in. The slow answers
+(git, the supervisor's state, the Claude session registry) are read in the background and the screen
+redraws as they arrive, so a key press never waits on them. To make that possible it keeps one file,
+`~/.desk-autopilot/machine/desk-q-start.json`, holding that last screen and the commands each view
+asked. If a screen is slow, `desk-q --profile <view>` (`home`, a repo, `<repo> show <KEY>`, or
+`--json home`) builds the view and lists the functions it spent the most time in.
 
 ## More screens
 
