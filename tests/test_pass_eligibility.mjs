@@ -564,5 +564,37 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   t('DS-1512 AC2 with an own slot free it takes that one', j([full({ running: 1 }).slots, full({ running: 1 }).expedite]), j([1, null]));
 }
 
+// ---- DS-1496: desk's own fixes, then PRs that only need finishing, go first ----
+{
+  const tickets = byKey(triaged('N'), triaged('P', { placed: true }), triaged('R', { resume: 'pending' }), triaged('F3'), triaged('F1'),
+    triaged('X', { expedited: true }), triaged('D'));
+  const firsts = { F3: { tier: 1, rank: 2 }, F1: { tier: 1, rank: 0 }, D: { tier: 2, rank: 1 } };
+  t('DS-1496 AC2 a ticket that unblocks desk goes ahead of every other, an expedited one included', keys(eligibility(snap(tickets, { firsts })).spawnable)[0], 'D');
+  t('DS-1496 AC1 fix tries on their own PRs go ahead of an expedited ticket with no PR, a resume, a placed and a new ticket, highest priority first',
+    keys(eligibility(snap(tickets, { firsts })).spawnable).join(), 'D,F1,F3,X,R,N,P');
+  t('DS-1496 with no firsts the order is as before', keys(eligibility(snap(tickets)).spawnable).join(), 'X,R,N,P,F3,F1,D');
+  const fronted = byKey(triaged('N'), triaged('W', { fronted: true, front_waits: 5 }), triaged('F'));
+  t('DS-1496 AC1 a fix try goes ahead of a start fronted for a free slot',
+    keys(eligibility(snap(fronted, { firsts: { F: { tier: 1, rank: 3 } } })).spawnable).join(), 'F,W,N');
+  const exp = byKey(triaged('E1', { expedited: true }), triaged('E2', { expedited: true }), triaged('E3', { expedited: true }));
+  t('DS-1496 expedited tickets with no first tier keep their queue order beside fix tries',
+    keys(eligibility(snap(exp, { firsts: { E3: { tier: 1, rank: 0 } } })).spawnable).join(), 'E3,E1,E2');
+  // A killed fix try waiting to resume is a fix try on its own PR too: among those at one priority it
+  // still goes ahead of the ones not yet started, as a resume goes ahead of a new ticket.
+  const tries = byKey(triaged('F1'), triaged('F2'), triaged('R', { resume: 'pending' }), triaged('H', { handoff: 'pending' }), triaged('N'));
+  const same = { F1: { tier: 1, rank: 1 }, F2: { tier: 1, rank: 1 }, R: { tier: 1, rank: 1 }, H: { tier: 1, rank: 1 } };
+  t('DS-1496 among fix tries at one priority a resume and a handoff go ahead of the ones not yet started',
+    keys(eligibility(snap(tries, { firsts: same })).spawnable).join(), 'R,H,F1,F2,N');
+  t('DS-1496 AC1 a higher-priority fix try still goes ahead of a lower-priority one waiting to resume',
+    keys(eligibility(snap(tries, { firsts: { ...same, F2: { tier: 1, rank: 0 } } })).spawnable).join(), 'F2,R,H,F1,N');
+  t('DS-1496 fix tries whose priority does not read keep the resume first',
+    keys(eligibility(snap(tries, { firsts: Object.fromEntries(Object.keys(same).map((k) => [k, { tier: 1 }])) })).spawnable).join(), 'R,H,F1,F2,N');
+  // DS-1512 beside DS-1496: a red base's repair goes ahead of the first tiers too, since nothing merges
+  // until it lands.
+  const red = byKey(triaged('D'), triaged('F'), triaged('B', { admitted_by: 'base-red' }), triaged('N'));
+  t('DS-1496 a red base\'s repair goes ahead of a ticket that unblocks desk and a fix try',
+    keys(eligibility(snap(red, { firsts: { D: { tier: 2, rank: 0 }, F: { tier: 1, rank: 0 } } })).spawnable).join(), 'B,D,F,N');
+}
+
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
 process.exit(fails ? 1 : 0);

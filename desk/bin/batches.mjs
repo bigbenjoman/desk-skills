@@ -29,6 +29,19 @@ export function listBatches(slug = E.repoSlug()) {
   return [{ name: null, ...standing }, ...names.map((name) => ({ name, ...E.batchPaths(slug, name) }))];
 }
 
+// Whether the merge driver's sweep runs a loop for a batch as far as its tickets go (merge-driver-repo.sh
+// batches): the standing batch (`name` null) always, a named one only while its queue `q` holds a ticket.
+export const sweptByTickets = (name, q) => name == null || Object.keys(q?.tickets ?? {}).length > 0;
+// Why the merge driver's sweep runs no loop for batch `b` ({ name, state }) with queue `q` and merge grant
+// `grant` (desk-env.mjs mergeGrant), or null where it runs one (merge-driver-repo.sh batches).
+export function sweepSkip(b, q, grant) {
+  if (q?.supervised !== true) return 'not handed over (queue.mjs set-batch supervised=true)';
+  if (!sweptByTickets(b.name, q)) return 'no tickets';
+  if (existsSync(join(b.state, 'archive-driver-stopped.json'))) return 'left to be archived';
+  if (!grant?.by) return `no merge grant: ${grant?.why}`;
+  return null;
+}
+
 // The archived named batches: batch.mjs moves a batch's queue folder and its state folder into
 // batches/.done/ under the same name, so a batch archived inside the window still counts. Each carries
 // its identity (stuck-time.mjs batchIdentity: the name its passes ran under, as `archived`, and `created`)

@@ -1034,6 +1034,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'admit-candidates|3b|Admit candidates for a free slot', // #1710
     'checkout-worklogs|3b|Check-out work logs', // #1646
     'checkout-still-running|3b|Check-out: still running (minutes)', // DS-1509
+    'checkout-section-share|3b|Check-out section share (%)', // DS-1511
     'light-lock-slots|3b|Light lock slots',
     'test-signin-permissions|4|Test sign-in permissions', // DS-1026
     'cloud-sessions|3b|Cloud sessions at once', // #1564
