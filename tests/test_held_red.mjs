@@ -14,12 +14,18 @@ import {
   shownState,
 } from '../desk/bin/desk-q-model.mjs';
 import {
+  fixBrief,
   fixCall,
   fixTask,
 } from '../desk/bin/fix-tries.mjs';
 import { evaluateGate } from '../desk/bin/gate.mjs';
 import {
+  FORMAT_REFUSAL,
+  updateBranch,
+} from '../desk/bin/pass/undraft-run.mjs';
+import {
   mkdtempSync,
+  readFileSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -88,6 +94,29 @@ const FORMAT = /merge origin\/main into your branch[^:]*then run each item `desk
 t('AC2 a conflict try runs the format fixes after the merge, before the push', FORMAT.test(fixOf('conflict')), true);
 t('AC2 so does a sync try', FORMAT.test(fixOf('sync')), true);
 t('AC2 a worker may run §4 Format', WORKER_COMMAND_IDS.includes('format-cmd'), true);
+
+// AC2: the merge driver and the pass never bring the base in with gh pr update-branch where §4 Format
+// names a command. The driver records `base_sync` at the head, and the pass sends a sync try for it.
+const behindTk = ticket([ok('plan'), ok('tests')], { merge_blocked: null, base_sync: { head: HEAD, at: '2026-12-10T00:00:00Z', why: 'BEHIND' } });
+const behindSt = { ...behindTk.pr_status, mergeState: 'BEHIND' };
+const sync = fixCall(behindTk, behindSt, { ...fixCtx, formatBase: true, refreshBase: true });
+t('AC2 a branch the driver would update goes to a sync try where §4 Format is set', `${sync?.call} ${sync?.fix?.kind} ${sync?.fix?.format}`, 'requeue sync true');
+t('AC2 without §4 Format, the driver updates it and no try goes', fixCall(behindTk, behindSt, fixCtx), null);
+t('AC2 a base_sync at an older head sends no try', fixCall({ ...behindTk, base_sync: { head: 'c'.repeat(40) } }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true }), null);
+t('AC2 with its tries spent it is the person\'s', fixCall({ ...behindTk, fix_tries: spent }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true })?.call, 'stuck');
+const syncBrief = fixBrief({ key: 'DS-1429', fix: sync?.fix ?? {} });
+t('AC2 the sync try merges the base, runs §4 Format and commits its fixes before the push', /merge origin\/main into your branch[^]*run each item `desk-env cmds format-cmd` prints on the merged tree, and commit what it changes in a commit of its own after the merge commit, before you push/.test(syncBrief), true);
+const gh = [];
+const updCtx = (items) => ({ E: { configValues: () => items, isNone: (v) => /^none$/i.test(String(v).trim()) }, previewSlot: () => ({}), keepSlot() {}, freeSlot() {}, GH_REPO: 'acme/desk', shOut: (...a) => { gh.push(a); return { ok: true, out: '' }; } });
+const refused = updateBranch(updCtx(['node tests/import_order.mjs --fix desk/bin/*.mjs']), behindTk, 2382, 'fix/x');
+t('AC2 the pass runs no gh pr update-branch where §4 Format is set', `${refused.ok} ${gh.length}`, 'false 0');
+t('AC2 and says why', refused.out, FORMAT_REFUSAL);
+t('AC2 with §4 Format none, it updates as before', `${updateBranch(updCtx(['none']), behindTk, 2382, 'fix/x').ok} ${gh.length}`, 'true 1');
+const driver = readFileSync(new URL('../desk/bin/merge-driver.sh', import.meta.url), 'utf8');
+const fn = driver.slice(driver.indexOf('\nupdate_branch(){'));
+t('AC2 the driver\'s one gh pr update-branch is update_branch\'s', driver.split('gh pr update-branch "$1"').length - 1, 1);
+t('AC2 and it returns before it where §4 Format is set', fn.indexOf('if [ -n "$FORMAT_SET" ]') > -1 && fn.indexOf('return 4') < fn.indexOf('gh pr update-branch "$1"'), true);
+t('AC2 the driver records base_sync for the pass', /base_sync=/.test(fn.slice(0, fn.indexOf('return 4'))), true);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

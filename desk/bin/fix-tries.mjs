@@ -864,7 +864,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // to start one, or §3 ci-rerun is not yes, so nothing reruns a red check and no try waits for reruns), waived(names) -> the driver merges past these as known flaky checks,
 // conflictFiles() -> [file] | null, baseRead (failure-class.mjs baseSplit's reads, which the pass
 // gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
-// base was red, the base green since, gets its branch updated, staleBase), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
+// base was red, the base green since, gets its branch updated, staleBase), formatBase (§4 Format names
+// a command: that update, and the driver's `base_sync`, go to a sync try instead), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
 // checks, or null where the pass builds none }. Besides the calls above it answers buildCall's `build`,
 // `rebuilt` and `wait` for a ready PR the pass builds, and a stuck answer may carry a `build` to start.
 export function fixCall(t, s, ctx) {
@@ -882,6 +883,9 @@ export function fixCall(t, s, ctx) {
     now = at ? { head: s.head, ...at } : undefined;
     fix = tree ? treeTry(ctx.base, tree, at) : conflictTry(ctx.base, ctx.conflictFiles?.(), false, at);
   } else {
+    // The merge driver's turn to bring a branch up to date, which it leaves to a worker where §4 Format
+    // is set (merge-driver.sh update_branch, `base_sync` at this head): a sync try, green or red.
+    if (ctx.formatBase && t.base_sync?.head === s.head) return formatSyncFix(t, { pr: s.pr, head: s.head, base: ctx.base ?? 'the base', why: t.base_sync.why ?? `the merge driver would update it from ${ctx.base ?? 'the base'}` });
     const gate = evaluateGate(s.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [] });
     if (gate.state !== 'fail') return null;
     // A §4 State check is no worker's code to fix and the driver never reruns it: verdictTry and the
@@ -907,7 +911,7 @@ export function fixCall(t, s, ctx) {
     split = splitFailing(built ? rest.filter((f) => !built.names.includes(f.name)) : rest, ctx);
     let { mine, notMine } = split;
     const refresh = staleBase(t, s.head, mine, ctx);
-    if (refresh) return refresh;
+    if (refresh) return formatRoute(t, s, ctx, refresh);
     // Beside a check that is not a worker's, a check an outage holds on this PR is set aside first, so
     // the PR goes that check's way, and a try it gets is told to leave the held one red. A held check is
     // the pass's, never a person's: beside a check build it neither stops the build nor joins a stuck answer.
@@ -2508,7 +2512,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
     return withWaiver(kept.length ? { ...c, checks: kept } : { call: 'stuck', why: c.why }, keyed);
   };
   const refresh = staleBase(t, head, mine, ctx);
-  if (refresh) return refresh;
+  if (refresh) return formatRoute(t, { pr, head, draft: true }, ctx, refresh);
   // As fixCall: beside a check that is not a worker's, a held check is set aside first.
   const aside = notMine.length ? outageOn(pr, mine, ctx) : [];
   mine = mine.filter((f) => !aside.includes(f));
@@ -2559,6 +2563,25 @@ export function syncFix(t, { pr, head, base, why, draft = true }) {
   const lead = `still behind ${base} with its check build failing after ${tries(done.length)}`;
   if (spent(done, fixedAt(done, head))) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
   return nextTry(done, pr, head, { kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, its check build failed`, base, build: why });
+}
+// Where §4 Format names a command (ctx.formatBase), desk never brings the base into a ticket's branch
+// with gh pr update-branch: that merge lands on GitHub, where no format run can come before it (DS-1503
+// AC2). The update the pass or the merge driver would make (`why`: a branch behind its base, or red only
+// where its base was) goes to a sync try instead, whose worker merges the base, runs §4 Format, commits
+// its fixes and pushes, in its own sandbox, never on the host. Same tries as syncFix.
+export function formatSyncFix(t, { pr, head, base, why, draft = false }) {
+  if (!head) return null;
+  const done = t.fix_tries ?? [];
+  const lead = `still behind ${base} after ${tries(done.length)}`;
+  if (spent(done, fixedAt(done, head))) return { call: 'stuck', why: `${lead}: ${why}${lastSaid(t, 'sync')}`, lead };
+  return nextTry(done, pr, head, { kind: 'sync', ...(draft ? { draft: true } : {}), what: `${draft ? 'draft' : 'ready PR'} behind ${base}, merged by a worker so §4 Format runs on the merge`, base, format: true, behind: why });
+}
+// A `refresh` answer (staleCall), or a branch GitHub reports BEHIND, where the pass would update it:
+// with §4 Format set, the sync try that merges the base instead. Anything else is left as it is.
+function formatRoute(t, s, ctx, c) {
+  if (!ctx.formatBase || !ctx.refreshBase) return c;
+  if (c?.call === 'refresh') return formatSyncFix(t, { pr: s.pr, head: s.head, base: ctx.base ?? 'the base', why: c.why, draft: !!s.draft });
+  return c;
 }
 // What the last sync try said, once its worker finished: for a check build that still fails at the
 // head it left.
@@ -2724,6 +2747,11 @@ export function fixBrief(t, review = null) {
     lines.push(`A conflicting file a generator writes is not resolved by hand where §4 Codegen is set: take ${f.base}'s version of it (\`git checkout --theirs <file>\` during the merge), run §4 Codegen (\`desk-env cmds codegen-cmd\`) once the other conflicts are resolved, and commit what it regenerates with the merge.`,
       `Where the branch is far behind ${f.base} and one merge leaves too much in conflict, merge ${f.base} in steps (an older commit of it first, then the next), pushing once the last merge is done.`,
       mergedTreeLine(f));
+  } else if (f.kind === 'sync' && f.format) {
+    lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}: ${f.behind}.`,
+      `Desk would update it with gh pr update-branch, but §4 Format names a command, and that merge would land on GitHub with no format run before it. So the merge is yours: merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run each item \`desk-env cmds format-cmd\` prints on the merged tree, and commit what it changes in a commit of its own after the merge commit, before you push.`, '',
+      'A merge git reports clean can still break the branch: run the repo\'s checks on the merged head (desk-ticket Stage 4), and fix each break the merge brought in, in a commit of its own.',
+      mergedTreeLine(f));
   } else if (f.kind === 'sync') {
     lines.push(`Your PR #${f.pr} is ${f.draft ? 'a draft' : 'open and out of draft'} on this branch, and its head ${String(f.head).slice(0, 12)} is behind ${f.base}. Its check build failed there: ${f.build}`, '',
       `Merge origin/${f.base} into your branch (git merge, never a rebase or a force push). A merge git reports clean can still break the branch: two migrations with the same parent, a renamed symbol, a changed signature or fixture. ` +
@@ -2833,7 +2861,7 @@ export function fixBrief(t, review = null) {
   }
   const left = f.kind === 'feedback' ? 'holding unresolved review feedback' : f.kind === 'conflict' && f.check ? 'failing the merged-tree check'
     : f.kind === 'conflict' && f.draft ? 'in conflict'
-    : f.kind === 'sync' ? `behind ${f.base} with its check build failing` : f.draft ? 'red' : 'red or in conflict';
+    : f.kind === 'sync' ? (f.format ? `behind ${f.base}` : `behind ${f.base} with its check build failing`) : f.draft ? 'red' : 'red or in conflict';
   lines.push('', f.budget && f.escalate === 'rebuild' ? `This is try ${f.try} of ${f.of} under the progress budget, and its rebuild step: a PR still in conflict after it goes to the person.`
     : f.budget ? `This is try ${f.try} of ${f.of} under the progress budget: another try follows only if fewer checks fail at your new head than now, and none after try ${f.of}. A PR still ${left} then goes to the person.`
     : f.extra ? `This is the one extra try after the ${f.of} fix tries. A PR still ${left} after it goes to the person, with these lines quoted.`

@@ -49,7 +49,15 @@ export function markGateHold(ctx, t, s, on) {
 }
 // A PR's branch updated from its base (gh pr update-branch): a new head, so a new preview build, so it
 // takes the branch's preview-build unit first. -> { wait } while another build holds it, else shOut's answer.
+// Never where §4 Format names a command (formatOnMerge): that merge lands on GitHub, so no format run
+// comes before it (DS-1503 AC2). The pass's fix tries send those to a worker's sync try instead
+// (fix-tries.mjs formatSyncFix); any other caller gets a refusal saying so.
+export const FORMAT_REFUSAL = '§4 Format names a command, so desk does not bring the base in with gh pr update-branch: a worker merges it, runs §4 Format and commits its fixes before it pushes';
+export function formatOnMerge(E) {
+  try { const v = E.configValues('format-cmd'); return !!v?.length && !E.isNone(v[0]); } catch { return false; }
+}
 export function updateBranch(ctx, t, pr, branch) {
+  if (formatOnMerge(ctx.E)) return { ok: false, out: FORMAT_REFUSAL };
   const slot = branch ? ctx.previewSlot(t, branch) : {};
   if (slot.wait) return { wait: slot.wait };
   const r = ctx.shOut('gh', ['pr', 'update-branch', String(pr), '--repo', ctx.GH_REPO]);
