@@ -15,11 +15,7 @@ import {
   join,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  FIX_DIRS,
-  formatImports,
-  trackedFiles,
-} from './import_order.mjs';
+import { formatImports } from './import_shape.mjs';
 import { scratch } from './scratch.mjs';
 import { IMPORT_FILES } from './static_checks.mjs';
 
@@ -40,12 +36,8 @@ git(D, 'add', '.');
 put(D, 'desk/bin/untracked.mjs', BAD);
 unlinkSync(join(D, 'desk/bin/gone.mjs'));
 
-t('FIX_DIRS are desk, skills and tests', FIX_DIRS, ['desk', 'skills', 'tests']);
-t('trackedFiles lists each tracked .mjs under them still on disk, from a subdirectory too',
-  trackedFiles(join(D, 'desk')).map((f) => f.slice(T.length + 1)).sort(), ['desk/bin/x.mjs', 'skills/s/y.mjs', 'tests/z.mjs']);
-
-const run = spawnSync(process.execPath, [IO, '--fix'], { cwd: D, encoding: 'utf8' });
-t('AC2 --fix with no files exits 0 and prints nothing', [run.status, run.stdout, run.stderr], [0, '', '']);
+const run = spawnSync(process.execPath, [IO, '--fix'], { cwd: join(D, 'desk'), encoding: 'utf8' });
+t('AC2 --fix with no files, run from a subdirectory, exits 0 and prints nothing', [run.status, run.stdout, run.stderr], [0, '', '']);
 for (const f of ['desk/bin/x.mjs', 'skills/s/y.mjs', 'tests/z.mjs']) t(`AC2 it rewrites tracked ${f}`, readFileSync(join(D, f), 'utf8'), GOOD);
 for (const f of ['docs/w.mjs', 'top.mjs', 'desk/bin/q.js', 'desk/bin/untracked.mjs']) t(`it leaves ${f} alone`, readFileSync(join(D, f), 'utf8'), BAD);
 
@@ -65,7 +57,8 @@ t('outside a git checkout it exits 1, saying git failed', [outside.status, /^git
 
 // The real tree, read only: §4 Format runs here on every base merge. A module it would skip is fine;
 // one of the modules the static stage checks it can never skip, or the merge leaves that check red.
-const skips = trackedFiles(R).filter((f) => { try { formatImports(readFileSync(f, 'utf8')); return false; } catch { return true; } }).map((f) => f.slice(realpathSync(R).length + 1));
+const tracked = git(R, 'ls-files', '-z', '--', 'desk/*.mjs', 'skills/*.mjs', 'tests/*.mjs').stdout.split('\0').filter(Boolean).map((f) => join(realpathSync(R), f));
+const skips = tracked.filter((f) => { try { formatImports(readFileSync(f, 'utf8')); return false; } catch { return true; } }).map((f) => f.slice(realpathSync(R).length + 1));
 t('none of the modules the static stage checks is one --fix with no files would skip', IMPORT_FILES.filter((f) => skips.includes(f)), []);
 
 console.log(fails ? `${fails} failed` : 'all passed');
