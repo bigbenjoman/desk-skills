@@ -103,6 +103,25 @@ check "DS-1121 AC3: the driver raises no ask of its own beside the PR's needs-yo
 tl_prs unset "301|$SHA301|yes|false|SUCCESS"
 RV_CONFIG="$T/config-rv.md"; rvloop; rvloop
 check "DS-1121 AC3: with the row unset it is held the same way" '[ -z "$(merged)" ] && echo "$out" | grep -q "HELD: merging it into main deploys production (§4 Main deploys production is unset)"'
+
+# DS-1503: where §4 Format names a command, a ticket's BEHIND PR waits for a worker's sync try. A PR no
+# ticket owns has no worker and no ticket to record the ask on, so the driver still updates it itself.
+awk '{ print } /^\| `pr-ready`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$T/config-prod-no.md" > "$T/config-format.md"
+echo '| Format | `node fmt.mjs --fix` |' >> "$T/config-format.md"
+tl_prs behind_format "301|$SHA301|yes|false|SUCCESS" "302|$SHA302|no|false|SUCCESS"
+jq '.["301"].mergeState = "BEHIND" | .["302"].mergeState = "BEHIND"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rm -f "$SD"/updated-30* "$SD"/update-count-30* "$SD"/format-sync-30*
+RV_CONFIG="$T/config-format.md"; rvloop
+check "DS-1503: with §4 Format set, a BEHIND PR no ticket owns is still updated with gh pr update-branch, and the log says so" \
+  '[ "$(grep -c "^pr update-branch 301 --repo acme/widgets" "$T/gh.log")" = 1 ] && [ -e "$SD/updated-301-$SHA301" ] && echo "$out" | grep -qF "#301 BEHIND -> gh pr update-branch (new head and fresh checks follow)"'
+check "DS-1503: no sync try is asked for it, and nothing is noted on a ticket" '! ls "$SD"/format-sync-301-* >/dev/null 2>&1 && [ "$(qf T-1 .base_sync)" = null ] && ! echo "$out" | grep -q "sync try"'
+check "DS-1503: its update counts toward the day's cap, and it holds the turn only for this loop" \
+  '[ "$(cut -d" " -f2 "$SD/update-count-301")" = 1 ] && echo "$out" | grep -qF "#302 BEHIND at e30222222, but not next in order (#301 is first) — not updated this loop"'
+echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-301"; rm -f "$SD/updated-301-$SHA301"; : > "$T/gh.log"
+rvloop
+check "DS-1503: at the day's cap it gives its turn to the next PR, which is updated" \
+  '! grep -q "^pr update-branch 301 " "$T/gh.log" && grep -q "^pr update-branch 302 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#301 BEHIND at e30111111, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
+rm -f "$SD"/updated-30* "$SD"/update-count-30*
 RV_CONFIG=""
 
 finish ticketless
