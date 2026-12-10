@@ -5,7 +5,8 @@
 // loaded after it goes through Node's compile cache, so each start compiles only what changed.
 import { enableCompileCache } from 'node:module';
 import {
-  ENTER_SCREEN,
+  enterEarly,
+  leaveScreen,
   savedFrame,
   viewKey,
 } from './desk-q-start.mjs';
@@ -14,10 +15,16 @@ try { enableCompileCache?.(); } catch { /* compiled each start, as without it */
 const argv = process.argv.slice(2);
 // The subcommands and flags that never open the screen.
 const NO_SCREEN = ['rollback', 'gate-report', 'cloud-vs-local', 'whats-new', 'audit', 'delta'];
-let early = false;
+let early = null;
 if (process.stdin.isTTY && process.stdout.isTTY && !NO_SCREEN.includes(argv[0]) && !argv.some((a) => ['--plain', '--help', '--json', '--profile'].includes(a))) {
   const text = savedFrame(viewKey(argv), process.stdout.columns, process.stdout.rows);
-  if (text) { process.stdout.write(ENTER_SCREEN + text); early = true; }
+  if (text) early = enterEarly(text);
 }
-const { main } = await import('./desk-q.mjs');
+let main;
+try {
+  ({ main } = await import('./desk-q.mjs'));
+} catch (e) {
+  if (early) { early(); leaveScreen(); }
+  throw e;
+}
 await main(argv, { early });

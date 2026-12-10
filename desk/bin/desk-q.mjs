@@ -222,6 +222,7 @@ import {
 import {
   ENTER_SCREEN,
   LEAVE_SCREEN,
+  leaveScreen,
   saveFrame,
   saveReads,
   savedReads,
@@ -1462,9 +1463,18 @@ export function interactive({
   // Mouse reports are taken out of the input before readline reads it for keys, which would
   // otherwise split one into stray keypresses. A read ending in what may be the start of one (ESC,
   // ESC [, ESC [ < …) waits for the next read; with none within PARTIAL_MS it goes on to readline
-  // as keys, so a lone Esc still arrives. However many events one read holds, it writes one frame.
+  // as keys, so a lone Esc still arrives, as Esc at once rather than after readline's own wait for
+  // the rest of a sequence. However many events one read holds, it writes one frame.
   const keys = new PassThrough();
   let partial = '', flush = null;
+  function oneFrame(fn) {
+    reading = true;
+    try { fn(); } finally {
+      reading = false;
+      if (held != null && !done) output.write(held);
+      held = null;
+    }
+  }
   function onData(chunk) {
     clearTimeout(flush);
     let s = partial + String(chunk);
@@ -1473,16 +1483,19 @@ export function interactive({
     if (cutAt >= 0) s = s.slice(0, cutAt);
     const clicks = [];
     s = s.replace(MOUSE, (_, b, x, y, m) => { if (m === 'M') clicks.push([Number(b), Number(x), Number(y)]); return ''; });
-    reading = true;
-    try {
+    oneFrame(() => {
       if (s) keys.write(s);
       for (const c of clicks) onMouse(...c);
-    } finally {
-      reading = false;
-      if (held != null && !done) output.write(held);
-      held = null;
+    });
+    if (partial) {
+      flush = setTimeout(() => {
+        const p = partial;
+        partial = '';
+        if (done) return;
+        if (p === '\x1b') oneFrame(() => onKey(undefined, { sequence: p, name: 'escape', ctrl: false, meta: false, shift: false }));
+        else keys.write(p);
+      }, PARTIAL_MS);
     }
-    if (partial) flush = setTimeout(() => { const p = partial; partial = ''; if (!done) keys.write(p); }, PARTIAL_MS);
   }
 
   // Leaves the screen, then `then` (exit, or restart on the installed release) with the code.
@@ -1685,8 +1698,8 @@ export function interactive({
 
   goPlace(start);
   home0 = view; tab0 = tab;
-  // A lone Esc reaches readline only once onData has waited PARTIAL_MS for the rest of a sequence, so
-  // readline waits no longer than that again before taking it as Esc.
+  // A sequence cut short reaches readline only once onData has waited PARTIAL_MS for the rest of it,
+  // so readline waits no longer than that again before taking what it has.
   emitKeypressEvents(keys, { escapeCodeTimeout: PARTIAL_MS });
   if (input.isTTY) input.setRawMode(true);
   keys.on('keypress', onKey);
@@ -1720,8 +1733,10 @@ export function interactive({
   return { finish };
 }
 
-// The longest a screen opening waits for the commands its view last asked before its first build.
-const FIRST_READS_MS = 1500;
+// The longest a screen opening waits for the commands its view last asked before its first build,
+// with its last frame already drawn; with none drawn, the wait ends FIRST_FRAME_MS after the process
+// started, leaving the first build time to draw within 300 ms of the start.
+const FIRST_READS_MS = 1500, FIRST_FRAME_MS = 200;
 
 // `desk-q --profile <view>`: the view built as from a shell, under the CPU profiler, and its slowest
 // functions in place of the view. `home` names home; any other words are the view's as typed.
@@ -1733,9 +1748,9 @@ async function profileCommand(argv) {
   return profileLines(`desk-q ${view.join(' ') || 'home'}`, p).join('\n');
 }
 
-// desk-q's command line, `early` once desk-q-launch.mjs has entered the screen and drawn the frame
-// this view last showed.
-export async function main(argv = process.argv.slice(2), { early = false } = {}) {
+// desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
+// this view last showed, hands the screen over from the launcher (desk-q-start.mjs enterEarly).
+export async function main(argv = process.argv.slice(2), { early = null } = {}) {
   // Run under node, a terminal that names its tabs by process would say "node".
   process.title = 'desk-q';
   const cmd = argv[0];
@@ -1788,7 +1803,9 @@ export async function main(argv = process.argv.slice(2), { early = false } = {})
   }
   let ui = null;
   // A screen the launcher entered is left before anything is printed, once.
-  const leave = () => { if (early) { process.stdout.write(LEAVE_SCREEN); early = false; } };
+  let entered = early != null;
+  const handOver = () => { early?.(); early = null; };
+  const leave = () => { handOver(); if (entered) { leaveScreen(); entered = false; } };
   try {
     if (argv.includes('--profile')) { console.log(await profileCommand(argv)); return; }
     // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
@@ -1811,11 +1828,14 @@ export async function main(argv = process.argv.slice(2), { early = false } = {})
       const key = viewKey(argv);
       holdReads();
       prefetch(savedReads(key));
-      await Promise.race([readsLanded(), new Promise((res) => { setTimeout(res, FIRST_READS_MS).unref(); })]);
+      const waitMs = entered ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
+      await Promise.race([readsLanded(), new Promise((res) => { setTimeout(res, waitMs).unref(); })]);
+      // From here the screen reads its own keys and signals.
+      handOver();
       // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
       ui = oneBuild(() => {
         const start = target(loadOrRefuse(Date.now(), word), argv);
-        return start && !isCommand(start) ? interactive({ start, word, holdsReads: true, entered: early, frameKey: key }) : null;
+        return start && !isCommand(start) ? interactive({ start, word, holdsReads: true, entered, frameKey: key }) : null;
       });
       if (!ui) releaseReads();
     }

@@ -81,10 +81,12 @@ import {
   namedRead,
   newBuild,
   oneBuild,
+  outOrNull,
   prefetch,
   readsLanded,
   releaseReads,
   remember,
+  runOnce,
   settle,
 } from './build-memo.mjs';
 import {
@@ -4953,9 +4955,11 @@ export function startHold(r, t) {
 // lever is read as the pass's leverFor reads it: the ticket's pin, else its repo's row; an unreadable
 // pin or row reads as off. An unreadable archive list reads as none archived. Its worktree is read as
 // the pass reads it (unpushedIn), so a conflict-only try the pass sends to its live session on a PR
-// built here is not shown waiting on that session's archive.
+// built here is not shown waiting on that session's archive. Held, it reads as git could not say until
+// the read lands.
 const worktreeHolds = (t) => unpushedIn(t.worktree, { exists: existsSync, git: (args) => {
-  try { return { ok: true, out: execFileSync('git', ['-C', t.worktree, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() }; } catch { return { ok: false, out: '' }; }
+  const out = outOrNull(runOnce('git', ['-C', t.worktree, ...args]));
+  return out == null ? { ok: false, out: '' } : { ok: true, out };
 } });
 export function archiveSession(r, t, now = Date.now()) {
   let effort = false;

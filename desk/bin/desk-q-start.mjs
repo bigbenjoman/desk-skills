@@ -15,6 +15,35 @@ const ESC = '\x1b[';
 export const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}22;0t`;
 export const LEAVE_SCREEN = `${ESC}23;0t${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
 
+// Leaves the screen and gives the terminal back its line editing.
+export function leaveScreen(input = process.stdin, output = process.stdout) {
+  output.write(LEAVE_SCREEN);
+  try { if (input.isTTY) input.setRawMode(false); } catch { /* a terminal already gone */ }
+}
+
+// Enters the screen and draws `text` before desk-q's own modules load. Until handed over, Ctrl-C, a
+// closed terminal or a kill leaves the screen and exits, and keys typed meanwhile are kept for the
+// screen to read. Returns the hand-over, after which the screen's own keys and signals are in charge.
+export function enterEarly(text, input = process.stdin, output = process.stdout) {
+  const typed = [];
+  const quit = (code) => { leaveScreen(input, output); process.exit(code); };
+  const onData = (b) => { if (b.includes(3)) quit(130); else typed.push(b); };
+  const signals = [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]].map(([s, code]) => [s, () => quit(code)]);
+  output.write(ENTER_SCREEN + text);
+  try { input.setRawMode(true); } catch { /* Ctrl-C then arrives as SIGINT, handled below */ }
+  input.on('data', onData);
+  for (const [s, f] of signals) process.on(s, f);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    input.removeListener('data', onData);
+    input.pause();
+    for (const [s, f] of signals) process.removeListener(s, f);
+    for (const b of typed.reverse()) input.unshift(b);
+  };
+}
+
 export const startFile = () => join(process.env.HOME || homedir(), '.desk-autopilot', 'machine', 'desk-q-start.json');
 // The most views each list keeps, and the most commands kept for one view.
 const VIEWS_KEPT = 12, READS_KEPT = 400;
