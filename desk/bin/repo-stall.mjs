@@ -27,6 +27,7 @@
 //   stallOf({ slug, batch, state, queue, q, loaded, now }) -> null, or { key, cause, since, need, fix },
 //             with `told` on a no-pass cause whose own push the batch's supervisor has shown
 import { lastBeat, LIVE_MS, liveBeat, otherQueues, PASS_GRACE_MS, stoppedAt } from './borrow.mjs';
+import { heldFile } from './build-memo.mjs';
 import * as E from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import {
@@ -127,8 +128,10 @@ export function noStartRun(lines) {
   return run.length ? { since: run[0].at, lines: run } : null;
 }
 
+// Its files are held while desk-q holds its reads (build-memo.mjs heldFile), so a screen reads them once a refresh.
 export function stallOf({ slug, batch = null, state, queue, q = null, loaded = false, now = Date.now(),
-  health = readRecord(state), beat = lastBeat(state, queue), tick = lastTick(state), lines = null } = {}) {
+  health = heldFile(['health record', state], () => readRecord(state)), beat = heldFile(['last beat', state, queue], () => lastBeat(state, queue)),
+  tick = heldFile(['last tick', state], () => lastTick(state)), lines = heldFile(['pass lines', state], () => recentLines(state)) } = {}) {
   const where = `${slug}${batch ? ` (batch ${batch})` : ''}`;
   const tag = `${slug}${batch ? `:${batch}` : ''}`;
   // health: the oldest check holding spawns past HEALTH_HOLD_MS, in a record a pass wrote lately.
