@@ -9,7 +9,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseUrlProblem, endpointArms, endpointEnv, loginReach, readKey } from '../desk/bin/bench-endpoint.mjs';
-import { bodyAllowance, withKey } from '../desk/bin/endpoint-proxy.mjs';
+import { bodyAllowance, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
 import { armSettings } from '../desk/bin/bench.mjs';
 import { HOME } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
@@ -178,7 +178,9 @@ const run = (args, env = {}) => {
   rmSync(upstreamLog, { force: true });
   return spawnSync(process.execPath, [SCRIPT, '--tasks', setFile, '--max-budget-usd', '1', '--seed', '1', '--providers', providersFile, '--plans', plansFile, ...args], { cwd: dir, encoding: 'utf8', env: {
     ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: stubLog, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DESK_USAGE_DIR: usage, DESK_MACHINE: machine,
-    CLAUDE_CODE_OAUTH_TOKEN: 'oauth-inherited', ANTHROPIC_API_KEY: 'api-key-inherited', CLAUDE_CONFIG_DIR: inherited, ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ...env,
+    CLAUDE_CODE_OAUTH_TOKEN: 'oauth-inherited', ANTHROPIC_API_KEY: 'api-key-inherited', CLAUDE_CONFIG_DIR: inherited, ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    // The guard reads Go's usage meter as each Go run starts: nothing listens here, so no run reaches OpenCode.
+    DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', ...env,
   } });
 };
 const resultOf = (out) => { const d = readdirSync(join(out, 'runs'))[0]; return JSON.parse(readFileSync(join(out, 'runs', d, 'result.json'), 'utf8')); };
@@ -308,6 +310,10 @@ t('a stream\'s last allowance', bodyAllowance('data: {"type":"message_start","me
 t('the old place, opencode beside usage, is still read', `${bodyAllowance(JSON.stringify(fx.legacy), 'application/json')} ${bodyAllowance('data: {"type":"message_delta","opencode":{"allowance":0.4}}\n', 'text/event-stream')}`, '0.3 0.4');
 t('usage with no opencode carries none', bodyAllowance('data: {"type":"message_delta","usage":{"output_tokens":3}}\n', 'text/event-stream'), undefined);
 t('a stream with none', bodyAllowance('data: {"type":"message_stop"}\n', 'text/event-stream; charset=utf-8'), undefined);
+// DS-1495: an upstream error is recorded by its status alone, so the guard knows the run was cut short.
+const upstream502 = JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Upstream response was invalid' } });
+t('DS-1495 a 502 is recorded as an upstream error, its body unread', JSON.stringify(responseValue(502, upstream502, 'application/json')), '{"error":502}');
+t('DS-1495 a 2xx with no allowance is still null', `${responseValue(200, JSON.stringify(fx.missing), 'application/json')} ${responseValue(200, JSON.stringify(fx.good), 'application/json')}`, 'null 0.3');
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
 process.exit(fails ? 1 : 0);

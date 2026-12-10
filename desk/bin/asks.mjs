@@ -89,6 +89,9 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
   return update(stateDir, (f) => {
     const a = f.asks.find((x) => x.id === id);
     if (!a || (due && !isDue(a, at))) return null;
+    // A choice ask is answered only by one of its options: its readers (dependabot.mjs tap, intake.mjs
+    // coveredAnswers) map `chose` to an option, so free text there would read as a choice nobody made.
+    if (a.options?.length >= 2 && !a.options.includes(chose)) throw new Error(`"${chose}" is not one of its options (${a.options.join(', ')})`);
     f.asks = f.asks.filter((x) => x.id !== id);
     // One applied by default is `logged: false` until its decision is in the log (markLogged), so a pass
     // whose log write failed retries it (unlogged).

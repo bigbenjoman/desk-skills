@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, promptsOnTerminal, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf, workerPostsMarkedSince } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, debugFilter, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, promptsOnTerminal, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf, workerPostsMarkedSince } from '../desk/bin/gh-calls.mjs';
 import { PROBE_QUERY, refusalLines, refusalsIn } from '../desk/bin/gh-budget.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
@@ -42,6 +42,8 @@ if [ -n "$STUB_PAGES" ] && [ -n "$GH_DEBUG" ]; then
   i=0; while [ $i -lt "$STUB_PAGES" ]; do printf '* Request at 2026-12-07 10:00:00\\n* Request to https://api.github.com/repos/acme/widgets/x?page=%s\\n* Request took 10ms\\n' $i >&2; i=$((i+1)); done
   echo "* Request to https://pipelines.actions.githubusercontent.com/log" >&2
 fi
+# STUB_GITECHO: with GH_DEBUG set, the echo of each git command gh runs, as gh prints it.
+if [ -n "$STUB_GITECHO" ] && [ -n "$GH_DEBUG" ]; then printf '[git remote -v]\\n[git config --get-regexp ^remote\\\\..*\\\\.gh-resolved$]\\n' >&2; fi
 # STUB_BODY: what a post would send, the text of its --body-file as gh would read it.
 if [ -n "$STUB_BODY" ]; then ( while [ $# -gt 1 ]; do if [ "$1" = --body-file ]; then printf 'file: '; while IFS= read -r l || [ -n "$l" ]; do printf '%s\\n' "$l"; done < "$2"; fi; shift; done ); fi
 echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
@@ -184,6 +186,13 @@ run(['api', 'repos/acme/widgets/actions/runs/1/jobs'], { STUB_PAGES: '3' });
 t('DS-1399 AC8 a single-request call is not run with GH_DEBUG and keeps no count', 'requests' in lines().at(-1), false);
 r = run(['api', 'repos/acme/widgets/x', '--paginate'], { STUB_PAGES: '2', GH_DEBUG: '1' });
 t('DS-1399 AC8 a caller\'s own GH_DEBUG keeps the lines on its stderr, still counted', [r.stderr.includes('* Request to https://api.github.com/'), lines().at(-1).requests], [true, 2]);
+// DS-1525 AC1: GH_DEBUG's echo of each git command gh runs is kept off the caller's stderr and stdout too.
+r = run(['run', 'view', '5', '--repo', 'acme/widgets', '--json', 'jobs'], { STUB_PAGES: '1', STUB_GITECHO: '1' });
+t('DS-1525 AC1 the wrapper\'s GH_DEBUG lines, git echoes included, reach neither stderr nor stdout', [r.status, r.stdout, r.stderr],
+  [0, 'stub: run view 5 --repo acme/widgets --json jobs\n', 'stub err\n']);
+r = run(['run', 'view', '5', '--repo', 'acme/widgets'], { STUB_GITECHO: '1', GH_DEBUG: '1' });
+t('DS-1525 AC1 a caller\'s own GH_DEBUG keeps the git echoes', r.stderr.includes('[git remote -v]\n'), true);
+t('DS-1525 AC1 a stderr line that only starts like an echo is passed on', debugFilter().push('[gitlab] note\n[git remote -v]\n'), '[gitlab] note\n');
 t('DS-1399 AC8 on a terminal only a run view naming no run is left uncounted, as gh prompts for one',
   [['api', 'x', '--paginate'], ['run', 'view', '5'], ['run', 'view', '--job', '77'], ['run', 'view']].map(promptsOnTerminal), [false, false, false, true]);
 const at0 = new Date('2026-12-07T10:00:00Z');
@@ -373,11 +382,38 @@ t('DS-1393 AC5 GraphQL points by hour, token type and caller: a reported cost wh
   `  ${localDay(two.from)} 14:00  6 points`,
   '    by token type: 3 App installation (ghs_), 2 keyring OAuth (gho_), 1 fine-grained PAT (github_pat_)',
   '    by caller: 3 mirror.mjs, 2 pass.mjs, 1 claude',
+  '    by repo: 6 no repo',
   `  ${localDay(two.from)} 15:00  2 points`,
   '    by token type: 1 App installation (ghs_), 1 fine-grained PAT (github_pat_)',
   '    by caller: 1 claude, 1 old.mjs',
+  '    by repo: 2 no repo',
 ]);
 t('DS-1393 AC5 no GraphQL call, no points section', reportLines(pts.filter((x) => x.api === 'rest'), { ...two }).some((l) => l.startsWith('GraphQL points')), false);
+
+// DS-1487 AC3: GraphQL points per repo per hour, so the most expensive repo is named first; AC1: how often
+// the mirror read each repo.
+const mq = (min, repo, cost, more = {}) => gq(min, 'mirror.mjs', 'App installation (ghs_)', { role: 'mirror', repo, cost, ...more });
+const mirrorRecs = [
+  // acme/widgets: a read every 5 minutes, each a snapshot page and a read of its changed PRs seconds apart.
+  ...[0, 5, 10, 15].flatMap((m) => [mq(m, 'acme/widgets', 40), mq(m + 0.2, 'acme/widgets', 4)]),
+  // globex/api: a read every 30 minutes.
+  mq(1, 'globex/api', 1), mq(31, 'globex/api', 1),
+  // one read a worker made of acme/widgets is not the mirror's.
+  gq(2, 'pass.mjs', 'keyring OAuth (gho_)', { repo: 'acme/widgets' }),
+  mq(20, 'acme/widgets', 9, { counted: false, status: 304 }),
+];
+const mr = reportLines(mirrorRecs, { ...two });
+const mrAt = mr.findIndex((l) => l.startsWith('Mirror reads by repo'));
+t('DS-1487 AC1 the report shows how often the mirror read each repo, and what it cost, most points first', mr.slice(mrAt, mrAt + 3), [
+  'Mirror reads by repo (GraphQL calls by the mirror within 30s of each other are one read):',
+  '  acme/widgets  4 reads, about every 5 min, 176 points',
+  '  globex/api  2 reads, about every 30 min, 2 points',
+]);
+const mpAt = mr.findIndex((l) => l.startsWith('GraphQL points by hour'));
+t('DS-1487 AC3 GraphQL points by hour name each repo, most expensive first', mr.slice(mpAt + 1).filter((l) => l.includes('by repo:')), [
+  '    by repo: 177 acme/widgets, 2 globex/api',
+]);
+t('DS-1487 AC1 no mirror call, no cadence section', pr.some((l) => l.startsWith('Mirror reads by repo')), false);
 
 // DS-1393 AC6: each refusal budget.log probed, the counter that refused it beside the token's own.
 const RB = join(T, 'refusal-mirror');

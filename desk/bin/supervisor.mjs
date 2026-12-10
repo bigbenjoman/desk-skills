@@ -94,6 +94,8 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
+// item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
 // (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
 // Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
@@ -158,6 +160,7 @@ import {
 } from './promotion.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
+import { readWatch, WATCH_EVERY_MS } from './promises.mjs';
 import { outAt, pushClaim } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
@@ -281,7 +284,8 @@ function install(interval, reload = false) {
   const exits = exitsDir();
   // launchd and systemd both watch a folder that is not there yet; it only means no worker exit wakes a tick.
   try { mkdirSync(exits, { recursive: true }); } catch { /* the interval still runs every tick */ }
-  const env ={ PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin', DESK_REPO_DIR: root };
+  // A release folder on PATH (its gh-shim) is named through ~/.claude/desk/bin, which outlives it.
+  const env = { PATH: E.stablePath(process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'), DESK_REPO_DIR: root };
   for (const k of PASS_ON) if (process.env[k]) env[k] = process.env[k];
   // The desk version the agent was loaded at, so a tick can tell its plist or service predates the install.
   const version = readInstalled()?.commit;
@@ -689,6 +693,7 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  if (!named) promiseCheck(batches[0].state);
   reclaimCheck(batches[0].state);
   graduationDaily(batches[0].state);
   prStatusTick(batches);
@@ -897,6 +902,20 @@ function templateCheck(standing) {
   const r = spawnSync(process.execPath, [script, 'check'], { encoding: 'utf8', env: process.env, timeout: TEMPLATE_CHECK_MS });
   if (r.status === 0) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} template check failed: ${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]}`]); } catch { /* nowhere to say it */ }
+}
+
+// The hourly check of every flow desk promises happens on its own (desk-env promises --watch,
+// promises.mjs watchTick), in the standing batch's state folder: it raises one needs-you item and one
+// serious desk finding for each flow that stopped, and clears the item and comments the finding once its
+// evidence is back. A tick within the hour prints nothing. What it did, and a failure, are logged.
+const PROMISE_CHECK_MS = 5 * 60 * 1000;
+function promiseCheck(standing) {
+  if (Date.now() - (Date.parse(readWatch(standing).checked_at ?? '') || 0) < WATCH_EVERY_MS) return;
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'promises', '--watch'], { encoding: 'utf8', env: process.env, timeout: PROMISE_CHECK_MS, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter(Boolean)
+    : [`promises: the hourly check failed and the next tick tries again: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
+  if (!lines.length) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} promises check:`, ...lines]); } catch { /* nowhere to say it */ }
 }
 
 // The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a

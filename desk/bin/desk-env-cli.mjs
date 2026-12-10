@@ -175,6 +175,9 @@
 //   node desk-env.mjs machine set <repo behaviour>=<on|off>
 //                                             a repo row of the registry on this machine: every repo whose
 //                                             config leaves that row unset reads this value
+//   node desk-env.mjs repo set <repo> <repo behaviour>=<on|off>
+//                                             that row in one repo's config (its slug, or its name alone),
+//                                             the previous copy kept as config.md.bak; exit 4 when refused
 //   node desk-env.mjs diff                    each behaviour setting whose value here differs from its default,
 //                                             and the channel when early, as `<setting>  <value>  (default
 //                                             <default>; from <repo config|machine config|early channel>)`
@@ -221,7 +224,7 @@
 //                                             take the preview-build slot for §4 Vercel's team before a push
 //                                             that starts a preview build, waiting up to <s> (default 600)
 //                                             for the one in flight; nothing to take with no team (exit 0)
-//   node desk-env.mjs promises [--json] [--findings]
+//   node desk-env.mjs promises [--json] [--findings] | promises --watch
 //                                             each flow desk promises happens on its own (promises.mjs FLOWS),
 //                                             its last evidence and whether it is inside its window;
 //                                             --findings logs a finding for each broken flow no open
@@ -282,7 +285,7 @@ import {
   lockDir, lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
   readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
-  repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
+  repoSubscriptions, requiredFields, setRepoBehaviour, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
   migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
   usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLocalShare, workerLogTail, workerModels, worktreesDir,
@@ -1075,6 +1078,13 @@ try {
       }
       break;
     }
+    case 'repo': {
+      const [sub, slug, pair, ...more] = args;
+      const i = String(pair ?? '').indexOf('=');
+      if (sub !== 'set' || !slug || i <= 0 || more.length) { console.error('usage: desk-env.mjs repo set <repo> <setting>=on|off'); process.exit(2); }
+      console.log(setRepoBehaviour(slug, pair.slice(0, i).trim().toLowerCase(), pair.slice(i + 1).trim()));
+      break;
+    }
     case 'costs': {
       const [sub, ...rest] = args;
       const C = await import('./costs.mjs');
@@ -1391,13 +1401,22 @@ try {
     case 'promises': {
       // promises [--json] [--findings]: each flow desk promises happens on its own, its last evidence
       // and whether that is inside its window (promises.mjs). --findings adds a finding to this repo's
-      // findings log for each broken flow no open ticket covers.
-      if (args.some((a) => !['--json', '--findings'].includes(a))) { console.error('usage: desk-env promises [--json] [--findings]'); process.exit(2); }
-      if (args.includes('--findings') && process.env.DESK_AUTOPILOT_WORKER === '1') {
-        console.error('desk-env promises --findings: refused in an autopilot worker; print a DESK_FINDING line for each instead.');
+      // findings log for each broken flow no open ticket covers. --watch is the supervisor's hourly
+      // check (promises.mjs watchTick): it prints what it raised and cleared, nothing when not yet due.
+      if (args.some((a) => !['--json', '--findings', '--watch'].includes(a)) || (args.includes('--watch') && args.length > 1)) {
+        console.error('usage: desk-env promises [--json] [--findings] | promises --watch'); process.exit(2);
+      }
+      if ((args.includes('--findings') || args.includes('--watch')) && process.env.DESK_AUTOPILOT_WORKER === '1') {
+        console.error(`desk-env promises ${args[0]}: refused in an autopilot worker; print a DESK_FINDING line for each instead.`);
         process.exit(4);
       }
       const P = await import('./promises.mjs');
+      if (args.includes('--watch')) {
+        const E = await import('./desk-env.mjs');
+        const w = await P.watchTick(stateDir(), await P.liveWatchDeps(E, stateDir()));
+        if (w.lines.length) console.log(w.lines.join('\n'));
+        break;
+      }
       const rows = P.check(P.FLOWS, P.liveContext(await import('./desk-env.mjs')));
       const added = args.includes('--findings') ? (await import('./findings-log.mjs')).addFindings(P.findingsFor(rows, P.FLOWS), stateDir()) : [];
       if (args.includes('--json')) { console.log(JSON.stringify({ flows: rows, findings: added.map((f) => f.id) }, null, 2)); break; }
