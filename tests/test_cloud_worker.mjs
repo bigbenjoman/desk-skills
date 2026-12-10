@@ -1083,7 +1083,8 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   mkdirSync(state, { recursive: true });
   const ledger = join(U, 'costs', 'usage.jsonl');
   const append = (lines) => { mkdirSync(dirname(ledger), { recursive: true }); for (const l of lines) writeFileSync(ledger, `${JSON.stringify(l)}\n`, { flag: 'a' }); };
-  const tickets = { 'K-1': { key: 'K-1', result: { pr: 42 }, login: { name: 'work' } }, 'K-2': { key: 'K-2' } };
+  // As a cloud start records it (start-cloud.mjs): the login only under `cloud.login`.
+  const tickets = { 'K-1': { key: 'K-1', result: { pr: 42 }, cloud: { session: 'session_k1', login: { name: 'work', email: 'Work@Example.com', config_dir: null } } }, 'K-2': { key: 'K-2' } };
   const NOW = Date.parse('2026-12-09T12:00:00Z');
   const collect = (key, now = NOW) => collectCloudUsage({ cwd: main, stateDir: state, repo: 'widgets', batch: null, tickets, append, key, now });
   const ended = (k, sess, branch, at = '2026-12-09T10:00:00.000Z') => recordEnded(state, [{ key: k, session: sess, name: null, url: `https://claude.ai/code/${sess}`, branch, head: null, at, via: 'archive', writer: null, unclaimed: null, usage: noTokens(WHY) }], Date.parse(at));
@@ -1106,6 +1107,7 @@ console.log(fails ? `cloud worker: ${fails} failed` : 'cloud worker: all checks 
   tq('DS-1445 AC3 the ended cloud record is filled from the newest ref', [rec.usage.input, rec.usage.output, rec.usage.cache_read, rec.usage.cache_write, rec.usage.model, rec.usage.why, rec.usage_ref], [150, 20, 300, 40, 'claude-opus-x', null, r2]);
   const lines = readUsageLog(ledger);
   tq('DS-1445 AC3 one matching line is appended to the usage ledger', lines.map((l) => [l.ticket, l.session, l.location, l.caller, l.pr, l.login, l.tokens]), [['K-1', 'session_k1', 'cloud', 'worker', 42, 'work', { input: 150, output: 20, cache_read: 300, cache_write: 40 }]]);
+  tq('DS-1446 the line names its cloud login\'s account, and each model\'s tokens by kind', lines.map((l) => [l.account, l.model_tokens]), [['work@example.com', { 'claude-opus-x': { input: 150, output: 20, cache_read: 300, cache_write: 40 } }]]);
   tq('DS-1445 AC3 the line rolls up under its PR', rollup(readLines(lines), { pr: 42 }).map((r) => [r.ticket, r.sessions, r.unknown]), [['K-1', 1, 0]]);
   tq('DS-1445 AC3 every one of its branch\'s refs is deleted', usageRefs().filter((r) => r.includes('/feat/K-1-x/')), []);
   tq('DS-1445 the pass says what it collected', said.some((l) => l.includes('K-1') && l.includes('510 tokens') && l.includes('2 usage ref(s) deleted')), true);

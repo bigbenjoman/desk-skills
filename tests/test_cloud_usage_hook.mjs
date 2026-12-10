@@ -79,6 +79,8 @@ t('the transcript and its subagents are read', transcriptFiles(tpath, 'sess-1').
 const total = totalUsage(transcriptFiles(tpath, 'sess-1'));
 t('AC1 the total adds the session\'s requests and its subagents\', each request once, no synthetic one', total.tokens, { input: 61, output: 15, cache_read: 103, cache_write: 24 });
 t('each model\'s tokens, and the model with the most', [total.models, total.model], [{ 'claude-opus-x': 147, 'claude-haiku-y': 56 }, 'claude-opus-x']);
+t('each model\'s tokens by kind add up to its total', Object.fromEntries(Object.entries(total.model_tokens).map(([m, x]) => [m, x.input + x.output + x.cache_read + x.cache_write])), total.models);
+t('and to the session\'s tokens', ['input', 'output', 'cache_read', 'cache_write'].map((k) => Object.values(total.model_tokens).reduce((s, x) => s + x[k], 0)), ['input', 'output', 'cache_read', 'cache_write'].map((k) => total.tokens[k]));
 t('its requests, subagents, start and end', [total.requests, total.subagents, total.started_at, total.ended_at], [3, 1, '2026-12-09T09:59:00.000Z', '2026-12-09T10:30:00.000Z']);
 
 // ---- the hook against an origin ----

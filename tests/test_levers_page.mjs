@@ -1,5 +1,6 @@
 // suite: levers pages (the offline Levers pages rendered from view.json, DS-1069)
 // layer: L1
+// covers: desk/bin/levers-page.mjs desk/bin/levers-view.mjs desk/bin/levers-slices.mjs desk/bin/quota-per-ticket.mjs
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -678,6 +679,46 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   const renders = readdirSync(bin, { recursive: true }).filter((f) => /\.mjs$/.test(f))
     .filter((f) => /\b(?:renderPages|trendsSlice|writeSlices)\(/.test(readFileSync(join(bin, f), 'utf8'))).sort();
   t('DS-1447 AC5 only the local Levers writers render the pages that carry the cards', j(renders), j(['levers-page.mjs', 'levers-refresh.mjs', 'levers-slices.mjs', 'levers-view.mjs']));
+}
+
+{
+  // The usage-limit cards on the local Trends page, and their absence from any render meant for sharing.
+  const Q = await import('../desk/bin/quota-per-ticket.mjs');
+  const HR = 3_600_000, M = 'claude-opus-test', A = 'a@example.com', T0 = NOW2 - 30 * HR;
+  const r = (u) => ({ seven_day: { utilization: u / 100, resetsAt: Math.floor((NOW2 + 72 * HR) / 1000) } });
+  const out = (units) => ({ [M]: { input: 0, output: units * 20_000, cache_read: 0, cache_write: 0 } });
+  const readings = [[10, 12], [12, 15], [15, 19], [19, 24]].map(([a, b], i) => ({ repo: DS, ticket: `R-${i}`, account: A, started_at: iso2(T0 + i * HR), ended_at: iso2(T0 + (i + 1) * HR), windows: { start: r(a), end: r(b) }, tokens: null }));
+  const requests = [2, 3, 4, 5].map((u, i) => ({ at: T0 + i * HR + HR / 2, account: A, mode: 'headless', model: M, tokens: out(u)[M] }));
+  const quota = Q.quotaFigures({
+    lines: [...readings, { repo: DS, ticket: 'DS-1', account: A, models: out(4), tokens: out(4)[M], escalated: true }],
+    requests, weights: { logins: { bench: { fitted_at: '2026-12-01', models: { [M]: { input: null, output: 50, cache_read: 1, cache_write: 10 } } } } },
+    shipped: [{ slug: DS, repo: 'desk-skills', key: 'DS-1', merged_at: iso2(NOW2 - 2 * HR), band: 'M', cloud: false }, { slug: DS, repo: 'desk-skills', key: 'DS-2', merged_at: iso2(NOW2 - HR), band: 'S', cloud: true }], now: NOW2,
+  });
+  const withQuota = { ...six, panels: { ...six.panels, quota: { state: 'ok', ...quota, note: null } } };
+  const local = P.renderPages(withQuota)['trends.html'];
+  const card = (id) => sec(local, id);
+  t('DS-1446 AC1 a shipped ticket\'s weekly points with their interval', card('t-qticket').includes('DS-1 (desk-skills)</th><td class="n">M</td><td class="n">4.0 <span class="note">('), true);
+  t('DS-1446 AC1 an uncalibrated 5-hour window draws no data, never 0', card('t-qticket').includes('<span class="muted">No data</span><span class="note"> · not enough data</span>'), true);
+  t('DS-1446 AC7 a cloud ticket without captured usage reads incomplete', card('t-qticket').includes('DS-2 (desk-skills)</th><td colspan="4"><span class="muted">No data</span><span class="note"> · incomplete'), true);
+  t('DS-1446 AC3 the calibration states spans, readings, interval and the lower-bound flag', card('t-qcal').includes(`${A}, Headless, Weekly</th><td class="n">4</td><td class="n">5</td><td class="n">1 <span class="note">(`), true);
+  t('DS-1446 AC3 interactive with no spans: not enough data', card('t-qcal').includes(`${A}, Interactive, Weekly</th><td colspan="4"><span class="muted">No data</span><span class="note"> · not enough data</span>`), true);
+  t('DS-1446 AC6 the trend shows raw and standardised side by side', card('t-qtrend').includes('<th scope="col" class="n">Raw</th><th scope="col" class="n">Standardised</th>'), true);
+  t('DS-1446 AC4 each day\'s rise, its local use and the outside or cloud share', [...card('t-qout').matchAll(/<td class="n">(\d+)%<\/td>/g)].map((m) => m[1]).join(' '), '0');
+  t('DS-1446 no spend figure on any of the cards', ['t-qtrend', 't-qticket', 't-qcal', 't-qout'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false false');
+  const empty = P.renderPages({ ...six, panels: { ...six.panels, quota: { state: 'empty', ...Q.quotaFigures({ lines: [], requests: [], weights: {}, shipped: [], now: NOW2 }), note: Q.NO_WEIGHTS } } })['trends.html'];
+  t('DS-1446 with nothing recorded each card says why', [sec(empty, 't-qtrend').includes('No data'), sec(empty, 't-qcal').includes('No data'), empty.includes(Q.NO_WEIGHTS)].join(' '), 'true true true');
+  // AC8: the cards reach a page only through the Levers view's quota panel, which only the local Levers
+  // writers render (DS-1447 AC5 above), and nothing but the Levers view reads the module or its files: so
+  // a render meant for sharing beyond this computer, and desk-ui's usage view among them, carries none of them.
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  // desk-ui's sources, once its branch has merged here.
+  const uiSrc = join(root, 'desk', 'ui', 'src');
+  const files = [...readdirSync(join(root, 'desk', 'bin'), { recursive: true }).map((f) => join('desk', 'bin', f)), ...(existsSync(uiSrc) ? readdirSync(uiSrc, { recursive: true }).map((f) => join('desk', 'ui', 'src', f)) : [])]
+    .filter((f) => /\.(m?js|jsx)$/.test(f));
+  const readers = files.filter((f) => /quota-per-ticket\.mjs|quota-requests\.json/.test(readFileSync(join(root, f), 'utf8'))).sort();
+  t('DS-1446 AC8 only the local Levers view and page read the quota figures', j(readers), j(['desk/bin/levers-page.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/quota-per-ticket.mjs']));
+  const ui = files.filter((f) => /desk-ui|desk-q-model|ui\/src/.test(f));
+  t('DS-1446 AC8 desk-ui\'s usage view reads none of them', ui.some((f) => f.endsWith('desk-q-model.mjs')) && ui.every((f) => !/quota-per-ticket|quota-requests|quota-weights|panels\.quota|\bquota\.tickets\b/.test(readFileSync(join(root, f), 'utf8'))), true);
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
