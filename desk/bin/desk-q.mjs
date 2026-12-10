@@ -99,6 +99,7 @@ import {
 } from './behaviours.mjs';
 import {
   askedKeys,
+  freshFiles,
   holdReads,
   newBuild,
   oneBuild,
@@ -106,6 +107,7 @@ import {
   readsLanded,
   readsOut,
   releaseReads,
+  settleRead,
   staleReads,
   unheld,
 } from './build-memo.mjs';
@@ -221,6 +223,7 @@ import {
   shownState,
   staleReleaseLines,
   stateStamp,
+  stateStampAsync,
   stillNumbered,
   supervisorState,
   supplierPageParts,
@@ -248,6 +251,7 @@ import {
 import {
   ENTER_SCREEN,
   LEAVE_SCREEN,
+  READING,
   leaveScreen,
   saveFrame,
   saveReads,
@@ -344,8 +348,19 @@ export const REFRESH_MS = 2000;
 export const REREAD_MS = 30 * 1000;
 // Held reads landing within this long of each other bring one reread and draw.
 const LANDED_MS = 50;
+// How often an open screen keeps the frame it opened on for the next start, besides as it closes.
+const FRAME_SAVE_MS = 60 * 1000;
+// The most screens an open desk-q keeps for a move back to them, and the views of a place built
+// before they are asked for.
+const SCREENS_KEPT = 64;
+const WARM_VIEWS = new Set(['queue', 'timeline', 'days', 'epics']);
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
+// The keys that move between views, places and rows (with no shift, which reorders).
+const MOVE_NAMES = new Set(['tab', 'left', 'right', 'up', 'down', 'return', 'enter', 'escape']);
+// Off Usage, the keys that change only what a view shows: the Timeline, help, parked dates, the scale,
+// details, every repo, and a ticket's folds.
+const SHOW_KEYS = new Set(['w', '?', 'c', 'z', 'd', 'a', 'y', 'f']);
 const RESOLVE_KEY = 'n resolve';
 // The most of an admit's progress lines the message shows at once.
 const ADMIT_LINES = 6;
@@ -548,12 +563,27 @@ export function interactive({
   // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
   // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
   if (holdsReads) holdReads({ landed: () => landedSoon() });
+  // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a
+  // usage reading, the Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its
+  // index only on a write this process makes, and a reread made while the process ran read the file from
+  // before its write. So the callback of every such process is wrapped, here and nowhere else, to read
+  // everything again as the process ends (`ended`, rereadAll), before it says what the process did and
+  // draws: that draw, and every key after it, builds from the disk as the process left it. desk-env's
+  // logins and subscription commands, its machine and repo settings (deskEnvWith), the Levers refresh
+  // and the usage probe go through it. needs-you's list writes nothing, and its record rereads for
+  // itself (recordAnswer).
+  const ended = (cb) => (...a) => { rereadAll(); return cb(...a); };
+  const endsReread = (run) => (args, cb) => run(args, ended(cb));
+  loginsWith = endsReread(loginsWith);
+  subscriptionWith = endsReread(subscriptionWith);
+  const deskEnvWith = endsReread(deskEnvRun);
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
   let newer = null;
   // Started on a repo (`desk-q <repo>`, scopeWord), the screen loads only that repo, as run() does,
   // while it shows that repo's own queue, timeline, days, epics or tickets. Anywhere else, and a workers
-  // change, read every repo, so the first move there loads every repo, and so does every reread after.
+  // change, read every repo, so the first move there loads every repo (with reads held, on the turn after
+  // that move's frame: widen), and so does every reread after.
   // Once loaded, the scope is the repo's slug, which names its standing batch (always listed) whichever
   // named batches come and go. A scoped reread that still fails reads every repo, which says what is gone.
   let scope = word;
@@ -565,15 +595,33 @@ export function interactive({
   // did. The stamp is taken first, so a write made during the reread brings the next. `avail`, Home's
   // free memory, is sampled with each reread: on macOS a sample runs vm_stat, which an idle tick must not.
   let lastRead = null, avail;
+  // `screens`: the screen last built for each place and view (draw), as { screen, crumbs, built };
+  // `built` counts the rereads, ticks and changes, so a kept screen built before the last is built again.
+  // `reread` from a reload until the next key, so a draw after a change that reread already refreshes nothing.
+  // `widening` from a scoped screen's first draw outside its repo's own views, with reads held, until
+  // every repo is read (draw, widen).
+  const screens = new Map();
+  let built = 0, reread = false, widening = false;
   const reload = (stamp = stateStamp()) => {
+    built += 1;
+    reread = true;
     lastRead = null;
     const out = load();
     avail = availableGiB();
     lastRead = { stamp, at: clock() };
+    if (scope == null) widening = false;
     return out;
   };
   let repos = reload();
   if (scope != null) scope = repos[0].slug;
+  // With reads held, every held answer marked stale and every held file and the queues read again, now:
+  // after a write this process did not make (`ended`). A reread that fails leaves `lastRead` null, so
+  // the next tick rereads and says why.
+  function rereadAll() {
+    if (!holdsReads || done) return;
+    staleReads();
+    try { repos = newBuild(reload); } catch { /* the next tick's reread says why */ }
+  }
   // Checked once as it starts: each outside program a key runs that cannot run here, shown in red on Home.
   const broken = opener === systemOpener ? keysCheck() : null;
   // In VS Code, the Levers pages' http origin once serveLevers listens, for the link and v (null till then:
@@ -586,8 +634,12 @@ export function interactive({
     draw();
   }, () => {});
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
+  // Every repo read now, where the screen holds only its own (scope). With reads held, a draw outside
+  // the repo's own views reads them on the turn after its frame instead (draw, `widening` until they are
+  // read); until then only a change that needs every repo (`always`: a workers change, a command for
+  // another repo) reads them here.
   function widen(always = false) {
-    if (scope == null || (!always && inScope())) return;
+    if (widening ? !always : (scope == null || (!always && inScope()))) return;
     scope = null;
     repos = reload();
   }
@@ -610,7 +662,8 @@ export function interactive({
   // `landTimer`: a reread and draw due once held reads land (landedSoon). `home0`, `tab0`: the place and
   // view the screen opened on; `startFrame` the last frame drawn of them; `readsKept` once the reads of
   // a first draw with none out are kept.
-  let landTimer = null, home0 = null, tab0 = null, startFrame = null, readsKept = false;
+  // `frameSavedAt`: when `startFrame` was last kept.
+  let landTimer = null, home0 = null, tab0 = null, startFrame = null, readsKept = false, frameSavedAt = 0;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back; `refused`
@@ -693,7 +746,7 @@ export function interactive({
     if (view.slug && !r) return { head: ['That repo is no longer set up here.'], rows: [], foot: [], keys: cmdKeys };
     keepTab();
     if (tab === 'usage' && hasTabs()) {
-      if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkLogins();
+      if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkSoon();
       const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
@@ -767,20 +820,99 @@ export function interactive({
     return { badge: badge([r]), ...s, keys };
   }
 
-  // Rebuilds the screen from disk, then writes it.
-  // One build, joined by the refresh's reread where it made one (build-memo.mjs).
-  function draw() {
+  // Builds the screen from the files and reads held since the last refresh, then writes it.
+  // One build, joined by the refresh's reread where it made one (build-memo.mjs). A build reads no file
+  // a refresh read: each refresh (reload) reads the batches' per-ticket files once and holds them for
+  // every build until the next. `fresh`, after anything that may have changed a file and with no
+  // refresh since the key, also refreshes on the next turn (refreshSoon), off the key's path, and draws
+  // again. `moved`, with reads held, a move to a place and view already built, draws the screen last
+  // built there without building, then builds it again once the input is handled where anything was
+  // reread since (`built`).
+  function draw(fresh = true, moved = false) {
+    if (fresh) { built += 1; if (holdsReads && !reread) refreshSoon(); }
+    const key = moved && holdsReads ? screenKey() : null;
+    const hit = key != null ? screens.get(key) : null;
+    if (hit) {
+      ({ screen, crumbs } = hit);
+      show();
+      if (hit.built !== built) setImmediate(() => { if (!done && screenKey() === key) draw(false); });
+      return;
+    }
+    // A screen started on one repo holds only that repo, and this place is outside it (home, Costs,
+    // Usage, What's new): nothing held can draw it. With reads held it builds nothing on the key's path:
+    // it draws the place's breadcrumb and tabs and that it is reading, as a start with no saved frame
+    // does, and every repo is read, and the place built, on the next turn (refreshSoon). The selection
+    // the key set is kept for that build. The ? screen needs no repo, so it draws as ever.
+    if (holdsReads && !help && (widening || scope != null) && !inScope()) {
+      if (!widening) { widening = true; scope = null; refreshSoon(); }
+      const was = { sel, selId, scroll };
+      screen = readingScreen();
+      crumbs = crumbParts();
+      show();
+      ({ sel, selId, scroll } = was);
+      return;
+    }
     oneBuild(() => {
       if (done) return;
       try { widen(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
       screen = withRelease(screen);
       crumbs = crumbParts();
-      const t = titleSeq(view.slug ? repoOf(view.slug)?.name ?? view.slug : null);
-      if (t !== title) output.write(title = t);
-      frame();
+      keep(screenKey(), screen, crumbs);
+      show();
+    });
+    warm();
+  }
+  // A refresh on the next turn: every held file read again by the reread (reload), and the screen
+  // drawn from it. One at a time.
+  let refreshing = false;
+  function refreshSoon() {
+    if (refreshing) return;
+    refreshing = true;
+    setImmediate(() => {
+      refreshing = false;
+      if (done) return;
+      oneBuild(() => {
+        freshFiles();
+        try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        draw(false);
+      });
     });
   }
+  // What `widening` draws of a place: that it is reading (desk-q-start.mjs READING), and the keys that
+  // need no row.
+  const readingScreen = () => ({ badge: '', head: [dim(READING)], rows: [], foot: [],
+    keys: `${hasTabs() ? `${VIEW_KEYS} · ` : ''}: command · ? help · ${view.kind === 'overview' ? '' : 'esc back · '}q quit` });
+  const keep = (k, s, c) => { if (k == null || !holdsReads) return; if (screens.size >= SCREENS_KEPT) screens.clear(); screens.set(k, { screen: s, crumbs: c, built }); };
+  // With reads held, the place's other views of WARM_VIEWS, each built once while the screen waits on
+  // nothing, one a turn so a key pressed meanwhile is read between them, and kept, so a change of view
+  // draws at once.
+  let warming = false;
+  function warm() {
+    if (!holdsReads || warming || widening || done || !hasTabs() || screenKey() == null) return;
+    const id = VIEWS.map(([v]) => v).find((v) => WARM_VIEWS.has(v) && v !== tab && tabOk(v) && !screens.has(screenKey(v)));
+    if (!id) return;
+    warming = true;
+    setImmediate(() => {
+      warming = false;
+      if (done || widening || !hasTabs() || screenKey() == null || !tabOk(id) || screens.has(screenKey(id))) return;
+      const was = tab;
+      tab = id;
+      try { oneBuild(() => keep(screenKey(), withRelease(build()), crumbParts())); } catch { /* built when it is shown */ } finally { tab = was; }
+      warm();
+    });
+  }
+  function show() {
+    const t = titleSeq(view.slug ? repoOf(view.slug)?.name ?? view.slug : null);
+    if (t !== title) output.write(title = t);
+    frame();
+  }
+  // What a screen's build reads besides the files, as a key to the screens kept in `screens`; null
+  // where a build does more than draw (Usage asks for its account check, What's new records it was
+  // opened) or something is open over the screen. A ticket's keys name its selected blocker's PR.
+  const screenKey = (t = tab) => (help || cmd != null || ask || picking || adding || drop || menu || resolving || (hasTabs() && ['usage', 'whatsnew'].includes(t)) ? null
+    : JSON.stringify([view, t, checkin, zoom, details, [...unfold], width(), view.kind === 'ticket' ? selId : null]));
+  const redraw = () => draw(false);
 
   // While desk is installed at another release than this desk-q's, or has waited on macOS behind main past
   // MACOS_WAIT_NOTICE_MS, every screen says so under its summary lines: before the head's first blank
@@ -871,6 +1003,11 @@ export function interactive({
     // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
     if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
+    // Kept while the screen is open too, so a start after one that was killed still opens on it.
+    if (startFrame && (readsKept || !holdsReads) && Date.now() - frameSavedAt >= FRAME_SAVE_MS) {
+      frameSavedAt = Date.now();
+      saveFrame(frameKey, startFrame.cols, startFrame.rows, startFrame.text);
+    }
   }
 
   // Held reads have landed: the screen is read and drawn again, once for every landing in LANDED_MS.
@@ -881,7 +1018,7 @@ export function interactive({
       if (done) return;
       oneBuild(() => {
         try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-        draw();
+        draw(false);
       });
     }, LANDED_MS);
   }
@@ -929,6 +1066,12 @@ export function interactive({
 
   // ---- Usage's keys ----
   const usageTab = () => hasTabs() && tab === 'usage';
+  // The account check a Usage build found due, started on the turn after that build, never inside it: a
+  // build starts no process. `checking` from now, so no build or timer before then asks for another.
+  function checkSoon() {
+    checking = true;
+    setImmediate(() => { if (done) checking = false; else checkLogins(); });
+  }
   // A check that overlapped a save read the subscriptions file from before it, so its result is dropped
   // and a fresh check runs once the save is done: now, or when it ends (saveEnded).
   function checkLogins() {
@@ -1395,7 +1538,7 @@ export function interactive({
     const want = switchTo(r, x.repo);
     saveStarted();
     msg = 'Saving…';
-    deskEnvRun(switchArgs(r.name, want, slug), (res) => {
+    deskEnvWith(switchArgs(r.name, want, slug), (res) => {
       try { msg = switchResult(r.name, want, res, { slug }).said; } catch (e) { msg = `Not turned ${want}: ${describeCrash(e)}`; }
       saveEnded();
       if (!done) draw();
@@ -1693,7 +1836,7 @@ export function interactive({
       else if (o) go(o);
       else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + 2 * R_ROLE) openDrop(screen.rows[i], col < DROP_IN + R_ROLE ? 'coding' : 'reviews');
     }
-    draw();
+    draw(false, true);
   }
 
   // Mouse reports are taken out of the input before readline reads it for keys, which would
@@ -1748,7 +1891,7 @@ export function interactive({
     if (holdsReads) releaseReads();
     input.removeListener('data', onData);
     keys.removeListener('keypress', onKey);
-    output.removeListener?.('resize', draw);
+    output.removeListener?.('resize', redraw);
     if (input.isTTY) input.setRawMode(false);
     input.pause?.();
     output.write(LEAVE_SCREEN);
@@ -1763,12 +1906,12 @@ export function interactive({
     if (leversBusy) { msg = 'Still updating Levers…'; return; }
     leversBusy = true;
     msg = 'Updating Levers…';
-    leversWith(() => {
+    leversWith(ended(() => {
       leversBusy = false;
       if (done) return;
       msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt, leversAt);
       draw();
-    });
+    }));
   }
 
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
@@ -1785,7 +1928,7 @@ export function interactive({
       // A command for another repo, or for every repo, reads every repo.
       const w = scopeWord(words);
       const here = () => { try { return resolveRepo(repos, w) != null; } catch { return false; } };
-      if (scope != null && (w == null || !here())) widen(true);
+      if ((scope != null || widening) && (w == null || !here())) widen(true);
       const v = target(repos, words);
       if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) act(v);
       else if (v.kind === 'levers') openLevers();
@@ -1802,6 +1945,7 @@ export function interactive({
 
   function onKey(str, key = {}) {
     if (done) return;
+    reread = false;
     if (key.ctrl && key.name === 'c') return finish(130);
     const rows = screen?.rows ?? [];
     if (cmd != null) {
@@ -1817,7 +1961,7 @@ export function interactive({
       else if (str === 'q') return finish(0);
       else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
       else return;
-      return draw();
+      return draw(false, true);
     }
     if (picking && usageTab()) return pickKey(str, key);
     if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
@@ -1837,6 +1981,9 @@ export function interactive({
     const batchSlug = view.kind === 'repo' ? rows[sel]?.open?.slug ?? view.slug : view.slug;
     const moveVerb = key.shift && key.name === 'up' ? 'up' : key.shift && key.name === 'down' ? 'down' : str === 't' ? 'top' : str === 'b' ? 'bottom' : null;
     const viewNo = VIEWS.findIndex((_, i) => str === String(i + 1));
+    // A move between views, places and rows, or a key that only changes what the view shows, changes
+    // no file, so its screen builds from the held files, or is the one last built there.
+    const moves = !moveVerb && (MOVE_NAMES.has(key.name) || viewNo >= 0 || (!usageTab() && SHOW_KEYS.has(str)));
     if (hasTabs() && key.name === 'tab') {
       const ok = VIEWS.filter(([id]) => tabOk(id));
       const i = ok.findIndex(([id]) => id === tab);
@@ -1865,8 +2012,9 @@ export function interactive({
       else if (key.name === 'down' && step(rows, sel, 1) == null) scroll = (scroll ?? 0) + 1;
       else { sel = step(rows, sel, key.name === 'up' ? -1 : 1) ?? sel; selId = rows[sel]?.id ?? null; }
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
-      // sign-in command to copy, so a new selection there is a new screen.
-      return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
+      // sign-in command to copy, so a new selection there is a new screen: on a ticket one kept by its
+      // selected blocker (screenKey), so a blocker seen before draws at once.
+      return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw(false, view.kind === 'ticket') : frame();
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
@@ -1945,7 +2093,7 @@ export function interactive({
       if (!pr) msg = `${view.key} has no PR in CI to open.`;
       else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = couldNotOpen(pr.url, e); } }
     } else return;
-    draw();
+    draw(!moves, moves);
   }
 
   goPlace(start);
@@ -1957,25 +2105,33 @@ export function interactive({
   keys.on('keypress', onKey);
   input.on('data', onData);
   input.resume?.();
-  output.on?.('resize', draw);
+  output.on?.('resize', redraw);
   if (!entered) output.write(ENTER_SCREEN);
   // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, or
   // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread marks
-  // the held reads stale, so each is read again in the background as the build asks it.
-  timer = setInterval(() => oneBuild(() => {
+  // the held reads stale, so each is read again in the background as the build asks it. The stamp is
+  // taken without blocking, one at a time, so keys pressed while it is read are drawn at once.
+  let stamping = false;
+  const tick = (stamp) => oneBuild(() => {
+    built += 1;
     try {
-      const stamp = stateStamp();
+      if (stamp instanceof Error) throw stamp;
       if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
     } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-    draw();
-  }), refreshMs);
+    draw(false);
+  });
+  timer = setInterval(() => {
+    if (stamping) return;
+    stamping = true;
+    stateStampAsync().catch((e) => e).then((stamp) => { stamping = false; if (!done) tick(stamp); });
+  }, refreshMs);
   // Only while this screen is open: the usage probe, for each login no worker keeps fresh (probesDue),
   // and the cost cache's reading, workers or not.
   probeTimer = setInterval(() => {
     const now = clock();
     // One at a time: the probe's start lock refuses a second caller in the same moment.
     const due = probesDue(repos, { now });
-    (async () => { for (const p of due) await probeWith({ now, ...p, done: () => { if (!done) draw(); } }).catch(() => {}); })();
+    (async () => { for (const p of due) await probeWith({ now, ...p, done: ended(() => { if (!done) draw(); }) }).catch(() => {}); })();
     costCheck(costWith, now);
     goUsageCheck();
   }, probeMs);
@@ -1989,6 +2145,8 @@ export function interactive({
 // with its last frame already drawn; with none drawn, the wait ends FIRST_FRAME_MS after the process
 // started, leaving the first build time to draw within 300 ms of the start.
 const FIRST_READS_MS = 1500, FIRST_FRAME_MS = 200;
+// How long after an open screen's first draw it looks for a stopped repo to push.
+const STALLS_AFTER_MS = 3000;
 
 // `desk-q --profile <view>`: the view built as from a shell, under the CPU profiler, and its slowest
 // functions in place of the view. `home` names home; any other words are the view's as typed.
@@ -2001,8 +2159,9 @@ async function profileCommand(argv) {
 }
 
 // desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
-// this view last showed, hands the screen over from the launcher (desk-q-start.mjs enterEarly).
-export async function main(argv = process.argv.slice(2), { early = null } = {}) {
+// this view last showed (`saved`) or that it is reading, hands the screen over from the launcher
+// (desk-q-start.mjs enterEarly).
+export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
   // Run under node, a terminal that names its tabs by process would say "node".
   process.title = 'desk-q';
   const cmd = argv[0];
@@ -2061,26 +2220,35 @@ export async function main(argv = process.argv.slice(2), { early = null } = {}) 
   try {
     if (argv.includes('--profile')) { console.log(await profileCommand(argv)); return; }
     // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
-    // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
-    if (!argv.includes('--help')) {
+    // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first,
+    // so an open screen pushes it once its first screen is drawn. There its reads are held, so it waits
+    // for its own to land, and pushes nothing while one is unanswered: a supervisor not yet asked would
+    // read as not loaded, and drop a stall already pushed from the record.
+    const stalls = async () => {
+      if (argv.includes('--help')) return;
       try {
-        pushStalls(findStalls(), (fresh) => {
+        const { value: found, complete } = await settleRead(() => findStalls());
+        if (!complete) return;
+        pushStalls(found, (fresh) => {
           const n = notify('desk: work has stopped', fresh.map((f) => f.need).join(' · '));
           return n.via && !n.error ? fresh.map((f) => f.key) : [];
         });
       } catch { /* the stall shows on needs-you all the same */ }
-    }
+    };
     // A terminal on both ends gets the screen; anything piped, --plain and a change typed in the
     // shell get the plain output.
     const word = scopeWord(argv);
-    if (process.stdin.isTTY && process.stdout.isTTY && !['--plain', '--help', '--json'].some((f) => argv.includes(f))) {
+    const screenWanted = process.stdin.isTTY && process.stdout.isTTY && !['--plain', '--help', '--json'].some((f) => argv.includes(f));
+    if (!screenWanted) await stalls();
+    if (screenWanted) {
       checkFlags(argv);
       // The screen holds its slow reads (build-memo.mjs): the commands its view asked last time start
-      // now, and its first build waits a moment for them, so it opens on them rather than half read.
+      // now, and with its last frame drawn its first build waits a moment for them, so it opens on them
+      // rather than half read.
       const key = viewKey(argv);
       holdReads();
       prefetch(savedReads(key));
-      const waitMs = entered ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
+      const waitMs = entered && saved ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
       await Promise.race([readsLanded(), new Promise((res) => { setTimeout(res, waitMs).unref(); })]);
       // From here the screen reads its own keys and signals.
       handOver();
@@ -2094,8 +2262,10 @@ export async function main(argv = process.argv.slice(2), { early = null } = {}) 
     if (ui) {
       process.on('SIGTERM', () => ui.finish(143));
       process.on('SIGHUP', () => ui.finish(129));
+      setTimeout(stalls, STALLS_AFTER_MS).unref();
     } else {
       leave();
+      if (screenWanted) await stalls();
       // Plain text says the same first, while this desk-q's release is not the installed one.
       const notes = !['--json', '--help'].some((f) => argv.includes(f));
       const newer = notes ? newerRelease(startedRelease()) : null;
