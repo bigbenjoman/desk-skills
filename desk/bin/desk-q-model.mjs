@@ -6445,9 +6445,9 @@ const saidBy = (res) => [String(res.out ?? '').trim(), String(res.err ?? '').tri
 // supervisor where it is not (and rewrites a loaded agent whose PATH names a release folder), then this
 // computer's GitHub mirror. A failure is a Usage with the error and the command to retry.
 export function supervisorInstall(r, run = nodeSync) {
-  const { cwd, env } = checkoutOf(r, 'install its supervisor');
+  const at = checkoutOf(r, 'install its supervisor');
   const again = `desk-q ${r.repo} supervisor install`;
-  const res = run(RUN_BY_MJS, ['ensure'], { cwd, env: { ...env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } });
+  const res = run(RUN_BY_MJS, ['ensure'], { cwd: at.cwd, env: queueEnv(r, at) });
   let o = null;
   try { o = JSON.parse(String(res.out ?? '').trim().split('\n').at(-1)); } catch { /* said below */ }
   if (!o) throw new Usage(`${r.name}: the supervisor install said nothing readable${saidBy({ err: res.err }) ? `: ${saidBy({ err: res.err })}` : ''}. Retry: ${again}`);

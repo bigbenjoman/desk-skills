@@ -256,7 +256,7 @@ seed();
 {
   const s = screen(ticket('A-2'));
   await s.type('i');
-  t('i admits only from a repo\'s Queue', s.admits, []);
+  t('i admits only from a repo\'s Queue', s.text().includes('admit: _'), false);
   s.ui.finish(0);
 }
 // One ticket action at a time: i while a queue.mjs command still runs opens no admit line over it.
