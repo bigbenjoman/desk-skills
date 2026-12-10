@@ -32,7 +32,7 @@ const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { 
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
 const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `5 ${valued.map(() => 'off').join(' ')}`);
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `6 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -76,6 +76,19 @@ t('a Stage 4b entry is a review round', f.reviewRounds, 1);
 t('a reading with no window is unreadable, not zero', `${f.readings.length} ${f.badReadings}`, '1 1');
 t('commandKey: gh with its subcommand', commandKey('Bash', { command: 'gh api repos/x' }), 'gh api');
 t('commandKey: an absolute path is its program', commandKey('Bash', { command: '/usr/bin/curl -s x' }), 'curl');
+{
+  // The codex lever's mechanism compares dead seats across arms, so the off arm's codex-exec.mjs review
+  // calls count as Codex seat calls as the on arm's desk-codex finder and refuter calls do.
+  const done = (id, exit) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: exit !== 0, content: exit ? `Exit code ${exit}\ntimed out` : 'NO FINDINGS' }] } });
+  const seats = logFacts([
+    use('o1', 'Bash', { command: 'node /home/u/.claude/desk/bin/codex-exec.mjs review \'Read the brief\'' }), done('o1', 124),
+    use('o2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs review \'Refute this\'' }), done('o2', 0),
+    use('n1', 'Bash', { command: 'desk-codex finder --base origin/main \'Read the brief\'' }), done('n1', 77),
+    use('p1', 'Bash', { command: 'desk-codex probe' }), done('p1', 0),
+    use('p2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs version' }), done('p2', 124),
+  ].join('\n'));
+  t('DS-1451 AC1 both arms\' Codex seat calls are counted, and their dead ones, never a probe', `${seats.codexCalls} ${seats.codexDead}`, '3 2');
+}
 
 // ---- AC1, AC2, AC4, AC7, AC8, AC9: the report on a fixture batch ---------------------------
 const NOW = Date.now();

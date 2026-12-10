@@ -59,10 +59,10 @@ putActa();
 const LV = join(I.env.HOME, '.desk-autopilot', 'levers');
 const WHERE = 'studia-web lever-evals.jsonl line 214';
 const FAILED654 = { at: minsAgo(1), error: { file: '/x/acme__studia-web/lever-evals.jsonl', line: 214, message: 'Unexpected token' }, where: WHERE };
-function levers654({ line = null, age = 5, page = true, pageAge = null, failed = null } = {}) {
+function levers654({ line = null, age = 5, page = true, pageAge = null, failed = null, panels = undefined } = {}) {
   rmSync(LV, { recursive: true, force: true });
   mkdirSync(LV, { recursive: true });
-  if (line) writeFileSync(join(LV, 'view.json'), JSON.stringify({ v: 1, generated_at: minsAgo(age), repos: [], line }));
+  if (line) writeFileSync(join(LV, 'view.json'), JSON.stringify({ v: 1, generated_at: minsAgo(age), repos: [], line, ...(panels ? { panels } : {}) }));
   if (page) writeFileSync(join(LV, 'index.html'), '<!doctype html>');
   if (page && pageAge != null) utimesSync(join(LV, 'index.html'), new Date(minsAgo(pageAge)), new Date(minsAgo(pageAge)));
   writeFileSync(join(LV, 'build.json'), JSON.stringify({ v: 1, attempted_at: minsAgo(failed ? 1 : age), ...(failed ? { failed } : {}) }));
@@ -90,6 +90,13 @@ t('DS-654 AC6 too early', L654.text, '○ Levers too early to say │ testing 2 
 L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4.1% cheaper per ticket\x1b[39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
+// DS-1445 AC8: the week's share of cloud sessions whose usage was never collected, once there were any.
+L654 = await leversLine654({ line: WORKING654, panels: { data_quality: { cloud_capture: { sessions: 4, missing: 1, missing_share: 0.25 } } } });
+t('DS-1445 AC8 the Levers line shows the share of the week\'s cloud sessions missing their usage', L654.text,
+  '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · cloud usage missing 25% of 4 this week │ Open Levers ↗');
+L654 = await leversLine654({ line: WORKING654, panels: { data_quality: { cloud_capture: { sessions: 0, missing: 0, missing_share: null } } } });
+t('DS-1445 AC8 with no cloud session this week it says nothing of them', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
+L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
 // DS-1422 AC1: Open Levers is an OSC 8 hyperlink, so a terminal that does not pass a click through
 // (VS Code's) opens it on ctrl+click or cmd+click. DS-1492 AC6: to the page's http URL, which VS Code

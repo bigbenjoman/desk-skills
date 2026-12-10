@@ -99,6 +99,7 @@ t('the line is a superset of the token log\'s, with a readable `at`', j([TOKEN_L
 t('its round, cost, time and tokens by model as the token log reads them', j([a.round, l1[1].round, a.usd, a.ms, a.preflight_usd, a.models]), j([1, 2, 1, 1000, 0, { [OPUS]: 4000 }]));
 t('AC2: the finder agents it ran, the model and effort that ran, and its login and account', j([a.finders, a.model, a.effort, a.login, a.account]), j([['lena-code-reviewer'], OPUS, 'high', 'work', 'worker@example.com']));
 t('AC2: its tokens by type, fresh input apart from the cache', j(a.tokens), j({ input: 100, output: 200, cache_read: 3000, cache_write: 700 }));
+t('DS-1446 each model\'s tokens by type, which the quota figures weigh', j(a.model_tokens), j({ [OPUS]: { input: 100, output: 200, cache_read: 3000, cache_write: 700 } }));
 t('AC2: the usage windows at its start and its end', j([a.windows.start.five_hour.utilization, a.windows.start.seven_day.utilization, a.windows.end.five_hour.utilization, a.windows.end.seven_day.utilization]), j([0.1, 0.4, 0.2, 0.42]));
 t('AC2: a session with no finders and no reading says so as null', j([l1[1].finders, l1[1].windows.start, l1[1].effort, l1[1].start_stage]), j([null, null, 'medium', '5']));
 // DS-1448: windowEvents also keeps an event of other windows alone (the overage window); it is no

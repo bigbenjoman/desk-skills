@@ -321,6 +321,10 @@ import {
   homePinnedLinesOn,
 } from './machine.mjs';
 import {
+  macosWait,
+  macosWaitText,
+} from './maintenance.mjs';
+import {
   latest as latestMerge,
   readLog as readMergeLog,
   shortSha,
@@ -332,6 +336,7 @@ import {
   followCheckText,
   itemKey,
   leaseTrialCount,
+  macosWaitCount,
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
@@ -1688,16 +1693,21 @@ export function shownRepos(repos, all) {
   return [...live, ...quiet];
 }
 
-// One repo's batches as one: named with the repo, its counts their sums, its last pass the latest,
-// its workers their total within the repo's cap. Each row keeps its batch as `b`, which acts on it.
-// A repo whose only batch is its standing one is that batch. A batch whose queue cannot be read is
-// left out of the sums and kept in `unreadable`; the row is unreadable only when every batch is.
+// One repo's batches as one: named with the repo, its counts their sums, its last pass the latest of
+// a batch with work left (of any batch when none has), so a finished batch's idle or stopped loop
+// never hides one still working, its workers their total within the repo's cap. Each row keeps its
+// batch as `b`, which acts on it. A repo whose only batch is its standing one is that batch. A batch
+// whose queue cannot be read is left out of the sums and kept in `unreadable`; the row is unreadable
+// only when every batch is.
 export function repoRow(bs) {
   if (bs.length === 1 && !bs[0].batch) return bs[0];
-  const ok = bs.filter((b) => !b.error);
-  const lead = (ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
+  const ok = bs.filter((b) => !b.error), working = ok.filter(unfinished);
+  const lead = (working.length ? working : ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
   const tag = (b, xs) => xs.map((x) => ({ ...x, b }));
-  return { ...lead, name: lead.repo, word: lead.repo, id: lead.slug, batch: null, batches: ok,
+  // Idle only with every batch finished, since the latest of them.
+  const sinces = ok.map((b) => b.stall?.idle?.since).filter((s) => s != null);
+  const stall = lead.stall?.idle ? { ...lead.stall, idle: { since: sinces.length ? Math.max(...sinces) : null } } : lead.stall;
+  return { ...lead, name: lead.repo, stall, word: lead.repo, id: lead.slug, batch: null, batches: ok,
     unreadable: ok.length ? bs.filter((b) => b.error) : [], error: ok.length ? null : lead.error,
     rows: ok.flatMap((b) => tag(b, b.rows)), prs: ok.flatMap((b) => tag(b, b.prs)), done: ok.reduce((a, b) => a + b.done, 0),
     triaging: [...new Set(ok.flatMap((b) => b.triaging ?? []))].sort(),
@@ -3042,6 +3052,9 @@ function leversLine(p, now, width = null, { personHeld: held = false, origin } =
         : pct >= 0 ? [`▼ Levers ${pct.toFixed(1)}% cheaper per ticket`, STATE_SGR.running] : [`▲ Levers ${(-pct).toFixed(1)}% dearer per ticket`, WARN];
       segs = [head, BAR, ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing), ...needs];
     }
+    // The week's cloud sessions whose usage was never collected (levers-view.mjs cloudCapture).
+    const cc = p.view.panels?.data_quality?.cloud_capture;
+    if (cc?.sessions) segs.push([' · ', GREY], ...fig('cloud usage missing ', `${Math.round(100 * cc.missing / cc.sessions)}%`), [` of ${cc.sessions} this week`, GREY]);
     segs.push(...link('Open Levers'));
   }
   // Only "Open Levers" and "Open the last good page" promise no build.
@@ -4201,6 +4214,14 @@ export function staleReleaseLines(installed, { width = null, plain = false } = {
   const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
+// The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
+// (maintenance.mjs macosWait): how long, the reason and the shard. -> note lines, none while it has not
+// or release.json cannot be read
+export function macosWaitLines({ width = null, now = Date.now(), wait } = {}) {
+  let w = wait;
+  if (w === undefined) { try { w = macosWait({ at: now }); } catch { w = null; } }
+  return w ? noteLines([warnNote(STALE_TAG, `${macosWaitText(w, now)}. `, 'needs-you has it')], STALE_TAG.length, width) : [];
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4399,17 +4420,16 @@ function handOverNote(r) {
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
-// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, which is the
-// machine's and counted once, in the row /desk-needs-you lists it under, live or put off as it lists
-// it. Each row is counted once per call of this, so the header, the table, the key line and the JSON
-// drawn from one call agree. -> (r) -> needsCount's figures
+// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question and the wait on
+// macOS, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
+// line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 function homeNeeds(repos, now) {
-  const trial = leaseTrialCount(repos, now);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {
-      const c = needsCount(r);
-      seen.set(r.slug, r.slug === trial?.slug ? { ...c, shown: c.shown + trial.shown, putOff: c.putOff + trial.putOff } : c);
+      seen.set(r.slug, machine.filter((m) => m.slug === r.slug).reduce((c, m) => ({ ...c, shown: c.shown + m.shown, putOff: c.putOff + m.putOff }), needsCount(r)));
     }
     return seen.get(r.slug);
   };

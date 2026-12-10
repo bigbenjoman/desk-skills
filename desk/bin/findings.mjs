@@ -2,7 +2,9 @@
 // for the levers evaluation to compare review quality between arms without reading any prose:
 //
 //   {"ticket", "round", "reviewer": "self"|"pr"|"audit", "head", "p0", "p1", "p2", "fixed",
-//    "carried", "refuter_vendor", "run", "at"}, and "from" on a line recordCarry wrote
+//    "carried", "refuter_vendor", "codex", "run", "at"}, and "from" on a line recordCarry wrote; "codex"
+//    is {"runs", "p0_p1", "unique", "confirmed"}, the codex seat's figures, on a line that printed them;
+//    and "shadow_confirmed" and "shadow_missed" on a round that ran review seats in shadow
 //
 // A round's counts come only from the `AUTOPILOT_FINDINGS: <json>` line the reviewer printed, which
 // desk-review's `verdict.mjs --findings` computes from the round's results file. A round the worker
@@ -24,6 +26,9 @@ import { latestReview } from './undraft.mjs';
 const REVIEWERS = ['self', 'pr', 'audit'];
 const COUNTS = ['p0', 'p1', 'p2', 'fixed'];
 const REFUTERS = ['claude', 'codex', 'mixed'];
+// The codex seat's figures on a line (verdict.mjs tally's codexSeat): whether it ran (0 or 1), its
+// confirmed P0 and P1 findings, its confirmed findings no other seat raised, and every confirmed finding.
+const CODEX_SEAT = ['runs', 'p0_p1', 'unique', 'confirmed'];
 // The verdict marker desk-review posts; its own fields are fixed by verdict.mjs render.
 const VERDICT = /<!-- desk-review:verdict v=1 sha=([0-9a-f]{40}) [^>]*?\bround=(\d+) -->/g;
 // A Stage 4b stated as a skip (desk-ticket's SELF-REVIEW block): no review round ran.
@@ -44,8 +49,20 @@ export function parseFindings(raw) {
   if (d.fixed > d.p0 + d.p1 + d.p2) return { ok: false, why: 'fixed is more than the round found' };
   if (typeof d.carried !== 'boolean') return { ok: false, why: 'carried must be true or false' };
   if (d.refuter_vendor != null && !REFUTERS.includes(d.refuter_vendor)) return { ok: false, why: `refuter_vendor must be one of ${REFUTERS.join(', ')}, or null` };
+  const shadow = 'shadow_confirmed' in d || 'shadow_missed' in d;
+  if (shadow && !(Number.isInteger(d.shadow_confirmed) && Number.isInteger(d.shadow_missed) && d.shadow_missed >= 0 && d.shadow_missed <= d.shadow_confirmed)) {
+    return { ok: false, why: 'shadow_confirmed and shadow_missed must be whole numbers, missed no more than confirmed' };
+  }
+  let codex = null;
+  if (d.codex != null) {
+    const c = d.codex;
+    if (typeof c !== 'object' || Array.isArray(c) || CODEX_SEAT.some((k) => !Number.isInteger(c[k]) || c[k] < 0)) return { ok: false, why: `codex must hold ${CODEX_SEAT.join(', ')} as whole numbers` };
+    if (c.runs > 1 || c.unique > c.confirmed || c.p0_p1 > c.confirmed) return { ok: false, why: 'codex counts more than the round ran or confirmed' };
+    codex = Object.fromEntries(CODEX_SEAT.map((k) => [k, c[k]]));
+  }
   const { round, reviewer, head, p0, p1, p2, fixed, carried } = d;
-  return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null } };
+  return { ok: true, line: { round, reviewer, head, p0, p1, p2, fixed, carried, refuter_vendor: d.refuter_vendor ?? null, ...(codex ? { codex } : {}),
+    ...(shadow ? { shadow_confirmed: d.shadow_confirmed, shadow_missed: d.shadow_missed } : {}) } };
 }
 
 // What a worker log's own words show of its review rounds, in order: `lines` it printed, `unreadable`
