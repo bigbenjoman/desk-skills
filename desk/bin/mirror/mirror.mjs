@@ -39,8 +39,8 @@
 // snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with
 // nothing running and no change waiting for a snapshot counts every
 // stored PR as fetched then. A snapshot that changes any stored PR, or the open set, bumps the repo's
-// sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining is not read again until
-// its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
+// sequence number, which wakes waiters. A rate-limit bucket that answered 0 remaining, or refused a read
+// whatever its headers say is left, is not read again until its reset plus a random 0 to 120 seconds. The daemon stays idle, reading nothing, while the machine
 // profile's `github-mirror` row is off, and exits after desk is updated so the service starts the new
 // code. Its gh calls carry the mirror role in the GitHub call log (gh-calls.mjs), and each answer's
 // rate-limit headers become the machine's budget figure for the token identity that answered it
@@ -182,7 +182,10 @@ function noteRate(ctx, a, resource) {
   const got = readingOf(a.head, { status: a.status, body: a.body, resource, source: 'mirror', now: ctx.clock() });
   const identity = ctx.as?.app ? ctx.as.identity : ctx.identity;
   if (got) store(ctx, () => { for (const l of recordBudget(identity, { answers: [got], root: ctx.root, now: ctx.clock() })) ctx.log(l); });
-  const rate = a.rate;
+  // A refused answer reads 0 left (readingOf) even where its headers name points left: GitHub refuses a
+  // query costing more than the bucket has (DS-1487 saw 32 left against a 44-point snapshot), and the
+  // bucket must wait for its reset rather than be asked again every cycle.
+  const rate = got?.refused === 'primary' ? got.reading : a.rate;
   if (!rate) return;
   ctx.buckets[bucketKey(ctx, rate.resource || resource)] = { limit: rate.limit, remaining: rate.remaining, reset: rate.reset, at: new Date(ctx.now).toISOString() };
   ctx.bucketsDirty = true;

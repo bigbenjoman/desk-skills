@@ -103,6 +103,9 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
     if (fails) {
       w.calls.push({ kind: 'snapshot', after, size, status: fails });
       if (fails === 'unanswered') return { status: 1, stdout: '', stderr: 'error connecting to api.github.com' };
+      // GitHub's refusal of a query costing more than the bucket has left: HTTP 200, a RATE_LIMITED error,
+      // and headers that still name points left.
+      if (fails === 'rate_limited') return answer(200, 'graphql', { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded for installation ID 1.' }] });
       return answer(fails, 'graphql', { message: 'Bad gateway' });
     }
     // A light snapshot (no review threads asked for) answers each PR without its checks, reviews or threads.
@@ -137,7 +140,7 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   const prs = S.readPrs('acme__widgets', root).prs;
   t('AC1 the mirror holds every open PR, past the first 100', [Object.keys(prs).length, !!prs['130'], !!prs['101']], [130, true, true]);
   t('AC1 the list read went first, answered 304', w.calls[0], { kind: 'list', status: 304 });
-  t('AC1 the snapshot cost is kept for measuring', S.readRepo('acme__widgets', root).snapshot_cost, 6);
+  t('AC1 the snapshot cost is kept for measuring: two light pages and the running PR read in full', S.readRepo('acme__widgets', root).snapshot_cost, 3);
 }
 
 // ---- AC2 and AC9: no change and nothing running ------------------------------------------------------
@@ -279,6 +282,23 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   t('AC5 reads again once the wait is over', w.calls.map((c) => c.kind), ['list', 'snapshot']);
   t('AC5 the jitter is 0 to 120 seconds', [M.JITTER_MS, (() => { const ctx = { buckets: { graphql: { remaining: 0, reset: 100 } }, rand: () => 0.999999, log() {}, now: 0 }; M.bucketOpen(ctx, 'graphql'); return Date.parse(ctx.buckets.graphql.resume_at) - 100000; })()], [120000, 120000]);
   t('AC5 each bucket\'s figures come from the answer headers', S.readBuckets(root).graphql.remaining, w.buckets.graphql.remaining);
+}
+
+// ---- DS-1487 AC5: a refusal with points left in its headers ------------------------------------------
+{
+  const root = join(T, 'ds1487-ac5');
+  const w = github([node(1, { running: true })]);
+  cycleAt(root, w, 0);
+  w.buckets.graphql.remaining = 33;
+  w.snapshotFails = () => 'rate_limited';
+  w.calls.length = 0; logs = [];
+  cycleAt(root, w, 1);
+  const b = S.readBuckets(root).graphql;
+  t('DS-1487 AC5 a RATE_LIMITED answer whose headers name points left reads its bucket empty until the reset', [b.remaining, b.reset], [0, w.buckets.graphql.reset]);
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  cycleAt(root, w, 7);
+  t('DS-1487 AC5 and the mirror sends no GraphQL read into it again before then', w.calls.filter((c) => c.kind !== 'list'), []);
 }
 
 // ---- AC5: a bucket that empties part way through a snapshot ------------------------------------------
@@ -783,7 +803,7 @@ const SLUG = 'acme__widgets';
   const up = S.status({ root, now: at(3) + 5000 });
   t('status up: heartbeat, mode, and each repo\'s last sync and sequence number',
     [up.running, up.mode, up.heartbeat_at, up.repos],
-    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null }]]);
+    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null, cadence: 'idle', cadence_ms: S.SNAPSHOT_IDLE_MS, over_budget: null }]]);
   daemonAt(root, T0, false, at(3));
   t('status up but off on this computer', S.status({ root, now: at(3) }).mode, 'off');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
@@ -970,7 +990,7 @@ const SLUG = 'acme__widgets';
   w.snapshotFails = null;
   w.calls.length = 0;
   cycleAt(root, w, 3);
-  t('DS-1348 AC3 once the back-off ends the snapshot runs, though the list read was a 304', [w.calls.map((c) => c.kind + (c.status ? `:${c.status}` : '')), !!S.readPrs(SLUG, root).prs['3'], S.readRepo(SLUG, root).list_pending], [['list:304', 'snapshot'], true, undefined]);
+  t('DS-1348 AC3 once the back-off ends the snapshot runs, though the list read was a 304, and reads the new PR in full', [w.calls.map((c) => c.kind + (c.status ? `:${c.status}` : '')), !!S.readPrs(SLUG, root).prs['3'], S.readRepo(SLUG, root).list_pending], [['list:304', 'snapshot', 'prs'], true, undefined]);
 }
 
 {
