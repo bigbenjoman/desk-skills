@@ -151,6 +151,7 @@ t('ledger line: a response the bench cannot read is unknown, with why', ledgerLi
 const meterLine = (values, after) => ledgerLine({ id: 'w', account: `opencode-go:${EP}`, limit: 60, at: new Date().toISOString(), meter_before: { monthly: 10, resetsAt: 2e9 } }, values, { ended: Date.now(), meter: () => after });
 t('DS-1495 AC2 ledger line: only nulls at its end is the meter\'s rise times the limit', [meterLine([null, null], { monthly: 11, resetsAt: 2e9 }).allowance, meterLine([null], { monthly: 11, resetsAt: 2e9 }).method], [0.6, 'meter']);
 t('DS-1495 AC2 ledger line: cut short by an upstream error, read from the meter too', meterLine([0.1, { error: 502 }], { monthly: 10, resetsAt: 2e9 }).allowance, 0.1);
+t('DS-1495 ledger line: an error retried past counts the numbers, the meter unread', (({ allowance, errors, method }) => [allowance, errors, method])(meterLine([{ error: 529 }, 0.1], { why: 'never read' })), [0.1, 1, undefined]);
 t('DS-1495 AC3 ledger line: the meter unreadable leaves it unknown, naming settle', /meter cannot be read after it \(OpenCode answered HTTP 500\): settle it with node bench-quota\.mjs settle w <usd>$/.test(meterLine([null], { why: 'OpenCode answered HTTP 500' }).why ?? ''), true);
 const meterLedger = join(dir, 'ledger-meter.jsonl');
 record(meterLine([null], { monthly: 11, resetsAt: 2e9 }), meterLedger);

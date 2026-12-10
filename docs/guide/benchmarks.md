@@ -106,7 +106,8 @@ weekly window, and `quota.windows` holds its share of each window. Every stop li
 for Go says it counts the bench's own use only, since use of the plan outside the bench is invisible
 to it. A response that carries no allowance does not stop the bench: the run counts what its other
 responses carried, and its ledger line says how many carried none (`missing`). Where none carried one,
-or an upstream error cut the run short (the proxy records each error response by its status), the run is
+or the run ended on an upstream error (the proxy records each error response by its status; an error
+the client retried past counts nothing), the run is
 read from Go's usage meter instead: the rise in its monthly `percent` across the run, read as the run
 starts and ends, times the model's monthly limit, never less than what its responses did report. That
 line says `method: "meter"`. The bench stops before the next run on that model, naming the model and

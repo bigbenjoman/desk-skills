@@ -294,14 +294,17 @@ t('DS-1495 AC2 only nulls: the meter\'s monthly rise times the limit, the method
 const n3 = goN('n3', now + 5000, meterAt(14));
 const n3end = endN(n3, [...allowances(fx.good).opencode_allowance, upstream502], now + 6000, meterAt(14));
 t('DS-1495 AC2 cut short by a 502: read from the meter, never under what its responses reported', JSON.stringify([n3end.stop ?? null, lineOf('n3').method, lineOf('n3').allowance, lineOf('n3').errors, lineOf('n3').meter_why]),
-  JSON.stringify([null, 'meter', 0.3, 1, '1 of its 2 responses was an upstream error']));
+  JSON.stringify([null, 'meter', 0.3, 1, 'it ended on an upstream error (1 of its 2 responses was one)']));
+const n3b = goN('n3b', now + 6500, meterDown);
+const n3bend = endN(n3b, [...allowances(fx.good).opencode_allowance, upstream502, ...allowances(fx.good).opencode_allowance], now + 6600, () => { throw new Error('the meter is not read for a retried error'); });
+t('DS-1495 AC2 an error the client retried past is not a cut-short run: the numbers count', JSON.stringify([n3bend.stop ?? null, lineOf('n3b').method, lineOf('n3b').allowance, lineOf('n3b').errors]), JSON.stringify([null, 'responses', 0.6, 1]));
 const n4 = goN('n4', now + 7000, meterAt(14, reset));
 t('DS-1495 AC2 a paid period that reset during the run counts all of the new one\'s use', endN(n4, [upstream502], now + 8000, meterAt(1)).quota.allowance, 0.15);
 t('DS-1495 AC2 and the model is not held', startsAt('n5', now + 9000), undefined);
 const n6 = goN('n6', now + 10000, meterAt(14));
 const n6end = endN(n6, [upstream502], now + 11000, meterDown);
 t('DS-1495 AC3 the meter unreadable after: held, naming settle and the meter\'s error', n6end.stop,
-  'the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3 after n6: 1 of its 1 response was an upstream error, and Go\'s usage meter cannot be read after it (OpenCode could not be reached: ECONNREFUSED): settle it with node bench-quota.mjs settle n6 <usd>');
+  'the OpenCode Go quota is unreadable for OpenCode Go model opencode-go/kimi-k3 after n6: it ended on an upstream error (1 of its 1 response was one), and Go\'s usage meter cannot be read after it (OpenCode could not be reached: ECONNREFUSED): settle it with node bench-quota.mjs settle n6 <usd>');
 t('DS-1495 AC3 and the model is held', /run n6 .*has no allowance recorded/.test(goN('n7', now + 12000, meterDown).why ?? ''), true);
 t('DS-1495 with no key file the meter is not read at all', Q.readGoMeter(null).why, 'no key file to read it with');
 const noRow = { name: 'other', model: `opencode-go/${fx.noPlanRow.model}`, runner };

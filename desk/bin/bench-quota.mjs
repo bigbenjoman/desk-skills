@@ -230,11 +230,18 @@ export function benchUsed(entries, account, now, at = Date.now()) {
   return round1(used);
 }
 
+// The rise in a window's `key` percent from `before` to `after`, or all of `after` where the window reset
+// between them.  -> { rise, reset }
+function windowRise(before, after, key) {
+  const reset = after.resetsAt - before.resetsAt > SAME_WINDOW_S;
+  return { rise: reset ? after[key] : Math.max(0, after[key] - before[key]), reset };
+}
+
 // One run's points: the whole rise in weekly use from before to after, or, where the window reset
 // during the run, all of the new window's use.  -> { points, resetsAt }
 export function runPoints(before, after) {
-  if (after.resetsAt - before.resetsAt > SAME_WINDOW_S) return { points: round1(after.used), resetsAt: after.resetsAt };
-  return { points: round1(Math.max(0, after.used - before.used)), resetsAt: before.resetsAt };
+  const w = windowRise(before, after, 'used');
+  return { points: round1(w.rise), resetsAt: w.reset ? after.resetsAt : before.resetsAt };
 }
 
 // Whether a run may start, and which guard stops it: `freshness` (the reading is older than FRESH_MS),
@@ -334,9 +341,10 @@ export function goLimit(plans, arm) {
 
 // One run's allowance from what each response reported: the sum of the numbers, with how many responses
 // carried none (`missing`) and how many the upstream answered with an error (`errors`; the proxy records
-// each as { error: <status> }). `meter` says why the numbers cannot stand for the run, where they cannot:
-// no response carried one, or an error cut the run short. Its spend is then read from Go's usage meter
-// (goSpend). A value of a shape the bench cannot read still makes the run unknown (`why`).
+// each as { error: <status> }). An error the client retried past counts nothing. `meter` says why the
+// numbers cannot stand for the run, where they cannot: no response carried one, or the run ended on an
+// error. Its spend is then read from Go's usage meter (goSpend). A value of a shape the bench cannot read
+// still makes the run unknown (`why`).
 //   -> { usd, responses, missing, errors, meter? } | { why }
 const isError = (v) => v && typeof v === 'object' && !Array.isArray(v) && Number.isInteger(v.error);
 export function allowanceOf(values) {
@@ -352,9 +360,9 @@ export function allowanceOf(values) {
   }
   const out = { usd, responses: list.length, missing, errors };
   const n = list.length;
-  if (errors) return { ...out, meter: `${errors} of its ${n} response${n === 1 ? '' : 's'} ${errors === 1 ? 'was an upstream error' : 'were upstream errors'}` };
   if (!n) return { ...out, meter: 'the run recorded no response carrying opencode.allowance' };
-  if (missing === n) return { ...out, meter: n === 1 ? 'its one response carries no opencode.allowance' : `none of its ${n} responses carries opencode.allowance` };
+  if (isError(list[n - 1])) return { ...out, meter: `it ended on an upstream error (${errors} of its ${n} response${n === 1 ? '' : 's'} ${errors === 1 ? 'was one' : 'were'})` };
+  if (missing + errors === n) return { ...out, meter: n === 1 ? 'its one response carries no opencode.allowance' : `none of its ${n} responses carries opencode.allowance` };
   return out;
 }
 
@@ -377,8 +385,7 @@ export function meterSpend({ before, after, limit, floor = 0 }) {
   const ok = (m) => m && !m.why && Number.isFinite(m.monthly) && Number.isFinite(m.resetsAt);
   if (!ok(before)) return { why: `Go's usage meter was not read before the run (${before?.why ?? 'no reading'})` };
   if (!ok(after)) return { why: `Go's usage meter cannot be read after it (${after?.why ?? 'no reading'})` };
-  const pct = after.resetsAt - before.resetsAt > SAME_WINDOW_S ? after.monthly : Math.max(0, after.monthly - before.monthly);
-  return { usd: Math.max(floor, (pct / 100) * limit) };
+  return { usd: Math.max(floor, (windowRise(before, after, 'monthly').rise / 100) * limit) };
 }
 
 // What a finished Go run counted, from its responses' `values` (allowanceOf) or, where those cannot say,
