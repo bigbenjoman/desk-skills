@@ -78,6 +78,7 @@ import {
   readBaseRed,
   readGreenRec,
   redNow,
+  redSigField,
   repairAfter,
   repairTicket,
   repairTriage,
@@ -4803,27 +4804,43 @@ function redRunHolds(w) {
   }
   return unread ? { holds: null, merge, why: unread } : { holds: false, merge };
 }
-// Past the cap on repairs, no further one starts: the person is asked once, on needs-you, naming what
-// still fails and the repairs that merged, and the ask is marked on the newest merged repair's row
-// (cap_asked, with the spell it was asked in, cap_spell) so a later pass of that spell, or a done on it, does
-// not raise it again; a later spell past the cap asks afresh, as green may have taken the ask off. -> the batch line.
+// Past the cap on repairs of one failure (base-red.mjs redSignature), no further one starts for it: the
+// person is asked once, on needs-you, naming what it blocks (every merge into the base), the failing
+// suite and its FAIL lines, the repairs that merged and their PRs, what to do, and what desk does while
+// it waits. Its text changes with the red's run (its URL and FAIL lines move on a rerun or a new failing
+// push), so an ask is found again by what does not: a cap ask on needs-you for this base (isCapAsk) naming
+// the same capped repairs is the one item, raised once until green takes it off (capAsksOf), whatever its
+// run says now. The ask is also marked on the newest merged repair's row (cap_asked, with the spell it was
+// asked in, cap_spell) where that row is still live to take it. -> the batch line.
 function capRepairs(chain) {
   const repairs = chain.cap.map((m) => `${m.key}${m.result?.pr != null ? ` (PR #${m.result.pr})` : ''}`).join(', ');
   const jobs = failedOn(BASE_RED).map((j) => `"${j}"`).join(', ');
-  const text = `${BASE_RED.branch} is still red on ${jobs} after ${chain.cap.length} repairs of it merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: fix ${BASE_RED.branch} by hand, or requeue a repair once you know why it keeps failing`;
+  const b = BASE_RED.branch;
+  const files = [...new Set(BASE_RED.checks.flatMap((c) => c.files ?? []))];
+  const lines = [...new Set(BASE_RED.checks.flatMap((c) => c.lines ?? []))];
+  const runs = BASE_RED.checks.filter((c) => c.url).map((c) => `${c.name}: ${c.url}`);
+  const failing = `${files.length ? `suite ${files.map((f) => `"${f}"`).join(', ')}` : 'no test file named in its log'}`
+    + `${lines.length ? `, at ${lines.map((l) => `"${l}"`).join('; ')}` : ''}${runs.length ? ` (run ${runs.join(', ')})` : ''}`;
+  const prs = chain.cap.map((m) => (m.result?.pr != null ? `PR #${m.result.pr}` : m.key)).join(' and ');
+  const text = `${b} is still red on ${jobs} after ${chain.cap.length} repairs of that same failure merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}), ${CAP_ASK_STOP}: `
+    + `blocked: every merge into ${b}, as the merge driver merges nothing into it until it reads green. `
+    + `Failing: ${failing}. `
+    + `Recommended: read why ${prs} did not hold, then fix ${b} by hand with a PR into it, or requeue a repair once you know why it keeps failing. `
+    + `Meanwhile desk holds every PR into ${b}${BASE_PUSH.ok ? ', starts a repair for any different failure' : ''}, and takes this item off once ${b} reads green.`;
   const newest = chain.cap.reduce((a, m) => (Date.parse(m.merged_at) > Date.parse(a.merged_at) ? m : a));
   let asked = '';
-  if (newest.cap_asked != null && newest.cap_spell === BASE_RED.since) asked = 'asked on needs-you';
+  const open = readAsks(E.repoStateOf(STATE)).find((a) => isCapAsk(String(a?.text ?? ''), b) && String(a.text).includes(` hours (${repairs}), ${CAP_ASK_STOP}: `));
+  if (open || (newest.cap_asked != null && newest.cap_spell === BASE_RED.since)) asked = 'asked on needs-you';
   else if (DRY) asked = 'to be asked on needs-you (dry run)';
   else {
     try {
       const { id } = addAsk(E.repoStateOf(STATE), text);
-      // A row archived since cannot take the mark; the ask's text, the same while the red is, keeps it one item.
+      // A row archived since cannot take the mark; the ask found again by its repairs (above) keeps it one item.
       qTry(['set', newest.key, `cap_asked=${id}`, `cap_spell=${BASE_RED.since}`]);
       asked = 'asked on needs-you';
     } catch (e) { asked = `it could not be put on needs-you (${lastLine(e.message)})`; }
   }
-  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, so no further repair starts: ${asked}`;
+  return `${chain.cap.length} repairs of ${BASE_RED.branch} merged within ${REPAIR_CAP_MS / 3600e3} hours (${repairs}) and it is still red on ${jobs}, failing as it did for them, so no further repair starts for that failure: ${asked}`;
 }
 // The repair admitted, as before any rerun; `note` says why no rerun held it, where one was weighed.
 // While an earlier spell's repair of this base is still open (being worked, parked included, or done with
@@ -4875,6 +4892,8 @@ function admitRepairAs(key, note, after = null) {
   // from spawning: moved aside, as a requeue does.
   E.rotateRound(key);
   const r = qTry(['admit', key, '--by', 'base-red']);
+  // The failure it repairs, so the cap counts it only against a red that fails the same way (repairAfter).
+  if (r.ok) qTry(['set', key, redSigField(BASE_RED)]);
   baseRedRepair = r.ok ? { key, state: `admitted to start as a slot frees${note ? `, ${note}` : ''}` } : { off: `its repair ticket ${key} could not be admitted (${r.out.split('\n').pop()})`, needs: true };
 }
 // A repair paused or dead (pass/base-repair-stalled.mjs): an open PR that fixes the red is followed in its
