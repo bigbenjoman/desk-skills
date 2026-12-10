@@ -375,6 +375,7 @@ import {
 import {
   FINISHED,
   blockersOf,
+  repairWaitLine,
 } from './queue-states.mjs';
 import {
   attachArchive,
@@ -4275,6 +4276,13 @@ export function baseFailingText(f, when = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
     `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
 }
+// A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
+// nothing into the base until it lands (queue-states.mjs repairWaitLine).
+export function repairWaitNotes(r, now = Date.now()) {
+  const line = repairWaitLine(r.q?.base_red, now);
+  return line ? [{ tag: `▲ ${r.repo}`, sgr: FAIL, text: [[`${r.batch != null ? `${batchName(r)}: ` : ''}${line}`, null]] }] : [];
+}
+
 function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
@@ -4529,6 +4537,25 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
+// A ticket whose own PR has been in conflict or failing checks for RED_PR_WAIT_MS while its fix try waits
+// to start, or to carry on where its worker stopped and it waits for one again, timed from when the pass
+// gave it that try: home names each one and its wait, so a PR that only needs finishing is not seen only
+// in the spawn order. -> [{ key, pr, red, ms, waits: 'to start' | 'to carry on' }], longest first
+export const RED_PR_WAIT_MS = 2 * 3_600_000;
+export function redPrWaits(r, now = Date.now()) {
+  const out = [];
+  for (const x of r.rows ?? []) {
+    const t = x.t, f = t.fix;
+    if (!f || f.finished || f.pr == null || ['running', 'done', 'failed', 'parked'].includes(t.state)) continue;
+    const s = Number(t.pr_status?.pr) === Number(f.pr) ? t.pr_status : null;
+    const red = s ? (prInConflict(s) ? 'in conflict' : (s.checks ?? []).some(checkFailed) ? 'failing checks' : null)
+      : f.kind === 'conflict' ? 'in conflict' : f.kind === 'checks' ? 'failing checks' : null;
+    const ms = now - Date.parse(f.at ?? '');
+    if (red && ms >= RED_PR_WAIT_MS) out.push({ key: t.key, pr: f.pr, red, ms, waits: f.started ? 'to carry on' : 'to start' });
+  }
+  return out.sort((a, b) => b.ms - a.ms);
+}
+
 function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now) } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
@@ -4578,7 +4605,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const out = claude?.limit ? claude : null;
   const leases = leaseNotes(repos, now);
   const notes = [...(out ? [defaultOutNote(out, now)] : []), ...leases.warn, ...list.flatMap((r) => (r.unreadable ?? []).map((b) => warnNote(`▲ ${r.name}`, unreadableText(b)))),
-    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
+    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => repairWaitNotes(r, now)), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));
@@ -4599,6 +4626,9 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const ok = list.filter((r) => !r.error);
   // A row whose WAIT is all behind one ticket says which.
   for (const r of ok) { const c = waitCause(r, needs.get(r)); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
+  for (const r of ok) {
+    for (const w of redPrWaits(r, now)) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${w.key}'s PR #${w.pr} has been ${w.red} for ${span(w.ms)}, its fix try waiting ${w.waits}.`, null]] });
+  }
   if (lay.drop.includes('MERGING')) {
     for (const r of ok.filter((x) => count(x, 'merging'))) {
       const m = count(r, 'merging');

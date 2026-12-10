@@ -31,7 +31,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const j = JSON.stringify;
 const CLI = fileURLToPath(new URL('../desk/bin/desk-spend.mjs', import.meta.url));
-const NOW = Date.parse('2026-12-10T12:00:00Z');
+const NOW = Date.parse('2026-12-10T12:00:00Z'); // fixture-date-ok: the in-process blocks' clock; the CLI block on the real clock seeds its ledger from that clock
 const clock = (ms) => () => ms;
 let n = 0;
 const fresh = () => scratch(`spend-${n++}-`);
@@ -87,7 +87,7 @@ t('a ceiling is read exactly, never rounded up', j([ceilingCents('10'), ceilingC
   // AC3 monthly budget: $1 a month. $0.35 so far; $0.10 a day for six more days makes $0.95.
   for (let d = 2; d <= 7; d++) go(10, NOW + d * 86_400_000);
   t('AC3 passing the monthly budget is refused naming it', go(10, NOW + 8 * 86_400_000).refused, "$0.10 would pass gygg-platform's monthly budget: $0.95 of $1.00 spent this month");
-  t('a new month starts at nothing', !!go(10, Date.parse('2027-01-02T00:00:00Z')).id, true);
+  t('a new month starts at nothing', !!go(10, Date.parse('2027-01-02T00:00:00Z')).id, true); // fixture-date-ok: passed as the clock, not compared with the real one
 }
 {
   // AC3 machine ceiling: $0.15 across every repo on this computer.
@@ -128,10 +128,10 @@ t('a ceiling is read exactly, never rounded up', j([ceilingCents('10'), ceilingC
     'pr-ninja: $0.01 of $12.00 this month; $0.01 of $3.00 today',
     'voicepa: $0.25 of $20.00 this month; $0.24 of $5.00 today (frozen today)',
   ]));
-  const page = renderPage({ slot: '2026-12-10T17:00', since: null, groups: [], bin: '/b', leversPage: 'file:///l', spend: lines });
+  const page = renderPage({ slot: '2026-12-10T17:00', since: null, groups: [], bin: '/b', leversPage: 'file:///l', spend: lines }); // fixture-date-ok: a slot label, read on no clock
   t('AC10 a page with nothing else still shows the spend lines', page.includes('## Spend on paid test calls\n\n- pr-ninja: $0.01 of $12.00 this month'), true);
-  t('AC10 no ledger rows, no spend section', renderPage({ slot: '2026-12-10T17:00', since: null, groups: [], bin: '/b', leversPage: 'file:///l' }).includes('Spend'), false);
-  t('AC10 last month\'s rows are not shown', j(digestLines(readLedger(ledgerFile(dir)), Date.parse('2027-01-05T00:00:00Z'))), '[]');
+  t('AC10 no ledger rows, no spend section', renderPage({ slot: '2026-12-10T17:00', since: null, groups: [], bin: '/b', leversPage: 'file:///l' }).includes('Spend'), false); // fixture-date-ok: a slot label, read on no clock
+  t('AC10 last month\'s rows are not shown', j(digestLines(readLedger(ledgerFile(dir)), Date.parse('2027-01-05T00:00:00Z'))), '[]'); // fixture-date-ok: passed as the clock, not compared with the real one
 }
 
 // Fractional settlements add up exactly: twenty 0.8-cent calls are 16 cents, so 9 more meets forewatt's

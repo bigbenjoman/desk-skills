@@ -4,10 +4,11 @@
 import { resortQueue, resortLine, chainName, placedMoves, projectedFinish, placedMoveText, placedMoveRecord, placedLanded, movesPlaced, moveThresholdMin, FALLBACK_SLOT_HOURS,
   priorityMode, priorityRank, priorityHold, priorityHoldLine, inheritedRank, deferringOrder,
   timedPriorityHold, priorityHoldMaxH, priorityLapseLine, releasedHolds,
-  isSweep, sweepFiles, sweepWaitMaxH, timedSweepWait, sweepLapseLine } from '../desk/bin/spawn-order.mjs';
+  isSweep, sweepFiles, sweepWaitMaxH, timedSweepWait, sweepLapseLine,
+  FIRST_TIERS, finishingTry, firstTier, unblocksDesk } from '../desk/bin/spawn-order.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { readFileSync } from 'node:fs';
-import { layOrder, laidOrder, applySet } from '../desk/bin/queue-writer.mjs';
+import { layOrder, laidOrder, applySet, toExpedited } from '../desk/bin/queue-writer.mjs';
 import { blockersOf } from '../desk/bin/queue-states.mjs';
 import { priorityPool, startsSoon } from '../desk/bin/pass/shared.mjs';
 
@@ -71,6 +72,17 @@ const why = (r) => r.moved.map((m) => `${m.key}: ${m.why}`).join(' | ');
   const files = { X: ['x', 'x2', 'x3'], A: ['a'], H: ['h'], D: ['d'] };
   const r = run(ts, files);
   t('DS-208 the re-sort never moves an expedited ticket', `${r.order.includes('X')} | ${laid(ts, r)}`, 'false | X H A D');
+}
+{
+  // DS-1512 AC1: a red base's repair, admitted expedited, is laid ahead of every ticket, an expedited and
+  // a placed one included, and the re-sort never moves it, expedited or not.
+  const q = { tickets: Object.fromEntries([tk('X', { expedited: true }), tk('P', { placed: true }), tk('A'), tk('R', { admitted_by: 'base-red' })].map((x) => [x.key, x])) };
+  const said = toExpedited(q, 'R');
+  t('DS-1512 AC1 the repair is laid first, ahead of the expedited and placed tickets', Object.keys(q.tickets).join(' '), 'R X P A');
+  t('DS-1512 AC1 and the admit says why', said, 'expedited as a red base\'s repair: position 1 of the spawn order, ahead of every other ticket');
+  const ts = [tk('R', { admitted_by: 'base-red' }), tk('A'), tk('H'), tk('D', { state: 'parked', held_by: 'H' })];
+  const r = run(ts, { A: ['a'], H: ['h'], D: ['d'] });
+  t('DS-1512 AC1 the re-sort never moves a repair, though a hub behind it gates more', `${r.order.includes('R')} | ${laid(ts, r)}`, 'false | R H A D');
 }
 {
   const ts = [tk('R', { state: 'running', spawned_at: '2026-11-27T10:00:00Z' }), tk('A', { spawned_at: '2026-11-27T09:00:00Z', state: 'parked' }), tk('B'), tk('C')];
@@ -445,6 +457,44 @@ t('#1623 a chain is named for the file, or its folder for a SKILL.md', `${chainN
   const again = w(['R'], lapse.wait);
   t('DS-1193 AC5 a released wait stays released and is not said again', `${again.go} ${again.lapsed}`, 'true null');
   t('DS-1193 a limit of 0 never starts it early', `${w(['R'], { since: ago(300) }, 0).go}`, 'false');
+}
+
+// ---- DS-1496: desk's own fixes, then PRs that only need finishing, go first -----------------------------
+{
+  const fixOn = (pr, more = {}) => ({ fix: { pr, kind: 'conflict', ...more } });
+  t('DS-1496 a fix try on its own PR is finishing; a finished one, or one with no PR, is not',
+    [fixOn(1), fixOn(1, { finished: '2026-12-09T00:00:00Z' }), { fix: { kind: 'conflict' } }, {}].map((x) => finishingTry(x)).join(), 'true,false,false,false');
+  const own = true;
+  t('DS-1496 AC2 a release, merge-driver or health component unblocks desk',
+    ['Release', 'merge-driver', 'Merge driver', 'health', 'docs'].map((c) => unblocksDesk({ components: [c] }, own)).join(), 'true,true,true,true,false');
+  t('DS-1496 AC2 a P0 or P1 whose summary names the release or merge path unblocks desk, a P2 does not',
+    [['P1', 'The release fails on a stale tag'], ['P0', 'Merge driver skips green PRs'], ['P1', 'desk-q shows the wrong count'], ['P2', 'The release fails']]
+      .map(([priority, summary]) => unblocksDesk({ priority, summary }, own)).join(), 'true,true,false,false');
+  t('DS-1496 AC2 outside desk\'s own repo nothing unblocks desk', unblocksDesk({ components: ['release'], priority: 'P0', summary: 'release' }, false), false);
+  t('DS-1496 the tiers: desk, then finishing, then the rest',
+    [firstTier(tk('A', fixOn(1)), { components: ['health'] }, own), firstTier(tk('B', fixOn(2)), {}, own), firstTier(tk('C'), {}, own)].join(), `${FIRST_TIERS.desk},${FIRST_TIERS.finishing},${FIRST_TIERS.none}`);
+
+  // AC1: new P1 and P2 tickets ahead of two requeued fix tries, P3 and P2, with priority off.
+  const ts = [tk('N1'), tk('N2'), tk('F3', fixOn(10)), tk('F2', fixOn(11))];
+  const prio = { N1: 0, N2: 1, F3: 2, F2: 1 };
+  const tiers = { F3: FIRST_TIERS.finishing, F2: FIRST_TIERS.finishing };
+  const files = { N1: ['a'], N2: ['b'], F3: ['c', 'd', 'e'], F2: ['f', 'g'] };
+  const opts = (more = {}) => ({ scope: (k) => files[k] ?? [], fileCount: (k) => (files[k] ?? []).length, rank: (k) => prio[k], tier: (k) => tiers[k] ?? FIRST_TIERS.none, ...more });
+  for (const priority of ['off', 'soft', 'strict']) {
+    const r = resortQueue(ts, opts({ priority }));
+    t(`DS-1496 AC1 the fix tries go ahead of new tickets, highest priority first (priority ${priority})`, r.order.join(' '), 'F2 F3 N1 N2');
+  }
+  t('DS-1496 AC1 each fix try moved ahead says it finishes its PR', why(resortQueue(ts, opts())), 'F2: finishes its PR | F3: finishes its PR');
+  // AC2: a desk ticket goes ahead of the fix tries.
+  const withDesk = [...ts, tk('D')];
+  const dr = resortQueue(withDesk, opts({ tier: (k) => (k === 'D' ? FIRST_TIERS.desk : tiers[k] ?? FIRST_TIERS.none) }));
+  t('DS-1496 AC2 a ticket that unblocks desk goes ahead of every other', `${dr.order.join(' ')} | ${dr.moved.find((m) => m.key === 'D')?.why}`, 'D F2 F3 N1 N2 | unblocks desk');
+  t('DS-1496 with no tier the order is as before', resortQueue(ts, opts({ tier: undefined, priority: 'off' })).order.join(' '), 'N1 N2 F2 F3');
+
+  // A ticket in a lower tier never holds one in a higher by priority; the reverse holds as before.
+  const hopts = (key, mode) => ({ mode, rank: (k) => prio[k], files: () => ['x'], waiting: ['N1', key], pending: new Set(['N1']), free: 1, tier: (k) => tiers[k] ?? FIRST_TIERS.none });
+  t('DS-1496 AC1 a new P1 never holds a P3 fix try, at soft or strict', ['soft', 'strict'].map((m) => String(priorityHold('F3', hopts('F3', m)))).join(), 'null,null');
+  t('DS-1496 a higher new ticket still holds a lower new one', priorityHold('N2', hopts('N2', 'strict'))?.key, 'N1');
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
