@@ -541,5 +541,51 @@ out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:30:00Z node "$B/mai
 check "DS-1494 AC2 a lane run on a newer head that tested an older commit passes the commit it tested" \
   '[ "$(installed)" = "$e1" ] && [ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 601 " ]'
 
+# ---- DS-1522: a macOS run re-run under the same id is read again ---------------------------------
+# kept <id>: release.json's macos_runs verdict for run <id> ("none" when nothing is kept for it).
+kept(){ node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).macos_runs ?? {}; const v = r[process.argv[2]]; console.log(v == null ? "none" : String(v.pass))' "$T/maint/release.json" "$1"; }
+upstream r1; r1=$(originhead); pass "$r1"
+# Attempt 1 failed a shard: its verdict, not passed, is kept.
+printf '[{"databaseId":801,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T01:40:00Z"}]\n' "$r1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"failure"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r1" "$r1" > "$T/jobs.801"
+: > "$T/ghrun.calls"; refetch
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:40:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 a failed attempt 1 is cached as not passed, and nothing is installed" '[ "$(installed)" = "$e1" ] && [ "$(kept 801)" = false ]'
+# Attempt 2 under way, a shard still running: nothing is kept for the run, and it is read again next pass.
+printf '[{"databaseId":801,"headSha":"%s","attempt":2,"updatedAt":"2026-12-10T02:10:00Z"}]\n' "$r1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS shard 1/2 on %s","status":"in_progress","conclusion":""},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r1" "$r1" > "$T/jobs.801"
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:41:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC1 a new attempt has its jobs read again" '[ "$(grep -c "run view 801" "$T/ghrun.calls")" = 1 ]'
+check "DS-1522 AC2 a run with a job still running caches nothing, passed or failed" '[ "$(installed)" = "$e1" ] && [ "$(kept 801)" = none ]'
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:42:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC2 the running run is read again next pass" '[ "$(grep -c "run view 801" "$T/ghrun.calls")" = 1 ] && [ "$(kept 801)" = none ]'
+# Attempt 2 passed with every shard green: the next release check installs its commit (the recurrence check).
+printf '[{"databaseId":801,"headSha":"%s","attempt":2,"updatedAt":"2026-12-10T02:50:00Z"}]\n' "$r1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r1" "$r1" > "$T/jobs.801"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:43:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC3 a failed attempt 1 cached, then a passing attempt 2: the next release check installs that commit" '[ "$(installed)" = "$r1" ] && [ "$(kept 801)" = "$r1" ]'
+# A verdict cached at attempt 1 with attempt 2 passing, and no read in between, is replaced too.
+upstream r2; r2=$(originhead); pass "$r2"
+printf '[{"databaseId":802,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T07:40:00Z"}]\n' "$r2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"failure"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r2" "$r2" > "$T/jobs.802"
+refetch; out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:50:00Z node "$B/maintenance.mjs" step 2>&1)
+printf '[{"databaseId":802,"headSha":"%s","attempt":2,"updatedAt":"2026-12-10T08:50:00Z"}]\n' "$r2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r2" "$r2" > "$T/jobs.802"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:51:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC1 a cached failed verdict whose run passed a later attempt is replaced, and the commit installed" '[ "$(installed)" = "$r2" ] && [ "$(kept 802)" = "$r2" ]'
+
+# The failure kept for a run (macos_faults) is read again at its next attempt too.
+upstream r3; r3=$(originhead); pass "$r3"; echo '[]' > "$T/macos-runs.json"
+printf '[{"databaseId":903,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-10T13:40:00Z"}]\n' "$r3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"failure","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:10:00Z"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:30:00Z"}]}\n' "$r3" "$r3" > "$T/jobs.903"
+refetch; out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:00:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 a failed attempt 1 is named as the lane failing" '[ "$(mwait)" = "$r2 903 macOS shard 1/2: failed" ]'
+printf '[{"databaseId":903,"headSha":"%s","conclusion":"success","attempt":2,"updatedAt":"2026-12-10T14:40:00Z"}]\n' "$r3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T14:00:00Z","completedAt":"2026-12-10T14:10:00Z"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:30:00Z"}]}\n' "$r3" "$r3" > "$T/jobs.903"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:01:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC1 the failure kept for a run is replaced once a later attempt passes" '[ "$(mwait)" = "$r2 none" ]'
+
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

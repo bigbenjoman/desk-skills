@@ -400,8 +400,14 @@ const expandSlug = (v, parsed) => {
 // is a hard limit across every repo, so a repo row may set it lower, never higher (machineLimited).
 export const machineProfilePath = () => expandHome(process.env.DESK_MACHINE ?? join(deskConfigRoot(), 'machine.md'));
 let machineCache;
+let machineStamp;
+// The profile file as `<path> <mtime> <size>`, or `<path> -` where it is missing.
+const profileStampNow = () => {
+  const path = machineProfilePath();
+  try { const st = statSync(path); return `${path} ${st.mtimeMs} ${st.size}`; } catch { return `${path} -`; }
+};
 export function machineProfile() {
-  if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
+  if (machineCache === undefined) { machineStamp = profileStampNow(); machineCache = M.readProfile(machineProfilePath()); }
   return machineCache;
 }
 // A long-lived process (desk-ui's server) drops what it read so the next read sees edits since.
@@ -414,6 +420,9 @@ export function forgetReads() { machineCache = undefined; snapshot = null; }
 export const quietStateName = (n) => n === 'logs' || n === 'ref' || /\.log(\.round\d+(\.gz)?)?$/.test(n);
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
+// The same, only where the file (or DESK_MACHINE) changed since it was read, so a long-running reader
+// sees a row set since without throwing away a profile nothing has changed.
+export const rereadChangedMachineProfile = () => { if (machineCache !== undefined && profileStampNow() !== machineStamp) machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
 // A profile value, or null. A machine row of the behaviour registry unset in the profile reads as
 // behaviours.mjs resolves it (on for a new behaviour on an early machine), so every reader honours the
