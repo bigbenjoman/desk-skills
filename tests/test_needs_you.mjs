@@ -5275,7 +5275,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   mkdirSync(dir, { recursive: true });
   const machine = join(T, 'machine-trial.md');
   // Every kind on trial: with no lease-kinds row every kind is on (DS-919), so the trial is a row.
-  writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
+  const onTrial = '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n';
+  writeFileSync(machine, onTrial);
   const was = { dir: process.env.DESK_LEASE_DIR, machine: process.env.DESK_MACHINE };
   Object.assign(process.env, { DESK_LEASE_DIR: dir, DESK_MACHINE: machine });
   // The trial's clock is the latest local noon, so each clash an hour or two after its day's start
@@ -5320,16 +5321,21 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-959 AC9 the answer restarts the trial for the kind left on it, so no item until 7 more days pass',
     `${restarted.event} ${trialItems(Date.parse(restarted.at) + DAY).length} ${trialItems(Date.parse(restarted.at) + 7 * DAY + 1).length}`, 'trial 0 1');
   // Every kind clashed: keep is recommended, and the command reads as one for after a turn-on.
+  // The answer above turned four kinds on in the file, and a load reads a changed profile again, so
+  // this case puts every kind back on trial there first, then restores the answered row.
+  const answered = readFileSync(machine, 'utf8');
+  writeFileSync(machine, onTrial);
   log(...['port', 'slot', 'preview-build', 'merge'].map((k) => refuse(k, start + DAY)));
   const all = trialItems()[0];
   t('DS-959 AC9 with every kind clashed, keep is recommended and the command is for after turning them on',
     `${all?.actions.map(([a, why]) => `${a}:${why ? 'recommended' : 'other'}`).join(' ')} | ${/If you turn them on, any kind goes back to trial with one command: desk-env machine set lease-kinds=port=shadow,slot=on,preview-build=on,merge=on,mem=on$/.test(all?.note ?? '')}`,
     'keep:recommended on-all:other | true');
+  writeFileSync(machine, answered);
   log();
   const listed = () => /\blease-trial\b/.test(cli('list', '--no-settle').out);
   t('DS-959 AC9 the list command shows it while mem is on trial', listed(), true);
   writeFileSync(machine, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `port=on slot=on preview-build=on merge=on mem=on` | x |\n');
-  // The profile is read once a process, so a fresh one reads the row just written.
+  // The list command is a fresh process, which reads the row just written.
   t('DS-959 AC9 with no kind in shadow there is no item', listed(), false);
   Object.assign(process.env, { DESK_LEASE_DIR: was.dir ?? '', DESK_MACHINE: was.machine });
   if (was.dir == null) delete process.env.DESK_LEASE_DIR;

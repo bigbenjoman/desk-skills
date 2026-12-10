@@ -54,7 +54,7 @@ export const BEHAVIOURS = Object.freeze([
   { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: true,
     what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: true,
-    what: 'while the person uses this computer the local worker cap drops to its floor, so desk keeps out of their way' },
+    what: 'while the person uses this computer the local worker cap loses the workers their measured use leaves no room for, never under its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
     what: 'on WSL the Linux page cache is dropped when vmmem runs well over RSS, so cache does not hold spawns' },
   { name: 'worker-cap-adjust', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: true,
