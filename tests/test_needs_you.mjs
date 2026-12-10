@@ -5241,7 +5241,17 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const advisory = (n, names) => ({ call: 'checks', why: `its checks are not green: ${names.map((c) => `"${c}" failed`).join('; ')}; none of them is a §4 Required check`,
     action: `list ${names.map((c) => `"${c}"`).join(', ')} under §4 Advisory checks (/desk-setup) to let #${n} through without them, or fix them on #${n}: any red check holds the draft unless that row names it` });
   const own = ['base tests / plan', 'base tests / tests'];
-  const world = (word, port, baseRed) => {
+  // The repo's workflows: base-tests.yml's job `base tests` calls tests.yml, which main runs on its pushes,
+  // so its checks run the base's own jobs; security.yml's job `security` calls scan.yml, only ever called.
+  const workflows = (word) => {
+    const dir = join(T, 'repos', word, '.github', 'workflows');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'tests.yml'), 'name: tests\non:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n  tests:\n    runs-on: ubuntu-latest\n');
+    writeFileSync(join(dir, 'base-tests.yml'), 'name: base tests\non:\n  push:\njobs:\n  base:\n    name: base tests\n    uses: ./.github/workflows/tests.yml\n');
+    writeFileSync(join(dir, 'security.yml'), 'name: security\non: [pull_request]\njobs:\n  security:\n    uses: ./.github/workflows/scan.yml\n');
+    writeFileSync(join(dir, 'scan.yml'), 'name: scan\non: workflow_call\njobs:\n  tests:\n    runs-on: ubuntu-latest\n');
+  };
+  const world = (word, port, baseRed, extra = {}) => {
     put(word, { port, beat: 1, ...(baseRed ? { batch: { base_red: { branch: 'main', check: 'tests', since: minsAgo(30) } } } : {}), tickets: {
       'D-1': { ...draftPr(91, fails(own), { ...advisory(91, own), failing: fails(own) }), base_red: { class: 'base red', head: 'h91', merge_base: 'm', checks: own, cleared: [], latest: own, since: minsAgo(20), held: true } },
       'D-2': draftPr(92, fails(own), advisory(92, own)),
@@ -5260,7 +5270,9 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
       // Held, its record kept before the pass kept `failing`: the person's until the next pass rewrites it.
       'D-7': { ...draftPr(97, fails(['base tests / tests']), advisory(97, ['base tests / tests'])),
         base_red: { class: 'base red', head: 'h97', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      ...extra,
     } });
+    workflows(word);
     if (baseRed) writeFileSync(join(env.HOME, '.desk-autopilot', `acme__${word}`, 'base-red.json'), JSON.stringify({ branch: 'main', since: minsAgo(30), at: minsAgo(1), checks: [{ name: 'tests' }] }));
     return N.collect({ word, reads: { ...STUB, baseState: () => () => 'fail' } }).items;
   };
@@ -5271,6 +5283,13 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1514 AC1 a held draft red on a check the hold does not name beside the base\'s is still listed, its own failure not hidden', red.some((i) => i.t.key === 'D-4'), true);
   t('DS-1514 AC1 a held draft whose other red checks are ones the gate leaves out (advisory, re-run green) is still held, not listed', red.some((i) => i.t.key === 'D-5'), false);
   t('DS-1514 AC1 a held draft whose checks call names no code-red check, or that has no failing record yet, is still listed', `${red.some((i) => i.t.key === 'D-6')} ${red.some((i) => i.t.key === 'D-7')}`, 'true true');
+  // A PR held on `security / tests`, whose job calls none of the base's own workflows: not the check the
+  // merge driver holds the base on, so the base red item names it rather than leaving it to the driver.
+  const sec = world('sec1514', 4516, true, { 'D-8': { state: 'done', lane: 'A', result: { pr: 98 },
+    pr_status: { pr: 98, state: 'OPEN', url: null, isDraft: false, mergeable: 'MERGEABLE', head: 'h98', checks: fails(['security / tests']), at: minsAgo(1) },
+    base_red: { class: 'base red', head: 'h98', merge_base: 'm', checks: ['security / tests'], cleared: [], since: minsAgo(20), held: true } } });
+  const secItem = sec.filter((i) => i.kind === 'base-red');
+  t('DS-1514 AC1 a hold on `security / tests` beside a red base is not taken for the driver\'s `tests`: one base red item names it', `${secItem.length} ${JSON.stringify(secItem[0]?.checks ?? [])}`, '1 ["security / tests"]');
   const d2 = red.find((i) => i.t.key === 'D-2');
   t('DS-1514 AC3 while the base is red, a draft red on checks no §4 Required check names is not offered §4 Advisory checks', `${/Advisory/.test(d2?.need ?? '')} ${/or wait: main is red, so they may be red only because main is/.test(d2?.need ?? '')}`, 'false true');
   const green = world('green1514', 4515, false);

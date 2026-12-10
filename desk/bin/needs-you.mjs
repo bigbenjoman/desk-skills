@@ -196,6 +196,7 @@ import {
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
+import { localWorkflows, workflowCallers } from './workflow-yaml.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
@@ -760,7 +761,7 @@ export const READS = {
       catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
     };
     const disk = openBaseDisk(r.stateDir ? repoStateOf(r.stateDir) : null);
-    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk });
+    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk, workflows: () => repoWorkflows(r) });
     return (head, name) => { try { return latestOnBaseOf(head, name, true); } finally { disk.save(); } };
   },
   // origin fetched in `dir`, so its remote refs are as GitHub has them: true, or false when it failed.
@@ -1675,6 +1676,8 @@ export function outAt(q, t) {
 // only what no fetch brings (a ref the repo root does not have, a promotion desk has no record of) lists
 // the step saying it was not checked.
 const gitRootOf = (r) => repoDirs(r.slug).root;
+// The workflow files in the repo's checkout (workflow-yaml.mjs localWorkflows); [] where it has none.
+const repoWorkflows = (r) => { try { return localWorkflows(gitRootOf(r)); } catch { return []; } };
 const SHA40 = /^[0-9a-f]{40}$/;
 // `reads` is collect's (READS); its git reads the refs, READS.git where it has none.
 function gateHeld(r, t, s, reads = null) {
@@ -1995,10 +1998,12 @@ const BASE_RED = 'base-red:';
 const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
   // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
-  // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`) tests the base itself, so
-  // it is red in the driver's spell and is the driver's too.
+  // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`, by the callers the
+  // repo's workflow files name) tests the base itself, so it is red in the driver's spell and is the
+  // driver's too. Any other ` / ` check, such as `security / tests`, is the PR's own.
   const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
-  const driver = { has: (name) => driverNames.has(name) || (driverNames.size > 0 && calledJob(name) != null) };
+  let callers = null;
+  const driver = { has: (name) => driverNames.has(name) || (driverNames.size > 0 && calledJob(name, callers ??= workflowCallers(repoWorkflows(r))) != null) };
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
   // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.

@@ -127,14 +127,56 @@ export function jobSteps(job) {
 // A job's steps in order, each by its `name:`, or null for a step with none.
 const stepNames = (job) => jobSteps(job).map((s) => (s.name?.value ? unquote(s.name.value) : null));
 
-// Each job in a repo's workflows, by the check name it reports under, with its steps (stepNames).
-export function workflowJobs(root) {
-  const dir = join(root, '.github', 'workflows');
+// The repo's workflow files in the checkout at `root`, [{ file, text }] with `file` the path from the
+// root, as gate.mjs readWorkflows reads them from GitHub; [] where the directory cannot be read, and a
+// file that cannot be read is left out.
+export function localWorkflows(root) {
+  const dir = join(String(root ?? ''), '.github', 'workflows');
   let files;
   try { files = readdirSync(dir).filter((f) => /\.ya?ml$/.test(f)).sort(); } catch { return []; }
-  return files.flatMap((f) => {
-    try { return parseWorkflow(readFileSync(join(dir, f), 'utf8')).jobs.map((job) => ({ name: checkNameOf(job), steps: stepNames(job) })); } catch { return []; }
+  return files.flatMap((f) => { try { return [{ file: `.github/workflows/${f}`, text: readFileSync(join(dir, f), 'utf8') }]; } catch { return []; } });
+}
+
+// Each job in a repo's workflows, by the check name it reports under, with its steps (stepNames).
+export function workflowJobs(root) {
+  return localWorkflows(root).flatMap(({ text }) => {
+    try { return parseWorkflow(text).jobs.map((job) => ({ name: checkNameOf(job), steps: stepNames(job) })); } catch { return []; }
   });
+}
+
+// Whether a parsed workflow runs on pushes (`on: push`, `on: [push, …]` or a `push:` key under `on:`):
+// one the base runs by itself, under its jobs' own names.
+const onPush = (wf) => {
+  const on = wf.on;
+  if (!on) return false;
+  if (on.value) return /(^|[\s[,])push([\s\],]|$)/.test(on.value);
+  return 'push' in mapping(on.block);
+};
+
+// Each job of a repo's workflows that calls another of them which runs on pushes, the base's own
+// (`uses: ./.github/workflows/<file>`), by the check name it reports under, with the check names of the
+// called workflow's jobs. GitHub names a called job's check `<caller> / <job>` (base-tests.yml's job
+// `base tests` calls tests.yml, which runs on pushes to main, so its checks `base tests / tests` and
+// `base tests / plan` are main's `tests` and `plan`). A call to a workflow only ever called, or to a file
+// not among them, adds nothing. workflows: [{ file, text }] (readWorkflows, localWorkflows).
+// -> Map caller -> Set of job names.
+export function workflowCallers(workflows) {
+  const files = new Map();
+  for (const w of workflows ?? []) {
+    try { files.set(String(w.file).replace(/^\.\//, ''), parseWorkflow(String(w.text ?? ''))); } catch { /* unread: calls nothing */ }
+  }
+  const out = new Map();
+  for (const wf of files.values()) {
+    for (const job of wf.jobs) {
+      const uses = unquote(job.keys.uses?.value ?? '');
+      const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
+      if (!called || !onPush(called)) continue;
+      const name = checkNameOf(job);
+      if (!out.has(name)) out.set(name, new Set());
+      for (const j of called.jobs) out.get(name).add(checkNameOf(j));
+    }
+  }
+  return out;
 }
 
 // §4 Pre-merge steps items (`<check or step>: <the step>`) named after a job of the repo's workflows

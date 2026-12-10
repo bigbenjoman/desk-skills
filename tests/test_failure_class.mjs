@@ -420,8 +420,16 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const up = (o = {}) => ctx({ refreshBase: true, ...o });
   const R = 'acme/widgets', BROKE = 'f'.repeat(40), TIP = 'd'.repeat(40), FIX = 'e'.repeat(40);
   const runs = (c) => JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []);
+  // The base's workflows: base-tests.yml's job `base tests` calls tests.yml, which main runs on its pushes;
+  // security.yml's job `security` calls scan.yml, only ever called, whose job is also named `tests`.
+  const WORKFLOWS = [
+    { file: '.github/workflows/tests.yml', text: 'name: tests\non:\n  pull_request:\n  push:\n    branches: [main]\n  workflow_call:\njobs:\n  plan:\n    runs-on: ubuntu-latest\n  tests:\n    runs-on: ubuntu-latest\n' },
+    { file: '.github/workflows/base-tests.yml', text: 'name: base tests\non:\n  push:\n    branches: [\'feat/**\']\njobs:\n  base:\n    name: base tests\n    uses: ./.github/workflows/tests.yml\n' },
+    { file: '.github/workflows/security.yml', text: 'name: security\non: [pull_request]\njobs:\n  security:\n    uses: ./.github/workflows/scan.yml\n' },
+    { file: '.github/workflows/scan.yml', text: 'name: scan\non: workflow_call\njobs:\n  tests:\n    runs-on: ubuntu-latest\n' },
+  ];
   // main, newest first, over the PR's merge base (green): the base runs `tests` and `plan`, never `base tests / …`.
-  const reads = (line, states) => {
+  const reads = (line, states, workflows = WORKFLOWS) => {
     const parents = [...line.slice(1), MB];
     const answers = {
       [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: line[0] }, merge_base_commit: { sha: MB } }),
@@ -429,9 +437,9 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     };
     for (const sha of [...line, MB]) {
       for (const job of ['tests', 'plan']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${job}&filter=latest&per_page=100`] = runs(states[sha]);
-      for (const job of ['base tests / tests', 'base tests / plan']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(job)}&filter=latest&per_page=100`] = runs(null);
+      for (const job of ['base tests / tests', 'base tests / plan', 'security / tests']) answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(job)}&filter=latest&per_page=100`] = runs(null);
     }
-    return makeBaseReads({ gh: (args) => (args[1] in answers ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }), repo: R, branch: 'main' }).forHead(HEAD);
+    return makeBaseReads({ gh: (args) => (args[1] in answers ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }), repo: R, branch: 'main', workflows: () => workflows }).forHead(HEAD);
   };
   const failing = [red('tests'), red('base tests / plan'), red('base tests / tests')];
   const redBase = reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' });
@@ -449,6 +457,18 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1514 AC2 the merge driver reads it the same way (stale-base.mjs staleCall)', staleCall(tk1514, HEAD, failing.map((f) => f.name), repaired, { base: 'main' })?.call, 'refresh');
   const greenBase = reads([TIP], { [TIP]: 'success', [MB]: 'success' });
   t('DS-1514 a base-testing job red on a green base is the PR\'s own, a fix try as before', fixCall({ key: 'T-1' }, pr([ok('tests'), red('base tests / tests')]), up({ baseRead: greenBase }))?.call, 'requeue');
+  // A ` / ` check from a job that calls none of the base's own workflows is the PR's, whatever its job is named:
+  // `security / tests` failing beside a red base is not the base's `tests`, and goes to a fix try.
+  t('DS-1514 AC1 a check named `<caller> / <job>` whose caller runs none of the base\'s workflows is never read as the base\'s job', `${redBase.atMergeBase('security / tests')} ${redBase.latestOnBase('security / tests')} ${redBase.repairedOnBase('security / tests')}`, 'null null null');
+  const own = [...failing, red('security / tests')];
+  const mixed = fixCall({ key: 'T-1' }, pr(own), up({ baseRead: redBase }));
+  t('DS-1514 AC1 `security / tests` failing beside a red base is the PR\'s own: a fix try, not held as base red', `${mixed?.call} ${mixed?.base_red?.held === true}`, 'requeue false');
+  t('DS-1514 AC1 a draft the same', draftChecksFix({ key: 'T-1' }, { pr: 701, head: HEAD, failing: own }, up({ baseRead: redBase }))?.call, 'requeue');
+  const secOnly = pr([ok('tests'), red('security / tests')]);
+  t('DS-1514 AC2 once the base is repaired, a PR red on `security / tests` is not updated from the base: a fix try repairs it', fixCall({ key: 'T-1' }, secOnly, up({ baseRead: repaired }))?.call, 'requeue');
+  t('DS-1514 AC2 nor does the merge driver update it, and a held PR updated for its base checks is not updated for it', `${staleCall({ key: 'T-1' }, HEAD, ['security / tests'], repaired, { base: 'main' })} ${JSON.stringify(staleCall(tk1514, HEAD, own.map((f) => f.name), repaired, { base: 'main' })?.checks)}`, 'null ["tests","base tests / plan","base tests / tests"]');
+  const unread = reads([TIP, BROKE], { [TIP]: 'failure', [BROKE]: 'failure', [MB]: 'success' }, []);
+  t('DS-1514 with the base\'s workflows unread, no `<caller> / <job>` check is read as the base\'s job', unread.latestOnBase('base tests / tests'), null);
 }
 
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.
