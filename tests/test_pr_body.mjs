@@ -6,7 +6,7 @@
 // is unchanged. A fake gh on PATH serves the live body from a file and records what `pr edit` was sent.
 // Scratch directory only.
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, readFileSync, existsSync, rmSync, chmodSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, rmSync, chmodSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -18,6 +18,8 @@ let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
 const T = scratch('desk-pr-body-');
+// swap writes only inside the checkout it runs in, so the scratch directory is one.
+spawnSync('git', ['init', '-q', T]);
 const live = join(T, 'live.md'), edited = join(T, 'edited.md'), args = join(T, 'args.log');
 // gh pr view prints the live body as JSON; gh pr edit --body-file - saves stdin and its arguments.
 writeFileSync(join(T, 'gh'), `#!/bin/sh
@@ -73,5 +75,24 @@ for (const [name, body] of [['no markers', 'A body someone wrote by hand.\n'], [
   t(`AC1 ${name}: refused with exit 2 and no file written`, [r.status, existsSync(join(T, 'out.md'))], [2, false]);
 }
 t('AC1 a PR number that is not one is a usage error', run('swap', 'x', 'a', 'b').status, 1);
+
+// A worker's settings bound its file writes by path and cannot see swap's, so swap writes only a plain
+// file inside the checkout, never under .git or .claude.
+writeFileSync(live, BODY);
+const outside = join(scratch('desk-pr-body-away-'), 'out.md');
+mkdirSync(join(T, '.git', 'hooks'), { recursive: true });
+mkdirSync(join(T, '.claude'), { recursive: true });
+symlinkSync(outside, join(T, 'link.md'));
+for (const [name, out] of [['a file outside the checkout', outside], ['a file under .git', join(T, '.git', 'hooks', 'pre-commit')],
+  ['a file under .claude', join(T, '.claude', 'settings.json')], ['a symlink in the checkout pointing out of it', join(T, 'link.md')]]) {
+  r = run('swap', '42', join(T, 'section.md'), out);
+  t(`swap refuses ${name}, exit 1, writing nothing`, [r.status, existsSync(outside) || existsSync(join(T, '.git', 'hooks', 'pre-commit')) || existsSync(join(T, '.claude', 'settings.json'))], [1, false]);
+}
+r = run('swap', '42', join(T, 'section.md'), 'sub-relative.md');
+t('swap writes a relative path inside the checkout', [r.status, existsSync(join(T, 'sub-relative.md'))], [0, true]);
+const elsewhere = scratch('desk-pr-body-nogit-');
+const r2 = spawnSync(process.execPath, [SCRIPT, 'swap', '42', join(T, 'section.md'), join(elsewhere, 'b.md')],
+  { encoding: 'utf8', cwd: elsewhere, env: { ...process.env, PATH: `${T}:${process.env.PATH}`, GIT_CEILING_DIRECTORIES: dirname(elsewhere) } });
+t('swap outside any git checkout is refused, exit 1', [r2.status, existsSync(join(elsewhere, 'b.md'))], [1, false]);
 
 process.exit(fails ? 1 : 0);

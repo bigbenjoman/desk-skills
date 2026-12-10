@@ -4,13 +4,16 @@
 //   pr-body.mjs swap <pr> <section file> <out file> [--repo <owner/name>]
 //     reads the live body, puts the section file's text between `<!-- desk-pr: body -->` and
 //     `<!-- desk-pr: end -->`, and writes the whole body to <out file> for the PR-description checks.
+//     <out file> must be inside the checkout it runs in, not under a .git or .claude directory and not
+//     a symlink: a worker's settings bound its file writes by path, and cannot see this one.
 //   pr-body.mjs write <pr> <body file> [--repo <owner/name>]
 //     reads the live body again and, where everything outside the markers still matches <body file>,
 //     writes <body file> as the PR's body (`gh pr edit --body-file -`). Otherwise exit 3: swap again.
-// Exit 0 done, 1 usage, 2 a body this cannot edit (no markers, a missing or repeated one), 3 the live
+// Exit 0 done, 1 usage or an out file it may not write, 2 a body this cannot edit (no markers, a missing or repeated one), 3 the live
 // body changed outside desk's section since the swap, 4 gh failed.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const BEGIN = '<!-- desk-pr: body -->';
@@ -52,6 +55,18 @@ export const sameOutside = (a, b) => {
   return !x.error && !y.error && x.before === y.before && x.after === y.after;
 };
 
+// Why swap may not write `file`, with `top` the checkout's root, or null when it may.
+export function outRefusal(file, top) {
+  let dir;
+  try { dir = realpathSync(dirname(resolve(file))); } catch { return `${file}: its directory does not exist`; }
+  try { if (lstatSync(file).isSymbolicLink()) return `${file} is a symlink: write the body to a plain file`; } catch { /* a new file */ }
+  const rel = relative(realpathSync(top), join(dir, basename(file)));
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) return `${file} is outside this checkout (${top}): write the body file inside it`;
+  const under = rel.split(sep).find((s) => s === '.git' || s === '.claude');
+  if (under) return `${file} is under a ${under} directory: write the body file elsewhere in the checkout`;
+  return null;
+}
+
 const gh = (args, input) => execFileSync('gh', args, { encoding: 'utf8', input, stdio: [input == null ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
 const repoArgs = (repo) => (repo ? ['--repo', repo] : []);
 const liveBody = (pr, repo) => JSON.parse(gh(['pr', 'view', pr, ...repoArgs(repo), '--json', 'body'])).body ?? '';
@@ -65,6 +80,13 @@ function main(argv) {
   const usage = () => { console.error('usage: pr-body.mjs swap <pr> <section file> <out file> [--repo <owner/name>]\n       pr-body.mjs write <pr> <body file> [--repo <owner/name>]'); return 1; };
   if (!/^[1-9]\d*$/.test(pr ?? '') || (r >= 0 && !repo)) return usage();
   if (!(cmd === 'swap' && files.length === 2) && !(cmd === 'write' && files.length === 1)) return usage();
+  if (cmd === 'swap') {
+    let top;
+    try { top = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim(); }
+    catch { console.error('pr-body: swap runs inside a git checkout, and writes the body file there'); return 1; }
+    const why = outRefusal(files[1], top);
+    if (why) { console.error(`pr-body: ${why}`); return 1; }
+  }
   let live;
   try { live = liveBody(pr, repo); } catch (e) { console.error(`pr-body: gh pr view ${pr} failed: ${String(e.stderr || e.message).trim()}`); return 4; }
   if (cmd === 'swap') {

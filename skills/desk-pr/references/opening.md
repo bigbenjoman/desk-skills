@@ -171,7 +171,9 @@ needs no shell redirection, so an autopilot worker can run it too:
    <body file> --repo <§0 GitHub repo>`. It reads the body from GitHub at that moment, not your
    draft or an earlier copy (CI may have written since). It replaces only the text between the
    markers and writes the whole body to `<body file>`. Everything outside the markers stays byte for
-   byte, including where it sits.
+   byte, including where it sits. Run it from your checkout, with `<body file>` inside it (a worker:
+   `pr-body.md` at its worktree root, then `git clean -f pr-body.md`). It refuses, exit 1, a body file
+   outside the checkout, under a `.git` or `.claude` directory, or a symlink.
    - **No markers** (a PR opened before this rule, or by hand): it refuses, exit 2. Read the live
      body with `gh pr view <n> --repo <§0 GitHub repo> --json body --jq .body`, write it to the body
      file changing only the lines you mean to change, run the checks (step 3), read the live body

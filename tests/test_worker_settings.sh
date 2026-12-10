@@ -803,6 +803,10 @@ check "DS-1548 AC2 pr-body.mjs swap and write are allowed where §3 pr-edit is y
 check "DS-1548 AC5 the edit's other steps are allowed too" 'ok "node $B/closing-keywords.mjs $PB" "gh pr view 42 --repo acme/widgets --json body"'
 settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=no)"
 check "DS-1548 AC2 pr-body.mjs is refused where §3 pr-edit is not yes" 'no "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB" "node $B/pr-body.mjs write 42 $PB"'
+# pr-body.mjs runs gh pr edit itself, so a §4 Worker read-only repo is refused on its command line too.
+settings '`bash tests/run.sh`' '| Worker read-only repos | `studia/web` |' "$(rows3 pr-edit=yes)"
+check "DS-1548 pr-body.mjs naming a §4 Worker read-only repo is refused, and this repo's own still runs" \
+  'no "node $B/pr-body.mjs write 42 $PB --repo studia/web" "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB --repo studia/web" "node $B/pr-body.mjs write --repo studia/web 42 $PB" && ok "node $B/pr-body.mjs write 42 $PB --repo acme/widgets"'
 
 # issue-1559: desk-review's desk-script calls read `node <desk bin>/<script>`, and a worker resolves
 # <desk bin> to the desk bin path (no CLAUDE_PLUGIN_ROOT in a worker). Each call so resolved is allowed

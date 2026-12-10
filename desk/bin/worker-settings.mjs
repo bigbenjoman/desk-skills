@@ -605,7 +605,11 @@ if (mode === 'triage') {
     deny.push(`Edit(${abs(path)}/**)`);
     // Listing this repo itself must not cost its workers their own PRs.
     if (REPO && repo.toLowerCase() === REPO.toLowerCase()) warns.push(`§4 Worker read-only repos item "${repo}" is this repo — its workers' gh writes stay allowed`);
-    else deny.push(...bash('gh', ...[' pr create', ' pr edit', ' pr comment', ' pr review', ' pr update-branch', ' run rerun'].flatMap((w) => ghNamesRepo(repo).map((n) => `${w} ${n}`))));
+    else {
+      deny.push(...bash('gh', ...[' pr create', ' pr edit', ' pr comment', ' pr review', ' pr update-branch', ' run rerun'].flatMap((w) => ghNamesRepo(repo).map((n) => `${w} ${n}`))));
+      // pr-body.mjs runs `gh pr edit` itself, where the rule above cannot see it.
+      deny.push(...BIN_FORMS.flatMap((b) => ghNamesRepo(repo).map((n) => `Bash(node ${b}/pr-body.mjs ${n})`)));
+    }
     readRepoLines.push(`CONFIG_READ_REPO: ${repo} at ${path}`);
   }
   // git takes a subcommand after `remote -v`, and `remote -v add` would give a clone a remote to push to.
