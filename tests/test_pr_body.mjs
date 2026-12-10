@@ -95,4 +95,11 @@ const r2 = spawnSync(process.execPath, [SCRIPT, 'swap', '42', join(T, 'section.m
   { encoding: 'utf8', cwd: elsewhere, env: { ...process.env, PATH: `${T}:${process.env.PATH}`, GIT_CEILING_DIRECTORIES: dirname(elsewhere) } });
 t('swap outside any git checkout is refused, exit 1', [r2.status, existsSync(join(elsewhere, 'b.md'))], [1, false]);
 
+// The install reaches the script through a symlinked bin, where a guard comparing unresolved paths never
+// fires: the command exits 0 having done nothing (test_bin_main_guard.mjs).
+symlinkSync(join(ROOT, 'desk', 'bin'), join(T, 'bin'));
+const r3 = spawnSync(process.execPath, [join(T, 'bin', 'pr-body.mjs'), 'swap', '42', join(T, 'section.md'), 'linked.md'],
+  { encoding: 'utf8', cwd: T, env: { ...process.env, PATH: `${T}:${process.env.PATH}` } });
+t('swap run through a symlinked bin writes the body', [r3.status, existsSync(join(T, 'linked.md'))], [0, true]);
+
 process.exit(fails ? 1 : 0);
