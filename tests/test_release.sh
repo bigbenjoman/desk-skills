@@ -600,6 +600,14 @@ check "DS-1525 AC2 a run view whose stdout is not a commit caches nothing and in
 node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, 1002: { stamp: "1@2026-12-10T09:30:00Z", pass: "[git config --get-regexp ^remote\\..*\\.gh-resolved$]" } }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"
 rm "$T/stdout.noise"; viawrapper 2026-10-29T10:21:00Z
 check "DS-1525 AC2 a kept verdict that is not a commit is read again, and the commit installed" '[ "$(kept 1002)" = "$g2" ] && [ "$(installed)" = "$g2" ]'
+# With no wrapper to strip them (GH_DEBUG set for gh directly), the echoes reach the release's stderr: only stdout is read.
+upstream g3; g3=$(originhead); pass "$g3"
+printf '[{"databaseId":1003,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T10:30:00Z"}]\n' "$g3" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g3" "$g3" > "$T/jobs.1003"
+dbg=$(calls ghdebug); refetch
+out=$(GH_DEBUG=1 DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:30:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1525 AC2 with the git echoes on gh's stderr, the release reads stdout only, caches the tested commit and installs it" \
+  '[ "$(calls ghdebug)" = $((dbg+1)) ] && [ "$(kept 1003)" = "$g3" ] && [ "$(installed)" = "$g3" ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
