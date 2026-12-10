@@ -171,9 +171,32 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   t('a failed drop is still pending', coveredDrops(S, NOW + 2).map((a) => a.key), ['DS-77']);
   t('a failed drop still leaves the ticket out, its own comment not read as an edit', droppedWhy(S, 'DS-77', { updatedOf: () => '2026-12-05T17:39:50.000+0000' }) !== null, true);
   const tries = [];
-  await readmitCovered(S, { now: NOW + 3, clock: () => NOW + 400_000, drop: (k) => { tries.push(k); return { did: 'closed', line: `${k} moved to Won't Do` }; } });
+  await readmitCovered(S, { now: NOW + 3, clock: () => NOW + 400_000, updatedOf: () => '2026-12-05T17:39:50.000+0000', drop: (k) => { tries.push(k); return { did: 'closed', line: `${k} moved to Won't Do` }; } });
   const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
-  t('the next tick tries again, and a success ends it', [tries, coveredDrops(S, NOW + 4), rec.jira, rec.retry], [['DS-77'], [], 'closed', undefined]);
+  t('the next tick tries again, and a success ends it', [tries, coveredDrops(S, NOW + 4), rec.jira, rec.retry, rec.tries], [['DS-77'], [], 'closed', undefined, 2]);
+}
+
+// A failing drop is tried at most three times, and not again once the person edits the ticket.
+{
+  const fail = (k) => ({ did: null, retry: true, line: `${k} not moved to Won't Do (HTTP 503); desk's state keeps the drop` });
+  const S = scratch('covered-drop-retry-');
+  const { id } = askCovered(S, 'DS-78', over, NOW - 60_000);
+  answerAsk(S, id, { chose: 'drop', at: NOW });
+  let r;
+  for (let n = 1; n <= 3; n++) r = await readmitCovered(S, { now: NOW + n, clock: () => NOW + n * 1000, updatedOf: () => null, drop: fail });
+  const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  t('after three failed tries it is not retried, and says so', [coveredDrops(S, NOW + 4), rec.tries, rec.retry, r.lines[0].endsWith('not retried after 3 tries')], [[], 3, undefined, true]);
+  t('desk\'s state still keeps the drop', droppedWhy(S, 'DS-78') !== null, true);
+
+  const E2 = scratch('covered-drop-retry-');
+  const ask = askCovered(E2, 'DS-79', over, NOW - 60_000);
+  answerAsk(E2, ask.id, { chose: 'drop', at: NOW });
+  await readmitCovered(E2, { now: NOW + 1, clock: () => NOW + 60_000, drop: fail });
+  const edited = '2026-12-05T17:45:00.000+0000';
+  const calls = [];
+  const e = await readmitCovered(E2, { now: NOW + 2, updatedOf: () => edited, drop: (k) => { calls.push(k); return fail(k); } });
+  t('AC3 edited since the last try, the drop is not retried', [calls, coveredDrops(E2, NOW + 3), e.lines], [[], [], ['intake: DS-79 answered drop on its already-covered question: DS-79 was edited since desk last tried Jira, so the drop is not retried']]);
+  t('AC3 and the edited ticket may be triaged again', droppedWhy(E2, 'DS-79', { updatedOf: () => edited }), null);
 }
 
 // DS-1542 AC1: candidates.mjs leaves a dropped ticket out, naming the drop.

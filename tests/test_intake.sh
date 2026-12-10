@@ -2006,6 +2006,9 @@ out=$(intake); out2=$(intake)
 check "DS-1542 AC1: standing intake leaves it out, naming the drop once, with no triage and no question" \
   'grep -q "^intake: CV-5 not triaged: dropped as already covered" <<< "$out" && ! grep -q "CV-5" <<< "$out2" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(asksfor CV-5)" = 0 ]'
 tracker
+out=$(cd "$T/repo" && DESK_PLATFORM=none DESK_SUPERVISOR_MJS="$T/fakes/supervisor.mjs" node "$T/bin/intake.mjs" push CV-5 2>&1)
+check "DS-1542 AC1: a producer's push of it is not triaged either, naming the drop" \
+  'grep -q "^intake: CV-5 is not triaged: dropped as already covered" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(asksfor CV-5)" = 0 ]'
 mkdir -p "$T/get"; printf '{"key":"CV-5","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}},"updated":"2099-01-01T00:00:00.000+0000"}}\n' > "$T/get/CV-5.json"
 out=$(admit CV-5 --by pass --assign no); rc=$?
 check "DS-1542 AC3: edited after the drop, it is triaged again and asked about again" '[ "$(count "$T/triage.calls")" = $((n + 1)) ] && [ "$(asksfor CV-5)" = 1 ]'

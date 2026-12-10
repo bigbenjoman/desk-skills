@@ -89,7 +89,7 @@ import * as E from './desk-env.mjs';
 import { isEpic, blockersFact, openLanded } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
-import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, jiraTime, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
+import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, EDIT_GRACE_MS, jiraTime, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -1691,6 +1691,8 @@ async function pushOne(key, { state, now }) {
   const jira = readJira(key);
   if (jira.done) return already(`is already done in Jira (${jira.done}): nothing triaged or admitted`);
   if (jira.epic) { lines.push(`intake: push refused ${key}: an epic runs as its own feature batch: /desk-admit ${key} starts it`); return result(EXIT.SHOW_PERSON); }
+  const drop = droppedWhy(state, key, { labels: jira.issue?.fields?.labels, updatedOf: () => jira.issue?.fields?.updated ?? null });
+  if (drop) return already(`is not triaged: ${drop}`);
 
   const handed = [];
   const admitted = [];
@@ -1768,10 +1770,13 @@ const pendingAnswers = (state, now, choices) => {
   return answeredAsks(E.repoStateOf(state)).flatMap((a) => {
     const key = coveredKey(a);
     if (!key || !choices.includes(a.chose)) return [];
-    if ((done[a.id] && !done[a.id].retry) || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
-    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at, finding: coveredFinding(a) }];
+    const was = done[a.id];
+    if ((was && !was.retry) || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
+    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at, finding: coveredFinding(a), ...(was ? { tries: was.tries ?? 1, tried_at: was.at } : {}) }];
   });
 };
+// A drop whose Jira calls failed this many times is left to desk's state.
+const DROP_TRIES = 3;
 // The build or narrow answers to covered questions not yet acted on: [{id, key, chose, answered_at, finding}].
 export const coveredAnswers = (state, now = Date.now()) => pendingAnswers(state, now, ['build', 'narrow']);
 // The drop answers not yet acted on, as coveredAnswers gives them.
@@ -1788,10 +1793,20 @@ export async function readmitCovered(state = E.stateDir(), { now = Date.now(), u
   admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding), clock = () => Date.now() } = {}) {
   const lines = [];
   for (const a of coveredDrops(state, now)) {
+    const said = (text) => lines.push(`intake: ${a.key} answered drop on its already-covered question: ${text}`);
+    const entry = { key: a.key, chose: 'drop', finding: a.finding };
+    // A retry stops once the person edited the ticket since the last try: the drop no longer holds.
+    if (a.tries && jiraTime(updatedOf(a.key)) > Date.parse(a.tried_at) + EDIT_GRACE_MS) {
+      said(`${a.key} was edited since desk last tried Jira, so the drop is not retried`);
+      recordAnswer(state, a.id, { ...entry, at: a.tried_at, jira: null, tries: a.tries, edited: true }, lines);
+      continue;
+    }
     const d = drop(a.key, a.finding);
-    lines.push(`intake: ${a.key} answered drop on its already-covered question: ${d.line}`);
-    // Recorded even when a Jira call failed (`retry`), so a write it did make is not read as an edit.
-    recordAnswer(state, a.id, { key: a.key, chose: 'drop', at: new Date(Math.max(now, clock())).toISOString(), finding: a.finding, jira: d.did, ...(d.retry ? { retry: true } : {}) }, lines);
+    const tries = (a.tries ?? 0) + 1;
+    const retry = !!d.retry && tries < DROP_TRIES;
+    said(d.retry && !retry ? `${d.line}; not retried after ${tries} tries` : d.line);
+    // Recorded even when a Jira call failed, timed after the try, so a write it did make is not read as an edit.
+    recordAnswer(state, a.id, { ...entry, at: new Date(Math.max(now, clock())).toISOString(), jira: d.did, tries, ...(retry ? { retry: true } : {}) }, lines);
   }
   for (const a of coveredAnswers(state, now)) {
     if (a.chose === 'narrow') {
