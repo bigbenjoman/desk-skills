@@ -4538,6 +4538,25 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
+// A ticket whose own PR has been in conflict or failing checks for RED_PR_WAIT_MS while its fix try waits
+// to start, or to carry on where its worker stopped and it waits for one again, timed from when the pass
+// gave it that try: home names each one and its wait, so a PR that only needs finishing is not seen only
+// in the spawn order. -> [{ key, pr, red, ms, waits: 'to start' | 'to carry on' }], longest first
+export const RED_PR_WAIT_MS = 2 * 3_600_000;
+export function redPrWaits(r, now = Date.now()) {
+  const out = [];
+  for (const x of r.rows ?? []) {
+    const t = x.t, f = t.fix;
+    if (!f || f.finished || f.pr == null || ['running', 'done', 'failed', 'parked'].includes(t.state)) continue;
+    const s = Number(t.pr_status?.pr) === Number(f.pr) ? t.pr_status : null;
+    const red = s ? (prInConflict(s) ? 'in conflict' : (s.checks ?? []).some(checkFailed) ? 'failing checks' : null)
+      : f.kind === 'conflict' ? 'in conflict' : f.kind === 'checks' ? 'failing checks' : null;
+    const ms = now - Date.parse(f.at ?? '');
+    if (red && ms >= RED_PR_WAIT_MS) out.push({ key: t.key, pr: f.pr, red, ms, waits: f.started ? 'to carry on' : 'to start' });
+  }
+  return out.sort((a, b) => b.ms - a.ms);
+}
+
 function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now) } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
@@ -4608,6 +4627,9 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const ok = list.filter((r) => !r.error);
   // A row whose WAIT is all behind one ticket says which.
   for (const r of ok) { const c = waitCause(r, needs.get(r)); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
+  for (const r of ok) {
+    for (const w of redPrWaits(r, now)) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${w.key}'s PR #${w.pr} has been ${w.red} for ${span(w.ms)}, its fix try waiting ${w.waits}.`, null]] });
+  }
   if (lay.drop.includes('MERGING')) {
     for (const r of ok.filter((x) => count(x, 'merging'))) {
       const m = count(r, 'merging');

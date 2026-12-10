@@ -41,11 +41,13 @@ export function pinnedSet(t) {
 export const leverOnFor = (name, t, row = levers()) => (pinnedSet(t) ?? row.on).includes(name);
 
 // Whether a start's recorded levers differ from the pin's set, as sets: false with no pin or no
-// recorded levers.
-export function pinDisagrees(set, started) {
+// recorded levers. A lever the pin rolled back (`rollbacks`, levers-auto.mjs rollbackPin) is left out of
+// both, so a start before the rollback, which ran it, still agrees.
+export function pinDisagrees(set, started, rollbacks = null) {
   if (!Array.isArray(set) || !Array.isArray(started)) return false;
-  const pin = new Set(set);
-  const ran = new Set(started);
+  const back = (x) => !!rollbacks && typeof rollbacks === 'object' && Object.hasOwn(rollbacks, x);
+  const pin = new Set(set.filter((x) => !back(x)));
+  const ran = new Set(started.filter((x) => !back(x)));
   return pin.size !== ran.size || [...ran].some((x) => !pin.has(x));
 }
 
