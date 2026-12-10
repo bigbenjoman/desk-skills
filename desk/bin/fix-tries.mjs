@@ -1050,14 +1050,21 @@ const isFailed = (c) => FAILED.has(String(c?.conclusion ?? '').toLowerCase());
 // on every PR, so comparing it would make any red upstream an outage. checks: the PR's latest checks
 // (latestPerCheck), with the pass's `started`/`completed` times (pass/pr-status.mjs) or the rollup's
 // `startedAt`/`completedAt`.
+// With no such job to read, the check is compared by its own lines less the ones that only report
+// (reportsOnly): a result line gives no cause and reads the same on every PR that fails what it labels,
+// whatever each PR failed it on. So a result passed on from a step of a job that passed (tests.yml's
+// `continue-on-error` bash 3.2 check, which only its `tests` job fails on, by one fixed line) has no
+// failed job to compare and no line of its own: it is compared by nothing, and each PR goes its own way.
 const startedOf = (x) => Date.parse(x?.started ?? x?.startedAt ?? '');
 const completedOf = (x) => Date.parse(x?.completed ?? x?.completedAt ?? '');
 const RESULT_LINE = /^[^:]{1,80}:\s*(?:failure|failed|cancelled|timed_out|action_required|startup_failure)\.?$/i;
 const RECOVERED_LINE = /\bflaked\b|\bthen passed\b|\bpassed (?:its|on) (?:retry|re-?run)\b/i;
+// A line that only reports: a job's or a step's result, or something that failed and then passed its retry.
+const reportsOnly = (l) => RESULT_LINE.test(String(l).trim()) || RECOVERED_LINE.test(String(l));
 export function outageSource(c, checks) {
+  if (c?.runId == null) return c;
   const start = startedOf(c);
-  if (c?.runId == null || Number.isNaN(start)) return c;
-  const upstream = (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
+  const upstream = Number.isNaN(start) ? [] : (checks ?? []).filter((x) => x !== c && x.name !== c.name && x.runId != null && String(x.runId) === String(c.runId)
     && isFailed(x) && completedOf(x) <= start);
   upstream.sort((a, b) => completedOf(a) - completedOf(b) || a.name.localeCompare(b.name));
   // A line reporting something that failed and then passed its retry (tests.yml's `shard 2/6 flaked
@@ -1069,7 +1076,12 @@ export function outageSource(c, checks) {
     return own.some((l) => re.test(l));
   };
   const results = own.length > 0 && own.every((l) => RESULT_LINE.test(l));
-  return upstream.find(named) ?? (results ? upstream[0] : null) ?? c;
+  const reported = upstream.find(named) ?? (results ? upstream[0] : null);
+  if (reported) return reported;
+  const mine = (lines) => (lines ?? []).filter((l) => !reportsOnly(l));
+  const errors = mine(c.errors), logErrors = mine(c.log_errors);
+  if (errors.length === (c.errors ?? []).length && logErrors.length === (c.log_errors ?? []).length) return c;
+  return { ...c, errors, log_errors: logErrors };
 }
 // Each open PR's red checks that read as their platform's: [{ name, line, text, key, branch, pr, head, run, running }],
 // `running` where another job of its run has not completed, so no rerun is made of it yet.

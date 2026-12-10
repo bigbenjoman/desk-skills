@@ -1727,6 +1727,29 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
     // The same plan error on both PRs is still one: a platform failing in the job the aggregate reports.
     const same = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'plan'), log_errors: ['Error: the platform is unavailable, retry later'] }, job(REC[n].tests, 'tests')] } });
     t('DS-1543 AC1 the plan job\'s same platform line on both PRs is still an outage of the aggregate', JSON.stringify(outageChecks([same('2457', 2457), same('2487', 2487)], { required: ['tests'], advisory: [] }).get('tests')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');
+    // The plan's bash 3.2 check is `continue-on-error`, so the plan job passes and only `tests` fails, on
+    // the one line tests.yml prints for it (test_run_jobs.sh DS-1362 AC4 holds that line to these words).
+    const BASH32 = 'bash 3.2 check (the plan\'s "Shell scripts under bash 3.2" step): failure';
+    const summary = (...lines) => errorLinesIn([...lines, '##[error]Process completed with exit code 1.'].map((l, i) => `tests\tEvery shard passed\t2026-12-10T11:46:55.218${i}000Z ${l}`).join('\n'));
+    const passed = (j, name) => ({ name, status: 'completed', conclusion: 'success', runId: j.runId, jobId: `${j.jobId}1`, started: j.startedAt, completed: j.completedAt });
+    const shell = (n, pr, o = {}) => ({ s: { pr, checks: [passed(REC[n].plan, 'plan'), passed(REC[n].plan, 'types'), { ...job(REC[n].tests, 'tests'), log_errors: summary(BASH32, 'shard 1/2 passed', 'shard 2/2 passed', 'bash 3.2 shards: skipped, the change touches no shell script'), ...o }] } });
+    const shells = [shell('2457', 2457), shell('2487', 2487)];
+    t('DS-1543 AC1 a failed bash 3.2 check leaves the aggregate one error line, the result tests.yml prints', shells[0].s.checks[2].log_errors.join('|'), BASH32);
+    t('DS-1543 AC1 a result passed on from a step of a job that passed is compared by nothing', outageText(outageSource(shells[0].s.checks[2], shells[0].s.checks)), null);
+    t('DS-1543 AC1 so two PRs failing only the bash 3.2 check are no outage of the aggregate', outageChecks(shells, { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 nor where the result is its annotation too', outageChecks(shells.map((p, i) => shell(['2457', '2487'][i], p.s.pr, { errors: [BASH32] })), { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 nor where the aggregate\'s record has no start time', outageText(outageSource({ ...shells[0].s.checks[2], started: undefined }, shells[0].s.checks)), null);
+    t('DS-1543 AC1 nor beside a flake line, which is no failure of its own', outageChecks(['2457', '2487'].map((n) => shell(n, Number(n), { log_errors: summary('shard 1/2 flaked (failed, then passed its retry): tests/test_x.mjs', BASH32) })), { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 a flake line alone is compared by nothing', outageText(outageSource({ ...shells[0].s.checks[2], log_errors: ['shard 1/2 flaked (failed, then passed its retry): tests/test_x.mjs'] }, shells[0].s.checks)), null);
+    // Beside a job that did fail, the result lines still report that job.
+    const typesToo = shell('2457', 2457, { log_errors: summary(BASH32, 'type check: failure') });
+    typesToo.s.checks[1] = { ...job(REC['2457'].plan, 'types'), log_errors: ['error TS2322: Type string is not assignable'] };
+    t('DS-1543 AC1 a failed job beside the bash 3.2 result is still the one compared', outageSource(typesToo.s.checks[2], typesToo.s.checks).name, 'types');
+    // A check with a line of its own beside a result line is compared by its own line, never the result.
+    const mixed = (n, pr) => ({ s: { pr, checks: [passed(REC[n].plan, 'build'), { ...job(REC[n].tests, 'deploy'), log_errors: ['smoke test: failure', 'Error: the platform is unavailable, retry later'] }] } });
+    t('DS-1543 AC1 negative: a line of its own beside a result line is still what a check is compared by', JSON.stringify(outageChecks([mixed('2457', 2457), mixed('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');
+    const plain = deploy('2457', 2457).s.checks[1];
+    t('DS-1543 AC1 negative: a check with no line that only reports is read as it is', outageSource(plain, [plain]) === plain, true);
   }
   const octx = (o = {}) => ctx({ required: lists.required, outage: new Map([...many].map(([k, v]) => [k, { ...v, runnable: false }])), ...o });
   const held = fixCall(tk(), pr([ok('tests'), red('Vercel Preview')], { pr: 701 }), octx());
