@@ -90,7 +90,7 @@ function queueStub(calls) {
   };
 }
 
-function screen(start, { admitLines = [], admitCode = 0 } = {}) {
+function screen(start, { admitLines = [], admitCode = 0, queueWith = null } = {}) {
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns: 200, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
@@ -101,7 +101,7 @@ function screen(start, { admitLines = [], admitCode = 0 } = {}) {
   };
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => NOW, probeMs: 600000,
     probeWith: async () => ({ ran: false }), loginsWith: (args, done) => setImmediate(() => done({ code: 0, out: '{"logins":[]}', err: '' })),
-    queueWith: queueStub(calls), admitWith });
+    queueWith: queueWith ?? queueStub(calls), admitWith });
   const frame = () => plain(output.buf.split('\x1b[H').at(-1)).split('\r\n');
   const type = async (...keys) => { for (const k of keys) { input.write(k); await sleep(k === ESC ? 600 : 60); } };
   return { ui, calls, admits, frame, type, last: () => frame().filter((l) => l.trim()).at(-1) ?? '', text: () => frame().join('\n') };
@@ -257,6 +257,18 @@ seed();
   const s = screen(ticket('A-2'));
   await s.type('i');
   t('i admits only from a repo\'s Queue', s.admits, []);
+  s.ui.finish(0);
+}
+// One ticket action at a time: i while a queue.mjs command still runs opens no admit line over it.
+{
+  const held = [];
+  const s = screen({ kind: 'repo', slug }, { queueWith: (r, args, at, done) => held.push({ args, done }) });
+  await s.type('r', 'i');
+  t('i while a ticket action runs says what is running, and opens no admit line',
+    [/^Still running requeue on A-\d\.$/m.test(s.text()), s.text().includes('admit: _')], [true, false]);
+  held[0].done({ code: 0, out: '', err: '' });
+  await s.type('i');
+  t('once it ends, i opens the admit line', s.last(), 'admit: _  enter admit · tab to the front: off · esc cancel');
   s.ui.finish(0);
 }
 

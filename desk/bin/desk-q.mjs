@@ -246,8 +246,8 @@ import {
 } from './desk-q-start.mjs';
 import {
   INTAKE_MJS,
-  TICKET_ACTS,
   TICKET_FIELDS,
+  TICKET_KEYS,
   admitArgs,
   admitEnv,
   fieldBack,
@@ -342,7 +342,8 @@ const ADMIT_LINES = 6;
 // A row under Needs you on a Queue, a ticket or an item that is not one. Enter resolves it.
 const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
-export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
+const confirmLine = (q) => segLine([[`${q}  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
+export const askLine = (name) => confirmLine(`Turn off the supervisor for ${name}? Running workers finish.`);
 const ESC = '\x1b[';
 // OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", printable text only.
 export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${printable(String(repo))}` : ''}\x07`;
@@ -1325,7 +1326,7 @@ export function interactive({
       if (on.length) { msg = `${label} runs ${andList(on)}. Move ${andList(on)} to another subscription first.`; return; }
     }
     msg = '';
-    ask = { line: segLine([[`Remove ${name} from this computer's subscriptions?  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]), run: () => removeNow(x) };
+    ask = { line: confirmLine(`Remove ${name} from this computer's subscriptions?`), run: () => removeNow(x) };
   }
   function removeNow(x) {
     if (saving) { msg = 'Still saving the last change.'; return; }
@@ -1498,7 +1499,6 @@ export function interactive({
   // Queue admits tickets. Each runs desk's own command, then the queues are reread and the ticket read back.
   const actOpen = () => ['pick', 'text'].includes(acting?.phase);
   const actsHere = () => resolvesHere() || view.kind === 'ticket';
-  const confirmLine = (q) => segLine([[`${q}  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
   // The selected ticket, as a move takes it: on a Queue the ticket row selected, on a ticket's screen that
   // ticket. -> { r, key, t }, or null with the message saying why.
   function selectedTicket(rows) {
@@ -1554,6 +1554,7 @@ export function interactive({
   }
   function startAdmit() {
     if (admitting) { msg = `Still admitting into ${admitting.name}.`; return; }
+    if (acting) { msg = `Still running ${acting.kind} on ${acting.key}.`; return; }
     const r = repoOf(view.slug);
     if (!r) return;
     acting = { kind: 'admit', slug: r.id, key: r.name, phase: 'text', label: 'admit: ', text: '', front: false };
@@ -1850,7 +1851,7 @@ export function interactive({
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
     else if (str === 'n' && (resolvesHere() || view.kind === 'ticket')) resolveKey(rows);
-    else if (actsHere() && Object.hasOwn(TICKET_ACTS, str ?? '')) ticketKey(str, rows);
+    else if (actsHere() && TICKET_KEYS.has(str)) ticketKey(str, rows);
     else if (str === 'i' && view.kind === 'repo' && tab === 'queue') startAdmit();
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();

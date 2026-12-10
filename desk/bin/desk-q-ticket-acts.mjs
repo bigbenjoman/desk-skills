@@ -23,8 +23,8 @@ export function admitEnv(r, at) {
 // The ticket fields desk-q sets, each the head of the path queue.mjs set writes.
 export const TICKET_FIELDS = Object.freeze(['levers', 'priority', 'notes']);
 
-// The ticket action keys, each with what it does.
-export const TICKET_ACTS = Object.freeze({ r: 'requeue', p: 'park', u: 'resume', x: 'drop', m: 'move', e: 'set' });
+// The ticket action keys: r requeue, p park, u resume, x drop, m move, e set (desk-q-actions.mjs names them).
+export const TICKET_KEYS = new Set(['r', 'p', 'u', 'x', 'm', 'e']);
 
 // queue.mjs's arguments for resuming ticket `t`: a capacity hold is released, a park requeued. Anything
 // else has nothing to resume, said as a Usage.
