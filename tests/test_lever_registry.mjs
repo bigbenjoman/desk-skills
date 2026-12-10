@@ -15,7 +15,12 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
 t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
-t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
+t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model rereview-seats review-reuse worker-model');
+const rs = REGISTRY['rereview-seats'];
+t('DS-1438 AC1 rereview-seats is a quality-risk lever of three values on trial, config the baseline', `${rs.layer} ${isValued(rs)} ${rs.values.join(',')} ${rs.baseline} ${rs.trialled}`, 'quality-risk true config,narrow,narrow+small config true');
+t('DS-1438 AC1 it trips on a post-merge revert, an audit P0, and its own step failing', rs.trips.map((x) => x.step ? `${x.id}:${x.step}` : x.id).join(' '), 'post-merge-revert own-step-error:desk-env seats audit-p0');
+t('DS-1438 AC1 it is judged on its shadow sample, as the finder model lever is', `${rs.shadow?.metric} | ${REGISTRY['finder-model'].shadow === rs.shadow} | ${REGISTRY.codex.shadow}`, 'confirmed findings the arm missed in its shadow sample | true | undefined');
+t('DS-1438 a shadow key that is not true fails loading', loadError(without('rereview-seats', (e) => { e.shadow = 'yes'; return e; })), 'lever-registry: lever "rereview-seats" has shadow "yes"; want true, or no shadow key');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
@@ -55,7 +60,7 @@ t('AC3 no mechanism at all', loadError(without('codex', (e) => { delete e.mechan
 t('AC3 no code files', loadError(without('preflight', (e) => { delete e.code; return e; })), 'lever-registry: lever "preflight" is missing "code"');
 t('AC3 an empty code list', loadError(without('effort', (e) => { e.code = []; return e; })), 'lever-registry: lever "effort" is missing "code"');
 t('AC3 a code entry with no path', loadError(without('review-reuse', (e) => { e.code = [{ part: 'x' }]; return e; })), 'lever-registry: lever "review-reuse" is missing "code"');
-t('AC3 an unknown layer is refused', loadError(without('memory', (e) => { e.layer = 'medium'; return e; })), 'lever-registry: lever "memory" has layer "medium"; want low-risk or quality-risk');
+t('AC3 an unknown layer is refused', loadError(without('memory', (e) => { e.layer = 'medium'; return e; })), 'lever-registry: lever "memory" has layer "medium"; want low-risk, quality-risk or factorial');
 t('AC3 every declared code file exists', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => !existsSync(join(ROOT, c.path))).map((c) => c.path).join(', '), '');
 
 // AC4: effort needs the local worker location.
@@ -196,11 +201,26 @@ t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missin
 const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
 t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
 t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
-t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
-  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers, review reuse and seats', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel', 'desk/bin/desk-env-cli.mjs:seats'].sort().join(' '));
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.
+
+// DS-1454: a lever may declare the factorial layer, a band scope and a fixed share (at most one half).
+const withEntry = (name, extra) => ({ ...ENTRIES, [name]: { ...ENTRIES[name], ...extra } });
+const fac = loadRegistry(withEntry('memory', { layer: 'factorial' })).memory;
+t('DS-1454 AC4 a lever declaring the factorial layer loads with its own cap and on share', `${fac.layer} ${fac.ramp.cap} ${fac.ramp.on_share} ${fac.ramp.exclusive}`, 'factorial 0.3 0.5 false');
+t('DS-1454 AC4 the factorial layer has its own minimum per arm', DECISION_RULE.min_per_arm.factorial, 40);
+const scoped = loadRegistry(withEntry('review-reuse', { bands: ['XS', 'S'], share: 0.25 }))['review-reuse'];
+t('DS-1454 AC5 a band-scoped lever keeps its bands and share', `${scoped.bands.join(',')} ${scoped.share}`, 'XS,S 0.25');
+t('DS-1454 AC5 unsized is a band', loadError(withEntry('review-reuse', { bands: ['unsized'] })), 'loaded');
+t('DS-1454 AC6 a share above one half is refused, naming the lever', loadError(withEntry('codex', { share: 0.6 })), 'lever-registry: lever "codex" has share 0.6, above 0.5: its off arm would be the smaller');
+t('DS-1454 AC6 one half itself loads', loadError(withEntry('codex', { share: 0.5 })), 'loaded');
+t('DS-1454 a share of nothing is refused', loadError(withEntry('codex', { share: 0 })), 'lever-registry: lever "codex" has share "0"; want a share above 0 and at most 0.5');
+t('DS-1454 a band desk does not size is refused, naming the lever', loadError(withEntry('codex', { bands: ['XXL'] })), 'lever-registry: lever "codex" has "bands" that are not distinct bands from XS, S, M, L, XL, unsized');
+t('DS-1454 a low-risk lever takes no band scope or share', loadError(withEntry('memory', { share: 0.25 })), 'lever-registry: lever "memory" is low-risk and declares a band scope or share; only a quality-risk or factorial lever takes one');
+t('DS-1454 no shipped lever declares a band scope, a share or the factorial layer', Object.values(REGISTRY).some((l) => l.bands || l.share != null || l.layer === 'factorial'), false);
 
 if (fails) { console.log(`${fails} FAILED`); process.exit(1); }
 console.log('all checks passed');

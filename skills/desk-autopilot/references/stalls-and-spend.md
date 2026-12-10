@@ -46,8 +46,12 @@ hours per cause, the tickets affected and the top causes, each with the tracking
 `node stuck-time.mjs link <cause> <issue>` set; parked hours per ticket is a lever guardrail. The
 local Levers Trends page adds, for tickets shipped in the last 30 days, each one's hours held by those
 usage causes, your minutes per park and per escape, and the Codex and OpenCode Go allowance per
-shipped ticket (`hold-hours.mjs`). Only the local Levers writers render it, so it is never in a page
-shared beyond this computer.
+shipped ticket (`hold-hours.mjs`). It also shows each shipped ticket's use of each account's 5-hour
+and weekly limits at the quota calibration runner's weights, scaled by a calibration from the usage
+ledger's readings, with headless and interactive use fitted apart. Beside that are the part of each
+day's weekly rise that local use does not explain (the outside or cloud share) and a weekly trend
+standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). Only the local
+Levers writers render it, so it is never in a page shared beyond this computer.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
@@ -270,9 +274,18 @@ local-only tickets: a cloud-able one takes a local slot only with the cloud full
 for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
-minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
-workers count against it, so another repo's or batch's running workers never hold it. No running
+minutes, 5 unset), the local cap loses only the workers your measured use leaves no room for, for
+local-only tickets, and cloud-able tickets go only to the cloud. Each pass reads what processes
+other than desk's hold over the baseline rows: the cap is the workers still fitting at 3 GB each
+under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
+after your CPU use, counted against every local worker on the computer. It never goes under
+`person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
+`cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
+`desk-env machine set person-use-floor=<n>`. The cap and the floor are the computer's, counted against
+every local worker on it where the machine profile sets a worker cap, so several batches' floors never
+add up past it. Each batch still keeps one
+local worker of its own (none with a floor of 0), counted against only that batch's own local
+workers, so another repo's or batch's running workers never hold every slot. No running
 worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
 every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
 once it runs. Input idle for longer turns the

@@ -269,9 +269,9 @@ export function parseCloudEnv(raw) {
 // an unset row and no config at all read as `none`: off is the side that changes nothing. `none` beside
 // any other name is invalid, and reads as `none`. A name desk does not know is kept in `unknown`, for
 // the caller to name, and is never on.
-//   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
+//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -281,14 +281,20 @@ export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
 export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
+// `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
+// `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
+export const LEVER_TRIAL_PREFIX = 'trial:';
 export function leverRow(items) {
   const words = leverWords(items);
-  const names = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
-  const unknown = names.filter((n) => !LEVERS.includes(n));
+  const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
+  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length));
+  const names = named.filter((x) => !x.startsWith(LEVER_TRIAL_PREFIX));
+  const unknown = [...names, ...trialWords].filter((n) => !LEVERS.includes(n));
   if (words.some((x) => isNone(x)) && words.length > 1) {
-    return { on: [], unknown, auto: false, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
+    return { on: [], unknown, auto: false, trial: [], invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
   }
-  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto: words.includes(LEVERS_AUTO), invalid: null };
+  const auto = words.includes(LEVERS_AUTO);
+  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? trialWords.filter((n) => LEVERS.includes(n)) : [], invalid: null };
 }
 export function parseLevers(items) {
   const { on, unknown } = leverRow(items);
@@ -888,7 +894,7 @@ export const ROWS = Object.freeze([
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
   v('status-table', '3b', 'Orchestrator status table', 'status-table', 'full', dflt('full')),
-  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', unread),
+  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
   v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
@@ -906,6 +912,7 @@ export const ROWS = Object.freeze([
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('checkout-section-share', '3b', 'Check-out section share (%)', 'whole', '30', dflt('30')),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),

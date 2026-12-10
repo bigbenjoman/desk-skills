@@ -79,6 +79,7 @@ const q = args.find((a) => a.startsWith('q=')) || '';
 const page = (args.find((a) => a.startsWith('page=')) || 'page=1').slice(5);
 if (args[0] === 'api' && args.includes('search/issues') && q.includes('is:issue')) {
   // Issue searches by kind and page; a page or repo with no fake has no results.
+  if (q.includes(' created:')) { const k = 'issues_raised_' + q.match(/repo:(\\S+)/)[1].replace('/', '_'); if (existsSync(process.env.FAKE_DIR + '/' + k + '.json')) out(k); else process.stdout.write('{"items":[],"total_count":0}'); process.exit(0); }
   const k = (q.includes('commenter:') ? 'issues_commented' : q.includes('closed:>=') ? 'issues_closed_' + q.match(/repo:(\\S+)/)[1].replace('/', '_') : 'issues_mine') + (page === '1' ? '' : '_p' + page);
   if (existsSync(process.env.FAKE_DIR + '/' + k + '.json')) out(k); else process.stdout.write('{"items":[],"total_count":0}');
 } else if (args[0] === 'api' && args.includes('search/issues') && q.includes('is:merged')) out('merged_' + q.match(/repo:(\\S+)/)[1].replace('/', '_'));
@@ -91,7 +92,10 @@ else process.exit(1);`);
 fake('desk-jira', `
 if (args[0] !== 'api') process.exit(1);
 const path = args[1].split('?')[0];
-out(path.replace(/[^A-Za-z0-9]+/g, '_'));`);
+// The raised-count search (no OR in its JQL) has its own fake when one is given.
+const jql = new URLSearchParams(args[1].split('?')[1] || '').get('jql') || '';
+const k = path.replace(/[^A-Za-z0-9]+/g, '_');
+out(jql && !jql.includes(' OR ') && existsSync(process.env.FAKE_DIR + '/' + k + '_raised.json') ? k + '_raised' : k);`);
 const put = (k, v) => writeFileSync(join(FAKE, `${k}.json`), JSON.stringify(v));
 
 // The day under check-out: 26 Oct 2026, local time, as window.py reads it.
@@ -298,6 +302,39 @@ has('claude: a repo whose read-transcripts is no is withheld', co, '(1 session w
 lacks('claude: and none of it shows', co, 'OTH-7');
 has('claude: the drafting session up to the skill load', co, 'APP-40');
 lacks('claude: and nothing after it', co, 'SECRET-AFTER');
+// DS-1511: the section share, read from config §3b through desk-env. acme__app's config holds only the
+// rows it needs, so the row is unset and its schema default, 30%, applies. This check-out's sessions
+// (aaaa 2, eeee 1, ffff 1, dddd 1 tool calls; the not-work bbbb is not counted) sum to 5: 30% of 5 is 1.5,
+// so an item needs 2.
+has('DS-1511 AC5 with default rows the share is the declared default, named as such', co,
+  "section share: 30% (config §3b Check-out section share, unset, its default) of this check-out's work in the window, 5 (the sum of its sessions' work: lines), is 2; an item whose sessions' work sums to 2 or more gets a section, every other item one bullet");
+lacks('DS-1511 AC5 and no row error', co, 'section share: not read');
+{
+  const cfgFile = join(CFG, 'repos', 'acme__app', 'config.md');
+  const saved = readFileSync(cfgFile, 'utf8');
+  const withShare = (v) => writeFileSync(cfgFile, `${saved}\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Check-out section share (%) | \`${v}\` |\n`);
+  withShare('50');
+  const set = script('claude_activity.py', '--day', DAY);
+  t('DS-1511 AC4 a set row still exits 0', set.status, 0);
+  has('DS-1511 AC4 a set share is read from the config', set.stdout, 'section share: 50% (config §3b Check-out section share, set) of this check-out\'s work in the window, 5 (the sum of its sessions\' work: lines), is 3;');
+  withShare('0');
+  has('DS-1511 AC2 a share of 0 gives no item a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: 0% (config §3b Check-out section share, set); 0% turns sections off, so every item keeps one bullet');
+  withShare('lots');
+  has('DS-1511 a share that is not a whole number is named by desk-env\'s own message, and no item gets a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read ("lots" is not a whole number); every item keeps one bullet');
+  withShare('150');
+  has('DS-1511 a share over 100 is named, never clamped', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read (checkout-section-share reads 150, over 100); every item keeps one bullet');
+  writeFileSync(cfgFile, saved);
+}
+{
+  const items = readFileSync(join(REPO, 'skills/desk-checkout/references/items.md'), 'utf8');
+  const skillText = readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8');
+  has('DS-1511 AC1 the largest work gets a section', items, '## The largest work gets a section');
+  has('DS-1511 AC1 the share is a config read', items, 'read with `desk-env get checkout-section-share`');
+  for (const part of ['a **lead line**', '**Decisions**', '**Measured**: what was measured, each figure with its sample size', '**Next**: what happens next']) has(`DS-1511 AC1 a section has ${part}`, items, part);
+  has('DS-1511 AC2 below the share an item keeps one bullet', items, 'keeps the one-bullet form');
+  has('DS-1511 AC3 a section follows the sensitivity rules', items, 'A section follows the same rules as any other item, the sensitivity rules\nbelow included');
+  has('DS-1511 AC1 SKILL.md sends substantive work to items.md, where the section rule is', skillText, 'biggest first, ranked and detailed\n   as `references/items.md` says.');
+}
 const tail = script('claude_activity.py', '--day', DAY, '--session', 'aaaa', '--tail', '1').stdout;
 has('claude: --session prints the last replies in full', tail, 'Opened https://github.com/acme/app/pull/345 for APP-12.');
 lacks('claude: only the last n', tail, 'Fixed it.');
@@ -517,6 +554,13 @@ put('issues_closed_acme_app', { total_count: 2, items: [
 ] });
 put('repos_acme_app_issues_80', { closed_by: { login: 'me' } });
 put('repos_acme_app_issues_81', { closed_by: { login: 'carol' } });
+// DS-1506 AC2: acme/side's §4 Tracker is none, so the issues you opened there in the window are counted.
+put('issues_raised_acme_side', { total_count: 4, items: [
+  iss('acme/side', 5, 'Side bug', { created_at: at(9) }),
+  iss('acme/side', 6, 'Side chore', { created_at: at(10), state: 'closed', closed_at: at(11) }),
+  iss('acme/side', 7, 'Side older', { created_at: before }),
+  iss('acme/side', 8, 'A PR', { created_at: at(9), pull_request: {} }),
+] });
 const github = script('github_activity.py', '--day', DAY);
 t('github: exits 0', github.status, 0);
 const go = github.stdout;
@@ -536,6 +580,13 @@ has('#1534 merged PRs in the window are counted per repo, yours and everyone\'s'
 has('#1534 everyone\'s count needs read-others; without it only yours is given', go, '- acme/side: 1 mine / all not counted (acme__side: §3 read-others is no - skipped) [Side project]');
 has('#1534 and the read-others no is listed with what was skipped', go, '- acme__other: §3 read-own-work is no - skipped\n- acme__side: §3 read-others is no - skipped');
 lacks('#1534 a repo whose read-own-work is no is not counted', go, '- acme/other:');
+{
+  const utc = (d) => d.toISOString().slice(0, 19) + '+00:00';
+  const q = `is:issue repo:acme/side author:me created:${utc(new Date(2026, 9, 26))}..${utc(new Date(2026, 9, 27))}`;
+  has('DS-1506 AC2 a Tracker none repo counts the GitHub issues you opened in the window, says it counted issues, with its query', go,
+    `## Tickets raised in the window, as GitHub issues (§4 Tracker none)\n- acme/side: Raised in the window: 2 GitHub issues (1 already closed); query: ${q}\n`);
+  lacks('DS-1506 AC2 a Jira repo gets no GitHub issue count', go, '- acme/app: Raised');
+}
 const hhmm = (iso) => new Date(iso).toTimeString().slice(0, 5);
 has('#1646 issues are grouped by scope, repo and label', go, `## This check-out issues (4)\n### acme/app (4)\n#### label: bug (2)\n- #1 Login loop [open, created ${hhmm(at(9))}] — you: opened\n- #80 Bob's bug [closed, closed ${hhmm(at(16))}] — you: closed\n#### label: chore (1)\n- #70 Flaky export [open, created 20 Oct ${hhmm(before)}] — you: commented ×2\n`);
 has('#1646 with no label, by the title\'s prefix', go, `#### theme: checkout (1)\n- #150 checkout: collect more sources [open, created ${hhmm(at(10))}] — you: opened`);
@@ -811,6 +862,17 @@ const comment = (who, ts, text) => ({ author: { accountId: who }, created: jiraA
 put('api_3_issue_APP_1_comment', { comments: [] });
 put('api_3_issue_APP_2_comment', { comments: [comment('me-id', at(11), 'Looks good to me'), comment('me-id', before, 'An old comment')] });
 put('api_3_issue_APP_3_comment', { comments: [comment('sam-id', at(11), 'Not by me')] });
+// DS-1506 AC1: the raised count has its own search, a day wider than the window at each end (JQL reads
+// its dates in the Jira profile's timezone); each ticket's created time decides, so one created before
+// the window or just after it is not counted.
+const tz = (d) => { const m = -d.getTimezoneOffset(); const a = Math.abs(m); return `${m < 0 ? '-' : '+'}${String(Math.floor(a / 60)).padStart(2, '0')}${String(a % 60).padStart(2, '0')}`; };
+put('api_3_search_jql_raised', { issues: [
+  { key: 'APP-1', fields: { created: jiraAt(at(9)), status: { name: 'To Do', statusCategory: { key: 'new' } } } },
+  { key: 'APP-4', fields: { created: jiraAt(at(10)), status: { name: 'Closed', statusCategory: { key: 'done' } } } },
+  { key: 'APP-5', fields: { created: jiraAt(at(11)), status: { name: 'In Review', statusCategory: { key: 'indeterminate' } } } },
+  { key: 'APP-6', fields: { created: jiraAt(before), status: { name: 'Done', statusCategory: { key: 'done' } } } },
+  { key: 'APP-7', fields: { created: jiraAt(new Date(2026, 9, 27, 0, 30).toISOString()), status: { name: 'Done', statusCategory: { key: 'done' } } } },
+], isLast: true });
 const jiraOut = script('jira_activity.py', '--day', DAY);
 t('jira: exits 0', jiraOut.status, 0);
 const jo = jiraOut.stdout;
@@ -823,6 +885,9 @@ has('jira: a comment on the day', jo, '    · commented: Looks good to me');
 lacks('jira: a comment from before the day is left out', jo, 'An old comment');
 has('issue-1538 AC1 what someone else did after names their account and the time', jo, '    · then status: In Progress → Done, by Sam Smith at 15:00');
 lacks('jira: a ticket only others touched is left out', jo, 'Not mine');
+has('DS-1506 AC1 the tickets raised in the window are counted per project, with the query it ran', jo,
+  `(acme__app), Monday 26 October 2026\n\nRaised in the window: 3 (1 already Done)\n  query: project = APP AND creator = currentUser() AND created >= "2026-10-25 00:00" AND created < "2026-10-28 00:00", then each ticket's created time inside 2026-10-26 00:00 ${tz(new Date(2026, 9, 26))} to 2026-10-27 00:00 ${tz(new Date(2026, 9, 27))}\n`);
+lacks('DS-1506 AC4 a repo whose read-own-work is not yes prints no count', jo, 'in LIB');
 has('jira: a same-destination repo at ask is not read without --include', jo, '- acme__lib: §3 read-own-work is ask - pass --include acme__lib once the user agrees');
 has('jira: a repo with a different destination is named, not queried', jo, '- not queried (different check-out destination): acme__other');
 {
@@ -832,6 +897,33 @@ has('jira: a repo with a different destination is named, not queried', jo, '- no
 const calls = readFileSync(join(FAKE, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('desk-jira '));
 t('jira: every request went through desk-jira as acme__app', calls.every((l) => l.startsWith('desk-jira acme__app api ')), true);
 t('jira: the search is limited to the project', calls.some((l) => decodeURIComponent(l.replace(/\+/g, ' ')).includes('project = APP AND (')), true);
+
+// DS-1506 AC4 and AC6: a repo whose config holds only default rows (§3 read-own-work no, §4 Tracker
+// unset), and a Tracker none repo on the same destination whose read-own-work is no. Neither collector
+// errors or prints a count; each names the row that stopped it.
+{
+  const CFG2 = join(R, 'cfg-defaults');
+  const PLAIN = join(R, 'acme__plain');
+  mkdirSync(join(CFG2, 'repos', 'acme__plain'), { recursive: true });
+  writeFileSync(join(CFG2, 'repos', 'acme__plain', 'config.md'), ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/plain` |', ''].join('\n'));
+  mkdirSync(join(CFG2, 'repos', 'acme__notes'), { recursive: true });
+  writeFileSync(join(CFG2, 'repos', 'acme__notes', 'config.md'), ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/notes` |', '',
+    '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `read-own-work` | x | `yes` | `no` |', '',
+    '## 4. Project', '| Field | Value |', '|---|---|', '| Tracker | `none` |', ''].join('\n'));
+  mkdirSync(PLAIN);
+  execFileSync('git', ['init', '-q', PLAIN]);
+  execFileSync('git', ['-C', PLAIN, 'remote', 'add', 'origin', 'https://github.com/acme/plain.git']);
+  const run = (name) => spawnSync('python3', ['-B', join(SCRIPTS, name), '--day', DAY], { cwd: PLAIN, env: { ...env, DESK_CONFIG_ROOT: CFG2, DESK_CHECKOUT_SIDE_REPOS: 'acme/notes' }, encoding: 'utf8' });
+  const j = run('jira_activity.py');
+  t('DS-1506 AC6 with default rows only, the Jira collector exits 0', j.status, 0);
+  has('DS-1506 AC6 and names the unset tracker instead of a count', j.stdout, '- acme__plain: §4 Tracker is unset - no Jira to read');
+  lacks('DS-1506 AC6 with no guessed count', j.stdout, 'Raised in the window');
+  const g = run('github_activity.py');
+  t('DS-1506 AC6 with default rows only, the GitHub collector exits 0', g.status, 0);
+  lacks('DS-1506 AC4 a Tracker none repo whose read-own-work is no prints no count', g.stdout, 'Raised in the window');
+  has('DS-1506 AC4 and names the row, as for its other reads', g.stdout, '- acme__notes: §3 read-own-work is no - skipped');
+  has('DS-1506 AC6 the default read-own-work row is named too', g.stdout, '- acme__plain: §3 read-own-work is no - skipped');
+}
 
 // At a Slack channel destination with §3 slack-draft yes, the hand-over saves the draft, says where it
 // went, and copies to the clipboard only when the draft cannot be saved, saying why.
@@ -857,6 +949,12 @@ has('the window is said to the user, not in the post', skill, 'Say the window in
 has('a day only when posted on a later day than the work', skill, 'Add a day\n  only when the post is made on a later day than the work, naming the day the work happened');
 has('every figure covers the post\'s window', skill, '**Every count or figure covers the post\'s window**, from the previous post onwards (step 1), not\n  since midnight');
 has('figures are filtered on the window start', skill, 'Compute each one from its source, with timestamps\n  filtered on the window start');
+has('DS-1506 AC3 the skill reads style.md, which holds the raised-count rule, before drafting', skill, 'Then read `references/style.md` before drafting.');
+{
+  const st = readFileSync(join(REPO, 'skills/desk-checkout/references/style.md'), 'utf8');
+  has('DS-1506 AC3 a count of tickets raised is the collectors\' number, never estimated from a listing', st, 'Don\'t count or estimate tickets raised from a listing. **A count of tickets raised is the\n  collectors\' number**');
+  has('DS-1506 AC3 and Check before posting names its query and window', st, 'Under\n  **Check before posting**, name the query it printed and the window.');
+}
 has('Check before posting names each figure\'s query and window', skill, 'Each count or figure in the post, with the query and window behind it');
 has('a setting is read from its source before its timing is stated', skill, '**A setting, config row or other change that is not a PR is read from its source too**');
 has('a change in effect is never from tomorrow', skill, 'a change already in effect is in the past\n  or present tense ("now 20%, since today"), never "from tomorrow"');

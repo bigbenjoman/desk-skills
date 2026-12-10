@@ -89,6 +89,19 @@ out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_W
 out=$(cat "$PROBE_OUT")
 check "DS-1363 DESK_AUTOPILOT_WORKER other than 1 is a hand run" '[ $rc -eq 0 ] && [ -z "$out" ]'
 
+# DS-1491: the live composer smoke opens the caller's signed-in profile, which the run's own HOME has
+# not got: with DESK_COMPOSER_SMOKE set the suite is told the caller's HOME, and without it a
+# DESK_COMPOSER_HOME the caller set is dropped like any DESK_* variable.
+: > "$PROBE_OUT"
+out=$(DESK_COMPOSER_SMOKE='acme/widgets#7' bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(cat "$PROBE_OUT")
+check "DS-1491 with the composer smoke on, the suite gets the caller's HOME as DESK_COMPOSER_HOME" \
+  '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qx "DESK_COMPOSER_HOME=$HOME" && printf "%s\n" "$out" | grep -qx "DESK_COMPOSER_SMOKE=acme/widgets#7"'
+: > "$PROBE_OUT"
+out=$(DESK_COMPOSER_HOME=/elsewhere bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(cat "$PROBE_OUT")
+check "DS-1491 without it, no suite sees a DESK_COMPOSER_HOME" '[ $rc -eq 0 ] && [ "$out" = "$CI_ENV" ]'
+
 # AC3: tests/related.sh runs its suites through run.sh, so they see no DESK_GH_REPO. The scratch repo
 # has no origin, so related.sh runs every suite there, which is the probe.
 : > "$PROBE_OUT"

@@ -180,6 +180,7 @@ import {
   repoPortClaims,
   repoStateOf,
   repoSubscriptions,
+  rereadChangedMachineProfile,
   shortName,
   shownNames,
   skillsDir,
@@ -367,6 +368,7 @@ import {
   modeHolds,
   modeLine as personModeLine,
   personUseRows,
+  storedCap,
 } from './person-use.mjs';
 import {
   mergedPr,
@@ -375,6 +377,7 @@ import {
 import {
   FINISHED,
   blockersOf,
+  repairWaitLine,
 } from './queue-states.mjs';
 import {
   attachArchive,
@@ -1299,6 +1302,8 @@ export { shortName, shownNames } from './desk-env.mjs';
 // names and its running workers (lightBatch), so a slow batch elsewhere never holds up its listing.
 export const loadRepos = (now = Date.now(), word = null) => oneBuild(() => loadAll(now, word));
 function loadAll(now, word) {
+  // A row set since the last load (person-use-floor, the caps) reads as set now.
+  rereadChangedMachineProfile();
   const claims = repoPortClaims();
   const names = shownNames(claims.map((c) => c.slug));
   const listed = claims.flatMap((c, i) => {
@@ -1322,7 +1327,7 @@ function loadAll(now, word) {
 }
 
 // What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the upload queue, and each batch's queue folder and state
+// once it changes: the repos' configs, the upload queue, the machine profile, and each batch's queue folder and state
 // folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
 // *.log) and the read-only clones (ref/) are left out: workers write them all the time.
 const UNSTAMPED = new Set(['logs', 'ref']);
@@ -1345,6 +1350,7 @@ function stateStamp() {
     for (const b of listBatches(slug)) { stampOf(dirname(b.queue), 1, out); stampOf(b.state, 1, out); }
   }
   stampOf(uploadQueueFile(), 0, out);
+  stampOf(machineProfilePath(), 0, out);
   return out.join('\n');
 }
 
@@ -4055,7 +4061,7 @@ function holdCopy(h, g, now = Date.now()) {
     case 'person': {
       const n = h.numbers ?? {}, at = timeOf(n.since);
       const held = at == null ? '' : ` since ${clock(at)} (${since(Math.max(0, now - at))})`;
-      return { what: `you're using this computer${held}, so its local cap is ${n.floor ?? 1} and this batch's local workers fill it.`, grey: true,
+      return { what: `you're using this computer${held}, so its local cap is ${n.cap ?? n.floor ?? 1} and ${(n.busy ?? n.used) > n.used ? 'the local workers on it' : 'this batch\'s local workers'} fill it.`, grey: true,
         then: `Workers start once you step away. To start them now, run: ${PERSON_OFF}` };
     }
     case 'machine': return { what: 'every worker this computer allows is running.', grey: true, then: NOTHING };
@@ -4257,6 +4263,13 @@ export function baseFailingText(f, when = null) {
   return `${f.base} has not synced with ${f.source ?? 'the default branch'}${when ? ` since ${when}` : ''}: ` +
     `${f.what ?? 'conflict fix'} try ${f.try ?? '?'} of ${f.of ?? '?'} ${TRY_STATE[f.state] ?? 'has it'}. Nothing to do: the base syncs once the try pushes.`;
 }
+// A red base's repair that has waited past the pass interval to start, in red: the merge driver merges
+// nothing into the base until it lands (queue-states.mjs repairWaitLine).
+export function repairWaitNotes(r, now = Date.now()) {
+  const line = repairWaitLine(r.q?.base_red, now);
+  return line ? [{ tag: `▲ ${r.repo}`, sgr: FAIL, text: [[`${r.batch != null ? `${batchName(r)}: ` : ''}${line}`, null]] }] : [];
+}
+
 function stallNotes(r, quiet, old, drivers, allOut = false, now = Date.now()) {
   const s = r.stall, tag = `▲ ${r.repo}`;
   if (!s) return [];
@@ -4511,6 +4524,25 @@ function fitRuns(segs, width) {
   return cutRuns(fields, width);
 }
 
+// A ticket whose own PR has been in conflict or failing checks for RED_PR_WAIT_MS while its fix try waits
+// to start, or to carry on where its worker stopped and it waits for one again, timed from when the pass
+// gave it that try: home names each one and its wait, so a PR that only needs finishing is not seen only
+// in the spawn order. -> [{ key, pr, red, ms, waits: 'to start' | 'to carry on' }], longest first
+export const RED_PR_WAIT_MS = 2 * 3_600_000;
+export function redPrWaits(r, now = Date.now()) {
+  const out = [];
+  for (const x of r.rows ?? []) {
+    const t = x.t, f = t.fix;
+    if (!f || f.finished || f.pr == null || ['running', 'done', 'failed', 'parked'].includes(t.state)) continue;
+    const s = Number(t.pr_status?.pr) === Number(f.pr) ? t.pr_status : null;
+    const red = s ? (prInConflict(s) ? 'in conflict' : (s.checks ?? []).some(checkFailed) ? 'failing checks' : null)
+      : f.kind === 'conflict' ? 'in conflict' : f.kind === 'checks' ? 'failing checks' : null;
+    const ms = now - Date.parse(f.at ?? '');
+    if (red && ms >= RED_PR_WAIT_MS) out.push({ key: t.key, pr: f.pr, red, ms, waits: f.started ? 'to carry on' : 'to start' });
+  }
+  return out.sort((a, b) => b.ms - a.ms);
+}
+
 function overviewParts(repos, { all = false, now = Date.now(), avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), interactive = false, checkin = false, width = null, badge = '', pinUsage = false, costs, cache, hidden = null, details = null, count: needOf = homeNeeds(repos, now) } = {}) {
   // One row per repo, adding up its batches on screen.
   const shown = shownRepos(repos, all), list = byRepo(shown);
@@ -4560,7 +4592,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const out = claude?.limit ? claude : null;
   const leases = leaseNotes(repos, now);
   const notes = [...(out ? [defaultOutNote(out, now)] : []), ...leases.warn, ...list.flatMap((r) => (r.unreadable ?? []).map((b) => warnNote(`▲ ${r.name}`, unreadableText(b)))),
-    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
+    ...(quiet.shared ? [quiet.shared] : []), ...readable.flatMap((r) => repairWaitNotes(r, now)), ...readable.flatMap((r) => stallNotes(r, quiet, old, drivers, !!out && out.follows(r.slug), now)), ...shown.filter((r) => !r.error && handsOver(r) && (r.live || unfinished(r))).map(handOverNote)];
   // GitHub's page change pauses every repo's uploads, so it is one note for the machine, not one per PR.
   const pause = uploadPause();
   if (pause) notes.unshift(warnNote('▲ uploads', uploadPauseText(pause)));
@@ -4581,6 +4613,9 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   const ok = list.filter((r) => !r.error);
   // A row whose WAIT is all behind one ticket says which.
   for (const r of ok) { const c = waitCause(r, needs.get(r)); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
+  for (const r of ok) {
+    for (const w of redPrWaits(r, now)) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${w.key}'s PR #${w.pr} has been ${w.red} for ${span(w.ms)}, its fix try waiting ${w.waits}.`, null]] });
+  }
   if (lay.drop.includes('MERGING')) {
     for (const r of ok.filter((x) => count(x, 'merging'))) {
       const m = count(r, 'merging');
@@ -4769,10 +4804,19 @@ export function capNow(r) {
   const pc = r.passLine?.cap;
   if (Number.isInteger(pc?.effective) && pc.config === r.cap) lows.push({ n: pc.effective, why: pc.why ?? 'the last pass' });
   const p = personMode(r);
-  if (p) lows.push({ n: p.floor ?? 1, why: "you're using this computer" });
+  if (p) {
+    const n = personCap(p);
+    // The ready local tickets the batch's own cap would start now that this one holds back.
+    const ready = (r.batches ?? [r]).reduce((a, b) => a + (b.rows ?? []).filter((x) => x.k === 'ready' && !startsInCloud(x.t)).length, 0);
+    const held = Math.min(ready, Math.max(0, r.cap - Math.max(n, workersRunning(r))));
+    lows.push({ n, why: `you're using this computer${held ? `, ${held} ready wait on it` : ''}; ${PERSON_FLOOR_SET} sets the least` });
+  }
   const low = lows.filter((c) => c.n < r.cap).sort((a, b) => a.n - b.n)[0];
   return low ?? null;
 }
+// The local cap the pass applies to a stored person-use mode, with person-use-floor read now (storedCap).
+const personCap = (p) => storedCap(p, (k) => machineValue(k));
+const PERSON_FLOOR_SET = 'desk-env machine set person-use-floor=<n>';
 // "cap 7", or "cap 2 (set 7; memory reservations)" while capNow lowers it; `short` leaves out the reason.
 const capText = (r, short = false) => { const c = capNow(r); return c ? `cap ${c.n} (set ${r.cap}${short ? '' : `; ${c.why}`})` : `cap ${r.cap}`; };
 // The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
@@ -5519,7 +5563,7 @@ export function stateKey(ks, width, { personMerges = false } = {}) {
 const personHead = (r) => {
   const p = personMode(r);
   const cloud = (r.batches ?? [r]).some((b) => (b.rows ?? []).some((x) => x.k === 'ready' && startsInCloud(x.t)));
-  return p ? [`${personModeLine(p.floor ?? 1, { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
+  return p ? [`${personModeLine(personCap(p), { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
 // The worker cap's last change from measured data (worker-cap.mjs), with its figures and when it was

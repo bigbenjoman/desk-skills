@@ -214,7 +214,7 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
 - `codex`: with the codex lever on, `{"finder": "<model>:<effort>", "refuter": "<model>:<effort>"}`
   as `desk-codex settings` prints them, `login` and `subscription` (Phase 0), and `ran`, the model
   each role's calls ran (Phases 3 and 4); left out otherwise.
-- `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3). The
+- `seats`: every seat dispatched, Bea and simplicity included, each `ran`, `died` or `shadow` (Phase 3). The
   `codex` seat's `vendor` is the `<v>` of any `vendor <v>` desk-codex printed.
 - `reason`, on a seat that died, says why, where known (`"timed out"`).
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not

@@ -1107,23 +1107,29 @@ export function ensureUsageKey(path = usageKeyPath()) {
 }
 
 // A usage payload's tokens as an ended record's `usage` (worker-cost.mjs tokenRecord's shape, with each
-// model's tokens), or null where it holds none.
+// model's tokens, and each model's tokens by kind where the hook recorded them), or null where it holds none.
 export function payloadUsage(p) {
   const t = p?.tokens;
   if (!t || !['input', 'output', 'cache_read', 'cache_write'].every((k) => Number.isFinite(t[k]))) return null;
-  return { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write, model: p.model ?? null, why: null, models: p.models ?? {} };
+  const mt = p.model_tokens && typeof p.model_tokens === 'object' && Object.keys(p.model_tokens).length ? p.model_tokens : null;
+  return { input: t.input, output: t.output, cache_read: t.cache_read, cache_write: t.cache_write, model: p.model ?? null, why: null, models: p.models ?? {}, ...(mt ? { model_tokens: mt } : {}) };
 }
 
 // The ledger line (usage-ledger.mjs) of an ended cloud session `e` whose payload `p` was collected: the
-// same fields as a local worker's, `location` cloud, with what a cloud session does not report null.
+// same fields as a local worker's, `location` cloud, with what a cloud session does not report null. Its
+// login and account are the session's own: the ended record's `login` (finishedCloud), else the ticket's
+// `cloud.login` (start-cloud.mjs), never the ticket's top-level `login`, which is a local start's.
 export function cloudLedgerLine({ repo, batch, e, t = null, p, usage }) {
   const ms = Date.parse(p.ended_at ?? '') - Date.parse(p.started_at ?? '');
   const run = `${e.session}@${p.started_at ?? 'unknown'}`;
+  const who = e.login ?? t?.cloud?.login ?? null;
+  const email = typeof who?.email === 'string' && who.email.trim() ? who.email.trim().toLowerCase() : null;
   const line = {
     v: 1, at: p.ended_at ?? p.at ?? e.at, repo, batch, ticket: e.key, round: null, pr: t?.result?.pr ?? null, session: e.session, run,
     started_at: p.started_at ?? null, ended_at: p.ended_at ?? null, caller: 'worker', location: 'cloud', start: 'fresh', start_stage: null, stage: null, finders: null,
-    model: usage.model, effort: null, runner: 'claude', subscription: null, login: t?.login?.name ?? null, account: null,
-    tokens: { input: usage.input, output: usage.output, cache_read: usage.cache_read, cache_write: usage.cache_write }, models: usage.models, why: null,
+    model: usage.model, effort: null, runner: 'claude', subscription: null, login: who?.name ?? null, account: email,
+    tokens: { input: usage.input, output: usage.output, cache_read: usage.cache_read, cache_write: usage.cache_write }, models: usage.models,
+    ...(usage.model_tokens ? { model_tokens: usage.model_tokens } : {}), why: null,
     usd: null, preflight_usd: null, ms: Number.isFinite(ms) && ms >= 0 ? ms : null, windows: null,
     arms: null, arm_applied: false, arm_why: null, escalated: false, escalation: null, stopped_mid: false, allowance: null,
   };

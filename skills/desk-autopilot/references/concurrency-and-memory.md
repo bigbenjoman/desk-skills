@@ -209,11 +209,14 @@ harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
   Node compile cache, Jest cache and test runs' temporary folders sit in `DESK_CACHE_DIR`, on disk.
 - `VMMEM-HIGH` (WSL): the VM holds 90% or more of its `.wslconfig` grant, past which it can only
   swap. Hold new spawns until it falls. Much of that is often Linux page cache: with the machine
-  profile's `vmmem-reclaim` row `on`, the watch drops the caches whenever vmmem is 3 GiB or more
-  over RSS (`vmmem-reclaim-gap-gb`), at most every 5 minutes (`vmmem-reclaim-interval-min`), saying
-  `VMMEM-RECLAIM` with vmmem before and after; and before this signal holds spawns the pass runs one
-  reclaim and reads vmmem again, holding only while the VM is still over the line. `desk-env mem
-  status` shows the reclaim's state and its last run.
+  profile's `vmmem-reclaim` row `on`, each supervisor tick, each pass and the watch drop the caches
+  whenever vmmem is 3 GiB or more over RSS (`vmmem-reclaim-gap-gb`), at most every 5 minutes
+  (`vmmem-reclaim-interval-min`), saying `VMMEM-RECLAIM` with vmmem before and after; and before
+  this signal holds spawns the pass runs one reclaim and reads vmmem again, holding only while the VM
+  is still over the line. `desk-env mem status` shows the reclaim's state and its last run, and says
+  `NOT RUNNING`, with why, when nothing has checked the gap for two intervals (or two supervisor
+  ticks, where those are longer), the last check failed or could not read vmmem or RSS, or the gap
+  held past the interval with no run.
 - `OOM-UNKNOWN`, once: `dmesg` cannot be read here (`kernel.dmesg_restrict`), so OOM kills go
   unwatched. Say so in the batch notes; the watch keeps reading the rest.
 
