@@ -56,7 +56,7 @@ The machine profile, `~/.config/desk/machine.md`, records both and is shared by 
     wslconfig set`, which keeps the old file as `.wslconfig.bak`. Already `dropCache`: say so and ask
     nothing. Exit 3 means the Windows user folder could not be found: say so and move on.
   - **desk's reclaim watcher**, the profile's `vmmem-reclaim` row, off unless `on`. With it on,
-    `desk-env mem watch` drops the caches and compacts memory (as root, through `wsl.exe -u root`)
+    each supervisor tick, each pass and `desk-env mem watch` drop the caches and compact memory (as root, through `wsl.exe -u root`)
     whenever vmmem is `vmmem-reclaim-gap-gb` (3 when unset) or more over Linux RSS, at most once per
     `vmmem-reclaim-interval-min` (5 when unset), and the pass runs one before `VMMEM-HIGH` holds
     spawns. It works now, with no restart, and running workers are not affected. On a yes,
