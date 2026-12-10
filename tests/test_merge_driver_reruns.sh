@@ -456,4 +456,28 @@ q set T-931 base_refresh=null; : > "$T/gh.log"; loop931 "$T/config-930-up.md"
 check "DS-1215 a check main never failed since the PR branched is the PR's own: rerun as before, no update" '! grep -q "pr update-branch 1931" "$T/gh.log" && grep -q "run rerun 9931 --repo acme/widgets --failed" "$T/gh.log"'
 rm -f "$T/api-out.json"
 
+# ---- DS-1503 AC2: where §4 Format names a command, a ticket's BEHIND PR goes to a worker's sync try ----
+# No gh pr update-branch: the ticket's base_sync asks the pass, once per head, and each ask counts toward
+# the day's cap as an update does, so a PR at the cap gives its turn to the next in order.
+SHA940=f940000000000000000000000000000000000000; SHA941=f941000000000000000000000000000000000000
+jq --arg a "$SHA940" --arg b "$SHA941" '. + {
+  "1940": { head: "fix/T-940", base: "main", sha: $a, state: "open", draft: false, mergeState: "BEHIND", checks: [["test", "SUCCESS", 9090]] },
+  "1941": { head: "fix/T-941", base: "main", sha: $b, state: "open", draft: false, mergeState: "BEHIND", checks: [["test", "SUCCESS", 9090]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-format
+for k in T-940 T-941; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+cp "$T/config-up.md" "$T/config-format.md"; echo '| Format | `node fmt.mjs --fix` |' >> "$T/config-format.md"
+fmloop(){ out=$(DESK_CONFIG="$T/config-format.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-940 T-941" 2>&1); rc=$?; }
+: > "$T/gh.log"; fmloop
+check "DS-1503 AC2: with §4 Format set, a ticket's BEHIND PR is not updated on GitHub: its base_sync asks the pass for a sync try" \
+  '[ "$(ups 1940)" = 0 ] && [ "$(qf T-940 .base_sync | jq -c "[.head, .why]")" = "[\"$SHA940\",\"BEHIND\"]" ] && echo "$out" | grep -qF "#1940 BEHIND -> sync try asked of the pass at f94000000: §4 Format names a command"'
+check "DS-1503: the ask counts toward the day's cap, and the PR keeps its turn while it waits" \
+  '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && [ "$(qf T-941 .base_sync)" = null ] && echo "$out" | grep -qF "#1941 BEHIND at f94100000, but not next in order (#1940 is first) — not updated this loop"'
+fmloop
+check "DS-1503: a loop later at the same head no second ask is made, and the log says it waits" \
+  '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && echo "$out" | grep -qF "#1940 BEHIND; its sync try was already asked of the pass at f94000000 — waiting for it"'
+echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; setsha 1940 f940b; fmloop
+check "DS-1503: at the day's cap no sync try is asked at a new head, and the log names the cap in the route's own words" \
+  '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
+check "DS-1503: and the next PR in order takes the turn it gave up" '[ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(ups 1941)" = 0 ]'
+
 finish reruns

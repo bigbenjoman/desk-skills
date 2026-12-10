@@ -98,9 +98,11 @@
 #                                            Every update-branch, on this path or any below, counts toward
 #                                            MERGE_DRIVER_UPDATE_MAX per PR per UTC day, past which it is
 #                                            logged and not run. Where §4 Format names a command, no
-#                                            update-branch runs: the ticket's `base_sync` asks the pass for
-#                                            a sync try, whose worker merges, runs §4 Format and commits its
-#                                            fixes before it pushes (update_branch, DS-1503)
+#                                            update-branch runs for a PR a ticket owns: the ticket's
+#                                            `base_sync` asks the pass for a sync try, whose worker merges,
+#                                            runs §4 Format and commits its fixes before it pushes, and each
+#                                            ask counts toward that cap (update_branch, DS-1503). A PR no
+#                                            ticket owns has no worker, so it is still updated (format_route)
 #   - its checks are stale                  green, but the base changed a §4 Stale-check paths glob since
 #                                            the PR's merge base, which GitHub reports as no BEHIND where the
 #                                            base need not be up to date: updated as BEHIND is, so it merges
@@ -434,7 +436,8 @@ RERUN_PERM="$(node "$DESK_ENV_DIR/standing.mjs" perm ci-rerun 2>/dev/null || ech
 UPDATE_PERM="$(desk_perm pr-update-branch)"
 # §4 Format names a command: the base is never brought into a ticket's branch with gh pr update-branch,
 # which merges on GitHub with no format run first (DS-1503 AC2). update_branch hands it to the pass's
-# sync try instead, whose worker merges, runs §4 Format and commits its fixes before it pushes.
+# sync try instead, whose worker merges, runs §4 Format and commits its fixes before it pushes. Only a
+# ticket's branch has that worker: format_route says which PRs take this route.
 FORMAT_SET=""
 case "$(desk_list format-cmd 2>/dev/null | head -1 | tr '[:upper:]' '[:lower:]')" in ''|none) ;; *) FORMAT_SET=1 ;; esac
 # Unset, ask and no all leave a hold's check unrun: only `yes` lets the driver run it unattended.
@@ -996,19 +999,33 @@ update_capped(){
   if [ -f "$f" ]; then read -r day UPDATE_COUNT < "$f" || true; fi
   [ "$day" = "$UPDATE_DAY" ] || UPDATE_COUNT=0
   CAP_WHY="gh pr update-branch already ran ${UPDATE_COUNT:-0} times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
+  format_route && CAP_WHY="a sync try was already asked of the pass for it ${UPDATE_COUNT:-0} times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=$UPDATE_MAX"
   [ "${UPDATE_COUNT:-0}" -ge "$UPDATE_MAX" ]
 }
-#   update_branch <n> <why> [<sha> <key>] -> 4 where §4 Format is set (FORMAT_SET): no update here; with
+# format_route -> 0 where the base comes into the PR being tried through a worker's sync try: §4 Format
+# names a command and a ticket owns the PR, so the pass has a worker to send (fix-tries.mjs fixCall reads
+# the ticket's `base_sync`). A PR no ticket owns (ticketless, Dependabot, an epic or promotion PR, as
+# try_pr set them) has no worker and no ticket to record the ask on, and AC2 is about a ticket's branch:
+# its branch is still updated with gh pr update-branch, as it was before DS-1503.
+format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
+#   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
-# (fix-tries.mjs fixCall), once per head. UPDATE_OUT says why, for a caller that logs a refusal.
+# (fix-tries.mjs fixCall), once per head. Each ask counts toward the day's cap as an update does, and
+# none is made at the cap (3); one already made at that head is logged as waited for. UPDATE_OUT says
+# why, for a caller that logs a refusal.
 update_branch(){
-  if [ -n "$FORMAT_SET" ]; then
+  if format_route; then
     UPDATE_OUT="§4 Format names a command, so a worker merges $BASE_BRANCH in and runs it (the pass's sync try) rather than gh pr update-branch"
-    if [ -n "${3:-}" ] && [ -n "${4:-}" ] && [ ! -f "$SD/format-sync-$1-$3" ]; then
-      if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" '{head: $h, at: $at, why: $w}')" >/dev/null 2>&1; then
-        touch "$SD/format-sync-$1-$3"; log "#$1 $2 -> sync try asked of the pass at ${3:0:9}: $UPDATE_OUT"
-      else log "#$1 $2, but its sync try could not be recorded on $4 — tried again next loop"; fi
+    [ -n "${3:-}" ] && [ -n "${4:-}" ] || return 4
+    if [ -f "$SD/format-sync-$1-$3" ]; then log "#$1 $2; its sync try was already asked of the pass at ${3:0:9} — waiting for it"; return 4; fi
+    if update_capped "$1"; then
+      log "#$1 $2, but $CAP_WHY — no sync try asked again until tomorrow"
+      return 3
     fi
+    if node "$Q" set "$4" "base_sync=$(jq -nc --arg h "$3" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg w "$2" '{head: $h, at: $at, why: $w}')" >/dev/null 2>&1; then
+      touch "$SD/format-sync-$1-$3"; printf '%s %s\n' "$UPDATE_DAY" "$(( ${UPDATE_COUNT:-0} + 1 ))" > "$SD/update-count-$1"
+      log "#$1 $2 -> sync try asked of the pass at ${3:0:9}: $UPDATE_OUT"
+    else log "#$1 $2, but its sync try could not be recorded on $4 — tried again next loop"; fi
     return 4
   fi
   if update_capped "$1"; then
@@ -1066,7 +1083,8 @@ behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
     if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
-    # 4: §4 Format is set, so the pass's sync try merges it (update_branch); it waits for that head.
+    # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
+    # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too.
     update_branch "$1" "$why" "$2" "$3" || rc=$?
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
     elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
@@ -1878,7 +1896,7 @@ unknown_age(){ # unknown_age <n> <sha> <key> <merge state>
   [ "$age" -ge "$UNKNOWN_LIMIT_SECS" ] || return 0
   if [ -z "$tried" ] && [ "$UPDATE_PERM" = yes ]; then
     update_branch "$1" "with no mergeability answer for $(( total / 60 )) minutes" || rc=$?
-    # Waiting on the preview build, or at the day's cap: tried again on a later loop. With §4 Format set
+    # Waiting on the preview build, or at the day's cap: tried again on a later loop. On the format route
     # (4) no update is made here, and a worker's merge is no repair for a merge ref: refused, so the person's.
     { [ "$rc" = 2 ] || [ "$rc" = 3 ]; } && return 0
     if [ "$rc" = 0 ]; then
@@ -1926,7 +1944,7 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   [ "$rc" = 0 ] && [ -n "$said" ] || return 1
   list=$(printf '%s\n' "$said" | paste -sd ',' - | sed 's/,/, /g')
   update_branch "$1" "red only where $BASE_BRANCH was" "$2" "$4" || rc=$?
-  # Waiting on the preview build, or (4, §4 Format set) on the pass's sync try at this head: no rerun.
+  # Waiting on the preview build, or (4, the format route) on the pass's sync try at this head: no rerun.
   { [ "$rc" = 2 ] || [ "$rc" = 4 ]; } && return 0
   # At the day's cap: no update to record, so it is rerun as usual.
   [ "$rc" = 3 ] && return 1

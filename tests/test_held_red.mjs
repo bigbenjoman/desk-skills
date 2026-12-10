@@ -115,8 +115,13 @@ t('AC2 with §4 Format none, it updates as before', `${updateBranch(updCtx(['non
 const driver = readFileSync(new URL('../desk/bin/merge-driver.sh', import.meta.url), 'utf8');
 const fn = driver.slice(driver.indexOf('\nupdate_branch(){'));
 t('AC2 the driver\'s one gh pr update-branch is update_branch\'s', driver.split('gh pr update-branch "$1"').length - 1, 1);
-t('AC2 and it returns before it where §4 Format is set', fn.indexOf('if [ -n "$FORMAT_SET" ]') > -1 && fn.indexOf('return 4') < fn.indexOf('gh pr update-branch "$1"'), true);
-t('AC2 the driver records base_sync for the pass', /base_sync=/.test(fn.slice(0, fn.indexOf('return 4'))), true);
+// The format route is every line of update_branch before its `fi`, which the update-branch call follows.
+const route = fn.slice(0, fn.indexOf('gh pr update-branch "$1"'));
+t('AC2 and it returns before it on the format route', route.indexOf('if format_route; then') > -1 && /\n {4}return 4\n {2}fi\n/.test(route), true);
+t('AC2 the driver records base_sync for the pass', /base_sync=/.test(route), true);
+// A PR no ticket owns has no worker to merge for it, so the route is a ticket's PR's only
+// (test_merge_driver_reruns.sh and test_merge_driver_ticketless.sh run both through the driver).
+t('AC2 the format route is for a PR a ticket owns', driver.includes('\nformat_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }\n'), true);
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');
