@@ -124,10 +124,11 @@ st_recheck(){
 st_recheck any none '`any`'
 st_recheck rdefault none ''
 st_recheck rno no '`any`'
-# The scope command: it says the base change reaches a suite unless it changed docs/ alone.
+# The scope command: it says the base change reaches a suite unless it changed docs/ alone, or the tree
+# it runs in has reads-docs (a suite reading docs/, as a PR may add).
 cat > "$T/repo/scope.sh" <<'SH'
 #!/bin/sh
-if git diff --name-only "$2" "$4" | grep -qv '^docs/'; then echo '{"suites":["test_lint.sh","test_app.sh"],"always":["test_lint.sh"]}'
+if [ -e reads-docs ] || git diff --name-only "$2" "$4" | grep -qv '^docs/'; then echo '{"suites":["test_lint.sh","test_app.sh"],"always":["test_lint.sh"]}'
 else echo '{"suites":["test_lint.sh"],"always":["test_lint.sh"]}'; fi
 SH
 git -C "$T/repo" add scope.sh; git -C "$T/repo" commit -q -m scope; git -C "$T/repo" push -q origin main
@@ -187,6 +188,12 @@ check "DS-1527 AC1 where §3 pr-update-branch is not yes, the PR is noted for a 
 main_change README.md; S717=$(st_branch fix/T-717 "$M0"); st_pr 717 T-717 "$S717"
 MERGE_DRIVER_RECHECK_SLACK_SECS=0 stloop any T-717; MERGE_DRIVER_RECHECK_SLACK_SECS=0 stloop any T-717
 check "DS-1527 AC1 a base change made before the head was committed is no re-check" '[ "$(merged)" = 717 ] && [ "$(updates 717)" = 0 ]'
+# Two green PRs whose base moved: only the next in order is updated, as BEHIND is, so a merge does not
+# restart every other PR's checks.
+S721=$(old_branch fix/T-721); S722=$(old_branch fix/T-722); st_prs 721 T-721 "$S721" 722 T-722 "$S722"; main_change README.md
+stloop any "T-721 T-722"; stloop any "T-721 T-722"
+check "DS-1527 AC2 of two green PRs behind a newer base, only the next in order is updated" \
+  '[ -z "$(merged)" ] && [ "$(updates 721)" = 1 ] && [ "$(updates 722)" = 0 ] && echo "$out" | grep -q "#722 green at ${S722:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#721 is first)"'
 
 # AC1's exemption: the scope command says the base change reaches none of the suites.
 S713=$(old_branch fix/T-713); st_prs 713 T-713 "$S713"
@@ -197,6 +204,14 @@ check "DS-1527 AC1 a base change no suite reads, by the scope command, merges wi
 S714=$(old_branch fix/T-714); st_prs 714 T-714 "$S714"; main_change README.md
 stloop scoped T-714; stloop scoped T-714
 check "DS-1527 AC1 a base change the scope command says a suite reads is re-checked" '[ -z "$(merged)" ] && [ "$(updates 714)" = 1 ]'
+# The scope command runs on the base with the PR merged in: a suite the PR adds that reads the base
+# change re-checks it, though no suite on the base alone does.
+git -C "$T/repo" switch -q -c fix/T-718 main; echo x > "$T/repo/reads-docs"; git -C "$T/repo" add reads-docs
+GIT_COMMITTER_DATE="$OLD" GIT_AUTHOR_DATE="$OLD" git -C "$T/repo" commit -q -m T-718; git -C "$T/repo" push -q origin fix/T-718
+S718=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" switch -q main; st_prs 718 T-718 "$S718"
+echo more >> "$T/repo/docs/guide.md"; git -C "$T/repo" commit -q -am "docs again"; git -C "$T/repo" push -q origin main
+stloop scoped T-718; stloop scoped T-718
+check "DS-1527 AC1 a base change only a suite the PR adds reads is re-checked" '[ -z "$(merged)" ] && [ "$(updates 718)" = 1 ]'
 # The row none: as before, it merges as it stands (AC4's control: unchecked, the pair above would have merged red).
 st_pr 714 T-714 "$S714"
 stloop none T-714; stloop none T-714

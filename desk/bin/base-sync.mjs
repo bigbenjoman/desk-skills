@@ -292,7 +292,7 @@ const SCOPE_TIMEOUT_MS = 120_000;
 // made after the head commit (less `slack` seconds) are the ones its checks never saw: walking the base's
 // first-parent line back from its tip to the first commit at or before then, else to the merge base.
 // Any file they change re-checks it, unless `scope` (recheckRow) is a command: run in a throwaway
-// checkout of the base at <dir>, with `--base <since> --head <base sha>` added, it prints JSON whose
+// checkout of the base with its head merged in at <dir>, with `--base <since> --head <base sha>` added, it prints JSON whose
 // `suites` lists the suites that change reaches (bar any in `always`, those every change runs, as
 // tests/scope_sections.mjs --json prints), and an empty list exempts it, kept in <cache> per range and
 // row. A command that fails or prints no list exempts nothing.
@@ -319,18 +319,21 @@ export function prRecheck({ repo, cache, dir, base, pr, head, scope = recheckRow
   if (!files.length) return { result: 'current', since };
   const r = { since, base_sha: baseSha, files };
   if (scope === 'any') return { result: 'stale', ...r };
-  const s = scopeSuites({ repo, cache, dir, since, baseSha, scope });
+  const s = scopeSuites({ repo, cache, dir, since, baseSha, head, scope });
   if (s.suites && !s.suites.length) return { result: 'exempt', ...r, suites: [] };
   return { result: 'stale', ...r, ...(s.suites ? { suites: s.suites } : { scope_why: s.why }) };
 }
 
 // The suites the scope command says the base change <since>..<baseSha> reaches: { suites } or { why }.
-function scopeSuites({ repo, cache, dir, since, baseSha, scope }) {
+// It runs where <head> is merged into the base, so a suite or claim the PR adds counts too.
+function scopeSuites({ repo, cache, dir, since, baseSha, head, scope }) {
   const row = createHash('sha1').update(`${scope.dir}\n${scope.cmd}`).digest('hex').slice(0, 12);
-  const kept = join(cache, `recheck-${since}-${baseSha}-${row}.json`);
+  const kept = join(cache, `recheck-${since}-${baseSha}-${head}-${row}.json`);
   try { return JSON.parse(readFileSync(kept, 'utf8')); } catch { /* not read for this range yet */ }
   const drop = throwawayCheckout(repo, dir, baseSha);
   if (drop.why) return { why: `no checkout of the base could be made at ${dir}: ${drop.why}` };
+  const m = git(dir, ['-c', 'user.name=desk', '-c', 'user.email=desk@localhost', 'merge', '-q', '--no-ff', '--no-edit', head]);
+  if (!m.ok) { drop(); return { why: `its head does not merge into the base here: ${firstLine(m.out)}` }; }
   const cmd = `${scope.cmd} --base ${since} --head ${baseSha}`;
   const run = runItem({ bin: runBin(), root: dir, dir: scope.dir, cmd, lock: 'nolock', prefix: commandPrefix(), timeout: SCOPE_TIMEOUT_MS });
   drop();

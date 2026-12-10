@@ -107,7 +107,8 @@
 #                                            checks ran on (base-sync.mjs prRecheck: those made after its
 #                                            head commit, less MERGE_DRIVER_RECHECK_SLACK_SECS, default 300),
 #                                            changing any file: updated as a stale PR is (recheck_current),
-#                                            so two PRs green alone never land untried together. Under §4
+#                                            the next in order only, as BEHIND is, so two PRs green alone
+#                                            never land untried together. Under §4
 #                                            Re-check on a newer base: unset or `any` by default, `none` to
 #                                            merge as it stands, or a scope command whose empty suite list
 #                                            for that base change merges it without. Each update of a
@@ -1879,6 +1880,11 @@ NODE
     *) log "#$1 could not tell whether $BASE_BRANCH moved since its checks ran: $(printf '%s' "$r" | jq -r '.why // "no result"' 2>/dev/null) — not merging it this loop"; return 1 ;;
   esac
   local why; why=$(printf '%s' "$r" | jq -r 'if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end' 2>/dev/null)
+  # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
+  if [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ]; then
+    log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — not updated this loop"
+    return 1
+  fi
   behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \
     "stale checks: $BASE_BRANCH changed $files since #$1's checks ran at $since; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
     && blocked_clear "$3" "stale checks:"
