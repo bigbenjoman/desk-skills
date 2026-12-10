@@ -920,6 +920,64 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC11 a trial it drew under has ended since: it is drawn again', [after.arms.wrappers ?? null, read('r11', { kinds: ['assign'] }).events.filter((e) => e.ticket === 'RA-1').length], [null, 2]);
 }
 
+// ---- DS-1550: a valued lever's trial drawn on the arms its row names ---------------------------------
+{
+  const { trialArms } = await import('../desk/bin/lever-registry.mjs');
+  const FM = 'finder-model';
+  const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
+  const LOCAL = { 'worker-location': 'local' };
+  const STATES = rowStates('auto');
+  const row = (r) => leverRow([r]);
+  const admitArms = (slug, n, arms, { values = LOCAL, prefix = 'S', trial = [FM], runs = null, seed = 46 } = {}) => {
+    const random = seededRandom(seed);
+    return Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size: 'S', random, now: NOW, inFlight: IDLE, values, states: STATES, trial, arms, runs }));
+  };
+  t('the row keeps trial:<lever>=<arms> whole, beside other names split on commas', [leverRow(['progress-budget', 'auto', 'trial:finder-model=sonnet']).arms, row('auto,trial:finder-model=sonnet,haiku,memory').arms, row('auto,trial:finder-model=sonnet,haiku,memory').on, row('auto trial:finder-model=sonnet').trial, row('auto,trial:finder-model=sonnet,haiku,memory').unknown],
+    [{ [FM]: ['sonnet'] }, { [FM]: ['sonnet', 'haiku'] }, ['memory'], [FM], []]);
+  t('without auto a row\'s trial arms are nothing', row('trial:finder-model=sonnet').arms, {});
+
+  // AC1: trial:finder-model=sonnet draws config or sonnet, never haiku, under its own trial id.
+  const sub = admitArms('fm-sub', 200, { [FM]: ['sonnet'] });
+  const drew = [...new Set(sub.map((r) => r.pin.arms[FM]))].sort();
+  t('AC1 a subset trial draws config or sonnet only, and both', drew, ['config', 'sonnet']);
+  t('AC1 its trial id names the arms it draws', [...new Set(sub.map((r) => r.pin.trial_ids[FM]))], ['fm-sub/finder-model/initial=sonnet']);
+  t('AC1 the pin runs on the value drawn', sub.every((r) => r.pin.values[FM] === r.pin.arms[FM]), true);
+  // AC2: naming every value draws as today.
+  const all = admitArms('fm-all', 200, { [FM]: ['sonnet', 'haiku'] });
+  t('AC2 trial:finder-model=sonnet,haiku draws as today, under the trial id it always had', [[...new Set(all.map((r) => r.pin.arms[FM]))].sort(), [...new Set(all.map((r) => r.pin.trial_ids[FM]))]], [['config', 'haiku', 'sonnet'], ['fm-all/finder-model/initial']]);
+  // AC3: a value the lever does not have is refused, naming the lever and its values, and it reads off.
+  const opus = trialArms({ states: STATES, trial: [FM], arms: { [FM]: ['opus'] } });
+  t('AC3 trial:finder-model=opus is refused naming the lever and its values', /^trial:finder-model=opus names opus, not one of finder-model's values \(sonnet, haiku, beside its baseline config\); finder-model reads as off$/.test(opus.refused[FM] ?? ''), true);
+  t('AC3 and the lever reads as off, enrolled in no trial', [opus.states[FM], opus.trial, opus.arms], ['off', [], {}]);
+  const refused = admitArms('fm-opus', 20, { [FM]: ['opus'] });
+  t('AC3 no ticket draws an arm of it, and the admission warns', [refused.some((r) => r.pin.arms[FM] != null || r.pin.values?.[FM] != null), /finder-model's values/.test(refused[0].warning ?? '')], [false, true]);
+  t('AC3 arms named for an on/off lever are refused too', /codex has none, only on and off/.test(trialArms({ arms: { codex: ['on'] } }).refused.codex ?? ''), true);
+  t('AC3 naming only the baseline is refused', /no value of finder-model's but its baseline/.test(trialArms({ arms: { [FM]: ['config'] } }).refused[FM] ?? ''), true);
+  // AC6: the same form for every valued trialled lever.
+  const subsets = { 'worker-model': ['sonnet'], 'rereview-seats': ['narrow'], 'question-handling': ['mixed'], preflight: ['fingerprint'], 'handoff-threshold': ['20'], 'start-text': ['diet'] };
+  const each = trialArms({ arms: subsets });
+  t('AC6 the form works for every valued trialled lever (start-text has one value beside its baseline, so it draws as today)', [each.refused, each.arms], [{}, { ...subsets, 'start-text': undefined }].map((x) => JSON.parse(JSON.stringify(x))));
+  // A low-risk valued lever draws its baseline and the arms named, each equally often in a block.
+  const ht = admitArms('ht-sub', 8, { 'handoff-threshold': ['20'] }, { values: { 'worker-location': 'local', ledger: 'off' }, trial: [] });
+  t('AC6 trial:handoff-threshold=20 draws config and 20 alone, four each in two blocks', ['config', '20', '30', '45'].map((v) => ht.filter((r) => r.pin.arms['handoff-threshold'] === v).length), [4, 4, 0, 0]);
+  t('AC6 under a trial id naming its arm', [...new Set(ht.map((r) => r.pin.trial_ids['handoff-threshold']))], ['ht-sub/handoff-threshold/initial=20']);
+  // A changed arm set is a new trial: a key admitted again draws again.
+  const first = admitArms('fm-re', 1, { [FM]: ['sonnet'] }, { prefix: 'RE' })[0].pin;
+  const again = admitArms('fm-re', 1, {}, { prefix: 'RE', seed: 3 })[0].pin;
+  t('a ticket admitted again after its trial\'s arm set changed draws again under the new trial id', [first.trial_ids[FM], again.trial_ids[FM], read('fm-re', { kinds: ['assign'] }).events.length], ['fm-re/finder-model/initial=sonnet', 'fm-re/finder-model/initial', 2]);
+
+  // AC7: a ticket whose review runs in the cloud draws no finder-model arm, and its pin says why.
+  const share = { 'worker-location': 'cloud', 'local-share': 25 };
+  const away = admitArms('fm-cloud', 1, {}, { values: share, runs: 'cloud', prefix: 'CL' })[0].pin;
+  t('AC7 a ticket in the cloud share draws no finder-model arm, its pin saying its review runs in the cloud', [away.arms[FM] ?? null, away.values?.[FM] ?? null, away.drew_none?.[FM]], [null, null, 'review runs in the cloud']);
+  const awayWhy = read('fm-cloud', { kinds: ['assign'] }).events.at(-1);
+  t('AC7 its assign event keeps the same', awayWhy.drew_none?.[FM], 'review runs in the cloud');
+  const cloud = admitArms('fm-allcloud', 1, {}, { values: { 'worker-location': 'cloud' }, prefix: 'AC' })[0].pin;
+  t('AC7 so does one in a repo whose workers all run in the cloud', [cloud.arms[FM] ?? null, cloud.drew_none?.[FM]], [null, 'review runs in the cloud']);
+  const here = admitArms('fm-cloud', 40, {}, { values: share, runs: 'local', prefix: 'LO' });
+  t('AC7 one that runs here draws it, and says nothing of the cloud', [here.some((r) => armOn(REGISTRY[FM], r.pin.arms[FM])), here.some((r) => r.pin.drew_none)], [true, false]);
+}
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

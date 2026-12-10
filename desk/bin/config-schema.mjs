@@ -274,7 +274,7 @@ export function parseCloudEnv(raw) {
 // an unset row and no config at all read as `none`: off is the side that changes nothing. `none` beside
 // any other name is invalid, and reads as `none`. A name desk does not know is kept in `unknown`, for
 // the caller to name, and is never on.
-//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], invalid: message | null }
+//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
 export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
@@ -286,21 +286,36 @@ export const MODEL_BASELINE = 'config';
 export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
-export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
 // `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
 // `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
+// `trial:<lever>=<arm>[,<arm>]` names the arms a valued lever's trial draws beside its baseline, kept
+// whole as one word with the comma-separated words after it that are no lever, `auto`, `none` or
+// `trial:`; lever-registry.mjs trialArms checks them against the lever's values.
 export const LEVER_TRIAL_PREFIX = 'trial:';
+const TRIAL_ARMS = /^trial:[^=,\s]+=/;
+const armWord = (w) => !LEVERS.includes(w) && w !== LEVERS_AUTO && !isNone(w) && !w.startsWith(LEVER_TRIAL_PREFIX);
+const spanWords = (w) => w.split(',').reduce((out, p) => {
+  if (out.length && TRIAL_ARMS.test(out.at(-1)) && armWord(p)) out[out.length - 1] += `,${p}`;
+  else out.push(p);
+  return out;
+}, []);
+export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/\s+/).flatMap(spanWords)).filter(Boolean))];
 export function leverRow(items) {
   const words = leverWords(items);
   const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
-  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length));
+  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length).split('=')[0]);
   const names = named.filter((x) => !x.startsWith(LEVER_TRIAL_PREFIX));
   const unknown = [...names, ...trialWords].filter((n) => !LEVERS.includes(n));
   if (words.some((x) => isNone(x)) && words.length > 1) {
-    return { on: [], unknown, auto: false, trial: [], invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
+    return { on: [], unknown, auto: false, trial: [], arms: {}, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
   }
   const auto = words.includes(LEVERS_AUTO);
-  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? trialWords.filter((n) => LEVERS.includes(n)) : [], invalid: null };
+  const arms = {};
+  for (const w of named.filter((x) => TRIAL_ARMS.test(x))) {
+    const [name, list] = w.slice(LEVER_TRIAL_PREFIX.length).split(/=(.*)/s);
+    if (auto && LEVERS.includes(name)) arms[name] = list.split(',').filter(Boolean);
+  }
+  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? [...new Set(trialWords.filter((n) => LEVERS.includes(n)))] : [], arms, invalid: null };
 }
 export function parseLevers(items) {
   const { on, unknown } = leverRow(items);

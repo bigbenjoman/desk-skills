@@ -9587,7 +9587,7 @@ const auditRoom = () => reviewRoom() ?? (SHADOW_AHEAD && attempts >= shadowPlan(
 if (!DRY) {
   try {
     const au = await runAudits({
-      slug: E.repoSlug(), name: String(GH_REPO ?? E.repoSlug()).split('/').pop(), repo: GH_REPO ?? E.repoSlug(), states: E.leverStates({}).states,
+      slug: E.repoSlug(), name: String(GH_REPO ?? E.repoSlug()).split('/').pop(), repo: GH_REPO ?? E.repoSlug(), states: E.leverStates({}).states, arms: E.leverStates({}).arms,
       spawn: (a) => spawnAudit(CTX, a),
       mergeCommit: (item) => auditMergeCommit(CTX, item),
       mergeMethod: String(E.configValue('merge-method') ?? '').toLowerCase().split(/\s+/)[0] || 'merge',

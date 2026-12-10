@@ -1170,6 +1170,19 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1036 AC4 and each model\'s own decision against config, as its row weighed it', ['sonnet', 'haiku'].map((v) => !!rep[v]?.decision && rep[v].decision === line.values[v].decision && rep[v].reason === line.values[v].reason), [true, true]);
   t('DS-1036 the baseline carries no decision of its own', 'decision' in (rep.config ?? {}), false);
   t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', WM]);
+
+  // DS-1550 AC4: a trial whose row names sonnet alone is weighed on its own trial id, sonnet against
+  // config, never on the tickets the full trial drew before.
+  const SS = 'acme__wm-subset';
+  const sid = `${SS}/${WM}/initial=sonnet`;
+  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
+  const subset = [['config', 10], ['sonnet', 6]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => srow(v, c + (i % 2) * 0.5, sid)));
+  const before = [['config', 30], ['haiku', 1]].flatMap(([v, c]) => Array.from({ length: 12 }, () => srow(v, c, `${SS}/${WM}/initial`)));
+  evaluate({ repos: [{ ...repo(SS, [...subset, ...before]), arms: { [WM]: ['sonnet'] } }], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
+  const sline = evalsOf(SS).filter((e) => e.lever === WM).at(-1);
+  t('DS-1550 AC4 a subset trial weighs only the arms it drew', [Object.keys(sline?.values ?? {}), sline?.p_required], [['sonnet'], DECISION_RULE.probability]);
+  t('DS-1550 AC4 on its own tickets: none the full trial drew is counted', [sline?.values?.sonnet?.n?.on, sline?.values?.sonnet?.n?.off], [12, 12]);
+  t('DS-1550 AC4 and its report, which the Levers page lists, names only those arms', Object.keys(sline?.value_report ?? {}).sort(), ['config', 'sonnet']);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------

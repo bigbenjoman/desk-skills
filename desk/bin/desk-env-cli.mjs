@@ -434,32 +434,37 @@ try {
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
       }
-      console.log(`on: ${l.on.join(' ') || 'none'}`);
-      console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
-      for (const n of LEVERS) console.log(`${n}: ${s.states[n]}`);
-      if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
-      const f = leversFrozen();
-      if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
-      if (l.unknown.length) console.log(`unknown: ${l.unknown.join(' ')} (${row} names levers desk does not know; each is read as off; ${known})`);
-      // At a Worker location with a local share, the levers needing local workers are eligible for the
-      // tickets that run here alone (lever-registry.mjs preconditions).
-      let share = 0;
-      try { share = workerLocalShare(); } catch { /* a row that does not parse is said where it is read */ }
-      if (share) {
-        import('./lever-registry.mjs').then(({ REGISTRY, preconditions, repoValues }) => {
+      // A row naming a trial's arms prints the lever with the arms it draws; one naming arms the lever
+      // does not have is refused, and the lever reads as off. The registry imports desk-env.mjs, so it
+      // is loaded without await, and the rest is printed once it has loaded.
+      import('./lever-registry.mjs').then(({ REGISTRY, trialArms, trialValues, preconditions, repoValues }) => {
+        const checked = trialArms(s, REGISTRY);
+        for (const m of Object.values(checked.refused)) console.error(`desk-env: ${row}: ${m}`);
+        console.log(`on: ${l.on.join(' ') || 'none'}`);
+        console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
+        for (const n of LEVERS) console.log(`${n}: ${checked.states[n]}${checked.arms[n] ? `, drawing ${trialValues(REGISTRY[n], checked.arms[n]).join(' and ')}` : ''}`);
+        if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
+        const f = leversFrozen();
+        if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
+        if (l.unknown.length) console.log(`unknown: ${l.unknown.join(' ')} (${row} names levers desk does not know; each is read as off; ${known})`);
+        // At a Worker location with a local share, the levers needing local workers are eligible for the
+        // tickets that run here alone (lever-registry.mjs preconditions).
+        let share = 0;
+        try { share = workerLocalShare(); } catch { /* a row that does not parse is said where it is read */ }
+        if (share) {
           const values = repoValues();
           const only = Object.keys(REGISTRY).filter((n) => preconditions(n, values).notes.length);
           if (only.length) console.log(`eligible, local share only: ${only.join(' ')} (config §3b "Worker location" keeps ${share}% of cloud-able tickets on this computer; only those, and the tickets placement keeps here, draw them)`);
-        }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
-      }
-      // With `auto`, one line of each managed lever's state in this repo, from its lever log.
-      if (Object.values(s.states).includes('auto')) {
-        Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {
-          const slug = repoSlug();
-          const line = LC.summaryLine({ slug, states: s.states, events: LL.read(slug).events });
-          if (line) console.log(line);
-        }).catch((e) => { console.error(`desk-env levers: the summary line: ${e.message}`); process.exitCode = 1; });
-      }
+        }
+        // With `auto`, one line of each managed lever's state in this repo, from its lever log.
+        if (Object.values(checked.states).includes('auto')) {
+          Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {
+            const slug = repoSlug();
+            const line = LC.summaryLine({ slug, states: checked.states, arms: checked.arms, events: LL.read(slug).events });
+            if (line) console.log(line);
+          }).catch((e) => { console.error(`desk-env levers: the summary line: ${e.message}`); process.exitCode = 1; });
+        }
+      }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
       break;
     }
     case 'lines': {
