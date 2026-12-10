@@ -18,8 +18,15 @@ check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+
 trap 'rm -rf "$T"' EXIT
 
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
-# config [<Worker location value>]: no value leaves the row out.
-config(){ local row=""; [ -n "${1:-}" ] && row="| Worker location | \`local\` | \`$1\` |"
+# A fake claude whose --help lists --environment (DS-1480), or none with FAKE_CLAUDE=old.
+mkdir -p "$T/bin"
+printf '#!/bin/sh\n[ "$1" = --help ] || exit 1\necho "Options:"\n[ "${FAKE_CLAUDE:-}" = old ] || echo "  --environment <environment_id>  Create a cloud session in this environment"\n' > "$T/bin/claude"
+chmod +x "$T/bin/claude"; export PATH="$T/bin:$PATH"; unset FAKE_CLAUDE
+# config [<Worker location value>] [<Cloud environment value>]: no value leaves the row out. At cloud the
+# environment (`cloud local=<n>%` too) defaults to one with an id of its own (DS-1480); `-` leaves that row out.
+config(){ local row="" env="${2:-widgets (env_01Widgets)}"; [ -n "${1:-}" ] && row="| Worker location | \`local\` | \`$1\` |"
+  case "${1:-}" in cloud|'cloud '*) [ "$env" != - ] && row="$row
+| Cloud environment | \`none\` | \`$env\` |" ;; esac
   cat > "$T/config.md" <<EOF
 ## 0. Repo
 | Field | Value |
@@ -75,10 +82,35 @@ node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(AUTOPILOT_WRITE_QUEUE=1 no
 check "DS-124 AC1 the plan states the location before any worker starts"   '[ "$rc" = 0 ] && echo "$out" | grep -q "^workers: cloud — 1 of 3 admitted ticket(s) can run in a cloud session, placed when each starts; the rest local"'
 check "DS-124 AC1 and the per-worker budget"                                'echo "$out" | grep -q "^budget: \$25 per local worker (config §3b \"Autopilot per-worker budget (USD)\"); a cloud session takes no budget"'
 check "DS-124 AC3 a ticket that needs nothing here runs in the cloud"       'echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: cloud"'
-check "DS-124 AC3 one that renders runs locally, and the plan says why"     'echo "$out" | grep -A3 "^KAN-3 " | grep -q "^  runs: local — it renders: its screenshots need the browser lock and a local dev server$"'
+check "DS-124 AC3 one that renders runs locally, and the plan says why"     'echo "$out" | grep -A3 "^KAN-3 " | grep -q "^  runs: local — it renders, and cloud environment widgets provides no browser (config §3b \"Cloud environment\")$"'
 # issue-1587: admission records only whether a ticket can run in the cloud; the pass places it when it starts.
 check "DS-124 AC2 issue-1587 AC1 the queue marks the cloud ticket cloud-able, and only it, placing none yet" '[ "$(node -e "const q = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); console.log([\"KAN-1\", \"KAN-2\", \"KAN-3\"].map((k) => \`\${q.tickets[k].cloud_ok ?? \"\"}/\${q.tickets[k].location ?? \"\"}\`).join())" "$DESK_QUEUE")" = "/,true/,/" ]'
 check "DS-124 AC1 a malformed budget refuses the plan at cloud"             'out=$(AUTOPILOT_BUDGET_USD="25 USD" node "$B/plan-batch.mjs" KAN-2 2>&1); [ $? != 0 ] && echo "$out" | grep -q "per-worker budget"'
+
+# DS-1480: a cloud session runs only in the repo's own environment, named by its id.
+config cloud -; node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC2 with no Cloud environment row, a ticket that needs nothing here stays local, saying the repo has no environment of its own" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: local — the repo has no cloud environment of its own: config §3b \"Cloud environment\" names no environment id" && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).tickets[\"KAN-2\"].cloud_ok ? \"cloud\" : \"local\")" "$DESK_QUEUE")" = local ]'
+config cloud widgets; node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC2 so does one whose row names an environment but no id"     '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -q "^  runs: local — the repo has no cloud environment of its own"'
+config cloud; node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(FAKE_CLAUDE=old node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC5 a CLI whose --help lists no --environment keeps it local, saying the CLI cannot name an environment" \
+  '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: local — the installed Claude Code CLI cannot name an environment: \`claude --help\` lists no --environment"'
+mkdir -p "$T/home/.config/desk/repos/acme__api"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/api` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `%s` |\n| Cloud environment | `none` | `api (env_01Widgets)` |\n' cloud > "$T/home/.config/desk/repos/acme__api/config.md"
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC3 two repos at cloud naming one environment id refuse the plan, naming both repos and the id" \
+  '[ "$rc" != 0 ] && echo "$out" | grep -q "acme/widgets and acme/api both name environment env_01Widgets"'
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/api` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `%s` |\n| Cloud environment | `none` | `api (env_01Widgets)` |\n' local > "$T/home/.config/desk/repos/acme__api/config.md"
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC3 a repo at local naming the same id does not"               '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: cloud"'
+rm -rf "$T/home/.config/desk/repos/acme__api"
+# This repo's own config, its GitHub repo spelled in another case, is this repo, not a second one sharing the id.
+mkdir -p "$T/home/.config/desk/repos/acme__widgets"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `Acme/Widgets` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `cloud` |\n| Cloud environment | `none` | `widgets (env_01Widgets)` |\n' > "$T/home/.config/desk/repos/acme__widgets/config.md"
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/plan-batch.mjs" KAN-2 2>&1); rc=$?
+check "DS-1480 AC3 this repo's own config in another case is not read as a second repo naming its id" '[ "$rc" = 0 ] && echo "$out" | grep -A3 "^KAN-2 " | grep -qx "  runs: cloud"'
+rm -rf "$T/home/.config/desk/repos/acme__widgets"
 
 # DS-450: with the effort lever on, the ticket that would run in the cloud stays local, and the queue agrees.
 config cloud
@@ -104,7 +136,7 @@ node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/queue.mjs" admit 
 check "#876 at cloud, a ticket admitted mid-batch that needs nothing here runs in the cloud" '[ "$rc" = 0 ] && [ "$(loc KAN-2)" = cloud ]'
 check "#876 and the admit says so"                                           'echo "$out" | grep -q "; runs: cloud$"'
 out=$(node "$B/queue.mjs" admit KAN-3 2>&1); rc=$?
-check "#876 one admitted mid-batch that renders runs locally, and the admit says why" '[ "$rc" = 0 ] && [ "$(loc KAN-3)" = local ] && echo "$out" | grep -q "; runs: local — it renders: its screenshots need the browser lock and a local dev server$"'
+check "#876 one admitted mid-batch that renders runs locally, and the admit says why" '[ "$rc" = 0 ] && [ "$(loc KAN-3)" = local ] && echo "$out" | grep -q "; runs: local — it renders, and cloud environment widgets provides no browser (config §3b \"Cloud environment\")$"'
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(DESK_CONFIG="$T/config-lever.md" node "$B/queue.mjs" admit KAN-2 2>&1); rc=$?
 check "#876 with the effort lever on, a mid-batch admit stays local"         '[ "$rc" = 0 ] && [ "$(loc KAN-2)" = local ] && echo "$out" | grep -q "runs: local — the effort lever is on"'
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null
