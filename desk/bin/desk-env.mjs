@@ -1157,6 +1157,20 @@ export const workerLocation = () => parseWorkerLocation(resolve({ id: 'worker-lo
 export const workerLocalShare = () => parseLocalShare(resolve({ id: 'worker-location', fallback: rowDefault('worker-location') }));
 // §3b "Cloud environment" (config-schema.mjs parseCloudEnv): null where unset or `none`.
 export const cloudEnvironment = () => parseCloudEnv(resolve({ id: 'cloud-env', fallback: rowDefault('cloud-env') }));
+// The other configured repos at Worker location `cloud` whose §3b "Cloud environment" names environment
+// `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out case aside,
+// as GitHub names are (slugOf). A repo whose rows do not parse is left out too.
+/** @param {string | null | undefined} id @param {{ self?: string | null, root?: string }} [opts] */
+export function cloudEnvSharers(id, { self, root = deskConfigRoot() } = {}) {
+  if (!id) return [];
+  const me = String(self ?? '').toLowerCase();
+  return configuredRepos(root).filter((r) => String(r.ghRepo).toLowerCase() !== me).flatMap((r) => {
+    try {
+      if (parseWorkerLocation(repoConfigValue(r.slug, 'worker-location', root) ?? 'local') !== 'cloud') return [];
+      return parseCloudEnv(repoConfigValue(r.slug, 'cloud-env', root))?.id === id ? [r.ghRepo] : [];
+    } catch { return []; }
+  });
+}
 // §3b "Cloud sessions at once": how many of a batch's tickets may run in a cloud session together, apart
 // from its local worker slots. A value that is not a whole number starts none, rather than lifting the limit.
 //   -> { n, bad }   bad says why n is 0 for an unreadable row, else null
@@ -1660,10 +1674,11 @@ export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 export const memoryDir = (root = repoRoot()) => join(HOME, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
 export const pgContainer = () => resolve({ env: 'DESK_PG_CONTAINER', fallback: () => `${basename(repoRoot())}-postgres-1` });
 
-export function isWSL() {
+// WSL sets WSL_DISTRO_NAME in every session it starts; a kernel built for it says microsoft.
+export function isWSL(env = process.env) {
   const cfg = configValue('wsl');
   if (cfg) return /^yes/i.test(cfg);
-  return platform() === 'linux' && /microsoft/i.test(release());
+  return platform() === 'linux' && (!!env.WSL_DISTRO_NAME || /microsoft/i.test(release()));
 }
 
 const DEFAULT_DEV_PORT = Number(rowDefault('dev-port'));
@@ -2077,7 +2092,7 @@ export function localServiceNames(items) {
   }
   return { services, errors };
 }
-export function wslOrNot() { try { return isWSL(); } catch { return false; /* no config here: not known to be WSL */ } }
+export function wslOrNot(env = process.env) { try { return isWSL(env); } catch { return false; /* no config here: not known to be WSL */ } }
 
 // Heavy processes (suites, typecheck, dev servers) counted by argv[0]/argv[1], never `pgrep -f`:
 // a claude worker carries its briefing in argv (which mentions jest, vitest and tsc), and the
@@ -3439,7 +3454,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

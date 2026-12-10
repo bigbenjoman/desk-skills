@@ -85,6 +85,20 @@ const evalRow = (lever, o = {}) => ({
 const cell = (v, lever, repo = 'desk-skills') => v.panels.board.levers.find((l) => l.lever === lever).cells.find((c) => c.repo === repo);
 const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } : r));
 
+// DS-1441 AC5: in an auto repo where preflight has no evaluation on record, its haiku value is not
+// drawn, and the lever says why; once a row weighs it, nothing is held.
+{
+  const none = cell(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } })), 'preflight');
+  t('DS-1441 AC5 with no evaluation on record, the preflight cell holds haiku back and says why', JSON.stringify(none.held), JSON.stringify({ values: ['haiku'], why: 'haiku is not drawn until preflight has an evaluation on record in desk-skills' }));
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const html = Object.values(renderPages(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } })))).join('\n');
+  t('DS-1441 AC5 and the Levers page shows it on the lever', html.includes('Haiku is not drawn until preflight has an evaluation on record in desk-skills.'), true);
+  const weighed = cell(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('preflight')]) } })), 'preflight');
+  t('DS-1441 with one, nothing is held', weighed.held ?? null, null);
+  const notEnrolled = cell(view(machine({ repos: REPOS, files: {} })), 'preflight');
+  t('DS-1441 a repo not set to auto draws nothing, so nothing is said held', notEnrolled.held ?? null, null);
+}
+
 // AC1: below the minimum sample, no verdict, the label says how far, and the interval is there.
 {
   const v = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } }));

@@ -1120,6 +1120,17 @@ t('DS-194 AC4 a running check reads its name and age', landRow(landQueue(landRep
 const red194 = await landingRaw([build, { name: 'e2e', status: 'completed', conclusion: 'failure', started: ago194(5), completed: ago194(2), runner: true }]);
 t('DS-194 AC4 (DS-279 AC9) a failed check leads the row, in red, with no pass count', `${coloured(red194.l).includes('38;5;210:1 check failed')} ${/passed/.test(red194.l.replace(ANSI, ''))}`, 'true false');
 t('DS-194 AC4 (DS-279 AC7) every check passed reads merges at the next pass, the count in green', `${coloured((await landingRaw([build])).l).includes('38;5;108:1 check passed')} ${landRow(landQueue(landRepo([build])), 'LD-1').includes('#164 · 1 check passed · merges at the next pass')}`, 'true true');
+// DS-1516 AC5: a green PR the merge driver holds for its shadow review says so, with how long it has waited.
+{
+  const { shadowFile } = await import('../desk/bin/shadow-review.mjs');
+  const f = shadowFile('acme__land');
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, JSON.stringify({ v: 1, items: { 'LD-1#164': { ticket: 'LD-1', pr: 164, head: 'a'.repeat(40), key: 'shadow.LD-1', state: 'queued', round: 1, queued_at: ago194(42) } } }));
+  const held1516 = landRow(landQueue(landRepo([build])), 'LD-1');
+  rmSync(f);
+  t('DS-1516 AC5 a green PR held for its shadow review reads held, with its wait, not merges at the next pass',
+    `${held1516.includes('#164 · 1 check passed · held 42m for shadow review')} ${held1516.includes('merges at the next pass')}`, 'true false');
+}
 const ordered1031 = landRow(landQueue(landRepo([build], { ld1: { merge_order: 'LD-4' } })), 'LD-1');
 landRepo([ubuntu, macos]);
 t('DS-1031 a green PR merge-ordered behind another ticket\'s PR reads held by the merge order, not merges at the next pass',
@@ -1170,6 +1181,13 @@ const g7line = G7.frame().find((l) => l.includes('checked by the last pass')) ??
 await G7.press('g');
 t('DS-194 AC7 on the screen the line offers g, and g opens the PR', `${g7line.trim()} | ${G7.opened.join()}`, 'checked by the last pass, 1m ago · g open #164 on GitHub | https://github.com/acme/land/pull/164');
 G7.ui.finish(0);
+// DS-1492 AC5: g with no page opener installed says the PR could not open, with its address.
+const G1492 = screen({ kind: 'ticket', slug: 'acme__land', key: 'LD-2' }, 140, () => NOW, Q, { opener: (u) => Q.systemOpener(u, { plat: 'linux', wsl: false, has: () => false }) });
+await sleep(20);
+await G1492.press('g');
+t('DS-1492 AC5 g with no opener says it could not open the PR', G1492.frame().find((l) => l.startsWith('Could not open')),
+  'Could not open https://github.com/acme/land/pull/164: xdg-open is not on PATH, and nothing else here opens it');
+G1492.ui.finish(0);
 // AC8: with passes stopped, the merging row says when its checks were read, dimmed.
 const stoppedRow = landRow(landQueue(landRepo([ubuntu, macos], { beat: 300 })), 'LD-1');
 const hhmm = new Date(NOW - 60000).toTimeString().slice(0, 5);

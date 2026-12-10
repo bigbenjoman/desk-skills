@@ -238,6 +238,20 @@ name it a cross-ticket skip and the ticket whose pass it took. Any change runs o
 so does a spawn after a failure or a usage limit, which leave the ticket no record of its own (another
 ticket's pass can still stand for it), or with an input that cannot be read. Delete both records to force one. Off, every preflight runs as it did, with no `--effort`.
 
+**The `preflight` lever has three values.** `config` runs every preflight as the lever off does;
+`fingerprint` is the skip and low effort above, which a levers row naming `preflight` pins; `haiku`
+is `fingerprint` with the write, deny, codex and agent checks on Haiku. `READ`, every `TOOLn` and
+`JIRA` run in a second call on the worker's own model and login, because a live replay of recorded
+preflights had Haiku answer BLOCKED on them where the worker's model answered OK. That call's `MODEL`
+line still proves the worker can start. Its lines read `[preflight] checks on haiku, READ, TOOL and
+JIRA on <model>`; where a Haiku check already failed, the second call is not made and the start stops.
+A Haiku session that refuses or answers no check is no verdict: every check runs again, in one call,
+on the worker's model, the preflight
+says `[preflight] haiku-fallback: <why>`, and the ticket records `preflight_fallback=haiku`. A worker
+on an endpoint model runs its checks on that model, never Haiku. An `auto` repo draws `haiku` only
+once the lever has an evaluation on record in its `lever-evals.jsonl`; until then its tickets draw
+`config` or `fingerprint`, and the Levers page says why on the lever.
+
 **With the `effort` lever on, no ticket runs in a cloud session**, because nothing gives one an
 effort. At config §3b Worker location `cloud`, the plan keeps every ticket local and its `runs:` line
 says why, and a ticket already placed in the cloud parks at its start, as does one starting with a
@@ -260,7 +274,12 @@ own reason is not counted in the share. A lever needing local workers (`effort`,
 draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
 cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
-per-worker budget, and each admitted ticket's `runs:` line says where it can run. A ticket stays local,
+per-worker budget, and each admitted ticket's `runs:` line says where it can run. A session runs only
+in the repo's own environment, `claude --cloud --environment <id>` with the id config §3b "Cloud
+environment" names: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
+every ticket stays local and says why, and a plan refuses where another repo at `cloud` names the same
+id. A start whose `--environment` is refused is never made again without it: that ticket, and every
+cloud-able one after it that pass, runs here, naming the refusal. A ticket stays local,
 with the reason, when its triage record says it renders (the browser lock and a dev server), needs a
 database, or names a §4 Local service in `needs_services`, unless config §3b "Cloud environment"
 says its environment provides it (`db`, `browser`, `services:<names>`). It also stays local when the

@@ -1,10 +1,11 @@
 // suite: lever registry (each lever's layer, metrics, trips, code and preconditions in one place)
 // layer: L1
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { scratch } from './scratch.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints, evaluatedIn, leverEvaluated, heldValues, evalsFile, armOn, armOff } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -182,6 +183,31 @@ t('DS-1451 a floor margin loads between 0 and 1', loadError(ownGuard({ pings: { 
 t('DS-1451 a floor of 1 or more, or a margin naming both a floor and a ceiling, fails loading',
   [loadError(ownGuard({ pings: { metric: 'p', margin: { min_rate_ratio: 1 } } })), loadError(ownGuard({ pings: { metric: 'p', margin: { min_rate_ratio: 0.8, max_rate_ratio: 1.2 } } }))].every((e) => /has guardrail "pings" with no metric or rate-ratio margin/.test(e)), true);
 t('rows that name nothing fail loading', loadError({ ...ENTRIES, memory: { ...ENTRIES.memory, rows: '' } }), 'lever-registry: lever "memory" is missing "rows"');
+
+// DS-1441: the preflight lever's values, the one a levers row pins, and the one held back until it is evaluated.
+const pf = REGISTRY.preflight;
+t('DS-1441 preflight is a low-risk lever of three values on trial, config the baseline', `${pf.layer} ${isValued(pf)} ${pf.values.join(',')} ${pf.baseline} ${pf.trialled}`, 'low-risk true config,fingerprint,haiku config true');
+t('DS-1441 a levers row naming it pins fingerprint, its on arm from when it had two', pf.row_value, 'fingerprint');
+t('DS-1441 haiku is held back until the lever has an evaluation', pf.after_evaluation.join(','), 'haiku');
+const withPreflight = (more) => ({ ...ENTRIES, preflight: { ...ENTRIES.preflight, ...more } });
+t('DS-1441 AC4 an endpoint model named as a preflight value is refused, naming it', loadError(withPreflight({ values: ['config', 'fingerprint', 'opencode-go/kimi-k3.1-pro'] })),
+  'lever-registry: lever "preflight" has value "opencode-go/kimi-k3.1-pro", an endpoint model; only the worker-model lever runs on an endpoint, and preflight runs on Claude alone');
+t('DS-1441 AC4 so is one held back until an evaluation', /has value "openrouter\/glm-5", an endpoint model/.test(loadError(withPreflight({ values: ['config', 'fingerprint', 'haiku', 'openrouter/glm-5'] }))), true);
+t('DS-1441 AC4 a Claude model is a value as before', loadError(withPreflight({ values: ['config', 'fingerprint', 'haiku', 'sonnet'] })), 'loaded');
+t('DS-1441 a row_value must be one of its values but the baseline', loadError(withPreflight({ row_value: 'config' })), 'lever-registry: lever "preflight" has row_value "config"; want one of its values but the baseline');
+t('DS-1441 after_evaluation names its values but the baseline', loadError(withPreflight({ after_evaluation: ['opus'] })), 'lever-registry: lever "preflight" has "after_evaluation" that is not a list of its values but the baseline');
+t('DS-1441 after_evaluation leaves a value to draw before an evaluation', loadError(withPreflight({ after_evaluation: ['fingerprint', 'haiku'] })), 'lever-registry: lever "preflight" has "after_evaluation" naming every value but the baseline, so none could be drawn before an evaluation');
+t('DS-1441 after_evaluation is the low-risk block draw\'s alone', loadError(withPreflight({ layer: 'quality-risk' })), 'lever-registry: lever "preflight" has "after_evaluation", which only the low-risk block draw reads');
+t('DS-1441 a row naming why a lever was not weighed is no evaluation', evaluatedIn([{ lever: 'preflight', reason_code: 'not_evaluated' }, { lever: 'preflight', reason_code: 'state_unreadable' }, { lever: 'memory', reason_code: 'below_min_sample' }], 'preflight'), false);
+t('DS-1441 a row that weighed it is', evaluatedIn([{ lever: 'preflight', reason_code: 'below_min_sample' }], 'preflight'), true);
+t('DS-1441 a pin from when preflight had two arms reads on as its on arm and off as its baseline', ['on', 'off', 'fingerprint', 'haiku', 'config'].map((a) => `${armOn(pf, a)}/${armOff(pf, a)}`).join(' '), 'true/false false/true true/false true/false false/true');
+const evalDir = scratch('lever-registry-');
+t('DS-1441 a repo with no evaluations file has no evaluation', leverEvaluated(evalDir, 'preflight'), false);
+writeFileSync(evalsFile(evalDir), `${JSON.stringify({ lever: 'memory', reason_code: 'below_min_sample' })}\nnot json\n${JSON.stringify({ lever: 'preflight', reason_code: 'below_min_sample' })}\n`);
+t('DS-1441 one read from the repo\'s lever-evals.jsonl, past a torn line', leverEvaluated(evalDir, 'preflight'), true);
+rmSync(evalDir, { recursive: true, force: true });
+t('DS-1441 AC5 with no evaluation, haiku is held and the reason names the lever', JSON.stringify(heldValues(pf, false)), JSON.stringify({ values: ['haiku'], why: 'haiku is not drawn until preflight has an evaluation on record in this repo' }));
+t('DS-1441 with one, nothing is held', heldValues(pf, true), null);
 
 // A part's fingerprint covers only the lines its markers hold.
 const files = (o) => (p) => (Object.hasOwn(o, p) ? Buffer.from(o[p]) : null);

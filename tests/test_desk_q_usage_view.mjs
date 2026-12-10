@@ -124,8 +124,11 @@ function open(start = { kind: 'overview', all: false }, columns = 126, color = f
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const copied = [];
-  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s) });
+  // With `noCopy` set, the system's copier runs on Linux with no clipboard program and no terminal.
+  const copied = [], at = { noCopy: false };
+  const missing = () => { throw Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' }); };
+  const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }),
+    copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', wsl: false, run: missing }) : copied.push(s)) });
   const raw = () => output.buf.split('\x1b[H').at(-1).split('\r\n');
   const frame = () => raw().map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   const press = async (k) => { input.write(k); await sleep(20); };
@@ -133,7 +136,7 @@ function open(start = { kind: 'overview', all: false }, columns = 126, color = f
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
   // The selection moved down (or by `key`) onto the row starting `name`.
   const pick = async (name, key = DOWN) => { for (let i = 0; i < 10 && !named(frame().find((l) => l.startsWith('›')) ?? '', name); i++) await press(key); };
-  return { ui, frame, raw, press, until, pick, copied, done() { ui.finish(0); delete process.env.NO_COLOR; } };
+  return { ui, frame, raw, press, until, pick, copied, noCopy: (why) => { at.noCopy = why; }, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
 // Usage open on its first frame after the account check.
 async function usage(start, columns, color) {
@@ -404,6 +407,14 @@ t('DS-1280 AC8 c on a signed-out login says why it can\'t be chosen, the file un
 await O.press('y');
 t('DS-472 AC11 y copies its sign-in command to the clipboard', O.copied.join('\n'), 'CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude');
 t('DS-472 AC11 and the footer says so', footer(O.frame(), 'Copied'), 'Copied the sign-in command: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude. Run it in another terminal, then /login.');
+O.noCopy(true);
+await O.press('y');
+{
+  const want = 'Could not copy the sign-in command (no clipboard command (wl-copy, xclip) worked). Run it in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude';
+  const got = O.frame().join(' ').replace(/\s+/g, ' ');
+  t('DS-1492 AC5 y with no clipboard program says it could not copy, and gives the command', got.slice(got.indexOf('Could not copy'), got.indexOf('Could not copy') + want.length), want);
+}
+O.noCopy(null);
 await O.pick('codexmain');
 await O.press('y');
 t('y on a signed-in login copies nothing and says why', `${O.copied.length} ${O.frame().some((l) => l.startsWith('codexmain is signed in, so there is no sign-in command to copy.'))}`, '1 true');

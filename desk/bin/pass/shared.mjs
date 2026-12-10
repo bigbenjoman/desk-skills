@@ -227,7 +227,8 @@ const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { find
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
-        : f.kind === 'feedback' ? { ...(f.external?.login ? { external: { login: f.external.login } } : {}), ...(f.person ? { person: true } : {}) } : {});
+        : f.kind === 'feedback' ? { ...(f.external?.login ? { external: { login: f.external.login } } : {}), ...(f.person ? { person: true } : {}) }
+          : f.kind === 'instruction' ? { ...(f.from ? { from: f.from } : {}), ...(f.sources?.length ? { sources: f.sources } : {}), ...(f.redraft_at ? { redraft_at: f.redraft_at } : {}) } : {});
 
 // ---- handoffs and resumes --------------------------------------------------
 // What a session stopped at the per-worker budget gets on top of that budget, once, to commit, push
@@ -321,6 +322,13 @@ export const verdictHandle = (t, pr, handle) => {
   const opener = typeof c?.opener === 'string' ? c.opener.trim() : '';
   if (!handle || !opener || c.pr == null || pr == null || Number(c.pr) !== Number(pr) || loginIn(opener, handle)) return handle;
   return [...(Array.isArray(handle) ? handle : String(handle).split(',').map((l) => l.trim()).filter(Boolean)), opener];
+};
+// The login a cloud ticket's session writes as on its own PR `pr`, where that is no login of `handle`'s,
+// so a post by it is the session's and never the person's: else null (any other PR, a local ticket, or a
+// session writing as the person's own login, whose posts no login tells apart).
+export const sessionLogin = (t, pr, handle) => {
+  const logins = verdictHandle(t, pr, handle);
+  return logins === handle ? null : logins.at(-1);
 };
 // The fix tries a cloud session takes on its own PR: review findings and gaps, red checks and a
 // reviewer's threads, each of which the PR shows it; and a conflict with the base (cloudTakes). A sync,

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, promptsOnTerminal, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, promptsOnTerminal, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf, workerPostsMarkedSince } from '../desk/bin/gh-calls.mjs';
 import { PROBE_QUERY, refusalLines, refusalsIn } from '../desk/bin/gh-budget.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
@@ -42,6 +42,8 @@ if [ -n "$STUB_PAGES" ] && [ -n "$GH_DEBUG" ]; then
   i=0; while [ $i -lt "$STUB_PAGES" ]; do printf '* Request at 2026-12-07 10:00:00\\n* Request to https://api.github.com/repos/acme/widgets/x?page=%s\\n* Request took 10ms\\n' $i >&2; i=$((i+1)); done
   echo "* Request to https://pipelines.actions.githubusercontent.com/log" >&2
 fi
+# STUB_BODY: what a post would send, the text of its --body-file as gh would read it.
+if [ -n "$STUB_BODY" ]; then ( while [ $# -gt 1 ]; do if [ "$1" = --body-file ]; then printf 'file: '; while IFS= read -r l || [ -n "$l" ]; do printf '%s\\n' "$l"; done < "$2"; fi; shift; done ); fi
 echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
 `);
 chmodSync(join(STUB, 'gh'), 0o755);
@@ -432,6 +434,44 @@ t('DS-1393 AC4 a session shell of that profile resolves gh to the wrapper ahead 
 const OWN = join(T, 'own-settings.json');
 writeFileSync(OWN, '{"env":{"CLAUDE_ENV_FILE":"/h/mine.sh"}}\n');
 t('DS-1393 AC4 a CLAUDE_ENV_FILE of the person\'s own is kept', [shimEnv('apply', OWN), readFileSync(OWN, 'utf8')], [3, '{"env":{"CLAUDE_ENV_FILE":"/h/mine.sh"}}\n']);
+
+// DS-1490: a worker's PR comment, issue comment and review body go out with the worker marker as their
+// first line, however the body is given, so a reader of the PR can tell a worker's words from the
+// person's under one login (undraft.mjs redraftAsk). Every other call is sent as given.
+const MARK = '<!-- desk-worker -->';
+const TMP = join(T, 'post-tmp');
+mkdirSync(TMP);
+const post = (args, env = {}, input = undefined) => spawnSync(process.execPath, [PARENT, SHIM, ...args], { encoding: 'utf8', cwd: T, input,
+  env: { HOME: T, PATH: `${SHIM_DIR}:${STUB}:${BASE_PATH}`, DESK_GH_LOG_DIR: LOG, GH_CONFIG_DIR: GH_CONFIG, TMPDIR: TMP, DESK_GH_ROLE: 'worker', STUB_BODY: '1', ...env } });
+const REPLY = 'Fixed desk/bin/queue.mjs:509 in abc1234.';
+t('DS-1490 a worker\'s comment is sent marked as a worker\'s', post(['pr', 'comment', '7', '--repo', 'acme/widgets', '--body', REPLY]).stdout, `stub: pr comment 7 --repo acme/widgets --body ${MARK}\n${REPLY}\n`);
+t('DS-1490 in every form gh takes a body in', [['pr', 'comment', '7', `--body=${REPLY}`], ['issue', 'comment', '7', '-b', REPLY], ['pr', 'review', '7', `-cb${REPLY}`], ['pr', '-R', 'acme/widgets', 'review', '7', '-cb', REPLY], ['pr', 'comment', '7', `-b=${REPLY}`]]
+  .map((a) => post(a).stdout.includes(`${MARK}\n${REPLY}\n`)), [true, true, true, true, true]);
+t('DS-1490 the flag keeps its form', post(['pr', 'review', '7', `-cb${REPLY}`]).stdout, `stub: pr review 7 -cb${MARK}\n${REPLY}\n`);
+const BODY_FILE = join(T, 'reply.md');
+writeFileSync(BODY_FILE, `${REPLY}\n`);
+r = post(['pr', 'comment', '7', '--body-file', BODY_FILE]);
+t('DS-1490 a body file is sent as a marked copy', [r.status, r.stdout.startsWith(`file: ${MARK}\n${REPLY}\nstub: pr comment 7 --body-file ${TMP}/`)], [0, true]);
+t('DS-1490 the worker\'s own file is unchanged and the copy is removed', [readFileSync(BODY_FILE, 'utf8'), readdirSync(TMP)], [`${REPLY}\n`, []]);
+r = post(['pr', 'comment', '7', '--body-file', '-'], {}, REPLY);
+t('DS-1490 a body on stdin is sent as a marked file', [r.stdout.startsWith(`file: ${MARK}\n${REPLY}\nstub: pr comment 7 --body-file ${TMP}/`), readdirSync(TMP)], [true, []]);
+const REPORT = join(T, 'report.md');
+writeFileSync(REPORT, '<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 -->\nclean\n');
+t('DS-1490 a body that opens with a desk marker is sent as given (a desk-review report keeps its first line)',
+  [post(['pr', 'review', '7', '--comment', '--body-file', REPORT]).stdout, post(['pr', 'comment', '7', '--body', `${MARK}\nagain`]).stdout, post(['pr', 'review', '7', '--comment', '--body', '<!-- pullbot:local -->\nclean']).stdout],
+  [`file: <!-- desk-review:local -->\n<!-- desk-review:verdict v=1 -->\nclean\nstub: pr review 7 --comment --body-file ${REPORT}\n`, `stub: pr comment 7 --body ${MARK}\nagain\n`, 'stub: pr review 7 --comment --body <!-- pullbot:local -->\nclean\n']);
+t('DS-1490 the person\'s own post, and a background process\'s, is sent as given', [{ DESK_GH_ROLE: '' }, { DESK_GH_ROLE: 'background' }].map((env) => post(['pr', 'comment', '7', '--body', REPLY], env).stdout),
+  [`stub: pr comment 7 --body ${REPLY}\n`, `stub: pr comment 7 --body ${REPLY}\n`]);
+t('DS-1490 a worker\'s other calls are sent as given (a PR body is no post in the conversation)', [['pr', 'edit', '7', '--body', REPLY], ['pr', 'view', '7', '--json', 'body'], ['pr', 'comment', '7', '--body', ''], ['pr', 'comment', '7', '--body-file', join(T, 'no-such.md')]]
+  .map((a) => post(a, { STUB_BODY: '' }).stdout), [`stub: pr edit 7 --body ${REPLY}\n`, 'stub: pr view 7 --json body\n', 'stub: pr comment 7 --body \n', `stub: pr comment 7 --body-file ${join(T, 'no-such.md')}\n`]);
+r = post(['pr', 'comment', '7', '--body-file', BODY_FILE], { TMPDIR: join(T, 'no-such-folder') });
+t('DS-1490 a body that cannot be marked is not posted at all', [r.status, r.stdout, /not sent: its body could not be marked as a worker's/.test(r.stderr)], [1, '', true]);
+// Since when this machine's workers post marked: kept by the first pass to ask that is no dry run.
+const sinceEnv = { DESK_GH_LOG_DIR: join(T, 'since', 'machine', 'gh-calls') };
+const first = new Date('2026-12-08T09:00:00Z');
+t('DS-1490 no time is kept until a pass keeps one, and a dry run keeps none', [workerPostsMarkedSince({ env: sinceEnv }), existsSync(join(T, 'since'))], [null, false]);
+t('DS-1490 the first pass keeps its own time, beside the call log', [workerPostsMarkedSince({ create: true, env: sinceEnv, now: first }), readdirSync(join(T, 'since', 'machine'))], [first.toISOString(), ['worker-posts-marked-since']]);
+t('DS-1490 and every later one reads that time', [workerPostsMarkedSince({ create: true, env: sinceEnv, now: new Date('2026-12-09T09:00:00Z') }), workerPostsMarkedSince({ env: sinceEnv })], [first.toISOString(), first.toISOString()]);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -15,10 +15,12 @@ the user once, then re-run with the flag the note names (`--include <slug>`, `--
 | **Claude Code** | `claude_activity.py` over every Claude login's `projects/*/*.jsonl` | `read-transcripts` | The *why* and the story: what they were chasing, what got found, work that never became a PR |
 | **Claude Code, a session's work and outputs** | `claude_activity.py`, from each session's `<session id>/subagents/` folder and its tool results | `read-transcripts` | How big each session's work was: `work:` gives its own tool calls, the subagents (`subagents/*.jsonl`) and workflow agents (`subagents/workflows/<run>/`) it ran in the window, and how many of those files could not be parsed; `outputs:` names the artifact links it published, the tickets it created and the PRs it opened, its agents' included, read from those tools' results: an artifact is a call to any tool whose name holds `Artifact` (not a read, list or the like) or an artifact link in any other tool's result (a `desk-jira create --check` dry run creates nothing). Sessions in a scope are listed largest work first, and past `--max-prompts` its `asked:` lines are the prompts followed by the most work, and its last. Agent transcripts are read for their count and outputs only, and no token count, cost or usage figure is printed: a reply's lines naming one are dropped |
 | **Claude Code, long sessions** | `claude_activity.py --window-turns` | `read-transcripts` | Use it when a session ran through the window (an orchestrator, or a session kept open all day): one whose activity spans more than half the window, or whose prompts and replies pass `--turn-threshold` characters (default 40000), is listed turn by turn, each prompt with Claude's final reply (cut at `--reply-chars`, default 500), instead of only its end. Without it such a session loses everything before its last replies |
+| **Claude Code, still running** | `claude_activity.py`, every run | `read-transcripts` | A session whose transcript was last written to within the current repo's §3b **Check-out: still running (minutes)** (default `15`, `0` marks none) is marked `still running (last activity HH:MM)`, and its latest replies up to now (`--tail`, default 6; past the window's end when it ends before now) are printed in full in place of `ended with`: the draft reports that work as in progress, not finished. A session that loads desk-checkout from the window's start on is never marked |
 | **Claude Code, one session's end** | `claude_activity.py --session <8-char id> --tail 4` | `read-transcripts` | The last replies of a session in full, for the two or three that carry the day's main items: the root cause, the status, the drafted announcement |
 | **Calendar** | Google Calendar connector | `read-calendar` | The candidate meetings |
 | **Meeting notes** | Gmail connector, Gemini notes | `read-calendar` | Decisions and actions from each meeting, and whether the user spoke |
 | **Slack** | Slack connector | `read-slack-public`; DMs and private channels need `read-slack-own` | What they already announced, asks they made, and their previous check-out |
+| **Peer sessions** | `ListAgents`, then one read-only `SendMessage` question to each peer session (`references/peer-sessions.md`) | `ask-peer-sessions`, of the repo the check-out is written from; unset reads as `no` | Leads only: settings changed, measurements and decisions made in another live session that left no PR, ticket or commit. Each is checked against what it cites before it goes in |
 
 To run every collector once, in one call, with the window from the previous check-out (`W=` when
 none was found):
@@ -28,6 +30,11 @@ S=~/.claude/skills/desk-checkout/scripts; D=auto; W="--since <its ISO time> --si
 python3 $S/jira_activity.py --day $D $W; python3 $S/github_activity.py --day $D $W
 python3 $S/worklog_activity.py --day $D $W; python3 $S/claude_activity.py --day $D $W --window-turns
 ```
+
+**Side projects.** To keep tooling (a skills repo, an internal framework) apart as a side
+project, set `DESK_CHECKOUT_SIDE_REPOS` (comma-separated `owner/repo`) and
+`DESK_CHECKOUT_SIDE_ROOTS` (comma-separated directories) in your shell or the `env` block of
+`~/.claude/settings.json`. The collectors then mark that work as a side project.
 
 **Searches that hit the cap.** GitHub's search returns at most 1000 results. Each search pages to
 that, and `github_activity.py` lists any search cut short under **Searches cut short**, with how many

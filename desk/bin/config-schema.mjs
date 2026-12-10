@@ -241,18 +241,23 @@ function workerLocationOf(raw) {
   throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
-// Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
-// provides, `<name>` or `<name>: <provides>`, each provided thing `db`, `browser` or
-// `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none` or unset is no
-// environment: placement keeps every ticket that needs any of them local.
-//   -> { name, db, browser, services: [name] } | null, or throws DeskConfigError
+// Config §3b "Cloud environment": the claude.ai/code environment this repo's cloud sessions run in and
+// what it provides, `<name> (<id>): <provides>`, the id and the provides each optional: `<id>` is the
+// environment's `env_…` id, which `claude --cloud --environment` takes, and each provided thing is `db`,
+// `browser` or `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none`
+// or unset is no environment: placement keeps every ticket that needs any of them local, and with no
+// id every ticket (cloud-worker.mjs placement), so no session runs in an environment another repo shares.
+//   -> { name, id, db, browser, services: [name] } | null (id null where the row names none), or throws DeskConfigError
+export const CLOUD_ENV_ID = /^env_[A-Za-z0-9_-]+$/;
 export function parseCloudEnv(raw) {
   const v = String(raw ?? '').trim();
   if (!v || isNone(v) || /^todo$/i.test(v)) return null;
-  const m = /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name>: db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name> (<env_… id>): db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const withId = /^([^:()]+?)\s*\(([^()]*)\)(?::\s+(.*))?$/.exec(v);
+  if (withId && !CLOUD_ENV_ID.test(withId[2].trim())) throw bad(`\`(${withId[2]})\` is not an environment id`);
+  const m = withId ? [null, withId[1], withId[3]] : /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
   if (!m) throw bad('it names no environment');
-  const env = { name: m[1].trim(), db: false, browser: false, services: [] };
+  const env = { name: m[1].trim(), id: withId ? withId[2].trim() : null, db: false, browser: false, services: [] };
   for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
     const s = /^services:(.+)$/i.exec(word);
     if (/^db$/i.test(word)) env.db = true;
@@ -275,9 +280,10 @@ export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
-// The model a model lever's on arm meant while it had two arms, by lever: a log event or a ticket's pin
-// written then names `on` (or `off`, the baseline), never a value, and reads as this model.
-export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
+// The value a valued lever's on arm meant while it had two arms, by lever (a model, for a model lever):
+// a log event or a ticket's pin written then names `on` (or `off`, the baseline), never a value, and
+// reads as this value. Each such lever's baseline is `config`, which `off` reads as.
+export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
 export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
@@ -820,7 +826,8 @@ export const ROWS = Object.freeze([
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
-  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('sentry-read', noSentry),
+  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('ask-peer-sessions'),
+  p('sentry-read', noSentry),
   // §3 Jira
   p('jira-assign-self', noTracker), p('jira-comment', noTracker), p('jira-create', noTracker), p('jira-edit', noTracker),
   p('jira-transition', noTracker), p('jira-close-own-merged', noTracker), p('jira-close', noTracker), p('jira-route', noTracker),
@@ -871,7 +878,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
-  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
@@ -912,6 +919,7 @@ export const ROWS = Object.freeze([
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('checkout-still-running', '3b', 'Check-out: still running (minutes)', 'whole', '15', dflt('15')),
   v('checkout-section-share', '3b', 'Check-out section share (%)', 'whole', '30', dflt('30')),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
@@ -947,6 +955,7 @@ export const ROWS = Object.freeze([
   v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
+  v('shadow-hold-limit', '3b', 'Shadow review hold limit', 'number', '30', dflt('30')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
