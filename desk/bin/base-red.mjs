@@ -458,10 +458,11 @@ export function nextRecord(was, s, { branch, merges, at }) {
 // the next. Past REPAIR_CAP repairs of the base merged within REPAIR_CAP_MS, any spell's, no further one
 // starts, the first of a new spell included. The cap is per failure (redSignature): a repair counts only
 // where the red it was admitted for failed the same way as the red now, so a new failure on the same
-// check starts a repair whatever came before. Where the red now has a check whose log or jobs were not read
-// (no `files` or no `jobs` list: a read that found none keeps an empty one), its signature is unknown and every repair counts, so the cap holds as it did before;
-// a repair admitted for such a red keeps `red_sig` UNREAD_SIG, which counts against every red. A repair row
-// with no `red_sig` at all was admitted before rows kept one: its failure is unknown, so it does not count.
+// check starts a repair whatever came before. A check whose log or jobs were not read (no `files` or no
+// `jobs` list: a read that found none keeps an empty one, and a check with no Actions run is never read)
+// has `?` for what was not read, which matches anything on that check only: the repairs of that check
+// count, never one of another check. A repair row with no `red_sig` was admitted before rows kept one:
+// its failure is unknown, so it does not count.
 export const REPAIR_CAP = 2;
 export const REPAIR_CAP_MS = 24 * 3600e3;
 // The repair the spell of red record `r` is on. row(key): its queue row, null for none (or one closed
@@ -471,22 +472,26 @@ export const REPAIR_CAP_MS = 24 * 3600e3;
 // -> { key, after }  the repair to work on or admit (`after` the merged repair it follows: { key, row }, or null)
 //    { wait, last, merge?, why? }  no repair yet: the red run is from before `last` merged ('before'), or unread
 //    { cap, last, key }  no repair: `cap` the repairs of this same failure merged within the window, `key` the one the line names
-// A red's failure signature: per red check, its name, the failed jobs of its run and the test files its
-// log failed on (failingFiles), sorted, so two reads of the same failure give the same one. The repair
-// admitted for a red keeps it on its row (`red_sig`).
-export const redSignature = (r) => (r?.checks ?? []).filter(Boolean)
-  .map((c) => [c.name, [...(c.jobs ?? [])].sort().join(','), [...(c.files ?? [])].sort().join(',')].join('|')).sort();
-const sigKey = (s) => [...s].sort().join('\n');
-export const UNREAD_SIG = 'unread';
-// Whether every red check's log and jobs were read, so redSignature names the failure.
-export const signatureRead = (r) => (r?.checks ?? []).every((c) => Array.isArray(c?.files) && Array.isArray(c?.jobs));
-// The `red_sig` a repair admitted for red `r` keeps.
-export const sigToKeep = (r) => (signatureRead(r) ? redSignature(r) : UNREAD_SIG);
-// That as the `queue.mjs set` pair that stores it: the list as JSON, the unread mark bare, as `set` keeps
-// a value that does not open with [ or { as written.
-export const redSigField = (r) => { const s = sigToKeep(r); return `red_sig=${typeof s === 'string' ? s : JSON.stringify(s)}`; };
-export const sameFailure = (m, r) => !signatureRead(r) || m?.red_sig === UNREAD_SIG
-  || (Array.isArray(m?.red_sig) && sigKey(m.red_sig) === sigKey(redSignature(r)));
+// A red's failure signature: per red check, `<name>|<jobs>|<files>`, the failed jobs of its run and the
+// test files its log failed on (failingFiles), each sorted and comma-joined, so two reads of the same
+// failure give the same one; UNREAD (`?`) for a list that was not read. The repair admitted for a red keeps
+// it on its row (`red_sig`).
+export const UNREAD = '?';
+const listOf = (v) => (Array.isArray(v) ? [...v].sort().join(',') : UNREAD);
+export const redSignature = (r) => (r?.checks ?? []).filter(Boolean).map((c) => [c.name, listOf(c.jobs), listOf(c.files)].join('|')).sort();
+// The `queue.mjs set` pair that stores red `r`'s signature on its repair's row.
+export const redSigField = (r) => `red_sig=${JSON.stringify(redSignature(r))}`;
+// Whether merged repair `m` was of the failure red `r` fails on: the same checks, each with the same jobs
+// and files, where a part either side did not read (UNREAD) matches any.
+const parts = (e) => { const [name, ...rest] = String(e).split('|'); return { name, rest }; };
+export function sameFailure(m, r) {
+  if (!Array.isArray(m?.red_sig)) return false;
+  const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+  const was = m.red_sig.map(parts).sort(byName), now = redSignature(r).map(parts).sort(byName);
+  if (was.length !== now.length) return false;
+  return now.every((n, i) => n.name === was[i].name && n.rest.length === was[i].rest.length
+    && n.rest.every((v, j) => v === UNREAD || was[i].rest[j] === UNREAD || v === was[i].rest[j]));
+}
 export function repairAfter(r, { row, contains, merged = [], now = Date.now() }) {
   let key = r.repair_key, last = null;
   const seen = new Set();

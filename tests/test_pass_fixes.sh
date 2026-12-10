@@ -383,6 +383,16 @@ check "DS-1518 AC1 the repair the pass admitted keeps its failure's signature" \
   '[ "$(field "$K1" red_sig | jq -c .)" = "[\"Lint||evidence.test.ts\"]" ]'
 check "DS-1518 AC2 the cap's needs-you item names what is blocked, the failing suite and line, both repairs' PRs, a recommendation and what desk does meanwhile" \
   'has(){ printf "%s\n" "$ask" | grep -qF "$1"; }; has "blocked: every merge into main" && has "suite \"evidence.test.ts\", at \"FAIL src/evidence.test.ts > fixture evidence is current\"" && has "Recommended: read why PR #950 and PR #951 did not hold" && has "Meanwhile desk holds every PR into main, starts a repair for any different failure, and takes this item off once main reads green"'
+# DS-1518 (review): a new failing run in the same red changes the ask's text (its FAIL line here), and the
+# newest repair's mark is gone, as on a row archived before it could take it: the ask is found again by
+# its repairs, so needs-you still holds one cap item.
+q set "$K1" cap_asked=null cap_spell=null
+ARC1="${DESK_QUEUE%.json}.archive.json"
+if [ -f "$ARC1" ]; then jq --arg k "$K1" 'if .tickets[$k] then .tickets[$k].cap_asked = null | .tickets[$k].cap_spell = null else . end' "$ARC1" > "$ARC1.tmp" && mv "$ARC1.tmp" "$ARC1"; fi
+jq '.at = (now | todate) | .checks[0].lines = ["FAIL src/evidence.test.ts > fixture evidence is current (rerun)"]' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+out3=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1518 a new failing run in the same red, its mark gone, adds no second cap item to needs-you" \
+  '[ "$(field "$K1" cap_asked)" = null ] && [ "$(jq "[.asks[] | select(.text | startswith(\"main is still red on \"))] | length" "$T/state-fb/asks.json")" = 1 ] && printf "%s\n" "$out3" | grep -qF "main: RED BASE REPAIR — 2 repairs of main merged within 24 hours"'
 # Dropped and archived rows are still read for the cap, so their merges are moved past the day for the
 # cases below. The pass has archived both by now (done, PR merged), where `q set` refuses them, so the
 # archive is re-dated in place too.
