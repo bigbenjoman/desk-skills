@@ -48,7 +48,7 @@ import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
-  fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
+  fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, ownCellPerm, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
@@ -2775,7 +2775,7 @@ export function invalidRows(parsed) {
     let items;
     if (e.kind === 'perm') {
       const row = parsed.sections['3']?.byKey[norm(e.label)];
-      items = unset(row?.value) ? null : readsAsList(e) ? row.items : [row.value];
+      items = unset(row?.value) ? null : ownCellPerm(e) ? row.items : [row.value];
     } else if (e.kind === 'table') {
       items = tableItemsIn(parsed, e.id);
     } else {
@@ -3056,9 +3056,15 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
   const entry = ROWS.find((r) => r.section === sec && norm(r.label) === t.id);
-  if (vs.length > 1 && (sec === '3' || !entry || !readsAsList(entry))) throw new DeskConfigError(`desk-env add-row: §${sec} ${t.label} takes one value, not ${vs.length}`);
-  // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
-  if (sec === '3' && t.header[0] === 'key') {
+  // A §3 row with its own cell parser (opencode-go's spans) takes every value that parser accepts, and
+  // refuses with its message rather than yes/ask/no's.
+  const own = sec === '3' && ownCellPerm(entry);
+  if (vs.length > 1 && !own && (sec === '3' || !entry || !readsAsList(entry))) throw new DeskConfigError(`desk-env add-row: §${sec} ${t.label} takes one value, not ${vs.length}`);
+  if (own) {
+    const { errors } = checkRow(entry, vs);
+    if (errors.length) throw new DeskConfigError(`desk-env add-row: ${errors[0].error.replace(/^desk(-env)?: /, '')}`);
+  } else if (sec === '3' && t.header[0] === 'key') {
+    // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
@@ -3095,8 +3101,9 @@ export function setConfigRow({ config, row, value, template = templatePath() }) 
   const vs = [].concat(value ?? []).map((x) => String(x ?? '').trim());
   if (!vs.length || vs.some((x) => !x || x.includes('`') || /\n/.test(x))) throw new DeskConfigError('desk-env row set: each value must be one line with no backticks');
   if (vs.length > 1 && !readsAsList(e)) throw new DeskConfigError(`desk-env row set: nothing written: ${where} takes one value, not ${vs.length}`);
-  // A §3 row takes its own key's words (permValues), which the shared perm type does not know.
-  const words = e.kind === 'perm' ? permValues(e.id) : null;
+  // A §3 row takes its own key's words (permValues), which the shared perm type does not know; one with
+  // its own cell parser (ownCellPerm, opencode-go's spans) takes what that parser takes, as add-row does.
+  const words = e.kind === 'perm' && !ownCellPerm(e) ? permValues(e.id) : null;
   const bad = words ? (permMatch(e.id, vs[0]) && !permRefused(e.id, vs[0]) ? [] : [`"${vs[0]}" is not ${words.slice(0, -1).map((w) => `\`${w}\``).join(', ')} or \`${words.at(-1)}\``])
     : checkRow(e, vs).errors.map((x) => x.error);
   if (bad.length) throw new DeskConfigError(`desk-env row set: nothing written: ${where}: ${bad.join('; ')}`);
@@ -3383,8 +3390,10 @@ export function logRowChange(row, LL) {
 //     source   'environment' | 'repo' | 'machine', or where nothing did, 'early' for a new behaviour's
 //              early-channel value (behaviours.mjs; not set), 'default' for a row whose
 //              reader still answers (default-branch, suite-weight) and 'unset' for one that does not
-//     value    what `get` prints (`perm` for a permission), null where it exits 3
-//     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission
+//     value    what `get` prints (`perm` for a permission, the first span for a §3 row with its own
+//              cell parser), null where it exits 3
+//     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission,
+//              every span for a §3 row with its own cell parser
 //     parsed   the value as the row's type reads it, null where value is null or errors is not empty
 //     default  the schema's default, never substituted into value; null where it has none
 //     errors   [{ item, error, fatal }]: each item that does not fit the type, and list's refusal (fatal) }
@@ -3405,10 +3414,13 @@ function readRow(id) {
 function permRow(id) {
   const parsed = parseConfig();
   const e = ROW_ENTRY.get(id);
-  const raw = parsed.sections?.['3']?.byKey[norm(e.label)]?.value;
-  const set = !unset(raw);
-  const { value, errors } = set ? checkRow(e, [raw]) : { value: null, errors: [] };
-  return { ...rowHead(e), set, source: set ? 'repo' : 'unset', value: permissionIn(parsed, id), items: null,
+  const row = parsed.sections?.['3']?.byKey[norm(e.label)];
+  const set = !unset(row?.value);
+  // A row with its own cell parser (ownCellPerm) reads every span, as its enforcing reader does, never
+  // as yes/ask/no: its value is the first span and its items every span.
+  const own = set && ownCellPerm(e);
+  const { value, errors } = set ? checkRow(e, own ? row.items : [row.value]) : { value: null, errors: [] };
+  return { ...rowHead(e), set, source: set ? 'repo' : 'unset', value: own ? row.value : permissionIn(parsed, id), items: own ? row.items : null,
     parsed: value, default: null, errors };
 }
 // What `get` prints for a config id, with where it came from: -> { value, source, fromRow }.
