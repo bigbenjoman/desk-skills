@@ -6407,7 +6407,8 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     + '       desk-q parks [<repo>] [--days=<n>]\n'
     + '       desk-q --json home [--all] | repo <repo> | ticket <repo> <KEY> | usage | costs [<repo>]\n'
     + '       desk-q audit [<repo>] | desk-q whats-new [--plain] | desk-q whats-new on <setting>\n'
-    + '       desk-q --profile home | <repo> | <repo> show <KEY> | ships|days [<repo>] | --json home|repo|ticket|usage ...';
+    + '       desk-q --profile home | <repo> | <repo> show <KEY> | ships|days [<repo>] | --json home|repo|ticket|usage ...\n'
+    + 'On the screen, ? lists every action and its key.';
   checkFlags(argv);
   const word = scopeWord(argv);
   const repos = loadOrRefuse(now, word);

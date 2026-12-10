@@ -140,7 +140,7 @@ t('AC3 4: forewatt\'s coding is pinned to #3, its reviews unchanged', pinText(),
 t('AC3 the menu closes and the cell reads pinned', `${isOpen(f)} | ${codesOf(f)}`, 'false | pinned · #3 Claude Pro ▾');
 t('AC3 the message says when new workers start and that running ones stay', message(f)?.join('\n'),
   '✓ forewatt is pinned to #3 Claude Pro. u undoes.\n  New workers start there from its next pass; its running workers stay where they are.');
-t('AC3 a repo row selected after a save: the keys offer u', f.at(-1)?.trimEnd(), '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · u undo · : command · q quit');
+t('AC3 a repo row selected after a save: the keys offer u', f.at(-1)?.trimEnd(), '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · u undo · : command · ? help · q quit');
 
 // ---- u puts it back on the default
 await S.press('u');

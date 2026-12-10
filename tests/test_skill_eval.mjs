@@ -221,6 +221,10 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   const home = join(F, 'home');
   mkdirSync(join(home, '.claude', 'agents'), { recursive: true });
   for (const n of ['lena-code-reviewer', 'nadia-security-auditor', 'ada-devils-advocate']) writeFileSync(join(home, '.claude', 'agents', `${n}.md`), readFileSync(join(dirname(SCRIPT), '..', '..', 'agents', `${n}.md`)));
+  // The Codex login's catalog lists the row's models (DS-1481): without one, desk-codex runs every role
+  // at the login's own default and the codex seat would not run at config §3b Codex review's finder row.
+  mkdirSync(join(home, '.codex'), { recursive: true });
+  writeFileSync(join(home, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'm-find', priority: 1 }, { slug: 'm-ref', priority: 2 }] }));
 
   const fbin = join(F, 'bin');
   mkdirSync(fbin);
@@ -289,7 +293,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const finders = (args) => {
     rmSync(flog, { force: true }); rmSync(clog, { force: true });
     return spawnSync(process.execPath, [SCRIPT, '--finders', '--repo', repo, '--max-budget-usd', '0.5', '--total-budget-usd', '50', '--providers', providersFile, ...args], { cwd: F, encoding: 'utf8', env: {
-      ...env, HOME: home, PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md') } });
+      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md') } });
   };
   const SEATS = ['--seat', 'lena-code-reviewer=opus', '--seat', 'nadia-security-auditor=sonnet', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro', '--seat', 'codex'];
 
