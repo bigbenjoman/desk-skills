@@ -609,9 +609,11 @@ check "AC2: every other child is held behind the spine" \
   '[ "$(qg KAN-1001 .held_by)" = KAN-1050 ] && [ "$(qg KAN-1002 .held_by)" = KAN-1050 ] && [ "$(qg KAN-1003 .held_by)" = "KAN-1002|KAN-1050" ] && [[ "$(qg KAN-1001 .park.question)" == "held by orchestrator: blocked by KAN-1050 (feature spine)"* ]]'
 check "a criterion agreed for the close-out is not asked again" '! printf "%s" "$out" | grep -q "close-out check?" && printf "%s\n" "$out" | grep -q "^  DoD3 .*close-out "'
 # DS-124: at worker location cloud the spine and a spec owner run locally, where their specs are checked.
-printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `cloud` |\n' >> "$CD/config.md"
+# A contributor runs in the repo's own environment, on a CLI whose --help lists --environment (DS-1480).
+printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `cloud` |\n| Cloud environment | `none` | `widgets (env_01Widgets)` |\n' >> "$CD/config.md"
+mkdir -p "$T/envcli"; printf '#!/bin/sh\n[ "$1" = --help ] && echo "  --environment <environment_id>  Create a cloud session in this environment"\n' > "$T/envcli/claude"; chmod +x "$T/envcli/claude"
 for k in KAN-1001 KAN-1002 KAN-1050; do r "$k" A '[]' '"renders":false,"needs_db":false,"needs_local":null'; done
-P KAN-1001 KAN-1002 KAN-1003 KAN-1050
+PATH="$T/envcli:$PATH" P KAN-1001 KAN-1002 KAN-1003 KAN-1050
 check "DS-124 AC3 at cloud the feature spine runs locally, and the plan says why" \
   'printf "%s\n" "$out" | grep -A3 "^KAN-1050 " | grep -q "^  runs: local — it is the feature spine"'
 check "DS-124 AC3 so does a child owning acceptance specs, while a contributor goes to the cloud" \
