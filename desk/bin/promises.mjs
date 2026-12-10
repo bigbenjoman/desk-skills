@@ -390,10 +390,13 @@ function lastField(path, field) {
 }
 
 // One report row per flow: state ok (inside its window), late (evidence older than it), never (none
-// found), n/a (not owed here) or unread (the evidence could not be read).
+// found), n/a (not owed here) or unread (the evidence could not be read, or the row is malformed, so
+// a bad pattern or window is named rather than thrown or read as a flow that stopped).
 export function check(flows, ctx, now = ctx.now ?? Date.now()) {
   return flows.map((f) => {
     const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
+    const bad = rowErrors(f);
+    if (bad.length) return { ...base, state: 'unread', why: `malformed row: ${bad.join('; ')}` };
     const why = notOwed(f, ctx);
     if (why) return { ...base, state: 'n/a', why };
     const e = evidenceTime(f, ctx);

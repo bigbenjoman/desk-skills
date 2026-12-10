@@ -113,6 +113,8 @@ t('a workflow run past its window is late, read in the home repo', [st('workflow
 t('a workflow with a conclusion takes the newest run that ended so', [st('workflow-passed'), by['workflow-passed'].last], ['ok', '2026-12-03T00:00:00.000Z']);
 t('no home repo known is unread', check([row('w', { kind: 'workflow', workflow: 'x.yml', repo: '<home-repo>' })], { ...ctx, homeRepo: null })[0].state, 'unread');
 t('GitHub not answering is unread, not broken', [st('gh-down'), by['gh-down'].why], ['unread', 'GitHub did not answer for gone.yml in o/other']);
+t('a malformed row is unread, naming why, not thrown', [check([row('x', { kind: 'log', path: 'p', pattern: '(' })], ctx)[0]].map((r) => [r.state, r.why])[0],
+  ['unread', 'malformed row: x: log evidence pattern does not compile']);
 
 // AC3: the report prints each flow, its last evidence and whether it is in its window.
 const lines = reportLines(rows);
