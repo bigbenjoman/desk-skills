@@ -15,7 +15,12 @@ const without = (name, drop) => ({ ...ENTRIES, [name]: drop({ ...ENTRIES[name], 
 // AC1: all seven, in their layers, and the same names desk-env levers parses.
 const byLayer = (layer) => Object.values(REGISTRY).filter((l) => l.layer === layer).map((l) => l.name).sort().join(' ');
 t('AC1 low-risk layer', byLayer('low-risk'), 'failure-class handoff-threshold ledger ledger-record liveness-lock-aware memory preflight progress-budget question-handling start-text wrappers');
-t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model review-reuse worker-model');
+t('AC1 quality-risk layer', byLayer('quality-risk'), 'codex effort finder-model rereview-seats review-reuse worker-model');
+const rs = REGISTRY['rereview-seats'];
+t('DS-1438 AC1 rereview-seats is a quality-risk lever of three values on trial, config the baseline', `${rs.layer} ${isValued(rs)} ${rs.values.join(',')} ${rs.baseline} ${rs.trialled}`, 'quality-risk true config,narrow,narrow+small config true');
+t('DS-1438 AC1 it trips on a post-merge revert, an audit P0, and its own step failing', rs.trips.map((x) => x.step ? `${x.id}:${x.step}` : x.id).join(' '), 'post-merge-revert own-step-error:desk-env seats audit-p0');
+t('DS-1438 AC1 it is judged on its shadow sample, as the finder model lever is', `${rs.shadow?.metric} | ${REGISTRY['finder-model'].shadow === rs.shadow} | ${REGISTRY.codex.shadow}`, 'confirmed findings the arm missed in its shadow sample | true | undefined');
+t('DS-1438 a shadow key that is not true fails loading', loadError(without('rereview-seats', (e) => { e.shadow = 'yes'; return e; })), 'lever-registry: lever "rereview-seats" has shadow "yes"; want true, or no shadow key');
 const dropCodex = Object.fromEntries(Object.entries(ENTRIES).filter(([n]) => n !== 'codex'));
 t('AC1 a lever desk-env knows with no entry fails loading, by name', loadError(dropCodex), 'lever-registry: no entry for "codex", which desk-env knows as a lever');
 t('AC1 an entry desk-env does not know fails loading, by name', loadError({ ...ENTRIES, turbo: ENTRIES.memory }), 'lever-registry: entry "turbo" is not a lever desk-env knows (add it to LEVERS in desk-env.mjs)');
@@ -112,10 +117,17 @@ const min = (name) => `${lever(name).mechanism.metric} ${lever(name).mechanism.d
 t('AC5 preflight', min('preflight'), 'preflight dollars per start down 0.3');
 t('AC5 wrappers', min('wrappers'), 'permission denials per start down 0.25');
 t('AC5 memory', min('memory'), 'start bytes down 0.2');
-t('AC5 the other four name a metric with the minimum not yet set', ['failure-class', 'codex', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
-t('AC5 the three set minimums are marked set', ['preflight', 'wrappers', 'memory'].every((n) => lever(n).mechanism.minimum_set === true), true);
+t('AC5 the other three name a metric with the minimum not yet set', ['failure-class', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
+t('DS-1451 AC1 codex: seats died per review, down at least 20%', min('codex'), 'codex seats died per review down 0.2');
+t('AC5 the set minimums are marked set', ['preflight', 'wrappers', 'memory', 'codex'].every((n) => lever(n).mechanism.minimum_set === true), true);
 t('AC5 every lever carries the guardrails', Object.values(REGISTRY).every((l) => Object.keys(GUARDRAILS).every((k) => l.guardrails[k] === GUARDRAILS[k])), true);
-t('AC5 and only question handling has one of its own, and review-reuse, at Stage 7, the redo guardrail', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => `${l.name}:${Object.keys(l.guardrails).filter((k) => !Object.hasOwn(GUARDRAILS, k))}`).join(' '), 'review-reuse:redo question-handling:interruptions');
+t('AC5 and only codex and question handling have their own, and review-reuse, at Stage 7, the redo guardrail', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => `${l.name}:${Object.keys(l.guardrails).filter((k) => !Object.hasOwn(GUARDRAILS, k))}`).join(' '), 'codex:codex-p0-p1,codex-unique-share review-reuse:redo question-handling:interruptions');
+const cg = lever('codex').guardrails;
+t('DS-1451 AC1 codex guards confirmed P0 and P1 findings per Codex run, refused below 0.8 times the off arm\'s',
+  JSON.stringify([cg['codex-p0-p1']?.metric, cg['codex-p0-p1']?.margin]), JSON.stringify(['confirmed P0 and P1 findings per Codex run', { min_rate_ratio: 0.8 }]));
+t('DS-1451 AC1 and the Codex seat\'s unique-finding share, refused below 0.8 times the off arm\'s',
+  JSON.stringify([cg['codex-unique-share']?.metric, cg['codex-unique-share']?.margin]), JSON.stringify(['the Codex seat\'s share of confirmed findings only it raised', { min_rate_ratio: 0.8 }]));
+t('DS-1451 a breach of either has words of its own', ['guardrail_codex_p0_p1', 'guardrail_codex_unique_share'].every((c) => typeof REASON_CODES[c] === 'string'), true);
 t('AC5 acceptance within 5 points', GUARDRAILS.acceptance.margin.max_drop_points, 5);
 t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio, 1.25);
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');
@@ -131,7 +143,7 @@ t('low-risk ramp: a factorial at one half', `${lever('memory').ramp.on_share} ${
 t('quality-risk ramp: 10, 25, 50, capped at 30%, exclusive', `${lever('codex').ramp.ramp.join(',')} ${lever('codex').ramp.cap} ${lever('codex').ramp.exclusive}`, '0.1,0.25,0.5 0.3 true');
 t('quality-risk ramp steps after 15 clean tickets', lever('review-reuse').ramp.step_after, 15);
 const dead = lever('codex').trips.find((x) => x.id === 'codex-dead-seats');
-t('codex trips on dead seats (exit 124 or 75) above 20% of its last 10 calls', JSON.stringify([dead?.exits, dead?.calls, dead?.rate]), '[[124,75],10,0.2]');
+t('codex trips on dead seats (exit 124, 75 or 77, DS-1451\'s model mismatch) above 20% of its last 10 calls', JSON.stringify([dead?.exits, dead?.calls, dead?.rate]), '[[124,75,77],10,0.2]');
 t('every reason code a DS-646 event or row carries is in the list', ['codex_dead_seats', 'ramp_clean', 'audit_missing', 'audits_pending'].every((c) => c in REASON_CODES), true);
 t('every lever holds back 10% for 4 weeks after an adopt', Object.values(REGISTRY).every((l) => l.ramp.holdback === 0.1 && l.ramp.holdback_weeks === 4), true);
 
@@ -166,6 +178,9 @@ t('question handling: an unreadable levers row leaves it ineligible', preconditi
 const ownGuard = (g) => ({ ...ENTRIES, memory: { ...ENTRIES.memory, guardrails: g } });
 t('a guardrail of a lever\'s own may not reuse a shared key', loadError(ownGuard({ acceptance: { metric: 'x', margin: { max_rate_ratio: 1.1 } } })), 'lever-registry: lever "memory" has guardrail "acceptance", which is a shared one');
 t('a guardrail of a lever\'s own needs a margin', loadError(ownGuard({ pings: { metric: 'pings per ticket' } })), 'lever-registry: lever "memory" has guardrail "pings" with no metric or rate-ratio margin');
+t('DS-1451 a floor margin loads between 0 and 1', loadError(ownGuard({ pings: { metric: 'pings per ticket', margin: { min_rate_ratio: 0.9 } } })), 'loaded');
+t('DS-1451 a floor of 1 or more, or a margin naming both a floor and a ceiling, fails loading',
+  [loadError(ownGuard({ pings: { metric: 'p', margin: { min_rate_ratio: 1 } } })), loadError(ownGuard({ pings: { metric: 'p', margin: { min_rate_ratio: 0.8, max_rate_ratio: 1.2 } } }))].every((e) => /has guardrail "pings" with no metric or rate-ratio margin/.test(e)), true);
 t('rows that name nothing fail loading', loadError({ ...ENTRIES, memory: { ...ENTRIES.memory, rows: '' } }), 'lever-registry: lever "memory" is missing "rows"');
 
 // A part's fingerprint covers only the lines its markers hold.
@@ -186,8 +201,8 @@ t('DS-1065 AC2 even beside a whole file that reads', `${mixed.fp} ${mixed.missin
 const asBefore = createHash('sha256').update(`b.mjs\0${6}\0`).update('whole\n').digest('hex').slice(0, 16);
 t('DS-1065 a whole file hashes as it always has, so a lever with no part keeps its fingerprint', fpOf({ 'b.mjs': 'whole\n' }, [{ path: 'b.mjs' }]).fp, asBefore);
 t('DS-1065 AC3 every declared part has its markers in its file', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part && partOf(readFileSync(join(ROOT, c.path), 'utf8'), c.part) == null).map((c) => `${c.path} (${c.part})`).join(', '), '');
-t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers and review reuse', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
-  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel'].sort().join(' '));
+t('DS-1065 AC3 the parts declared: the preflight block, start text, effort, model finder, startModel, wrappers, review reuse and seats', Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.part).map((c) => `${c.path}:${c.part}`).sort().join(' '),
+  ['desk/bin/spawn-worker.sh:preflight block', 'desk/bin/spawn-worker.sh:start text', 'desk/bin/worker-settings.mjs:wrappers', 'desk/bin/undraft.mjs:review reuse', 'desk/bin/review-threads.mjs:review reuse', 'desk/bin/desk-env.mjs:effort', 'desk/bin/desk-env-cli.mjs:effort', 'desk/bin/desk-env.mjs:model finder', 'desk/bin/desk-env-cli.mjs:model finder', 'desk/bin/pass.mjs:startModel', 'desk/bin/desk-env-cli.mjs:seats'].sort().join(' '));
 const inTree = (p) => join(ROOT, p);
 t('DS-1065 AC3 every lever has a fingerprint of the code in this tree', Object.entries(leverFingerprints(REGISTRY, inTree).fp).filter(([, v]) => !v).map(([k]) => k).join(' '), '');
 // The recount's map from git history starts git, so it is tested in the L2 test_lever_fp_history.mjs.

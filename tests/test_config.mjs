@@ -796,6 +796,22 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-682 AC2 each input label is read, lowercased', inputs(c), '["ben-input"]');
 }
 
+// DS-1317: §4 Priorities only you set of none names no priority (a Jira value called None is not one),
+// as desk-jira's cfg_list reads it; each value is read lowercased.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const top = (c) => execFileSync('node', ['--input-type=module', '-e', `import { userOnlyPriorities } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(userOnlyPriorities()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const c = join(T, 'user-only.md');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`none\` |\n`);
+  t('DS-1317 a Priorities only you set row of none names no priority', top(c), '[]');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`P0\` \`Highest\` |\n`);
+  t('DS-1317 each priority only the person sets is read, lowercased', top(c), '["p0","highest"]');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`none\` \`P2\` |\n`);
+  let refused = '';
+  try { top(c); } catch (e) { refused = String(e.stderr); }
+  t('DS-1317 a row that cannot be read throws, never reading as no priority', /mixes `none` with other items/.test(refused), true);
+}
+
 // DS-689 AC5: a config with no §4 Append-only paths row has it named MISSING, /desk-setup asks for it
 // suggesting none, and an answer of none is written as the row.
 {
@@ -1090,6 +1106,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
+    'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158

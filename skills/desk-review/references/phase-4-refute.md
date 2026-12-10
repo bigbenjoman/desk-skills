@@ -24,6 +24,10 @@ The verdict's heading counts the anchor rejections.
 
 **The refuter is always the other vendor.** Claude's findings go to codex; codex's go to Claude.
 
+**A shadow seat's P0s and P1s (Phase 2) are refuted like any other**: the lever counts a confirmed one
+the round's own seats missed against itself. Its P2s are left `UNREFUTED`, with no refuter call. A
+shadow finding that is the same as another seat's is the `DUPLICATE`, never the other way round.
+
 **Claude's findings: one codex call per finding**, prompt under ~800 characters, `file:line` named
 and the mechanism stated flat. Codex reads the file itself; never paste a diff or ask it to run git.
 Independent calls may run in parallel.
@@ -53,8 +57,12 @@ node <desk bin>/codex-exec.mjs review 'Refute this code-review finding by readin
   `-m` and `-p` on a direct call. Model and effort are the user's `~/.codex/config.toml`, not per call.
 - **With the `codex` lever on** (Phase 0): `desk-codex refuter [--cd <the PR's worktree>] '<the same
   prompt>'`, which runs at the refuter's model and effort from config §3b Codex review (`desk-env get codex-models`) and prints
-  codex's final message alone. Exit 124 is a call ended at its timeout, and exit 75 one no Codex
-  login could take: either way that finding is `UNREFUTED`, not retried.
+  codex's final message alone. Exit 124 is a call ended at its timeout, exit 75 one no Codex
+  login could take, and exit 77 one that ran another model than the refuter's (it says
+  `codex ran <x>, not <y>`): each way that finding is `UNREFUTED`, not retried, whatever stdout holds.
+  Each call also prints `desk-codex: ran <model> at <effort>`: record that model as the results file's
+  `codex.ran.refuter` (the core's *The verdict*), or `null` where it printed `ran a model codex did
+  not report` (Phase 3 gives the field's shape).
 - **Never offer a benign alternative** ("or is this deliberate?"). Codex rejects when uncertain, so
   the clause flips real findings to REJECTED with no change in the code.
 - **An empty, denied or useless reply is `UNREFUTED`**, never REJECTED and never a pass. Retry it

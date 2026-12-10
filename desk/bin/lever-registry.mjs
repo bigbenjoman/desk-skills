@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
 import { ALIAS, ROWS } from './config-schema.mjs';
+import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
 // The evaluation states in which a lever has been kept.
@@ -47,7 +48,7 @@ export const GUARDRAILS = Object.freeze({
 });
 // A lever that runs at Stage 7 (`stage: 7`) is also weighed on how often Stage 7 has to run again.
 export const REDO_GUARDRAIL = Object.freeze({ metric: 'Stage 7 redos per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) });
-// A finder lever is judged on its shadow sample, the dropped seats run beside it: of the confirmed findings
+// A finder lever, or one declaring `shadow`, is judged on its shadow sample, the dropped seats run beside it: of the confirmed findings
 // they found, the share the arm missed, tested at `p1` (the share the review P0/P1 margin allows the arm to
 // lose, 1 - 1 / 1.25) against `p0`. Its review P0/P1 guardrail does not apply: fewer findings is not better.
 export const SHADOW_MISSES = Object.freeze({ metric: 'confirmed findings the arm missed in its shadow sample', p0: 0.05, p1: 0.2 });
@@ -78,9 +79,10 @@ const POST_MERGE_REVERT_HARD = Object.freeze({ ...POST_MERGE_REVERT, hard: true 
 // A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
 export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
-// The codex lever's dead seats: a desk-codex review call that timed out (exit 124) or found no Codex
-// login to take it (75). More than `rate` of the last `calls` such calls on on-arm tickets trips it.
-const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124 or 75)' });
+// The codex lever's dead seats: a desk-codex review call that timed out (exit 124), found no Codex
+// login to take it (75) or ran a model other than the one config §3b Codex review names (77). More than
+// `rate` of the last `calls` such calls on on-arm tickets trips it.
+const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75, 77]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124, 75 or 77)' });
 const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when: `a start on an on-arm ticket records ${step} exiting non-zero` });
 
 // The models each model lever tries against its baseline.
@@ -108,6 +110,8 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
 // `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
 // that acts at one desk-ticket stage names it in `stage`; one at Stage 7 gets REDO_GUARDRAIL as `redo`.
+// A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
+// model lever is loaded with SHADOW_MISSES as its `shadow` guardrail.
 export const ENTRIES = Object.freeze({
   preflight: {
     layer: 'low-risk', trialled: true,
@@ -137,9 +141,17 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/failure-class.mjs')],
     preconditions: [],
   },
+  // The review's Codex calls through desk-codex, on the model config §3b Codex review names for each role.
+  // Its own guardrails watch the Codex seat itself, against the off arm's Codex seat: what it finds and
+  // confirms per run, and the share of a review's confirmed findings that only it raised. Either falling
+  // past its margin is worse.
   codex: {
     layer: 'quality-risk', trialled: true,
-    mechanism: metric('codex seats died per review', null),
+    mechanism: metric('codex seats died per review', 0.2),
+    guardrails: {
+      'codex-p0-p1': { metric: 'confirmed P0 and P1 findings per Codex run', margin: { min_rate_ratio: 0.8 } },
+      'codex-unique-share': { metric: 'the Codex seat\'s share of confirmed findings only it raised', margin: { min_rate_ratio: 0.8 } },
+    },
     trips: [POST_MERGE_REVERT, ownStepError('desk-codex'), CODEX_DEAD_SEATS, AUDIT_P0],
     code: [code('desk/bin/desk-codex.mjs')],
     preconditions: [],
@@ -167,6 +179,17 @@ export const ENTRIES = Object.freeze({
     trips: [POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
     code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder')],
     preconditions: [Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` })],
+  },
+  // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
+  // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
+  // requirements on an open gap; `narrow+small` also runs a small diff's round 1 on correctness and
+  // requirements alone. The seats an arm drops run in shadow on a sample of its rounds.
+  'rereview-seats': {
+    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true,
+    mechanism: metric('dollars per ticket', null),
+    trips: [POST_MERGE_REVERT, ownStepError('desk-env seats'), AUDIT_P0],
+    code: [code('desk/bin/rereview-seats.mjs'), code('desk/bin/desk-env-cli.mjs', 'seats')],
+    preconditions: [],
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
   // (`config`), its Stage 7 text model and its finders' left as they are (pass.mjs startModel). A model
@@ -209,7 +232,8 @@ export const ENTRIES = Object.freeze({
   },
   // What a worker start loads of desk's own text: `config` tells a session resumed at a stage to read
   // its stage's file and the whole Stage 3 file; `diet` its stage's file and the Stage 3 command-forms
-  // file alone. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
+  // file alone, and starts a fix or review try (AUTOPILOT_TASK) with the Stage 4 section alone of the
+  // stage sections, where `config` inlines every one. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
   'start-text': {
     layer: 'low-risk', trialled: true, values: ['config', 'diet'], baseline: 'config',
     mechanism: metric('desk text bytes loaded per start', 0.1),
@@ -275,6 +299,8 @@ export const REASON_CODES = Object.freeze({
   guardrail_post_merge: 'post-merge reverts or red main rose past their margin',
   guardrail_parked_hours: 'parked hours per ticket rose past their margin',
   guardrail_interruptions: 'interruptions per ticket rose past their margin',
+  guardrail_codex_p0_p1: 'confirmed P0 and P1 findings per Codex run fell past their margin',
+  guardrail_codex_unique_share: 'the Codex seat\'s share of findings only it raised fell past its margin',
   ben_override: 'Ben set it by hand',
   freeze: 'trials were frozen',
   thaw: 'trials were thawed',
@@ -318,9 +344,9 @@ export const unassignableText = (repo, why) => `${repo} cannot be assigned trial
 
 export class LeverRegistryError extends Error {}
 
-// A valued lever's arm name: one word, as DESK_LEVER_VALUES carries it, and none of the names the
-// on/off arms and the holdback use.
-const VALUE = /^[a-z0-9][a-z0-9._-]*$/;
+// A valued lever's arm name: one word, as DESK_LEVER_VALUES carries it (`+` joins two, as
+// `narrow+small`), and none of the names the on/off arms and the holdback use.
+const VALUE = /^[a-z0-9][a-z0-9.+_-]*$/;
 // A worker model lever may also name an endpoint model, `<provider>/<model>` (bench-gate.mjs).
 const ENDPOINT_VALUE = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/;
 const RESERVED_ARMS = Object.freeze(['on', 'off', 'adopted', 'holdback']);
@@ -343,7 +369,10 @@ function valuesOf(name, e) {
 }
 
 // The shared guardrails, with a lever's own beside them: each a metric and a rate-ratio margin, under a
-// key the shared ones do not use.
+// key the shared ones do not use. The margin is `max_rate_ratio` (above 0) where more is worse, or
+// `min_rate_ratio` (between 0 and 1) where less is worse, never both.
+const ratioMargin = (m) => (m && 'max_rate_ratio' in m) !== (m && 'min_rate_ratio' in m)
+  && ('max_rate_ratio' in m ? m.max_rate_ratio > 0 : m.min_rate_ratio > 0 && m.min_rate_ratio < 1);
 function ownGuardrails(name, e) {
   const shared = e.stage === 7 ? Object.freeze({ ...GUARDRAILS, redo: REDO_GUARDRAIL }) : GUARDRAILS;
   if (!('guardrails' in e)) return shared;
@@ -352,7 +381,7 @@ function ownGuardrails(name, e) {
   if (!own || typeof own !== 'object' || Array.isArray(own) || !Object.keys(own).length) throw bad('has "guardrails" that are not an object of its own guardrails');
   for (const [k, g] of Object.entries(own)) {
     if (Object.hasOwn(shared, k)) throw bad(`has guardrail "${k}", which is a shared one`);
-    if (!g?.metric || !(g.margin?.max_rate_ratio > 0)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
+    if (!g?.metric || !ratioMargin(g.margin)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
   }
   return Object.freeze({ ...shared, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
 }
@@ -381,8 +410,10 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if ('model' in e && !('values' in e)) throw missing('values');
     if ('rows' in e && !(typeof e.rows === 'string' && e.rows)) throw missing('rows');
     if ('stage' in e && !(Number.isInteger(e.stage) && e.stage >= 0 && e.stage <= 9)) throw new LeverRegistryError(`lever-registry: lever "${name}" has stage "${e.stage}"; want a desk-ticket stage from 0 to 9`);
+    if ('shadow' in e && e.shadow !== true) throw new LeverRegistryError(`lever-registry: lever "${name}" has shadow "${e.shadow}"; want true, or no shadow key`);
+    const shadow = e.shadow === true || e.model === 'finder';
     out[name] = Object.freeze({
-      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
+      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...(shadow ? { shadow: SHADOW_MISSES } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], preconditions: Object.freeze([...e.preconditions]),
     });
