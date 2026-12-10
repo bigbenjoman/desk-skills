@@ -109,6 +109,17 @@
 #                                            base need not be up to date: updated as BEHIND is, so it merges
 #                                            once green at the new head (checks_current); with the row unset
 #                                            or `none` it merges as it stands
+#   - the base moved since its checks ran    green, but the base gained commits after the merge commit its
+#                                            checks ran on (base-sync.mjs prRecheck: those made after its
+#                                            head commit, less MERGE_DRIVER_RECHECK_SLACK_SECS, default 300),
+#                                            changing any file: updated as a stale PR is (recheck_current),
+#                                            the next in order only, as BEHIND is, so two PRs green alone
+#                                            never land untried together. Under §4
+#                                            Re-check on a newer base: unset or `any` by default, `none` to
+#                                            merge as it stands, or a scope command whose empty suite list
+#                                            for that base change merges it without. Each update of a
+#                                            branch from the base is recorded on its ticket as `recheck`,
+#                                            merge-stages.mjs's re-check stage
 #   - UNKNOWN past the limit                 no mergeability answer (a wedged merge ref): updated once with
 #                                            `gh pr update-branch` where §3 pr-update-branch is yes, then
 #                                            noted for the person (unknown_age)
@@ -1086,6 +1097,18 @@ next_in_order(){
 }
 next_release(){ [ "$NEXT_PR" = "$1" ] && NEXT_PR=""; return 0; }
 
+# recheck_mark <key> <sha>: its ticket records the update of its branch from the base as `recheck`
+# ({ first, at, head, count }: the first update's time, the latest's, the head it updated, and how many),
+# which merge-stages.mjs reads as the time spent re-checking against a newer base.
+recheck_mark(){
+  [ -n "$1" ] && [ -f "$DESK_QUEUE" ] || return 0
+  [ -n "$EPIC_KEY" ] && [ "$1" = "$EPIC_KEY" ] && return 0
+  local now v; now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  v=$(jq -c --arg k "$1" --arg at "$now" --arg head "$2" \
+    '.tickets[$k].recheck // {} | { first: (.first // $at), at: $at, head: $head, count: ((.count // 0) + 1) }' "$DESK_QUEUE" 2>/dev/null) || return 0
+  node "$Q" set "$1" "recheck=$v" >/dev/null 2>&1 || log "its re-check could not be recorded on $1"
+}
+
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
 # pr-update-branch is yes, else parked for a person with queue note <note>. <why> is update_branch's
 # reason and <what> the log's word for the state; both default to BEHIND, as GitHub reports it.
@@ -1096,7 +1119,7 @@ behind(){
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too.
     update_branch "$1" "$why" "$2" "$3" || rc=$?
-    if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
+    if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
     elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
   else
     log "#$1 $what and §3 pr-update-branch is $UPDATE_PERM — parked for a person to update"
@@ -1866,7 +1889,7 @@ NODE
 ) || r='{"result":"error","why":"the read could not be started"}'
   res=$(printf '%s' "$r" | jq -r '.result // "error"' 2>/dev/null)
   case "$res" in
-    none|current) blocked_clear "$3" "stale checks:"; return 0 ;;
+    none|current) recheck_current "$1" "$2" "$3"; return ;;
     stale) ;;
     *) log "#$1 could not tell whether §4 Stale-check paths changed on $BASE_BRANCH: $(printf '%s' "$r" | jq -r '.why // "no result"' 2>/dev/null) — not merging it this loop"; return 1 ;;
   esac
@@ -1875,6 +1898,44 @@ NODE
   # The green mark stays: it is keyed by head, so the updated head confirms afresh on its own.
   behind "$1" "$2" "$3" "stale checks" "green at ${2:0:9}, but its checks are stale ($BASE_BRANCH changed $files since it branched at $mb)" \
     "stale checks: $BASE_BRANCH changed $files since #$1 branched at $mb; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
+    && blocked_clear "$3" "stale checks:"
+  return 1
+}
+
+# recheck_current <n> <sha> <key> -> 0 when the base gained nothing since #n's checks ran on their merge
+# commit, or §4 Re-check on a newer base exempts what it gained (base-sync.mjs prRecheck), or the row is
+# `none`. Otherwise it is updated as a stale PR is, so two PRs green alone are never merged untried
+# together: the first to merge makes the next one's checks stale, and it merges once green at the head
+# the update gives it. A base that could not be read holds the merge.
+recheck_current(){
+  local r res files since
+  r=$(node --input-type=module - "$DESK_RUN_BIN/base-sync.mjs" "$DESK_REPO_ROOT" "$BASE_BRANCH" "$1" "$2" "$SD" <<'NODE'
+import { pathToFileURL } from 'node:url';
+const [mod, repo, base, pr, head, cache] = process.argv.slice(2);
+const { prRecheck, RECHECK_SLACK_SECS } = await import(pathToFileURL(mod).href);
+const slack = Number(process.env.MERGE_DRIVER_RECHECK_SLACK_SECS || RECHECK_SLACK_SECS);
+console.log(JSON.stringify(prRecheck({ repo, cache, dir: `${cache}/recheck-${pr}-checkout`, base, pr, head, slack })));
+NODE
+) || r='{"result":"error","why":"the read could not be started"}'
+  res=$(printf '%s' "$r" | jq -r '.result // "error"' 2>/dev/null)
+  files=$(printf '%s' "$r" | jq -r '(.files // []) | if length > 3 then (.[:3] | join(", ")) + " and \(length - 3) more" else join(", ") end' 2>/dev/null)
+  since=$(printf '%s' "$r" | jq -r '(.since // "")[:9]' 2>/dev/null)
+  case "$res" in
+    none|current) blocked_clear "$3" "stale checks:"; return 0 ;;
+    exempt)
+      log "#$1 $BASE_BRANCH changed $files since its checks ran at $since, which no suite of its reads (§4 Re-check on a newer base) — no re-check"
+      blocked_clear "$3" "stale checks:"; return 0 ;;
+    stale) ;;
+    *) log "#$1 could not tell whether $BASE_BRANCH moved since its checks ran: $(printf '%s' "$r" | jq -r '.why // "no result"' 2>/dev/null) — not merging it this loop"; return 1 ;;
+  esac
+  local why; why=$(printf '%s' "$r" | jq -r 'if .scope_why then "; the scope command could not exempt it: \(.scope_why)" else "" end' 2>/dev/null)
+  # Only the next in order is updated, as a BEHIND PR is: each merge would make every other one stale again.
+  if [ "$UPDATE_PERM" = yes ] && [ "$NEXT_PR" != "$1" ]; then
+    log "#$1 green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since, and it is not next in order (${NOT_NEXT:-#$NEXT_PR is first}) — not updated this loop"
+    return 1
+  fi
+  behind "$1" "$2" "$3" "re-check" "green at ${2:0:9}, but $BASE_BRANCH changed $files since its checks ran at $since$why" \
+    "stale checks: $BASE_BRANCH changed $files since #$1's checks ran at $since; §3 pr-update-branch is $UPDATE_PERM, so a person updates its branch" \
     && blocked_clear "$3" "stale checks:"
   return 1
 }
@@ -2264,7 +2325,8 @@ EOF_RESOLVE
   fi
 
   # Past every hold that waits on someone else: it is the loop's next in order unless an earlier PR is.
-  next_in_order "$n" "$key" "$g" || true
+  # A waived head takes its turn as a green one does.
+  next_in_order "$n" "$key" "$g" "$waived" || true
 
   # Green now. It must still be green at the same head on a later loop before it merges.
   green_at=$(awk -v s="$sha" '$1 == s { print $2 }' "$SD/green-$n" 2>/dev/null)
