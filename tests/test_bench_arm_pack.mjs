@@ -1,10 +1,13 @@
 // suite: bench pack arm (the baseline against the same model with the start-4b pack at turn 0)
 // layer: L2
-import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, chmodSync } from 'node:fs';
+// covers: desk/bin/bench-arm-pack.mjs desk/bin/bench.mjs desk/bin/bench-arm3.mjs desk/bin/bench-endpoint.mjs desk/bin/bench-report.mjs
+// Also every runner the bench registers (DS-1544): each, run against stub claude and codex binaries on
+// PATH, must give the command it starts every arm field the run key hashes, and keep the arm's system
+// text as the run's system.md. Desk modules load only once the environment points at scratch.
+import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync, chmodSync, readdirSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, dirname } from 'node:path';
-import { buildPack, readPack, parseArgs, PACK_ARM, PACK_HEADING, START_4B_FILES } from '../desk/bin/bench-arm-pack.mjs';
-import { runClaude, runKey, promptFor, SYSTEM_FILE } from '../desk/bin/bench.mjs';
+import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -12,6 +15,19 @@ const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; cons
 const throws = (fn) => { try { fn(); return ''; } catch (e) { return e.message; } };
 
 const dir = realpathSync(scratch('bench-arm-pack-test-'));
+const home = join(dir, 'home');
+const bin = join(dir, 'bin');
+const stubLog = join(dir, 'stub.jsonl');
+for (const d of [home, bin, join(dir, 'codex-home'), join(dir, 'usage')]) mkdirSync(d, { recursive: true });
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|CODEX_HOME$|CLAUDE_CONFIG_DIR$|ANTHROPIC_|CLAUDE_CODE_)/.test(k)) delete process.env[k];
+Object.assign(process.env, { HOME: home, DESK_HOME: join(dir, 'desk-home'), DESK_CONFIG_ROOT: join(dir, 'config'), DESK_USAGE_DIR: join(dir, 'usage'),
+  DESK_SUBSCRIPTIONS: join(dir, 'subscriptions.md'), CODEX_HOME: join(dir, 'codex-home'), PATH: `${bin}:${process.env.PATH}`, STUB_LOG: stubLog });
+
+const { buildPack, readPack, parseArgs, PACK_ARM, PACK_HEADING, START_4B_FILES } = await import('../desk/bin/bench-arm-pack.mjs');
+const { runClaude, runKey, promptFor, SYSTEM_FILE, voidStored, VOID } = await import('../desk/bin/bench.mjs');
+const { runCodex, runFable, codexPrompt, CODEX_TASK_HEADING } = await import('../desk/bin/bench-arm3.mjs');
+const { runEndpoint } = await import('../desk/bin/bench-endpoint.mjs');
+const { loadRun } = await import('../desk/bin/bench-report.mjs');
 
 // The pack keeps every file under its path, in order, and drops only paragraphs an earlier one holds.
 const pack = buildPack([
@@ -74,5 +90,107 @@ mkdirSync(bare);
 runClaude(task, plain, dir, join(dir, 'settings.json'), opts, bare, { command: [process.execPath, fake] });
 argv = JSON.parse(readFileSync(join(dir, 'argv.json'), 'utf8'));
 t('an arm with no pack has no system prompt file', argv.includes('--append-system-prompt-file') || existsSync(join(bare, SYSTEM_FILE)), false);
+
+// DS-1544: every runner the bench registers. Stub claude answers the usage probe with credits off and
+// logs any other call's arguments; stub codex logs its arguments and writes its final message.
+writeFileSync(join(bin, 'claude'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+const val = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1]; };
+const say = (o) => console.log(JSON.stringify(o));
+if (val('-p') === 'Reply with: ok') {
+  const reset = Math.floor(Date.now() / 1000) + 3 * 86400;
+  say({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', overageStatus: 'rejected', overageDisabledReason: 'org_level_disabled', isUsingOverage: false,
+    unifiedWindows: { five_hour: { utilization: 0.01, resetsAt: reset }, seven_day: { utilization: 0.1, resetsAt: reset } } } });
+  say({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+  process.exit(0);
+}
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'claude', args: a }) + '\\n');
+say({ type: 'system', subtype: 'init', model: val('--model'), effort: val('--effort') });
+say({ type: 'result', subtype: 'success', is_error: false, result: 'done', total_cost_usd: 0.01 });
+`);
+writeFileSync(join(bin, 'codex'), `#!/usr/bin/env node
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a }) + '\\n');
+fs.writeFileSync(a[a.indexOf('--output-last-message') + 1], 'done\\n');
+`);
+for (const b of ['claude', 'codex']) chmodSync(join(bin, b), 0o755);
+const keyFile = join(dir, 'keys', 'ep.key');
+mkdirSync(dirname(keyFile));
+writeFileSync(keyFile, 'sk-test-endpoint\n');
+chmodSync(keyFile, 0o600);
+
+// Each runner by name: the arm it runs and the binary its command ends in. A runner registered in
+// desk/bin's bench files (an arm's `runner:`, or the bench's default) and missing here fails the walk.
+const BRIEF = 'You are working ticket t1 in a sandbox checkout with no desk config. Work the task below directly.';
+const ARM_FIELDS = { effort: 'high', system: BRIEF };
+const RUNNERS = {
+  runClaude: { run: runClaude, tool: 'claude', arm: { name: 'claude-arm', model: 'model-under-test' } },
+  runCodex: { run: runCodex, tool: 'codex', arm: { name: 'codex-arm', model: 'model-under-test' } },
+  runFable: { run: runFable, tool: 'claude', arm: { name: 'fable', model: 'model-under-test' } },
+  runEndpoint: { run: runEndpoint, tool: 'claude', arm: { name: 'ep-arm', model: 'kimi/model-under-test',
+    endpoint: { provider: 'kimi', model: 'model-under-test', baseUrl: 'http://127.0.0.1:9/anthropic', keyFile, headers: {}, sessionHeader: null } } },
+};
+const benchFiles = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const registered = new Set(readdirSync(benchFiles).filter((f) => /^bench.*\.mjs$/.test(f))
+  .flatMap((f) => [...readFileSync(join(benchFiles, f), 'utf8').matchAll(/runner: (run[A-Z]\w*)|arm\.runner \?\? (run[A-Z]\w*)/g)].map((m) => m[1] ?? m[2])));
+t('AC3 every runner the bench registers is walked', [...registered].sort().join(' '), Object.keys(RUNNERS).sort().join(' '));
+
+// Whether an argument list carries text: in an argument, or in a file an argument names.
+const carries = (args, text) => args.some((x) => x.includes(text) || (x.startsWith('/') && existsSync(x) && statSync(x).isFile() && readFileSync(x, 'utf8') === text));
+const lastCall = () => readFileSync(stubLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+for (const [name, { run, tool, arm }] of Object.entries(RUNNERS)) {
+  writeFileSync(stubLog, '');
+  const runIn = join(dir, `runner-${name}`);
+  const wt = join(runIn, 'checkout');
+  mkdirSync(join(runIn, 'out'), { recursive: true });
+  mkdirSync(wt);
+  writeFileSync(join(runIn, 'settings.json'), '{}');
+  const full = { ...arm, ...ARM_FIELDS };
+  const r = run(task, full, wt, join(runIn, 'settings.json'), opts, join(runIn, 'out'), { env: { ...process.env } });
+  const call = readFileSync(stubLog, 'utf8').trim() ? lastCall() : { tool: null, args: [] };
+  t(`AC3 ${name} ran ${tool}`, `${call.tool}${r.ok === false ? ` (${r.why})` : ''}`, tool);
+  t(`AC3 ${name} passes the prompt`, carries(call.args, promptFor(task, full)), true);
+  t(`AC3 ${name} passes the model`, call.args.includes(full.model.split('/').pop()), true);
+  t(`AC3 ${name} passes the effort`, call.args.some((x) => x === full.effort || x === `model_reasoning_effort="${full.effort}"`), true);
+  t(`AC3 ${name} passes the system text`, carries(call.args, BRIEF), true);
+  t(`AC1 ${name} keeps the system text as the run's ${SYSTEM_FILE}`, existsSync(join(runIn, 'out', SYSTEM_FILE)) && readFileSync(join(runIn, 'out', SYSTEM_FILE), 'utf8'), BRIEF);
+}
+
+// AC1/AC2: a Codex arm's brief opens its prompt, the task after it under its own heading, and an arm
+// with no brief starts from the task alone, as before.
+writeFileSync(stubLog, '');
+const codexOut = join(dir, 'codex-out');
+mkdirSync(codexOut);
+runCodex(task, { ...RUNNERS.runCodex.arm, ...ARM_FIELDS }, dir, null, opts, codexOut, { env: { ...process.env } });
+const codexArgs = lastCall().args;
+t('AC2 the brief reaches codex at the head of its prompt, the task under its heading', codexArgs[codexArgs.indexOf('--') + 1], `${BRIEF}\n\n${CODEX_TASK_HEADING}\n\nTicket t1`);
+t('AC1 a Codex arm with no brief starts from the task alone', codexPrompt(task, RUNNERS.runCodex.arm), 'Ticket t1');
+
+// AC4: a stored result for an arm with system text, from a run folder with no system.md, is void and
+// rewritten so; one with its system.md, or for an arm with none, stands. The report counts a void run
+// as not run, with why.
+const storedRun = (name, withSystem) => {
+  const d = join(dir, 'out-void', 'runs', name);
+  mkdirSync(d, { recursive: true });
+  const res = { task: 't1', arm: name, status: 'accepted', why: null, model: 'model-under-test' };
+  writeFileSync(join(d, 'result.json'), JSON.stringify(res));
+  if (withSystem) writeFileSync(join(d, SYSTEM_FILE), BRIEF);
+  return { d, res };
+};
+const old = storedRun('old-codex', false);
+const voided = voidStored({ name: 'old-codex', system: BRIEF }, old.d, old.res);
+t('AC4 a stored run with no system.md for an arm with system text is void', `${voided?.status} ${voided?.void_status}`, `${VOID} accepted`);
+t('AC4 and its result.json says so', JSON.parse(readFileSync(join(old.d, 'result.json'), 'utf8')).status, VOID);
+const kept = storedRun('new-codex', true);
+t('AC4 one that kept its system.md stands', voidStored({ name: 'new-codex', system: BRIEF }, kept.d, kept.res), null);
+const plainRun = storedRun('plain-codex', false);
+t('AC4 an arm with no system text stands', voidStored({ name: 'plain-codex' }, plainRun.d, plainRun.res), null);
+writeFileSync(join(dir, 'out-void', 'run.json'), JSON.stringify({ seed: 1, tasks: [{ task: 't1', runs: [
+  { arm: 'old-codex', status: 'accepted', reused: true, dir: old.d }, { arm: 'new-codex', status: 'accepted', reused: true, dir: kept.d }] }] }));
+const loaded = Object.fromEntries(loadRun(join(dir, 'out-void')).tasks[0].runs.map((x) => [x.arm, x]));
+t('AC4 the report counts a void run as not run', `${loaded['old-codex'].status} ${loaded['new-codex'].status}`, 'not run accepted');
+t('AC4 naming why', /^void: /.test(loaded['old-codex'].why), true);
 
 if (fails) { console.log(`FAIL ${fails} check(s) failed`); process.exit(1); }
