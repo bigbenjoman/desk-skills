@@ -93,6 +93,23 @@ wait limit (hours)" (unset 6, `0` never) the sweep stops waiting for the tickets
 starts at its next free slot, and the pass says so once, naming them and the hours waited. The stall
 sentinel's release does not cut that wait short. A ticket it blocks still lends it its priority.
 
+**Desk's own fixes, then PRs that only need finishing, go first.** In desk's own repo
+(`bigbenjoman/desk-skills`), a ticket whose Jira components (the triage record's `components`) name
+release, merge-driver or health, or a P0 or P1 whose summary names the release or merge path, starts
+ahead of every other ready ticket in the repo, an expedited one included: the repo's slots shared among
+its batches go first to a batch with one ready. Next, ahead of every resume, handoff and new start, an
+expedited one or a start fronted for a free slot included, comes a ticket whose own open PR waits on a
+fix try (a conflict, checks or review fix): its work is out and needs only finishing. An expedited
+ticket's extra slot stays its own. Each of
+those two kinds starts highest §4 Priority first, whatever "Queue order: priority" says, and a ticket in
+neither never holds one in them by priority. Among those of one kind at one priority, an expedited
+ticket, a fronted start held for a slot, then a resume or handoff still go ahead of a new start, so a
+killed fix try waiting to resume is checked against its PR before a fix try not yet started takes the
+slot. The re-sort lays them first too, and desk-q marks them
+`unblocks desk` or `finishes its PR`. A ticket whose PR has been in conflict or failing checks for 2
+hours while its fix try waits to start, or to carry on after its worker stopped, is named on desk-q's
+home tab with that wait.
+
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
 first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited

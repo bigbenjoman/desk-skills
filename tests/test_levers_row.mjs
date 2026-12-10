@@ -93,7 +93,8 @@ t('AC1 every other lever is auto', others(r, 'preflight'), ['auto']);
 t('AC1 only the pin is on', lines(r)[0], 'on: preflight');
 const autoPin = admitPin();
 t('AC2 a ticket admitted under auto preflight is pinned with preflight on, outside any trial', [autoPin?.set.includes('preflight'), Object.hasOwn(autoPin?.arms ?? {}, 'preflight')], [true, false]);
-t('AC2 and only the levers auto hands to trials draw arms', Object.keys(autoPin?.arms ?? {}).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
+// The row names no `trial:<lever>`, so no quality-risk lever is enrolled: only the low-risk ones draw.
+t('AC2 and only the levers auto hands to trials draw arms', Object.keys(autoPin?.arms ?? {}).sort(), ['failure-class', 'handoff-threshold', 'memory', 'start-text', 'wrappers']);
 
 // ---- AC3: none --------------------------------------------------------------------------------------
 setRow('`none`');
