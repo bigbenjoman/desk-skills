@@ -3242,7 +3242,12 @@ const cached = memo(clearsCache);
 // base never runs) is kept on disk in the repo's state folder, which every batch's pass shares.
 const BASE_DISK = openBaseDisk(E.repoStateOf(STATE));
 if (!DRY) process.on('exit', () => BASE_DISK.save());
-const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached, disk: BASE_DISK });
+// The base's workflow files tell which `<caller> / <job>` checks run the base's own jobs (base-reads.mjs
+// calledJob), read once per commit across passes (gate.mjs workflowsCache).
+const BASE_READS = makeBaseReads({
+  gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached, disk: BASE_DISK,
+  workflows: () => readWorkflows({ repo: GH_REPO, ref: DEFAULT_BRANCH, run: (args) => { const r = shOut('gh', args); if (!r.ok) throw new Error(r.out); return r.out; }, cache: workflowsCache(E.cacheDir) }),
+});
 const { baseAtOf } = BASE_READS;
 // A branch fetched from origin into the main checkout, once per pass; throws where the fetch fails.
 const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));

@@ -192,6 +192,7 @@ import {
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
+  calledJob,
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
@@ -296,6 +297,7 @@ import {
   admits as dependabotAdmits,
   bumpLevel as dependabotLevel,
 } from './dependabot.mjs';
+import { workflowCallers } from './desk-ci.mjs';
 import {
   canonicalUrl,
   savedAt,
@@ -339,6 +341,7 @@ import {
   BATCH_MERGES,
   HOLD_CAVEAT,
   JIRA_CATEGORY,
+  advisoryWhileBaseRed,
   andList,
   batchMerging,
   behindPrs,
@@ -586,6 +589,7 @@ import {
   loadBatches,
   onDisk,
 } from './wait-graph.mjs';
+import { localWorkflows } from './workflow-yaml.mjs';
 import {
   execFileSync,
   spawnSync,
@@ -782,7 +786,7 @@ export const READS = {
       catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
     };
     const disk = openBaseDisk(r.stateDir ? repoStateOf(r.stateDir) : null);
-    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk });
+    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk, workflows: () => repoWorkflows(r) });
     return (head, name) => { try { return latestOnBaseOf(head, name, true); } finally { disk.save(); } };
   },
   // origin fetched in `dir`, so its remote refs are as GitHub has them: true, or false when it failed.
@@ -1149,8 +1153,12 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
   if (/Clean review verdict is not set/.test(why)) return `${n} is a draft, and desk can not read its code review because §4 Clean review verdict is not set. Set it with /desk-setup; the next pass then reads the review.`;
   if (/clean and green/.test(why)) return `${n} is a draft with a clean review and green checks. Undraft it; ${thenMerge(r)}.`;
   if (!u) return `${n} is a draft with no review recorded. Review it, then undraft it; ${thenMerge(r)}.`;
-  return `${n} is a draft: ${plainWords(why.replace(/^its? /, ''))}. ${capital(plainWords(u.action ?? 'settle it'))}; the next pass then picks it up.`;
+  return `${n} is a draft: ${plainWords(why.replace(/^its? /, ''))}. ${capital(plainWords(whileBaseRed(r, u.action) ?? 'settle it'))}; the next pass then picks it up.`;
 }
+
+// A draft's step as drawn now: while its base is red (the batch's recorded base_red, or the merge
+// driver's live record), desk-q-model.mjs advisoryWhileBaseRed.
+const whileBaseRed = (r, action) => advisoryWhileBaseRed(action, (r.q?.base_red || (r.stateDir && liveBaseRed(r.stateDir))) ? baseOf(r) : null);
 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
 // first, so the need names it, or the check desk ran and why it failed.
@@ -1706,6 +1714,8 @@ export function outAt(q, t) {
 // only what no fetch brings (a ref the repo root does not have, a promotion desk has no record of) lists
 // the step saying it was not checked.
 const gitRootOf = (r) => repoDirs(r.slug).root;
+// The workflow files in the repo's checkout (workflow-yaml.mjs localWorkflows); [] where it has none.
+const repoWorkflows = (r) => { try { return localWorkflows(gitRootOf(r)); } catch { return []; } };
 const SHA40 = /^[0-9a-f]{40}$/;
 // `reads` is collect's (READS); its git reads the refs, READS.git where it has none.
 function gateHeld(r, t, s, reads = null) {
@@ -2025,7 +2035,19 @@ function standingGo(i, say) {
 const BASE_RED = 'base-red:';
 const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
-  const driver = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
+  // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
+  // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`, by the callers the
+  // repo's workflow files name) tests the base itself, so it is red in the driver's spell and is the
+  // driver's too, but only where the job it runs is one the driver holds: with only `tests` held,
+  // `base tests / plan` is the PR's. Any other ` / ` check, such as `security / tests`, is the PR's own.
+  const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
+  let callers = null;
+  const driver = { has: (name) => {
+    if (driverNames.has(name)) return true;
+    if (!driverNames.size) return false;
+    const job = calledJob(name, callers ??= workflowCallers(repoWorkflows(r)));
+    return job != null && driverNames.has(job);
+  } };
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
   // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.

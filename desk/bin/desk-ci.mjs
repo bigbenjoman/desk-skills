@@ -1446,6 +1446,32 @@ export function branchEvents(on) {
   return { called: 'workflow_call' in m || items.includes('workflow_call'), events };
 }
 
+// Each job of a repo's workflows that calls another of them which runs on pushes, the base's own
+// (`uses: ./.github/workflows/<file>`), by the check name it reports under, with the check names of the
+// called workflow's jobs, as written (a matrix or `${{ }}` name unexpanded: checkIsJob matches them).
+// GitHub names a called job's check `<caller> / <job>` (base-tests.yml's job `base tests` calls
+// tests.yml, which runs on pushes to main, so `base tests / tests` and `base tests / shard 2/4` are
+// main's `tests` and `shard 2/4`). A call to a workflow only ever called, or to a file not among them,
+// adds nothing. workflows: [{ file, text }] (gate.mjs readWorkflows, workflow-yaml.mjs localWorkflows).
+// -> Map caller -> [job name].
+export function workflowCallers(workflows) {
+  const files = new Map();
+  for (const w of workflows ?? []) {
+    try { files.set(String(w.file).replace(/^\.\//, ''), parseWorkflow(String(w.text ?? ''))); } catch { /* unread: calls nothing */ }
+  }
+  const out = new Map();
+  for (const wf of files.values()) {
+    for (const job of wf.jobs) {
+      const uses = unquote(job.keys.uses?.value ?? '');
+      const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
+      if (!branchEvents(called?.on)?.events.some((e) => e.event === 'push')) continue;
+      const name = checkNameOf(job);
+      out.set(name, [...(out.get(name) ?? []), ...called.jobs.map(checkNameOf)]);
+    }
+  }
+  return out;
+}
+
 // The PR trigger: whether the workflow runs on pull requests, and the base branches it is limited to.
 // A reusable workflow runs on its caller's PRs and sees the caller's `github` context, so it counts
 // as running on them with no branch filter of its own.
