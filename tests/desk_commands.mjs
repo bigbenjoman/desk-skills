@@ -490,7 +490,7 @@ export const INTERNAL = Object.freeze({
   'supervisor.mjs tick': 'launchd or systemd runs a tick every interval',
   'ticket-facts.mjs': "triage.sh and the pass fill a ticket's triage record from Jira and GitHub",
   'token-log.mjs record': "spawn-worker.sh's wrapper logs what a worker's round cost",
-  'triage-checker.mjs run':'triage.sh runs the semantic checker',
+  'triage-checker.mjs run': 'triage.sh runs the semantic checker',
   'triage-rules.mjs': 'triage.sh runs the rules first',
   'triage.sh': 'the orchestrator and the supervisor triage a ticket',
   'trial-proxy.mjs': 'model-router-paid.mjs runs a paid trial behind its proxy',

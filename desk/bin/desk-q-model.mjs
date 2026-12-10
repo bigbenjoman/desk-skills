@@ -7378,7 +7378,7 @@ export function openPlan(target, { env = process.env, plat = env.DESK_PLATFORM |
   if (!wsl) return has('xdg-open') ? { tries: [['xdg-open', [target]]], shown: target } : { tries: [], shown: target, none: 'xdg-open is not on PATH, and nothing else here opens it' };
   const shown = isUrl(target) ? target : winPathOf(target) ?? target;
   const cmd = winTool('cmd.exe'), root = `${automountRoot(env)}c/`;
-  /** @type {[cmd: string, args: string[], cwd?: string][]} */
+  /** @type {any[]} */
   const tries = [...(has('wslview') ? [['wslview', [target]]] : []), ...(cmd ? [[cmd, ['/c', 'start', '', cmdArg(shown)], existsSync(root) ? root : undefined]] : [])];
   return { tries, shown, none: tries.length ? null : `neither wslview nor cmd.exe is on PATH or under ${root}` };
 }
@@ -7407,7 +7407,7 @@ export function copyPlan({ env = process.env, plat = env.DESK_PLATFORM || proces
   winTool = (name) => windowsPath(name, { env, has }) } = {}) {
   if (plat === 'darwin') return { tries: [['pbcopy', []]], none: null };
   const clip = wsl ? winTool('clip.exe') : null;
-  /** @type {[cmd: string, args: string[]][]} */
+  /** @type {any[]} */
   const tries = [...(clip ? [[clip, []]] : []), ['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
   const none = clip || has('wl-copy') || has('xclip') ? null
     : `neither wl-copy nor xclip is on PATH${wsl ? `, nor clip.exe on PATH or under ${automountRoot(env)}c/` : ''}`;
