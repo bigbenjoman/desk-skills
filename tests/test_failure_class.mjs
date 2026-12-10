@@ -245,6 +245,14 @@ t('DS-1554 AC2 and it says why', env?.why, 'its "tests" check is classed runner 
 t('DS-1554 AC2 even where the log names a file the PR changes', draft({ changed: ['desk/bin/install-playwright.sh'] })?.call, 'rerun');
 t('DS-1554 AC2 red again after its one rerun: the fix try goes ahead and says so', draft({ reruns: () => 1, rerunsOk: () => 1 })?.fix?.what, 'red: tests; classed runner or resource (failed setting up its runner, at "Install desk\'s Playwright"); one rerun was already tried at this head and it failed again');
 t('DS-1554 AC2 a shard failing its tests too: a fix try', draft({}, { jobs: [broken, job('shard 2/8', 'Run tests'), gate] })?.call, 'requeue');
+// Out of draft: the driver's rerun comes first, named with its class; with no driver the pass re-runs it itself.
+const ready = (o = {}, v = view) => fixCall({ key: 'T-1' }, pr([red('tests', '9')]), ctx({ rerunPerm: 'yes', reruns: () => 0, rerunsOk: () => 0, setup: (f) => setupOnly(v, f.name), ...o }));
+t('DS-1554 AC2 a ready PR waits on the driver\'s rerun, classed, with no fix try', `${ready()?.call} ${ready()?.why === env.why}`, 'wait true');
+t('DS-1554 AC2 a ready PR failing its tests too: the driver\'s rerun as before', ready({}, { jobs: [broken, job('shard 2/8', 'Run tests'), gate] }), null);
+const alone = ready({ rerunsRun: false });
+t('DS-1554 AC2 with no driver to rerun it the pass does, with no fix try', `${alone?.call} ${alone?.ready} ${alone?.gate?.failedRuns} ${alone?.fix}`, 'rerun true 9 undefined');
+t('DS-1554 AC2 with no driver and its one rerun had: a fix try', ready({ rerunsRun: false, reruns: () => 1, rerunsOk: () => 1 })?.call, 'requeue');
+t('DS-1554 AC2 with no driver and no ci-rerun grant: a fix try', ready({ rerunsRun: false, rerunPerm: 'no' })?.call, 'requeue');
 }
 
 // ---- #805: a draft's red check whose failed log names no file the PR changes is re-run once at its head,

@@ -890,7 +890,8 @@ const treeTry = (base, held, at) => ({ ...conflictTry(base, null, false, at), wh
 // gives wherever it knows the head), refreshBase (§3 pr-update-branch is yes: a PR red only where its
 // base was red, the base green since, gets its branch updated, staleBase), formatBase (§4 Format names
 // a command: that update, and the driver's `base_sync`, go to a sync try instead), build(failing, gate) -> undraft.mjs buildCall's answer for the red §4 Check builds
-// checks, or null where the pass builds none }. Besides the calls above it answers buildCall's `build`,
+// checks, or null where the pass builds none, setup(check) -> the runner's setup steps that alone failed
+// its run (base-red.mjs setupOnly) }. Besides the calls above it answers buildCall's `build`,
 // `rebuilt` and `wait` for a ready PR the pass builds, and a stuck answer may carry a `build` to start.
 export function fixCall(t, s, ctx) {
   if (s?.state !== 'OPEN' || s.isDraft !== false || !s.head) return null;
@@ -976,12 +977,21 @@ export function fixCall(t, s, ctx) {
     // Nor is one waited on beside a released check (releasedIn): rerun.sh reruns none of a PR's checks
     // once any has had its reruns, so that wait might never end.
     base = baseHeldAt(t, s.head).size ? againstBase(t, s.head, mine, notMine, ctx) : null;
+    // Checks that only failed setting up their runner (ctx.setup), whose rerun the pass says is the driver's,
+    // or makes itself where no driver does.
+    const setupRerun = (of) => {
+      const c = releasedIn(t, s.head, base) ? null : classedRerun(of, s.checks, { ...ctx, classRerun: { perm: ctx.rerunPerm, reruns: ctx.reruns, rerunsOk: ctx.rerunsOk, classes: false } });
+      return c?.call ? c : null;
+    };
     if (!releasedIn(t, s.head, base) && ctx.rerunsRun !== false && (!ctx.cooledDown || mine.some((f) => (ctx.reruns?.(f.name) ?? 0) < RERUNS_MAX))) {
-      if (!noTryLeft) return null;
+      const c = setupRerun(mine);
+      if (!noTryLeft) return c ? { call: 'wait', why: c.why } : null;
       waiting = true;
     }
     base ??= againstBase(t, s.head, mine, notMine, ctx);
     if (base?.held) return waiting ? settling(s.head) : base.held;
+    const own = waiting ? null : setupRerun(base?.mine ?? mine);
+    if (own) return withRecord({ ...own, ready: true }, base?.record);
     fix = checksFix(base?.mine ?? mine, notMine, ctx.repo, base);
     if (base) split = { mine: base.mine, notMine: base.notMine, record: base.record };
   }

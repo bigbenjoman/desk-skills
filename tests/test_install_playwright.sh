@@ -36,7 +36,6 @@ printf '#!/bin/sh\nexec "$@"\n' > "$T/stub/sudo"
 printf '#!/bin/sh\necho "sleep $1" >> "$CALLS"\n' > "$T/stub/sleep"
 chmod +x "$T/stub/"*
 export PATH="$T/stub:$PATH" CALLS="$T/calls"
-unset DESK_DEPS_BACKOFF
 # run <apt failures> [args]: the script's output and exit, and what it called, in order.
 run(){ : > "$CALLS"; rm -rf "$T/pw"; APT_FAILS=$1; export APT_FAILS; shift
   out=$(bash "$S/../desk/bin/install-playwright.sh" "$@" "$T/pw" 1.2.3 2>&1); rc=$?; calls=$(tr '\n' ',' < "$CALLS"); }

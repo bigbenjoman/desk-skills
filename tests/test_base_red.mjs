@@ -503,6 +503,15 @@ test('a red base failed only at an install step is re-run once, and no repair is
   assert.match(d.why, /failed at a setup step \("Install browsers"\)/);
 });
 
+test('DS-1554 AC2 a setup failure whose run is still going waits for it to end, as GitHub re-runs no run in progress', () => {
+  const going = { jobs: [...installFailed.jobs, { name: 'record main', status: 'in_progress', conclusion: '', steps: [] }] };
+  const d = baseRerun(rr(URL78), { reran: [], view: () => going, status: never, perm: 'yes' });
+  assert.equal(d.rerun, undefined);
+  assert.match(d.wait, /failed at a setup step \("Install browsers"\).* is still going, so it is re-run once it ends/);
+  const ended = { jobs: going.jobs.map((j) => ({ ...j, status: 'completed' })) };
+  assert.deepEqual(baseRerun(rr(URL78), { reran: [], view: () => ended, status: never, perm: 'yes' }).rerun, ['78']);
+});
+
 test('a red base failed in a test or build step admits the repair as before', () => {
   assert.deepEqual(baseRerun(rr(URL78), { reran: [], view: () => jobs(['Install dependencies', 'success'], ['Run tests', 'failure']), status: never, perm: 'yes' }), { admit: true });
   // as does one whose run cannot be read, or whose check names no run

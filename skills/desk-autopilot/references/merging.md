@@ -477,7 +477,8 @@ forever) and **no preview build starts without its team's preview-build lease** 
   lever on and §3 `ci-rerun` `yes`, a draft whose checks a worker would take all have error lines
   classed runner or resource is re-run once first; red again, its fix try says one rerun was tried.
   With the lever on or off, so is one whose runs failed only while setting up the runner (a dependency
-  or browser install, a checkout, a cache restore), before any test ran.
+  or browser install, a checkout, a cache restore), before any test ran. A ready PR's is the driver's
+  rerun, which the pass names, or the pass's own where no driver runs.
   With the lever on or off, so is one whose checks' failed logs name no file the PR changes (a flaky
   test elsewhere, or a job that crashed with no failed test): every path in the failed log is read,
   not only its first error lines, and matched against the PR's added, renamed and edited files by

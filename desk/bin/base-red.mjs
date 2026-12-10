@@ -300,9 +300,15 @@ export const SETUP_STEP = /\b(?:install(?:s|ing)?|set ?up|setup-[\w-]+|checkout|
 // jobs, so an install that failed one job explains the check downstream of it that found nothing to test.
 export const setupFailed = (view) => (Array.isArray(view?.jobs) ? view.jobs : [])
   .flatMap((j) => (Array.isArray(j?.steps) ? j.steps : []).filter((x) => stepFailed(x) && SETUP_STEP.test(String(x?.name ?? ''))).map((x) => x.name));
+// Whether each of `gates` started once every other job of the run had ended (skipped ones aside), as a
+// summary gate does.
+const startedLast = (jobs, gates) => {
+  const ended = Math.max(...jobs.filter((j) => !gates.includes(j) && String(j?.conclusion ?? '').toLowerCase() !== 'skipped').map((j) => Date.parse(j?.completedAt)));
+  return Number.isFinite(ended) && gates.every((j) => Date.parse(j?.startedAt) >= ended);
+};
 // The setup steps that alone turned the red check `check` red, so no test of its run failed: its own
-// job's first failed step; or, where its job is a summary gate (it started once every other job had
-// ended), the first failed step of every other failed job. [] where any of those is not a setup step.
+// job's first failed step; or, where its job is a summary gate (startedLast), the first failed step of
+// every other failed job. [] where any of those is not a setup step.
 export function setupOnly(view, check) {
   const all = Array.isArray(view?.jobs) ? view.jobs : [];
   const failed = all.filter((j) => FAILED.has(String(j?.conclusion ?? '').toLowerCase()));
@@ -311,8 +317,7 @@ export function setupOnly(view, check) {
   if (!own) return [];
   if (step(own)) return [step(own)];
   const steps = failed.filter((j) => j !== own).map(step);
-  const ended = Math.max(...all.filter((j) => j !== own && String(j?.conclusion ?? '').toLowerCase() !== 'skipped').map((j) => Date.parse(j?.completedAt)));
-  return steps.every(Boolean) && Number.isFinite(ended) && Date.parse(own.startedAt) >= ended ? [...new Set(steps)] : [];
+  return steps.every(Boolean) && startedLast(all, [own]) ? [...new Set(steps)] : [];
 }
 // The jobs of a run that ended by timeout rather than by a failing assertion: a job or step whose
 // conclusion is timed_out, or a failed job whose annotations say a step or the job ran out of time
@@ -345,9 +350,7 @@ export function runnerLost(view, notes = () => null, gates = [], explained = [])
     else if (!explained.includes(j?.name)) rest.push(j);
   }
   if (!lost.length || !rest.every((j) => gates.includes(j?.name))) return [];
-  const others = jobs.filter((j) => !rest.includes(j) && String(j?.conclusion ?? '').toLowerCase() !== 'skipped');
-  const ended = Math.max(...others.map((j) => Date.parse(j?.completedAt)));
-  return Number.isFinite(ended) && rest.every((j) => Date.parse(j?.startedAt) >= ended) ? lost : [];
+  return startedLast(jobs, rest) ? lost : [];
 }
 // The runs a red base's checks failed in, re-run once before its repair is admitted where the runner
 // failed them and not the code, as a PR's red check classed runner or resource is (fix-tries.mjs): a
@@ -357,8 +360,8 @@ export function runnerLost(view, notes = () => null, gates = [], explained = [])
 // can read the base green and start a new spell, so the ids and not the spell say a rerun was had).
 // view(id): the run's jobs, null unread; notes(jobId): a job's annotations; status(id): { status,
 // conclusion }, null unread; perm: §3 ci-rerun.
-// -> { rerun: [id], why } (re-run these, admit nothing), { wait: why } (a rerun is still going, or passed
-//    and the driver has yet to read it), or { admit: true, why? } (admit the repair as before).
+// -> { rerun: [id], why } (re-run these, admit nothing), { wait: why } (a run or its rerun is still going, or
+//    the rerun passed and the driver has yet to read it), or { admit: true, why? } (admit the repair as before).
 // `timeouts` is the jobs re-run for a timeout before ({ job, at }); a rerun returns the ones it adds.
 export function baseRerun(r, { reran = [], view, status, perm, notes = () => null, flaky = [], timeouts = [], now = Date.now() }) {
   // A check's run is named by its details URL (`…/actions/runs/<id>/job/<job>`).
@@ -385,9 +388,11 @@ export function baseRerun(r, { reran = [], view, status, perm, notes = () => nul
   const read = new Map();
   const note = (id) => { if (!read.has(id)) read.set(id, notes(id)); return read.get(id); };
   const gates = (r.checks ?? []).map((c) => c.name);
+  const unended = [];
   const why = fresh.map((x) => {
     // Read even for a flaky check, so a timeout on one is kept, and a second inside the window caught.
     const v = view(x);
+    if ((Array.isArray(v?.jobs) ? v.jobs : []).some((j) => j?.status && String(j.status).toLowerCase() !== 'completed')) unended.push(x);
     const out = timedOut(v, note);
     outs.push(...out);
     if (allFlaky) return 'a §4 Known flaky check';
@@ -402,6 +407,8 @@ export function baseRerun(r, { reran = [], view, status, perm, notes = () => nul
   if (again.length) return { admit: true, why: `${again.map((n) => `"${n}"`).join(', ')} timed out on ${r.branch} again within ${TIMEOUT_AGAIN_MS / 3600e3} hours of a rerun for a timeout, so it is not re-run again` };
   const named = [...new Set(why)].join('; ');
   if (perm !== 'yes') return { admit: true, why: `it failed at ${named}, but config §3 ci-rerun is "${perm ?? 'no'}", so it is not re-run first` };
+  // GitHub refuses to re-run a run still going, and a refusal counts as the one try.
+  if (unended.length) return { wait: `its failed run${plural(unended)} ${unended.join(', ')} failed at ${named}, the runner's and not the code's, and ${unended.length === 1 ? 'is' : 'are'} still going, so ${unended.length === 1 ? 'it is' : 'they are'} re-run once ${unended.length === 1 ? 'it ends' : 'they end'}` };
   const at = new Date(now).toISOString();
   return { rerun: fresh, timeouts: [...new Set(outs)].map((job) => ({ job, at })), why: `its failed run${plural(fresh)} ${fresh.join(', ')} failed at ${named}, the runner's and not the code's, so ${fresh.length === 1 ? 'it is' : 'they are'} re-run once before any repair is admitted` };
 }

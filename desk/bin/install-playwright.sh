@@ -7,7 +7,7 @@
 #   install-playwright.sh [--with-deps] <dir> <playwright version> [<@playwright/mcp version>]
 #
 # With --with-deps the system libraries are tried 3 times, as a package mirror fails now and then: before
-# each retry it waits $DESK_DEPS_BACKOFF seconds (10) times the tries made and runs apt-get update.
+# each retry it waits 10 seconds times the tries made and runs apt-get update.
 #
 # Exits 2 on bad arguments, 3 when npm install fails, 4 when the Chromium download fails and 5 when the
 # system libraries still fail on the third try; the failing command's output is on stdout and stderr as
@@ -28,7 +28,7 @@ cd "$dir" || exit 2
 dir=$(pwd)
 npm install --no-audit --no-fund --no-package-lock || exit 3
 if [ -n "$deps" ]; then
-  tries=3 n=1 backoff=${DESK_DEPS_BACKOFF:-10}
+  tries=3 n=1 backoff=10
   sudo=sudo; [ "$(id -u)" = 0 ] && sudo=
   while :; do
     echo "install-playwright: Chromium's system libraries, try $n of $tries"
