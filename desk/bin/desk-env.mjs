@@ -2771,7 +2771,7 @@ export function invalidRows(parsed) {
     let items;
     if (e.kind === 'perm') {
       const row = parsed.sections['3']?.byKey[norm(e.label)];
-      items = unset(row?.value) ? null : readsAsList(e) ? row.items : [row.value];
+      items = unset(row?.value) ? null : ownCellPerm(e) ? row.items : [row.value];
     } else if (e.kind === 'table') {
       items = tableItemsIn(parsed, e.id);
     } else {
