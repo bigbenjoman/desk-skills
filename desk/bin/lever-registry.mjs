@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { workerLocation, workerModels, parseWorkerModels, parseWorkerLocation, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
+import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
 import { ALIAS, ROWS } from './config-schema.mjs';
 
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
@@ -45,6 +45,15 @@ export const GUARDRAILS = Object.freeze({
   'post-merge': Object.freeze({ metric: 'post-merge reverts or red main within 24 hours per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) }),
   'parked-hours': Object.freeze({ metric: 'parked hours per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) }),
 });
+// A lever that runs at Stage 7 (`stage: 7`) is also weighed on how often Stage 7 has to run again.
+export const REDO_GUARDRAIL = Object.freeze({ metric: 'Stage 7 redos per ticket', margin: Object.freeze({ max_rate_ratio: 1.25 }) });
+// A finder lever is judged on its shadow sample, the dropped seats run beside it: of the confirmed findings
+// they found, the share the arm missed, tested at `p1` (the share the review P0/P1 margin allows the arm to
+// lose, 1 - 1 / 1.25) against `p0`. Its review P0/P1 guardrail does not apply: fewer findings is not better.
+export const SHADOW_MISSES = Object.freeze({ metric: 'confirmed findings the arm missed in its shadow sample', p0: 0.05, p1: 0.2 });
+// Each band's non-convergence on a worker model lever, tested against the band's break-even multiplier, never
+// under this ratio.
+export const NON_CONVERGENCE = Object.freeze({ metric: 'non-converged tickets per ticket', min_ratio: 1.25, max_model_tries: 2 });
 // The fix tries per ticket a kept lever must stay under: the guardrail's rate ratio over the baseline
 // `base`, to 2 places, or null with no baseline.
 export const fixTriesLimit = (base) => (base == null ? null : Math.round(base * GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio * 100) / 100);
@@ -62,12 +71,17 @@ const RAMPS = Object.freeze({
 // Hard trips: a condition that reverts the lever in that repo within one pass, with no statistics.
 // `step` names the lever's own command, whose non-zero exit on an on-arm start is a trip.
 export const POST_MERGE_REVERT = Object.freeze({ id: 'post-merge-revert', when: 'a post-merge revert is recorded for a ticket on the lever\'s arm' });
+// A trip declared `hard: true` reverts its lever on one event, as `audit-p0` does, rather than holding
+// it for the person's call (levers-trips.mjs tripEvents). start-text's post-merge revert is one (DS-1437
+// AC6): its diet arm only drops desk text a worker reads, so turning it off costs nothing.
+const POST_MERGE_REVERT_HARD = Object.freeze({ ...POST_MERGE_REVERT, hard: true });
 // A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
 export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
-// The codex lever's dead seats: a desk-codex review call that timed out (exit 124) or found no Codex
-// login to take it (75). More than `rate` of the last `calls` such calls on on-arm tickets trips it.
-const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124 or 75)' });
+// The codex lever's dead seats: a desk-codex review call that timed out (exit 124), found no Codex
+// login to take it (75) or ran a model other than the one config §3b Codex review names (77). More than
+// `rate` of the last `calls` such calls on on-arm tickets trips it.
+const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75, 77]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124, 75 or 77)' });
 const ownStepError = (step) => Object.freeze({ id: 'own-step-error', step, when: `a start on an on-arm ticket records ${step} exiting non-zero` });
 
 // The models each model lever tries against its baseline.
@@ -93,7 +107,8 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // desk-review's Claude finders'): its baseline is `config`, that model as the row names it, and each
 // other value is a model to run instead (a finder's an Agent tool alias). A lever weighed on
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
-// `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case.
+// `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
+// that acts at one desk-ticket stage names it in `stage`; one at Stage 7 gets REDO_GUARDRAIL as `redo`.
 export const ENTRIES = Object.freeze({
   preflight: {
     layer: 'low-risk', trialled: true,
@@ -123,15 +138,24 @@ export const ENTRIES = Object.freeze({
     code: [code('desk/bin/failure-class.mjs')],
     preconditions: [],
   },
+  // The review's Codex calls through desk-codex, on the model config §3b Codex review names for each role.
+  // Its own guardrails watch the Codex seat itself, against the off arm's Codex seat: what it finds and
+  // confirms per run, and the share of a review's confirmed findings that only it raised. Either falling
+  // past its margin is worse.
   codex: {
     layer: 'quality-risk', trialled: true,
-    mechanism: metric('codex seats died per review', null),
+    mechanism: metric('codex seats died per review', 0.2),
+    guardrails: {
+      'codex-p0-p1': { metric: 'confirmed P0 and P1 findings per Codex run', margin: { min_rate_ratio: 0.8 } },
+      'codex-unique-share': { metric: 'the Codex seat\'s share of confirmed findings only it raised', margin: { min_rate_ratio: 0.8 } },
+    },
     trips: [POST_MERGE_REVERT, ownStepError('desk-codex'), CODEX_DEAD_SEATS, AUDIT_P0],
     code: [code('desk/bin/desk-codex.mjs')],
     preconditions: [],
   },
+  // It acts at Stage 7, where the undraft and the merge driver read a review carried to a moved head.
   'review-reuse': {
-    layer: 'quality-risk', trialled: true,
+    layer: 'quality-risk', trialled: true, stage: 7,
     mechanism: metric('review runs per ticket', null),
     trips: [POST_MERGE_REVERT, ownStepError('undraft.mjs'), AUDIT_P0],
     code: [code('desk/bin/undraft.mjs', 'review reuse'), code('desk/bin/review-threads.mjs', 'review reuse')],
@@ -192,6 +216,17 @@ export const ENTRIES = Object.freeze({
     code: [code('hooks/desk-handoff.py'), code('desk/bin/handoff.mjs')],
     preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the handoff hook runs in a local worker; a cloud worker never takes it' })],
   },
+  // What a worker start loads of desk's own text: `config` tells a session resumed at a stage to read
+  // its stage's file and the whole Stage 3 file; `diet` its stage's file and the Stage 3 command-forms
+  // file alone, and starts a fix or review try (AUTOPILOT_TASK) with the Stage 4 section alone of the
+  // stage sections, where `config` inlines every one. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
+  'start-text': {
+    layer: 'low-risk', trialled: true, values: ['config', 'diet'], baseline: 'config',
+    mechanism: metric('desk text bytes loaded per start', 0.1),
+    trips: [POST_MERGE_REVERT_HARD],
+    code: [code('desk/bin/spawn-worker.sh', 'start text')],
+    preconditions: [],
+  },
   // The ticket ledger only records queue writes beside queue.json, which stays the truth, so it is not
   // trialled: it is pinned on where a repo wants the log.
   ledger: {
@@ -250,6 +285,8 @@ export const REASON_CODES = Object.freeze({
   guardrail_post_merge: 'post-merge reverts or red main rose past their margin',
   guardrail_parked_hours: 'parked hours per ticket rose past their margin',
   guardrail_interruptions: 'interruptions per ticket rose past their margin',
+  guardrail_codex_p0_p1: 'confirmed P0 and P1 findings per Codex run fell past their margin',
+  guardrail_codex_unique_share: 'the Codex seat\'s share of findings only it raised fell past its margin',
   ben_override: 'Ben set it by hand',
   freeze: 'trials were frozen',
   thaw: 'trials were thawed',
@@ -280,6 +317,7 @@ export const REASON_CODES = Object.freeze({
   audits_pending: 'blind audits are due and not yet recorded',
   value_missing: 'a lever with more than two arms is kept or set by hand with no value of its own recorded, so its tickets cannot be assigned arms',
   pair_revert_no_figure: 'the pair trial was ended on a guardrail with no figure, so that end no longer counts',
+  held_for_harm: 'a signal crossed its sequential test\'s boundary, so the lever is held for harm and Ben decides',
 });
 
 // The wording for a reason code, or null for a code not in the list.
@@ -317,17 +355,21 @@ function valuesOf(name, e) {
 }
 
 // The shared guardrails, with a lever's own beside them: each a metric and a rate-ratio margin, under a
-// key the shared ones do not use.
+// key the shared ones do not use. The margin is `max_rate_ratio` (above 0) where more is worse, or
+// `min_rate_ratio` (between 0 and 1) where less is worse, never both.
+const ratioMargin = (m) => (m && 'max_rate_ratio' in m) !== (m && 'min_rate_ratio' in m)
+  && ('max_rate_ratio' in m ? m.max_rate_ratio > 0 : m.min_rate_ratio > 0 && m.min_rate_ratio < 1);
 function ownGuardrails(name, e) {
-  if (!('guardrails' in e)) return GUARDRAILS;
+  const shared = e.stage === 7 ? Object.freeze({ ...GUARDRAILS, redo: REDO_GUARDRAIL }) : GUARDRAILS;
+  if (!('guardrails' in e)) return shared;
   const bad = (why) => new LeverRegistryError(`lever-registry: lever "${name}" ${why}`);
   const own = e.guardrails;
   if (!own || typeof own !== 'object' || Array.isArray(own) || !Object.keys(own).length) throw bad('has "guardrails" that are not an object of its own guardrails');
   for (const [k, g] of Object.entries(own)) {
-    if (Object.hasOwn(GUARDRAILS, k)) throw bad(`has guardrail "${k}", which is a shared one`);
-    if (!g?.metric || !(g.margin?.max_rate_ratio > 0)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
+    if (Object.hasOwn(shared, k)) throw bad(`has guardrail "${k}", which is a shared one`);
+    if (!g?.metric || !ratioMargin(g.margin)) throw bad(`has guardrail "${k}" with no metric or rate-ratio margin`);
   }
-  return Object.freeze({ ...GUARDRAILS, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
+  return Object.freeze({ ...shared, ...Object.fromEntries(Object.entries(own).map(([k, g]) => [k, Object.freeze({ metric: g.metric, margin: Object.freeze({ ...g.margin }) })])) });
 }
 
 // Every entry, checked and frozen, with its layer's ramp and the shared guardrails filled in. Throws
@@ -353,8 +395,9 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if ('model' in e && !MODEL_KINDS.includes(e.model)) throw new LeverRegistryError(`lever-registry: lever "${name}" has model "${e.model}"; want ${MODEL_KINDS.join(' or ')}`);
     if ('model' in e && !('values' in e)) throw missing('values');
     if ('rows' in e && !(typeof e.rows === 'string' && e.rows)) throw missing('rows');
+    if ('stage' in e && !(Number.isInteger(e.stage) && e.stage >= 0 && e.stage <= 9)) throw new LeverRegistryError(`lever-registry: lever "${name}" has stage "${e.stage}"; want a desk-ticket stage from 0 to 9`);
     out[name] = Object.freeze({
-      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
+      name, layer: e.layer, trialled: e.trialled, ...('model' in e ? { model: e.model } : {}), ...('stage' in e ? { stage: e.stage } : {}), ...valuesOf(name, e), mechanism: Object.freeze({ ...e.mechanism }),
       ...('rows' in e ? { rows: e.rows } : {}), guardrails: ownGuardrails(name, e), trips: Object.freeze([...e.trips]), code: Object.freeze([...e.code]),
       ramp: RAMPS[e.layer], preconditions: Object.freeze([...e.preconditions]),
     });
@@ -399,13 +442,15 @@ const standardOf = (read) => { try { const m = read(); return m.off ? 'default' 
 // `ledger` is `on` where the Phase 0 levers row names the ledger lever, as the ledger's writers read it
 // (queue-ledger.mjs ledgerOn), else `off`; null when the row cannot be read.
 const ledgerOf = (read) => { try { return parseLevers(read()).on.includes('ledger') ? 'on' : 'off'; } catch { return null; } };
-export const repoValues = () => ({ 'worker-location': workerLocation(), 'worker-finder-model': finderOf(workerModels), 'worker-model': standardOf(workerModels), ledger: ledgerOf(() => configValues('levers')) });
+// `local-share` is the share of a `cloud local=<n>%` Worker location, 0 without one.
+export const repoValues = () => ({ 'worker-location': workerLocation(), 'local-share': workerLocalShare(), 'worker-finder-model': finderOf(workerModels), 'worker-model': standardOf(workerModels), ledger: ledgerOf(() => configValues('levers')) });
 export function repoValuesOf(slug, root) {
   const raw = (id) => repoConfigValue(slug, id, root) ?? ROWS.find((e) => e.id === id).default;
   let location = null;
-  try { location = parseWorkerLocation(raw('worker-location')); } catch { /* unreadable: left null */ }
+  let share = 0;
+  try { location = parseWorkerLocation(raw('worker-location')); share = parseLocalShare(raw('worker-location')); } catch { /* unreadable: left null */ }
   const models = () => parseWorkerModels(raw('worker-models'));
-  return { 'worker-location': location, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
+  return { 'worker-location': location, 'local-share': share, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
 }
 
 // Where install.sh puts a registry code path: `desk/<rest>` under DESK_HOME, anything else (`hooks/…`)
@@ -479,13 +524,19 @@ export function leverFingerprints(registry = REGISTRY, resolve = installedPath) 
 // Whether a lever is eligible in a repo, given its config values (repoValues() for this one). A lever
 // the registry does not declare is never eligible. A precondition holds where the value is its `want`,
 // or, for one declaring `not` instead (a value or a list of them), where the value is none of `not`.
-//   -> { eligible, reasons: [text], failed: [precondition] }
+//   -> { eligible, reasons: [text], failed: [precondition], notes: [text] }
 const notOf = (p) => [p.not].flat();
 export function preconditions(name, values = repoValues(), registry = REGISTRY) {
   const l = registry[name];
   if (!l) return { eligible: false, reasons: [`"${name}" is not declared in the lever registry`], failed: [] };
-  const failed = l.preconditions.filter((p) => ('not' in p ? notOf(p).includes(values?.[p.id]) : values?.[p.id] !== p.want));
+  const byShare = l.preconditions.filter((p) => localShareMeets(p, values));
+  const failed = l.preconditions.filter((p) => !byShare.includes(p) && ('not' in p ? notOf(p).includes(values?.[p.id]) : values?.[p.id] !== p.want));
   const reasons = failed.map((p) => ('not' in p ? `${name} is ineligible: config "${p.id}" is already ${values?.[p.id]} (${p.why})`
     : `${name} is ineligible: config "${p.id}" is ${values?.[p.id] ?? 'unset'}, want ${p.want} (${p.why})`));
-  return { eligible: reasons.length === 0, reasons, failed };
+  return { eligible: reasons.length === 0, reasons, failed, notes: byShare.length && !reasons.length ? [LOCAL_SHARE_ONLY] : [] };
 }
+// A lever needing local workers is eligible in a repo whose Worker location keeps a local share
+// (`cloud local=<n>%`), for the tickets that run here only: levers-auto.mjs draws it for those alone.
+export const LOCAL_SHARE_ONLY = 'local share only';
+const localShareMeets = (p, values) => p.id === 'worker-location' && p.want === 'local'
+  && values?.['worker-location'] === 'cloud' && values?.['local-share'] > 0;

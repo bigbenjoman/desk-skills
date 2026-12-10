@@ -16,6 +16,10 @@
 // --total-budget-usd (default 5) caps the whole eval, as claude's reported cost: a task starts only
 // while both its runs fit under it at their ceiling, and a run that reports no cost counts as its
 // ceiling. A task left unstarted is listed as not run, and the report then gives no verdict.
+//
+// With --finders it is the finder eval instead (finder-eval.mjs): reviewed PRs replayed at their
+// recorded heads through review seats, each scored on recall of known P0 and P1 findings and false
+// positives after refutation, against the eval file's pass rule.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, resolve, basename } from 'node:path';
@@ -232,7 +236,9 @@ const isMain = (() => {
   catch { return false; }
 })();
 
-if (isMain) {
+if (isMain && process.argv.includes('--finders')) {
+  import('./finder-eval.mjs').then((m) => m.main(process.argv.slice(2)));
+} else if (isMain) {
   try {
     const opts = parseArgs(process.argv.slice(2));
     const r = runEval(opts, (m) => console.error(m));

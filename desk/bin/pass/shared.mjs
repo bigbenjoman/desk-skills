@@ -10,7 +10,7 @@ export { UPLOAD_STEP, uploadPr, staleUpload };
 import { FINISHED } from '../queue-states.mjs';
 import { ownedIds } from '../spine-check.mjs';
 import { evaluateGate, stateFailing, loginIn, FAILED } from '../gate.mjs';
-import { LIVE_READ_FORMS } from '../config-schema.mjs';
+import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
@@ -476,6 +476,8 @@ export function pushedCloud(t, { on = false, route = null, effort = false, unpus
   const kind = toHandoff(t) ? 'handoff' : f && f.pr != null && !f.escalate && !route && cloudTakes(f) && (!cloudPrHere(t) || t.cloud?.local_pr) ? 'fix' : null;
   if (!kind) return null;
   const no = (why) => ({ kind, ok: false, why });
+  // Its triage record lets it run in the cloud, but the local share keeps it here, pinned.
+  if (pinnedLocal(t) && t.pinned === LOCAL_SHARE) return no(`it is ${LOCAL_SHARE_WHY}, pinned to this computer`);
   if (t.cloud_ok !== true) return no('its triage record says it needs this computer');
   if (pinnedLocal(t)) return no('it is pinned to this computer (location=local)');
   if (effort) return no('the effort lever is on, and a cloud session cannot be given an effort');
