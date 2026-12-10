@@ -81,7 +81,8 @@ export const firstTierOf = (ctx, k) => {
   return t ? firstTier(t, ctx.triageRec(k), deskOwn(ctx)) : FIRST_TIERS.none;
 };
 // Whether ticket `t` of another batch of this repo, whose state directory is `dir`, unblocks desk's own
-// health, or is the sync try of the PR next to merge:borrow.mjs otherBatches counts those, so the repo's shared slots go to them first.
+// health, or is the sync try of the PR next to merge: borrow.mjs otherBatches counts those, so the repo's
+// shared slots go to them first.
 export const deskTierIn = (ctx, dir, t) => {
   if (syncTryNext(t)) return true;
   if (!deskOwn(ctx)) return false;

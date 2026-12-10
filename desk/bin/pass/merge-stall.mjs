@@ -19,6 +19,7 @@ import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
 import { syncTryNext } from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
+import { readyToStart } from './shared.mjs';
 
 export const STALL_MS = 15 * 60 * 1000;
 // A driver line that says why a PR is not merging, or that it merged: a hold, a refusal, a wait.
@@ -82,18 +83,20 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
   return { seen: next, stalls };
 }
 
-// The sync tries of the PR next to merge (spawn-order.mjs syncTryNext) that have waited STALL_MS since the
-// driver asked for them (`base_sync.at`) and were refused a local slot this pass (`refused`, their keys):
-// -> [{ key, pr, since, line }]. `holders` names what fills the slots; a ticket of `tickets` is said with
-// its stage. Such a wait accounts for its PR: it is no stall of the driver's.
-export function syncWaits({ tickets, refused = [], holders = [], now = Date.now() }) {
+// The sync tries of the PR next to merge (spawn-order.mjs syncTryNext) that could start and have waited
+// STALL_MS since the driver asked for them (`base_sync.at`): -> [{ key, pr, since, line }]. `holders` names
+// what fills the slots (none where one is free); a ticket of `tickets` is said with its stage. `heldBy(t)`
+// is what else holds `t`, or null. Such a wait accounts for its PR: it is no stall of the driver's.
+export function syncWaits({ tickets, holders = [], heldBy = () => null, now = Date.now() }) {
   const byKey = new Map(tickets.map((t) => [t.key, t]));
   const named = (h) => { const st = byKey.get(h)?.stage; return st == null ? h : `${h} (Stage ${String(st).split('/')[0]})`; };
-  const fills = holders.length ? `${holders.map(named).join(', ')} ${holders.length === 1 ? 'holds' : 'hold'} the slots` : 'this pass had no local slot free for it';
-  return tickets.filter((t) => t.state === 'triaged' && syncTryNext(t) && refused.includes(t.key)).flatMap((t) => {
+  const fills = holders.length ? `${holders.map(named).join(', ')} ${holders.length === 1 ? 'holds' : 'hold'} the slots` : null;
+  return tickets.filter((t) => readyToStart(t) && syncTryNext(t)).flatMap((t) => {
     const since = Date.parse(t.base_sync.at);
     if (!(now - since >= STALL_MS)) return [];
-    return [{ key: t.key, pr: t.fix.pr, since, line: `merge stall: PR #${t.fix.pr} (${t.key}) is next to merge, and its sync try has waited ${Math.floor((now - since) / 60_000)} minutes for a local slot: ${fills}; it takes the next one free` }];
+    const held = heldBy(t);
+    const why = [fills, held].filter(Boolean).join('; ') || 'this pass did not start it';
+    return [{ key: t.key, pr: t.fix.pr, since, line: `merge stall: PR #${t.fix.pr} (${t.key}) is next to merge, and its sync try has waited ${Math.floor((now - since) / 60_000)} minutes to start: ${why}${fills && !held ? '; it takes the next one free' : ''}` }];
   });
 }
 

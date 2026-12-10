@@ -7983,7 +7983,8 @@ const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
   : capFull(REPO) ? "the repo's worker cap" : null;
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
-const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
+const slotsFull = capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency;
+const slotsHeld = slotStopAt != null && slotsAllStarted && slotsFull;
 // A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
 const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
 const SLOT_HELD = !slotsHeld || everyHeld ? {}
@@ -10647,8 +10648,9 @@ if (!DRY) {
   try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
   catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
-  // A sync try of the PR next to merge that waits for a slot is what holds that PR, not the driver.
-  const waits = syncWaits({ tickets: Object.values(qEnd.tickets), refused: everyHeld || memStop ? [] : slotFull, holders: slotHolders });
+  // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
+  const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
+    heldBy: (t) => handoffHoldOf(t.key) ?? (budgetHolds(CTX, t).map((h) => `${h.file} is at its per-file limit`).join(', ') || null) });
   for (const w of waits) lines.push(w.line);
   for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);

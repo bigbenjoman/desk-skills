@@ -87,12 +87,17 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 {
   const sync = (more = {}) => ({ key: 'DS-1', state: 'triaged', fix: { kind: 'sync', format: true, pr: 2517, head: HEAD }, base_sync: { head: HEAD, next: true, at: new Date(NOW - 56 * 60_000).toISOString() }, ...more });
   const others = [{ key: 'N-1', state: 'running', stage: '0/9' }, { key: 'N-2', state: 'running', stage: '3/9' }, { key: 'N-3', state: 'running', stage: '4b/9' }];
-  const read = (s, more = {}) => syncWaits({ tickets: [s, ...others], refused: ['DS-1'], holders: ['N-1', 'N-2', 'N-3'], now: NOW, ...more });
+  const read = (s, more = {}) => syncWaits({ tickets: [s, ...others], holders: ['N-1', 'N-2', 'N-3'], now: NOW, ...more });
+  const why = (more) => read(sync(), more).map((w) => w.line.split(' to start: ')[1]).join();
   t('DS-1555 AC2 the line names the sync try, its wait and what holds the slots', j(read(sync()).map((w) => [w.key, w.pr, w.line])), j([['DS-1', 2517,
-    'merge stall: PR #2517 (DS-1) is next to merge, and its sync try has waited 56 minutes for a local slot: N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; it takes the next one free']]));
+    'merge stall: PR #2517 (DS-1) is next to merge, and its sync try has waited 56 minutes to start: N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; it takes the next one free']]));
   t('DS-1555 AC2 nothing is said before 15 minutes', read(sync({ base_sync: { head: HEAD, next: true, at: new Date(NOW - STALL_MS + 1).toISOString() } })).length, 0);
-  t('DS-1555 AC2 nor once it runs, nor where no slot held it, nor for one not next in merge order',
-    j([read(sync({ state: 'running' })).length, read(sync(), { refused: [] }).length, read(sync({ base_sync: { head: HEAD, next: false, at: '2026-12-09T10:00:00Z' } })).length]), j([0, 0, 0]));
+  t('DS-1555 AC2 nor once it runs, nor while it waits on the person, nor for one not next in merge order',
+    j([read(sync({ state: 'running' })).length, read(sync({ open_questions: 1 })).length, read(sync({ base_sync: { head: HEAD, next: false, at: '2026-12-09T10:00:00Z' } })).length]), j([0, 0, 0]));
+  t('DS-1555 AC2 slots full and a file or memory hold besides: both are named, and no next slot is promised',
+    why({ heldBy: () => 'a.mjs is at its per-file limit' }), 'N-1 (Stage 0), N-2 (Stage 3), N-3 (Stage 4b) hold the slots; a.mjs is at its per-file limit');
+  t('DS-1555 AC2 with a slot free, what else holds it is named', why({ holders: [], heldBy: () => 'available memory holds new workers' }), 'available memory holds new workers');
+  t('DS-1555 AC2 and with nothing known to hold it, the line says only that it did not start', why({ holders: [] }), 'this pass did not start it');
 }
 // ---- AC2: result.pr on a done ticket --------------------------------------------------------------
 {

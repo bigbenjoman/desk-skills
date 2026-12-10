@@ -484,6 +484,8 @@ echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; setsha 1940 f940b; fmlo
 check "DS-1503: at the day's cap no sync try is asked at a new head, and the log names the cap in the route's own words" \
   '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
 check "DS-1503: and the next PR in order takes the turn it gave up" '[ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(ups 1941)" = 0 ]'
+check "DS-1555 AC1: the ask of the PR that lost the turn is no longer next, and the one that took it is" \
+  '[ "$(qf T-940 .base_sync.next)" = false ] && [ "$(qf T-941 .base_sync.next)" = true ]'
 # A sync try that did not move its head (formatSyncFix: the ticket stuck there) brings no new head, so its
 # ask, an update in flight, would otherwise hold the turn for good: the PR gives it to the next in order.
 SHA940B=f940b00000000000000000000000000000000000
