@@ -916,8 +916,12 @@ has('the window is said to the user, not in the post', skill, 'Say the window in
 has('a day only when posted on a later day than the work', skill, 'Add a day\n  only when the post is made on a later day than the work, naming the day the work happened');
 has('every figure covers the post\'s window', skill, '**Every count or figure covers the post\'s window**, from the previous post onwards (step 1), not\n  since midnight');
 has('figures are filtered on the window start', skill, 'Compute each one from its source, with timestamps\n  filtered on the window start');
-has('DS-1506 AC3 a count of tickets raised is the collectors\' number', skill, '**A count of tickets raised is the collectors\' number**, never one counted or estimated from a\n  listing');
-has('DS-1506 AC3 and Check before posting names its query and window', skill, 'Under **Check\n  before posting**, name the query it printed and the window.');
+has('DS-1506 AC3 the skill reads style.md, which holds the raised-count rule, before drafting', skill, 'Then read `references/style.md` before drafting.');
+{
+  const st = readFileSync(join(REPO, 'skills/desk-checkout/references/style.md'), 'utf8');
+  has('DS-1506 AC3 a count of tickets raised is the collectors\' number, never estimated from a listing', st, 'Don\'t count or estimate tickets raised from a listing. **A count of tickets raised is the\n  collectors\' number**');
+  has('DS-1506 AC3 and Check before posting names its query and window', st, 'Under\n  **Check before posting**, name the query it printed and the window.');
+}
 has('Check before posting names each figure\'s query and window', skill, 'Each count or figure in the post, with the query and window behind it');
 has('a setting is read from its source before its timing is stated', skill, '**A setting, config row or other change that is not a PR is read from its source too**');
 has('a change in effect is never from tomorrow', skill, 'a change already in effect is in the past\n  or present tense ("now 20%, since today"), never "from tomorrow"');

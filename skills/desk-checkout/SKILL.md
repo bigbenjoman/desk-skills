@@ -86,7 +86,7 @@ session nor one that drafted an earlier check-out that day reports itself.
 
 | Source | How | Permission (per repo) | What it's good for |
 |---|---|---|---|
-| **Jira** | `jira_activity.py`: REST through `desk-jira api` once per in-scope repo whose §4 Tracker is `jira`, so it uses that repo's desk-jira credentials and never sees the token. Tracker `none`: skipped, and says so | `read-own-work` | Tickets raised (counted per project, with its query; bulk batches grouped by label), status moves, reassignments, §4 Priority and other field changes, the user's comments, and what others did to their tickets the same day |
+| **Jira** | `jira_activity.py`: REST through `desk-jira api` once per in-scope repo whose §4 Tracker is `jira`, so it uses that repo's desk-jira credentials and never sees the token. Tracker `none`: skipped, and says so | `read-own-work` | Tickets raised (bulk batches grouped by label), status moves, reassignments, §4 Priority and other field changes, the user's comments, and what others did to their tickets the same day |
 | **GitHub** | `github_activity.py` via `gh` | `read-own-work` | PRs opened, merged, closed or pushed to, with review decision and failing checks (with why) and §4 Merge holds for open ones; reviews given. Grouped by scope. Merged counts per repo, yours and everyone's |
 | **Claude Code** | `claude_activity.py` over `~/.claude/projects/*/*.jsonl`, every project | `read-transcripts` | The *why* and the story: what they were chasing, what got found, work that never became a PR |
 | **Calendar** | Google Calendar connector: events that day on their primary calendar | `read-calendar` | The candidate meetings (step 3) |
@@ -225,11 +225,6 @@ short version:
   time), and name it under **Check before posting** with its query and window (step 5).
 - **A merged-PR count is the user's own** (the collector's `mine`); `references/style.md` says when
   it may include others or say "more".
-- **A count of tickets raised is the collectors' number**, never one counted or estimated from a
-  listing: the Jira collector's `Raised in the window: N (M already Done)` per project, or with §4
-  Tracker `none` the GitHub collector's count of issues opened (say they are issues). Where no
-  collector printed one (a §3 row not `yes`, Tracker unset), the post gives no figure. Under **Check
-  before posting**, name the query it printed and the window.
 - Lead each item with the problem in plain words, then the fix and its state.
   Use `(merged)`, `(in review)`, `(raised)`, `WIP`, `waiting on @Name`.
 - Name tickets by their key (`ABC-1891`) and PRs as `#1533`. Slack auto-links neither, so don't add
