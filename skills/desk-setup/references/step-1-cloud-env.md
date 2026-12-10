@@ -28,14 +28,16 @@ where two repos at `cloud` name the same id, and with no id every ticket stays l
      account this repo's Subscription row names (`desk-env subscription`), and paste it whole into
      its **Setup script** field. Never add it to an environment another desk repo uses: an older
      environment holding several repos' blocks keeps serving those repos, and this repo gets its own.
-     On a re-run, replace the environment's script with the new one.
+     On a re-run, replace each block between this script's own guard lines with its new copy, and
+     keep any other person's `desk usage hook <installer>` block (below) as it is.
    The script ends with the `desk plugin desk@desk-skills` block, the same for every repo: it clones
    bigbenjoman/desk-skills (public) and builds the desk plugin at `/opt/desk-skills-marketplace`, the
    path a cloud session can fetch it from. After it comes the `desk usage hook <installer>` block: it
    installs a user-level Stop hook and this computer's public usage key (the private half stays in
    `cloud-usage-key.json` beside the repo configs), so each desk cloud session pushes its usage,
    encrypted, to `refs/desk-usage/`, and the pass collects it into the usage ledger and deletes the
-   ref. Another person who also starts this repo's sessions adds their own block to its environment.
+   ref. Another person who also starts this repo's sessions adds their own block to its environment,
+   after this one, and a re-run by either of you leaves the other's block in place.
 1a. **The environment's id.** §3b Cloud environment records it as `<name> (<env_… id>): <provides>`,
    and every cloud start passes it as `--environment`. Have the person run, in their own terminal, the
    command `$CE default-env` names for the repo's Subscription login, type `/remote-env` and pick this

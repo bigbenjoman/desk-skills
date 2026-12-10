@@ -39,6 +39,8 @@ t('DS-1480 AC4 the script header names the repo\'s own environment and says to k
 t('DS-1480 AC4 the header no longer says variables reach every desk repo\'s sessions, nor to paste several repos\' blocks', /every desk repo|one after another|serves every/.test(head.join('\n')), false);
 const both = setupScript(bare, 'acme/bare', { review: true });
 t('DS-1480 AC4 the script holds only that repo\'s block (and the desk plugin block)', (both.match(/^# ---- desk: .* ----$/gm) ?? []), [guardOpen('acme/bare'), guardOpen(REVIEW_GUARD)]);
+const withUsage = setupScript(bare, 'acme/bare', { review: true, usage: { installer: 'ab12', pub: 'k' } }).split('\n')[1];
+t('DS-1480 a re-run replaces only the script\'s own guarded blocks, keeping another person\'s usage hook block', [/replace each block between its guard lines/.test(withUsage), /keeping another person's desk usage hook block/.test(withUsage)], [true, true]);
 
 // ---- toolchain pins ------------------------------------------------------------------------------
 t('versionOf reads a range and a v-prefix', [versionOf('>=20.10 <22'), versionOf('v18.19.0\n'), versionOf('lts/iron')], ['20.10', '18.19.0', null]);

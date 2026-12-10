@@ -300,7 +300,7 @@ export function usageBlock({ installer, pub }, source = readFileSync(HOOK_SOURCE
 // The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's,
 // built from `desk`, the installed release's commit; `usage` ({ installer, pub }) adds usageBlock.
 export function setupScript(root, ghRepo, { review = false, desk = null, usage = null } = {}) {
-  return `#!/bin/bash\n# desk cloud environment setup for ${ghRepo}: paste it whole as the setup script of ${ghRepo}'s own environment.\n# ${OWN_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}${usage ? `${usageBlock(usage)}\n` : ''}`;
+  return `#!/bin/bash\n# desk cloud environment setup for ${ghRepo}: paste it whole as the setup script of ${ghRepo}'s own environment; on a re-run replace each block between its guard lines, keeping another person's desk usage hook block.\n# ${OWN_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}${usage ? `${usageBlock(usage)}\n` : ''}`;
 }
 
 // Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
