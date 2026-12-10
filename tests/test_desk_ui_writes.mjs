@@ -315,6 +315,7 @@ t('DS-737 no command ran for the refused batches', calls().length - before737b, 
 const rPlan = await record('desk-skills', 'DS-1', { action: 'Plan2' });
 t('DS-737 a mixed-case choice like Plan2 reaches the offered check, not the verb check',
   [rPlan.status, rPlan.json?.error?.message?.startsWith('desk-skills DS-1 does not offer Plan2')], [400, true]);
+t('review feedback\'s hand <login> reaches the offered check too', (await record('desk-skills', 'DS-1', { action: 'hand carol' })).json?.error?.message?.startsWith('desk-skills DS-1 does not offer hand carol'), true);
 t('DS-737 an action with a space is still refused by the verb check', (await record('desk-skills', 'DS-1', { action: 'Plan 2' })).json?.error?.message, 'That action is not one this route records.');
 
 // ---- DS-737: the Inbox's list carries a usage item's reset, and the recent records log

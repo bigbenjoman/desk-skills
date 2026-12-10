@@ -3753,12 +3753,14 @@ export function causeOf(i) {
 function repoItem(ticket) {
   return ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL);
 }
-// Actions a queue ticket's record refuses without text to pass on. A repo item's record reads text only
-// for a proposal's promote, and then only when the proposal names no value.
-const NEEDS_TEXT = ['answer', 'resume', 'reject', 'override', 'move'];
+// Whether record refuses `action` on item `i` without text: a queue ticket's by TEXT_ACTIONS; a repo
+// item's only for an ask's answer (never a choice, whose options are named by the session that asked)
+// and a proposal's promote where the proposal names no value.
 const needsText = (i, action) => {
   const verb = action.split(' ')[0];
-  return repoItem(i.t.key) ? !!i.proposal && verb === 'promote' && !i.to : NEEDS_TEXT.includes(verb);
+  if (!repoItem(i.t.key)) return TEXT_ACTIONS[verb] === 'needs';
+  if (i.kind === 'ask') return verb === 'answer' && !i.choice;
+  return !!i.proposal && verb === 'promote' && !i.to;
 };
 // The ticket item `i` names: its own `ticket`, else its key, unless it is repo-level or a made-up key.
 export const itemTicket = (i) => i.ticket ?? (i.repoLevel || i.t.key.includes(':') ? null : i.t.key);

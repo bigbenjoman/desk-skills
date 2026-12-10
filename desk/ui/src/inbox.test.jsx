@@ -867,6 +867,22 @@ describe('items that answer differently', () => {
     expect(detail().querySelector('[data-record-line]').textContent).toBe('recorded studia-web SV-3880 start');
   });
 
+  it('a PR with open feedback keeps the recommended fix though its question ends in the merge, and reply and hand record', async () => {
+    const act = (action, more = {}) => ({ action, recommended: false, why: null, note: null, needs_text: false, ...more });
+    const fb = item('SV-3955', 'studia-web', 12.8, { kind: 'pr', pr: 3085,
+      question: 'PR #3085 still has review feedback open. Send it to a worker to fix; then merge it on GitHub once its checks are green.',
+      actions: [act('fix', { recommended: true, why: 'a worker can change the code' }), act('reply', { needs_text: true }), act('hand carol'), act('done'), notNow] });
+    const s = await open({ list: listOf([fb, ...ITEMS.slice(0, 2)]) });
+    fireEvent.click(row('SV-3955'));
+    const cards = within(detail()).getAllByRole('radio').map((r) => r.closest('label').querySelector('span').textContent.replace(/\d$/, ''));
+    expect(cards).toEqual(['fixRecommended', 'reply', 'hand carol', 'done', 'not-now']);
+    key('2');
+    expect(detail().textContent).toContain('What should the reply say?');
+    key('3');
+    expect(detail().querySelector('[data-runs]').textContent).toBe('Runs: node ~/.claude/desk/bin/needs-you.mjs record studia-web SV-3955 hand carol');
+    expect(s.posts).toEqual([]);
+  });
+
   it('AC13 a PR merge hold offers Open PR to merge (Recommended), which opens the PR, then done: I merged it', async () => {
     const hold = item('SV-3954', 'studia-web', 12.8, { kind: 'pr', pr: 3084, question: '#3084 · only a person merges it: changes CI workflow (.github/workflows/tests.yml).',
       actions: [{ action: 'done', recommended: true, why: 'once it has merged', note: null, needs_text: false }, notNow] });

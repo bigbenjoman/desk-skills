@@ -1128,6 +1128,8 @@ t('DS-1521 AC1 a review body the try quoted is said in its own words, never by i
   `PR #98 still has review feedback open desk's own repairs did not fix: agent-pullbot's review: "${waitBody}". It waits on @carol: hand it to them, or fix, reply or accept it yourself; desk then merges it once its checks are green.`);
 t('DS-1521 AC1 a stuck reason from before that names the body by its label reads the body from GitHub', fb['F-2']?.need.includes(`agent-pullbot's review: "${waitBody}"`), true);
 t('DS-1521 AC2 a body that waits on another person recommends handing it to them, then fix, reply and accept', names(fb['F-1']), 'hand carol*,fix,reply,accept,resume,done,not-now');
+t('a feedback item says reply needs text, as record refuses it without, and the other options do not',
+  N.listItems({ word: 'fb1521', reads: null }).items.find((i) => i.key === 'F-3')?.actions.filter((a) => ['fix', 'reply', 'accept'].includes(a.action)).map((a) => `${a.action}=${a.needs_text}`).join(), 'fix=false,reply=true,accept=false');
 t('DS-1521 AC4 the recommended hand says why, and what happens next', fb['F-1']?.actions[0][1],
   'the review waits on @carol, which no code change settles: hand posts a PR comment asking @carol for what is needed and requests their review on GitHub, and the PR stays here until their review clears it');
 t('DS-1521 AC2 threads in the code recommend fix, and number each finding', `${names(fb['F-3'])} | ${fb['F-3']?.need}`,
@@ -5019,6 +5021,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const rk = N.listItems({ word: 'ask811', reads: null }).items.find((i) => i.question?.startsWith('Reject the vendor build'));
   t('DS-727 an ask whose options are named like ticket actions needs no text with any of them', rk?.actions.map((a) => `${a.action}=${a.needs_text}`).join(), 'reject=false,keep=false,done=false,not-now=false');
   const a3 = cli('ask', 'ask811', 'Say whether to admit F-8', '--until', 'F-8, G-9', ...CONTRACT);
+  t('a plain ask\'s answer needs text', N.listItems({ word: 'ask811', reads: null }).items.find((i) => i.question?.startsWith('Say whether to admit F-8'))?.actions.map((a) => `${a.action}=${a.needs_text}`).join(), 'answer=true,done=false,not-now=false');
   t('#1341 ask --until records the tickets it waits on, and says a pass drops it once they finish',
     `${a3.code} ${a3.out.includes('or a pass finds F-8, G-9 merged or done')} ${JSON.stringify(JSON.parse(readFileSync(join(standing.stateDir, 'asks.json'), 'utf8')).asks.find((a) => a.text === 'Say whether to admit F-8')?.until)}`,
     '0 true ["F-8","G-9"]');

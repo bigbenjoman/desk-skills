@@ -299,9 +299,9 @@ const KEY = /^[A-Z][A-Z0-9]+-\d+$/;
 // A needs-you item key: printable, starting with a letter or digit (never a flag or a path), and
 // still only one the repo's list holds.
 const ITEM_KEY = /^[A-Za-z0-9][^\p{Cc}]{0,199}$/u;
-// needs-you's verbs, and a session ask's own choices (ask-defaults.mjs OPTION: Plan2, A); the item
-// must still offer it.
-const VERB = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
+// needs-you's verbs, a session ask's own choices (ask-defaults.mjs OPTION: Plan2, A), and review
+// feedback's `hand <login>` (feedback-options.mjs); the item must still offer it.
+const VERB = /^(?:[A-Za-z][A-Za-z0-9-]{0,39}|hand [A-Za-z0-9][A-Za-z0-9_-]{0,38})$/;
 // How recent a put-off undo-not-now takes back: the Inbox's toast offers it for 10 s.
 const UNDO_MS = 2 * 60 * 1000;
 const RECORDED_MS = 6 * 60 * 60 * 1000;

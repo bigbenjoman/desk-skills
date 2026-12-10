@@ -35,7 +35,8 @@ export const KIND_TIPS = {
 };
 // needs-you says which of an item's actions record refuses without text (needs_text).
 const needsText = (item, action) => !!item.actions.find((a) => a.action === action)?.needs_text;
-const TEXT_ASKS = { move: 'Which batch should it move to?', promote: 'Which priority should it get?' };
+const TEXT_ASKS = { move: 'Which batch should it move to?', promote: 'Which priority should it get?',
+  pin: 'Which subscription should it run on? Type default, or its email.', reply: 'What should the reply say?' };
 const textAsk = (action) => TEXT_ASKS[action.split(' ')[0]] ?? 'What should the worker do?';
 // needs-you as desk-needs-you runs it: installed under ~/.claude/desk/bin, with no command on PATH.
 const NEEDS_YOU = ['node', '~/.claude/desk/bin/needs-you.mjs'];
@@ -72,9 +73,11 @@ const grantCommand = (grant) => `node ~/.claude/desk/bin/queue.mjs set-batch app
 // A green PR desk may not merge, in a batch whose merge a grant would allow (the list's grants).
 const grantsMerge = (item, grants) => item.kind === 'pr' && /:pr-green:$/.test(item.cause ?? '') && grants?.[item.batch]?.merge === 'ask';
 const COPY_ONLY = "Desk can't record this one yet. Copy the needs-you command and run it in Terminal.";
-// A PR only a person merges: the answer is to merge it on GitHub, then say done.
+// A PR only a person merges: the answer is to merge it on GitHub, then say done. Not one with a step
+// before its merge, which needs-you recommends (fix its feedback, resume its red checks).
 const MERGE_HOLD = /merge it on GitHub|only a person merges/i;
-const mergeHold = (item) => item.kind === 'pr' && item.pr != null && item.actions.some((a) => a.action === 'done') && MERGE_HOLD.test(item.question);
+const mergeHold = (item) => item.kind === 'pr' && item.pr != null && item.actions.some((a) => a.action === 'done')
+  && !item.actions.some((a) => a.recommended && a.action !== 'done') && MERGE_HOLD.test(item.question);
 const ANSWERS = new Set(['answer', 'resume']);
 // needs-you record's words for an answer it took as an instruction to run elsewhere, recording nothing:
 // admit and plan-first's open ("nothing recorded."), and a session item's open ("not requeued (…").
@@ -92,7 +95,7 @@ const READ_MS = 1000;
 function optionsOf(item, gh, grants) {
   const base = item.actions.map((a) => (a.confirm === 'typed'
     ? { ...a, id: a.action, label: 'approve for this batch', run: 'record', grant: 'base_push' }
-    : { ...a, id: a.action, label: a.action, run: 'record' }));
+    : { ...a, id: a.action, label: a.action, run: 'record', ...(item.kind === 'ask' ? { ask: 'What is your answer?' } : {}) }));
   if (mergeHold(item)) {
     const done = base.find((o) => o.action === 'done');
     const grant = grantsMerge(item, grants) ? [{ id: 'grant-merge', label: 'grant merging for this batch', run: 'grant', grant: 'merge', recommended: false, needs_text: false, note: null,
@@ -442,7 +445,7 @@ function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) 
         {(c.why ?? c.note) && <span className="mt-0.5 text-[13px] leading-[18px] text-muted-fg">{c.why ?? c.note}</span>}
         {on && c.needs_text && (
           <span className="mt-2.5 flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{textAsk(c.action)}</span>
+            <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{c.ask ?? textAsk(c.action)}</span>
             <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
