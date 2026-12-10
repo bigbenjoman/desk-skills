@@ -14,19 +14,19 @@ each step; this is the order:
 1. **Write the setup script.** In the repo, run `node ~/.claude/desk/bin/cloud-env.mjs script --write`.
    It writes `~/.config/desk/repos/<owner>__<name>/cloud-setup.sh`, which pins the toolchain,
    installs dependencies, generates ORM clients, installs Playwright and pulls the compose images.
-   It ends with a block that builds the desk plugin, so cloud sessions can review their own PRs. One
-   environment can serve several repos: paste each repo's block one after another, with the plugin
-   block once at the end.
-2. **Create the environment on claude.ai/code.** Open the environment picker, choose *New
+   It ends with a block that builds the desk plugin, so cloud sessions can review their own PRs.
+2. **Create the repo's own environment on claude.ai/code.** Open the environment picker, choose *New
    environment*, paste the script into **Setup script**, set **Network access**, and add the
    **environment variables** the dev server and tests need. `cloud-env.mjs hosts` lists the hosts to
    allow and the variable names, never their values. Every variable in an environment is readable
-   by every session in it.
-3. **Make it the environment `claude --cloud` uses, for each login.** The picker on claude.ai does
-   not decide this, and `--environment` accepts only self-hosted environments. In a terminal, for
-   each login run `CLAUDE_CONFIG_DIR=<that login's folder> claude`, then `/remote-env`, pick the
-   environment, and `/exit`. This saves `remote.defaultEnvironmentId` in that login's settings.
-   Without it, cloud sessions run in the Default environment, without your script.
+   by every session in it, so each repo gets its own environment and never shares one.
+3. **Record its id in config §3b "Cloud environment".** In a terminal run
+   `CLAUDE_CONFIG_DIR=<the repo's Subscription login folder> claude`, then `/remote-env`, pick the
+   environment, and `/exit`; `cloud-env.mjs default-env` then prints its `env_…` id. Write the row as
+   `<name> (<id>): <provides>`. Every session desk starts passes `--environment <id>`, so it runs in
+   this repo's environment whatever a login saved. With no id, or a Claude Code whose `claude --help`
+   lists no `--environment`, every ticket runs locally, and a plan refuses two repos at `cloud` that
+   name the same id.
 4. **Let cloud sessions review their own PRs.** `cloud-env.mjs review --pr` opens a PR adding the
    desk plugin to the repo's committed `.claude/settings.json`. It points at
    `/opt/desk-skills-marketplace`, which exists only in the cloud environment, so local sessions
