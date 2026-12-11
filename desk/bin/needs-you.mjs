@@ -2773,7 +2773,9 @@ function ticketlessNeed(r, p) {
   // repo's batches whatever the view's scope, waits on no batch loop: the merge is the person's, unless
   // the driver's light loop runs its base.
   const skip = batchSkip(r.slug, r.batch, r.q, r.stateDir);
-  if (skip && !sweptRecords(r.slug, p.pr) && !lightLoopRuns(r.slug, base, defaultOf(r))) {
+  // The light loop leaves a PR from the default branch alone (merge-driver.sh base_prs).
+  const lightLoop = p.branch !== defaultOf(r) && lightLoopRuns(r.slug, base, defaultOf(r));
+  if (skip && !sweptRecords(r.slug, p.pr) && !lightLoop) {
     return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
   }
   return null;
@@ -2798,13 +2800,16 @@ function sweptRecords(slug, pr) {
   });
 }
 // Whether the driver's light loop merges the PRs into `base` (batches.mjs lightLooped). Only a driver that
-// runs now, or one the supervisor starts for that base (its last sweep kept it in light-bases), reaches it.
+// runs now, or one the supervisor starts for that base (its last sweep kept it in light-bases), reaches it,
+// and neither while a session's own driver holds the standing batch's lock, which a light loop needs.
 function lightLoopRuns(slug, base, home) {
   let batches = [];
   try { batches = listBatches(slug); } catch { return false; }
   if (!lightLooped(base, batches, home)) return false;
   const { state } = batches[0];
-  if (mergeDriverHolder(state, REPO_DRIVER_LOCK) != null) return true;
+  const driver = mergeDriverHolder(state, REPO_DRIVER_LOCK), standing = mergeDriverHolder(state);
+  if (standing != null && standing !== driver) return false;
+  if (driver != null) return true;
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').split('\n').includes(base); } catch { return false; }
 }
 // Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
