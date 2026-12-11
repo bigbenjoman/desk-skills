@@ -171,11 +171,16 @@ out=$(node "$B/pass.mjs" 2>&1)
 tm3=$(field TM-3 model_fallback)
 for n in TM-1 TM-2 TM-3; do q set "$n" state=done; done
 q add TM-4; q set TM-4 state=triaged branch=fix/TM-4 "levers=$(tm_pin sonnet)"
+# A pin of a repo on `auto` that never enrolled text-model: its baseline is there, with no arm.
+git -C "$T/repo" worktree add -q -b fix/TM-5 "$T/wt/TM-5" 2>/dev/null
+q add TM-5; q set TM-5 state=triaged lane=A branch=fix/TM-5 "worktree=$T/wt/TM-5" handoff=pending handoff_stage=7 'levers={"set":["worker-model"],"arms":{"worker-model":"sonnet"},"trial_ids":{},"values":{"text-model":"config","worker-model":"sonnet"},"at":"2026-01-01T00:00:00.000Z"}'
+hfile TM-5 7 "typecheck: pass"
 out=$(node "$B/pass.mjs" 2>&1)
 cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"
 check "DS-1551 AC1 a ticket on the sonnet arm starts Stage 7 on sonnet at high effort" 'grep -qE "^TM-1 .*model=sonnet effort=high fallback=$" "$T/tm-starts"'
 check "DS-1551 AC1 one on the config arm starts Stage 7 as before" 'grep -q "^TM-2 " "$T/tm-starts" && ! grep -qE "^TM-2 .*model=sonnet" "$T/tm-starts" && ! grep -qE "^TM-2 .*effort=high" "$T/tm-starts"'
 check "DS-1551 AC1 a ticket on the sonnet arm starts from Stage 0 as before" 'grep -q "^TM-4 " "$T/tm-starts" && ! grep -qE "^TM-4 .*(model=sonnet|effort=high)" "$T/tm-starts"'
+check "DS-1551 AC4 a ticket that drew no text-model arm starts Stage 7 on the model worker-model drew, its effort the row's" 'grep -qE "^TM-5 .*model=sonnet effort= fallback=$" "$T/tm-starts"'
 check "DS-1551 AC2 where the CLI cannot start on sonnet, Stage 7 runs on the row's model and records the fallback" \
   'grep -qE "^TM-3 .*fallback=sonnet$" "$T/tm-starts" && ! grep -qE "^TM-3 .*(model=sonnet|effort=high)" "$T/tm-starts" && [ "$tm3" = "\"sonnet\"" ]'
 

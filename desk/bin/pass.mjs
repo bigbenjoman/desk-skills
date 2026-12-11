@@ -6983,12 +6983,13 @@ function startModel(t, base) {
 // lever-part: textModel start
 // What a ticket's Stage 7 start runs on where its pin carries the text-model lever: the drawn model at
 // `high` effort, or on the baseline `base`, §3b Worker models' text model (its tier's with none), at the
-// effort its row gives. The worker-model lever's draw never reaches it. Null where the pin carries none.
+// effort its row gives. The worker-model lever's draw never reaches it. Null where the pin carries none:
+// with no arm drawn, a pin holds the baseline of every lever the row leaves on `auto`, enrolled or not.
 //   -> { env, base, text: the pin's value } | null
 function textModel(t, tierBase) {
   let v = null;
   try { v = leverValueFor('text-model', t); } catch { /* a mangled pin: the row's model */ }
-  if (!v) return null;
+  if (!v || (v === E.MODEL_BASELINE && !t.levers?.arms?.['text-model'])) return null;
   const base = models.text || tierBase;
   return { env: v === E.MODEL_BASELINE ? { AUTOPILOT_MODEL: base } : { AUTOPILOT_MODEL: v, AUTOPILOT_EFFORT: 'high' }, base, text: v };
 }
