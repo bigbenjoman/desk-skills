@@ -142,15 +142,14 @@ describe('Levers', () => {
     expect(tile.textContent).not.toMatch(/\$0\.00|\b0\b/);
   });
 
-  it('AC8 (F) empty: no repo enrolled says nothing is tested, naming the repos, with no tiles or chart', async () => {
+  it('AC8 (F) empty: no repo enrolled says nothing is tested, naming the repos and the setting, its tiles with no number yet', async () => {
     await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@empty').json) }));
     expect(markup(body().innerHTML)).toBe(markup(staticMain('index@empty.html')));
     const head = body().querySelector('.verdict h2').textContent;
-    expect(head).toMatch(/^desk isn’t testing anything in .+ and .+\.$/);
+    expect(head).toMatch(/^No lever trial is running in .+ and .+: trials start once a repo’s Phase 0 levers row \(config §3b\) names auto, at .+\.$/);
     for (const repo of ['desk-skills', 'ai-agents', 'studia-web']) expect(head).toContain(repo);
-    expect(body().querySelector('.verdict p').textContent).toMatch(/^Levers are set to none for .+, so every ticket there runs the way it did before levers\./);
-    expect(body().querySelector('.tiles, .card.chart')).toBeNull();
-  });
+    expect(body().querySelector('.verdict p').textContent).toMatch(/^With auto, desk tests the levers the row doesn’t name on half of new tickets/);
+    expect([...body().querySelectorAll('.tiles .tile .st')].map((t) => t.textContent)).toEqual(Array(4).fill('No number yet'));  });
 
   it('a link between the pages opens it in the window', async () => {
     const { go } = await open('/levers');
