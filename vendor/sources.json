@@ -176,12 +176,12 @@
         "path": "skills/directory-submissions"
       },
       "pin": {
-        "commit": "ca400d998",
-        "date": "2026-11-20"
+        "commit": "bc99c4cff",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "Whole folder tree-identical (2b12b936); current upstream HEAD version (metadata.version 2.0.0). Installed 2026-09-27.",
-      "tree_sha256": "f0d34a2e13c3e6650d52ad330166f1a73f4432f6c4abadf496689777b07310e9"
+      "tree_sha256": "10019b648a45b157ac5d76b0cb35bf66e229522d5b472866b3686c96d93e0410"
     },
     "error-handling-patterns": {
       "source": {
@@ -372,12 +372,12 @@
         "path": "skills/content-strategy"
       },
       "pin": {
-        "commit": "6d123b4fa",
-        "date": "2026-11-09"
+        "commit": "d9fcfab83",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 14 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 0). Installed via `npx sk",
-      "tree_sha256": "c60708a3a626b24c87fadde157908d6a77fd2668f0bb3a191c59bde78b764759"
+      "tree_sha256": "e1da9e876c5c4cda3c03813e09f52767d53f6574247e62bef22f973845cd32e9"
     },
     "data-engineer": {
       "source": {
@@ -501,12 +501,12 @@
         "path": "skills/product-marketing"
       },
       "pin": {
-        "commit": "6d123b4fa",
-        "date": "2026-11-09"
+        "commit": "fcf1c836c",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 2 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 0). Installed via `npx ski",
-      "tree_sha256": "da993fa90d6e6a65ebaf695fc1bbc1b3cbda4e0bd234050ab0a65894373c9df0"
+      "tree_sha256": "2a740debcbb82be85fd980670d10e75f59eaf994d7aec109d748a317f207b53d"
     },
     "python-configuration": {
       "source": {
@@ -557,12 +557,12 @@
         "path": "skills/seo-audit"
       },
       "pin": {
-        "commit": "4c237fadd",
-        "date": "2026-12-06"
+        "commit": "d9fcfab83",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 18 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 0). Installed via `npx sk",
-      "tree_sha256": "a816ff675c5841091b5e0197e66fd4a63c852d473a229bcff0d9b83a1d12451c"
+      "tree_sha256": "05c36e6c2a55ea0eab9fd9972faa24419c2d471f0911e86f08acf7b9a1a16c88"
     },
     "stripe-integration": {
       "source": {
@@ -613,12 +613,12 @@
         "path": "skills/ai-seo/"
       },
       "pin": {
-        "commit": "18d8630a2",
-        "date": "2026-12-06"
+        "commit": "d9fcfab83",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "Installed via `npx skills` 2026-09-27 (lock). All files incl. references/ and evals/ byte-identical; folder tree == lock skillFolderHash; current with upstream HEAD 5b2c000. Commit is the one that introduced this blob; it is also upstream HEAD.",
-      "tree_sha256": "6161ff2154bbfa57000ce3c4f844483f777fce0dd3743aae99e1c65f32cf964f"
+      "tree_sha256": "4f4a21c9786cba4d05dc8aba8fb600f7fa0934ccfe9caad0d444b75fbf8f04b8"
     },
     "async-python-patterns": {
       "source": {
@@ -725,12 +725,12 @@
         "path": "skills/neon-postgres/"
       },
       "pin": {
-        "commit": "5930d49d7",
-        "date": "2026-12-04"
+        "commit": "5ed0daff7",
+        "date": "2026-12-10"
       },
       "license": "Apache-2.0",
       "notes": "Listed in ~/skills-lock.json (source neondatabase/agent-skills). SKILL.md + all 3 references byte-identical at ca7821e; SKILL.md changed 4 times since (latest dd290a9, 2026-09-23) - local behind.",
-      "tree_sha256": "eb7dcd479f32d3b052202405c27090d21da963afdbb99ad1fe739f6c023a3279"
+      "tree_sha256": "1438e486980d3e689ec80c98ace54309561651dc7caabbca4bf9914ba8266afc"
     },
     "openapi-spec-generation": {
       "source": {
