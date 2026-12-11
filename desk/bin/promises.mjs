@@ -35,7 +35,9 @@
 // A flow that runs only when something calls for it (an archive once a batch is ready, an upload once
 // a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
 // With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
-// time, and only once the trigger is older than the window is its absence broken.
+// time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
+// named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
+// closed since is settled, not owed.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -193,8 +195,8 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+[),]|(^spawned: | \\| )\\S+: capture try on PR #\\d+ sent to its cloud session ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
@@ -222,7 +224,7 @@ export const FLOWS = Object.freeze([
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
       pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -335,6 +337,38 @@ function lastLine(files, re) {
   return best;
 }
 
+// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
+// A line no time dates (above a tail's first timed line) is left out.
+function prCalls(t, ctx, since) {
+  const re = new RegExp(t.pattern, 'g'), calls = new Map();
+  for (const p of filesOf(expand(t.path, ctx.dirs))) {
+    let text, above = null;
+    try { text = tailText(p, TAIL_BYTES); } catch { continue; }
+    for (const l of text.split('\n')) {
+      above = lineTime(l) ?? above;
+      if (above == null || (since != null && above <= since)) continue;
+      for (const m of l.matchAll(re)) calls.set(m.groups.pr, Math.max(above, calls.get(m.groups.pr) ?? above));
+    }
+  }
+  return [...calls].map(([pr, at]) => ({ pr, at })).sort((a, b) => b.at - a.at);
+}
+
+// Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
+const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
+
+// The newest call after `since` whose PR is still open, as { at } (null when every one is settled), or
+// { error } when GitHub did not say.
+function openCall(t, ctx, since) {
+  const calls = prCalls(t, ctx, since);
+  if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  for (const c of calls) {
+    const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
+    if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
+    if (state === 'OPEN') return { at: c.at };
+  }
+  return { at: null };
+}
+
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
 function ghJson(args) {
   const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000 });
@@ -408,11 +442,18 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
     const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
     if (f.trigger) {
       // Owed only once called for, and then only evidence from that call on counts.
-      const called = evidenceTime({ evidence: f.trigger }, ctx).at;
+      let called = evidenceTime({ evidence: f.trigger }, ctx).at;
       if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
       if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
+      const within = Math.max(0, now - called);
+      if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
+      if (perPr(f.trigger)) {
+        const open = openCall(f.trigger, ctx, e.at);
+        if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
+        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: 'the PR of each try it was called for merged or closed before the try started' };
+        called = open.at;
+      }
       const since = Math.max(0, now - called);
-      if (since <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(since)} ago, due within ${f.window}` };
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since` };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}` };
