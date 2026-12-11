@@ -17,6 +17,7 @@ desk/bin/pass/settle.mjs
 desk/bin/pass/shared.mjs
 desk/bin/pass/soft-deadline.mjs
 desk/bin/pass/ticketless-prs.mjs
+desk/bin/pass/tracker-done.mjs
 desk/bin/with-lock.sh
 desk/templates/scripts/desk/review-gate.mjs
 skills/**/*.md
