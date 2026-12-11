@@ -1,0 +1,191 @@
+#!/usr/bin/env node
+// Reading PRs from the GitHub mirror (store.mjs) instead of GitHub, for the gate (gate.mjs pr), the pass
+// (pass.mjs readPrStatus) and the merge driver (its open-PR lists and review threads), with the machine
+// profile's `github-mirror-reads` row on. Each read is one of:
+//
+//   mirror    the mirror's copy, fetched at most FRESH_MS ago, in the shape the caller reads from gh
+//             (viewOf: `gh pr view --json`, listRead: `gh pr list --json`, threadsPayload: the THREADS_QUERY
+//             answer), so the caller decides on it exactly as on a live read
+//   unread    the copy is older than FRESH_MS, marked stale, or missing: the mirror is asked to fetch it
+//             again (a request file, client.mjs), and the caller treats the PR as unread for this loop.
+//             Nothing is read from GitHub
+//   live      the row is off (mode off: every read as before), or the mirror's heartbeat is over
+//             DEGRADED_MS old, it is idle, or its copy holds only the first of the PR's checks (mode
+//             degraded): the caller reads GitHub through the gh wrapper with DESK_GH_MIRROR=degraded,
+//             which the call log records as `mirror: degraded`
+//
+// A stale copy is never a reason to read live: only a mirror that is down is.
+//
+// CLI, for merge-driver.sh (repo: owner/name or a slug):
+//   node reads.mjs mode                          on, off or degraded (the why after a tab)
+//   node reads.mjs list <repo> [--base <branch>] [--json <fields>]
+//                                                the open PRs as `gh pr list --json` gives them, each
+//                                                with its `fingerprint`; exit 3 unread, 2 read live, 1 a
+//                                                field the mirror's copy does not hold
+//   node reads.mjs view <repo> <pr> --json <fields>
+//                                                the PR as `gh pr view --json <fields>` gives it, with its
+//                                                `fingerprint`; exits as list does
+//   node reads.mjs threads <repo> <pr>          the PR's THREADS_QUERY answer; exit 3 unread, 2 read live
+// An unread or live answer prints its why on stderr.
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import * as E from '../desk-env.mjs';
+import * as S from './store.mjs';
+import { rollupOf } from './shadow.mjs';
+
+export const READS_BEHAVIOUR = 'github-mirror-reads';
+// A copy fetched longer ago than this is unread for a verdict.
+export const FRESH_MS = 2 * 60 * 1000;
+// A mirror whose last heartbeat is older than this is down: reads go live.
+export const DEGRADED_MS = S.HELD_MS;
+// The environment a live read made while the mirror is down runs gh under, so the call log marks it.
+export const DEGRADED_ENV = Object.freeze({ DESK_GH_MIRROR: 'degraded' });
+
+export const readsOn = () => { try { return E.machineBehaviour(READS_BEHAVIOUR).value === 'on'; } catch { return false; } };
+
+// How PRs are read now: { mode: 'off' | 'degraded' | 'on', why }.
+export function readMode({ root = S.mirrorRoot(), now = Date.now(), on = readsOn } = {}) {
+  if (!on()) return { mode: 'off', why: `the machine profile's ${READS_BEHAVIOUR} row is off` };
+  const m = S.readMirror(root);
+  const down = (why) => ({ mode: 'degraded', why });
+  if (!m?.cycle_at) return down('no mirror daemon has run on this computer');
+  if (!(now - Date.parse(m.cycle_at) <= DEGRADED_MS)) return down(`the mirror's last heartbeat was ${m.cycle_at}, over ${DEGRADED_MS / 60000} minutes ago`);
+  if (m.on === false) return down('the mirror is idle: the machine profile\'s github-mirror row is off');
+  return { mode: 'on', why: null };
+}
+
+const iso = (ms) => new Date(ms).toISOString();
+// Asks the mirror for a copy of PR n fetched now or later. Never throws: an unwritten request leaves the
+// copy as old as it was, and the next read asks again.
+function ask(slug, n, now, root, why) {
+  try { S.writeRequest(slug, n, { at: iso(now), why: `a read found ${why}` }, root); } catch { /* asked again next read */ }
+}
+
+// One PR for a verdict. -> { source: 'mirror', value, view, fingerprint, fetched_at } | { source: 'unread',
+// why } (a refresh asked) | { source: 'gone', why } (GitHub has no such PR) | { source: 'live', mode, why }. A copy holding only the first of a PR's checks
+// (more than the mirror keeps) reads live, as no refresh would give it the rest: the mirror is degraded
+// for that PR, so the read is marked so. `checks` false (a read of its review threads alone) takes such a
+// copy as it is. `since` (ms) makes a copy fetched at or before it unread too, as one too old is: a read
+// just after a worker finished passes when it finished, since a copy from before may predate its push.
+export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode = null, checks = true, since = null } = {}) {
+  const md = mode ?? readMode({ root, now });
+  if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
+  const slug = S.slugOf(repo);
+  const r = S.readPr(slug, n, { root, now });
+  // GitHub answered that it has no such PR, in a copy fetched after `since`: that answer, not unread,
+  // as asking again would only store the same null and leave the PR unread on every read.
+  if (r?.gone && !(since != null && !(Date.parse(r.fetched_at) > since))) return { source: 'gone', why: r.why };
+  const open = r?.value && r.value.state !== 'MERGED';
+  const old = open && !(now - Date.parse(r.fetched_at) <= FRESH_MS);
+  const early = open && since != null && !(Date.parse(r.fetched_at) > since);
+  const why = !r ? 'no copy of it in the mirror'
+    : r.value == null ? r.why
+      : r.stale ? r.why
+        : old ? `its copy fetched ${r.age_s}s ago, over ${FRESH_MS / 1000}s`
+          : early ? `its copy fetched at ${r.fetched_at}, not after ${iso(since)}` : null;
+  if (why) { ask(slug, n, now, root, why); return { source: 'unread', why }; }
+  if (checks && r.value.checks?.complete === false) return { source: 'live', mode: 'degraded', why: 'the mirror holds only the first of its checks' };
+  return { source: 'mirror', value: r.value, view: viewOf(r.value), fingerprint: r.fingerprint, fetched_at: r.fetched_at };
+}
+
+// The open PRs, of one base or all. -> { source: 'mirror', list } | { source: 'unread', why } |
+// { source: 'live', mode, why }. The repo's copy is fresh when the mirror has reconciled it since it
+// started and confirmed it whole (a snapshot, or an unchanged list) at most FRESH_MS ago.
+// `fields`, where given, are gh's --json fields the caller asked for: each entry holds only those (and
+// its fingerprint), and a field the mirror's copy does not hold throws, as gh refuses an unknown one.
+export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot(), now = Date.now(), mode = null } = {}) {
+  const missing = (fields ?? []).filter((f) => !VIEW_FIELDS.includes(f));
+  if (missing.length) throw new Error(`the mirror's copy of a PR has no ${missing.join(', ')}`);
+  const md = mode ?? readMode({ root, now });
+  if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
+  const slug = S.slugOf(repo);
+  const prs = S.readPrs(slug, root), synced = S.readRepo(slug, root)?.synced_at ?? null;
+  const why = S.repoStale(slug, { root, now })
+    ?? (!prs ? 'no copy of its open PRs in the mirror' : null)
+    ?? (!(now - Date.parse(synced) <= FRESH_MS) ? `the mirror last confirmed its open PRs at ${synced ?? 'no time'}, over ${FRESH_MS / 1000}s ago` : null);
+  if (why) return { source: 'unread', why };
+  // A PR whose own copy is older than FRESH_MS (the mirror left it so to fetch it again, as a process
+  // asked) is listed, marked `unread` with no fingerprint, so no kept verdict is reused on it.
+  const list = Object.values(prs.prs ?? {}).filter((e) => e?.value && e.value.state === 'OPEN' && (!base || e.value.base_ref === base))
+    .sort((a, b) => b.value.number - a.value.number).map((e) => {
+      const v = viewOf(e.value);
+      const shown = fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v;
+      if (now - Date.parse(e.fetched_at) <= FRESH_MS) return { ...shown, fingerprint: e.fingerprint ?? null };
+      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${FRESH_MS / 1000}s ago`);
+      return { ...shown, fingerprint: null, unread: true };
+    });
+  return { source: 'mirror', list };
+}
+
+// One PR's review threads, as THREADS_QUERY answers. -> prRead's answers, with `payload` for a copy.
+// A copy whose threads the mirror could not read whole is unread.
+export function threadsRead(repo, n, opts = {}) {
+  const r = prRead(repo, n, { ...opts, checks: false });
+  if (r.source !== 'mirror') return r;
+  if (r.value.threads?.complete === false || !Array.isArray(r.value.threads?.list)) {
+    ask(S.slugOf(repo), n, opts.now ?? Date.now(), opts.root ?? S.mirrorRoot(), 'its review threads not read whole');
+    return { source: 'unread', why: 'the mirror has not read its review threads whole' };
+  }
+  return { ...r, payload: threadsPayload(r.value) };
+}
+
+const login = (l) => (l ? { login: l } : null);
+const reviewNode = (r) => ({ id: r.id, author: login(r.author), body: r.body ?? '', state: r.state, submittedAt: r.submitted_at ?? null, commit: r.commit ? { oid: r.commit } : null });
+const threadNode = (t) => ({
+  id: t.id, isResolved: !!t.resolved, path: t.path ?? null, line: t.line ?? null, originalLine: t.original_line ?? null,
+  comments: { nodes: t.first ? [{ author: login(t.first.author), body: t.first.body ?? '',
+    pullRequestReview: t.first.review ? { id: t.first.review.id, commit: t.first.review.commit ? { oid: t.first.review.commit } : null } : null }] : [] },
+  latest: { nodes: t.latest ? [{ author: login(t.latest.author), body: t.latest.body ?? '', createdAt: t.latest.at ?? null }] : [] },
+});
+
+// A stored PR (mirror.mjs prOf) as `gh pr view --json` gives the fields desk reads.
+export function viewOf(p) {
+  return {
+    number: p.number, title: p.title ?? '', url: p.url ?? null, body: p.body ?? '', createdAt: p.created_at ?? null, updatedAt: p.updated_at ?? null,
+    state: p.state, mergedAt: p.merged_at ?? null, closedAt: p.closed_at ?? null, isDraft: !!p.draft, author: login(p.author),
+    headRefName: p.head_ref ?? '', headRefOid: p.head_sha ?? '', baseRefName: p.base_ref ?? '', baseRefOid: p.base_sha ?? '',
+    mergeCommit: p.merge_commit ? { oid: p.merge_commit } : null,
+    mergeStateStatus: p.merge_state ?? 'UNKNOWN', mergeable: p.mergeable ?? 'UNKNOWN', reviewDecision: p.review_decision ?? '',
+    autoMergeRequest: p.auto_merge ? { enabledAt: p.auto_merge.enabled_at ?? null, mergeMethod: p.auto_merge.method ?? null } : null,
+    statusCheckRollup: rollupOf(p.checks?.contexts),
+    commits: p.head_sha ? [{ oid: p.head_sha, committedDate: p.head_at ?? null }] : [],
+    reviews: (p.reviews ?? []).map(reviewNode),
+  };
+}
+
+// The `gh pr view --json` fields a mirror copy holds.
+export const VIEW_FIELDS = Object.freeze(Object.keys(viewOf({})));
+
+// A stored PR as review-threads.mjs THREADS_QUERY answers it, but for the PR's conversation comments,
+// which the mirror does not hold: readThreads' `late` names none of them here. Only the pass reads `late`
+// (pass/fix-tries.mjs), from its own live read; the merge driver, which reads this, does not.
+export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
+  headRefOid: p.head_sha ?? '', reviewDecision: p.review_decision ?? null, author: login(p.author),
+  reviews: { nodes: (p.reviews ?? []).map(reviewNode) },
+  reviewThreads: { nodes: (p.threads?.list ?? []).map(threadNode) },
+} } } });
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  const [cmd, repo, n] = process.argv.slice(2);
+  const flag = (f) => { const a = process.argv.slice(2), i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
+  const answer = (r, ok) => {
+    if (r.source === 'mirror') { console.log(JSON.stringify(ok(r))); return 0; }
+    console.error(`${r.source === 'unread' || r.source === 'gone' ? r.source : `read live (${r.mode})`}: ${r.why}`);
+    return r.source === 'unread' ? 3 : 2;
+  };
+  if (cmd === 'mode') { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); }
+  else if (cmd === 'list' && repo) {
+    try { process.exitCode = answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
+    catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
+  }
+  else if (cmd === 'view' && repo && /^\d+$/.test(n ?? '') && flag('--json')) {
+    const fields = flag('--json').split(','), missing = fields.filter((f) => !VIEW_FIELDS.includes(f));
+    if (missing.length) { console.error(`reads: the mirror's copy of a PR has no ${missing.join(', ')}`); process.exitCode = 1; }
+    else process.exitCode = answer(prRead(repo, Number(n)), (r) => ({ ...Object.fromEntries(fields.map((f) => [f, r.view[f]])), fingerprint: r.fingerprint ?? null }));
+  }
+  else if (cmd === 'threads' && repo && /^\d+$/.test(n ?? '')) process.exitCode = answer(threadsRead(repo, Number(n)), (r) => r.payload);
+  else { console.error('usage: reads.mjs mode | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
+}

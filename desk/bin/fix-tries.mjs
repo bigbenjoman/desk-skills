@@ -51,6 +51,7 @@ import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { envFileRels, readRefusal, workerReads } from './desk-lines.mjs';
+import { sameHead } from './merge-log.mjs';
 
 // What a worker is told to run after it merges the base in, before it pushes (config-schema.mjs
 // mergeFixRows' rows). It lives here, not beside mergeFixRows: config-schema.mjs is shared by every
@@ -1886,10 +1887,8 @@ export const gapsFix = ({ pr, head, ready, answer, by = null }) => ({ kind: 'gap
 // A draft whose review verdict at its head has requirement gaps open, as its undraft record says.
 export const draftHasGaps = (t) => t?.pr_status?.isDraft === true && /not clean \([^)]*\bgaps=[1-9]/.test(String(t.undraft?.why ?? ''));
 // The latest of desk's own reviews (posted by `logins`, loginIn) whose verdict is at `sha`, or null.
-export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews ?? []).filter((x) => loginIn(x.author?.login, logins)).filter((x) => {
-  const at = markerOf(String(x.body ?? '').trim())?.sha;
-  return !!at && (sha.startsWith(at) || at.startsWith(sha));
-}).pop() ?? null);
+export const verdictReviewAt = (reviews, logins, sha) => (!sha ? null : (reviews ?? []).filter((x) => loginIn(x.author?.login, logins))
+  .filter((x) => sameHead(markerOf(String(x.body ?? '').trim())?.sha, sha)).pop() ?? null);
 // A PR left for the person on requirement gaps: a draft whose review at its head has gaps, or one stuck
 // on gaps only its person settles, some of which only their own comment accepts (accept-gaps.mjs).
 export const awaitsAcceptance = (t) => t?.result?.pr != null && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED'

@@ -168,9 +168,9 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   daemonAt(root, T0);
   cycleAt(root, w, 0);
   const p = S.readPr('acme__widgets', 7, { root, now: at(0) + 30000 });
-  t('AC6 a read carries the value, fetched time, source, age, staleness and fingerprint',
-    [p.value.number, p.value.head_sha, p.fetched_at, p.source, p.age_s, p.stale, Object.keys(p).sort()],
-    [7, 'sha7', iso(at(0)), 'snapshot', 30, false, ['age_s', 'fetched_at', 'fingerprint', 'source', 'stale', 'value', 'why']]);
+  t('AC6 a read carries the value, fetched time, source, age, staleness, fingerprint and whether GitHub has no such PR',
+    [p.value.number, p.value.head_sha, p.fetched_at, p.source, p.age_s, p.stale, p.gone, Object.keys(p).sort()],
+    [7, 'sha7', iso(at(0)), 'snapshot', 30, false, false, ['age_s', 'fetched_at', 'fingerprint', 'gone', 'source', 'stale', 'value', 'why']]);
   t('AC6 the fingerprint is head, then check rollup, reviews and threads', /^sha7\.[0-9a-f]{8}\.[0-9a-f]{8}\.[0-9a-f]{8}$/.test(p.fingerprint), true);
   const parts = (f) => f.split('.');
   const red = S.fingerprint({ ...p.value, checks: { ...p.value.checks, state: 'FAILURE' } });

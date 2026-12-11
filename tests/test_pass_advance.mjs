@@ -842,6 +842,12 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('issue-1669 AC2 with the round it parked at, so a requeue reads it as a Stage 7 resume', j(sets(conflict).some((f) => f.startsWith('last_round=') && JSON.parse(f.slice(11)).stage === '7/9')), 'true');
   const clean = run({ stage: '7/9' });
   t('issue-1669 a Stage 7 DONE on a PR not in conflict is recorded done as before', j(types(clean).includes('done')), 'true');
+  const unread = run({ stage: '7/9' }, { 'pr-conflict': () => ({ unread: true }) });
+  t('a Stage 7 DONE whose PR the GitHub mirror has not read since the finish is neither recorded done nor parked, until a pass reads it',
+    j([types(unread).includes('done'), types(unread).includes('park'), /read next pass, before it is recorded done/.test(JSON.stringify(unread))]), '[false,false,true]');
+  const gone = run({ stage: '7/9' }, { 'pr-conflict': () => ({ gone: 'GitHub has no PR 1655 in this repo' }) });
+  t('a Stage 7 DONE whose PR the GitHub mirror says GitHub does not have is parked naming that, not left unread',
+    j([types(gone).includes('done'), types(gone).includes('park'), /PR #1655, which is not on GitHub in this repo/.test(JSON.stringify(gone))]), '[false,true,true]');
   let early = 0;
   const atFour = advance(snap(ticket('C', { stage: '4/9' }), logOf('C', 'AUTOPILOT_STAGE: 4/9\nAUTOPILOT_DONE: pr=1655 jira=Done', [said('x'), RESULT])), { 'pr-conflict': () => { early += 1; return { base: 'main' }; } });
   t('issue-1669 a DONE before Stage 7 does not read the PR\'s conflict', j([types(atFour).includes('done'), early]), '[true,0]');

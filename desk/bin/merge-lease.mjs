@@ -40,6 +40,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, EXIT_USAGE, LeaseStoreError, LeaseUsageError, RESET_COMMAND, acquire, kindMode, leaseDir, logEvent, ownerClaude, release, renew } from './leases.mjs';
+import { sameHead } from './merge-log.mjs';
 import { PROD_CLASSES } from './standing.mjs';
 import { fold } from './ticket-ledger.mjs';
 import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
@@ -49,7 +50,6 @@ import { ledgerOn, ledgerTarget } from './queue-ledger.mjs';
 const HOLD_S = 120;
 
 export const mergeKey = (repo, base) => `${repo}@${base}`;
-const sameHead = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
 
 // The ledger's record of PR `pr` merged or armed for auto-merge at head `sha`, from folded state
 // `state`: { event: 'merged' | 'armed', by, key, head_sha }, or null.

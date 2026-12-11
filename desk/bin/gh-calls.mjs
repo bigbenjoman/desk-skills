@@ -4,7 +4,7 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, role, identity, token, cmd, api, exit, counted[, read][, status][, cost][, requests][, held][, refused][, stderr][, cacheRemoved] }
+//   { at, repo, caller, role, identity, token, cmd, api, exit, counted[, read][, status][, cost][, requests][, held][, refused][, stderr][, confirm][, mirror][, cacheRemoved] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
@@ -15,7 +15,9 @@
 // (background, worker or mirror), else interactive; `identity` names whose token gh used and `token` its
 // kind, never the token (identityOf, tokenTypeOf). `stderr` is the first line gh printed there for a call
 // GitHub refused for a rate limit, which also has gh-budget.mjs probeRefusal log which counter refused it
-// (probe). A log
+// (probe). `confirm` is true on a read DESK_GH_CONFIRM=1 marks as the one live read that confirms a write
+// (gh-confirm.mjs), and `mirror` is DESK_GH_MIRROR (`degraded`: a read made live because the GitHub mirror
+// is down, mirror/reads.mjs). A log
 // that cannot be written is skipped in silence: the gh call's own result never depends on it.
 //
 // One call's arguments are not passed on as given: the body of a PR comment, an issue comment or a PR
@@ -480,6 +482,8 @@ export function record({ args, exit, status = null, cost = null, cacheRemoved = 
   if (held) rec.held = held;
   if (refused) rec.refused = true;
   if (stderr) rec.stderr = stderr;
+  if (env.DESK_GH_CONFIRM === '1') rec.confirm = true;
+  if (env.DESK_GH_MIRROR) rec.mirror = String(env.DESK_GH_MIRROR);
   if (api !== 'none') rec.read = isRead(args) && env.DESK_GH_CONFIRM !== '1';
   rec.counted = api !== 'none' && status !== 304 && !held;
   if (rec.counted && requests > 1) rec.requests = requests;

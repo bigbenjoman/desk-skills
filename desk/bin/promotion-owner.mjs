@@ -42,6 +42,9 @@
 //   node promotion-owner.mjs drive      one driver loop's look at the batch's promotion PR; prints the
 //                                       lines for the driver's log, and `disarm\t<pr>\t<head>\t<why>` for
 //                                       an armed auto-merge the driver turns off. Reads DESK_QUEUE and DESK_STATE.
+//                                       The PR is the GitHub mirror's copy with mirror reads on
+//                                       (mirror/reads.mjs), and an undraft decided on that copy follows one
+//                                       live read. It is read live while a feature's children are not all in.
 //   node promotion-owner.mjs approve <pr> <head> <target>
 //                                       records the person's approval of the batch's promotion PR <pr>
 //                                       at the head and target they were shown, while it is still there
@@ -58,6 +61,8 @@ import { execGit } from './remote-git.mjs';
 import { promotionReadiness, unreadyWhy, promotionHolds } from './batch-state.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
+import { CONFIRM_ENV } from './gh-confirm.mjs';
+import { DEGRADED_ENV, prRead } from './mirror/reads.mjs';
 import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
 import { logTaken, sameSha } from './standing.mjs';
 
@@ -355,19 +360,31 @@ async function drive(out = console.log) {
   if (promotionFinished(p)) return clear(`#${p.pr} merged`);
   const repo = process.env.DESK_GH_REPO;
   const root = process.env.DESK_REPO_ROOT || process.cwd();
-  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,baseRefName,statusCheckRollup,autoMergeRequest']);
-  let view = null, pr = null;
-  try { view = JSON.parse(v.out); pr = { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null, base: view.baseRefName ?? null }; } catch { /* unread */ }
-  if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
-  if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
+  // The PR as GitHub has it now, null where it could not be read; `env` marks the call in the call log.
+  const live = (env = {}) => {
+    const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,baseRefName,statusCheckRollup,autoMergeRequest'], { env: { ...process.env, ...env } });
+    try { return JSON.parse(v.out); } catch { return null; }
+  };
   const feature = q.feature === true;
   const ready = promotionReadiness(q);
+  // The GitHub mirror's copy with mirror reads on (mirror/reads.mjs), one too old to decide on unread this
+  // look; else live, marked in the call log where the mirror is down. While a feature's children are not
+  // all through it is always live, whatever the copy says, as epic_armed's own read is: it decides a
+  // write (armedStep's disarm), not a verdict, and an auto-merge armed since the mirror's copy, or while
+  // the copy is unread, would otherwise stand a whole look and could land the unfinished feature.
+  const m = prRead(repo, p.pr);
+  const unfinished = ready?.kind === 'promotion' && !ready.ready;
+  const fromCopy = m.source === 'mirror' && !unfinished;
+  const view = fromCopy ? m.view : m.source === 'live' || unfinished ? live(m.mode === 'degraded' ? DEGRADED_ENV : {}) : null;
+  const pr = view && { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null, base: view.baseRefName ?? null };
+  if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
+  if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
   const armed = armedStep(ready, { armed: view.autoMergeRequest != null, head: pr.head, mode });
   if (armed) out(armed);
-  const checks = promotionChecks(p.pr, repo, view);
   // A draft whose §4 Base checks have not all passed is not green: CI skips its required checks on a
   // draft, and the base gate keeps it in draft until they pass (base-gate.mjs finish).
-  const green = !checks.why && checks.red.length === 0 && !checks.base.red.length && !checks.base.waiting.length;
+  const isGreen = (v) => { const c = promotionChecks(p.pr, repo, v); return !c.why && c.red.length === 0 && !c.base.red.length && !c.base.waiting.length; };
+  const green = isGreen(view);
   // A fetch that failed or ran out leaves the lag unread, so no sync is taken on stale refs.
   const fetched = sh('git', ['-C', root, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${source}:refs/remotes/origin/${source}`]);
   const log = fetched.ok ? sh('git', ['-C', root, 'log', '--first-parent', '--format=%ct', `origin/${base}..origin/${source}`]) : fetched;
@@ -411,6 +428,12 @@ async function drive(out = console.log) {
     return 0;
   }
   if (d.act === 'undraft') {
+    // Decided on the mirror's copy, it is taken out of draft only where one live read still shows it so.
+    const v = fromCopy ? live(CONFIRM_ENV) : view;
+    if (!v || v.state !== 'OPEN' || v.headRefOid !== pr.head || v.baseRefName !== pr.base || !isGreen(v)) {
+      out(`#${r.pr} promotion PR: GitHub's live read does not show it open and green at ${String(pr.head).slice(0, 9)}, as the mirror's copy did, so it stays in draft — looked at again next loop`);
+      return 0;
+    }
     const u = readyPromotion(r.pr, repo, { what: `undrafted the promotion PR #${r.pr}, green with the base gate passed at its head` });
     if (!u.ready) { out(`#${r.pr} promotion PR: green with the base gate passed at its head, not out of draft: ${u.note}`); return 0; }
     // The gate's record says so too, as when the base gate undrafts it.

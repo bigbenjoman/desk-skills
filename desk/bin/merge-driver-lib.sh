@@ -13,7 +13,7 @@ by_author(){
   jq -ce --arg a "$1" --argjson lim "${2:-0}" '
     if type != "array" then error("not a PR list")
     elif $lim > 0 and length >= $lim then error("the PR list reached its limit of \($lim), so it may have left PRs out")
-    else [.[] | select($a == "" or ((.author.login // "") | ascii_downcase) == ($a | ascii_downcase))] end'
+    else [.[] | select($a == "" or ((.author.login // "") | ascii_downcase | ltrimstr("app/")) == ($a | ascii_downcase | ltrimstr("app/")))] end'
 }
 
 # lock_take <dir> [point]: makes the lock <dir> holding this shell's pid. A dead holder's lock is taken
@@ -45,6 +45,24 @@ signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|no
 # gh_err_line <gh's stderr file> -> its last line that says anything, cut to 300 characters, or "no error
 # text" where it holds none: what a failed read is logged with.
 gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 | cut -c1-300); printf '%s' "${l:-no error text}"; }
+
+# How this loop reads PRs (mirror/reads.mjs, MIRROR_READS its path): `on` from the GitHub mirror's copy,
+# `degraded` live with the mirror down, `off` live as before. Read once per loop into MIRROR_MODE.
+mirror_mode(){ node "$MIRROR_READS" mode 2>/dev/null | cut -f1 | grep -E '^(on|off|degraded)$' || echo off; }
+# gh_pr_view <n> <fields>: PR <n> of $REPO as open_prs (below) reads a list: with MIRROR_MODE on, the
+# mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked) or 1 (a field its
+# copy lacks); read live and marked where the mirror says to, or degraded; off, as gh gives it.
+gh_pr_view(){
+  local out rc
+  case "${MIRROR_MODE:-off}" in
+    on) out=$(node "$MIRROR_READS" view "$REPO" "$1" --json "$2"); rc=$?
+        if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded gh pr view "$1" --repo "$REPO" --json "$2"; return; fi
+        [ "$rc" -ne 0 ] || printf '%s\n' "$out"
+        return "$rc" ;;
+    degraded) DESK_GH_MIRROR=degraded gh pr view "$1" --repo "$REPO" --json "$2" ;;
+    *) gh pr view "$1" --repo "$REPO" --json "$2" ;;
+  esac
+}
 
 # budget_wait: where GitHub reads are held for the budget (gh-budget.mjs hold-left: the hold the first
 # refusal wrote, or an empty bucket), logs it and pauses until the hold ends, then succeeds; fails at once
@@ -170,7 +188,28 @@ PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,stat
 # pr-states.mjs's few to a query. gh's error goes to $GH_ERR. Returns gh's exit status (4 signed out), or
 # 1 for a list by_author refuses. A states read that fails still returns 0, the PRs it could not read
 # without their state (so no verdict of theirs is reused), and leaves its error in $GH_ERR.states.
+# With MIRROR_MODE on (mirror_mode), the list is the GitHub mirror's copy (mirror/reads.mjs list), each
+# PR with exactly the <fields> asked for (PR_STATE_FIELDS too, with `states`) and its `fingerprint`,
+# filtered the same way: exit 3, with why in $GH_ERR, where the mirror's copy is too old (the list is
+# unread this loop), and 1 on a field its copy lacks. One the mirror says to read live (exit 2: it went
+# down since the loop read its mode) is read live under DESK_GH_MIRROR=degraded, which the call log
+# records, as is every list while degraded.
 open_prs(){
+  local out rc
+  case "${MIRROR_MODE:-off}" in
+    on) rm -f "$GH_ERR.states"
+        out=$(node "$MIRROR_READS" list "$1" ${2:+--base "$2"} --json "$5${6:+,$PR_STATE_FIELDS}" 2>"$GH_ERR"); rc=$?
+        case "$rc" in
+          0) printf '%s' "$out" | by_author "$3" "$4" 2>"$GH_ERR" ;;
+          2) DESK_GH_MIRROR=degraded live_open_prs "$@" ;;
+          *) return "$rc" ;;
+        esac ;;
+    degraded) DESK_GH_MIRROR=degraded live_open_prs "$@" ;;
+    *) live_open_prs "$@" ;;
+  esac
+}
+# live_open_prs: open_prs's list as gh gives it.
+live_open_prs(){
   local repo="$1" base="$2" author="$3" lim="$4" fields="$5" raw full rc
   rm -f "$GH_ERR.states"
   raw="$(gh pr list --repo "$repo" --state open ${base:+--base "$base"} --limit "$lim" --json "$fields" 2>"$GH_ERR")"; rc=$?

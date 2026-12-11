@@ -124,6 +124,10 @@ db_config ac4 patch yes; rvloop; rvloop
 check "DS-1155 AC4: with main-deploys-prod yes it is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 green and clean-reviewed at d40111111, HELD: merging it into main deploys production (§4 Main deploys production is yes) — waiting on the person'"'"'s merge or leave"'
 check "DS-1155 AC4: one tap item is raised, merge or leave, never applied by default, however many loops" '[ "$(asks 401)" = 1 ] && [ "$(jq -c "[.asks[0].options, .asks[0].recommended, (.asks[0].never_default != null)]" "$T/state/asks.json")" = "[[\"merge\",\"leave\"],\"merge\",true]" ]'
 answer "$(ask_id 401)" merge
+# Its verdict was reused while the tap held it, so the merge rests on a fresh read the loop after.
+rvloop
+check "DS-1248 AC3: once the person's answer lifts the hold, a verdict reused while held is read afresh before merging" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 green at d40111111: nothing holds it now, and its verdict was reused while it was held — read afresh before merging"'
 rvloop
 check "DS-1155 AC4: once the person chooses merge, it merges" '[ "$(merged)" = 401 ] && echo "$out" | grep -q "#401 the person chose merge on ask:"'
 
