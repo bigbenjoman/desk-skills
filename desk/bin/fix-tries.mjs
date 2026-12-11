@@ -185,7 +185,8 @@ const ownOf = (mine, base) => {
 // baseSplit): -> null with no read, a `held` call when every one is red on the base too, at the PR's
 // merge base or on the job's latest run since (no try is spent: the hold clears once the job passes
 // on the base), else the split, whose `record` the ticket keeps as `base_red`, with the checks left
-// to a person (`notMine`) joined by those red on the base too.
+// to a person (`notMine`) joined by those red on the base too. A `held` call says, as `theirs`, the red
+// checks beside the base's that a person clears: the base's repair turns none of them green.
 function againstBase(t, head, mine, notMine, ctx) {
   if (!ctx.baseRead) return null;
   const s = baseSplit(mine, head, t.base_red, ctx.baseRead), branch = ctx.base ?? 'the base';
@@ -196,9 +197,19 @@ function againstBase(t, head, mine, notMine, ctx) {
   const atMb = b.red.filter((f) => !b.latest.includes(f));
   const where = [...(atMb.length ? [`${names(atMb)} red on ${b.branch} at the merge base${sha} too`] : []),
     ...(b.latest.length ? [`${names(b.latest)} red on ${b.branch}'s latest run of ${b.latest.length === 1 ? 'that job' : 'those jobs'} since the merge base${sha}`] : [])].join(', and ');
-  return { held: { call: 'held', class: 'base red', base_red: b.record,
-    why: `base red: ${where}, so no fix try is spent on it; it goes to a fix try once that job passes on ${b.branch}` } };
+  const theirs = notMine.filter((f) => !f.held && personClears(f.kind));
+  return { held: { call: 'held', class: 'base red', base_red: b.record, ...(theirs.length ? { theirs: theirs.map((f) => f.name) } : {}),
+    why: `base red: ${where}, so no fix try is spent on it; it goes to a fix try once that job passes on ${b.branch}${theirs.length ? `. Red beside it and yours to clear now: ${stuckWhy({ checks: theirs })}` : ''}` } };
 }
+// Whether a person clears a red check by its §4 State check kind: not one that reads the review verdict,
+// which a review try posts, or an outside reviewer's review. A check of no kind a worker can't fix is theirs.
+const personClears = (kind) => kind !== 'verdict' && kind !== 'external';
+// The failing checks (a gate's) that are §4 State checks a person clears, read with the error lines their
+// pr_status `checks` hold, as draftChecksFix reads them.
+export const personState = (failing, stateChecks, checks) => {
+  const latest = latestPerCheck(checks ?? []);
+  return stateFailing(failing, stateChecks, (f) => checkLines(latest.find((x) => x.name === f.name))[0] ?? null).filter((f) => personClears(f.kind));
+};
 // The checks a ticket's base red hold names at this head, held or cleared (failure-class.mjs baseSplit).
 const holdAt = (t, head) => (head && t?.base_red?.head === head ? t.base_red : null);
 export const baseHeldAt = (t, head) => {
@@ -2625,7 +2636,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
   // One that failed on a read from GitHub is re-run once (readErrorRerun) where the answer would be stuck.
   const read = readErrorRerun(failingState, checks, ctx.classRerun);
   const clears = (f) => { const h = !read.call && read.hit.find((x) => x.name === f.name); return h ? readClears(h, read.note) : (!f.kind && missingKeyClears(checkLines(latest.find((x) => x.name === f.name)), ctx.ticketlessLabel)) || stateClears(f.kind); };
-  const state = [...new Map(failingState.map((f) => [f.name, { name: f.name, runId: f.runId, state: true, command: clears(f) }])).values()];
+  const state = [...new Map(failingState.map((f) => [f.name, { name: f.name, runId: f.runId, state: true, kind: f.kind, command: clears(f) }])).values()];
   const split = splitFailing((failing ?? []).filter((f) => !state.some((x) => x.name === f.name)), ctx);
   let mine = split.mine, notMine = [...split.notMine, ...state];
   // A stuck answer names a state check in its reason only: its record's checks are those a worker or an

@@ -2106,6 +2106,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get baseReads() { return baseReads; },
   get gateHandle() { return gateHandle; },
   get BASE_RED() { return BASE_RED; },
+  baseCallers: () => BASE_READS.callers(),
   get baseRedHeld() { return baseRedHeld; },
   get stuckWaits() { return stuckWaits; },
 }));

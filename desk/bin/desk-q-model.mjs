@@ -1201,9 +1201,10 @@ function draftNeed(q, t, needs, merging, now = Date.now(), ctx = NOBODY) {
 }
 
 // A draft's red checks now, by name: those its undraft call recorded as holding it (undraft.mjs `failing`,
-// the gate's code-red checks, kept by pass/undraft.mjs). Never its PR's raw status: the gate leaves out a
-// red §4 Advisory or Known flaky check, an older failed run a newer one passed and a §4 State check, none of
-// which holds the draft. null for a record kept before `failing` was, which the next pass rewrites: until
+// the gate's code-red checks and the §4 State checks red beside them that a person clears, kept by
+// pass/undraft.mjs). Never its PR's raw status: the gate leaves out a red §4 Advisory or Known flaky check
+// and an older failed run a newer one passed, and a §4 State check a review clears is desk's or the outside
+// reviewer's, none of which is the person's. null for a record kept before `failing` was, which the next pass rewrites: until
 // then, and while it is empty (red on no check a code fix makes green), the draft is the person's as before.
 const failingNow = (t) => (Array.isArray(t.undraft?.failing) ? [...new Set(t.undraft.failing.map((f) => f.name))] : null);
 
