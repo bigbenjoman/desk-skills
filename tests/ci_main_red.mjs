@@ -11,7 +11,7 @@
 //           run (the schedule, skipping the suite because main's head was already tested) counts as no
 //           result, nor does a run cancelled before any shard started (a waiting run a newer one replaced);
 //           a skip on the commit that latest run tested keeps the lane fresh. A red run's line names
-//           the commits since the last green run.
+//           the commits since the last green run, each run by the commit its shards tested.
 // While one is red, one issue labelled ci-main-red is open and assigned to OWNER; it is commented when
 // a run goes red, and commented and closed once every lane is green and fresh.
 //
@@ -58,7 +58,9 @@ const FIELDS = 'databaseId,conclusion,event,url,headSha,createdAt';
 
 const at = (r) => Date.parse(r.createdAt);
 const hours = (ms) => `${Math.floor(ms / 3600e3)} h`;
-const sha7 = (r) => String(r.headSha ?? '').slice(0, 7);
+// The commit a run tested: a macOS run's `tested` (testedOf) where it was read, else its head.
+const testedSha = (r) => r.tested ?? r.headSha;
+const sha7 = (r) => String(testedSha(r) ?? '').slice(0, 7);
 const short = (r) => `${r.conclusion} at ${sha7(r)} ${r.url}`;
 const isRed = (r) => FAILED.has(r.conclusion) || r.conclusion === 'cancelled';
 
@@ -88,8 +90,8 @@ export function testsLane(runs) {
 function sinceGreen(ran, last, repo) {
   const green = ran.find((r) => r !== last && r.conclusion === 'success');
   if (!green) return 'no green run among the runs read';
-  if (green.headSha === last.headSha) return `the last green run tested the same commit (${short(green)})`;
-  const compare = repo ? ` https://github.com/${repo}/compare/${green.headSha}...${last.headSha}` : '';
+  if (testedSha(green) === testedSha(last)) return `the last green run tested the same commit (${short(green)})`;
+  const compare = repo ? ` https://github.com/${repo}/compare/${testedSha(green)}...${testedSha(last)}` : '';
   return `commits since the last green run: ${sha7(green)}..${sha7(last)}${compare}`;
 }
 
@@ -117,14 +119,14 @@ export function macosLane(runs, now, running = false, repo = '') {
 // nothing), though the body still names it: only the scheduled check has no trigger.
 export function decide({ lanes, issue, trigger, replaced = false }) {
   const red = lanes.filter((l) => l.red).map((l) => `- ${l.line}`);
-  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${String(trigger.headSha).slice(0, 7)}: ${trigger.url}` : 'The daily check of main';
+  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${sha7(trigger)}: ${trigger.url}` : 'The daily check of main';
   if (red.length) {
     const body = `${what}\n\nRed now:\n${red.join('\n')}\n`;
     if (issue == null) return { action: 'create', body: `${body}\nThis issue closes itself when the latest run of each lane is green and fresh again (.github/workflows/ci-main-red.yml).` };
     return { action: trigger && !replaced && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
   }
   if (issue == null) return { action: 'none', body: 'main is green and no issue is open' };
-  return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${String(trigger.headSha).slice(0, 7)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
+  return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${sha7(trigger)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
 }
 
 // The commit the lane last tested, green or red, from its completed runs on main, newest first: a passed
@@ -136,7 +138,7 @@ const lastTested = (runs) => runs.find((r) => (r.conclusion === 'success' && r.s
 export const nightlyDue = (runs, head) => { const r = lastTested(runs); return !head || (r?.tested ?? r?.headSha) !== head; };
 // The commit a run's shards tested: the `on <sha>` its shard job names end with, else its head (a run
 // from before the lane picked its commit).
-export const testedOf = (r, jobs) => /\bon ([0-9a-f]{7,40})$/.exec(jobs.find((j) => j.name !== PLAN_JOB && j.name.startsWith('macOS shard'))?.name ?? '')?.[1] ?? r.headSha;
+export const testedOf = (r, jobs) => /\bon ([0-9a-f]{7,40})$/.exec(jobs.find((j) => /^macOS (picked )?shard/.test(j.name))?.name ?? '')?.[1] ?? r.headSha;
 // The job that writes the `tests` check the auto-release reads (tests.yml).
 export const TESTS_JOB = 'tests';
 // The newest commit whose `tests` check passed, from main's completed tests push runs newest first: a
@@ -296,13 +298,17 @@ function alarm(env, now) {
   const jobs = new Map();
   const jobsOnce = (r) => { if (!jobs.has(r.databaseId)) jobs.set(r.databaseId, jobsOf(r)); return jobs.get(r.databaseId); };
   const passedOver = (r) => { r.skipped = !shardStarted(jobsOnce(r)); };
+  const readTested = (r) => { r.tested ??= testedOf(r, jobsOnce(r)); };
   const settled = (runs) => {
-    let latest = null;
+    let latest = null, done = null;
     for (const r of runs) {
       if (r.conclusion === 'success') r.skipped = !ranSuite(jobsOnce(r));
       else if (r.conclusion === 'cancelled') passedOver(r);
       if (r.skipped || r.conclusion === 'skipped') continue;
       latest ??= r;
+      if (r.conclusion !== 'cancelled') done ??= r;
+      // The runs macosLane names: the latest, the latest not cancelled and the last green one.
+      if (r === latest || r === done || r.conclusion === 'success') readTested(r);
       if (r.conclusion === 'success' || (!SILENT.has(r.conclusion) && !isRed(latest))) return true;
     }
     return false;
@@ -318,6 +324,7 @@ function alarm(env, now) {
   const cut = (trigger?.name === 'macOS' || trigger?.name === 'tests') && trigger.conclusion === 'cancelled' ? trigger : null;
   if (cut && cut.skipped === undefined) passedOver(cut);
   const replaced = cut?.skipped === true;
+  if (trigger?.name === 'macOS') readTested(trigger);
   const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];
