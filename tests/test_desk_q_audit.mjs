@@ -328,7 +328,7 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
     '1 pass-running: shop shows 1 local worker running, but its last pass counted 0 running');
 }
 
-// ---- DS-1581: the audit holds the count shown to the workers running as the last pass ended, which its
+// ---- the audit holds the count shown to the workers running as the last pass ended, which its
 // line names (`workers`), and desk-q judges a worker live by the read the pass does
 {
   const out = (r) => `${r.code} ${r.out.trim()}`;
@@ -342,7 +342,9 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('DS-1581 AC4 so does one with no start recorded', ran(SECOND, null, up), true);
   t('DS-1581 AC3 a counted worker resumed since still counts', ran({ ...SECOND, running_at: minsAgo(0.5) }, true, up), true);
   t('DS-1581 AC3 one started and finished since is left out', ran({ ...SECOND, running_at: minsAgo(0.5) }, null, { ...gone, done: true }), false);
-  t('DS-1581 AC3 so is one started and stopped since', ran({ state: 'parked', updated_at: minsAgo(0.2), park: { since: minsAgo(0.2), kind: 'stopped' } }, null), false);
+  const halted = { state: 'parked', updated_at: minsAgo(0.2), park: { since: minsAgo(0.2), kind: 'stopped' } };
+  t('DS-1581 AC3 so is one started and stopped since', ran({ ...halted, running_at: minsAgo(0.5) }, null), false);
+  t('DS-1581 AC4 one started before it, not counted and stopped since stays in', ran({ ...halted, running_at: minsAgo(20) }, null), true);
   t('DS-1581 AC3 one the pass saw live that has gone since counts', ran(SECOND, true, gone), true);
   t('DS-1581 AC4 one it counted though it was not live does not', ran(SECOND, false, gone), false);
   t('DS-1581 AC3 one whose ticket moved on since counts', ran({ ...READY, updated_at: minsAgo(0.5) }, true), true);
@@ -358,8 +360,7 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('DS-1581 passWorkers names each local running ticket and whether it is live',
     JSON.stringify(passWorkers([{ key: 'A', ...RUNNING }, { key: 'B', ...SECOND }, { key: 'C', state: 'running', location: 'cloud', cloud: { session: 's' } }, { key: 'D', ...READY }], '/nonexistent', new Set(['sid-1']))), '{"A":true,"B":false}');
   t('DS-1581 and does not know with the registry unread', JSON.stringify(passWorkers([{ key: 'A', ...RUNNING }], '/nonexistent', null)), '{"A":null}');
-  // AC2/AC5: a Codex worker is in no Claude registry. The pass finds it in the process table; desk-q read
-  // the registry alone, and showed it finishing once its log went quiet.
+  // A Codex worker is in no Claude registry: the pass and desk-q both find it in the process table.
   const sid = `cx-${process.pid}-ds1581`;
   const W = world({ tickets: { 'SH-1': { ...RUNNING, session_id: sid } }, line: { held_by: {}, cap: CAP, running: 1, workers: { 'SH-1': true } }, agents: [] });
   const fake = join(W.T, 'codex-worker.mjs');

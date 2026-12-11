@@ -130,15 +130,15 @@ export const passWorkers = (tickets, stateDir, liveSids, now = Date.now()) => Ob
 export function ranAtPass(t, line, { running = false, finishing = false, done = false, loggedAt = null } = {}) {
   const at = Date.parse(line?.at ?? ''), wrote = at + (Number(line?.duration_ms) || 0);
   const by = line?.workers ?? null, counted = by != null && Object.hasOwn(by, t.key);
+  if (by && !counted && Date.parse(t.running_at ?? '') >= wrote) return false;
   if (runningHere(t)) {
-    if (by && !counted && Date.parse(t.running_at ?? '') >= wrote) return false;
     // Gone, but the pass counted it: it said it finished without the DONE a pass harvests on, its log was
     // written as the pass ran, or the pass saw it live. Otherwise the pass should have harvested it.
     return running || (finishing && (done || (loggedAt ?? -Infinity) >= at - FRESH_LOG_MS || (counted && by[t.key] !== false)));
   }
   // Ended: after the line only if its ticket was written since.
-  if (by) return counted && Date.parse(t.updated_at ?? '') >= wrote;
-  // A line from before `workers`: a stop since, never of a cloud session, which held no local worker.
+  if (counted) return Date.parse(t.updated_at ?? '') >= wrote;
+  // Not named by the line: a stop since, never of a cloud session, which held no local worker.
   return t.state === 'parked' && t.park?.kind === 'stopped' && !runsInCloud(t)
     && t.cloud?.abandoned_at !== t.park.since && Date.parse(t.park.since) >= wrote;
 }
