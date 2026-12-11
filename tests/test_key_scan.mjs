@@ -501,6 +501,8 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     [bash('grep -rn KEY tests', grepped), bash('grep -rn KEY tests | head -5', grepped), bash('grep -rn --color KEY tests', grepped.replace(FIXTURE, `\x1b[31m${FIXTURE}\x1b[m`))],
     [true, true, true]);
   t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
+  t('DS-1589 a placeholder PEM body printed beside a committed key leaves it committed, filler alone or after a real-looking start',
+    [pem('A'.repeat(256)), pem(`MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${'A'.repeat(200)}`)].map((p) => bash('grep -rn KEY tests; cat k.pem', `${grepped}\n${p}`)), [true, true]);
   t('DS-1191 a grep of the BEGIN line alone, with no END line after it, is judged by the key under it, not by what was printed next',
     bash('grep -A3 BEGIN k.pem; ls', `${pem(bigBody).split('\n-----END')[0]}\n--\nSomeOther1IdentifierPrintedByTheNextCommand\n`), true);
   writeFileSync(join(wt, 'tests', 'a.mjs'), `const KEY = '${FIXTURE}';\n// moved\n${source(bigBody)}`);

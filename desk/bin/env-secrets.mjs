@@ -203,12 +203,13 @@ function pemBodies(text) {
     return lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1).match(BASE64_RUN) ?? []);
   });
 }
-const longEnough = (lines) => lines.flat().reduce((sum, r) => sum + r.length, 0) >= PEM_BODY_MIN;
-// A placeholder's filler counts for nothing (`AAAA…`), as in a key's body (keyWord).
-const pemKeyBody = (text) => pemBodies(text).some((lines) => {
+// Whether one BEGIN line's runs (pemBodies) are key material: a placeholder's filler counts for nothing
+// (`AAAA…`), as in a key's body (keyWord). keyPrefixesIn and keyMaterialIn both judge a body by it.
+const keyBody = (lines) => {
   const b = cutFiller(lines.flat().join(''));
   return b.length >= PEM_BODY_MIN && !placeholder(b);
-});
+};
+const pemKeyBody = (text) => pemBodies(text).some(keyBody);
 
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
@@ -247,7 +248,7 @@ export function keyMaterialIn(text) {
   const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
   const unsure = new Set();
-  for (const lines of pemBodies(raw).filter(longEnough)) {
+  for (const lines of pemBodies(raw).filter(keyBody)) {
     const from = lines.findIndex((l) => l.length);
     const to = lines.findIndex((l, i) => i > from && !l.length);
     const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
