@@ -337,6 +337,16 @@ const printings = [
   ['grep -n on a path holding colon, digits, colon and a space', (l, i) => `a:12: b.patch:${i + 1}:${l}`],
   ['grep -n -C, context lines with dashes', (l, i) => `DS-1528-fix.patch${l[0] === '+' || l[0] === '-' ? ':' : '-'}${i + 1}${l[0] === '+' || l[0] === '-' ? ':' : '-'}${l}`],
   ['docker logs -t', (l) => `2026-12-11T10:00:00.123456789Z ${l}`],
+  ['grep -r with no line numbers', (l) => `x.patch:${l}`],
+  ['grep -r -A with no line numbers', (l) => `x.patch-${l}`],
+  ['grep -r -C on an absolute path', (l) => `/home/ci/studia-web/x.patch${l[0] === '+' || l[0] === '-' ? ':' : '-'}${l}`],
+  ['grep -Z', (l) => `x.patch\0${l}`],
+  ['git diff --color', (l) => (/^[+-]/.test(l) ? `\x1b[3${l[0] === '+' ? 2 : 1}m${l[0]}\x1b[m\x1b[3${l[0] === '+' ? 2 : 1}m${l.slice(1)}\x1b[m` : l)],
+  ['git diff --word-diff', (l) => (l[0] === '+' ? `{+${l.slice(1)}+}` : l[0] === '-' ? `[-${l.slice(1)}-]` : l.slice(1))],
+  ['git log -p --graph', (l) => `| * ${l}`],
+  ['a merge\'s combined diff', (l) => (l[0] === ' ' ? ` ${l}` : `${l[0]}${l}`)],
+  ['git blame', (l, i) => `1a2b3c4d (Ben Lee 2026-12-11 10:00:00 +0000 ${i + 1}) ${l}`],
+  ['a // comment with no space', (l) => `//${l}`],
 ];
 const swapKey = pemOf(rsaKey(), 'pkcs1');
 for (const [name, f] of printings) {
@@ -345,6 +355,31 @@ for (const [name, f] of printings) {
       keyPrefixesIn(swapDiff(swapKey, from, to).split('\n').map(f).join('\n')), ['private key']);
   }
 }
+// DS-1528 diagnosis: no list of printings is whole, so what is before a line must not matter. Every kind of
+// key, swapped either way, is named after 60 prefixes of any characters, each ending in one base64 has not;
+// the same body with a line missing, or with none of the key, never is. Seeded, so a failure repeats.
+{
+  let seed = 1528;
+  const rand = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor((seed / 2147483648) * n); };
+  const any = 'abcXYZ0189/+=-:._ |()#>@~,\t→', last = '-: .|)#>@~\t→';
+  const some = (chars, n) => Array.from({ length: n }, () => chars[rand(chars.length)]).join('');
+  const prefixesTried = Array.from({ length: 60 }, () => `${some(any, rand(30))}${some(last, 1)}`);
+  const named = (text) => prefixesTried.filter((p) => keyPrefixesIn(text.split('\n').map((l) => p + l).join('\n')).includes('private key')).length;
+  for (const [name, p] of [['RSA PKCS1', swapKey], ['RSA PKCS8', pemOf(RSA, 'pkcs8')], ['EC SEC1', pemOf(ecKey(), 'sec1')], ['EC PKCS8', pemOf(ecKey(), 'pkcs8')],
+    ['Ed25519', pemOf(edKey(), 'pkcs8')], ['OpenSSH', ssh], ['locked PKCS8', pemOf(RSA, 'pkcs8', locked)], ['locked PKCS1', pemOf(RSA, 'pkcs1', locked)]]) {
+    t(`DS-1528 an ${name} key swapped in or out for a placeholder is named whatever is printed before each line`,
+      [named(swapDiff(p, '-', '+')), named(swapDiff(p, '+', '-'))], [60, 60]);
+  }
+  const short = swapKey.split('\n').toSpliced(9, 1).join('\n');
+  t('DS-1528 a key with a line missing, or a placeholder swapped for another, is not named whatever is printed before each line',
+    [named(swapDiff(short, '-', '+')), named(swapDiff(pem('NEW_PLACEHOLDER'), '-', '+'))], [0, 0]);
+}
+// A first line both sides share (every Ed25519 OpenSSH key's is the same), over an old body as wide as the key.
+t('DS-1528 a diff whose first body line is unchanged names the key that replaces an old body of the same width', [ssh, swapKey].map((p) => {
+  const ls = p.split('\n');
+  const old = Array(3).fill(`-${'Ab1/'.repeat(18).slice(0, ls[1].length)}`);
+  return keyPrefixesIn([ls[0], ls[1], ...old, ...ls.slice(2, -1).map((l) => `+${l}`), ls.at(-1)].map((l) => `x.patch-${l}`).join('\n'));
+}), [['private key'], ['private key']]);
 // DS-1528 review: a passphrase-encrypted PKCS#1 or SEC1 key swapped in for a multi-line placeholder.
 const swapLocked = (p) => {
   const ls = p.trim().split('\n');
@@ -352,6 +387,12 @@ const swapLocked = (p) => {
 };
 t('DS-1528 a diff swapping a passphrase-encrypted PKCS1 or SEC1 key in for a multi-line placeholder gives private key',
   [pemOf(rsaKey(), 'pkcs1', locked), pemOf(ecKey(), 'sec1', locked)].map((p) => keyPrefixesIn(swapLocked(p))), [['private key'], ['private key']]);
+// A body that never ends (no END line, then a long log) is read in good time, a key cut short at its top.
+{
+  const long = `${swapKey.split('\n').slice(0, 5).join('\n')}\n${Array.from({ length: 20000 }, (_, i) => `${'0123456789abcdef'.repeat(4)}  src/MIIE/MAP_${i}.mjs`).join('\n')}`;
+  const began = Date.now();
+  t('DS-1528 a cut-short key over a long log is not named, in under 10 seconds', [keyPrefixesIn(long), Date.now() - began < 10000], [[], true]);
+}
 t('DS-1528 a diff swapping one placeholder for another gives nothing',
   keyPrefixesIn(pem(['-OLD_PLACEHOLDER', '+NEW_PLACEHOLDER'].join('\n'))), []);
 t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',

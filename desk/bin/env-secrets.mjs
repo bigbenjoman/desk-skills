@@ -164,25 +164,26 @@ function pemBytes(lines, lastRun = false) {
   const added = body[0]?.startsWith('+');
   return Buffer.from(body.map((l) => (added ? l.replace(/^\+/, '') : l)).join(''), 'base64');
 }
-// The ASN.1 SEQUENCE `b` starts with, less whatever follows it (text printed after a key with no END
-// line), or null where `b` starts with none or is shorter than it says it is.
-function derSequence(b) {
-  if (b.length < 8 || b[0] !== 0x30) return null;
-  const k = b[1] & 0x80 ? b[1] & 0x7f : 0;
-  if (k > 4 || b[1] === 0x80) return null;
-  const size = 2 + k + (k ? b.readUIntBE(2, k) : b[1]);
-  return size <= b.length ? b.subarray(0, size) : null;
+// The size in bytes the ASN.1 SEQUENCE `b` starts with says it is, its header (derHeader) included, or 0
+// where `b` starts with none. What follows it is no part of it: text printed after a key with no END line.
+const derHeader = (b) => 2 + (b[1] & 0x80 ? b[1] & 0x7f : 0);
+function derSize(b) {
+  const k = derHeader(b) - 2;
+  if (b.length < 8 || b[0] !== 0x30 || k > 4 || b[1] === 0x80) return 0;
+  return 2 + k + (k ? b.readUIntBE(2, k) : b[1]);
 }
-// Whether `b` is a whole OpenSSH private key, a format node:crypto does not read: its magic, then a
-// cipher, a KDF, its options, a count of one key, the public key and the private one, each with its length.
+// The size in bytes the OpenSSH private key `b` starts with says it is, a format node:crypto does not read:
+// its magic, then a cipher, a KDF, its options, a count of one key, the public key and the private one,
+// each with its length. 0 where `b` starts with none, Infinity where it ends before its last length.
 const OPENSSH_MAGIC = 'openssh-key-v1\0';
-function opensshKey(b) {
-  if (b.subarray(0, OPENSSH_MAGIC.length).toString('latin1') !== OPENSSH_MAGIC) return false;
+const opensshStart = (b) => b.subarray(0, OPENSSH_MAGIC.length).toString('latin1') === OPENSSH_MAGIC;
+function opensshSize(b) {
+  if (!opensshStart(b)) return 0;
   let at = OPENSSH_MAGIC.length;
   const uint = () => { const n = at + 4 <= b.length ? b.readUInt32BE(at) : Infinity; at += 4; return n; };
   const field = () => { const n = uint(); at += n; return n; };
   for (let i = 0; i < 3; i++) field();
-  return uint() === 1 && field() > 0 && field() > 0 && at <= b.length;
+  return uint() === 1 && field() > 0 && field() > 0 ? at : 0;
 }
 // Whether the whole SEQUENCE `der` is the private key `label` names: one node parses, or a PKCS#8 one
 // under a passphrase, which no parser opens without it.
@@ -192,79 +193,79 @@ function derKey(label, der) {
   const b64 = der.toString('base64').replace(/.{64}(?=.)/g, '$&\n');
   try { createPrivateKey(`-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`); return true; } catch { return false; }
 }
-// A PKCS#1 or SEC1 key under a passphrase: its two header lines, first after its BEGIN line, and the
-// least its ciphertext can be (an EC P-256 key's is longer). Ciphertext states no length, so one cut
-// short past that is still named.
-const PROC_TYPE = /Proc-Type:\s*4,\s*ENCRYPTED/;
-const DEK_INFO = /DEK-Info:\s*[A-Z0-9-]+,[0-9A-Fa-f]{16}/;
-const CIPHERTEXT_MIN = 48;
+// A PKCS#1 or SEC1 key under a passphrase: its two headers, then a whole line of ciphertext, which every
+// such key has more than one of. Ciphertext states no length, so one cut short past that is still named.
+const LEGACY_LOCKED = /Proc-Type:\s*4,\s*ENCRYPTED[\s\S]*?DEK-Info:\s*[A-Z0-9-]+,[0-9A-Fa-f]{16,}[\s\S]*?[A-Za-z0-9+/]{64}/;
 // Each PEM private key free text holds whole, as where its BEGIN line starts and its body ends: a body
-// that decodes to a key (derKey, opensshKey, or ciphertext under its headers), up to its END line, the
-// next PEM line or the text's end. A placeholder, a stub, source text after a quoted BEGIN line and a
+// that holds a key (wholeKey), however each of its lines was printed, up to its END line, the next PEM
+// line or the text's end. A placeholder, a stub, source text after a quoted BEGIN line and a
 // body cut short are no key. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
-// A unified diff's two sides of a body whose lines carry its `+` and `-` (a key added in place of a
-// placeholder between unchanged BEGIN and END lines): the old side, lines with no `+`, and the new side,
-// lines with no `-`, each less its marker or context space. Base64 may start a line with `+`, so these
-// are only tried beside the body as printed, never in place of it. The marker is read after what printing
-// the diff joined before it (unprinted): a grep prefix, a Read or `cat -n` line number, a log timestamp.
-// A grep prefix is a line number between `:`s or `-`s, alone (one file's `6:`) or after a path, which may
-// hold spaces and its own dash-digits-dash (`DS-1528- fix.patch:6:`), so a line can end one at several
-// places a diff's marker, its context space or the line's end follows. One grep prints one path before
-// every line of a body, so each path every prefixed line could hold is tried (grepCuts), the first such
-// place as well, and a placeholder's own dashes are a cut tried beside the right one, never in place of it.
-const GREP_PREFIX = /^(?:\d+[:-](?=[-+ ]|$)|[^\s+-].*?[:-]\d+[:-](?=[-+ ]|$))/;
-const GREP_NUMBER = /[:-]\d+[:-](?=[-+ ]|$)/g;
-const LOG_TIME = /^(?:[^\t\n]*\t){0,2}\d{4}-\d\d-\d\dT[\d:.]+Z /;
-// Each path a grep prefix of line `l` could hold, with the length of that prefix.
-function grepPaths(l) {
-  const out = new Map();
-  const alone = l.match(/^\d+[:-](?=[-+ ]|$)/);
-  if (alone) out.set('', alone[0].length);
-  if (/^[^\s+-]/.test(l)) {
-    for (let at = 1; at < l.length; at++) {
-      GREP_NUMBER.lastIndex = at;
-      const m = GREP_NUMBER.exec(l);
-      if (!m) break;
-      if (!out.has(l.slice(0, m.index))) out.set(l.slice(0, m.index), m.index + m[0].length);
-      at = m.index;
+// Whether `b` starts with a whole key `label` names.
+function isKey(label, b) {
+  const size = derSize(b);
+  if (size) return size <= b.length && derKey(label, b.subarray(0, size));
+  return opensshSize(b) > 0 && opensshSize(b) <= b.length;
+}
+// Whether a key's own lines are somewhere among `lines`, whatever else is there: a placeholder a diff swaps
+// for it, or anything a tool prints before or after a line. What a tool prints is never matched, as that list
+// has no end (a grep path, a line number, a log time, a blame). The key says which runs of base64 are
+// its own: one starts as a key does (startsKey), which gives the key's size and its lines' width, so the rest
+// are runs of that width and a last one of exactly what is left. A run may have before it what the first had
+// joined to it (`//`) or a diff's `+`s, both base64 themselves. Runs of that width that are not the key's (an
+// old body a diff removes after a first line both share) are skipped from the front. TRIES bounds the work.
+const BASE64 = /[A-Za-z0-9+/]+/g;
+const KEY_START = /M(?=[A-P])|b3BlbnNzaC1rZXktdjE/g;
+const KEY_MIN = 48;
+const TRIES = 64;
+const decoded = (s) => Buffer.from(s, 'base64');
+// Whether `b`, a run's first bytes, is OpenSSH's magic or a SEQUENCE of a key's size that opens as a key
+// does: with its version, an INTEGER, or a locked PKCS#8 key's algorithm, a SEQUENCE.
+const startsKey = (label, b) => opensshStart(b)
+  || (derSize(b) >= KEY_MIN && b[derHeader(b)] === (label === LOCKED ? 0x30 : 0x02));
+function keyAmong(label, lines) {
+  const runs = lines.flatMap((l) => l.match(BASE64) ?? []);
+  return runs.some((run, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
+    if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false;
+    const first = run.slice(index);
+    const joined = run.slice(0, index);
+    const later = runs.slice(i + 1);
+    const cut = (r, size) => {
+      const before = r.slice(0, Math.max(0, r.length - size));
+      return r.length >= size && (before === joined || /^\+*$/.test(before)) ? r.slice(before.length) : null;
+    };
+    const full = later.flatMap((r, at) => { const text = cut(r, first.length); return text ? [{ at, text }] : []; });
+    for (let skip = 0; skip <= Math.min(full.length, TRIES); skip++) {
+      const rest = full.slice(skip);
+      const start = decoded(first + rest.slice(0, TRIES).map((f) => f.text).join(''));
+      const need = Math.ceil(((derSize(start) || opensshSize(start)) * 4) / 3);
+      if (!need || need === Infinity) continue;
+      const count = Math.max(0, Math.floor(need / first.length) - 1);
+      const left = need - first.length * (count + 1);
+      if (rest.length < count) continue;
+      const body = first + rest.slice(0, count).map((f) => f.text).join('');
+      const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map((r) => cut(r, left)).filter(Boolean).slice(0, TRIES) : [''];
+      if (lasts.some((last) => isKey(label, decoded(body + last)))) return true;
     }
-  }
-  return out;
-}
-// The body lines less a grep prefix, once for the first place each line's could end, and once for each
-// path every line that could hold one shares.
-function grepCuts(lines) {
-  const paths = lines.map(grepPaths);
-  const held = paths.filter((p) => p.size);
-  const shared = held.length ? [...held[0].keys()].filter((k) => held.every((p) => p.has(k))) : [];
-  return [lines.map((l) => l.replace(GREP_PREFIX, '')),
-    ...shared.map((k) => lines.map((l, i) => (paths[i].has(k) ? l.slice(paths[i].get(k)) : l)))];
-}
-function diffSides(printed) {
-  return grepCuts(printed.map((l) => l.replace(LOG_TIME, ''))).flatMap((cut) => {
-    const lines = cut.map((l) => l.replace(LINE_NUMBER, ''));
-    if (!lines.some((l) => /^[+-]/.test(l))) return [];
-    const side = (drop, mark) => lines.filter((l) => l[0] !== drop).map((l) => l.replace(mark, ''));
-    return [side('+', /^[- ]/), side('-', /^[+ ]/)];
-  });
+    return false;
+  }));
 }
 // Whether body lines `ls` hold a whole key `label` names: a PKCS#1 or SEC1 key's ciphertext under its two
-// passphrase headers, first or second, or bytes that decode to one (derKey, opensshKey).
-function wholeKey(label, ls) {
-  const proc = ls.findIndex((l) => PROC_TYPE.test(l));
-  if ((proc === 0 || proc === 1) && DEK_INFO.test(ls[proc + 1] ?? '')) return pemBytes(ls.slice(proc + 2)).length >= CIPHERTEXT_MIN;
-  const keyIn = (b) => { const der = derSequence(b); return der ? derKey(label, der) : opensshKey(b); };
-  return keyIn(pemBytes(ls)) || keyIn(pemBytes(ls, true));
-}
+// passphrase headers, or a key among the lines (keyAmong), or one wrapped unevenly, as they print it (pemBytes).
+const wholeKey = (label, ls) => LEGACY_LOCKED.test(ls.join('\n')) || keyAmong(label, ls)
+  || isKey(label, pemBytes(ls)) || isKey(label, pemBytes(ls, true));
+// What colour and word-diff put inside a line, next to its base64: escape codes, and `[-old-]{+new+}`.
+const COLOUR = /(?:\x1b|\\+(?:u001b|x1b|e|033))\[[0-9;]*[A-Za-z]/gi;
+const WORD_DIFF = /\{\+|\+\}|\[-|-\]/g;
 function privateKeysIn(text) {
   return [...text.matchAll(PEM_BEGIN_ALL)].flatMap((m) => {
     const from = m.index + m[0].length;
     const size = text.slice(from).search(/-----(BEGIN|END) /);
     const end = size < 0 ? text.length : from + size;
     const label = m[0].slice('-----BEGIN '.length, -'-----'.length);
-    const lines = text.slice(from, end).replace(/\\+[nr]/g, '\n').replace(/\\+\//g, '/').split(/[\r\n]+/).filter((l) => l.trim());
-    return [lines, ...diffSides(lines)].some((ls) => wholeKey(label, ls)) ? [{ start: m.index, end }] : [];
+    const lines = text.slice(from, end).replace(COLOUR, '').replace(WORD_DIFF, ' ').replace(/\\+[nr]/g, '\n').replace(/\\+\//g, '/')
+      .split(/[\r\n]+/).filter((l) => l.trim());
+    return wholeKey(label, lines) ? [{ start: m.index, end }] : [];
   });
 }
 // Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the
