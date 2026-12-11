@@ -963,7 +963,7 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   t('DS-1586 AC3 an install with no full commit gives why instead', [null, { commit: 'release-2026-11' }, { commit: full.slice(0, 12) }].map((i) => `${deskTarget(i).commit} ${/no cloud session can be brought to it/.test(deskTarget(i).why)}`).join('|'), 'null true|null true|null true');
   {
     const from = scratch('desk-target');
-    const g = (...a) => execFileSync('git', ['-C', from, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const g = (...a) => execFileSync('git', ['-C', from, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     g('init', '-q'); g('commit', '-q', '--allow-empty', '-m', 'one');
     g('update-ref', 'refs/remotes/origin/main', 'HEAD'); g('commit', '-q', '--allow-empty', '-m', 'two');
     g('update-ref', 'refs/remotes/origin/local-only', 'HEAD');
