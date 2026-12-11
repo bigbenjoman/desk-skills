@@ -114,7 +114,7 @@ const recordGaveUp = (cls, pid, waited) => TR.gaveUp({ cls, pid, secs: waited })
 // -> 0, logged or not.
 function note(rest, release, report) {
   const sep = rest.indexOf('--');
-  const [event, cls, ...more] = sep < 0 ? rest : rest.slice(0, sep);
+  const [event, cls, ...more] = sep < 0 ? rest : rest.slice(0, sep); // cut-ok: a list
   const words = sep < 0 ? [] : rest.slice(sep + 1);
   const opt = (n) => { const i = more.indexOf(`--${n}`); return i < 0 ? null : more[i + 1]; };
   const pid = Number(opt('pid')), waited = opt('waited'), lane = opt('lane');

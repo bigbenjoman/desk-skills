@@ -2098,7 +2098,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const bodies = left.filter((x) => !x.id);
   // A finding item names its own file:line first (any later one is evidence it cites); the body's own
   // text, every one it names, unless it is a PullBot body's, which is context only (bodyItems).
-  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))];
+  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))]; // cut-ok: a list of matches
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];

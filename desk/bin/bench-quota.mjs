@@ -68,7 +68,7 @@ export const GO = 'opencode-go';
 export function armVendor(arm) {
   const model = arm?.model ?? '';
   const slash = model.indexOf('/');
-  if (slash > 0) return model.slice(0, slash).toLowerCase();
+  if (slash > 0) return model.slice(0, slash).toLowerCase(); // cut-ok: to a slash's position
   return /^(gpt-|codex)/i.test(model) ? 'codex' : 'claude';
 }
 // Claude and Codex publish a meter the guard reads; GO has the bench's own allowance ledger instead.

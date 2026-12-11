@@ -1398,7 +1398,7 @@ export function fullReasons(job, wf) {
 export function checkIsJob(check, name) {
   const expr = name.indexOf('${{');
   return [check, check.replace(/^.+? \/ /, '')].some((c) => (expr > 0
-    ? c.startsWith(name.slice(0, expr))
+    ? c.startsWith(name.slice(0, expr)) // cut-ok: to an expression's position
     : c === name || c.startsWith(`${name} (`) || c.startsWith(`${name} / `)));
 }
 

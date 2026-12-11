@@ -1363,7 +1363,7 @@ const holdWords = (o) => `${o.key} (${(JIRA_CATEGORY[o.category] ?? o.category).
 // batch stage, or `<category>@<batch>`.
 const settledOf = (s) => {
   const str = String(s), yours = str.endsWith('+yours') ? '+yours' : '';
-  const v = str.slice(0, str.length - yours.length).split('@')[0];
+  const v = str.slice(0, str.length - yours.length).split('@')[0]; // cut-ok: less a suffix
   return `${v === 'done' || v === 'none' ? v : 'open'}${yours}`;
 };
 const blockerList = (pairs) => pairs.map(([b, s]) => [b, settledOf(s)]).sort(([a], [b]) => a.localeCompare(b)).map(([b, s]) => `${b}:${s}`).join(',');

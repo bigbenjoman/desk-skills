@@ -1676,7 +1676,7 @@ export const baseRedKey = (branch, since = null, n = 1) => {
   const k = `base-red-${slug}-${spell}${rep}`;
   if (k.length <= 100) return k;
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`;
+  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`; // cut-ok: a branch name's slug
 };
 // Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
 export const isBaseRedKey = (k, branch) => {

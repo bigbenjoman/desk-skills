@@ -424,7 +424,7 @@ export async function liveDeps({ refused, approved = false } = {}) {
 // This run's share of the waiting findings, and the issues their searches found: the oldest
 // MAX_FINDINGS (or `max`), fewer where the prompt would pass MAX_PROMPT_BYTES. -> {findings, candidates, prompt}
 export function batchFor(findings, candidatesOf, { jira = false, max = MAX_FINDINGS } = {}) {
-  let batch = findings.slice(0, Math.min(max, MAX_FINDINGS));
+  let batch = findings.slice(0, Math.min(max, MAX_FINDINGS)); // cut-ok: a list
   const cands = (fs) => [...new Map(fs.flatMap((f) => candidatesOf.get(f.id) ?? []).map((c) => [refLabel(c), c])).values()];
   for (;;) {
     const candidates = cands(batch);

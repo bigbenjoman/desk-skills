@@ -70,7 +70,7 @@ export function dbName(branch) {
   if (!slug) return null;
   if (slug.length <= DB_NAME_MAX) return slug;
   const hash = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `${slug.slice(0, DB_NAME_MAX - hash.length - 1).replace(/-+$/, '')}-${hash}`;
+  return `${slug.slice(0, DB_NAME_MAX - hash.length - 1).replace(/-+$/, '')}-${hash}`; // cut-ok: an ASCII slug
 }
 
 // A value as one shell word: bare where it holds nothing the shell reads, else single-quoted.

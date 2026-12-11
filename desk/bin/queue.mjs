@@ -1856,7 +1856,7 @@ switch (cmd) {
     for (const u of unless) {
       const eq = u.indexOf('=');
       if (eq < 1) throw new Error(`set --unless wants <field>=<value>, not "${u}"`);
-      const field = u.slice(0, eq), value = u.slice(eq + 1);
+      const field = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
       if (String(t[field] ?? '') === value) throw new Error(`${key}'s ${field} is ${value} now, so it is not written (--unless ${u}): ${pairs.join(' ')}`);
     }
     const held = unmergedBlockers(q, t, blockersOf(t));
