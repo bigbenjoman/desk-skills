@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, BASH32_PR_SLOW } from './scope_sections.mjs';
+import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, coveredBy, BASH32_PR_SLOW } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -198,6 +198,10 @@ t('issue-1760 a script a covers file glob and another suite claim runs both', [d
 t('issue-1760 a script only a covers file glob claims is unclaimed: changing it runs the globbing suites and names it', [decide(M('skills/desk-b/bin/helper.mjs'), fmap).suites, decide(M('skills/desk-b/bin/helper.mjs'), fmap).unclaimed],
   [['test_lint.sh', 'test_listed.mjs'], ['skills/desk-b/bin/helper.mjs']]);
 t('issue-1760 a covers: line glob still claims no script', fclaims('desk/bin/lock.mjs').includes('test_globbed.mjs'), false);
+const cb = (...ch) => coveredBy(ch, fmap).filter((s) => s !== 'test_lint.sh');
+t('DS-1588 AC1 coveredBy: a covers: or covers-file: line naming the file, a glob for a document only, old name or new',
+  [cb(...M('desk/bin/lone.mjs')), cb(...M('desk/bin/lock.mjs')), cb(...M('skills/desk-b/SKILL.md')), cb({ status: 'R', path: 'desk/bin/new.mjs', from: 'desk/bin/lone.mjs' })],
+  [['test_listed.mjs'], [], ['test_docs.mjs', 'test_listed.mjs'], ['test_listed.mjs']]);
 t('issue-1760 the covers file is claimed by the suite naming it, so changing it runs that suite', decide(M('tests/x.covers'), fmap).suites.includes('test_listed.mjs'), true);
 }
 

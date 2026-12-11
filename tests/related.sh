@@ -24,7 +24,13 @@
 # run, every suite included, takes only what fits LARGE_S recorded seconds, the suites nearest the change
 # first (tests/related_pick.mjs), and names the rest as left for CI. A scope that could not be decided
 # still runs every suite.
+#   bash tests/related.sh --plan
+# runs no suite and takes no slot: it prints reach= (the suites the change reaches, the ones it would leave
+# for CI included), total= (every suite), reason= and local= (the suites whose covers: line names a changed
+# file, and the ones the branch changed). desk-env test-scope reads it. It exits 1 when it cannot decide.
 set -u
+plan=""
+[ "${1:-}" != --plan ] || plan=1
 T="$(cd "$(dirname "$0")" && pwd)"
 SH="${BASH:-bash}"
 root="$(cd "$T/.." && pwd -P)"
@@ -79,6 +85,20 @@ else
       echo "related: left for CI, as the change reaches these L3 suites only through imports: $ci"
     fi
   fi
+fi
+if [ -n "$plan" ]; then
+  [ -n "$picked" ] || exit 1
+  total=0
+  for f in "$T"/test_*.sh "$T"/test_*.mjs; do [ ! -f "$f" ] || total=$((total + 1)); done
+  covers=$(grep -m 1 '^covers=' "$OUT"); covers=${covers#covers=}
+  near=""
+  for s in $changed $covers; do
+    case " $near " in *" $s "*) ;; *) [ ! -f "$T/$s" ] || near="${near:+$near }$s" ;; esac
+  done
+  # shellcheck disable=SC2086
+  if [ "$scope" = full ]; then reach=$total; else set -- $picked $ci; reach=$#; fi
+  printf 'reach=%s\ntotal=%s\nreason=%s\nlocal=%s\n' "$reach" "$total" "$DESK_RUN_REASON" "$near"
+  exit 0
 fi
 # A run is small when its suites' seconds in suite_durations.json total SMALL_S or less. Every suite,
 # or a suite with no recorded seconds, is large. A small run tells with-lock.sh so (DESK_LIGHT_SMALL),

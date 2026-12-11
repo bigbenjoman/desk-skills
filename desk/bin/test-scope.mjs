@@ -166,12 +166,32 @@ export function decide(changes, { shared = [], related = true } = {}) {
 // as written, once a changed file sits under its directory.
 export const takesFiles = (cmd) => /(^|[\s/])(vitest|jest)(\s|$)/.test(cmd);
 
+// A Related tests command that sizes its own runs says how far the change reaches when run with --plan
+// (desk-skills' tests/related.sh): the lines reach=, total=, reason= and local=, the last naming the suites
+// to run here. plansItself() is whether a script the command names mentions the flag (`read(path)` gives a
+// file's text or null), so a command that does not know it is never run with it.
+export const plansItself = (cmd, read) => cmd.split(/\s+/).some((w) => /\.(sh|mjs|js|py)$/.test(w) && /(^|[\s"'])--plan\b/m.test(read(w) ?? ''));
+// -> { reach, total, reason, local: [suites] } | null when the output is not a plan
+export function parsePlan(text) {
+  const v = Object.fromEntries([...String(text ?? '').matchAll(/^(reach|total|reason|local)=(.*)$/gm)].map((m) => [m[1], m[2].trim()]));
+  if (!/^\d+$/.test(v.reach ?? '') || !/^[1-9]\d*$/.test(v.total ?? '')) return null;
+  return { reach: Number(v.reach), total: Number(v.total), reason: v.reason ?? '', local: (v.local ?? '').split(/\s+/).filter(Boolean) };
+}
+// The decision once the plan is read: scope full-ci, leaving the suites to CI, where the change reaches
+// more than half of them; otherwise the decision as it was.
+export function leaveToCi(decision, plan) {
+  if (!plan || decision.scope === 'none' || plan.reach * 2 <= plan.total) return decision;
+  const here = plan.local.length ? `the suites whose covers: line names a changed file, and any the branch changed, run here` : `no suite's covers: line names a changed file, so none runs here`;
+  return { ...decision, scope: 'full-ci', reason: `the change reaches ${plan.reach} of ${plan.total} suites (${plan.reason}), left to CI; ${here}`, local: plan.local };
+}
+
 // What to run. `relatedItems` and `fullItems` are { dir, cmd } from §4 Related tests and §4 Unit
 // tests. With scope related, each changed file goes to the directory, among every item's, that
 // holds it most closely, and to every item there: each Related tests item runs with the file, and
 // the Unit tests items there run in full when the directory has fewer Related tests items than
 // Unit tests items, since which suite lacks a related form cannot be told. A suite left out of
-// §4 Related tests is never skipped.
+// §4 Related tests is never skipped. With scope full-ci, the Unit tests items run the decision's `local`
+// suites, named as their arguments, or nothing where there are none.
 // -> [{ dir, cmd, files: [paths relative to dir] }]
 const depth = (dir) => (dir === '.' ? 0 : dir.split('/').length);
 // The directory, among the items', that holds `path` most closely, and `path` relative to it.
@@ -185,6 +205,7 @@ export function nearestDir(items, path) {
 export function runs(decision, { relatedItems = [], fullItems = [] } = {}) {
   if (decision.scope === 'none') return [];
   if (decision.scope === 'full') return fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: [] }));
+  if (decision.scope === 'full-ci') return decision.local.length ? fullItems.map((i) => ({ dir: i.dir, cmd: i.cmd, files: decision.local })) : [];
   const related = new Map();
   const full = new Set();
   for (const f of decision.files) {

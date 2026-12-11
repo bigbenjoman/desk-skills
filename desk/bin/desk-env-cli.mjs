@@ -88,8 +88,9 @@
 //   node desk-env.mjs mem <avail|used|rss|status>   status: on WSL a second line, the page-cache reclaim's
 //                                             state and its last run (vmmem-reclaim.mjs): NOT RUNNING, with
 //                                             why, when it is on but its heartbeat says it has stalled
-//   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|none,
-//                                             reason=, changed=, workspace= per uncovered workspace, then
+//   node desk-env.mjs test-scope [--base <ref>]   what a worker tests before pushing: scope=related|full|full-ci|none,
+//                                             (full-ci: most suites, left to CI, the suite line naming the few to
+//                                             run here), reason=, changed=, workspace= per uncovered workspace, then
 //                                             DIR<TAB>CMD<TAB>FILES per suite to run (a workspace-test line per
 //                                             uncovered one), then UNCOVERED<TAB>DIR<TAB>WHY per touched workspace
 //                                             nothing runs
@@ -756,8 +757,19 @@ try {
       const items = (id) => { const v = configValues(id); return v && !isNone(v) ? v.map(parseCommandItem) : []; };
       const relatedItems = items('related-test-cmd');
       const pkgs = TS.workspacePackages(top);
-      const d = TS.decide(changes, { shared: TS.sharedPackages(pkgs), related: relatedItems.length > 0 });
       const suites = { relatedItems, fullItems: items('test-cmd') };
+      let d = TS.decide(changes, { shared: TS.sharedPackages(pkgs), related: relatedItems.length > 0 });
+      // With §4 Large related runs `ci`, the one Related tests command, where it plans its own runs, says
+      // whether the change reaches most suites. A plan that fails leaves the decision as it was. The plan
+      // reads origin/<default>, so a --base other than that asks for none.
+      const [own] = relatedItems;
+      if (d.scope !== 'none' && ref === `origin/${defaultBranch()}` && String(configValue('related-large-runs') ?? '').toLowerCase() === 'ci'
+        && relatedItems.length === 1 && suites.fullItems.length === 1 && own.dir === suites.fullItems[0].dir
+        && TS.plansItself(own.cmd, (p) => { try { return readFileSync(join(top, own.dir, p), 'utf8'); } catch { return null; } })) {
+        const prefix = commandPrefix();
+        const r = spawnSync('sh', ['-c', `${prefix ? `${prefix} ` : ''}${own.cmd} --plan`], { cwd: join(top, own.dir), encoding: 'utf8', timeout: 120000, stdio: ['ignore', 'pipe', 'ignore'] });
+        d = TS.leaveToCi(d, r.status === 0 ? TS.parsePlan(r.stdout) : null);
+      }
       // A touched workspace no item covers runs its own test script, or is named UNCOVERED.
       const loose = TS.uncoveredWorkspaces(d, pkgs, suites);
       const label = (w) => `${w.dir}${w.name ? ` (${w.name})` : ''}`;
