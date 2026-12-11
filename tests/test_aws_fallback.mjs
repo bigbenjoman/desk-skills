@@ -131,7 +131,7 @@ t('AC6 an API error: unchanged, named in the log', [a6b.writes, a6b.issues, a6b.
 const a6c = runWatch({ ...stuckRoutes, 'repos/acme/app/actions/runs?status=queued&per_page=100': apiErr });
 t('AC6 an API error reading the runs: unchanged, named in the log', [a6c.writes, a6c.code, /^acme\/app: unchanged, .*HTTP 502/.test(a6c.log[0])], [[], 1, true]);
 
-// ---- DS-1571: a reply GitHub cut short or answered with a 5xx ----------------------------------
+// ---- a reply GitHub cut short or answered with a 5xx -------------------------------------------
 const JOBS20 = 'repos/acme/app/actions/runs/20/jobs?filter=latest&per_page=100';
 const jobReads = (r, repo = 'acme/app', run = 20) => r.tokens.filter((c) => c.endsWith(` GET repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`)).length;
 // gh's own words for a body cut short (Go's encoding/json), and ghCall's JSON.parse's.
@@ -161,7 +161,11 @@ t('DS-1571 AC4 another repo\'s jobs reads failing: the stuck repo\'s fallback st
 t('DS-1571 what counts as a bad reply', [
   badReply(Object.assign(new Error('x: Server Error (HTTP 500)'), { status: 500 })), badReply(new Error('x: invalid character \'<\' looking for beginning of value')),
   badReply(Object.assign(new Error('x: Not Found (HTTP 404)'), { status: 404 })), badReply(Object.assign(new Error('x: Problems parsing JSON (HTTP 400)'), { status: 400 })), badReply(new Error('x: connection refused')),
-], [true, true, false, false, false]);
+  badReply(new Error('x: Unexpected token \'<\', "<html>" is not valid JSON')), badReply(new Error('x: Unexpected non-whitespace character after JSON at position 2')),
+], [true, true, false, false, false, true, true]);
+const JSONREPO = 'repos/acme/json/actions/runs/20/jobs?filter=latest&per_page=100';
+const refused = runWatch({ ...repoRoutes('acme/json', { queued: [20] }), [JSONREPO]: () => { throw new Error(`gh api -X GET ${JSONREPO}: connection refused`); } }, { ...ENV, [WATCHED_VAR]: 'acme/json' });
+t('DS-1571 a repo named json: a refused connection is not a bad reply, is read once and still fails the run', [jobReads(refused, 'acme/json'), refused.code, /^acme\/json: unchanged, .*connection refused/.test(refused.log[0])], [1, 1, true]);
 
 // ---- the watched list and the token ------------------------------------------------------------
 const none = runWatch(stuckRoutes, { ...ENV, [WATCHED_VAR]: '' });

@@ -57,8 +57,10 @@ const msg = (e) => String(e?.message ?? e).trim().split('\n')[0];
 const ghApi = (token) => (path, opts = {}) => ghCall(path, { ...opts, token });
 
 // A reply GitHub broke rather than refused: a 5xx, or one cut short so that gh (Go's "unexpected end
-// of JSON input", "invalid character …") or ghCall's JSON.parse could not read it.
-export const badReply = (e) => e?.status >= 500 || (!e?.status && /\bJSON\b|invalid character/i.test(String(e?.message ?? '')));
+// of JSON input", "invalid character …") or ghCall's JSON.parse could not read it. Each phrase holds a
+// space, so the request path in ghCall's message (`acme/json`) never matches one.
+const UNPARSED = /end of JSON input|JSON at position|is not valid JSON|invalid character/i;
+export const badReply = (e) => e?.status >= 500 || (!e?.status && UNPARSED.test(String(e?.message ?? '')));
 
 // `read`, tried again up to READ_RETRIES times on a bad reply, RETRY_MS longer before each try.
 export const retrying = (read, sleep) => (path, opts) => {
