@@ -11,7 +11,7 @@ import { checkNameOf, jobSteps, localWorkflows, mapping, parseWorkflow, unquote 
 const COVERING_ROWS = ['lint-cmd', 'typecheck-cmd', 'test-cmd', 'pre-push-checks'];
 const SERVICE_ROWS = ['integration-cmd', 'e2e-cmd', 'db-migrate-cmd', 'seed-cmd'];
 
-const SECRET = /\bsecrets\b|\bgithub\.token\b|\bGITHUB_TOKEN\b/;
+const SECRET = /\$\{\{[^}]*\bsecrets\b|\bgithub\.token\b|\bGITHUB_TOKEN\b/;
 const START_SERVICE = /\bdocker(?:-compose|\s+(?:compose|run|start))\b/;
 
 // A condition's term that keeps a step or job from running, or from mattering, on a pull request.
@@ -49,21 +49,24 @@ const SETUP_WORD = new Set(['install', 'i', 'add', 'sync', 'download', 'login', 
 
 // Shell that decides whether or how the lines around it run.
 const FLOW = /\|\||;|<<|`|(?:^|[^&>])&(?![&>])|^\(|^(?:if|for|while|until|case|function)\b|\{$/;
-// The plain commands in a shell text run in `dir`, each with the directory it runs in: [] where the
-// text holds FLOW, and none after a `cd` that cannot be followed. `loose` reads past both.
+// A shell line with the text of each whole quoted string taken out; a quote left is one not closed.
+const unquoted = (l) => l.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '');
+const isFlow = (l) => /["']/.test(unquoted(l)) || FLOW.test(unquoted(l));
+// The plain commands in a shell text run in `dir`, each with the directory it runs in, up to the first
+// line that is FLOW and the first `cd` that cannot be followed. `loose` reads past both.
 function plainCommands(text, dir, loose = false) {
   const lines = text.replace(/\\\n\s*/g, ' ').split('\n').map((l) => l.trim().replace(/(?:^|\s)#.*$/, '')).filter(Boolean);
-  if (!loose && lines.some((l) => FLOW.test(l))) return [];
+  const flow = loose ? -1 : lines.findIndex(isFlow);
   const out = [];
   let at = dir;
-  for (const part of lines.flatMap((l) => l.split('&&'))) {
+  for (const part of lines.slice(0, flow < 0 ? lines.length : flow).flatMap((l) => l.split('&&'))) {
     const cmd = part.trim().split(/\s+/).join(' ');
     if (/^(?:cd|pushd|popd)\b/.test(cmd)) {
       const to = /^cd ([\w.@][\w.@/-]*)$/.exec(cmd)?.[1];
       const next = to ? posix.join(at, to).replace(/\/$/, '') : '..';
       if (!next.startsWith('..')) at = next;
       else if (!loose) break;
-    } else if (cmd && !/[$`|<>\\()]/.test(cmd)) out.push({ dir: at, cmd });
+    } else if (cmd && !/[$`|<>\\()]/.test(cmd) && !/["']/.test(unquoted(cmd))) out.push({ dir: at, cmd });
   }
   return out;
 }
