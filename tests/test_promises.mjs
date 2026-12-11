@@ -560,6 +560,14 @@ t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].st
   const commented = [];
   await watchTick(one.B, await one.on(one.B, [good('m-flow', '2026-12-10T12:00:00.000Z'), late('own-flow')], { filedAs: (id, d) => { commented.push([id.includes('m-flow'), d === one.A]); return null; } }), { now: T0 + 2 * H + MINUTE });
   t('DS-1569 AC6 any repo that sees its evidence back clears it, and looks for its finding where it was logged', [flowsOf(one.A), readWatch(one.M).open, commented], [['own-flow'], {}, [[true, true]]]);
+  // Repo B's long round began before A raised the flow, and as of then the same evidence was still in its window.
+  const lap = await trio('overlap');
+  await watchTick(lap.A, await lap.on(lap.A, [late('m-flow')]), { now: T0 });
+  const lapB = (last, o) => lap.on(lap.B, [good('m-flow', last)]).then((d) => watchTick(lap.B, d, o));
+  await lapB('2026-12-10T07:00:00.000Z', { now: T0 + 5 * MINUTE, asOf: T0 - 15 * MINUTE });
+  t('DS-1569 AC6 a check as of before the raise does not clear it on the evidence that was late', [flowsOf(lap.A), Object.keys(readWatch(lap.M).open)], [['m-flow'], ['m-flow']]);
+  await lapB('2026-12-10T10:30:00.000Z', { now: T0 + H + 5 * MINUTE, asOf: T0 - MINUTE });
+  t('DS-1569 AC6 and does on evidence since', [flowsOf(lap.A), readWatch(lap.M).open], [[], {}]);
   // A repo that kept a shared flow open before there was a machine's record.
   const old = await trio('move');
   const seed = async (d, i) => {

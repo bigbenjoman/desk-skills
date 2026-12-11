@@ -527,11 +527,11 @@ export const recoveryComment = (x) => (x.state === 'ok'
   : `desk's hourly promises check: flow ${x.flow} is no longer owed on this machine as of ${x.at} (${x.why}). Its needs-you item is cleared.`);
 
 // One check's changes, decided from `rows` (check()) and the watch kept before (`prev`), at ISO `at`.
-// `self`, in the machine's record, is the state folder of the repo checking.
+// `self`, in the machine's record, is the state folder of the repo checking; `asOf` the time ages were taken at.
 // -> {open, raise: [{flow, text, finding, again}], findings: [{flow, entry, dir}], clear: [{flow, ask, state, since, dir}], recovered: [..]}
 // An open flow is { since, finding, ask }, with `dir` in the machine's record, and `unlogged` until its
 // finding is in the findings log.
-export function watchPlan(rows, flows, prev, at, self = null) {
+export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(at)) {
   const open = { ...prev.open }, raise = [], clear = [], recovered = [], findings = [];
   for (const r of rows.filter(broken)) {
     const f = flows.find((x) => x.id === r.id);
@@ -549,10 +549,12 @@ export function watchPlan(rows, flows, prev, at, self = null) {
   const settled = (id, was) => {
     const r = rows.find((x) => x.id === id);
     if (!r) return { state: 'n/a', why: 'it is no longer in the registry' };
-    if (r.state === 'ok') return r.why == null ? r : null;
+    const ranSince = r.last != null && Date.parse(r.last) > Date.parse(was.since);
+    // Read ok as of a time before another repo's check raised it, the evidence can be what that check found late.
+    if (r.state === 'ok') return r.why == null && (ranSince || asOf >= Date.parse(was.since)) ? r : null;
     if (r.state !== 'n/a') return null;
     // Not owed for now only: the flow has recovered where it ran after it was raised, and else stays open.
-    if (r.passing) return r.last && Date.parse(r.last) > Date.parse(was.since) ? { ...r, state: 'ok', why: null } : null;
+    if (r.passing) return ranSince ? { ...r, state: 'ok', why: null } : null;
     return was.dir && was.dir !== self ? null : r;
   };
   for (const [id, was] of Object.entries(prev.open)) {
@@ -592,7 +594,7 @@ async function watchOnce(dir, deps, now, asOf) {
   let mine = false;
   if (shared) try { lock(shared, { waitMs: 2000 }); mine = true; } catch { /* held past the wait */ }
   try {
-    const run = { deps, now, at: new Date(now).toISOString(), lines: [], commentsOver: () => clock() - started >= COMMENT_START_MS };
+    const run = { deps, now, asOf, at:new Date(now).toISOString(), lines: [], commentsOver: () => clock() - started >= COMMENT_START_MS };
     const rows = deps.rows(asOf);
     const part = (inWide) => ({ flows: deps.flows.filter((f) => wide.has(f.id) === inWide), rows: rows.filter((r) => wide.has(r.id) === inWide) });
     const open = { true: {}, false: {} };
@@ -620,8 +622,8 @@ async function watchOnce(dir, deps, now, asOf) {
 // One record's part of a check (`run`), kept in folder `dir`: its plan made, for save() to record before
 // settle() adds and removes its items and comment() comments its recoveries, each recorded as it is done.
 // `self` as watchPlan's; `keep`, open flows recorded as they are.
-function watchScope({ deps, now, at, lines, commentsOver }, { dir, prev, flows, rows, self = null, keep = {} }) {
-  const plan = watchPlan(rows, flows, prev, at, self);
+function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, flows, rows, self = null, keep = {} }) {
+  const plan = watchPlan(rows, flows, prev, at, self, asOf);
   const item = (ask, d) => (self ? { ask, dir: d ?? self } : ask);
   for (const x of plan.clear) {
     // One raised by a check killed before it recorded its item's id is found by its flow.
