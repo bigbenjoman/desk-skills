@@ -332,7 +332,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 AC1 the repo\'s instructions files at head are named, paths only', p1.includes('## Repo instructions\n\nAGENTS.md\n\n'), true);
   t('DS-1559 AC6 a Claude seat is not given the codex finder\'s task', p1.includes('Argue that this change should not ship'), false);
   // DS-1559 AC4: every claude session, the refuter's included, is denied the credentials.
-  const denies = calls1.map((c) => JSON.parse(readFileSync(c.args[c.args.indexOf('--settings') + 1], 'utf8')).permissions.deny);
+  const denies = calls1.map((c) => (c.args.includes('--settings') ? JSON.parse(readFileSync(c.args[c.args.indexOf('--settings') + 1], 'utf8')).permissions.deny : []));
   tj('DS-1559 AC4 every claude run denies the provider key file, its folder and the Claude and Codex credentials', [denies.length,
     denies.every((d) => [`Read(/${keyFile})`, `Read(/${dirname(keyFile)}/**)`, `Bash(*${keyFile}*)`, `Read(/${join(home, '.claude', '.credentials.json')})`, `Read(/${join(home, '.codex', 'auth.json')})`].every((r) => d.includes(r)))], [17, true]);
   t('DS-1455 AC1 the codex brief has no literal <TIP> either', read(clog).some((c) => c.brief.includes('<TIP>')), false);
