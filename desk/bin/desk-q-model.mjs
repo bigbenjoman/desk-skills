@@ -1367,7 +1367,7 @@ function rowStage(stateDir, t, last) {
 // The live worker sessions as the pass reads them (codex-worker.mjs readWorkers), read once a build, as
 // desk-q audit reads it, and their ids, null when the registry cannot be read. While reads are held, the
 // last one landed, unread until the first lands (build-memo.mjs heldRead).
-const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(),Object.freeze({ ok: false, live: null, why: 'not read yet' }));
+const registryRead = namedRead('desk-q registry', readWorkers, () => readWorkersAsync(), Object.freeze({ ok: false, live: null, why: 'not read yet' }));
 const sidSets = new WeakMap();
 const liveSessions = () => {
   const g = registryRead();
