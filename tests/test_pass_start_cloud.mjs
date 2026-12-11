@@ -15,6 +15,7 @@ import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
   abandonCloud,
   listForArchive,
+  repoCloudGap,
   sendCloudFix,
   spawnCloud,
 } from '../desk/bin/pass/start-cloud.mjs';
@@ -370,7 +371,10 @@ for (const [was, behind] of [[DESK, false], [OLD, true]]) {
   sendCloudFix(ctx, { key: 'K-2', branch: 'task/K-2-x', cloud: cloudOf('K-2'), fix });
   t('DS-1586 AC3 a fix try for a live session waits, saying why', rec.waits.length === 1 && rec.waits[0][1].includes(`was not sent to its cloud session ${URL}, since ${why}`), true);
   t('DS-1586 AC3 nothing is started, sent or recorded running', `${calls().length} ${rec.running.length}`, '0 0');
+  t('DS-1586 AC3 the pass reads it as a gap for the whole repo', j(repoCloudGap({}, null)), j({ why }));
+  t('DS-1586 AC3 after a subscription no cloud session runs on', repoCloudGap({ codex: { name: 'pro' } }, null)?.why, 'this repo codes on Codex pro, and no cloud session runs on Codex');
   install(DESK);
+  t('DS-1586 AC3 a full commit installed is no gap', repoCloudGap({}, null), null);
 }
 
 // AC3: a send that says the session has ended records it abandoned and puts the try back in the queue.

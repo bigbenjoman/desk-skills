@@ -56,7 +56,10 @@ import {
   refreshDelivered,
   refreshTicketFile,
 } from './start-local.mjs';
-import { onSubscription } from './start-login.mjs';
+import {
+  onSubscription,
+  subscriptionCloudGap,
+} from './start-login.mjs';
 import {
   existsSync,
   readFileSync,
@@ -155,6 +158,13 @@ function fallbackCloudLocal(ctx, t, login, why) {
 function placedLocal(ctx, t, why) {
   const at = new Date().toISOString();
   ctx.q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`, `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+}
+// Why no cloud session may start for this repo whatever its login, or null: it codes on a subscription
+// no cloud session runs on (subscriptionCloudGap), or no installed release is one a session could be
+// brought to (deskTarget). Its cloud-eligible tickets run here instead.   -> { why } | null
+export function repoCloudGap(repoSub, repoGo) {
+  const { why } = deskTarget(readInstalled());
+  return subscriptionCloudGap(repoSub, repoGo) ?? (why ? { why } : null);
 }
 // Why no session of this repo may start in the cloud, or null: config §3b "Cloud environment" names no
 // environment id of its own (NO_OWN_ENV), another repo at `cloud` names the same one (as plan-batch

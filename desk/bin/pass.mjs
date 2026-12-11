@@ -284,7 +284,6 @@ import {
   CLOUD_USAGE_WHY,
   attributionFound,
   authorMismatches,
-  deskTarget,
   idleSessions,
   ranInCloud,
   readArchived,
@@ -570,7 +569,6 @@ import {
 import {
   DEFAULT_PASS_INTERVAL_S,
   installedInterval,
-  readInstalled,
 } from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
@@ -1003,6 +1001,7 @@ import {
   cloudFixHead,
   cloudTicketText,
   listForArchive,
+  repoCloudGap,
   sendCloudFix,
   spawnCloud,
 } from './pass/start-cloud.mjs';
@@ -1025,7 +1024,6 @@ import {
   refusedOf,
   reviewOf,
   startPick,
-  subscriptionCloudGap,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -6164,13 +6162,10 @@ function worktreeUnpushed(t) {
 const CLOUD_GAPS = new Map();
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
-// A repo that codes on OpenCode Go or Codex runs its cloud-eligible tickets here (subscriptionCloudGap).
-const GO_CLOUD_GAP = subscriptionCloudGap(REPO_SUB, REPO_GO);
-// With no installed release a session could be brought to (cloud-worker.mjs deskTarget), none starts.
-const DESK_GAP = (() => { const { why } = deskTarget(readInstalled()); return why ? { why, fix: null } : null; })();
+// The repo's subscription or the installed release keeps every session here (pass/start-cloud.mjs).
+const REPO_CLOUD_GAP = repoCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
-  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
-  if (DESK_GAP) return DESK_GAP;
+  if (REPO_CLOUD_GAP) return REPO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && CTX.fallbackCloudFailed) return CTX.fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
