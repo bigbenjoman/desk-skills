@@ -38,7 +38,10 @@
 // (trialId), and a ticket that runs in the cloud draws none of a lever needing local workers, its pin
 // saying why under `drew_none` (finder-model's: its review runs in the cloud). The instrument rule: a ticket never carries a
 // finder lever's arm beside a worker lever's (instrumentRule). While the codex trial runs in a repo, no
-// worker model lever is drawn there, and the assign event says so under `barred`. A lever may declare the
+// worker model lever is drawn there, and the assign event says so under `barred`. A model lever that
+// moves one stage's start alone (text-model: lever-registry.mjs startScoped) is exclusive only against
+// another on that start: it is drawn apart from the exclusive levers, so a ticket may carry it beside one
+// of them, or a pair, counted once under the cap. A lever may declare the
 // factorial layer (lever-registry.mjs): it is drawn beside the exclusive layer, at its share, under that
 // layer's own in-flight cap. A band-scoped lever (`bands`) draws only tickets of those triage sizes, at its
 // fixed `share` where it declares one, which never ramps. A ticket dropped and admitted again with the
@@ -83,7 +86,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
-import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, startScoped, trialArms, trialValues } from './lever-registry.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -245,14 +248,14 @@ function keptSince(events, lever) {
 }
 
 // The pair trial a repo runs, or null: its first two kept quality-risk levers, from the moment both are
-// kept. Its id names the event each lever was kept from, so a lever reverted and kept again starts a new
+// kept; never a start-scoped one (lever-registry.mjs startScoped), which shares a ticket already. Its id names the event each lever was kept from, so a lever reverted and kept again starts a new
 // one, and Ben's call to test the pair again (levers decide <repo> <pair> trial: a `pair` event to `trial`
 // naming the trial it `restarts`) folds that event's id in, so the trial runs again under a new one.
 // `state` is the latest `pair` event's `to` for that id, `trial` with none.
 //   -> { key, id, levers, state, at } | null
 export function pairTrial({ slug, events, states, values = repoValues(), registry = REGISTRY }) {
   const byLever = leverStatesIn(events, registry);
-  const kept = qualityLevers({ states, values, byLever, registry }).kept;
+  const kept = qualityLevers({ states, values, byLever, registry }).kept.filter((n) => !startScoped(registry[n]));
   if (kept.length < 2) return null;
   const [a, b] = kept;
   const key = pairKey(a, b);
@@ -415,6 +418,8 @@ const onValue = (l, random, gate, arms) => {
 // one whose kept lever runs on such a model does not carry it: `fallbacks` names each, with why.
 // A ticket outside a band-scoped lever's bands (`size`, its triage size) draws no arm of it, and while
 // the codex trial runs no worker model lever is drawn: `barred` names each such lever with that trial.
+// The exclusive levers are drawn first, then each stage's start-scoped model levers (lever-registry.mjs
+// startScoped) apart from them, so one shares a ticket with any lever but another of its own stage.
 function qualityDraw({ slug, size = null, events, byLever, states, frozen, values, random, now, registry, inFlight, gate, trial, arms = {} }) {
   const q = qualityLevers({ states, values, byLever, registry, trial });
   const out = { set: [], arms: {}, trialIds: {}, fallbacks: {}, barred: {} };
@@ -427,6 +432,15 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
     if (codexTrial && registry[t.key]?.model === 'worker') { out.barred[t.key] = codexTrial.id; return false; }
     return true;
   });
+  const draws = { slug, events, byLever, frozen, random, now, registry, inFlight, gate, arms };
+  const group = (inIt, groupPair) => drawGroup(out, { ...draws, pair: groupPair, trials: trials.filter((t) => inIt(registry[t.key])), keptLevers: q.kept.filter((n) => inIt(registry[n])) });
+  group((l) => !startScoped(l), pair);
+  for (const stage of new Set(Object.values(registry).filter(startScoped).map((l) => l.stage))) group((l) => startScoped(l) && l.stage === stage, null);
+  return out;
+}
+// One group of quality-risk levers, at most one of them (or the pair) carried by the ticket, drawn into
+// `out`.
+function drawGroup(out, { slug, events, byLever, frozen, random, now, registry, inFlight, gate, arms, pair, trials, keptLevers }) {
   const drawable = trials.filter((t) => isPairKey(t.key) || !isValued(registry[t.key]) || onValues(registry[t.key], gate, arms[t.key]).length);
   let picked = null;
   if (drawable.length) {
@@ -470,13 +484,13 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
     out.arms[t.key] = arm;
     out.trialIds[t.key] = t.id;
   }
-  if (picked && !refusedPick) { out.set.push(...picked.levers); return out; }
-  const kept = q.kept.filter((n) => !keptRefused(n));
+  if (picked && !refusedPick) { out.set.push(...picked.levers); return; }
+  const kept = keptLevers.filter((n) => !keptRefused(n));
   // A kept lever held for harm (harmHeld) is carried by no ticket admitted after the hold, past its
   // holdback as within it; within it, as `held` below, it still records its holdback arm.
   const carried = kept.filter((n) => !harmHeld(events, { key: n }, byLever));
   // Not drawn on for a trial: the kept set, exclusive unless its pair is proven.
-  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random); return out; }
+  if (pair && KEPT_STATES.includes(pair.state) && pair.levers.every((n) => carried.includes(n))) { out.set.push(...pair.levers); instrumentRule(out, registry, random); return; }
   const pick = (names) => (names.length === 1 ? names[0] : names[Math.min(names.length - 1, Math.floor(random() * names.length))]);
   // A lever adopted lately draws its holdback arm: `adopted` carries it, `holdback` what the repo kept
   // before it, the other kept levers (one, at random).
@@ -490,7 +504,6 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
     else if (before.length) out.set.push(pick(before));
   } else if (carried.length) out.set.push(pick(carried));
   instrumentRule(out, registry, random);
-  return out;
 }
 
 // The draw for ticket `key` from the repo's log events: the pin and the assign event recording it.

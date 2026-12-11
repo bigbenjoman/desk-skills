@@ -2613,6 +2613,11 @@ if (PART === 1) {
   const items = N.collect().items.filter((i) => i.kind === 'browser-signin');
   t('DS-675 AC1 one sign-in item for every repo that waits on it', `${items.length} ${items[0]?.r.slug}`, '1 acme__rv');
   t('DS-675 AC1 it names the sign-in command and every upload waiting', `${items[0]?.need.endsWith('Sign it in, in a terminal on this machine\'s screen: node ~/.claude/desk/bin/github-signin.mjs')} ${items[0]?.note}`, 'true Waiting in the upload queue: acme/rv #301, acme/rv #302 and acme/alpha #9.');
+  const xWas = Object.fromEntries(['DESK_PLATFORM', 'DESK_WSL', 'DISPLAY', 'WAYLAND_DISPLAY', 'DESK_X11_DIR'].map((k) => [k, process.env[k]]));
+  Object.assign(process.env, { DESK_PLATFORM: 'linux', DESK_WSL: '0', DISPLAY: '', WAYLAND_DISPLAY: '', DESK_X11_DIR: join(T, 'no-x') });
+  const noX = N.collect().items.find((i) => i.kind === 'browser-signin')?.need ?? '';
+  for (const [k, v] of Object.entries(xWas)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  t('DS-1541 AC3 with no X display it names the display fix rather than the sign-in', `${noX.endsWith("The sign-in window has no X display (DISPLAY is not set), so first open a terminal on a computer with a screen (not over SSH) and run the sign-in there")} ${noX.includes('github-signin')}`, 'true false');
   t('DS-675 AC1 desk-q counts it once, in the repo whose pass tells it', `${N.needsCount(rvBatch()).shown - rvBefore} ${N.needsCount(alphaBatch()).shown - alphaBefore}`, '1 0');
   t('DS-675 AC1 a repo named that does not tell it lists no sign-in item', N.collect({ word: 'alpha' }).items.some((i) => i.kind === 'browser-signin'), false);
   t('DS-675 AC1 the digest lists the handed sign-in item while it fails', openQuestions({ slug: 'acme__rv', state: rvState, queue: join(env.DESK_HOME, 'repos', 'acme__rv', 'queue.json') }).some((q) => q.text.startsWith(stall)), true);

@@ -644,6 +644,59 @@ t('DS-1508 review it is counted as outside', nest?.outside, 1);
   const turnsRun = run('--window-turns', '--turn-threshold', '10').stdout;
   const tb = turnsRun.slice(turnsRun.indexOf('session rrrr1616'), turnsRun.indexOf('\n## ', turnsRun.indexOf('session rrrr1616')));
   has('DS-1509 AC2 under --window-turns a still-running session also gets its latest replies in full', tb, longReply);
+  // After the window a session may move to a repo whose read-transcripts withholds it, and back.
+  const since = (m) => new Date(Date.now() - m * 60000).toISOString();
+  const OTHER = join(R, 'acme__other');
+  rsession('vvvv2020-moved', [
+    user(at(9), 'Build the APP-650 import screen please'),
+    said(at(10), 'MOVED-WINDOW import half done', [{ name: 'Edit', input: {} }]),
+    { ...said(since(6), 'MOVED-WITHHELD other repo reply'), cwd: OTHER },
+    said(since(4), 'MOVED-BACK import done'),
+  ], 2);
+  rsession('wwww2121-stayed', [
+    user(at(9), 'Build the APP-660 audit screen please'),
+    said(at(10), 'STAYED-WINDOW audit half done', [{ name: 'Edit', input: {} }]),
+    { ...said(since(6), 'STAYED-WITHHELD other repo reply'), cwd: OTHER },
+  ], 2);
+  // The same move inside the window, by a session still running and by one that has ended.
+  for (const [id, ago] of [['xxxx2222-inside', 2], ['yyyy2323-ended', 40]]) {
+    rsession(id, [
+      { ...user(at(9), 'Build the APP-670 rates screen please'), gitBranch: 'feat/rates' },
+      said(at(9, 30), 'INSIDE-BEFORE rates half done', [{ name: 'Edit', input: {} }]),
+      { ...user(at(10), 'INSIDE-ASKED a question about the other repo'), cwd: OTHER, gitBranch: 'INSIDE-BRANCH' },
+      { ...said(at(10, 5), 'INSIDE-WITHHELD other repo reply, PR https://github.com/acme/other/pull/9876', [{ name: 'Bash', input: { command: 'git commit -m "INSIDE-COMMIT"' } }]), cwd: OTHER },
+      said(at(11), 'INSIDE-AFTER rates done'),
+    ], ago);
+    const agents = join(RHOME, '.claude', 'projects', APP.replace(/[^A-Za-z0-9]/g, '-'), id, 'subagents');
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'agent-a.jsonl'), [
+      { type: 'assistant', timestamp: at(10, 1), cwd: OTHER, message: { content: [{ type: 'tool_use', id: 'x1', name: 'Bash', input: { command: 'gh pr create' } }] } },
+      { type: 'user', timestamp: at(10, 2), cwd: OTHER, message: { content: [{ type: 'tool_result', tool_use_id: 'x1', content: 'https://github.com/acme/other/pull/9875' }] } },
+    ].map((e) => JSON.stringify(e)).join('\n'));
+  }
+  const tailed = run('--session', 'yyyy2323').stdout;
+  has('DS-1568 review --session prints a reply made in an allowed repo', tailed, 'INSIDE-AFTER rates done');
+  lacks('DS-1568 review --session leaves out one made in a withheld repo', tailed, 'INSIDE-WITHHELD');
+  for (const args of [[], ['--window-turns', '--turn-threshold', '10']]) {
+    const out = run(...args).stdout;
+    const part = (id) => { const i = out.indexOf(`session ${id}, still running`); const next = out.indexOf('\n## ', i); return i < 0 ? '' : out.slice(i, next < 0 ? undefined : next); };
+    const how = args[0] ?? 'default';
+    lacks(`DS-1568 AC1 (${how}) a reply made after the window in a withheld repo is not read`, out, 'MOVED-WITHHELD');
+    has(`DS-1568 AC1 (${how}) one made back in an allowed repo still is`, part('vvvv2020'), 'MOVED-BACK import done');
+    has(`DS-1568 AC1 (${how}) and the window's own replies`, part('vvvv2020'), 'MOVED-WINDOW import half done');
+    lacks(`DS-1568 AC1 (${how}) nor one from a session still in the withheld repo`, out, 'STAYED-WITHHELD');
+    has(`DS-1568 AC1 (${how}) whose replies in the window are kept`, part('wwww2121'), 'STAYED-WINDOW audit half done');
+    has(`DS-1568 AC1 (${how}) and which says part of it was withheld`, part('wwww2121'), '(part of this session withheld: acme__other: §3 read-transcripts is no - skipped)');
+    for (const secret of ['INSIDE-ASKED', 'INSIDE-WITHHELD', 'INSIDE-BRANCH', 'INSIDE-COMMIT', '9876', '9875'])
+      lacks(`DS-1568 review (${how}) nothing done in a withheld repo inside the window is read: ${secret}`, out, secret);
+    for (const id of ['xxxx2222', 'yyyy2323']) {
+      const i = out.indexOf(`session ${id}`);
+      const next = out.indexOf('\n## ', i);
+      const b = i < 0 ? '' : out.slice(i, next < 0 ? undefined : next);
+      has(`DS-1568 review (${how}) ${id} keeps what it did in the allowed repo`, b, 'INSIDE-AFTER rates done');
+      has(`DS-1568 review (${how}) ${id} says part of it was withheld`, b, '(part of this session withheld: acme__other: §3 read-transcripts is no - skipped)');
+    }
+  }
   // The row itself: set, 0, not a whole number, and a repo with no desk config.
   const rowCfg = (v) => { const f = join(R, `running-${v}.md`); writeFileSync(f, ['## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', `| Check-out: still running (minutes) | \`15\` | \`${v}\` |`, ''].join('\n')); return f; };
   const mins = probe(`import desk_repos, claude_activity as c

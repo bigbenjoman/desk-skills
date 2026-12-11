@@ -482,6 +482,7 @@ const WHAT = Object.freeze({
   effort: 'Changes the reasoning effort workers run at.',
   'finder-model': 'Runs the review’s Claude finders on another model.',
   'worker-model': 'Runs a ticket’s workers on another model.',
+  'text-model': 'Writes a ticket’s PR and ticket comment on another model.',
   'rereview-seats': 'Re-reviews with only the seats that have something left to check.',
   'question-handling': 'Changes how a worker handles a question before it parks.',
   'handoff-threshold': 'Hands a long session to a fresh worker once it reaches a set size.',
@@ -622,6 +623,7 @@ const OFF = Object.freeze({
   effort: 'Every step uses the usual thinking',
   'finder-model': 'Finders stay on their usual model',
   'worker-model': 'Workers stay on their usual model',
+  'text-model': 'PRs and ticket comments are written on the usual model',
   'start-text': 'Resumed workers read the whole Stage 3 file',
   'rereview-seats': 'Every review round runs the whole panel',
   ledger: 'Queue changes are not logged beside queue.json',
@@ -774,10 +776,15 @@ function armTables(lever, view) {
       startText.map((r) => ({ head: head(r, 'arm'), rows: armRows(r, (a) => a, (x, vs) => [String(x.tickets), String(x.starts), tokenCount(x.bytes_per_start), vs('bytes_per_start')]) })), 'start-text-h'));
   }
   const values = mine('values');
-  if (values.length) {
+  const verdict = (r, a, x) => (a === r.baseline || !x.decision ? DASH : `<span title="${esc(x.reason ?? '')}">${esc(DECISION[x.decision] ?? x.decision)}</span>`);
+  if (values.length && REGISTRY[lever]?.model === 'text') {
+    out.push(dataTable('Stage 7 models, each against the baseline', 'Per ticket: what its Stage 7 cost on each model, how often the PR or ticket comment was written again after it, and desk’s decision on that model against the model the repo’s config names.',
+      [{ label: 'Model' }, { label: 'Tickets', num: true }, { label: 'Stage 7 $ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Redos per ticket', num: true }, { label: 'Decision' }],
+      values.map((r) => ({ head: head(r, 'model'), rows: armRows(r, (a) => a, (x, vs, a) => [String(x.tickets), usd(x.usd_per_ticket), vs('usd_per_ticket'), esc(String(x.redos_per_ticket ?? DASH)), verdict(r, a, x)]) })), 'values-h'));
+  } else if (values.length) {
     out.push(dataTable('Models, each against the baseline', 'Per ticket: what it cost on each model, and desk’s decision on that model against the model the repo’s config names.',
       [{ label: 'Model' }, { label: 'Tickets', num: true }, { label: '$ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Decision' }],
-      values.map((r) => ({ head: head(r, 'model'), rows: valueRows(r, (a) => a, (a, x) => (a === r.baseline || !x.decision ? DASH : `<span title="${esc(x.reason ?? '')}">${esc(DECISION[x.decision] ?? x.decision)}</span>`)) })), 'values-h'));
+      values.map((r) => ({ head: head(r, 'model'), rows: valueRows(r, (a) => a, (a, x) => verdict(r, a, x)) })), 'values-h'));
   }
   const bench = REGISTRY[lever]?.model ? benchTable(lever, view.panels.bench) : '';
   return out.join('') + bench;
@@ -824,19 +831,19 @@ function leverHeadline(s, r) {
   return sentence(seesWords(r));
 }
 
-function leverStats(c) {
+function leverStats(c, text = false) {
   if (!c) return '';
   const st = [];
   const onOff = (lbl, on, off, f, words) => st.push(`<div class="stat"><span class="lb">${lbl}</span><span class="sv">${on == null ? DASH : `${esc(f(on))} <small>on</small>`} · ${off == null ? DASH : `${esc(f(off))} <small>off</small>`}</span><span class="note">${esc(words)}</span></div>`);
   const pctWords = (ratio, less, more) => (ratio == null ? 'too early for a figure' : Math.round((1 - ratio) * 100) === 0 ? 'the same with it on' : `${Math.abs(Math.round((1 - ratio) * 100))}% ${ratio < 1 ? less : more} with it on`);
-  if (c.cost) onOff('Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
+  if (c.cost) onOff(text ? 'Stage 7 cost per ticket' : 'Cost per ticket', c.cost.usd_per_admitted?.on, c.cost.usd_per_admitted?.off, (x) => `$${x.toFixed(2)}`, pctWords(c.cost.ratio, 'less', 'more'));
   if (c.time) onOff('Time per ticket', c.time.hours?.on, c.time.hours?.off, (x) => `${x.toFixed(1)}h`, pctWords(c.time.ratio, 'faster', 'slower'));
   if (c.effect) st.push(`<div class="stat"><span class="lb">What it changes</span><span class="sv">${esc(cap(c.effect.label ?? DASH))}</span><span class="note">${esc(c.effect.metric ?? '')}${c.effect.est != null && c.effect.unit === 'ratio' ? ` · ${Math.round(Math.abs(c.effect.est) * 100)}% ${c.effect.est < 0 ? 'lower' : 'higher'}` : ''}</span></div>`);
   if (c.cost?.lo90 != null && c.cost?.hi90 != null) {
     const lo = Math.round((1 - c.cost.hi90) * 100);
     const hi = Math.round((1 - c.cost.lo90) * 100);
     const words = lo >= 0 ? `${lo}% to ${hi}% less` : hi <= 0 ? `${-hi}% to ${-lo}% more` : `${-lo}% more to ${hi}% less`;
-    st.push(`<div class="stat"><span class="lb">Range desk is 90% sure of</span><span class="sv">${esc(words)}</span><span class="note">cost per ticket, with it on</span></div>`);
+    st.push(`<div class="stat"><span class="lb">Range desk is 90% sure of</span><span class="sv">${esc(words)}</span><span class="note">${text ? 'Stage 7 ' : ''}cost per ticket, with it on</span></div>`);
   }
   return st.length ? `<div class="stats">${st.join('')}</div>` : '';
 }
@@ -845,7 +852,7 @@ function leverBody(s, view) {
   const tz = s.tz;
   const waiting = s.waiting ?? [];
   const r = leverRow({ lever: s.lever, layer: s.layer, min: s.min, cells: (s.cells ?? []).map((c) => ({ ...c, ...(c.sample ?? {}) })) }, waiting);
-  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(leverHeadline(s, r))}</h2>${leverStats(r.main)}</section>`;
+  const intro = `<section class="verdict" aria-labelledby="vh">${WHAT[s.lever] ? `<p class="lead">${esc(WHAT[s.lever])}</p>` : ''}<h2 id="vh">${esc(leverHeadline(s, r))}</h2>${leverStats(r.main, REGISTRY[s.lever]?.model === 'text')}</section>`;
   const decide = waiting.map((a) => decisionPanel(s.lever, s.layer, a)).join('');
   const sampledCells = (s.cells ?? []).filter((c) => c.sample);
   const started = (repo) => (s.changes ?? []).filter((e) => e.repo === repo && e.kind === 'transition' && e.to === 'trial').map((e) => e.at).sort()[0];

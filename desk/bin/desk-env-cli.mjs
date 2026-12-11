@@ -132,7 +132,10 @@
 //                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
 //                                             config that does not read it keeps from Jest, with the file and
 //                                             what to add to it (NOCAP), a §4 Pre-merge steps item
-//                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
+//                                             keyed to a job of several steps (JOBKEY), a command a required
+//                                             check runs that needs no secret or service and that no §4 Lint,
+//                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK), a
+//                                             §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
 //                                             "no drift" and exit 0, else exit 1. --all: every repo. --rows: then
@@ -869,7 +872,9 @@ try {
         const root = configRepoRoot(parsed, { cwd: !slug });
         const premerge = driftValues(parsed, 'pre-merge-steps');
         const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
+        const { uncoveredCommands, ciCheckLine } = await import('./ci-commands.mjs');
+        const ciChecks = root ? uncoveredCommands(parsed, root).map(ciCheckLine) : [];
+        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed, ciChecks });
         if (lines[0] !== 'no drift') drift = true;
         // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
         if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
