@@ -179,6 +179,17 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
+The `text-model` lever trials the Stage 7 model: a ticket drawn on for it runs its Stage 7 start on its
+model (`sonnet`) at `high` effort, in place of `text=` (or of the ticket's tier with none set), and
+every other start as it would have. `trial:text-model` in the Phase 0 levers row enrols a repo. Since it
+moves that one start, a ticket may carry it beside any other lever, `worker-model` included, whose
+model never reaches that ticket's Stage 7 start. A model the CLI cannot start on falls back as
+`worker-model`'s does. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
+counts each later start that wrote the PR's title or body or a ticket comment again, and one more where
+the person rewrote any of them by hand. A ticket whose
+Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on
+another model than its arm's is weighed under neither.
+
 **Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
 (`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
 and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
@@ -270,7 +281,7 @@ its `runs:` line saying "in the local share (config §3b Worker location)" and t
 many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
 to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
 own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
-`handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
+`text-model`, `handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
 draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
 cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no

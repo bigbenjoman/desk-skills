@@ -258,7 +258,8 @@ t('the resume is called for by a kill and met by the resumed spawn (advance.mjs,
   matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
   matches('worker-resume', 'spawned: DS-1 resumed after the usage limit lifted — x; session s')], [true, true, false]);
 t('the capture try is met by its spawn', [matches('capture-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
-  matches('capture-try', 'undraft: PR #12 (DS-1) stays draft: after.png: a capture worker takes it at the next pass', 'trigger')], [true, true]);
+  matches('capture-try', 'spawned: DS-1: capture try on PR #12 sent to its cloud session https://x'),
+  matches('capture-try', 'capture try: DS-1 requeued for PR #12 — 1 screenshot(s) not taken: after.png', 'trigger')], [true, true, true]);
 t('an upload crash promising a retry calls for it and is not itself the retry (liveness.mjs)', [
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
@@ -316,6 +317,51 @@ const qctx = { ...ctx, dirs: { ...dirs, queue: Q } };
 t('a ledger left ahead of queue.json past the window is broken', check(ledgerFlow, qctx)[0].state, 'late');
 utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T10:00:01Z'));
 t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].state, 'ok');
+
+// A try requeued for a PR that merged or closed before it spawned is settled, not a flow that stopped.
+for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'capture try']]) {
+  const O = join(S, `overtaken-${id}`);
+  mkdirSync(O, { recursive: true });
+  const oflows = [{ ...flow(id), when: undefined }];
+  const header = (time) => `== 2026-12-09T${time}Z pass: exit 0\n`;
+  const call = (pr, key = 'DS-1') => `${label}: ${key} requeued for PR #${pr} — conflicts with main\n`;
+  const spawn = (pr) => `spawned: DS-1 port=3101 db=none model=default (${label} on PR #${pr}); ok\n`;
+  const log = (s) => writeFileSync(join(O, 'supervisor.log'), s);
+  const asked = [];
+  const on = (states) => check(oflows, { ...ctx, dirs: { ...dirs, state: O }, gh: (args) => { asked.push(args.join(' ')); const s = states[args[2]]; return s ? { state: s } : null; } })[0];
+  const settled = 'the PR of each try it was called for merged or closed before the try started';
+
+  log(`${header('07:00:00')}${call(4367)}${header('09:00:00')}${call(4418)}`);
+  t(`AC1 ${id}: calls whose PRs merged or closed are settled`, [on({ 4367: 'CLOSED', 4418: 'MERGED' })].map((r) => [r.state, r.why])[0], ['n/a', settled]);
+  t(`AC1 ${id}: the PRs are read in this repo`, asked, ['pr view 4418 --repo o/r --json state', 'pr view 4367 --repo o/r --json state']);
+  t(`AC2 ${id}: a call whose PR is still open is owed, timed by that call and not the settled one after it`, [on({ 4367: 'OPEN', 4418: 'MERGED' })].map((r) => [r.state, /^called for 5h ago/.test(r.why)])[0], ['never', true]);
+  t(`AC2 ${id}: GitHub not answering is unread, not settled or stopped`, [on({})].map((r) => [r.state, r.why])[0], ['unread', 'GitHub did not answer for PR #4418 in o/r']);
+
+  // The last try spawned; a call for another PR since was overtaken. Two calls on one line are both read.
+  log(`${header('07:00:00')}${call(12)}${spawn(12)}${header('09:00:00')}${call(4367).trimEnd()} | ${call(4418, 'DS-2')}`);
+  t(`AC1 ${id}: a settled call after a spawned try is not owed, the spawned one's PR not asked about`, on({ 4367: 'MERGED', 4418: 'MERGED' }).state, 'n/a');
+  t(`AC2 ${id}: either call on a joined line is owed while its PR is open`, [on({ 4367: 'OPEN', 4418: 'MERGED' }).state, on({ 4367: 'MERGED', 4418: 'OPEN' }).state], ['late', 'late']);
+
+  // A call above a log's first timed line is dated by the log's mtime, and its PR is still asked about.
+  log(call(4367));
+  utimesSync(join(O, 'supervisor.log'), ...at('2026-12-09T07:00:00Z'));
+  t(`AC1 ${id}: a call no line dates is settled only by its PR`, [on({ 4367: 'OPEN' }).state, on({ 4367: 'MERGED' }).state], ['never', 'n/a']);
+
+  log(`${header('07:00:00')}${call(12)}${spawn(12)}${header('09:00:00')}${call(4367).trimEnd()} | ${call(4418, 'DS-2')}`);
+  // AC3: the hourly watch raises the open call, and nothing once its PR merges.
+  const W = join(O, 'watch'), raised = [], cleared = [], found = [];
+  mkdirSync(W);
+  let states = { 4367: 'MERGED', 4418: 'MERGED' };
+  const deps = { flows: oflows, rows: () => [on(states)], addFindings: (es) => found.push(...es), ask: (x) => raised.push(x), unask: (x) => cleared.push(x), filedAs: () => null, comment: async () => ({ ok: true }) };
+  const T = Date.parse('2026-12-09T12:00:00Z');
+  await watchTick(W, deps, { now: T });
+  t(`AC3 ${id}: a requeued try whose PR merges raises no stopped ask or finding`, [raised.length, found.length], [0, 0]);
+  states = { 4367: 'MERGED', 4418: 'OPEN' };
+  await watchTick(W, deps, { now: T + 3600_000 });
+  states = { 4367: 'MERGED', 4418: 'MERGED' };
+  await watchTick(W, deps, { now: T + 2 * 3600_000 });
+  t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
+}
 
 // DS-1465: the hourly watch, over rows set by hand and fake needs-you, findings and comment deps.
 {

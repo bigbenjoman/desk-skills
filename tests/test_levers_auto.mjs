@@ -74,7 +74,8 @@ const AUTO_PIN_STATES = rowStates('auto preflight');
 // named), and the valued ones it lets draw, each checked on its own below.
 const TRIAL = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'low-risk' && REGISTRY[n].trialled && !REGISTRY[n].values && preconditions(n).eligible);
 const VALUED = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'low-risk' && REGISTRY[n].trialled && REGISTRY[n].values && preconditions(n).eligible);
-const QUALITY = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'quality-risk');
+// The exclusive ones: text-model, drawn apart from them, is checked on its own (DS-1551), and AUTO does not enrol it.
+const QUALITY = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'quality-risk' && n !== 'text-model');
 const NOW = new Date('2026-11-16T10:00:00Z');
 const daysAgo = (d) => new Date(NOW.getTime() - d * 86_400_000).toISOString();
 const admitMany = (slug, n, { size = 'S', seed = 7, frozen = null, prefix = 'K' } = {}) => {
@@ -980,6 +981,49 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC7 so does one in a repo whose workers all run in the cloud', [cloud.arms[FM] ?? null, cloud.drew_none?.[FM]], [null, 'review runs in the cloud']);
   const here = admitArms('fm-cloud', 40, {}, { values: share, runs: 'local', prefix: 'LO' });
   t('AC7 one that runs here draws it, and says nothing of the cloud', [here.some((r) => armOn(REGISTRY[FM], r.pin.arms[FM])), here.some((r) => r.pin.drew_none)], [true, false]);
+}
+
+// ---- DS-1551: text-model, a model lever of one start, drawn apart from the exclusive levers --------------
+{
+  const TM = 'text-model';
+  const WM = 'worker-model';
+  const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
+  const STATES = rowStates('auto');
+  const admitTm = (slug, n, { trial = [TM], inFlight = IDLE, values = { 'worker-location': 'local' }, runs = null, registry = REGISTRY, prefix = 'T', seed = 46 } = {}) => {
+    const random = seededRandom(seed);
+    return Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size: 'S', random, now: NOW, inFlight, values, states: STATES, trial, runs, registry }).pin);
+  };
+  const on = (p, l) => armOn(REGISTRY[l], p.arms[l]);
+
+  const a = admitTm('tm-1', 200);
+  t('AC1 a row enrolling it draws config or sonnet, and both', [...new Set(a.map((p) => p.arms[TM]))].sort(), ['config', 'sonnet']);
+  t('AC1 the pin runs on the value drawn, and carries it on sonnet alone', a.every((p) => p.values[TM] === p.arms[TM] && p.set.includes(TM) === (p.arms[TM] === 'sonnet')), true);
+  t('AC4 auto alone draws no arm of it', admitTm('tm-2', 100, { trial: [] }).some((p) => p.arms[TM] != null), false);
+
+  const b = admitTm('tm-3', 600, { trial: [TM, WM, 'review-reuse'] });
+  t('AC4 a ticket may draw it on beside worker-model, and beside another lever', [WM, 'review-reuse'].map((l) => b.some((p) => on(p, TM) && on(p, l) && p.set.includes(TM) && p.set.includes(l))), [true, true]);
+  t('AC4 every ticket draws an arm of it, whichever other lever it carries', b.every((p) => p.arms[TM] != null), true);
+  t('AC4 the others stay exclusive of each other', b.some((p) => on(p, WM) && on(p, 'review-reuse')), false);
+  // Enrolling it leaves what the other levers draw first as it was.
+  t('AC4 a ticket\'s other arms are drawn before it', admitTm('tm-3b', 1, { trial: [TM, WM, 'review-reuse'] })[0].arms[WM], admitTm('tm-3c', 1, { trial: [WM, 'review-reuse'] })[0].arms[WM]);
+
+  const other = loadRegistry({ ...ENTRIES, codex: { ...ENTRIES[TM] } });
+  const c = admitTm('tm-4', 600, { trial: [TM, 'codex'], registry: other });
+  t('AC4 two model levers on the same start never share a ticket', [c.some((p) => armOn(other[TM], p.arms[TM]) && armOn(other.codex, p.arms.codex)), c.some((p) => armOn(other.codex, p.arms.codex)), c.some((p) => armOn(other[TM], p.arms[TM]))], [false, true, true]);
+
+  const full = Array.from({ length: 10 }, (_, i) => ({ set: [], arms: i < 3 ? { [TM]: 'sonnet' } : {} }));
+  t('it counts under the quality-risk cap, as any other', admitTm('tm-5', 100, { trial: [TM, WM], inFlight: full }).some((p) => on(p, TM) || on(p, WM)), false);
+
+  // Kept beside another kept lever, both are carried, and neither makes a pair trial.
+  for (const l of [TM, 'codex']) append('tm-6', { kind: 'override', lever: l, to: 'settled', ...(l === TM ? { value: 'sonnet' } : {}), actor: 'ben', reason_code: 'ben_override', reason: 'kept', at: daysAgo(40) });
+  const k = admitTm('tm-6', 20, { trial: [] });
+  t('AC4 kept beside another kept lever, every ticket carries both, with no pair trial', k.every((p) => p.set.includes(TM) && p.set.includes('codex') && p.values[TM] === 'sonnet' && !Object.keys(p.arms).some((x) => x.includes('+'))), true);
+
+  const share = { 'worker-location': 'cloud', 'local-share': 25 };
+  const away = admitTm('tm-7', 1, { values: share, runs: 'cloud' })[0];
+  t('AC6 a ticket in the cloud draws no arm of it, its pin saying its Stage 7 runs there', [away.arms[TM] ?? null, away.values?.[TM] ?? null, away.drew_none?.[TM]], [null, null, 'Stage 7 runs in the cloud']);
+  t('AC6 so does one in a repo whose workers all run there', admitTm('tm-8', 1, { values: { 'worker-location': 'cloud' } })[0].drew_none?.[TM], 'Stage 7 runs in the cloud');
+  t('AC6 one that runs here draws it', admitTm('tm-9', 40, { values: share, runs: 'local' }).some((p) => on(p, TM)), true);
 }
 
 rmSync(T, { recursive: true, force: true });
