@@ -11,9 +11,9 @@
 //               sessions in use, leaving out a ticket whose worker said it finished, which desk-q shows
 //               finishing while its session exits; skipped when the registry cannot be read
 //   pass-running  the audited batch's local workers shown running equal its last pass's `running`
-//               (passes.jsonl), which counts every local ticket recorded running; a row that went
-//               finishing as the pass ran counts on both sides, and so does a worker stopped since
-//               the line. Skipped for a line without the field, and for a batch a pass (or queue.mjs
+//               (passes.jsonl), which counts every local ticket recorded running. Only the workers
+//               running as that pass ended count (ranAtPass): one started since is left out, and one
+//               ended since still counts. Skipped for a line without the field, and for a batch a pass (or queue.mjs
 //               stop) is under way on: its last line is then older than the count shown (olderPasses)
 //   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
 //               (passes.jsonl `held_by`); skipped for a line from before the field
@@ -39,7 +39,7 @@ import { join } from 'node:path';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
 import { endedNormally } from './harvest.mjs';
-import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
+import { FRESH_LOG_MS, runningHere, runsInCloud } from './pass/shared.mjs';
 import { capExceeded } from './pass-metrics.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
@@ -118,6 +118,30 @@ const cloudInUse =(t) => !t?.cloud?.abandoned_at;
 // the limit lifts (pass/advance.mjs decideUsageLimit).
 export const workerLive = (t, liveSids, fresh = false) => (runsInCloud(t) ? cloudInUse(t)
   : !t?.session_id || fresh || !!t.usage_paused || (liveSids ? liveSids.has(t.session_id) : null));
+// The local workers a pass counts running as it ends, for its line's `workers`: { KEY: whether it was
+// live }, from its tickets `tickets`, its batch's state folder and the registry's live session ids (null
+// unread).
+export const passWorkers = (tickets, stateDir, liveSids, now = Date.now()) => Object.fromEntries(tickets.filter(runningHere)
+  .map((t) => [t.key, workerLive(t, liveSids, logFresh(stateDir, t.key, now))]));
+// Whether ticket `t`, as desk-q reads it now, had a local worker running when the pass that wrote `line`
+// ended, so a worker started or ended since never sets the count shown apart from that pass's. `running`
+// and `finishing` are how its row shows, `done` whether its worker said it finished, and `loggedAt` when
+// a finishing one's log was last written.
+export function ranAtPass(t, line, { running = false, finishing = false, done = false, loggedAt = null } = {}) {
+  const at = Date.parse(line?.at ?? ''), wrote = at + (Number(line?.duration_ms) || 0);
+  const by = line?.workers ?? null, counted = by != null && Object.hasOwn(by, t.key);
+  if (runningHere(t)) {
+    if (by && !counted && Date.parse(t.running_at ?? '') >= wrote) return false;
+    // Gone, but the pass counted it: it said it finished without the DONE a pass harvests on, its log was
+    // written as the pass ran, or the pass saw it live. Otherwise the pass should have harvested it.
+    return running || (finishing && (done || (loggedAt ?? -Infinity) >= at - FRESH_LOG_MS || (counted && by[t.key] !== false)));
+  }
+  // Ended: after the line only if its ticket was written since.
+  if (by) return counted && Date.parse(t.updated_at ?? '') >= wrote;
+  // A line from before `workers`: a stop since, never of a cloud session, which held no local worker.
+  return t.state === 'parked' && t.park?.kind === 'stopped' && !runsInCloud(t)
+    && t.cloud?.abandoned_at !== t.park.since && Date.parse(t.park.since) >= wrote;
+}
 // When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
 export const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
 // Whether it was written in the last FRESH_LOG_MS and has not ended: workerLive's `fresh`. The pass
