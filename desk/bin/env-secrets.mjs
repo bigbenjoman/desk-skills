@@ -208,7 +208,10 @@ const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
 // lines with no `-`, each less its marker or context space. Base64 may start a line with `+`, so these
 // are only tried beside the body as printed, never in place of it. The marker is read after what printing
 // the diff joined before it (unprinted): a grep prefix, a Read or `cat -n` line number, a log timestamp.
-const GREP_PREFIX = /^[^\s+-]\S*?[:-]\d+[:-]/;
+// A grep prefix is a line number between `:`s or `-`s, alone (one file's `6:`) or after a path, which may
+// hold spaces and its own dash-digits-dash (`DS-1528-fix.patch:6:`): the first such number a diff's
+// marker, its context space or the line's end follows, so a placeholder's own dashes are never taken.
+const GREP_PREFIX = /^(?:\d+[:-](?=[-+ ]|$)|[^\s+-].*?[:-]\d+[:-](?=[-+ ]|$))/;
 const LOG_TIME = /^(?:[^\t\n]*\t){0,2}\d{4}-\d\d-\d\dT[\d:.]+Z /;
 const unprinted = (l) => l.replace(LOG_TIME, '').replace(GREP_PREFIX, '').replace(LINE_NUMBER, '');
 function diffSides(printed) {

@@ -281,6 +281,10 @@ const printings = [
   ['Read line numbers', (l, i) => `${String(i + 1).padStart(6)}→${l}`],
   ['cat -n', (l, i) => `${String(i + 1).padStart(6)}\t${l}`],
   ['grep -n', (l, i) => `x.patch:${i + 1}:${l}`],
+  ['grep -n on one file', (l, i) => `${i + 1}:${l}`],
+  ['grep -n on a path holding dash, digits, dash', (l, i) => `DS-1528-fix.patch:${i + 1}:${l}`],
+  ['grep -n on a path holding a space', (l, i) => `my dir/x.patch:${i + 1}:${l}`],
+  ['grep -n -C, context lines with dashes', (l, i) => `DS-1528-fix.patch${l[0] === '+' || l[0] === '-' ? ':' : '-'}${i + 1}${l[0] === '+' || l[0] === '-' ? ':' : '-'}${l}`],
   ['docker logs -t', (l) => `2026-12-11T10:00:00.123456789Z ${l}`],
 ];
 const swapKey = pemOf(rsaKey(), 'pkcs1');
