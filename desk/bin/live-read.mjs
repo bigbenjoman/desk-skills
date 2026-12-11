@@ -18,6 +18,7 @@
 // A read that exits 0 having printed at most MAX_BYTES has its stdout saved, mode 0644, to
 // <fixtures>/<KEY>/<name>.json, where the requeued worker reads it as an untrusted API response.
 import { readFileSync, readdirSync, existsSync, mkdirSync, realpathSync, copyFileSync, chmodSync, statSync, lstatSync, appendFileSync, rmSync, unlinkSync, openSync, writeSync, fchmodSync, closeSync, constants } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { join, dirname, resolve, relative, isAbsolute, basename, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -110,7 +111,7 @@ export function readRecord(dir, key, head, name) {
   if (!r) return null;
   if (r.state === 'running') return { state: 'running', command: r.rec.command, base: r.rec.base };
   const out = file(dir, key, head, name, 'out');
-  const error = (lastLine(file(dir, key, head, name, 'err')) || lastLine(out)).slice(0, 300);
+  const error = cutText(lastLine(file(dir, key, head, name, 'err')) || lastLine(out), 300);
   let bytes = 0;
   try { bytes = statSync(out).size; } catch { bytes = 0; }
   return { state: 'done', command: r.rec.command, base: r.rec.base, code: r.code, error, out, bytes };

@@ -24,6 +24,7 @@
 // recorded once the row is `on`. A ticket is never labelled while it is decision-blocked with no
 // Decisions line saying Ben decided it, or while its Verification starts with a Precondition line.
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -177,7 +178,7 @@ export function admit({ gate, rec, mode, jira = deskJira, now = Date.now(), save
       const b = blockedWhy(gate, key, t.text);
       // `tried` rides along, so undo still removes a label written before the tick that saved it died.
       const own = tried ? { tried: true } : {};
-      if (b) { rec.admit[key] = { status: 'blocked', at, ...b, ...own }; lines.push(`gate ${gate.id}: ${key} not labelled: ${b.why === 'precondition' ? `its Verification starts "${b.line.slice(0, 80)}"` : `decision ${b.decision} is not recorded as decided by Ben`}`); continue; }
+      if (b) { rec.admit[key] = { status: 'blocked', at, ...b, ...own }; lines.push(`gate ${gate.id}: ${key} not labelled: ${b.why === 'precondition' ? `its Verification starts "${cutText(b.line, 80)}"` : `decision ${b.decision} is not recorded as decided by Ben`}`); continue; }
       if (mode === 'dry') { rec.admit[key] = { status: 'would-label', at, ...own }; continue; }
       if (t.labels.includes(LABEL)) { rec.admit[key] = { status: tried ? 'labelled' : 'already', at }; save(); continue; }
       tried = true;
@@ -188,7 +189,7 @@ export function admit({ gate, rec, mode, jira = deskJira, now = Date.now(), save
       save();
       lines.push(`gate ${gate.id}: labelled ${key} ${LABEL}`);
     } catch (e) {
-      rec.admit[key] = { status: 'error', at, error: String(e?.message ?? e).slice(0, 200), ...(tried ? { tried: true } : {}) };
+      rec.admit[key] = { status: 'error', at, error: cutText(String(e?.message ?? e), 200), ...(tried ? { tried: true } : {}) };
       lines.push(`gate ${gate.id}: ${key} not labelled yet (${rec.admit[key].error}); the next tick tries again`);
     }
   }
@@ -321,7 +322,7 @@ function undoLocked({ gate, state, jira = deskJira, now = Date.now() }) {
       mkdirSync(dirname(undoLog(state, gate.id)), { recursive: true });
       appendFileSync(undoLog(state, gate.id), `${JSON.stringify({ at: v.removed_at, gate: gate.id, key, removed: LABEL })}\n`);
       lines.push(`gate ${gate.id}: removed ${LABEL} from ${key}`);
-    } catch (e) { lines.push(`gate ${gate.id}: ${key} still labelled (${String(e?.message ?? e).slice(0, 200)}); run undo again`); }
+    } catch (e) { lines.push(`gate ${gate.id}: ${key} still labelled (${cutText(String(e?.message ?? e), 200)}); run undo again`); }
     writeRec(state, gate.id, rec);
   }
   if (!lines.length) lines.push(`gate ${gate.id}: no label the step added is left to remove`);

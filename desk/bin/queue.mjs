@@ -16,6 +16,7 @@ import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeH
 import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
+import { cutText, wellFormed } from './cut-text.mjs';
 import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
 import { sessionProcs, startNeverCame } from './never-started.mjs';
@@ -424,7 +425,7 @@ function finish(q, key, n, pr) {
   if (t.branch && pr.headRefName !== t.branch) throw new Error(`PR #${n} is from ${pr.headRefName}, not ${key}'s branch ${t.branch}: nothing recorded`);
   const base = baseOf(q);
   if (pr.baseRefName !== base) throw new Error(`PR #${n} is into ${pr.baseRefName}, not this batch's base ${base}: nothing recorded`);
-  const was = String(t.park?.question ?? '').split('\n')[0].slice(0, 120);
+  const was = cutText(String(t.park?.question ?? '').split('\n')[0], 120);
   applySet(t, [...doneOnPr(n, { draft: pr.isDraft, summary: `PR #${n}: its last step finished by the orchestrator, after the worker parked${was ? ` (${was})` : ''}` }),
     ...(t.branch ? [] : [`branch=${pr.headRefName}`])]);
   save(q);
@@ -2314,7 +2315,7 @@ switch (cmd) {
 
   case 'get': {
     const t = found(q, args[0]);
-    console.log(JSON.stringify(t.state === 'running' && t.location !== 'cloud' ? { ...t, live: liveOf(t) } : t, null, 2));
+    console.log(JSON.stringify(t.state === 'running' && t.location !== 'cloud' ? { ...t, live: liveOf(t) } : t, wellFormed, 2));
     break;
   }
 
@@ -2332,7 +2333,7 @@ switch (cmd) {
   }
 
   case 'list':
-    console.log(JSON.stringify(q, null, 2));
+    console.log(JSON.stringify(q, wellFormed, 2));
     break;
 
   case 'render':

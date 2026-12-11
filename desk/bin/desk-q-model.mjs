@@ -4574,7 +4574,7 @@ export function wrapSegs(segs, w) {
     for (let word of s.split(/(?<= )/)) {
       if (len && len + word.trimEnd().length > w) { out.push([]); len = 0; }
       if (!len && !word.trim()) continue;
-      while (word.trimEnd().length > w - len) { const n = w - len; put(word.slice(0, n), k); word = word.slice(n); out.push([]); len = 0; }
+      while (word.trimEnd().length > w - len) { const n = w - len; put(word.slice(0, n), k); word = word.slice(n); out.push([]); len = 0; } // cut-ok: a screen line, and the next starts at the cut
       if (word) put(word, k);
     }
   }

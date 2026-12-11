@@ -344,6 +344,7 @@ import {
   recentCount,
   repeatBaseConflicts,
 } from './conflict-record.mjs';
+import * as CT from './cut-text.mjs';
 import {
   answered,
   answers,
@@ -2240,7 +2241,7 @@ function judgeDispute(a) {
   let r;
   try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin() }); }
   finally { if (made) dropJudgeCheckout(made); }
-  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${String(a.finding.text).slice(0, 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
+  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${CT.cutText(String(a.finding.text), 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
   return { ...r, at: PASS_AT };
 }
 
@@ -2316,7 +2317,7 @@ function parkLinks(t, needs, pr) {
 function keepLinks(t, needs, pr) {
   if (!needs.length) return;
   const have = queue().tickets[t.key]?.follow_on ?? [];
-  const add = needs.map((why) => ({ step: `${LINK_STEP}${why}`.slice(0, FOLLOW_ON_MAX), row: 'jira-edit' }))
+  const add = needs.map((why) => ({ step: CT.cutText(`${LINK_STEP}${why}`, FOLLOW_ON_MAX), row: 'jira-edit' }))
     .filter((s) => !have.some((h) => h?.step === s.step));
   if (add.length) q('set', t.key, `follow_on=${JSON.stringify([...have, ...add])}`);
   report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed for you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
@@ -3950,7 +3951,6 @@ for (const t of Object.values(queue().tickets)) {
 // each pass; the merged-PR check runs once per base and branch head (park.dup_checked).
 // A declaration, so the clears step's tail requeue (tailAfterMerge), which runs above it, can call it.
 function lastLine(s) { return String(s ?? '').trim().split('\n').pop(); }
-const shortQ = (s) => (String(s).length > 160 ? `${String(s).slice(0, 159)}…` : String(s));
 let baseFetched = false;
 // A branch with commits of its own that adds nothing to the base, where a merged PR names the ticket.
 // Both copies must add nothing, the local branch and origin's as fetched now, so neither drops work
@@ -4025,7 +4025,7 @@ function finishPush(t) {
     report.recovered.push(`${t.key}: parked on a refused push or draft PR with its PR body in the log, but ${r.wait}: left parked, and each pass tries the push until it can requeue it`);
     return true;
   }
-  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
+  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${CT.clipText(String(t.park.question), 160)}`);
   return true;
 }
 // A Codex worker's patch parked for the supervisor (codex-worker.mjs `codex_patch`), published as a
@@ -4816,7 +4816,7 @@ const linkLines = [];
       if (parkedAtTriage(t)) {
         q('set', key, `held_by=${all.join('|')}`, ...outsideSet);
         t.held_by = all.join('|');
-        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${String(t.park.question).slice(0, 80)}`);
+        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
       const question = `${HELD_PREFIX}: blocked by ${all.join(', ')} — starts once their PRs merge`;
@@ -9993,7 +9993,7 @@ for (const t of parkHeld) {
   if (DRY) { out.push(`hold lift (dry run): ${t.key}: ${merged.join(', ')} merged${rest}`); continue; }
   const outside = keysOf(t.held_outside).filter((p) => !merged.includes(p));
   q('set', t.key, `held_by=${by.join('|') || 'null'}`, ...(t.held_outside ? [`held_outside=${outside.join('|') || 'null'}`] : []));
-  out.push(`hold lifted: ${t.key}: ${merged.join(', ')} merged${rest || `, and it stays parked: ${String(t.park.question).slice(0, 80)}`}`);
+  out.push(`hold lifted: ${t.key}: ${merged.join(', ')} merged${rest || `, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`}`);
 }
 for (const t of stuck) sayWait('step', stoppedHold(t)
   ? `${t.key}: STOPPED — its worker was stopped by queue.mjs stop, its work kept in its worktree: it starts once you let it (needs-you: start)`

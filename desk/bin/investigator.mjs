@@ -21,6 +21,7 @@
 //
 //   node investigator.mjs <sentry issue id>
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { clipText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,7 +144,7 @@ const run = (cmd, args, opts = {}) => {
   return { ok: !r.error && r.status === 0, status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? '') || (r.error ? r.error.message : '') };
 };
 const said = (r) => `${r.out}\n${r.err}`.split('\n').map((l) => l.trim()).filter(Boolean).slice(-6).join(' / ') || `exited ${r.status}`;
-const oneLine = (s, max = 600) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+const oneLine = (s, max = 600) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), max);
 
 // desk-jira as a headless autopilot session: it refuses §4 Priorities only you set.
 const jiraEnv = (state) => ({ ...process.env, DESK_STATE: state, DESK_AUTOPILOT_WORKER: '1' });

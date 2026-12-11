@@ -24,6 +24,7 @@ import {
   sizeCheck,
   splitCheck,
 } from './static_checks.mjs';
+import { bareCuts, cutsCheck } from './text_cuts.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -261,6 +262,22 @@ const DC = scratch('desk-static-dates-cli-');
 put(DC, 'tests/test_soon.mjs', `const now = Date.now();\nconst EXP = '${new Date(Date.now() + 10 * DAY_MS).toISOString()}';\n`);
 const dated = stage('--only', 'dates', '--root', DC);
 t('DS-1519 AC1 the command exits 1 naming the file and line, with how to fix it', [dated.status, /^dates: tests\/test_soon\.mjs:2: /m.test(dated.stdout), /^dates: Date the block's fixture from its own clock/m.test(dated.stdout)], [1, true, true]);
+
+// ---- cuts: text shortened with a bare slice (DS-1591) --------------------------------------------
+t('DS-1591 AC3 a text cut to a length, however it is written, is found', bareCuts([
+  'const a = s.slice(0, 200);', 'const b = s.substring(0, 2_000);', 'const c = s.slice(0, LINE_MAX);', 'const d = `${s.slice(0, n - 1)}…`;',
+  "const e = x.split('\\n')[0].slice(0, 120);", 'const f = s?.slice(0, 300);'].join('\n')), [1, 2, 3, 4, 5, 6]);
+t('DS-1591 AC3 a hash, a date, a position, a list and a line with a reason are not', bareCuts([
+  'sha.slice(0, 40); iso.slice(0, 10);', 's.slice(0, i);', 'xs.slice(0, SHOWN).map(f);', 'for (const x of xs.slice(0, SHOWN)) f(x);',
+  '[...xs.slice(0, n - 1), y];', 'const ys = xs.slice(0, SHOWN); // cut-ok: a list', '// s.slice(0, 200)', 'cutText(s, 200);'].join('\n')), []);
+const K = scratch('desk-static-cuts-');
+put(K, 'desk/bin/cut-text.mjs', 's.slice(0, 200);\n');
+put(K, 'desk/bin/pass/x.mjs', "import { cutText } from '../cut-text.mjs';\ncutText(s, 200);\n");
+t('DS-1591 AC3 a tree that cuts only through the helper passes', cutsCheck(K), []);
+put(K, 'desk/bin/pass/x.mjs', '\nq(`result.summary=${summary.slice(0, 200)}`);\n');
+const cut = stage('--only', 'cuts', '--root', K);
+t('DS-1591 AC3 a new bare cut fails the command, naming the file and line, with how to fix it', [cut.status, cut.stdout.split('\n')[0], /^cuts: Shorten text with cutText/m.test(cut.stdout)],
+  [1, 'cuts: desk/bin/pass/x.mjs:2: cuts text with a bare slice, which can end in half an emoji', true]);
 
 // ---- the command line -------------------------------------------------------------------------
 t('an unknown check is a usage error', stage('--only', 'nope').status, 2);

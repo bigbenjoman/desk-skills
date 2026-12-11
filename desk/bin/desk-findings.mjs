@@ -40,6 +40,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
+import { cutText } from './cut-text.mjs';
 import { designPasses } from './design-line.mjs';
 import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, retryDue, runsPath, statusLines, waiting } from './findings-log.mjs';
 
@@ -173,7 +174,7 @@ const ECHOED = 'a group repeated a finding\'s own words, so it was not posted';
 // A group in Jira (a private project) that echoes is filed from its findings' own text instead of
 // dropped: a new ticket titled after the first finding, a criterion per finding's fix; a
 // comment that lists them. The GitHub home repo is public, so there an echoing group is still dropped.
-const ownTitle = (what) => { const w = clean(what); return w.length <= 100 ? `fix: ${w}` : `fix: ${w.slice(0, 100).replace(/\s+\S*$/, '')}…`; };
+const ownTitle = (what) => { const w = clean(what); return w.length <= 100 ? `fix: ${w}` : `fix: ${cutText(w, 100).replace(/\s+\S*$/, '')}…`; };
 const ownWhat = (fs) => fs.map((f) => f.what).join('\n\n');
 
 // The model's groups, checked: each id a waiting finding's and used once, a match only a listed issue,
@@ -365,7 +366,7 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
 // or error that ended it, and the first line of its stderr.
 export function silentCall(f) {
   const end = f?.status != null ? `exit ${f.status}` : f?.signal ? `killed by ${f.signal}` : f?.error ?? null;
-  const first = String(f?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean)?.slice(0, 200);
+  const first = cutText(String(f?.stderr ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '', 200);
   return `the model call printed nothing${end ? ` (${end}${first ? `: ${first}` : ''})` : ''}`;
 }
 

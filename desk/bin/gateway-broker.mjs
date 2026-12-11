@@ -18,6 +18,7 @@
 // spent. A call refused before it is made settles at nothing.
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { cutText } from './cut-text.mjs';
 import { settle as ledgerSettle, upToUnit } from './desk-spend.mjs';
 
 export const GATEWAY_URL = 'https://ai-gateway.vercel.sh/v1';
@@ -84,7 +85,7 @@ async function getJson(fetch, url, init, what) {
   try { res = await fetch(url, { ...init, signal: AbortSignal.timeout(TIMEOUT_MS) }); } catch (e) { return { error: `${what} could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}`, sent: true }; }
   let body = null;
   try { body = await res.json(); } catch { /* not JSON */ }
-  if (!res.ok) return { error: `${what} answered HTTP ${res.status}${body?.error?.message ? `: ${String(body.error.message).slice(0, 200)}` : ''}`, status: res.status };
+  if (!res.ok) return { error: `${what} answered HTTP ${res.status}${body?.error?.message ? `: ${cutText(String(body.error.message), 200)}` : ''}`, status: res.status };
   if (body == null) return { error: `${what} answered with no JSON` };
   return { body };
 }

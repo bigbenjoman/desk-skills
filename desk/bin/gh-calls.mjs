@@ -54,6 +54,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import { cutText } from './cut-text.mjs';
 import { httpHeader, splitHttp } from './http-answer.mjs';
 import { isClaudeProcess } from './leases.mjs';
 import { passThrough } from './lock-orphans.mjs';
@@ -429,7 +430,7 @@ const LINE_MAX = 300;
 export function refusedLine(stderr) {
   const s = String(stderr ?? '');
   if (!REFUSED.test(s)) return null;
-  return (s.split('\n').find((l) => l.trim()) ?? '').trim().slice(0, LINE_MAX);
+  return cutText((s.split('\n').find((l) => l.trim()) ?? '').trim(), LINE_MAX);
 }
 
 // The calls that can make more than one request: a `gh api --paginate`, one a page, and `gh run view`,

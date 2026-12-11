@@ -40,6 +40,7 @@
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
+import { cutText } from '../cut-text.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
 import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
@@ -391,7 +392,7 @@ function* queuedPast(t, n, past, leaving) {
 // merges. `left` is whether desk undrafted it (else the person is asked to). Kept once: a draft the
 // person has not undrafted yet comes back every pass.
 function* crashedPast(t, n, past, left) {
-  const step = { step: `${UPLOAD_STEP}${n}'s body: ${past.action}`.slice(0, FOLLOW_ON_MAX), row: 'pr-edit' };
+  const step = { step: cutText(`${UPLOAD_STEP}${n}'s body: ${past.action}`, FOLLOW_ON_MAX), row: 'pr-edit' };
   const all = Array.isArray(t.follow_on) ? t.follow_on : [];
   if (all.some((h) => h?.step === step.step)) return;
   // Steps a settled list (follow_on_done) holds were run: only the new one is left to do, as pr-status keeps it.

@@ -10,6 +10,7 @@
 import { readFileSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, basename, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { cutText } from '../cut-text.mjs';
 import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
@@ -74,7 +75,7 @@ export function callLabel(name, input) {
   const path = raw === i.file_path || raw === i.path;
   const shown = path ? runs(raw.trim().split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/')
     : runs(raw.trim().split(/\s+/).map(word)).join(' ');
-  return `${tool} \`${shown.length > SHOWN ? `${shown.slice(0, SHOWN)}…` : shown}\``;
+  return `${tool} \`${shown.length > SHOWN ? `${cutText(shown, SHOWN)}…` : shown}\``;
 }
 
 // Where each key in stream-json text was printed: the tool call whose result (or own input) held it,

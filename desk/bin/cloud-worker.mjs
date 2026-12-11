@@ -17,6 +17,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { heldFile } from './build-memo.mjs';
+import { cutText } from './cut-text.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
@@ -695,7 +696,7 @@ export function parseCloudSend(out, session) {
   // An ended session (tests/fixtures/cloud/send-ended.txt): `ok` false with no error, and the CLI's
   // "failed to send message to cloud session <id>:" with no reason after it. Said so (SEND_ENDED).
   if (j?.ok === false && !String(j.error ?? '').trim() && err && SEND_EMPTY.test(err)) return { error: `${err.slice(err.search(/\bError\b/))} (${SENT_TO_ENDED})` };
-  return { error: err ? err.slice(err.search(/\bError\b/)) : j ? `it answered ${JSON.stringify(j).slice(0, 200)}` : (lines.slice(-3).join(' ') || 'it printed nothing') };
+  return { error: err ? err.slice(err.search(/\bError\b/)) : j ? `it answered ${cutText(JSON.stringify(j), 200)}` : (lines.slice(-3).join(' ') || 'it printed nothing') };
 }
 
 // Whether a failed send's `error` (sendCloud's) says the session itself is gone, so no later send can
@@ -927,7 +928,7 @@ export function relaySection({ answers = [], notes = [], held = 0, cut = false }
   const lead = ['', '## Recorded for this ticket since desk last wrote to you', '',
     'The person and the orchestrator recorded these since desk last sent you anything. They are binding: build what they rule, and do not ask about them again.'];
   const whole = relayBody(answers, notes);
-  const body = whole.slice(0, MAX_RELAY);
+  const body = cutText(whole, MAX_RELAY);
   return [...lead, '', body,
     ...(held ? ['', `[${held} older entr${held === 1 ? 'y' : 'ies'} did not fit this message: desk sends ${held === 1 ? 'it' : 'them'} with its next one]`] : []),
     ...(cut || body.length < whole.length ? ['', `[this entry is cut at ${MAX_RELAY} characters to fit this message]`] : [])];

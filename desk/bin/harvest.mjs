@@ -6,6 +6,7 @@ import { readFileSync, realpathSync, readdirSync, mkdirSync, openSync, closeSync
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { clipText, cutText } from './cut-text.mjs';
 import { toolResults } from './log-tool-calls.mjs';
 
 // A desk-review round's results file, as a worker leaves it at its worktree root (desk-review's core,
@@ -232,7 +233,7 @@ export function startFailure(text) {
     try { d = JSON.parse(line); } catch { stray ??= line.trim(); continue; }
     if (!String(d?.type ?? '').startsWith('desk_')) return null;
   }
-  return stray ? stray.slice(0, 200) : null;
+  return stray ? cutText(stray, 200) : null;
 }
 export function workerEnd(logText) {
   let events = 0, said = null, result = null, stray = null;
@@ -245,7 +246,7 @@ export function workerEnd(logText) {
     if (d?.type === 'result') result = d;
     for (const s of saidBy(d)) if (s.trim()) said = s;
   }
-  const quote = (s) => { const l = s.trim().split('\n').filter((x) => x.trim()).pop().trim(); return `"${l.length > 200 ? `${l.slice(0, 199)}…` : l}"`; };
+  const quote = (s) => { const l = s.trim().split('\n').filter((x) => x.trim()).pop().trim(); return `"${clipText(l, 200)}"`; };
   if (!events) return stray ? `${NO_OUTPUT} from its session; the last line of its log: ${quote(stray)}` : NO_OUTPUT;
   const last = said ? `its last line: ${quote(said)}` : stray ? `the last line of its log: ${quote(stray)}` : 'it said nothing';
   return result?.is_error ? `its session ended in error (${result.subtype ?? 'error'}); ${last}` : last;
@@ -302,7 +303,7 @@ export function followOnIn(done) {
     if (NOTHING.test(unquote(raw))) return { steps: [], error: null, repaired: `${JSON.stringify(raw)} names no step, read as none`, raw };
     const names = namesIn(raw);
     if (!names) return fail('not a JSON array', raw);
-    const steps = names.map((n) => ({ step: n.slice(0, FOLLOW_ON_MAX), row: null }));
+    const steps = names.map((n) => ({ step: cutText(n, FOLLOW_ON_MAX), row: null }));
     return checked(steps, raw, `not a JSON array, read as ${JSON.stringify(steps)}`);
   }
   let list = null, raw = rest.replace(/\s+said=.*$/s, '').trim();
@@ -317,7 +318,7 @@ export function followOnIn(done) {
   if (badGate !== undefined) return fail(`an entry's "after" is not one of ${FOLLOW_GATES.join(', ')}: ${JSON.stringify(badGate)}`, raw);
   const badWait = list.find((x) => x.wait_days != null && !(typeof x.wait_days === 'number' && x.wait_days > 0 && Number.isFinite(x.wait_days)));
   if (badWait !== undefined) return fail(`an entry's "wait_days" is not a positive number: ${JSON.stringify(badWait)}`, raw);
-  return checked(list.map((x) => ({ step: x.step.trim().slice(0, FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
+  return checked(list.map((x) => ({ step: cutText(x.step.trim(), FOLLOW_ON_MAX), row: x.row?.trim() || null, ...gateOf(x.after),
     ...(x.wait_days != null ? { wait_days: x.wait_days } : {}) })), raw);
 }
 // What the status table and the digest say of a follow-on field no step could be read from.

@@ -7,6 +7,7 @@
 // when it is opened, switches the charts' range and keeps that choice for the next visit.
 //
 //   import { renderPages, pageAge } from './levers-page.mjs'
+import { cutText } from './cut-text.mjs';
 import { andList } from './desk-q-model.mjs';
 import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
 import { DAY_MS, addDays } from './day-keys.mjs';
@@ -908,7 +909,7 @@ function holdCards(h) {
   const window = `Tickets shipped in the last ${h.window_days} days: ${h.shipped ?? 0}`;
   const causeRows = [...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => (c.hours == null ? [esc(c.label), noData(c.reason)]
     : [esc(c.label), hrs(c.hours), String(c.tickets), hrs(c.per_ticket)]));
-  const held = (h.tickets ?? []).slice(0, TOP_HELD);
+  const held = (h.tickets ?? []).slice(0, TOP_HELD); // cut-ok: a list
   const labelOf = Object.fromEntries([...(h.causes ?? []), ...(h.unsplit ? [h.unsplit] : [])].map((c) => [c.cause, c.label]));
   const top = held.length ? `<p class="note">Held longest: ${held.map((x) => esc(`${x.key} (${x.repo}) ${hrs(x.total)}, ${Object.entries(x.hours).map(([c, v]) => `${labelOf[c] ?? c} ${hrs(v)}`).join(', ')}`)).join(' · ')}${h.tickets.length > TOP_HELD ? ` · and ${plural(h.tickets.length - TOP_HELD, 'more ticket')}` : ''}</p>` : '';
   const holds = cardTable('t-hold', 'Hold hours by cause', window, ['Cause', 'Hours', 'Tickets', 'Per shipped ticket'], causeRows, top);
@@ -941,7 +942,7 @@ function quotaCards(q) {
     : [['All weeks', noData(q.note ?? (q.tickets?.length ? 'no shipped ticket has a weekly figure yet' : 'no ticket has shipped since the usage ledger started'))]];
   const trendCard = cardTable('t-qtrend', 'Weekly limit per shipped ticket', mix ? `Standardised to the whole record’s mix of sizes: ${mix}` : 'Raw and standardised to the mix of sizes',
     ['Week', 'Tickets', 'Raw', 'Standardised'], trendRows, '<p class="note">Points of the weekly limit each ticket used, on average. The standardised series weighs each size by its share of every ticket recorded, so a week of larger tickets does not read as dearer.</p>');
-  const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS);
+  const tickets = [...(q.tickets ?? [])].sort((a, b) => String(b.merged_at).localeCompare(String(a.merged_at))).slice(0, QUOTA_TICKETS); // cut-ok: a list
   const reason = (t, w) => Object.values(t.accounts).map((a) => a[w]?.reason).find(Boolean) ?? 'no session of it is on the usage ledger';
   // A ticket on more than one account adds points of different limits: each account's are named beside the sum.
   const perAccount = (t, w) => (Object.keys(t.accounts).length > 1 ? ` <span class="note">(${Object.entries(t.accounts).map(([a, x]) => `${label(a)} ${p1(x[w].points)}`).join(', ')})</span>` : '');
@@ -998,7 +999,7 @@ const SETTINGS_ROWS = 30;
 const SETTINGS_CHARS = 300;
 // A change's title or note as a page shows it: at most SETTINGS_CHARS characters, since a commit with
 // no PR is titled by its whole subject.
-const clip = (s, n = SETTINGS_CHARS) => { const t = String(s ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+const clip = (s, n = SETTINGS_CHARS) => { const t = String(s ?? ''); return t.length > n ? `${cutText(t, n)}…` : t; };
 // A lever page's History shows its newest HISTORY_ROWS changes; the rest are on Changes.
 const HISTORY_ROWS = 50;
 // The most one change takes on a page: one bigger shows only its summary line, every part of it clipped.
@@ -1010,7 +1011,7 @@ function settingsValues(xs) {
   let n = 0;
   for (const x of all) {
     if (shown.length && n + 2 + x.length > SETTINGS_CHARS) break;
-    shown.push(x.length > SETTINGS_CHARS ? `${x.slice(0, SETTINGS_CHARS)}…` : x);
+    shown.push(x.length > SETTINGS_CHARS ? `${cutText(x, SETTINGS_CHARS)}…` : x);
     n += x.length + 2;
   }
   const more = all.length - shown.length;
