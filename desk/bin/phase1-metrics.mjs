@@ -29,7 +29,7 @@ import { callsLeft, rulesPath, statePath } from './batch-state.mjs';
 import { readDeciderLog, settleCounts } from './decider.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { readDecisions } from './decisions.mjs';
-import { flagVerdict, MIN_WAITS, repoRecordsOf, stopRows } from './gate-report.mjs';
+import { fixed, flagVerdict, inside, MIN_WAITS, pct, repoRecordsOf, stopRows, verdictOf } from './gate-report.mjs';
 import { entriesAsOf, registerLines } from './not-now.mjs';
 import { read as readLedger } from './ticket-ledger.mjs';
 
@@ -92,8 +92,6 @@ export function repoRecords(slug = E.repoSlug()) {
 }
 
 // ---- figures -----------------------------------------------------------------------------------------
-const inside = (ms, { from, to }) => ms >= from && ms < to;
-
 // One window's figures ({ from, to } in ms, `to` exclusive); `graceMs` is how long a passed deadline may
 // go unshown before it counts.
 export function figuresOf(r, w, graceMs = 0) {
@@ -120,8 +118,6 @@ export function figuresOf(r, w, graceMs = 0) {
 }
 
 // ---- the gate ----------------------------------------------------------------------------------------
-const pct = (x) => `${Math.floor(x * 100)}%`;
-const fixed = (x) => (x == null ? '-' : Number(x).toFixed(2));
 const downText = (cut) => (cut >= 0 ? `down ${pct(cut)}` : `up ${pct(-cut)}`);
 const tooFew = (name, text) => ({ name, verdict: 'too few', text: `${text}, too few to judge` });
 
@@ -154,7 +150,6 @@ export function judge({ slug, baseline, current }) {
         : { name: 'calls per admit', verdict: callsCut >= CALLS_CUT ? 'pass' : 'fail',
           text: `model calls per admit ${fixed(c.admits.perAdmit)} against ${fixed(b.admits.perAdmit)} in the baseline, ${downText(callsCut)} (pass at ${pct(CALLS_CUT)})` },
   ];
-  const verdict = checks.some((x) => x.verdict === 'fail') ? 'fail' : checks.some((x) => x.verdict === 'too few') ? 'too few to judge' : 'pass';
   const metrics = { [slug]: {
     code_settle_share: { value: share, settled, threshold: CODE_SHARE, rule: `at least ${pct(CODE_SHARE)} of settled waits` },
     decider_sessions_per_day: { value: c.sessions.perDay, sessions: c.sessions.n, baseline: b.sessions.perDay, baseline_sessions: b.sessions.n,
@@ -165,5 +160,5 @@ export function judge({ slug, baseline, current }) {
     model_calls_per_admit: { value: c.admits.perAdmit, admits: c.admits.n, counted: c.admits.counted, baseline: b.admits.perAdmit, baseline_counted: b.admits.counted,
       threshold: b.admits.perAdmit == null ? null : b.admits.perAdmit * (1 - CALLS_CUT), rule: `down at least ${pct(CALLS_CUT)} on the baseline` },
   } };
-  return { verdict, checks, metrics };
+  return { verdict: verdictOf(checks), checks, metrics };
 }

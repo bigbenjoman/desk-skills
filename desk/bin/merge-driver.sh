@@ -2550,7 +2550,7 @@ EOF_RESOLVE
   fi
   node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "$(printf '%s' "$out" | tail -1)" --repo "$REPO" >/dev/null 2>&1
   lease_free "$n"; unit_done 0
-  if printf '%s' "$out" | grep -qiE 'not up to date|behind|out of date|update the branch'; then behind "$n" "$sha" "$key"
+  if grep -qiE 'not up to date|behind|out of date|update the branch' <<< "$out"; then behind "$n" "$sha" "$key"
   else log "#$n merge refused: $(printf '%s' "$out" | tail -1) — backing off 10m, the rest carry on"; back_off "$n"; fi
   backed_off "$n" && next_release "$n"
   # turn: kept only for an update behind() asked for, as on the BEHIND branch

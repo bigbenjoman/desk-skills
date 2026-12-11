@@ -96,7 +96,8 @@ Each tick does this for every batch the repo holds, one after another: the stand
 named batch, each on its own base, with its own log and merge driver. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
-close. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
+close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
+still to delete holds the archive until it is settled. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
 (one mid-merge finishes that merge first) and a later tick archives the batch. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
 `batch.mjs discard <EPIC>` removes one no ticket has started in. An epic's start that fails discards
 its batch with `--keep-triage`, which keeps the children's triage records, so admitting the epic again
@@ -183,7 +184,9 @@ repo whose batches a session runs, a pass while the batch is idle, an upload not
 --findings` adds a finding for each of the others. The supervisor checks them once an hour on its
 own: each flow that stops gets one item on `/desk-needs-you` and, where no open ticket covers it, one
 serious desk finding naming the flow, its promise and the evidence missing, and neither is added again
-while it stays broken. Once its evidence is back, the next hourly check clears the item and comments
+while it stays broken, a batch going idle included. A flow of the whole computer or of desk's home
+repo (the check-in digest, the scheduled workflows) is raised once, by whichever repo's check sees it
+first. Once its evidence is back, the next hourly check clears the item and comments
 the time it recovered on the issue or ticket the finding was filed as. A new promise in these pages needs its row,
 unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
 the answer to an epic's plan has none, since that answer is saved like any other in the batch's
