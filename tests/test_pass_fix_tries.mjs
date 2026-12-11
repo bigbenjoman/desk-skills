@@ -265,6 +265,12 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('a ready PR\'s widening round past triage\'s files is the person\'s scope question, not a fix try', j([wide?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(wide?.why ?? '')]), j(['stuck', true]));
   const inside = applied(drive(snap([[wideTk, green]]), { feedback: wideFb, reads: wideReads([]) }))[0]?.call;
   t('inside triage\'s files it is not: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
+  // DS-1554: a red that only failed runner setup waits on the driver's rerun, which it makes beside no open feedback.
+  const setupRed = [[tk({ stuck: { why: 'x' } }), pr([ok('tests'), red('Lint', '902')])]];
+  const setupReads = () => reads({ ctx: { rerunPerm: 'yes', reruns: () => 0, rerunsOk: () => 0, setup: () => ['Install browsers'] } });
+  t('DS-1554 a setup red beside open feedback gets its feedback try', applied(drive(snap(setupRed), { feedback: { ...fb, review: null, left: [{ id: 'TH1', text: 'a thread' }] }, reads: setupReads }))[0]?.call.fix?.kind, 'feedback');
+  const setupAlone = drive(snap(setupRed), { feedback: { ...fb, review: null }, reads: setupReads });
+  t('DS-1554 a setup red with none waits, said, and drops a stuck record', j([applied(setupAlone).length, setupAlone.find((a) => a.type === 'set')?.fields, /failed setting up its runner/.test(lines(setupAlone).at(-1))]), j([0, ['stuck=null'], true]));
   const moved = drive(snap([[tk(), green]]), { feedback: { ...fb, head: 'd'.repeat(40) } });
   t('threads read at another head make no try', applied(moved).length, 0);
   const worked = { head: HEAD, left: [{ id: 'TH1', text: 'a thread' }], decision: null, review: null, payload: {} };

@@ -153,11 +153,16 @@ const DESK_PATH = /\b(release|merge[- ](driver|path|queue)|merging)\b/i;
 export const unblocksDesk = (rec, own) => !!own && (
   (Array.isArray(rec?.components) && rec.components.some((c) => DESK_COMPONENT.test(String(c).trim())))
   || (/^p[01]$/i.test(String(rec?.priority ?? '').trim()) && DESK_PATH.test(String(rec?.summary ?? ''))));
-// Which tier a ticket starts in, highest first: 2 unblocks desk, 1 a fix try on its own PR, 0 the rest.
-export const FIRST_TIERS = Object.freeze({ desk: 2, finishing: 1, none: 0 });
-export const firstTier = (t, rec, own) => (unblocksDesk(rec, own) ? FIRST_TIERS.desk : finishingTry(t) ? FIRST_TIERS.finishing : FIRST_TIERS.none);
+// A ticket whose sync try (fix-tries.mjs formatSyncFix) is for the PR next in merge order, at the head the
+// merge driver asked it at (merge-driver.sh `base_sync`): nothing merges until it runs.
+export const syncTryNext = (t) => finishingTry(t) && t.fix.kind === 'sync' && !!t.fix.format
+  && t.base_sync?.next === true && t.base_sync.head === t.fix.head;
+// Which tier a ticket starts in, highest first: 3 the sync try of the PR next to merge, 2 unblocks desk,
+// 1 a fix try on its own PR, 0 the rest.
+export const FIRST_TIERS = Object.freeze({ sync: 3, desk: 2, finishing: 1, none: 0 });
+export const firstTier = (t, rec, own) => (syncTryNext(t) ? FIRST_TIERS.sync : unblocksDesk(rec, own) ? FIRST_TIERS.desk : finishingTry(t) ? FIRST_TIERS.finishing : FIRST_TIERS.none);
 // Why a ticket in a tier went ahead, as the re-sort's `moved` and desk-q say it.
-const TIER_WHY = { [FIRST_TIERS.desk]: 'unblocks desk', [FIRST_TIERS.finishing]: 'finishes its PR' };
+const TIER_WHY = { [FIRST_TIERS.sync]: 'next to merge', [FIRST_TIERS.desk]: 'unblocks desk', [FIRST_TIERS.finishing]: 'finishes its PR' };
 // With `rank(key)` (priorityRank: lower is higher priority) and `priority` strict or soft, a higher
 // priority starts first within each kind's list, before SPAWN_ORDER_RULE: the per-person constraint on
 // the throughput order (§3b "Queue order: priority"). At `off`, or without `rank`, priority is not read.

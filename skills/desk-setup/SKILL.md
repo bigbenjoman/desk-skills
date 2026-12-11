@@ -207,8 +207,7 @@ location: a path only, never the token.
 - A `MISSING` §4 Sentry row: follow step 1's *Sentry*, re-run paragraph too.
 - Each `desk-env drift` line below is offered whether or not the user asked to change the row.
 - An `UNBOUND` line names a §4 Unit tests or Typecheck item with no worker cap (Jest) or no
-  `--concurrency` (`turbo run`), so one locked run can take the machine. Offer the bounded
-  form it prints.
+  `--concurrency` (`turbo run`). Offer the bounded form it prints.
 - A `NODEV` line is offered as a §4 Dev server item for that directory, as
   step 1's *Dev server* proposes it. Each app a
   §4 Dev server item names with no §4 Test sign-in item (`desk-env drift --app <dir>` prints
@@ -218,8 +217,9 @@ location: a path only, never the token.
 - A `CONFLICT` line names a row set against the value another row settles it
   to (a Jira permission at `yes` with §4 Tracker `none`, say); `desk-env forced` lists every such
   rule this config triggers. Offer the settled value.
-- A `JOBKEY` line names a §4 Pre-merge steps item keyed to a CI job that runs
-  several steps. Offer the item it proposes, keyed to the step instead.
+- A `JOBKEY` line names a §4 Pre-merge steps item keyed to a job of several
+  steps. Offer its proposal.
+- A `CICHECK` line names a required check's command no row runs. Offer it as §4 Lint.
 - **A changed §4 Tracker**: run `desk-env tracker-change <old> <new>` before writing the row, as
   step 1's *Tracker* says.
 - Re-detect §4 GitHub and CI on every re-run (protection and required checks change) and show any
