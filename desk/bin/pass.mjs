@@ -82,6 +82,7 @@ import {
   repairAfter,
   repairTicket,
   repairTriage,
+  setupOnly,
 } from './base-red.mjs';
 import {
   dropUnpushed,
@@ -4929,6 +4930,7 @@ if (BASE_RED) {
   const was = qB.tickets[key] ?? null;
   const closed = closedRow(was);
   const had = was && !closed ? was : null;
+  const noBasePush = `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it`;
   const merged = chain.last ? `Repair ticket ${chain.last.key}${chain.last.row.result?.pr != null ? ` (PR #${chain.last.row.result.pr})` : ''} merged at ${chain.last.row.merged_at}` : '';
   if (chain.wait === 'before') baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
   else if (chain.wait) baseRedRepair = { key, line: `${merged}, and whether ${BASE_RED.branch}'s newest failed run includes it could not be read${chain.why ? ` (${chain.why})` : ''}, so no second repair starts: waiting for a run that includes the repair` };
@@ -4949,9 +4951,8 @@ if (BASE_RED) {
   // An earlier spell's repair still open is told of this red whatever the push grant says: the grant
   // stops a new worker, not word reaching one already there.
   else if ((!BASE_PUSH.ok || DRY) && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
-  else if (!BASE_PUSH.ok) baseRedRepair = { off: `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it` };
-  else if (DRY) baseRedRepair = { key, state: 'to be admitted (dry run)' };
-  else if ((baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
+  else if (DRY) baseRedRepair = BASE_PUSH.ok ? { key, state: 'to be admitted (dry run)' } : { off: noBasePush };
+  else if (BASE_PUSH.ok && (baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
   else {
     const reran = baseReran(), timeouts = baseTimeouts();
     const first = baseRerun(BASE_RED, { reran, timeouts, view: (id) => ghRun(id, 'jobs'), status: (id) => ghRun(id, 'status,conclusion'), perm: E.classPerm('ci-rerun'),
@@ -4963,8 +4964,10 @@ if (BASE_RED) {
       const kept = timeouts.filter((t) => Date.now() - Date.parse(t?.at) < TIMEOUT_AGAIN_MS);
       try { writeFileSync(BASE_RERAN_FILE, `${JSON.stringify({ runs: [...new Set([...reran, ...first.rerun])].slice(-500), timeouts: [...kept, ...(first.timeouts ?? [])].slice(-200) }, null, 2)}\n`); } catch {}
     }
-    if (first.rerun && !refused.length) baseRedRepair = { key, first: first.why };
-    else if (first.wait) baseRedRepair = { key, first: first.wait };
+    // The rerun is config §3 ci-rerun's, so it needs no push grant; the repair after it does.
+    const waits = first.rerun && !refused.length ? first.why : first.wait;
+    if (waits) baseRedRepair = BASE_PUSH.ok ? { key, first: waits } : { key, line: `No repair ticket is admitted: ${waits}` };
+    else if (!BASE_PUSH.ok) baseRedRepair = { off: noBasePush };
     else {
       const after = chain.after ? { key: chain.after.key, pr: chain.after.row.result?.pr ?? null, merged_at: chain.after.row.merged_at } : null;
       const notes = [...(after ? [`after ${after.key} merged with ${BASE_RED.branch} still red on a run that includes it`] : []), ...(refused.length ? [`its re-run was refused (${refused.join('; ')})`] : first.why ? [first.why] : [])];
@@ -9107,7 +9110,7 @@ const faultOf = (f) => {
   } catch { return null; }
 };
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
-const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
+const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps, setup: (f) => { try { return setupOnly(runJobs(f.runId), f.name); } catch { return []; } } };
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes', formatBase: formatOnMerge(E) } : {});
 // Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
 // `marked` is since when this machine's workers post marked as workers, which redraftAsk reads a reason by.

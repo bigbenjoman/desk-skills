@@ -1993,7 +1993,11 @@ out=$(admit CV-5 --by pass --assign no); rc=$?
 check "DS-1542 AC4: a covered ticket the pass admits is refused with the one question" '[ $rc -eq 11 ] && [ "$(asksfor CV-5)" = 1 ]'
 id=$(jq -r '.asks[] | select(.text | startswith("CV-5 is already covered")) | .id' "$T/state/asks.json")
 node -e 'import(process.argv[1]).then((m) => m.answerAsk(process.argv[2], Number(process.argv[3]), { chose: "drop" }))' "$T/bin/asks.mjs" "$T/state" "$id"
+# Its Jira ticket, last updated before the answer: the drop still holds.
+mkdir -p "$T/get"; printf '{"key":"CV-5","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}},"updated":"2020-01-01T00:00:00.000+0000"}}\n' > "$T/get/CV-5.json"
+mv "$T/prs.json" "$T/prs.json.was" 2>/dev/null
 out=$(cd "$T/repo" && node "$T/bin/intake.mjs" readmit 2>&1)
+mv "$T/prs.json.was" "$T/prs.json" 2>/dev/null; rm -f "$T/get/CV-5.json"
 check "DS-1542 AC2: the drop is acted on at the next readmit, and recorded" 'grep -q "^intake: CV-5 answered drop on its already-covered question: " <<< "$out" && jq -e "[.done[] | select(.key == \"CV-5\" and .chose == \"drop\")] | length == 1" "$T/state/covered-readmit.json" > /dev/null'
 n=$(count "$T/triage.calls")
 out=$(admit CV-5 --by pass --assign no); rc=$?
