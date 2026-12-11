@@ -427,7 +427,7 @@ t('a batch waiting on follow-on steps is not marked ready to archive', readyMark
 writeFileSync(join(namedS('X-12'), 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
 t('nor logged as ready while a pass holds it', (res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).lines ?? []).join(' ').includes('ready to archive'), false);
 rmSync(join(namedS('X-12'), 'orchestrator.lock'));
-t('DS-784 follow-on steps not run: not archived',a.archived === false && existsSync(namedQ('X-12')), true);
+t('DS-784 follow-on steps not run: not archived', a.archived === false && existsSync(namedQ('X-12')), true);
 t('DS-784 the child is stamped with the promotion merge', readQ('X-12').tickets['X-13'].promoted_at, MERGED_AT);
 t('DS-784 the report says what the batch waits on', (a.lines ?? []).join(' ').includes('waits on the follow-on steps of X-13'), true);
 t('DS-784 a second check stamps nothing new and says nothing', (res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).lines ?? []).length, 0);
