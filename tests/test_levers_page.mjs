@@ -624,6 +624,13 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [rowIn(sec, 'config (baseline)').includes(cellsN('40', '$10.00', '—')), rowIn(sec, 'sonnet').includes(cellsN('40', '$6.00', '−40%')), rowIn(sec, 'haiku').includes(cellsN('40', '$12.00', '+20%'))].join(' '), 'true true true');
   t('values: and its own decision, the reason beside it', [rowIn(sec, 'sonnet').includes('title="blind audits are due and not yet recorded">Still testing</span>'), rowIn(sec, 'haiku').includes('>Turn it off</span>'), rowIn(sec, 'config (baseline)').includes('</span>')].join(' '), 'true true false');
 }
+{
+  // DS-1551 AC5: the text-model lever's page shows each arm's Stage 7 dollars per ticket and redo rate.
+  const report = { config: { tickets: 40, usd_per_ticket: 2, redos_per_ticket: 0.1 }, sonnet: { tickets: 40, usd_per_ticket: 1, redos_per_ticket: 0.15, decision: 'hold', reason: 'too few' } };
+  const page = P.renderPages(withEval({ ...ev('text-model', { state: 'trial', on: 40, off: 40 }), value_report: report }))['lever-text-model.html'];
+  const sec = secOf(page, 'values-h');
+  t('DS-1551 AC5 each arm\'s Stage 7 dollars and redos per ticket', [sec.includes('Stage 7 $ per ticket'), sec.includes('Redos per ticket'), rowIn(sec, 'config (baseline)').includes(cellsN('40', '$2.00', '—', '0.1')), rowIn(sec, 'sonnet').includes(cellsN('40', '$1.00', '−50%', '0.15')), rowIn(sec, 'sonnet').includes('>Still testing</span>')].join(' '), 'true true true true true');
+}
 
 // DS-1084: a pair trial's item names no one lever, so each of its levers' pages draws its two choices,
 // and the Overview's line gives both commands and links the first lever's panel.
