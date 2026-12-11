@@ -318,7 +318,7 @@ t('a ledger left ahead of queue.json past the window is broken', check(ledgerFlo
 utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T10:00:01Z'));
 t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].state, 'ok');
 
-// DS-1561: a try requeued for a PR that merged or closed before it spawned is settled, not a flow that stopped.
+// A try requeued for a PR that merged or closed before it spawned is settled, not a flow that stopped.
 for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'capture try']]) {
   const O = join(S, `overtaken-${id}`);
   mkdirSync(O, { recursive: true });
@@ -342,6 +342,12 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   t(`AC1 ${id}: a settled call after a spawned try is not owed, the spawned one's PR not asked about`, on({ 4367: 'MERGED', 4418: 'MERGED' }).state, 'n/a');
   t(`AC2 ${id}: either call on a joined line is owed while its PR is open`, [on({ 4367: 'OPEN', 4418: 'MERGED' }).state, on({ 4367: 'MERGED', 4418: 'OPEN' }).state], ['late', 'late']);
 
+  // A call above a log's first timed line is dated by the log's mtime, and its PR is still asked about.
+  log(call(4367));
+  utimesSync(join(O, 'supervisor.log'), ...at('2026-12-09T07:00:00Z'));
+  t(`AC1 ${id}: a call no line dates is settled only by its PR`, [on({ 4367: 'OPEN' }).state, on({ 4367: 'MERGED' }).state], ['never', 'n/a']);
+
+  log(`${header('07:00:00')}${call(12)}${spawn(12)}${header('09:00:00')}${call(4367).trimEnd()} | ${call(4418, 'DS-2')}`);
   // AC3: the hourly watch raises the open call, and nothing once its PR merges.
   const W = join(O, 'watch'), raised = [], cleared = [], found = [];
   mkdirSync(W);

@@ -317,39 +317,34 @@ export function lineTime(line) {
   return Number.isFinite(t) ? t : null;
 }
 
-// The time of the last line matching `re` across `files`: the time the match's group `at` captured,
+// Each match of a log evidence's pattern, as { p, m, at }: at is the time the match's group `at` captured,
 // else the line's own (lineTime), else the nearest timed line's above it, else its file's mtime.
-function lastLine(files, re) {
-  let best = null;
-  for (const p of files) {
-    let text;
-    try { text = tailText(p, TAIL_BYTES); } catch { continue; }
-    let above = null, hit;
-    for (const l of text.split('\n')) {
-      const own = lineTime(l);
-      const m = re.exec(l);
-      const said = m?.groups?.at ? Date.parse(m.groups.at) : NaN;
-      if (m) hit = (Number.isFinite(said) ? said : null) ?? own ?? above ?? mtime(p);
-      if (own != null) above = own;
-    }
-    if (hit != null && (best == null || hit > best)) best = hit;
-  }
-  return best;
-}
-
-// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
-// A line no time dates (above a tail's first timed line) is left out.
-function prCalls(t, ctx, since) {
-  const re = new RegExp(t.pattern, 'g'), calls = new Map();
-  for (const p of filesOf(expand(t.path, ctx.dirs))) {
+function* logMatches(ev, ctx) {
+  const re = new RegExp(ev.pattern, 'g');
+  for (const p of filesOf(expand(ev.path, ctx.dirs))) {
     let text, above = null;
     try { text = tailText(p, TAIL_BYTES); } catch { continue; }
     for (const l of text.split('\n')) {
       above = lineTime(l) ?? above;
-      if (above == null || (since != null && above <= since)) continue;
-      for (const m of l.matchAll(re)) calls.set(m.groups.pr, Math.max(above, calls.get(m.groups.pr) ?? above));
+      for (const m of l.matchAll(re)) {
+        const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
+        yield { p, m, at: Number.isFinite(said) ? said : above ?? mtime(p) };
+      }
     }
   }
+}
+
+// The time of the last match in each file, the newest of them.
+function lastMatch(ev, ctx) {
+  const last = new Map();
+  for (const { p, at } of logMatches(ev, ctx)) last.set(p, at);
+  return newest([...last.values()]);
+}
+
+// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
+function prCalls(t, ctx, since) {
+  const calls = new Map();
+  for (const { m, at } of logMatches(t, ctx)) if (at != null && (since == null || at > since)) calls.set(m.groups.pr, Math.max(at, calls.get(m.groups.pr) ?? at));
   return [...calls].map(([pr, at]) => ({ pr, at })).sort((a, b) => b.at - a.at);
 }
 
@@ -384,7 +379,7 @@ function evidenceTime(f, ctx) {
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
     case 'file': return { at: newest(filesOf(expand(ev.path, ctx.dirs)).map(mtime)) };
-    case 'log': return { at: lastLine(filesOf(expand(ev.path, ctx.dirs)), new RegExp(ev.pattern)) };
+    case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
       const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
       const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
