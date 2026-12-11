@@ -951,6 +951,7 @@ import {
   cloudSessionLive,
   conflictFilesIn,
   failedField,
+  fixStartSets,
   fromCloudPr,
   frontHeldWhy,
   frontSlotLedger,
@@ -7503,11 +7504,7 @@ function fixTryStale(t) {
   report.done.push(merged ? `${line}, recorded merged` : line);
   return true;
 }
-// Set on the spawn that starts a ticket's unfinished fix try, so fixTryStale tells a try whose worker ran
-// from one still waiting for its first.
-function fixStarted(t) {
-  return t.fix && !t.fix.finished && !t.fix.started ? [`fix.started=${PASS_AT}`] : [];
-}
+function fixStarted(t) { return fixStartSets(t, PASS_AT); }
 // A spawn from Stage 0, with no worker's session, fix try or PR in this repo behind it.
 const startsFresh = (t) => !toResume(t) && !toHandoff(t) && !t.login_move && !(t.fix && !t.fix.finished) && t.result?.pr == null && t.draft_pr == null;
 // A ticket whose triage record puts its code in another configured repo (desk-env.mjs triagePlacement)
@@ -7931,6 +7928,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
   E.rotateRound(t.key);
   const logBytes = logPreflight(t.key, pre.cost);
+  const tryStart = fixStarted(t);
   const recorded = recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
     `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
     'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
@@ -7946,7 +7944,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `upload_round=${sid}`,
     // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
     // that session (pass/shared.mjs fixInCloud).
-    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
+    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
+    // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
+    ...tryStart]);
   if (!recorded) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
@@ -7977,7 +7977,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const refused = spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
-    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true'] });
+    // A refused spawn ran no worker, so its try is still unrun.
+    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true', ...(tryStart.length ? ['fix.started=null'] : [])] });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
@@ -7986,8 +7987,6 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.place) SPAWN_HANDLERS.place({ key: t.key, ...verdict.place }, { t });
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.
   if (!t.spawned_at) q('set', t.key, `spawned_at=${spawnedAt}`);
-  // Only once spawn-worker.sh started it: a refused spawn ran no worker, so its try is still unrun.
-  if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
