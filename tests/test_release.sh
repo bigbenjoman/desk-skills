@@ -665,6 +665,14 @@ upstream k2; k2=$(originhead); pass "$k2"; touch "$T/dispatch.down"; refetch; ol
 check "DS-1594 AC1 a dispatch that fails is said, and not recorded" '[ "$(calls dispatch)" = 1 ] && [ "$(dispatched)" = "$k1" ] && grep -q "could not dispatch the macOS lane" <<< "$out"'
 rm "$T/dispatch.down"; old_desk 2026-10-29T11:21:00Z
 check "DS-1594 AC1 a new head is dispatched once more" '[ "$(calls dispatch)" = 2 ] && [ "$(dispatched)" = "$k2" ]'
+# stalled <since> [base]: the stall began then and is raised again; with a base, the lane's dispatch was behind that one.
+stalled(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.stall = { ...s.stall, since: process.argv[2] }; delete s.stall.raised; if (process.argv[3]) s.macos_dispatch.base = process.argv[3]; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1" "${2:-}"; }
+stalled 2026-10-28T23:00:00Z; old_desk 2026-10-29T11:21:30Z
+check "DS-1594 AC2 the stall names the lane's dispatch behind the installed base" \
+  'grep -q "has been ahead of the installed ${inst:0:12} .*The release dispatched the macOS lane on ${k2:0:12} at " <<< "$out"'
+stalled 2026-10-28T23:00:00Z 0000000000000000000000000000000000000000; old_desk 2026-10-29T11:21:40Z
+check "DS-1594 AC2 a dispatch behind another installed base is not named as the cause" \
+  'grep -q "has been ahead of the installed ${inst:0:12}" <<< "$out" && ! grep -q "The release dispatched" <<< "$out"'
 # This desk counts the picked shard (its verdict kept as an older desk kept one, so read again) and installs the pick.
 remember 1201 true; release 2026-10-29T11:22:00Z
 check "DS-1594 this desk counts the picked shard and installs the pick, with no dispatch" '[ "$(installed)" = "$h3" ] && [ "$(calls dispatch)" = 2 ]'
