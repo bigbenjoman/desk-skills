@@ -843,7 +843,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
-import { finishedAt as prReadFinishedAt, prView } from './pass/pr-read.mjs';
+import * as PRR from './pass/pr-read.mjs';
 import {
   decidePrStatus,
   followState,
@@ -2876,7 +2876,7 @@ const ADVANCE_HANDLERS = {
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
   'pr-conflict': (a, s) => {
     let unread = false, gone = null;
-    const v = confirmedStatus(readPrStatus(a.pr, { finished: finishedAt(a.key), unread: () => { unread = true; }, gone: (why) => { gone = why; } }), s.t?.pr_status);
+    const v = confirmedStatus(readPrStatus(a.pr, { finished: PRR.finishedAt(STATE, a.key), unread: () => { unread = true; }, gone: (why) => { gone = why; } }), s.t?.pr_status);
     if (unread) return { unread: true };
     if (gone) return { gone };
     return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null;
@@ -5386,7 +5386,7 @@ runSteps({
     const n = ownPr(t);
     // Confirmed as the Stage 7 DONE's conflict read is ('pr-conflict'), or the two disagree and a parked
     // ticket is requeued to a Stage 7 that parks it again.
-    const s = n == null ? null : confirmedStatus(readPrStatus(n, { finished: finishedAt(t.key) }), t.pr_status);
+    const s = n == null ? null : confirmedStatus(readPrStatus(n, { finished: PRR.finishedAt(STATE, t.key) }), t.pr_status);
     if (!s) continue;
     const since = t.last_round?.at ?? t.prev_park?.since ?? null;
     const briefPath = join(STATE, 'briefings', `${t.key}.md`);
@@ -8570,10 +8570,9 @@ const prUnread = new Set();
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
 // answered from the tick's batched read, the GitHub mirror's copy or a live read (pass/pr-read.mjs
 // prView); only a live one keys the PR's kept review threads (PR_FINGERPRINTS).
-const finishedAt = (key) => prReadFinishedAt(STATE, key);
 function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
-  const r = prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => sh('gh', a, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...o }) });
+  const r = PRR.prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => sh('gh', a, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...o }) });
   const { v, copied, live } = r ?? {};
   if (!v?.state) return null;
   if (!copied && v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
