@@ -310,8 +310,8 @@ other than desk's hold over the baseline rows: the cap is the workers still fitt
 under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
 after your CPU use, counted against every local worker on the computer. It never goes under
 `person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
-`cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
-`desk-env machine set person-use-floor=<n>`. The cap and the floor are the computer's, counted against
+`cpu-cores` row the floor alone holds. Change it with `desk-env machine set person-use-floor=<n>`;
+desk-q's cap leaves it out, showing the one the last pass recorded. The cap and the floor are the computer's, counted against
 every local worker on it where the machine profile sets a worker cap, so several batches' floors never
 add up past it. Each batch still keeps one
 local worker of its own (none with a floor of 0), counted against only that batch's own local
