@@ -2118,7 +2118,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get stateRow() { return stateRow; },
   get buildRow() { return buildRow; },
   get driverReruns() { return driverReruns; },
-  get baseAtOf() { return baseAtOf; },
+  get baseReader() { return BASE_READS; },
   get baseReads() { return baseReads; },
   get gateHandle() { return gateHandle; },
   get BASE_RED() { return BASE_RED; },
