@@ -1,13 +1,14 @@
-// suite: covered readmit (a ticket refused as already covered, admitted again once its question is answered build or narrow)
+// suite: covered readmit (a ticket refused as already covered, admitted again once its question is answered build or narrow, or dropped)
 // layer: L1
-// covers: desk/bin/intake.mjs
+// covers: desk/bin/intake.mjs desk/bin/covered.mjs
 // intake.mjs coveredAnswers and readmitCovered against a scratch state folder's asks.json, with the
-// Jira read and the admit stubbed (DS-1406 AC3).
+// Jira read and the admit stubbed (DS-1406 AC3); a drop acted on and left out (DS-1542).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
-import { askCovered } from '../desk/bin/covered.mjs';
-import { coveredAnswers, readmitCovered, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
+import { askCovered, dropComment, dropCovered, droppedWhy, DROP_LABEL, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/covered.mjs';
+import { coveredAnswers, coveredDrops, readmitCovered } from '../desk/bin/intake.mjs';
+import { leftOut } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -87,6 +88,122 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const o = addAsk(S, 'DS-3 is already covered elsewhere, by hand', NOW, { choice: { options: ['build', 'drop'] } });
   answerAsk(S, o.id, { chose: 'build', at: NOW });
   t('a drop answer, or an ask with no ticket, is not admitted', coveredAnswers(S, NOW + 2).map((a) => a.key), ['DS-1']);
+}
+
+// DS-1542: a drop is acted on once, and the ticket is left out until it is edited.
+{
+  const S = scratch('covered-drop-');
+  const { id } = askCovered(S, 'DS-1536', over, NOW - 60_000);
+  t('AC1 before the answer, nothing is dropped', droppedWhy(S, 'DS-1536'), null);
+  answerAsk(S, id, { chose: 'drop', at: NOW });
+  t('AC2 a drop answer is pending', [coveredDrops(S, NOW + 1).map((a) => [a.key, a.finding]), coveredAnswers(S, NOW + 1)], [[['DS-1536', 'already covered by desk/bin/pass.mjs: 3 of 4 criteria']], []]);
+  t('AC1 an answered drop not yet acted on is left out already', droppedWhy(S, 'DS-1536', { updatedOf: () => null }).startsWith('dropped as already covered by desk/bin/pass.mjs: 3 of 4 criteria on 2026-12-05'), true);
+  const drops = [];
+  const r = await readmitCovered(S, { now: NOW + 1, clock: () => NOW + 30_000, admit: () => { throw new Error('a drop admits nothing'); }, drop: (k, f) => { drops.push([k, f]); return { did: 'closed', line: `${k} moved to Won't Do, with a comment quoting the finding` }; } });
+  t('AC2 readmit acts on the drop with the finding', drops, [['DS-1536', 'already covered by desk/bin/pass.mjs: 3 of 4 criteria']]);
+  t('AC2 the tick says so', r.lines, ["intake: DS-1536 answered drop on its already-covered question: DS-1536 moved to Won't Do, with a comment quoting the finding"]);
+  const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  t('AC2 it is recorded at the time it was acted on, so once', [coveredDrops(S, NOW + 2), rec.chose, rec.at, rec.jira], [[], 'drop', new Date(NOW + 30_000).toISOString(), 'closed']);
+  await readmitCovered(S, { now: NOW + 2, drop: () => { throw new Error('acted on twice'); } });
+  t('AC1 unedited since, it is left out, naming the drop', droppedWhy(S, 'DS-1536', { updatedOf: () => '2026-12-05T17:35:40.000+0000' }), 'dropped as already covered by desk/bin/pass.mjs: 3 of 4 criteria on 2026-12-05: edit the ticket to have it triaged again');
+  t('AC3 edited after the drop, it may be triaged again', droppedWhy(S, 'DS-1536', { updatedOf: () => '2026-12-05T18:00:00.000+0000' }), null);
+  t('AC3 its label does not hold an edited ticket back', droppedWhy(S, 'DS-1536', { labels: [DROP_LABEL], updatedOf: () => '2026-12-05T18:00:00.000+0000' }), null);
+  const again = askCovered(S, 'DS-1536', over, NOW + 3_600_000);
+  answerAsk(S, again.id, { chose: 'build', at: NOW + 3_600_000 });
+  t('AC3 a later build answer outranks the drop', droppedWhy(S, 'DS-1536'), null);
+  t('another ticket is not dropped', droppedWhy(S, 'DS-9'), null);
+  t('AC2 with desk\'s state reset, the label alone leaves it out', droppedWhy(scratch('covered-drop-'), 'DS-1536', { labels: ['x', DROP_LABEL] }), `dropped as already covered (label ${DROP_LABEL}): remove the label to have it triaged again`);
+}
+
+// DS-1542: dropCovered under config §3, against a stubbed desk-jira.
+{
+  const jira = ({ assignee = 'me', transitions = '', comments = '' } = {}) => {
+    const calls = [];
+    const run = (cmd, args) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'get') return { ok: true, out: JSON.stringify({ key: args[1], fields: { assignee: assignee ? { accountId: assignee } : null } }), err: '' };
+      if (args[0] === 'transitions') return { ok: true, out: transitions, err: '' };
+      if (args[0] === 'comments') return { ok: true, out: comments, err: '' };
+      return { ok: true, out: 'ok', err: '' };
+    };
+    return { calls, run };
+  };
+  const yes = (keys) => (k) => (keys.includes(k) ? 'yes' : 'no');
+  const finding = 'already covered by desk/bin/pass.mjs: 3 of 4 criteria';
+  const ts = "11\tStart\t-> In Progress\n21\tWon't do it\t-> Won't Do\n31\tFinish\t-> Done\n";
+  let j = jira({ transitions: ts });
+  let r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 granted, it comments quoting the finding and moves to the won\'t-do state', [r.did, j.calls.filter((c) => /^(comment|transition) /.test(c))], ['closed', [`comment DS-1 ${dropComment('DS-1', finding)}`, 'transition DS-1 21']]);
+  t('AC2 the comment quotes the finding', dropComment('DS-1', finding).includes(finding), true);
+  j = jira({ transitions: "11\tStart\t-> In Progress\n31\tFinish\t-> Done\n", comments: '(DS-1/desk-covered-drop)' });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 with no won\'t-do state it moves to Done, commenting once', [r.did, r.line, j.calls.filter((c) => /^(comment|transition) /.test(c))], ['closed', 'DS-1 moved to Done, with a comment quoting the finding', ['transition DS-1 31']]);
+  j = jira({ transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-edit', 'jira-comment']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 where it may not close it, it labels it', [r.did, j.calls.slice(1)], ['labelled', [`labels DS-1 add ${DROP_LABEL}`]]);
+  j = jira({ assignee: 'someone-else', transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment', 'jira-edit']), run: j.run, done: 'Done', person: 'me' });
+  t('another person\'s ticket is left alone without jira-others', [r.did, j.calls.slice(1)], [null, []]);
+  j = jira({ transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes([]), run: j.run, done: 'Done', person: 'me' });
+  t('with no grant, Jira is not written and the line says the state keeps it', [r.did, j.calls.slice(1), r.line.endsWith("desk's state keeps the drop"), r.retry], [null, [], true, undefined]);
+  j = jira({ assignee: 'someone-else', transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-others', 'jira-edit']), run: j.run, done: 'Done', person: 'me' });
+  t('AC2 another person\'s ticket is labelled where jira-others and jira-edit allow', [r.did, j.calls.slice(1)], ['labelled', [`labels DS-1 add ${DROP_LABEL}`]]);
+  j = jira({ assignee: 'someone-else', transitions: ts });
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment', 'jira-edit']), run: j.run, done: 'Done', person: null });
+  t('with the person unresolved, an assigned ticket is not taken as theirs', [r.did, j.calls.slice(1)], [null, []]);
+  const failing = (op) => { const f = jira({ transitions: ts }); return { calls: f.calls, run: (cmd, args) => (args[0] === op ? (f.calls.push(args.join(' ')), { ok: false, out: '', err: 'HTTP 503' }) : f.run(cmd, args)) }; };
+  for (const op of ['get', 'transitions', 'comments', 'comment', 'transition']) {
+    r = dropCovered('DS-1', finding, { perm: yes(['jira-close', 'jira-comment']), run: failing(op).run, done: 'Done', person: 'me' });
+    t(`a failed ${op} call is retried at a later tick`, [r.did, r.retry, r.line.includes('HTTP 503')], [null, true, true]);
+  }
+  r = dropCovered('DS-1', finding, { perm: yes(['jira-edit']), run: failing('labels').run, done: 'Done', person: 'me' });
+  t('a failed label is retried at a later tick', [r.did, r.retry], [null, true]);
+}
+
+// A drop whose Jira call failed stays pending, timed from its last try, until one succeeds.
+{
+  const S = scratch('covered-drop-retry-');
+  const { id } = askCovered(S, 'DS-77', over, NOW - 60_000);
+  answerAsk(S, id, { chose: 'drop', at: NOW });
+  await readmitCovered(S, { now: NOW + 1, clock: () => NOW + 300_000, drop: (k) => ({ did: null, retry: true, line: `${k} not moved to Won't Do (HTTP 503); desk's state keeps the drop` }) });
+  t('a failed drop is still pending', coveredDrops(S, NOW + 2).map((a) => a.key), ['DS-77']);
+  t('a failed drop still leaves the ticket out, its own comment not read as an edit', droppedWhy(S, 'DS-77', { updatedOf: () => '2026-12-05T17:39:50.000+0000' }) !== null, true);
+  const tries = [];
+  await readmitCovered(S, { now: NOW + 3, clock: () => NOW + 400_000, updatedOf: () => '2026-12-05T17:39:50.000+0000', drop: (k) => { tries.push(k); return { did: 'closed', line: `${k} moved to Won't Do` }; } });
+  const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  t('the next tick tries again, and a success ends it', [tries, coveredDrops(S, NOW + 4), rec.jira, rec.retry, rec.tries], [['DS-77'], [], 'closed', undefined, 2]);
+}
+
+// A failing drop is tried at most three times, and not again once the person edits the ticket.
+{
+  const fail = (k) => ({ did: null, retry: true, line: `${k} not moved to Won't Do (HTTP 503); desk's state keeps the drop` });
+  const S = scratch('covered-drop-retry-');
+  const { id } = askCovered(S, 'DS-78', over, NOW - 60_000);
+  answerAsk(S, id, { chose: 'drop', at: NOW });
+  let r;
+  for (let n = 1; n <= 3; n++) r = await readmitCovered(S, { now: NOW + n, clock: () => NOW + n * 1000, updatedOf: () => null, drop: fail });
+  const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  t('after three failed tries it is not retried, and says so', [coveredDrops(S, NOW + 4), rec.tries, rec.retry, r.lines[0].endsWith('not retried after 3 tries')], [[], 3, undefined, true]);
+  t('desk\'s state still keeps the drop', droppedWhy(S, 'DS-78') !== null, true);
+
+  const E2 = scratch('covered-drop-retry-');
+  const ask = askCovered(E2, 'DS-79', over, NOW - 60_000);
+  answerAsk(E2, ask.id, { chose: 'drop', at: NOW });
+  await readmitCovered(E2, { now: NOW + 1, clock: () => NOW + 60_000, drop: fail });
+  const edited = '2026-12-05T17:45:00.000+0000';
+  const calls = [];
+  const e = await readmitCovered(E2, { now: NOW + 2, updatedOf: () => edited, drop: (k) => { calls.push(k); return fail(k); } });
+  t('AC3 edited since the last try, the drop is not retried', [calls, coveredDrops(E2, NOW + 3), e.lines], [[], [], ['intake: DS-79 answered drop on its already-covered question: DS-79 was edited since desk last tried Jira, so the drop is not retried']]);
+  t('AC3 and the edited ticket may be triaged again', droppedWhy(E2, 'DS-79', { updatedOf: () => edited }), null);
+}
+
+// DS-1542 AC1: candidates.mjs leaves a dropped ticket out, naming the drop.
+{
+  const issue = { key: 'DS-1536', fields: { issuetype: { name: 'Bug' }, summary: 'a bug' } };
+  t('AC1 candidates leave a dropped ticket out, naming the drop', leftOut(issue, { dropped: (i) => (i.key === 'DS-1536' ? 'dropped as already covered by x: 1 of 1 y on 2026-12-10: edit the ticket to have it triaged again' : null) }), 'dropped as already covered by x: 1 of 1 y on 2026-12-10: edit the ticket to have it triaged again');
+  t('AC1 one not dropped is offered as before', leftOut(issue, { dropped: () => null }), null);
 }
 
 process.exit(fails ? 1 : 0);

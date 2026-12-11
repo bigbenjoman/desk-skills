@@ -96,6 +96,14 @@ t('AC2 a ticket admitted under auto preflight is pinned with preflight on, outsi
 // The row names no `trial:<lever>`, so no quality-risk lever is enrolled: only the low-risk ones draw.
 t('AC2 and only the levers auto hands to trials draw arms', Object.keys(autoPin?.arms ?? {}).sort(), ['failure-class', 'handoff-threshold', 'memory', 'start-text', 'wrappers']);
 
+// ---- DS-1550: the arms a trial draws, named in the row ------------------------------------------------
+setRow('`progress-budget` `auto` `trial:finder-model=sonnet`');
+r = run([]);
+t('DS-1550 AC5 desk-env levers prints the lever as auto with the arms it draws', [state(r, 'finder-model'), state(r, 'worker-model'), r.status], ['auto, drawing config and sonnet', 'auto', 0]);
+setRow('`auto` `trial:finder-model=opus`');
+r = run([]);
+t('DS-1550 AC3 an arm the lever does not have is said, naming its values, and the lever reads off', [state(r, 'finder-model'), /trial:finder-model=opus names opus, not one of finder-model's values \(sonnet, haiku/.test(r.stderr)], ['off', true]);
+
 // ---- AC3: none --------------------------------------------------------------------------------------
 setRow('`none`');
 r = run([]);

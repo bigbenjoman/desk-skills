@@ -100,9 +100,10 @@ t('DS-1000 trips: post-merge revert, its own step, a blind-audit P0', fm.trips.m
 t('DS-1000 its code is desk-env model finder', JSON.stringify(fm.code), '[{"path":"desk/bin/desk-env.mjs","part":"model finder"},{"path":"desk/bin/desk-env-cli.mjs","part":"model finder"}]');
 t('DS-1036 a repo whose finder= is already one of its models is ineligible', ['sonnet', 'haiku'].map((m) => preconditions('finder-model', { 'worker-finder-model': m }).eligible).join(' '), 'false false');
 t('DS-1036 and the reason names the model, which would be the baseline', /worker-finder-model" is already haiku .*that value would be the baseline/.test(preconditions('finder-model', { 'worker-finder-model': 'haiku' }).reasons[0]), true);
-t('DS-1000 AC4 finder= unset is eligible', preconditions('finder-model', { 'worker-finder-model': 'none' }).eligible, true);
-t('DS-1036 finder= on another model is eligible', preconditions('finder-model', { 'worker-finder-model': 'opus' }).eligible, true);
-t('DS-1000 AC4 an unreadable row does not make it ineligible', preconditions('finder-model', { 'worker-finder-model': null }).eligible, true);
+t('DS-1000 AC4 finder= unset is eligible', preconditions('finder-model', { 'worker-location': 'local', 'worker-finder-model': 'none' }).eligible, true);
+t('DS-1036 finder= on another model is eligible', preconditions('finder-model', { 'worker-location': 'local', 'worker-finder-model': 'opus' }).eligible, true);
+t('DS-1000 AC4 an unreadable row does not make it ineligible', preconditions('finder-model', { 'worker-location': 'local', 'worker-finder-model': null }).eligible, true);
+t('DS-1550 AC7 a repo whose workers run in the cloud is ineligible: its review never gets the pin', [preconditions('finder-model', { 'worker-location': 'cloud', 'worker-finder-model': 'none' }).eligible, preconditions('finder-model', { 'worker-location': 'cloud', 'local-share': 25, 'worker-finder-model': 'none' }).eligible].join(' '), 'false true');
 
 // The worker-model lever: every start on its model against the row's.
 const wm = lever('worker-model');
