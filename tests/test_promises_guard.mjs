@@ -72,7 +72,7 @@ t('DS-1570 AC1 a schedule set apart from its registered promise is part of it',
   ['Every 3 minutes, the supervisor runs a pass.', 'The supervisor runs a pass, every 3 minutes and at login.'].flatMap((s) => addedPromises({}, said(s), ['runs a pass'])), []);
 t('DS-1570 AC1 an unregistered clause the base already says is not new when its sentence is reworded',
   addedPromises(said('The supervisor runs a pass every 3 minutes, and the driver reruns red runs.'), said('The supervisor still runs a pass every 3 minutes, and the driver reruns red runs.'), quotes), []);
-t('a page that is not a promise adds none',addedPromises(BASE, { ...BASE, 'docs/guide/c.md': 'The pass reads the queue.\n' }, quotes), []);
+t('a page that is not a promise adds none', addedPromises(BASE, { ...BASE, 'docs/guide/c.md': 'The pass reads the queue.\n' }, quotes), []);
 t('NO_ROW holds only quotes with a why', NO_ROW.filter((n) => !n.quote || !n.why), []);
 
 // ---- AC2: a promise removed from the docs takes its row with it -------------------------------------
@@ -122,7 +122,7 @@ const g3 = guard(['--base', 'HEAD']);
 t('DS-1570 AC2 a promise added to the shipping page\'s registered list exits 1, naming the clause',
   [g3.status, g3.stdout.split('\n')[0]], [1, addedReport({ file: shipping, sentence: 'and deleting stale worktrees every night.' })]);
 git('checkout', '-q', '--', shipping);
-t('a usage error exits 2',[guard([]).status, guard(['--base']).status, guard(['HEAD']).status], [2, 2, 2]);
+t('a usage error exits 2', [guard([]).status, guard(['--base']).status, guard(['HEAD']).status], [2, 2, 2]);
 
 // ---- CI: the step runs on every pull request, before the suites are chosen ----------------------------
 const wf = parseWorkflow(readFileSync(join(R, '.github/workflows/tests.yml'), 'utf8'));
