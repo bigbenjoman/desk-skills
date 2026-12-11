@@ -1409,7 +1409,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1195 AC1 one recount_review ask naming the lever and its counts before and after', [ask.length, ask[0]?.lever, ask[0]?.reason_code, ask[0]?.before, ask[0]?.after],
     [1, 'wrappers', 'recount_review', { on: 35, off: 35 }, { on: 5, off: 5 }]);
   t('DS-1195 AC1 its question words the counts and both choices', ask[0]?.reason,
-    'wrappers is on trial in trialloss on 35 on and 35 off tickets; counted again on the code each ran on, it has 5 on and 5 off, as desk/bin/wrap.mjs changed since they ran. '
+    'The wrappers trial in trialloss has 35 on and 35 off tickets; counted again on the code each ran on, it has 5 on and 5 off, as desk/bin/wrap.mjs changed since they ran. '
     + 'The fingerprint map keeps wrappers\'s entries as they were until you decide. Count it on today\'s code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide trialloss wrappers off)');
   t('DS-1195 AC2 the ask names the code files that changed', ask[0]?.changed_files, ['desk/bin/wrap.mjs']);
   t('DS-1195 AC3 the map keeps the trial\'s entries as they were', [readFpMap(tlRoot).wrappers, tlRun.held], [OLD.wrappers, ['wrappers']]);

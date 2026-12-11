@@ -1415,7 +1415,7 @@ export function changedText(changed) {
 // The needs-you item for `lever` on trial in repo `name`, whose recount leaves under half its tickets.
 export function trialRecountText(lever, name, c, registry = REGISTRY) {
   const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
-  return `${lever} is on trial in ${name} on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
+  return `The ${lever} trial in ${name} has ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
     + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
 }
 

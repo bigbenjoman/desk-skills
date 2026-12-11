@@ -83,7 +83,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
-import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, heldValues, leverEvaluated, inBand, notDrawing, trialArms, trialValues } from './lever-registry.mjs';
 import { appendWith, isStateChange, logFile, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
@@ -220,7 +220,7 @@ function qualityLevers({ states, values, byLever, registry, trial }) {
     if (l.layer !== 'quality-risk' || !l.trialled || states?.[name] !== 'auto') continue;
     if (values && !preconditions(name, values, registry).eligible) continue;
     const s = byLever[name];
-    if (s.state === 'trial') { if (!trial || trial.includes(name)) out.trial.push(name); }
+    if (s.state === 'trial') { if (!notDrawing(l, s.state, trial)) out.trial.push(name); }
     else if (KEPT_STATES.includes(s.state)) out.kept.push(name);
   }
   return out;
@@ -713,7 +713,7 @@ export function assignPin(key, {
       const byLever = leverStatesIn(log.events, registry);
       const local = { ...dealt.values, 'worker-location': 'local', 'local-share': 0 };
       const cloudOff = frozen ? {} : Object.fromEntries(Object.keys(registry)
-        .filter((n) => states[n] === 'auto' && byLever[n].state === 'trial' && (registry[n].layer !== 'quality-risk' || !trial || trial.includes(n))
+        .filter((n) => states[n] === 'auto' && byLever[n].state === 'trial' && !notDrawing(registry[n], byLever[n].state, trial)
           && !preconditions(n, dealt.values, registry).eligible && preconditions(n, local, registry).eligible)
         .map((n) => [n, registry[n].preconditions.find((p) => p.id === 'worker-location')?.status ?? 'runs in the cloud']));
       try {
