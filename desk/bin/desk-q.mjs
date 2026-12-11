@@ -871,7 +871,8 @@ export function interactive({
     warm();
   }
   // A refresh on the next turn: every held file read again by the reread (reload), and the screen
-  // drawn from it. One at a time.
+  // drawn from it. One at a time. A listing of desk-ui's is kept, as a landing keeps it (landedSoon):
+  // only free memory is sampled again, and a change made on the screen has already reread the files.
   let refreshing = false;
   function refreshSoon() {
     if (refreshing) return;
@@ -881,7 +882,7 @@ export function interactive({
       if (done) return;
       oneBuild(() => {
         freshFiles();
-        try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        try { if (listed) avail = availableGiB(); else repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
         draw(false);
       });
     });
