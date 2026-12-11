@@ -101,7 +101,7 @@ const SCHEDULE = new RegExp(`^(${JOINER} )?${WHEN}[.!?]?$`, 'i');
 const SCHEDULED = new RegExp(`\\b${WHEN}`, 'i');
 const SUBJECT = new RegExp(`\\b(?:the|a|an|each|every|its) ${ACTOR}`, 'i');
 const VERB_FIRST = new RegExp(`^((${JOINER}|${SUBORDINATE}) )?((then|also|\\w+ly) )*${DOES}\\b`, 'i');
-// An item of a list ("deleting stale worktrees"), which the sentence's one schedule covers.
+// An item of a list ("deleting stale worktrees"), a promise where the list's one schedule covers a registered item.
 const LIST_ITEM = new RegExp(`^(${JOINER} )?((such as|including) )?(\\w+ly )*\\w+ing\\b`, 'i');
 
 // A sentence's clauses, as [start, end) offsets.
@@ -126,14 +126,16 @@ const clauseKey = (text) => text.replace(new RegExp(`^[(\\s]*(${JOINER}\\s+)?`, 
 function unheldPromises(s, held, known) {
   const spans = [];
   for (const q of held) for (let i = s.indexOf(q); i >= 0; i = s.indexOf(q, i + 1)) spans.push([i, i + q.length]);
+  const cs = clauses(s).map((c) => ({ ...c, text: s.slice(c.start, c.end), held: spans.some(([a, b]) => a < c.end && c.start < b) }));
+  const list = SCHEDULED.test(s) && cs.some((c) => c.held && LIST_ITEM.test(c.text));
   const runs = [];
   let run = null;
-  for (const c of clauses(s)) {
-    const text = s.slice(c.start, c.end);
-    if (spans.some(([a, b]) => a < c.end && c.start < b) || known.has(clauseKey(text))) { run = null; continue; }
+  for (const c of cs) {
+    const { text } = c;
+    if (c.held || known.has(clauseKey(text))) { run = null; continue; }
     if (!run) runs.push(run = { start: c.start, end: c.end, carried: false });
     run.end = c.end;
-    run.carried ||= (VERB_FIRST.test(text) && SUBJECT.test(s.slice(0, c.start))) || (LIST_ITEM.test(text) && SCHEDULED.test(s));
+    run.carried ||= (VERB_FIRST.test(text) && SUBJECT.test(s.slice(0, c.start))) || (list && LIST_ITEM.test(text));
   }
   return runs.map((r) => ({ text: s.slice(r.start, r.end), carried: r.carried })).filter((r) => r.carried || PROMISE.test(r.text)).map((r) => r.text);
 }

@@ -73,6 +73,8 @@ for (const [at, to, want] of [
 ]) t(`DS-1570 AC1 an item added inside a registered list is named, by the list's one schedule: ${to}`, addedPromises(said(LIST), said(LIST.replace(at, to)), listQuotes).map((a) => a.sentence), [want]);
 for (const clause of ['before the merge driver reruns failed checks.', 'when the driver restarts it.', 'that deletes stale worktrees every night.', 'that uploads the screenshots.', 'once the driver merges it.'])
   t(`DS-1570 AC1 a promise added in a subordinate clause is named: ${clause}`, addedPromises(said('The supervisor runs a pass.'), said(`The supervisor runs a pass ${clause}`), ['runs a pass']).map((a) => a.sentence), [clause]);
+t('DS-1570 AC1 an -ing clause beside a registered promise that is no list item adds none',
+  ['The supervisor runs a pass every 3 minutes, using the saved settings.', 'The supervisor runs a pass every 3 minutes, and monitoring is enabled.'].flatMap((s) => addedPromises({}, said(s), quotes)), []);
 t('DS-1570 AC1 a subordinate clause that promises nothing adds none, nor does a "once a day"',
   ['The supervisor runs a pass when the computer is on.', 'The supervisor runs a pass once a day.', 'The supervisor runs a pass at most once every 3 minutes.'].flatMap((s) => addedPromises({}, said(s), ['runs a pass'])), []);
 t('DS-1570 AC1 with a row\'s quote in the added clause it passes', addedPromises(said(LIST), said(LIST.replace('pass.', 'pass and deleting stale worktrees every night.')), [...listQuotes, 'deleting stale worktrees']), []);
