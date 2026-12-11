@@ -10759,7 +10759,8 @@ if (!DRY) {
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
       // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
-      archive: Object.values(qEnd.tickets).filter((t) => readyToStart(t) && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
+      // One in a blocker cycle counts too, as desk-q shows its wait.
+      archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
