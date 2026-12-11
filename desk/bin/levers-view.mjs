@@ -31,18 +31,18 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowStates, shownNames } from './desk-env.mjs';
+import { HOME, BATCHES_DIR, configuredRepos, deskConfigRoot, isNone, leverRow, localDay, parseLevers, repoConfigValue, repoConfigValues, repoDirs, rowStates, rowTrial, shownNames } from './desk-env.mjs';
 import { changeLog, costRecorded } from './desk-changes.mjs';
 import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, drawWords, evaluatedIn, fixTriesLimit, heldValues, isValued, preconditions, LOCAL_SHARE_ONLY, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
 import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { isStateChange, spendsNeedsYou } from './lever-log.mjs';
-import { pairAsked, pairTrial } from './levers-auto.mjs';
+import { leverStatesIn, pairAsked, pairTrial } from './levers-auto.mjs';
 import * as MS from './merge-stages.mjs';
 import * as RM from './review-misses.mjs';
 import * as ST from './stuck-time.mjs';
@@ -707,7 +707,15 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         }
         // Eligible only for the tickets a local share keeps on this computer.
         const shareOnly = !r.configRead.error && r.values && preconditions(lever, r.values).notes.length ? { share_only: LOCAL_SHARE_ONLY } : {};
+        // Left to auto and named by no `trial:`, a quality-risk lever on trial draws no ticket: the cell
+        // keeps any figures, its state `eligible`.
+        const last = changesBy.get(r.slug).get(lever);
+        const tripped = e && last?.kind === 'trip' && Date.parse(last.at) > Date.parse(e.at) ? last : null;
+        const onTrial = tripped ? tripped.to : e ? e.state ?? null : leverStatesIn(r.log.rows)[lever].state;
+        const words = !r.configRead.error && r.enrol.auto && !r.enrol.pinned.includes(lever) ? drawWords(reg, { state: onTrial, trial: rowTrial(r.items) }) : null;
+        const eligible = words ? { state: 'eligible', status: words, note: `${words} in ${r.name}: its levers row does not name trial:${lever}` } : {};
         if (!e) {
+          if (words) return { repo: r.name, ...eligible, stale: col.column === 'stale', ...shareOnly };
           if (r.enrol.pinned.includes(lever)) return { repo: r.name, state: 'pinned', note: 'pinned by hand: before/after only, not a trial', stale: col.column === 'stale' };
           return { repo: r.name, state: r.enrol.auto ? 'off' : 'not_enrolled', stale: col.column === 'stale', ...shareOnly };
         }
@@ -716,14 +724,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         const { effect, cost, time, guardrails } = evalEvidence(e, min);
         const chip = {};
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
-        const last = changesBy.get(r.slug).get(lever);
-        const tripped = last?.kind === 'trip' && Date.parse(last.at) > Date.parse(e.at) ? last : null;
-        const state = tripped ? tripped.to : e.state ?? null;
+        const state = words ? eligible.state : onTrial;
         // The time it went off is its latest change into an off state, never the evaluation that read it later.
         // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
         const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;
         return {
-          repo: r.name, state, ...(offAt ? { turned_off_at: offAt } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
+          repo: r.name, ...eligible, state, ...(offAt ? { turned_off_at: offAt } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,
