@@ -119,7 +119,7 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"ledger_diffs":\\d' }, when: { ...PASSING, lever: 'ledger' } },
   { id: 'batch-archive', what: 'a tick archives a named batch that is finished', source: 'docs/guide/autopilot.md "with no ticket running and no ticket PR open, is archived under"',
     window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^== \\S+Z batch \\S+ archived: ' },
-    trigger: { kind: 'log', path: '<state>/batches/*/supervisor.log', pattern: 'archive: batch \\S+ is ready to archive' }, when: SUPERVISED },
+    trigger: { kind: 'file', path: '<state>/batches/*/archive-ready.json' }, when: SUPERVISED },
   { id: 'supervisor-code', what: 'each tick keeps code in supervisor.json, saying what runs on older code', source: 'docs/guide/autopilot.md "keeps `code` in `<state>/supervisor.json`"',
     window: '15m', evidence: { kind: 'log', path: '<state>/supervisor.json', pattern: '"code":' }, when: SUPERVISED },
   { id: 'base-sync', what: 'each pass merges the default branch into a batch base that is behind and pushes it', source: 'skills/desk-autopilot/SKILL.md "merges §0 Default branch into a batch base that is behind and pushes it"',

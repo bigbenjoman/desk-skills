@@ -1,11 +1,12 @@
 // suite: skill eval harness (task set with and without a skill, keep/trim/drop)
 // layer: L2
 // covers: desk/bin/skill-eval.mjs desk/bin/finder-eval.mjs
-import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, cpSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, loadTasks, readRun, verdict, checkPasses } from '../desk/bin/skill-eval.mjs';
+import { parseVerdicts } from '../desk/bin/finder-eval.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -242,7 +243,12 @@ const find = eval(F);
 const title = (/^## Intent\\n\\n(.*)$/m.exec(prompt) || [])[1] || '';
 let reply = 'NO FINDINGS';
 if (agent === 'ada-devils-advocate' && prompt.includes('refute-dies')) process.exit(1);
-if (agent === 'lena-code-reviewer' && title.startsWith('refuter dies')) reply = '**FINDING**\\nseverity: P1\\nfile: a.js:2\\ntitle: refute-dies\\ndetail: first line\\nsecond line\\nevidence: a.js:2\\nsuggested_fix: none\\n';
+if (agent === 'lena-code-reviewer' && title.startsWith('refuter mute')) reply = find('P1', 'a.js:2', title);
+else if (agent === 'ada-devils-advocate' && prompt.includes('refuter mute')) {
+  const asked = fs.readFileSync(process.env.STUB_LOG, 'utf8').split('\\n').filter((l) => l.includes('"ada-devils-advocate"')).length;
+  reply = prompt.includes('mute once') && asked > 1 ? '- **VERDICT 1: REJECTED**\\ncounter: y' : 'I could not decide.';
+}
+else if (agent === 'lena-code-reviewer' && title.startsWith('refuter dies')) reply = '**FINDING**\\nseverity: P1\\nfile: a.js:2\\ntitle: refute-dies\\ndetail: first line\\nsecond line\\nevidence: a.js:2\\nsuggested_fix: none\\n';
 else if (agent === 'ada-devils-advocate') reply = prompt.includes('spurious-lena') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
 else if (agent === 'lena-code-reviewer' && endpoint) reply = title.startsWith('flag one') ? find('P1', 'a.js:11', 'k1') : title.startsWith('flag two') ? find('P0', 'b.js:5', 'k2') : title.startsWith('clean one') ? find('P1', 'gone.js:3', 'not at head') : 'NO FINDINGS';
 else if (agent === 'lena-code-reviewer') reply = title.startsWith('flag one') ? find('P1', 'a.js:12', 'k1') : title.startsWith('clean one') ? find('P1', 'a.js:1', 'spurious-lena') : title.startsWith('missed one') ? find('P1', 'c.js:4', 'k3') : 'NO FINDINGS';
@@ -290,10 +296,10 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const flog = join(F, 'claude.jsonl'), clog = join(F, 'codex.jsonl');
   const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)));
-  const finders = (args) => {
+  const finders = (args, script = SCRIPT, more = {}) => {
     rmSync(flog, { force: true }); rmSync(clog, { force: true });
-    return spawnSync(process.execPath, [SCRIPT, '--finders', '--repo', repo, '--max-budget-usd', '0.5', '--total-budget-usd', '50', '--providers', providersFile, ...args], { cwd: F, encoding: 'utf8', env: {
-      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md') } });
+    return spawnSync(process.execPath, [script, '--finders', '--repo', repo, '--max-budget-usd', '0.5', '--total-budget-usd', '50', '--providers', providersFile, ...args], { cwd: F, encoding: 'utf8', env: {
+      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md'), ...more } });
   };
   const SEATS = ['--seat', 'lena-code-reviewer=opus', '--seat', 'nadia-security-auditor=sonnet', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro', '--seat', 'codex'];
 
@@ -323,7 +329,12 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const agentsJson = JSON.parse(readFileSync(seatCalls[0].args[seatCalls[0].args.indexOf('--agents') + 1], 'utf8'));
   t('DS-1455 AC1 the agents file carries no model of its own, so --model decides', Object.values(agentsJson).some((a) => 'model' in a), false);
   t('DS-1455 AC1 the intent carries the PR description, and the house asks follow the bar', [seatCalls.filter((c) => titleOf(c) === 'flag one').every((c) => c.args[c.args.indexOf('-p') + 1].includes('DESC-F1 the author wrote this')), p1.includes('## What review here consistently asks for\n\nASK-1 check the money')].join(), 'true,true');
-  t('DS-1455 AC1 the repo\'s instructions files at head are named, paths only', p1.includes('Repo instructions files (paths, not contents): AGENTS.md.'), true);
+  t('DS-1455 AC1 the repo\'s instructions files at head are named, paths only', p1.includes('## Repo instructions\n\nAGENTS.md\n\n'), true);
+  t('DS-1559 AC6 a Claude seat is not given the codex finder\'s task', p1.includes('Argue that this change should not ship'), false);
+  // Every claude session, the refuter's included, is denied the credentials.
+  const denies = calls1.map((c) => (c.args.includes('--settings') ? JSON.parse(readFileSync(c.args[c.args.indexOf('--settings') + 1], 'utf8')).permissions.deny : []));
+  tj('DS-1559 AC4 every claude run denies the provider key file, its folder and the Claude and Codex credentials', [denies.length,
+    denies.every((d) => [`Read(/${keyFile})`, `Read(/${dirname(keyFile)}/**)`, `Bash(*${keyFile}*)`, `Read(/${join(home, '.claude', '.credentials.json')})`, `Read(/${join(home, '.codex', 'auth.json')})`].every((r) => d.includes(r)))], [17, true]);
   t('DS-1455 AC1 the codex brief has no literal <TIP> either', read(clog).some((c) => c.brief.includes('<TIP>')), false);
   t('DS-1455 AC1 the seat is read-only, with git\'s read commands alone', seatCalls.every((c) => c.args[c.args.indexOf('--allowedTools') + 1] === 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)'), true);
   t('DS-1455 AC1 the worktrees are removed after the run', g('worktree', 'list').split('\n').length, 1);
@@ -371,6 +382,45 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 and its seat gets no result, not a fail', dl.some((l) => l.startsWith('| lena-code-reviewer@opus:high | ') && l.endsWith('| **no result**: 1 of 2 runs did not finish |')), true);
   const dref = read(flog).find((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
   t('DS-1455 a decorated FINDING header is read, with its multi-line mechanism', /mechanism: first line\nsecond line\n/.test(dref?.args[dref.args.indexOf('-p') + 1] ?? ''), true);
+  // A decorated verdict counts, and a refuter that gives none is asked again, then not scored.
+  tj('DS-1559 AC5 a decorated verdict is read', parseVerdicts('**VERDICT 1: REJECTED**\n- VERDICT 2: CONFIRMED\n`VERDICT 3: REJECTED`\n4. **VERDICT 4:** **REJECTED**\n### Verdict 5: confirmed\nthe VERDICT 6: REJECTED', 6), ['REJECTED', 'CONFIRMED', 'REJECTED', 'REJECTED', 'CONFIRMED', null]);
+  const mute = (title) => {
+    const out = join(F, `out-${title.replace(/ /g, '-')}`);
+    const x = finders(['--eval', evalFile('mute', { pass_rule: RULE, prs: [prs[0], { ...prs[2], title }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', out]);
+    return [x.status, read(flog).filter((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate').length, readFileSync(join(out, 'report.md'), 'utf8').split('\n').filter((l) => /^\| lena.*\*\*|^- lena/.test(l)).map((l) => l.replace(/^.*\| \*\*/, '**'))];
+  };
+  tj('DS-1559 AC5 a refuter with no verdict is asked again', mute('refuter mute once'), [0, 2, ['**pass**: recall ≥ 50% and PRs with a false positive ≤ 20% |']]);
+  tj('DS-1559 AC5 one with none twice leaves the run not finished, never a false positive', mute('refuter mute always'), [0, 2, ['**no result**: 1 of 2 runs did not finish |', '- lena-code-reviewer@opus:high on c1: failed: its refutation: it gave 1 finding(s) no verdict, asked twice']]);
+  // The report names the PRs a run left out. This run's subscriptions.md names logins kept anywhere.
+  const subsFile = join(F, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| claude | away | ${join(F, 'away-claude')} | unused |`, `| codex | away | ${join(F, 'away-codex')} | unused |`,
+    `| opencode-go | away | ${join(F, 'away', 'go.key')} | unused |`, '', '| Tool | Name | Folder |', '|---|---|---|', `| codex | gone | ${join(F, 'gone-codex')} |`, ''].join('\n'));
+  const cut = finders(['--eval', evalFile('cut', { pass_rule: RULE, prs: [...prs.slice(0, 3), { id: 'f3', title: 'flag three', base, head: prs[0].head, known: prs[0].known }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--sample', '2', '--out', join(F, 'out-cut')], SCRIPT, { DESK_SUBSCRIPTIONS: subsFile });
+  const cutDeny = JSON.parse(readFileSync(join(F, 'out-cut', 'settings.json'), 'utf8')).permissions.deny;
+  tj('DS-1559 AC4 the logins and keys subscriptions.md names, and each under the logins folder, are denied', [join(F, 'away-claude', '.credentials.json'), join(F, 'away-codex', 'auth.json'), join(F, 'gone-codex', 'auth.json'), join(F, 'away', 'go.key'),
+    join(home, '.claude-logins', '*', '.credentials.json'), join(home, '.codex-logins', '*', 'auth.json')].filter((f) => !cutDeny.includes(`Read(/${f})`)), []);
+  t('DS-1559 AC3 the report counts each half and names the PRs left out', [cut.status, /\(2 with a known P0 or P1, 1 clean\)/.test(cut.stdout), /^Left out of the main set: with a known finding: f[123]\.$/m.test(cut.stdout)].join(), '0,true,true');
+  // An installed release holds bin with no skills beside it, so desk-review's files
+  // come from the installed skills; its FINDING format is the brief's, and §4 Review bar is the bar.
+  const release = join(home, '.claude', 'desk', 'releases', 'r1', 'bin');
+  for (const d of ['bin', 'templates']) cpSync(join(dirname(SCRIPT), '..', d), join(release, '..', d), { recursive: true });
+  const skill = join(home, '.agents', 'skills', 'desk-review');
+  cpSync(join(dirname(SCRIPT), '..', '..', 'skills', 'desk-review'), skill, { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), readFileSync(join(skill, 'SKILL.md'), 'utf8').replace('title: <one line>', 'title: <one line, INSTALLED-FORMAT>'));
+  writeFileSync(join(skill, 'references', 'review-bar.md'), 'INSTALLED-BAR\n');
+  g('checkout', '-q', '--detach', base);
+  mkdirSync(join(repo, 'docs'));
+  writeFileSync(join(repo, 'docs', 'bar.md'), 'ROW-BAR\n');
+  g('add', '-A'); g('commit', '-q', '-m', 'bar');
+  g('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
+  mkdirSync(join(home, '.config', 'desk', 'repos', 'acme__widgets'), { recursive: true });
+  writeFileSync(join(home, '.config', 'desk', 'repos', 'acme__widgets', 'config.md'), `${readFileSync(cfg, 'utf8')}\n## 4. Repo\n| Field | Value |\n|---|---|\n| Review bar | \`docs/bar.md\` |\n`);
+  const inst = finders(['--eval', evalFile('installed', { pass_rule: RULE, prs: [prs[0], { id: 'b1', title: 'bar row', base, head: g('rev-parse', 'HEAD'), known: [] }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-installed')], join(release, 'skill-eval.mjs'));
+  if (inst.status !== 0) console.log(inst.stderr);
+  const ip = Object.fromEntries(read(flog).map((c) => [titleOf(c), c.args[c.args.indexOf('-p') + 1]]));
+  t('DS-1559 AC1 AC2 the finder eval runs from an installed release, on the installed review files', [inst.status, ip['flag one']?.includes('INSTALLED-BAR')].join(), '0,true');
+  t('DS-1559 AC6 the brief\'s FINDING format is desk-review\'s own', ip['flag one']?.includes('title: <one line, INSTALLED-FORMAT>'), true);
+  t('DS-1559 AC6 the repo\'s §4 Review bar is the bar', [ip['bar row']?.includes('ROW-BAR'), ip['bar row']?.includes('INSTALLED-BAR')].join(), 'true,false');
   // Only metered seats are budgeted: once the first Claude run spends the whole-run budget, the
   // remaining Claude run is not run, and the zero-cost endpoint seat still runs on every PR.
   const spentOut = join(F, 'out-spent');
