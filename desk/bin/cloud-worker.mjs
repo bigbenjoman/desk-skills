@@ -193,8 +193,8 @@ export const CLOUD_REVIEW_PLUGIN = 'desk@desk-skills';
 export const CLOUD_REVIEW_ROUNDS = 3;
 
 // The desk a cloud session runs is the CLOUD_REVIEW_PLUGIN its environment installed, not this computer's,
-// so it may be older. Its PR body names that plugin's commit on a hidden line of its own
-// (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
+// until its brief brings it to the installed release (deskPluginStep). Its PR body names that plugin's
+// commit on a hidden line of its own (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
 // The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
 export const DESK_COMMIT_MARK = 'desk-commit';
 // `built` is where the session rebuilt the plugin itself (deskPluginStep): it reads that build's version,
@@ -207,23 +207,36 @@ export const deskCommitStep = ({ built = false } = {}) => `Before you open it, r
 // The repo the desk plugin is built from in a cloud container: public, so it is fetched with no token.
 export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
 const FULL_SHA = /^[0-9a-f]{40}$/;
-// The step that brings a cloud session's desk plugin to the installed release `commit` (installed.json,
-// a full commit), or [] with none. The environment's setup script builds the plugin once per container,
-// and claude.ai keeps that container across releases with no API to rebuild it, so the session
-// rebuilds it with plugin-build.mjs from that commit where the build it was given is another.
-export function deskPluginStep(commit) {
+// The release a cloud session is brought to: `installed` (installed.mjs readInstalled)'s commit, or why
+// none can be, where it is no full commit (no install recorded, an unversioned one, a `release-<name>`).
+//   -> { commit, why }, one of them null
+export function deskTarget(installed) {
+  const commit = installed?.commit ?? null;
+  if (FULL_SHA.test(String(commit ?? ''))) return { commit, why: null };
+  return { commit: null, why: `the installed desk release ${commit ? `(${commit}) is no full commit` : 'is not recorded'}, so no cloud session can be brought to it (install desk from a git checkout)` };
+}
+// The line a session ends with where it could not be brought to that release.
+export const DESK_NOT_BUILT = 'desk release not built';
+// The step that brings a cloud session's desk plugin to the installed release `commit` (deskTarget), or
+// [] with none. The environment's setup script builds the plugin once per container, and claude.ai keeps
+// that container across releases with no API to rebuild it, so the session rebuilds it with
+// plugin-build.mjs from that commit where the build it was given is another, and stops where it cannot.
+// `review` says how its desk-review step runs from that build, and `stamp` has a session working a PR
+// that is already open name the build in its body.
+export function deskPluginStep(commit, { review = false, stamp = false } = {}) {
   if (!FULL_SHA.test(String(commit ?? ''))) return [];
   const short = commit.slice(0, 12);
   const plugin = `${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`;
   return [
-    `Before step 1, bring the desk plugin to the installed desk release \`${short}\`: where the \`version\` in \`${plugin}\` is not \`0.0.0-${short}\`, rebuild it from that commit with ` +
+    `Before you start the work, bring the desk plugin to the installed desk release \`${short}\`: where the \`version\` in \`${plugin}\` is not \`0.0.0-${short}\`, or there is no such file, rebuild it from that commit with ` +
       `\`src="$(mktemp -d "\${TMPDIR:-/tmp}/desk-src.XXXXXX")" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
-      'If the fetch or the build fails, say so in the PR body and go on with the plugin as it is. ' +
+      `If the fetch or the build fails, or that \`version\` still reads anything else, stop there: change nothing, push nothing, open no PR, and end with the line \`${DESK_NOT_BUILT}: <the error>\`.` +
       // Rebuilt or not, the plugin Claude Code loaded at the session's start may be an older copy, and the
       // build's SKILL.md read as a plain file leaves its plugin root unset, so the brief names each part of that build.
-      `Rebuilt or not, run desk-review in step 7 from that build alone: follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, ` +
-      `read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, ` +
-      `and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.`,
+      (review ? ` Rebuilt or not, run desk-review in step 7 from that build alone: follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, ` +
+        `read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, ` +
+        `and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.` : '') +
+      (stamp ? ` When you push, set the PR body's ${DESK_COMMIT_MARK} line to \`<!-- ${DESK_COMMIT_MARK}: ${short} -->\`, adding it on a line of its own where the body has none.` : ''),
     '',
   ];
 }
@@ -233,7 +246,8 @@ export function deskCommitOf(body) {
   return m ? m[1].toLowerCase() : null;
 }
 // A desk finding (desk-findings.mjs { what, evidence, fix }) where the desk commit a cloud session reported
-// (`reported`, deskCommitOf) is older than `installed` (the installed release's full commit), else null.
+// (`reported`, deskCommitOf) is older than `installed` (the full commit of the release installed when the
+// session started, or now where that was not recorded), else null.
 // `older(reported, installed)` is true only where the first is an ancestor of the second: a commit that
 // cannot be placed (one newer than the checkout has fetched) is not called older. Nothing is judged
 // without a reported commit or a full installed one (a rollback's `release-<name>`, an unversioned install).
@@ -244,8 +258,8 @@ export function staleDesk({ key, pr, reported, installed, older }) {
   if (installed.startsWith(reported) || older(reported, installed) !== true) return null;
   return {
     what: `cloud sessions ran a desk older than the installed release ${installed.slice(0, 12)} (first seen: the session for ${key} ran desk ${reported}), so rules released since did not reach them`,
-    evidence: [`PR #${pr}'s body: <!-- ${DESK_COMMIT_MARK}: ${reported} -->`, `installed.json commit ${installed}, which has ${reported} as an ancestor`],
-    fix: `rebuild the ${CLOUD_REVIEW_PLUGIN} plugin the cloud environment installs from the installed release (plugin-build.mjs), or point the environment's setup at it`,
+    evidence: [`PR #${pr}'s body: <!-- ${DESK_COMMIT_MARK}: ${reported} -->`, `desk release ${installed}, which has ${reported} as an ancestor`],
+    fix: `read in the session why it did not bring its ${CLOUD_REVIEW_PLUGIN} plugin to that release, as its brief's deskPluginStep asks`,
     release: installed,
   };
 }
@@ -397,13 +411,13 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // `handoff` is the handoff briefing (handoff.mjs renderHandoff) of a ticket an earlier session on the
 // person's computer worked and pushed: the session builds on that branch rather than cutting
 // it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
-// release's commit (installed.json): with `review` too, the session first rebuilds its plugin from it
-// (deskPluginStep) and stamps that build's commit. `lfs` is whether the repository keeps files in Git
+// release's commit (deskTarget): the session first rebuilds its plugin from it (deskPluginStep) and
+// stamps that build's commit. `lfs` is whether the repository keeps files in Git
 // LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL). `usage` is the installer's id
 // (readUsageKey): the brief ends with the desk brief marker naming it, which the environment's usage
 // hook reads (cloud-usage-hook.mjs); null leaves the marker out, and the session's usage uncaptured.
 export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, usage = null }) {
-  const built = review ? deskPluginStep(desk) : [];
+  const built = deskPluginStep(desk, { review: !!review });
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
@@ -616,7 +630,8 @@ export function cloudStall({ started, eta, lastPush = null, retried = null, now 
 
 // The one follow-up a quiet cloud session is sent before it is flagged: it restarts a session that
 // stopped on an error, and a session still working reads it after its turn.
-export const CLOUD_RETRY_MSG = 'desk has seen no push or PR from this session past its expected time. If you stopped on an error, retry the step that failed and carry on with the ticket from where you were; if you are still working, carry on. Either way, push and open the draft PR as your brief says. But if you stopped because you are not in the cloud environment your brief names, stay stopped: change nothing, push nothing, and end with the wrong cloud environment line again.';
+export const CLOUD_RETRY_MSG = 'desk has seen no push or PR from this session past its expected time. If you stopped on an error, retry the step that failed and carry on with the ticket from where you were; if you are still working, carry on. Either way, push and open the draft PR as your brief says. But if you stopped because you are not in the cloud environment your brief names, stay stopped: change nothing, push nothing, and end with the wrong cloud environment line again. ' +
+  `And if you stopped because the desk release could not be built, try that step again, and carry on only if it now builds: if not, stay stopped and end with the ${DESK_NOT_BUILT} line again.`;
 
 // ---- an idle cloud session with nothing pushed (issue-1974) -----------------------------------------
 // A session that ends its turn waiting on a background command (its test suite, say) pauses, and nothing
@@ -662,7 +677,8 @@ export function sessionIdle(idle, c, others = []) {
 // The nudge: the next step, carry on or push what it has as a draft PR saying what blocks it.
 export const CLOUD_NUDGE_MSG = 'desk sees this session idle with nothing pushed to origin yet. If you ended your turn waiting on a command, run it again in the foreground and carry on with the ticket. ' +
   'If something blocks you, push what you have now and open the draft PR as your brief says, with WIP in its title and the blocker in its body. ' +
-  'But if you stopped because you are not in the cloud environment your brief names, stay stopped and end with the wrong cloud environment line again.';
+  'But if you stopped because you are not in the cloud environment your brief names, stay stopped and end with the wrong cloud environment line again. ' +
+  `And if you stopped because the desk release could not be built, try that step again, and carry on only if it now builds: if not, push nothing and end with the ${DESK_NOT_BUILT} line again.`;
 
 // What `claude -p "<msg>" --cloud <session> --output-format json` printed (tests/fixtures/cloud/
 // send-json.json): it queues the message and returns without waiting for a reply.
@@ -919,10 +935,13 @@ export function relaySection({ answers = [], notes = [], held = 0, cut = false }
 // was recorded for its ticket since desk last wrote to it (`relay`, relayFor's). With `lease` (the PR's
 // head read just before the send), the session replaced one given up on, which may still push: it is
 // told again how to lease and claim its pushes (leaseLines), from that head, naming `claim`, its id
-// (writerId).
-export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null, claim = null }) {
+// (writerId). `desk` is the installed release's commit where the session was last brought to another
+// (deskPluginStep), so it moves to it first.
+export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null, claim = null, desk = null }) {
+  const [move] = deskPluginStep(desk, { stamp: true });
   return [
     `desk has a fix try for PR #${pr}, which you opened on \`${branch}\` (${fix?.try != null ? `try ${fix.try} of ${fix.of}` : 'one try'}).`,
+    ...(move ? ['', move] : []),
     ...relaySection(relay ?? {}),
     ...fixAsks(fix),
     ...(lease && claim ? leaseLines(branch, lease, claim) : []),
@@ -942,14 +961,15 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
 // `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
-// each is claimed naming `claim`, the id desk gave it (writerId). `lfs` as cloudPrompt's.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false, usage = null }) {
+// each is claimed naming `claim`, the id desk gave it (writerId). `lfs` and `desk` as cloudPrompt's.
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, desk = null, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false, usage = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
     '',
     ...envCheck(env),
     ...lfsStep(lfs),
+    ...deskPluginStep(desk, { stamp: true }),
     cloudFixMsg({ pr, branch, fix, rules, relay }),
     ...(head && claim ? leaseLines(branch, head, claim) : []),
     '',
