@@ -498,7 +498,7 @@ writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n| person
 {
   const s = Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 });
   t('DS-1504 AC5 the mode line shows the floor the pass applies now, not the one recorded', modeOf(s), 'you\'re using this computer: local cap 2 · since 09:05');
-  // DS-1580: the floor is not in the cap shown, which is the last pass's alone.
+  // The floor is not in the cap shown, which is the last pass's alone.
   t('DS-1580 AC1 the Queue shows the last pass\'s cap, not that floor', / · cap 3 [·│]/.test(s), true);
   const home = Q.homeJson(Q.loadRepos(FIXED), { all: true, now: FIXED });
   t('DS-1580 AC1 so does its home row', (({ workers: w }) => [w.cap_now, w.cap_why])(home.repos.find((x) => x.name === 'inuselocal')), [3, null]);

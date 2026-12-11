@@ -1416,7 +1416,11 @@ function loadAll(now, word) {
   // once", so a named batch's screen names that limit when a sibling batch fills it.
   const cloud = new Map();
   for (const r of all) if (!r.error) cloud.set(r.slug, (cloud.get(r.slug) ?? 0) + cloudRunning(r));
-  for (const r of all) { r.machine = machine; r.repoCloud = cloud.get(r.slug) ?? 0; }
+  // And the last pass of any of the repo's batches that recorded its cap (passCap).
+  const capped = new Map();
+  const passedAt = (r) => timeOf(r.passLine.at) ?? -Infinity;
+  for (const r of all) if (recordedCap(r) && !(capped.has(r.slug) && passedAt(capped.get(r.slug)) >= passedAt(r))) capped.set(r.slug, r);
+  for (const r of all) { r.machine = machine; r.repoCloud = cloud.get(r.slug) ?? 0; r.repoCap = capped.has(r.slug) ? recordedCap(capped.get(r.slug)) : null; }
   return all;
 }
 
@@ -4998,16 +5002,18 @@ export function capNow(r) {
   const lows = [];
   const h = r.stall?.hold;
   if (h && CAP_HOLDS.has(h.cause)) lows.push(workersRunning(r));
-  const pc = passCap(r);
+  const pc = recordedCap(r);
   if (pc?.config === r.cap) lows.push(pc.effective);
   const p = personMode(r);
   if (p) lows.push(personCap(p));
   const low = Math.min(...lows);
   return low < r.cap ? low : null;
 }
-// The cap the last pass recorded it ran under (pass-metrics.mjs effectiveCap), or null with none
-// recorded: the one place the Queue, home and the audit read it from.
-const passCap = (r) => (Number.isInteger(r.passLine?.cap?.effective) ? r.passLine.cap : null);
+// The cap the batch's own last pass recorded (pass-metrics.mjs effectiveCap), or null.
+const recordedCap = (r) => (Number.isInteger(r.passLine?.cap?.effective) ? r.passLine.cap : null);
+// The cap the Queue, home and the audit all show: a named batch's own, or for a repo the last its
+// passes recorded, as home and the Queue merge different batches into a repo's row. Null with none.
+const passCap = (r) => (r.batch ? recordedCap(r) : r.repoCap ?? null);
 // The local cap the pass applies to a stored person-use mode, with person-use-floor read now (storedCap).
 const personCap = (p) => storedCap(p, (k) => machineValue(k));
 // The last pass's cap as shown: "7" where it is config's, "2 (set 7; memory reservations)" where that

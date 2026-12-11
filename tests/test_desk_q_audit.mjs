@@ -462,7 +462,7 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('AC1 (issue-1747) a pass under a lowered cap the screens show, with why, audits clean', `${r.code} ${r.out.trim()}`, '0 desk-q audit: shop clean');
   const home = W.run('--plain');
   t('AC3 (issue-1747) home shows the lowered cap and why', /cap 1 \(set 3; machine cap\)/.test(home.out), true);
-  // A config cap changed since the pass shows beside the cap that pass ran under (DS-1580).
+  // A config cap changed since the pass shows beside the cap that pass ran under.
   const caps = (w) => [w.run('acme__shop', '--plain'), w.run('--plain')].map((x) => /\bcap (?:\d+|unknown)(?: \([^)]*\))?/g.exec(x.out.split('\n').find((l) => /workers .* · cap |^ {2}shop /.test(l)) ?? '')?.[0]).join(' | ');
   const S = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 7, effective: 7, why: null } }, agents: LIVE });
   t('DS-1580 AC1 AC2 both views show the cap a pass ran under, config\'s new one beside it', caps(S), 'cap 7 (set 3) | cap 7 (set 3)');
@@ -470,6 +470,18 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   const U = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {} }, agents: LIVE });
   t('DS-1580 AC3 with no cap recorded both views say it is unknown', caps(U), 'cap unknown (set 3) | cap unknown (set 3)');
   t('DS-1580 AC3 and that audits clean', U.run('audit', 'shop').out.trim(), 'desk-q audit: shop clean');
+  // A named batch with no pass yet leads the Queue's merge, and home leaves it out.
+  const M = world({ tickets: {}, line: { held_by: {}, cap: { config: 3, effective: 2, why: 'machine cap' } } });
+  const mq = join(M.env.DESK_HOME, 'repos', 'acme__shop', 'batches', 'feat', 'queue.json');
+  mkdirSync(dirname(mq), { recursive: true });
+  writeFileSync(mq, JSON.stringify({ version: 1, batch: 'feat', base: 'feat/x', concurrency: 2, tickets: { 'FA-1': { key: 'FA-1', ...READY } } }));
+  t('DS-1580 AC2 a repo\'s two views show one cap whichever batch leads', caps(M), 'cap 2 (set 3; machine cap) | cap 2 (set 3; machine cap)');
+  t('DS-1580 AC4 and the audit finds no cap break', M.run('audit', 'shop').out.split('\n').filter((l) => l.startsWith('cap: ')).join(), '');
+  // That batch's own pass, later and under another cap, is then the repo's last.
+  const ms = join(M.state, 'batches', 'feat');
+  mkdirSync(ms, { recursive: true });
+  writeFileSync(join(ms, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(0), batch: 'feat', held_by: {}, cap: CAP })}\n`);
+  t('DS-1580 AC1 the later of two batches\' passes gives the cap', caps(M), 'cap 3 | cap 3');
 }
 
 // ---- AC3: one fixture per invariant, fed to the pure checks
@@ -654,7 +666,7 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
     'the last pass started 1 worker(s) beside 1 running, past the cap of 1 it ran under');
   t('DS-1324 AC5 workers left running over a cap lowered since, nothing started, is no break', capExceeded({ config: 1, effective: 1, running: 3, started: 0 }), false);
   t('DS-1324 a line from before running and started were recorded says nothing', capExceeded({ config: 1, effective: 1 }), false);
-  // AC4, DS-1580: a pass that ran under 7, then the cap changed to 1: the screens are held to that
+  // AC4: a pass that ran under 7, then the cap changed to 1: the screens are held to that
   // pass's 7, with config's 1 beside it.
   const since = (line) => auditViews({ capLines: [{ view: 'queue', line }], passCap: { config: 7, effective: 7, why: null, running: 3, started: 3 }, configCap: 1 }).map((b) => b.text).join(' | ');
   t('DS-1324 AC4 a cap changed since the pass breaks nothing', since('workers 1 of 1 · cap 7 (set 1)'), '');
@@ -689,7 +701,7 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
 
 // ---- DS-1549: a branch queue whose pass ran under cap 2 with 1 running, shown with no worker running:
 // its one worker said "9/9 done" without the DONE the pass harvests on. A memory hold on every spawn
-// leaves the cap shown at that pass's 2 (DS-1580)
+// leaves the cap shown at that pass's 2
 {
   const N = world({ tickets: {}, line: { held_by: {}, cap: CAP, running: 0 }, agents: [{ sessionId: 'sid-9', pid: 4249 }] });
   const nq = join(N.env.DESK_HOME, 'repos', 'acme__shop', 'batches', 'feat', 'queue.json');

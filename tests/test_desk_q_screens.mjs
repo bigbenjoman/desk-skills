@@ -155,7 +155,7 @@ for (const w of WIDTHS) {
   const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  For a session · 1');
   t(`AC1 at ${w}: the counts line counts what needs you and names the check for a session apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
   t(`AC1 at ${w}: the check is under For a session and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
-  // ---- AC2, DS-1580: the cap is the one the last pass ran under, with the cap set and why, and no hold
+  // ---- AC2: the cap is the one the last pass ran under, with the cap set and why, and no hold
   // on every spawn since lowers it
   t(`AC2 at ${w}: the last pass's cap reads with the cap set and its reason, not the memory hold's 1`,
     headOf(held[w].Queue).some((l) => l.includes('cap 5 (set 7; memory reservations)')), true);
