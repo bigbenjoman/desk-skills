@@ -67,6 +67,14 @@ for (const [joined, want] of [
 ]) t(`DS-1570 AC1 a promise added to a registered sentence is named: ${joined}`, addedPromises(said(LIST), said(LIST.replace(/\.$/, `${/^[,;]/.test(joined) ? '' : ' '}${joined}.`)), listQuotes).map((a) => a.sentence), [want]);
 t('DS-1570 AC1 a verb added after a registered one keeps its subject',
   addedPromises(said(NEW), said('Each pass archives a finished batch and uploads the screenshots.'), ['archives a finished batch']).map((a) => a.sentence), ['and uploads the screenshots.']);
+for (const [at, to, want] of [
+  ['and auditing', ', deleting stale worktrees and auditing', 'deleting stale worktrees'],
+  ['such as ', 'such as deleting stale worktrees, ', 'such as deleting stale worktrees'],
+]) t(`DS-1570 AC1 an item added inside a registered list is named, by the list's one schedule: ${to}`, addedPromises(said(LIST), said(LIST.replace(at, to)), listQuotes).map((a) => a.sentence), [want]);
+for (const clause of ['before the merge driver reruns failed checks.', 'when the driver restarts it.', 'that deletes stale worktrees every night.', 'that uploads the screenshots.', 'once the driver merges it.'])
+  t(`DS-1570 AC1 a promise added in a subordinate clause is named: ${clause}`, addedPromises(said('The supervisor runs a pass.'), said(`The supervisor runs a pass ${clause}`), ['runs a pass']).map((a) => a.sentence), [clause]);
+t('DS-1570 AC1 a subordinate clause that promises nothing adds none, nor does a "once a day"',
+  ['The supervisor runs a pass when the computer is on.', 'The supervisor runs a pass once a day.', 'The supervisor runs a pass at most once every 3 minutes.'].flatMap((s) => addedPromises({}, said(s), ['runs a pass'])), []);
 t('DS-1570 AC1 with a row\'s quote in the added clause it passes', addedPromises(said(LIST), said(LIST.replace('pass.', 'pass and deleting stale worktrees every night.')), [...listQuotes, 'deleting stale worktrees']), []);
 t('DS-1570 AC1 a schedule set apart from its registered promise is part of it',
   ['Every 3 minutes, the supervisor runs a pass.', 'The supervisor runs a pass, every 3 minutes and at login.'].flatMap((s) => addedPromises({}, said(s), ['runs a pass'])), []);

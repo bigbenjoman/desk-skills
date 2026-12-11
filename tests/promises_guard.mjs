@@ -93,11 +93,16 @@ export function sentences(text) {
 }
 
 const JOINER = '(?:and|or|then|but|so|plus|while|which|as well as)';
-const BREAK = new RegExp(`[,;:—]\\s+|\\s+(?=\\()|(?<=\\))\\s+|\\s+(?=${JOINER}\\s)`, 'gi');
+const SUBORDINATE = '(?:that|when|whenever|where|if|unless|before|after|until|because|once(?! (?:a|per|each|every|at) ))';
+const BREAK = new RegExp(`[,;:—]\\s+|\\s+(?=\\()|(?<=\\))\\s+|\\s+(?=(?:${JOINER}|${SUBORDINATE})\\s)`, 'gi');
+const WHEN = '(?:every (?:\\d+ )?\\w+|(?:once|twice) (?:a|per|each) \\w+|daily|weekly|nightly|hourly|automatically|at (?:login|logon|session start))';
 // A clause that only says when: part of the promise beside it, not one of its own.
-const SCHEDULE = new RegExp(`^(${JOINER} )?(every (\\d+ )?\\w+|(once|twice) (a|per|each) \\w+|daily|weekly|nightly|hourly|automatically|at (login|logon|session start))[.!?]?$`, 'i');
+const SCHEDULE = new RegExp(`^(${JOINER} )?${WHEN}[.!?]?$`, 'i');
+const SCHEDULED = new RegExp(`\\b${WHEN}`, 'i');
 const SUBJECT = new RegExp(`\\b(?:the|a|an|each|every|its) ${ACTOR}`, 'i');
-const VERB_FIRST = new RegExp(`^(${JOINER} )?((then|also|\\w+ly) )*${DOES}\\b`, 'i');
+const VERB_FIRST = new RegExp(`^((${JOINER}|${SUBORDINATE}) )?((then|also|\\w+ly) )*${DOES}\\b`, 'i');
+// An item of a list ("deleting stale worktrees"), which the sentence's one schedule covers.
+const LIST_ITEM = new RegExp(`^(${JOINER} )?((such as|including) )?(\\w+ly )*\\w+ing\\b`, 'i');
 
 // A sentence's clauses, as [start, end) offsets.
 function clauses(s) {
@@ -124,10 +129,11 @@ function unheldPromises(s, held, known) {
   const runs = [];
   let run = null;
   for (const c of clauses(s)) {
-    if (spans.some(([a, b]) => a < c.end && c.start < b) || known.has(clauseKey(s.slice(c.start, c.end)))) { run = null; continue; }
+    const text = s.slice(c.start, c.end);
+    if (spans.some(([a, b]) => a < c.end && c.start < b) || known.has(clauseKey(text))) { run = null; continue; }
     if (!run) runs.push(run = { start: c.start, end: c.end, carried: false });
     run.end = c.end;
-    run.carried ||= VERB_FIRST.test(s.slice(c.start, c.end)) && SUBJECT.test(s.slice(0, c.start));
+    run.carried ||= (VERB_FIRST.test(text) && SUBJECT.test(s.slice(0, c.start))) || (LIST_ITEM.test(text) && SCHEDULED.test(s));
   }
   return runs.map((r) => ({ text: s.slice(r.start, r.end), carried: r.carried })).filter((r) => r.carried || PROMISE.test(r.text)).map((r) => r.text);
 }
