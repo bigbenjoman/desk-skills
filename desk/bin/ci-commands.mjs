@@ -74,7 +74,10 @@ function runText(run) {
   const block = run.block.filter((l) => !l.blank && !l.text.startsWith('#')).map((l) => l.text);
   return /^>/.test(run.value) ? block.join(' ') : /^\|/.test(run.value) ? block.join('\n') : [unquote(run.value), ...block].join(' ');
 }
-function isRepoCommand({ cmd }) {
+// The variables set in front of a command.
+const ENV_PREFIX = /^(?:env )?(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"'])*\s+)+/;
+function isRepoCommand({ cmd: whole }) {
+  const cmd = whole.replace(ENV_PREFIX, '');
   const ws = cmd.split(' ');
   if (NOT_A_CHECK.has(ws[0]) || /^\w+=/.test(cmd) || /^yarn(?: -\S+)*$|^(?:npm|pnpm|bun) ci\b/.test(cmd)) return false;
   // CI's checkout of a pull request is a merge commit; a branch's HEAD^ is only its last commit.
@@ -129,10 +132,16 @@ export function requiredCommands(checks, root) {
 }
 
 const RUNNER = /^(?:npx|pnpx|bunx|(?:pnpm|yarn) exec|npm exec --|bun x) |^\.\/node_modules\/\.bin\//;
-// What a command is compared by, its worker cap left out, and the commands a package.json script it
-// runs (`parts`) or a shell script it runs (`shell`) holds.
+// Options and variables that change how a check runs or prints, never what it checks. CI sets CI itself.
+const HOW_OPTION = / --(?:maxWorkers|concurrency|reporter|format|output-format)[= ]\S+| --(?:no-)?colors?(?= |$)/g;
+const HOW_VAR = /(?:^|(?<= ))(?:CI|FORCE_COLOR|NO_COLOR)=\S* /g;
+// What a command is compared by, those left out (`key`, and `bare` without its other variables), and
+// the commands a package.json script it runs (`parts`) or a shell script it runs (`shell`) holds.
 function reading({ dir, cmd }, root, prefix) {
-  let c = cmd.split(/\s+/).join(' ').replace(/ --(?:maxWorkers|concurrency)[= ]\S+/g, '').replace(/ --$/, '');
+  let c = cmd.split(/\s+/).join(' ').replace(HOW_OPTION, '').replace(/ --$/, '');
+  const set = ENV_PREFIX.exec(c)?.[0] ?? '';
+  const env = set.replace(/^env /, '').replace(HOW_VAR, '');
+  c = c.slice(set.length);
   if (prefix && c.startsWith(`${prefix} `)) c = c.slice(prefix.length + 1);
   const read = (f) => { try { return readFileSync(join(root, dir, f), 'utf8'); } catch { return ''; } };
   const m = /^(npm|pnpm|yarn|bun) (run )?(\S+)(.*)$/.exec(c);
@@ -142,26 +151,30 @@ function reading({ dir, cmd }, root, prefix) {
   const key = body == null ? c.replace(RUNNER, '').replace(/^(?:pnpm|yarn) (?!run )/, '') : `script ${m[3]}${m[4]}`;
   const parts = body == null || m[4].trim() || /[;|<>`]|\$\(/.test(body) ? [] : body.split('&&').map((p) => ({ dir, cmd: p.trim() }));
   const sh = /^(?:(?:ba)?sh )?([\w./-]+\.sh)$/.exec(c)?.[1];
-  return { key: `${dir}\t${key}`, parts, shell: sh ? plainCommands(read(sh), dir, true) : [] };
+  const within = (held) => held.map((h) => ({ ...h, cmd: `${env}${h.cmd}` }));
+  return { key: `${dir}\t${env}${key}`, bare: `${dir}\t${key}`, parts: within(parts), shell: sh ? within(plainCommands(read(sh), dir, true)) : [] };
 }
-// Every key the items run: their own, and those of the scripts they start.
-function keysOf(items, root, prefix, depth = 0) {
-  return items.flatMap((i) => { const r = reading(i, root, prefix); return [r.key, ...(depth < 3 ? keysOf([...r.parts, ...r.shell], root, prefix, depth + 1) : [])]; });
+// The reading of every command the items run: their own, and those of the scripts they start.
+function readingsOf(items, root, prefix, depth = 0) {
+  return items.flatMap((i) => { const r = reading(i, root, prefix); return [r, ...(depth < 3 ? readingsOf([...r.parts, ...r.shell], root, prefix, depth + 1) : [])]; });
 }
-// Whether keys run a command: as it stands, or with options the check adds to it.
-function runs(keys, c, root, prefix, depth = 0) {
-  const { key, parts } = reading(c, root, prefix);
-  return keys.some((k) => key === k || key.startsWith(`${k} -`)) || (depth < 3 && parts.length > 0 && parts.every((p) => runs(keys, p, root, prefix, depth + 1)));
+// Whether a covering row runs a command as it stands, or it is a service row's, whatever options or
+// variables the check adds to it: those need the service just the same.
+function runs(rows, c, root, prefix, depth = 0) {
+  const { key, bare, parts } = reading(c, root, prefix);
+  return rows.covering.some((r) => key === r.key) || rows.service.some((r) => bare === r.bare || bare.startsWith(`${r.bare} -`))
+    || (depth < 3 && parts.length > 0 && parts.every((p) => runs(rows, p, root, prefix, depth + 1)));
 }
 
 // requiredCommands for the config's §4 Required checks, without those a row above runs, each once.
 export function uncoveredCommands(parsed, root) {
   const items = (id) => { const v = driftValues(parsed, id); return !v || isNone(v) ? [] : v; };
   const prefix = items('command-prefix')[0] ?? null;
-  const keys = keysOf([...COVERING_ROWS, ...SERVICE_ROWS].flatMap(items).map(parseCommandItem), root, prefix);
+  const read = (ids) => readingsOf(ids.flatMap(items).map(parseCommandItem), root, prefix);
+  const rows = { covering: read(COVERING_ROWS), service: read(SERVICE_ROWS) };
   const shown = new Set();
   return requiredCommands(items('required-checks'), root).filter((c) => {
-    if (runs(keys, c, root, prefix)) return false;
+    if (runs(rows, c, root, prefix)) return false;
     const { key } = reading(c, root, prefix);
     return !shown.has(key) && shown.add(key);
   });
@@ -171,5 +184,5 @@ export function ciCheckLine({ check, job, step, dir, cmd }) {
   const item = dir === '.' ? cmd : `${dir}: ${cmd}`;
   const why = commandItemProblem(cmd);
   return `CICHECK  required check "${check}" runs \`${item}\` (${step ? `step "${step}"` : 'a step'} of job "${job}"), which no §4 Lint, Typecheck, Unit tests or Pre-push checks item runs, `
-    + `so a worker can push code that fails it: add \`${item}\` to §4 Lint${why ? `, as a script run as \`bash <path>.sh\`, since it ${why}` : ''}`;
+    + `so a worker can push code that fails it: add \`${item}\` to §4 Lint${why ? `, as a script run as \`bash <path>.sh\`, since it ${why.replace(/ — .*$/, '')}` : ''}`;
 }

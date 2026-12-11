@@ -688,7 +688,7 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
     line('pnpm lint', 'Two'), line('pnpm format:check', 'Two'), line('apps/api: uv run ruff check .', 'Api'),
     line('npx eslint .', 'Npx', 'plan', 'plan', ', as a script run as `bash <path>.sh`, since it starts with npx, which is never allow-listed'),
   ].join('\n'));
-  t('DS-1546 a row running it through another runner, or before CI\'s own options, covers it', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`'), 'none');
+  t('DS-1546 a row running it through another runner covers it', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`'), 'none');
   writeFileSync(join(repoDir, 'lint.sh'), 'set -euo pipefail\ncd "$(dirname "$0")"\nnpx eslint .\n');
   t('DS-1546 a row\'s shell script covers what it runs', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `bash lint.sh`'), 'none');
   rmSync(join(repoDir, 'lint.sh'), { force: true });
@@ -698,8 +698,28 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
   t('DS-1546 a step that only names secrets is read', lines('`none`'), line('pnpm lint:secrets', 'Scan for secrets'));
   wf(...head, ...job('plan', ['- name: Make', '  run: make ci', '- name: Migrations', '  run: pnpm run check:migrations']));
   t('DS-1546 a target or script named like a setup word is still named', lines('`none`'), [line('make ci', 'Make'), line('pnpm run check:migrations', 'Migrations')].join('\n'));
-  wf(...head, ...job('plan', ['- run: pnpm vitest run --coverage']));
-  t('DS-1546 a row running it without CI\'s own options covers it', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run` |\n'), 'none');
+  for (const [row, cmd] of [['tsc --noEmit', 'tsc --noEmit -p tsconfig.test.json'], ['eslint .', 'eslint . --max-warnings 0'], ['pnpm vitest run', 'pnpm vitest run --coverage']]) {
+    wf(...head, ...job('plan', ['- name: Check', `  run: ${cmd}`]));
+    t(`DS-1546 AC1 a row running ${row} does not cover ${cmd}`, lines(`\`${row}\``), line(cmd, 'Check'));
+    t(`DS-1546 AC1 a row running ${cmd} does`, lines(`\`${cmd}\``), 'none');
+  }
+  wf(...head, ...job('plan', ['- run: eslint . --format stylish --color', '- run: CI=true FORCE_COLOR=1 ruff check . --output-format=github']));
+  t('DS-1546 AC1 an option or variable that only changes how it runs or prints does not count', lines('`eslint .` `ruff check .`'), 'none');
+  const asScript = ', as a script run as `bash <path>.sh`, since it is a compound or env-prefixed shell command';
+  wf(...head, ...job('plan', ['- name: Env', '  run: NODE_ENV=test node x.mjs', '- name: Quoted', '  run: env A="b c" D=e node y.mjs', '- run: NODE_ENV=production pnpm install', '- run: NODE_ENV=test']));
+  t('DS-1546 AC1 a command with variables set before it is named, and one only setting up is not', lines('`none`'),
+    [line('NODE_ENV=test node x.mjs', 'Env', 'plan', 'plan', asScript), line('env A="b c" D=e node y.mjs', 'Quoted', 'plan', 'plan', asScript.replace(/is a compound.*$/, 'starts with env, which is never allow-listed'))].join('\n'));
+  t('DS-1546 AC1 a row running it without them does not cover it', lines('`node x.mjs` `node y.mjs`').split('\n').length, 2);
+  writeFileSync(join(repoDir, 'lint.sh'), 'NODE_ENV=test node x.mjs\nA="b c" D=e node y.mjs\n');
+  t('DS-1546 AC1 the script a row runs with them does', lines('`bash lint.sh`'), 'none');
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'eslint . && node x.mjs' } }));
+  wf(...head, ...job('plan', ['- run: NODE_ENV=test npm run check']));
+  t('DS-1546 AC1 a script\'s commands run with the variables set before it', lines('`eslint .` `node x.mjs`').includes('CICHECK'), true);
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  wf(...head, ...job('plan', ['- run: NODE_ENV=test pnpm test:db --bail']));
+  t('DS-1546 AC1 an Integration tests command needs services whatever CI adds to it', lines('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n'), 'none');
+  wf(...head, ...job('plan', ['- run: pnpm vitest run']));
   t('DS-1546 a row running it with a worker cap covers it', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --maxWorkers=2` |\n'), 'none');
   t('DS-1546 a row running it with options of its own does not', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --project web --coverage` |\n').includes('CICHECK'), true);
   writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'node tests/static_checks.mjs && pnpm run types', types: 'tsc -p .' } }));
