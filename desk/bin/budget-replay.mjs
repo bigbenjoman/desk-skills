@@ -519,7 +519,7 @@ export async function ticketText(key, repo, stateOf, run) {
   if (file) return file;
   if (!repo?.root) return null;
   const { otherRepoEnv } = await import('./desk-env.mjs');
-  const j = run('desk-jira', ['get', key], { cwd: repo.root, env: otherRepoEnv(), encoding: 'utf8' });
+  const j = run('desk-jira', ['get', key], { cwd: repo.root, env: { ...otherRepoEnv(), DESK_SLUG: repo.slug }, encoding: 'utf8' });
   return j?.status === 0 && String(j.stdout ?? '').trim() ? j.stdout : null;
 }
 

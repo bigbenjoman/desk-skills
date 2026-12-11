@@ -77,7 +77,8 @@ check "DS-1556 AC1 the other repo's raised count is its own site's" '[ "$direct"
 check "DS-1556 AC1 and its activity is listed" 'printf "%s\n" "$out" | grep -q "^- TWO-2 \[To Do"'
 check "DS-1556 AC1 the repo it runs from still reads its own site" 'printf "%s\n" "$out" | grep -A2 "in ONE (acme__one)" | grep -q "^Raised in the window: 0 "'
 check "DS-1556 AC1 no query for the other repo reached this repo's site" '! grep -q TWO "$T/one.log"'
-out=$(checkout env DESK_REPO_DIR="$ONE" DESK_SLUG=acme__one JIRA_SITE="http://$SITE1" JIRA_PROJECT=ONE)
+out=$(checkout env DESK_REPO_DIR="$ONE" DESK_SLUG=acme__one JIRA_SITE="http://$SITE1" JIRA_PROJECT=ELSE)
+check "DS-1556 AC1 an override that differs from config still reads this repo" 'printf "%s\n" "$out" | grep -A2 "in ONE (acme__one)" | grep -q "^Raised in the window: 0 "'
 check "DS-1556 AC1 this repo's overrides do not follow the query to the other" 'printf "%s\n" "$out" | grep -q "^Raised in the window: 2 " && ! grep -q TWO "$T/one.log"'
 
 # A checkout that is missing, or is another repo's, is a note and never a count.
@@ -101,6 +102,28 @@ console.log('replay', /ticket TWO-1/.test(await ticketText('TWO-1', { slug: 'acm
 " 2>&1)
 check "DS-1556 AC2 the digest's search reaches the other repo's site" 'printf "%s\n" "$out" | grep -qx "digest TWO-1 TWO-2"'
 check "DS-1556 AC2 the replay's ticket read does" 'printf "%s\n" "$out" | grep -qx "replay true"'
+
+# DS-1556 AC3: the same readers, and desk-findings', where two's checkout is really one's.
+config two "$SITE2" TWO "$ONE"
+out=$(cd "$TWO" && node --input-type=module -e "
+import { jiraTarget } from '$SRC/desk/bin/digest.mjs';
+import { jiraSearch } from '$SRC/desk/bin/jira-search.mjs';
+import { ticketText } from '$SRC/desk/bin/budget-replay.mjs';
+import { checkoutOf } from '$SRC/desk/bin/desk-q-model.mjs';
+import { jiraFor } from '$SRC/desk/bin/desk-findings.mjs';
+import * as E from '$SRC/desk/bin/desk-env.mjs';
+import { spawnSync } from 'node:child_process';
+const two = { slug: 'acme__two', name: 'two', root: '$ONE' };
+const show = (who, err) => console.log(who, String(err).trim().split('\n').pop());
+show('digest', jiraSearch(jiraTarget(two), 'key in (TWO-1)', 1).why);
+let replay; await ticketText('TWO-1', two, null, (...a) => (replay = spawnSync(...a))); show('replay', replay.stderr);
+const at = checkoutOf(two, 'read it'); show('desk-q', spawnSync('desk-jira', ['get', 'TWO-1'], { cwd: at.cwd, env: at.env, encoding: 'utf8' }).stderr);
+show('findings', jiraFor({ ...E, ghRepo: () => 'acme/one' }, 'acme/two', { dir: '$ONE' }).search('x').err);
+" 2>&1)
+for who in digest replay desk-q findings; do
+  check "DS-1556 AC3 $who refuses a checkout on another site, naming both" 'printf "%s\n" "$out" | grep -q "^$who .*for acme__two (site http://$SITE2.*acme__one (site http://$SITE1"'
+done
+config two "$SITE2" TWO "$TWO"
 
 # DS-1556 AC3: a call for one repo that resolves to another's site or project fails, asking nothing.
 n0=$(hits "$T/one.log")

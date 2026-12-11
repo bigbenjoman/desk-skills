@@ -1147,7 +1147,7 @@ has('jira: a repo with a different destination is named, not queried', jo, '- no
   has('issue-1538 AC1 a window across midnight puts the day on the time', since, 'status: To Do → In Progress, by Me Person (you) at Mon 09:45');
 }
 const calls = readFileSync(join(FAKE, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('desk-jira '));
-t('jira: every request went through desk-jira as acme__app', calls.every((l) => l.startsWith('desk-jira acme__app api ')), true);
+t('jira: every request went through desk-jira api in the current repo, pinned to no slug', calls.every((l) => l.startsWith('desk-jira - api ')), true);
 t('jira: the search is limited to the project', calls.some((l) => decodeURIComponent(l.replace(/\+/g, ' ')).includes('project = APP AND (')), true);
 
 // DS-1506 AC4 and AC6: a repo whose config holds only default rows (§3 read-own-work no, §4 Tracker

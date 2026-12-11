@@ -55,7 +55,7 @@ class Jira:
     """desk-jira as `repo`: in this repo as it runs, in another from its own main checkout."""
 
     def __init__(self, repo, current):
-        self.env = {k: v for k, v in os.environ.items() if k != "DESK_CONFIG"}
+        self.env = {k: v for k, v in os.environ.items() if k not in ("DESK_CONFIG", "DESK_SLUG")}
         self.cwd = None
         if repo is not current:
             self.cwd = repo.roots[0] if repo.roots else None
@@ -63,7 +63,7 @@ class Jira:
                 raise JiraError(f"Jira not read: its checkout (§2 Primary repo root) is {f'not at {self.cwd}' if self.cwd else 'unset'}")
             self.env = {k: v for k, v in self.env.items() if not desk_repos.REPO_PIN.match(k)}
             self.env["DESK_REPO_DIR"] = self.cwd
-        self.env["DESK_SLUG"] = repo.slug  # desk-jira refuses the call if it resolves to another site or project
+            self.env["DESK_SLUG"] = repo.slug  # desk-jira refuses the call if it resolves to another site or project
 
     def get(self, path, **params):
         rest = path.removeprefix("/rest/") + ("?" + urllib.parse.urlencode(params) if params else "")

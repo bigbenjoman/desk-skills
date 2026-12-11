@@ -6458,7 +6458,7 @@ export function checkoutOf(r, doing) {
   const root = repoDirs(r.slug).root;
   if (!root || /^TODO$/i.test(root)) throw new Usage(`${r.name}'s config has no §2 Primary repo root, so desk-q cannot find the repo to ${doing} in. Nothing changed.`);
   if (!existsSync(root)) throw new Usage(`${r.name}'s §2 Primary repo root, ${root}, does not exist here. Nothing changed.`);
-  return { cwd: root, env: { ...otherRepoEnv(), DESK_REPO_DIR: root, DESK_REPO_ROOT: root } };
+  return { cwd: root, env: { ...otherRepoEnv(), DESK_SLUG: r.slug, DESK_REPO_DIR: root, DESK_REPO_ROOT: root } };
 }
 
 // supervisor.mjs, run in the named repo's own checkout, so its slug, state and queue are that repo's.
