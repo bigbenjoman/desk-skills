@@ -103,7 +103,8 @@ function loadRuns(out) {
     task: t.task,
     runs: t.runs.map((r) => {
       const result = r.dir && existsSync(join(r.dir, 'result.json')) ? readJson(join(r.dir, 'result.json'), 'a run result') : {};
-      const failed = (result.status ?? r.status) === 'failed';
+      // A void run (bench.mjs voidStored) ran without its arm's brief: like a failed one, it gets no sheet.
+      const failed = ['failed', 'void'].includes(result.status ?? r.status);
       const patch = !failed && r.dir && existsSync(join(r.dir, kind.file)) ? readFileSync(join(r.dir, kind.file), 'utf8') : '';
       return { arm: r.arm, model: result.model ?? null, effort: result.effort ?? null, diff: patch.trim() ? patch : null };
     }),
