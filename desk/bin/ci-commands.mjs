@@ -1,7 +1,7 @@
 // The commands a repo's required checks run that a worker could run too, and that no §4 row gives it:
 // `desk-env drift` prints each as a CICHECK line proposing it for §4 Lint. Imported, never run.
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { isNone, parseCommandItem } from './config-schema.mjs';
 import { commandItemProblem, driftValues } from './desk-env.mjs';
 import { branchEvents, checkIsJob, fullReasons, textOf, tokens } from './desk-ci.mjs';
@@ -12,36 +12,78 @@ const COVERING_ROWS = ['lint-cmd', 'typecheck-cmd', 'test-cmd', 'pre-push-checks
 const SERVICE_ROWS = ['integration-cmd', 'e2e-cmd', 'db-migrate-cmd', 'seed-cmd'];
 
 const SECRET = /\bsecrets\b|\bgithub\.token\b|\bGITHUB_TOKEN\b/;
-// A condition that keeps a step or job from running, or from mattering, on a pull request.
-const NOT_ON_PR = /(?<!!\s*)\b(?:failure|cancelled)\(\)|\bevent_name\s*==\s*'(?!pull_request)|\bgithub\.ref\s*==/;
-const offPr = (k) => { const s = textOf(k); return NOT_ON_PR.test(s) && !/pull_request/.test(s); };
 const START_SERVICE = /\bdocker(?:-compose|\s+(?:compose|run|start))\b/;
+
+// A condition's term that keeps a step or job from running, or from mattering, on a pull request.
+const OFF_PR = /^(?:false$|failure\(\)|cancelled\(\)|startsWith\(\s*github\.ref)|\bevent_name\s*(?:==\s*'(?!pull_request)|!=\s*'pull_request')|\bgithub\.ref(?:_name)?\s*==/;
+// An expression's terms at an operator, outside its parentheses.
+function terms(expr, op) {
+  const out = [''];
+  for (let i = 0, depth = 0; i < expr.length; i++) {
+    if (expr[i] === '(') depth++;
+    if (expr[i] === ')') depth--;
+    if (!depth && expr.startsWith(op, i)) { out.push(''); i += op.length - 1; } else out[out.length - 1] += expr[i];
+  }
+  return out.map((t) => t.trim());
+}
+function neverOnPr(expr) {
+  const any = terms(expr, '||');
+  if (any.length > 1) return any.every(neverOnPr);
+  const both = terms(expr, '&&');
+  if (both.length > 1) return both.some(neverOnPr);
+  const group = /^\(([\s\S]*)\)$/.exec(expr);
+  return group ? neverOnPr(group[1].trim()) : !expr.startsWith('!') && OFF_PR.test(expr);
+}
+const offPr = (k) => !!k && neverOnPr(unquote(textOf(k).replace(/^[|>][-+0-9]*\s/, '').trim()).replace(/^\$\{\{([\s\S]*)\}\}$/, '$1').trim());
+// Whether a workflow starts on a pull request, or on a push to any branch.
+function runsOnPr(on) {
+  const t = branchEvents(on);
+  return !t || t.events.some((e) => e.event !== 'push' || !e.branches || e.unread || e.branches.some((b) => b.startsWith('*')));
+}
 
 // What sets a job up or acts outside the checkout, rather than checks the repo's code.
 const NOT_A_CHECK = new Set(['apt', 'apt-get', 'brew', 'sudo', 'curl', 'wget', 'docker', 'docker-compose', 'git', 'gh', 'aws', 'gcloud',
   'az', 'kubectl', 'terraform', 'vercel', 'psql', 'pip', 'pip3', 'pipx', 'corepack', 'nvm', 'rustup', 'gem', 'env', 'echo', 'printf',
-  'mkdir', 'cp', 'mv', 'rm', 'cat', 'ls', 'cd', 'pwd', 'export', 'source', '.', 'set', 'exit', 'true', 'sleep', 'chmod', 'tar', 'unzip',
-  'if', 'then', 'else', 'elif', 'fi', 'for', 'while', 'do', 'done', 'case', 'esac', '[', '[[', '{', '}']);
-const SETUP_WORD = new Set(['install', 'i', 'ci', 'add', 'sync', 'download', 'login', 'fetch', 'cache', 'config', 'publish', 'deploy', '--version', 'version']);
+  'mkdir', 'cp', 'mv', 'rm', 'cat', 'ls', 'pwd', 'export', 'source', '.', 'set', 'exit', 'true', 'sleep', 'chmod', 'tar', 'unzip', 'test', 'command', 'which', '[', '[[']);
+const SETUP_WORD = new Set(['install', 'i', 'add', 'sync', 'download', 'login', 'fetch', 'cache', 'config', 'publish', 'deploy', '--version', 'version']);
 
-// The plain commands a step's `run` is made of, or [] where any part of it is more shell than that.
-function runCommands(run) {
-  const block = run.block.filter((l) => !l.blank && !l.text.startsWith('#')).map((l) => l.text);
-  const text = /^>/.test(run.value) ? block.join(' ') : /^\|/.test(run.value) ? block.join('\n') : [unquote(run.value), ...block].join(' ');
-  const cmds = text.replace(/\\\n\s*/g, ' ').split(/\n|&&/).map((c) => c.trim().split(/\s+/).join(' ')).filter(Boolean);
-  return cmds.some((c) => /[$`;|<>\\&]/.test(c)) ? [] : cmds;
+// Shell that decides whether or how the lines around it run.
+const FLOW = /\|\||;|<<|`|(?:^|[^&>])&(?![&>])|^\(|^(?:if|for|while|until|case|function)\b|\{$/;
+// The plain commands in a shell text run in `dir`, each with the directory it runs in: [] where the
+// text holds FLOW, and none after a `cd` that cannot be followed. `loose` reads past both.
+function plainCommands(text, dir, loose = false) {
+  const lines = text.replace(/\\\n\s*/g, ' ').split('\n').map((l) => l.trim().replace(/(?:^|\s)#.*$/, '')).filter(Boolean);
+  if (!loose && lines.some((l) => FLOW.test(l))) return [];
+  const out = [];
+  let at = dir;
+  for (const part of lines.flatMap((l) => l.split('&&'))) {
+    const cmd = part.trim().split(/\s+/).join(' ');
+    if (/^(?:cd|pushd|popd)\b/.test(cmd)) {
+      const to = /^cd ([\w.@][\w.@/-]*)$/.exec(cmd)?.[1];
+      const next = to ? posix.join(at, to).replace(/\/$/, '') : '..';
+      if (!next.startsWith('..')) at = next;
+      else if (!loose) break;
+    } else if (cmd && !/[$`|<>\\()]/.test(cmd)) out.push({ dir: at, cmd });
+  }
+  return out;
 }
-function isRepoCommand(cmd) {
+function runText(run) {
+  const block = run.block.filter((l) => !l.blank && !l.text.startsWith('#')).map((l) => l.text);
+  return /^>/.test(run.value) ? block.join(' ') : /^\|/.test(run.value) ? block.join('\n') : [unquote(run.value), ...block].join(' ');
+}
+function isRepoCommand({ cmd }) {
   const ws = cmd.split(' ');
-  if (NOT_A_CHECK.has(ws[0]) || /^\w+=/.test(cmd)) return false;
+  if (NOT_A_CHECK.has(ws[0]) || /^\w+=/.test(cmd) || /^yarn(?: -\S+)*$|^(?:npm|pnpm|bun) ci\b/.test(cmd)) return false;
   // CI's checkout of a pull request is a merge commit; a branch's HEAD^ is only its last commit.
   if (/\bHEAD[\^~]/.test(cmd)) return false;
   const run = ws.indexOf('run');
-  if (run > 0 && run < 4) return !/deploy|publish|release|migrat/.test(ws[run + 1] ?? '');
+  if (run > 0 && run < 4) return !/(?:^|:)(?:deploy|publish|release|migrate)/.test(ws[run + 1] ?? '');
   return !ws.slice(1, 4).some((w) => SETUP_WORD.has(w));
 }
 
 const runDir = (k) => { const run = k && mapping(k.block).run; return run ? mapping(run.block)['working-directory'] : undefined; };
+// The job of a called workflow a check names, as `<caller> / <job>`, or null where it names none.
+const calledPart = (check) => (check?.includes(' / ') ? check.replace(/^.+? \/ /, '') : null);
 
 // Each such command the checks named run in the checkout at `root`: -> [{ check, job, step, dir, cmd }].
 // A check's job counts with every job it needs, and those of a workflow in the repo it calls.
@@ -49,15 +91,15 @@ export function requiredCommands(checks, root) {
   const files = new Map(localWorkflows(root).flatMap(({ file, text }) => { try { return [[file, parseWorkflow(text)]]; } catch { return []; } }));
   const out = [];
   const seen = new Set();
-  const visit = (check, wf, job) => {
-    const at = `${[...files.values()].indexOf(wf)}\t${job.id}`;
+  const visit = (check, wf, job, sub = null) => {
+    const uses = unquote(job.keys.uses?.value ?? '');
+    const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
+    const at = `${[...files.values()].indexOf(wf)}\t${job.id}\t${called ? sub : ''}`;
     if (seen.has(at) || job.keys['continue-on-error']?.value === 'true' || offPr(job.keys.if)) return;
     seen.add(at);
     const needs = job.keys.needs ? tokens(textOf(job.keys.needs)) : [];
     for (const need of wf.jobs.filter((j) => needs.includes(j.id))) visit(check, wf, need);
-    const uses = unquote(job.keys.uses?.value ?? '');
-    const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
-    for (const j of called?.jobs ?? []) visit(check, called, j);
+    for (const j of called?.jobs ?? []) if (sub == null || checkIsJob(sub, checkNameOf(j))) visit(check, called, j, calledPart(sub));
     if (job.keys.services || [job.keys.env, wf.env].some((k) => SECRET.test(textOf(k)))) return;
     for (const step of jobSteps(job)) {
       const lines = Object.values(step).flatMap((k) => [k.line, ...k.block]);
@@ -69,37 +111,39 @@ export function requiredCommands(checks, root) {
       const wd = step['working-directory'] ?? runDir(job.keys.defaults) ?? runDir(mapping(wf.lines).defaults);
       const dir = unquote(wd?.value ?? '').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '') || '.';
       if (/[$\s]|\.\./.test(dir)) continue;
-      for (const cmd of runCommands(step.run).filter(isRepoCommand)) {
-        out.push({ check, job: checkNameOf(job), step: step.name?.value ? unquote(step.name.value) : null, dir, cmd });
+      for (const c of plainCommands(runText(step.run), dir).filter(isRepoCommand)) {
+        out.push({ check, job: checkNameOf(job), step: step.name?.value ? unquote(step.name.value) : null, ...c });
       }
     }
   };
   for (const check of checks) {
     for (const wf of files.values()) {
-      const on = branchEvents(wf.on);
-      if (on && !on.called && !on.events.length) continue;
-      for (const job of wf.jobs) if (checkIsJob(check, checkNameOf(job))) visit(check, wf, job);
+      if (!runsOnPr(wf.on)) continue;
+      for (const job of wf.jobs) if (checkIsJob(check, checkNameOf(job))) visit(check, wf, job, calledPart(check));
     }
   }
   return out;
 }
 
 const RUNNER = /^(?:npx|pnpx|bunx|(?:pnpm|yarn) exec|npm exec --|bun x) |^\.\/node_modules\/\.bin\//;
-// What a command is compared by, and, for a package.json script, the commands that script runs.
+// What a command is compared by, its worker cap left out, and the commands a package.json script it
+// runs (`parts`) or a shell script it runs (`shell`) holds.
 function reading({ dir, cmd }, root, prefix) {
-  let c = cmd.split(/\s+/).join(' ');
+  let c = cmd.split(/\s+/).join(' ').replace(/ --(?:maxWorkers|concurrency)[= ]\S+/g, '').replace(/ --$/, '');
   if (prefix && c.startsWith(`${prefix} `)) c = c.slice(prefix.length + 1);
+  const read = (f) => { try { return readFileSync(join(root, dir, f), 'utf8'); } catch { return ''; } };
   const m = /^(npm|pnpm|yarn|bun) (run )?(\S+)(.*)$/.exec(c);
   let scripts = {};
-  if (m) { try { scripts = JSON.parse(readFileSync(join(root, dir, 'package.json'), 'utf8')).scripts ?? {}; } catch { /* no package.json */ } }
+  if (m) { try { scripts = JSON.parse(read('package.json')).scripts ?? {}; } catch { /* no package.json */ } }
   const body = m && (m[2] || m[1] !== 'npm' || /^(?:test|start)$/.test(m[3])) && Object.hasOwn(scripts, m[3]) ? String(scripts[m[3]]) : null;
   const key = body == null ? c.replace(RUNNER, '').replace(/^(?:pnpm|yarn) (?!run )/, '') : `script ${m[3]}${m[4]}`;
   const parts = body == null || m[4].trim() || /[;|<>`]|\$\(/.test(body) ? [] : body.split('&&').map((p) => ({ dir, cmd: p.trim() }));
-  return { key: `${dir}\t${key}`, parts };
+  const sh = /^(?:(?:ba)?sh )?([\w./-]+\.sh)$/.exec(c)?.[1];
+  return { key: `${dir}\t${key}`, parts, shell: sh ? plainCommands(read(sh), dir, true) : [] };
 }
 // Every key the items run: their own, and those of the scripts they start.
 function keysOf(items, root, prefix, depth = 0) {
-  return items.flatMap((i) => { const r = reading(i, root, prefix); return [r.key, ...(depth < 3 ? keysOf(r.parts, root, prefix, depth + 1) : [])]; });
+  return items.flatMap((i) => { const r = reading(i, root, prefix); return [r.key, ...(depth < 3 ? keysOf([...r.parts, ...r.shell], root, prefix, depth + 1) : [])]; });
 }
 // Whether keys run a command: as it stands, or with options the check adds to it.
 function runs(keys, c, root, prefix, depth = 0) {

@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { requiredCommands } from '../desk/bin/ci-commands.mjs';
+import { ciCheckLine, requiredCommands, uncoveredCommands } from '../desk/bin/ci-commands.mjs';
 import { ROWS, coverage, TYPES, parseRow, checkRow, ownCellPerm, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -673,28 +673,45 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
   t('DS-1546 AC3 a required check\'s command with Lint none is proposed for Lint, naming its step', d.out, line('node tests/static_checks.mjs', 'Static checks'));
   t('DS-1546 AC3 and exits 1', d.code, 1);
   t('DS-1546 AC3 with Lint that command it is not', drift(rows('`node tests/static_checks.mjs`')).out, 'no drift');
+  // The lines drift prints, read in this process.
+  const lines = (...args) => { const c = join(T, 'cicheck.md'); writeFileSync(c, rows(...args)); return uncoveredCommands(parseConfigFile(c), repoDir).map(ciCheckLine).join('\n') || 'none'; };
   for (const row of ['Typecheck', 'Unit tests', 'Pre-push checks']) {
-    t(`DS-1546 AC1 ${row} running it covers it`, drift(rows('`none`', 'plan', `| ${row} | \`node tests/static_checks.mjs\` |\n`)).out, 'no drift');
+    t(`DS-1546 AC1 ${row} running it covers it`, lines('`none`', 'plan', `| ${row} | \`node tests/static_checks.mjs\` |\n`), 'none');
   }
-  t('DS-1546 AC1 a row that is not one workers run before a push does not', drift(rows('`none`', 'plan', '| Build | `node tests/static_checks.mjs` |\n')).out, line('node tests/static_checks.mjs', 'Static checks'));
-  t('DS-1546 AC1 a check that is not required is not read', drift(rows('`none`', 'other')).out, 'no drift');
-  t('DS-1546 AC1 the same command in another directory is not covered', drift(rows('`apps/api: node tests/static_checks.mjs`')).out, line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC1 a row that is not one workers run before a push does not', lines('`none`', 'plan', '| Build | `node tests/static_checks.mjs` |\n'), line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC1 a check that is not required is not read', lines('`none`', 'other'), 'none');
+  t('DS-1546 AC1 the same command in another directory is not covered', lines('`apps/api: node tests/static_checks.mjs`'), line('node tests/static_checks.mjs', 'Static checks'));
   wf(...head, ...job('plan', STATIC), ...job('tests', ['- run: echo ok'], 'needs: [plan]'));
-  t('DS-1546 AC1 a job the required one needs counts as its', drift(rows('`none`', 'tests')).out, line('node tests/static_checks.mjs', 'Static checks', 'plan', 'tests'));
-  wf(...head, ...job('plan', ['- run: pnpm install', '- name: Two', '  run: |', '    # both', '    pnpm lint', '    pnpm format:check', '- name: Api', '  working-directory: ./apps/api', '  run: uv run ruff check .', '- name: Npx', '  run: npx eslint .']));
-  t('DS-1546 each plain command is named, in its directory, and one workers are refused says so', drift(rows('`none`')).out, [
+  t('DS-1546 AC1 a job the required one needs counts as its', lines('`none`', 'tests'), line('node tests/static_checks.mjs', 'Static checks', 'plan', 'tests'));
+  wf(...head, ...job('plan', ['- run: pnpm install', '- name: Two', '  run: |', '    # both', '    pnpm lint', '    echo done >> $GITHUB_STEP_SUMMARY', '    pnpm format:check', '- name: Api', '  working-directory: ./apps/api', '  run: uv run ruff check .', '- name: Npx', '  run: npx eslint .']));
+  t('DS-1546 each plain command is named, in its directory, and one workers are refused says so', lines('`none`'), [
     line('pnpm lint', 'Two'), line('pnpm format:check', 'Two'), line('apps/api: uv run ruff check .', 'Api'),
     line('npx eslint .', 'Npx', 'plan', 'plan', ', as a script run as `bash <path>.sh`, since it starts with npx, which is never allow-listed'),
   ].join('\n'));
-  t('DS-1546 a row running it through another runner, or before CI\'s own options, covers it', drift(rows('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`')).out, 'no drift');
+  t('DS-1546 a row running it through another runner, or before CI\'s own options, covers it', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`'), 'none');
+  writeFileSync(join(repoDir, 'lint.sh'), 'set -euo pipefail\ncd "$(dirname "$0")"\nnpx eslint .\n');
+  t('DS-1546 a row\'s shell script covers what it runs', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `bash lint.sh`'), 'none');
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  wf(...head, ...job('plan', ['- name: Web', '  run: cd apps/web && pnpm lint', '- name: Back', '  run: |', '    cd apps', '    cd ..', '    pnpm types', '- name: Away', '  run: cd "$RUNNER_TEMP" && pnpm away', '- name: Choice', '  run: |', '    if [ -f x ]; then', '    pnpm choice', '    fi']));
+  t('DS-1546 a cd is followed, and a step whose commands may not run is not read', lines('`none`'), [line('apps/web: pnpm lint', 'Web'), line('pnpm types', 'Back')].join('\n'));
+  wf(...head, ...job('plan', ['- name: Make', '  run: make ci', '- name: Migrations', '  run: pnpm run check:migrations']));
+  t('DS-1546 a target or script named like a setup word is still named', lines('`none`'), [line('make ci', 'Make'), line('pnpm run check:migrations', 'Migrations')].join('\n'));
   wf(...head, ...job('plan', ['- run: pnpm vitest run --coverage']));
-  t('DS-1546 a row running it without CI\'s own options covers it', drift(rows('`none`', 'plan', '| Unit tests | `pnpm vitest run` |\n')).out, 'no drift');
-  t('DS-1546 a row running it with options of its own does not', drift(rows('`none`', 'plan', '| Unit tests | `pnpm vitest run --project web --coverage` |\n')).out.includes('CICHECK'), true);
+  t('DS-1546 a row running it without CI\'s own options covers it', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run` |\n'), 'none');
+  t('DS-1546 a row running it with a worker cap covers it', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --maxWorkers=2` |\n'), 'none');
+  t('DS-1546 a row running it with options of its own does not', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --project web --coverage` |\n').includes('CICHECK'), true);
   writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'node tests/static_checks.mjs && pnpm run types', types: 'tsc -p .' } }));
   wf(...head, ...job('plan', [...STATIC, '- run: npm run types']));
-  t('DS-1546 a row\'s package.json script covers what it runs', drift(rows('`npm run check`')).out, 'no drift');
+  t('DS-1546 a row\'s package.json script covers what it runs', lines('`npm run check`'), 'none');
   rmSync(join(repoDir, 'package.json'), { force: true });
-  const quiet = (what, ...lines) => { wf(...head, ...lines); t(`DS-1546 AC1 ${what} is not proposed`, drift(rows('`none`')).out, 'no drift'); };
+  for (const cond of ['success() || failure()', '${{ !cancelled() }}', "(github.event_name == 'push' || github.event_name == 'pull_request') && always()"]) {
+    wf(...head, ...job('plan', [...STATIC, `  if: ${cond}`]));
+    t(`DS-1546 AC1 a step run on a pull request is read: ${cond}`, lines('`none`'), line('node tests/static_checks.mjs', 'Static checks'));
+  }
+  const quiet = (what, ...body) => { wf(...head, ...body); t(`DS-1546 AC1 ${what} is not proposed`, lines('`none`'), 'none'); };
+  for (const cond of ["github.event_name != 'pull_request'", "github.ref_name == 'main'", "startsWith(github.ref, 'refs/tags/')", 'false', "${{ (success() || always()) && github.event_name == 'push' }}"]) {
+    quiet(`a step with ${cond}`, ...job('plan', [...STATIC, `  if: ${cond}`]));
+  }
   quiet('a step handed a secret', ...job('plan', [...STATIC, '  env:', '    TOKEN: ${{ secrets.NPM_TOKEN }}']));
   quiet('a step in a job handed one', ...job('plan', STATIC, 'env:', '  TOKEN: ${{ secrets.NPM_TOKEN }}'));
   quiet('a step handed a value of the run\'s', ...job('plan', [...STATIC, '  env:', '    EVENT: ${{ github.event_name }}']));
@@ -702,17 +719,20 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
   quiet('a step after one that starts services', ...job('plan', ['- run: docker compose up -d', ...STATIC]));
   quiet('a step that needs a database or a browser', ...job('plan', ['- run: pnpm prisma migrate deploy', '- run: pnpm playwright test']));
   quiet('a command reading a variable, an expression or a merge commit\'s parent', ...job('plan', ['- run: node a.mjs "$RUNNER_TEMP"', '- run: node b.mjs ${{ matrix.x }}', '- run: node c.mjs --base HEAD^1']));
-  quiet('setting the job up', ...job('plan', ['- run: npm ci', '- run: python -m pip install ruff', '- run: node --version', '- run: git fetch origin']));
+  quiet('setting the job up', ...job('plan', ['- run: npm ci', '- run: yarn --frozen-lockfile', '- run: python -m pip install ruff', '- run: node --version', '- run: git fetch origin']));
   quiet('a step that cannot fail the check', ...job('plan', [...STATIC, '  continue-on-error: true', '- if: failure()', '  run: node why.mjs']));
   quiet('a step no pull request runs', ...job('plan', ["- if: github.event_name == 'push'", '  run: node record.mjs']));
   wf('name: nightly', 'on:', '  schedule:', "    - cron: '0 0 * * *'", 'jobs:', ...job('plan', STATIC));
-  t('DS-1546 AC1 a workflow no pull request or push runs is not read', drift(rows('`none`')).out, 'no drift');
+  t('DS-1546 AC1 a workflow no pull request or push runs is not read', lines('`none`'), 'none');
+  wf('name: deploy', 'on:', '  push:', '    branches: [main]', 'jobs:', ...job('plan', STATIC));
+  t('DS-1546 AC1 a workflow only a push to main runs is not read', lines('`none`'), 'none');
   wf(...head, ...job('plan', ['- run: pnpm test:db']));
-  t('DS-1546 AC1 an Integration tests command needs services', drift(rows('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n')).out, 'no drift');
+  t('DS-1546 AC1 an Integration tests command needs services', lines('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n'), 'none');
   wf(...head, '  call:', '    uses: ./.github/workflows/lint.yml', ...job('plan', ['- run: echo ok'], 'needs: call'));
-  writeFileSync(join(repoDir, '.github/workflows/lint.yml'), `${['on: workflow_call', 'defaults:', '  run:', '    working-directory: apps/web', 'jobs:', ...job('eslint', ['- name: Lint', '  run: pnpm lint'])].join('\n')}\n`);
-  t('DS-1546 AC1 a workflow a needed job calls is read, in its default directory', drift(rows('`none`')).out, line('apps/web: pnpm lint', 'Lint', 'eslint'));
-  t('DS-1546 AC1 a required check named after a called job is read', drift(rows('`none`', 'call / eslint')).out, line('apps/web: pnpm lint', 'Lint', 'eslint', 'call / eslint'));
+  writeFileSync(join(repoDir, '.github/workflows/lint.yml'), `${['on: workflow_call', 'defaults:', '  run:', '    working-directory: apps/web', 'jobs:', ...job('eslint', ['- name: Lint', '  run: pnpm lint']), ...job('slow', ['- name: Slow', '  run: pnpm slow'])].join('\n')}\n`);
+  const called = (check) => [line('apps/web: pnpm lint', 'Lint', 'eslint', check), line('apps/web: pnpm slow', 'Slow', 'slow', check)];
+  t('DS-1546 AC1 a workflow a needed job calls is read, in its default directory', lines('`none`'), called('plan').join('\n'));
+  t('DS-1546 AC1 a required check named after a called job reads that job alone', lines('`none`', 'call / eslint'), called('call / eslint')[0]);
   rmSync(join(repoDir, '.github'), { recursive: true, force: true });
   t('DS-1546 desk\'s own required check has its static checks read from the job it needs',
     requiredCommands(['tests'], join(dirname(fileURLToPath(import.meta.url)), '..')).map((c) => c.cmd).join(' | '), 'node tests/static_checks.mjs');
