@@ -89,7 +89,7 @@ import * as E from './desk-env.mjs';
 import { isEpic, blockersFact, openLanded } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
-import { askCovered, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, EDIT_GRACE_MS, jiraTime, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
+import { askCovered, closeMerged, coveredRefusal as coveredOn, coveredFinding, coveredKey, droppedWhy, dropCovered, EDIT_GRACE_MS, jiraTime, READMIT_WINDOW_MS, readmitDone, readmitPath } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -285,7 +285,7 @@ const ghPrList = (repo, args) => {
 // one out, so it is unread. Merged and closed ones are the newest PR_WINDOW created, without bodies: gh
 // lists newest-created first, so one older than that is not seen.
 const PR_WINDOW = 1000;
-const PR_FIELDS = 'number,title,headRefName,state,author,baseRefName,headRefOid,mergeCommit,mergedAt';
+const PR_FIELDS = 'number,title,headRefName,state,author,baseRefName,headRefOid,mergeCommit,mergedAt,createdAt';
 const prLists = new Map();
 const statePrs = (repo, state) => {
   const k = `${repo}\t${state}`;
@@ -334,21 +334,21 @@ export const bodyDelivers = (body, names) => {
   const text = plain(String(body ?? ''));
   return [...text.matchAll(TASK_SUBJECT), ...text.matchAll(REF_RUN)].some((m) => names.test(m[1]));
 };
-// The PRs naming ticket `key` that an account other than desk's opened (`logins`, the §1 GitHub handle
-// and its review account, comma-joined), open or merged: one naming it in its title or head branch, or
-// an open one listing it in its body as one it delivers (an epic roll-up: bodyDelivers). [{ number,
-// author, state }], or null when GitHub cannot be read. With desk's account unset no PR can be told
-// apart from its own: none is read. A PR that only mentions it in its body, citing it, is not taken as
-// its work.
+// The PRs in `states` that are ticket `key`'s: one naming it in its title or head branch, or an open one
+// listing it in its body as one it delivers (an epic roll-up: bodyDelivers). Null when GitHub cannot be
+// read. A PR that only mentions it in its body, citing it, is not taken as its work.
+const ticketPrs = (key, states) => {
+  const names = new RegExp(keyPattern(key));
+  return prsIn(E.ghRepo(), states)?.filter((p) => names.test(`${p.title ?? ''} ${p.headRefName ?? ''}`) || (p.state === 'OPEN' && bodyDelivers(p.body, names))) ?? null;
+};
+// The open and merged PRs of ticket `key` (ticketPrs) that an account other than desk's opened (`logins`,
+// the §1 GitHub handle and its review account, comma-joined): [{ number, author, state }], or null when
+// GitHub cannot be read. With desk's account unset no PR can be told apart from its own: none is read.
 function othersPrs(key) {
   const logins = E.verdictLogins();
   if (!String(logins ?? '').trim()) return [];
-  const names = new RegExp(keyPattern(key));
-  const prs = prsIn(E.ghRepo(), ['open', 'merged']);
-  if (!prs) return null;
-  return prs.filter((p) => p.author?.login && !loginIn(p.author.login, logins))
-    .filter((p) => names.test(`${p.title ?? ''} ${p.headRefName ?? ''}`) || (p.state === 'OPEN' && bodyDelivers(p.body, names)))
-    .map((p) => ({ number: p.number, author: p.author.login, state: p.state }));
+  return ticketPrs(key, ['open', 'merged'])?.filter((p) => p.author?.login && !loginIn(p.author.login, logins))
+    .map((p) => ({ number: p.number, author: p.author.login, state: p.state })) ?? null;
 }
 // How admit says ticket `key` is another person's, from othersPrs: { refuse } while one is open, { done }
 // once only merged ones are left, or null when there is none.
@@ -1761,7 +1761,9 @@ function wakeSupervisor() {
 // answers, then edits its criteria), when the triage judges the narrowed ticket afresh. Measuring from
 // the answer leaves out desk's own writes in the call that asked (its size or design filled, its
 // assignee set), which all come before it. `drop` is acted on in Jira (covered.mjs dropCovered), and
-// intake and candidates.mjs leave the ticket out until it is edited (covered.mjs droppedWhy). Each answer
+// intake and candidates.mjs leave the ticket out until it is edited (covered.mjs droppedWhy), unless the
+// ticket has moved past the answer (dropOvertaken): then the drop writes nothing to Jira, and a merged
+// PR of one in no queue closes it as any merge does (covered.mjs closeMerged). Each answer
 // is acted on once, recorded in the repo's <state>/covered-readmit.json by its ask id; an admit a usage
 // limit or a busy intake stopped, or a drop whose Jira call failed, is tried again at a later tick. Answers older than READMIT_WINDOW_MS are
 // left to the person.
@@ -1786,27 +1788,68 @@ const recordAnswer = (state, id, entry, lines) => {
   f.done = { ...(f.done ?? {}), [id]: entry };
   try { writeFileSync(readmitPath(state), `${JSON.stringify(f, null, 2)}\n`); } catch (e) { lines.push(`intake: ${entry.key}'s ${entry.chose} answer could not be recorded (${e.message})`); }
 };
+// The queues of this repo's batches.
+const repoQueues = () => [...new Set([E.queueFile(), ...listBatches().map((b) => b.queue)])].filter((f) => existsSync(f)).map((f) => readQueueAt(f));
+const everyPr = (key) => { try { return ticketPrs(key, ['open', 'merged', 'closed']); } catch { return null; } };
+// Why pending drop `a` (coveredDrops) is not acted on in Jira, or null. `updated` is the ticket's Jira
+// `updated` time. {superseded}: since the answer it was edited, answered again, admitted or got a PR, so
+// the drop no longer holds; {held}: it has a PR older than the answer, so the drop does not close it but
+// it stays left out of triage; {unread}: that could not be told, so a later tick looks again. With either
+// of the first two, `merged` is the merged PR that closes it: none is open, and no queue's pass would.
+function dropOvertaken(state, a, { updated, queuesOf, prsOf }) {
+  const since = Date.parse(a.answered_at);
+  const after = (at) => Date.parse(at) > since;
+  // A retry counts edits from its last try, whose own Jira writes moved `updated`.
+  if (jiraTime(updated) > Date.parse(a.tried_at ?? a.answered_at) + EDIT_GRACE_MS) return { superseded: a.tries ? 'was edited since desk last tried Jira' : 'was edited since the answer' };
+  const again = answeredAsks(E.repoStateOf(state)).find((x) => coveredKey(x) === a.key && after(x.answered_at));
+  if (again) return { superseded: `was answered ${again.chose} since` };
+  const entry = readIntake(state).tickets[a.key];
+  if (['admitted', 'held'].includes(entry?.outcome) && after(entry.at)) return { superseded: 'was admitted again since the answer' };
+  let queues;
+  try { queues = queuesOf(); } catch (e) { return { unread: `a batch's queue could not be read (${e.message})` }; }
+  if (queues.some((q) => after(q.tickets?.[a.key]?.added_at))) return { superseded: 'was admitted again since the answer' };
+  const prs = prsOf(a.key);
+  if (!prs) return { unread: 'whether it has a PR could not be read from GitHub' };
+  const said = (p) => `PR #${p.number} (${String(p.state).toLowerCase()})`;
+  const open = prs.find((p) => p.state === 'OPEN');
+  const landed = prs.find((p) => p.state === 'MERGED');
+  const merged = !open && landed && !queues.some((q) => q.tickets?.[a.key]) ? { merged: landed } : {};
+  const later = prs.find((p) => after(p.createdAt));
+  if (later) return { superseded: `got ${said(later)} since the answer`, ...merged };
+  const live = open ?? landed;
+  return live ? { held: `has ${said(live)}`, ...merged } : null;
+}
 // Acts on each answered ticket: `updatedOf(key)` is its Jira `updated` time (null unread), `admit(key)`
-// admitByHand's result, `drop(key, finding)` covered.mjs dropCovered's, and `clock()` the time a drop
-// is recorded at, after its Jira writes. -> {lines}
+// admitByHand's result, `drop(key, finding)` and `close(key, pr)` covered.mjs dropCovered's and
+// closeMerged's, `queuesOf()` and `prsOf(key)` what dropOvertaken reads, and `clock()` the time a drop is
+// recorded at, after its Jira writes. -> {lines}
 export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null,
-  admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding), clock = () => Date.now() } = {}) {
+  admit = (k) => admitByHand([k], { state, by: 'answer' }), drop = (k, finding) => dropCovered(k, finding),
+  close = (k, pr) => closeMerged(k, pr, { ask: (text) => addAsk(E.repoStateOf(state), text) }), queuesOf = repoQueues, prsOf = everyPr, clock = () => Date.now() } = {}) {
   const lines = [];
   for (const a of coveredDrops(state, now)) {
     const said = (text) => lines.push(`intake: ${a.key} answered drop on its already-covered question: ${text}`);
     const entry = { key: a.key, chose: 'drop', finding: a.finding };
-    // A retry stops once the person edited the ticket since the last try: the drop no longer holds.
-    if (a.tries && jiraTime(updatedOf(a.key)) > Date.parse(a.tried_at) + EDIT_GRACE_MS) {
-      said(`${a.key} was edited since desk last tried Jira, so the drop is not retried`);
-      recordAnswer(state, a.id, { ...entry, at: a.tried_at, jira: null, tries: a.tries, edited: true }, lines);
+    const untouched = a.tried_at ?? a.answered_at;
+    const updated = updatedOf(a.key);
+    const { unread, merged, ...o } = dropOvertaken(state, a, { updated, queuesOf, prsOf }) ?? {};
+    if (unread) { said(`${a.key} not changed in Jira: ${unread}; the next tick tries again`); continue; }
+    const moved = o.superseded ?? o.held;
+    const left = moved ? `${a.key} ${moved}, so the drop is ${a.tries ? 'not retried' : 'not acted on'}` : '';
+    if (moved && !merged) {
+      said(left);
+      recordAnswer(state, a.id, { ...entry, at: untouched, jira: null, tries: a.tries ?? 0, ...o }, lines);
       continue;
     }
-    const d = drop(a.key, a.finding);
+    const d = updated == null ? { did: null, retry: true, line: `${a.key} not changed in Jira: whether it was edited since the answer could not be read; desk's state keeps the drop` }
+      : merged ? close(a.key, merged) : drop(a.key, a.finding);
     const tries = (a.tries ?? 0) + 1;
     const retry = !!d.retry && tries < DROP_TRIES;
-    said(d.retry && !retry ? `${d.line}; not retried after ${tries} tries` : d.line);
-    // Recorded even when a Jira call failed, timed after the try, so a write it did make is not read as an edit.
-    recordAnswer(state, a.id, { ...entry, at: new Date(Math.max(now, clock())).toISOString(), jira: d.did, tries, ...(retry ? { retry: true } : {}) }, lines);
+    const line = left ? `${left}; ${d.line}` : d.line;
+    said(d.retry && !retry ? `${line}; not retried after ${tries} tries` : line);
+    // Recorded even when a Jira call failed, timed after the try, so a write it did make is not read as an
+    // edit. A try that read no `updated` wrote nothing and keeps its time, so an edit before it still counts.
+    recordAnswer(state, a.id, { ...entry, ...o, at: updated == null ? untouched : new Date(Math.max(now, clock())).toISOString(), jira: d.did, tries, ...(retry ? { retry: true } : {}) }, lines);
   }
   for (const a of coveredAnswers(state, now)) {
     if (a.chose === 'narrow') {
