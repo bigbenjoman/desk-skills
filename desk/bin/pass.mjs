@@ -813,7 +813,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
-import { scanSession } from './pass/key-scan.mjs';
+import { scanWorker } from './pass/key-scan.mjs';
 import {
   exitCodeOf,
   handedOff,
@@ -947,6 +947,7 @@ import {
   cloudSessionLive,
   conflictFilesIn,
   failedField,
+  fixStartSets,
   fromCloudPr,
   frontHeldWhy,
   frontSlotLedger,
@@ -1001,6 +1002,7 @@ import {
   cloudFixHead,
   cloudTicketText,
   listForArchive,
+  repoCloudGap,
   sendCloudFix,
   spawnCloud,
 } from './pass/start-cloud.mjs';
@@ -1023,7 +1025,6 @@ import {
   refusedOf,
   reviewOf,
   startPick,
-  subscriptionCloudGap,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -1292,6 +1293,7 @@ import {
 import { logTaken } from './standing.mjs';
 import {
   deskSteps,
+  logHostPark,
   relabelCall,
   relabelUndone,
   stepLabel,
@@ -1988,7 +1990,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
-  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, preflightStart, actedOn, fixStarted,
+  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -2425,16 +2427,16 @@ function clearsWhenOf(t, log, question) {
 
 // A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
 // with the one it had, after logging the relabel as a decision the digest lists with undo. Null for a
-// hold, a park that names none, or one whose relabel the person undid before. The decision has no
-// run, so an undo holds for that step whichever session parks on it next.
-function stepLabelOf(t, question) {
+// hold, a park that names none, or one whose relabel the person undid before. The decision has no run, so an
+// undo holds for that step whichever session parks on it next; a host park, at `parkedAt` (ms), is logged for phase2-metrics.mjs.
+function stepLabelOf(t, question, parkedAt) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
   const label = stepLabel(question, deskSteps(E.configValues));
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
-  if (!DRY) appendDecisions([entry], STATE);
+  if (!DRY) { appendDecisions([entry], STATE); if (label.kind === 'host') logHostPark(STATE, { at: parkedAt, ticket: t.key, session: t.session_id, id: entry.id }); }
   report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step. The digest lists it; reply undo there to put it back`);
   return { ...label, was, id: entry.id };
 }
@@ -2882,7 +2884,7 @@ const ADVANCE_HANDLERS = {
   'live-read': (a, s) => liveReadOf(s.t, a.question),
   'host-action': (a, s) => hostActionOf(s.t, a.question),
   'clears-when': (a, s) => clearsWhenOf(s.t, s.log.path, a.question),
-  'step-label': (a, s) => stepLabelOf(s.t, a.question),
+  'step-label': (a, s) => stepLabelOf(s.t, a.question, s.log.mtimeMs),
   register: (a, s) => againstRegister(s.t, a.question, s.log.path, a.cond),
   recommends: (a, s) => recommendsOf(s.t, a.question, s.log.path),
   'ask-gate': (a, s) => shadowAskGate(s.t, a.question, s.log.path, a.recommends),
@@ -6163,10 +6165,10 @@ function worktreeUnpushed(t) {
 const CLOUD_GAPS = new Map();
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
-// A repo that codes on OpenCode Go or Codex runs its cloud-eligible tickets here (subscriptionCloudGap).
-const GO_CLOUD_GAP = subscriptionCloudGap(REPO_SUB, REPO_GO);
+// The repo's subscription or the installed release keeps every session here (pass/start-cloud.mjs).
+const REPO_CLOUD_GAP = repoCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
-  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
+  if (REPO_CLOUD_GAP) return REPO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && CTX.fallbackCloudFailed) return CTX.fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -7001,13 +7003,27 @@ function startModel(t, base) {
   return v && v !== E.MODEL_BASELINE ? v : base;
 }
 // lever-part: startModel end
-// A start's preflight on workerEnv's model. Where that is the model the worker-model lever drew and the
-// CLI cannot start on it (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to
-// it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
+// lever-part: textModel start
+// What a ticket's Stage 7 start runs on where its pin carries the text-model lever: the drawn model at
+// `high` effort, or on the baseline `base`, §3b Worker models' text model (its tier's with none), at the
+// effort its row gives. The worker-model lever's draw never reaches it. Null where the pin carries none:
+// with no arm drawn, a pin holds the baseline of every lever the row leaves on `auto`, enrolled or not.
+//   -> { env, base, text: the pin's value } | null
+function textModel(t, tierBase) {
+  let v = null;
+  try { v = leverValueFor('text-model', t); } catch { /* a mangled pin: the row's model */ }
+  if (!v || (v === E.MODEL_BASELINE && !t.levers?.arms?.['text-model'])) return null;
+  const base = models.text || tierBase;
+  return { env: v === E.MODEL_BASELINE ? { AUTOPILOT_MODEL: base } : { AUTOPILOT_MODEL: v, AUTOPILOT_EFFORT: 'high' }, base, text: v };
+}
+// lever-part: textModel end
+// A start's preflight on workerEnv's model. Where that is the model the worker-model lever drew, or for a
+// Stage 7 start the text-model lever's (`text`, its pin's value for it), and the CLI cannot start on it
+// (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
 // again. The same for the finder-model lever's drawn finder model and the FINDER check.
 //   -> preflight's result, every call's cost, `fellBack`, the drawn model, with `fellBackWhy` where its
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
-function preflightStart(t, wt, workerEnv, base) {
+function preflightStart(t, wt, workerEnv, base, text = null) {
   const drew = workerEnv.AUTOPILOT_MODEL;
   // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
   // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
@@ -7015,12 +7031,15 @@ function preflightStart(t, wt, workerEnv, base) {
   // Its baseline arm (base) included: a Go run is evidence for no arm. The baseline's model is `base`,
   // which is '' where §3b Worker models is `default`: that arm's model is read as `default`, so a
   // baseline-arm start on the Go model is recorded as fallen back too, not counted as baseline evidence.
-  const leverDrew = startModel(t, base);
-  let pinned = null;
-  try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
+  const leverDrew = !text ? startModel(t, base) : text === E.MODEL_BASELINE ? base : text;
+  let pinned = text;
+  try { pinned ??= leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
   const armModel = pinned ? (leverDrew || 'default') : null;
   // A start on its Codex subscription is the same: codex exec runs Codex's model, never a Claude one.
   const codex = !!workerEnv.AUTOPILOT_CODEX_HOME;
+  // The text-model lever's effort goes with its model, so a start on any other keeps its row's.
+  const noTextEffort = () => { if (text) delete workerEnv.AUTOPILOT_EFFORT; };
+  if (workerEnv.AUTOPILOT_GO_KEY || codex) noTextEffort();
   if ((workerEnv.AUTOPILOT_GO_KEY || codex) && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
     Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'this repo codes on its Codex subscription, whose codex exec runs instead'
       : `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
@@ -7048,6 +7067,7 @@ function preflightStart(t, wt, workerEnv, base) {
   if (pre.failure && !pre.limit && drawn && /^\s*MODEL\s+FAIL/m.test(pre.failure)) {
     workerEnv.AUTOPILOT_MODEL = base;
     workerEnv.AUTOPILOT_MODEL_FALLBACK = drew;
+    noTextEffort();
     pre = retry({ ...pre, fellBack: drew });
   }
   // A drawn finder model the CLI cannot start on: the finders run on the row's model, the worker told so
@@ -7408,14 +7428,13 @@ function heldAnyway(git, wt, branch, tip, lost) {
   return null;
 }
 
+// A key in a worker's transcript is a security ask (key-scan.mjs), scanned before its worktree is removed (endReview, for a review).
+function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }), say: (text) => sayWait('step', text) }); }
+function endReview(item) { scanTranscript(item.state_dir ?? STATE, item.key, item.session); if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); }
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;
-  // A key in its transcript is a security ask naming the session and the key's prefix (pass/key-scan.mjs).
-  try {
-    const found = scanSession({ stateDir: STATE, key: t.key, session: t.session_id, log: join(STATE, 'logs', `${t.key}.log`), ask: (text) => addAsk(E.repoStateOf(STATE), text, Date.now(), { kind: 'security' }) });
-    if (found) sayWait('step', `${t.key}: ${found.text}; on needs-you`);
-  } catch (e) { sayWait('step', `${t.key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
+  scanTranscript(STATE, t.key, t.session_id);
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
   const head = workerHeadRecord(wt, t.worker_head, PASS_AT);
@@ -7482,11 +7501,7 @@ function fixTryStale(t) {
   report.done.push(merged ? `${line}, recorded merged` : line);
   return true;
 }
-// Set on the spawn that starts a ticket's unfinished fix try, so fixTryStale tells a try whose worker ran
-// from one still waiting for its first.
-function fixStarted(t) {
-  return t.fix && !t.fix.finished && !t.fix.started ? [`fix.started=${PASS_AT}`] : [];
-}
+function fixStarted(t) { return fixStartSets(t, PASS_AT); }
 // A spawn from Stage 0, with no worker's session, fix try or PR in this repo behind it.
 const startsFresh = (t) => !toResume(t) && !toHandoff(t) && !t.login_move && !(t.fix && !t.fix.finished) && t.result?.pr == null && t.draft_pr == null;
 // A ticket whose triage record puts its code in another configured repo (desk-env.mjs triagePlacement)
@@ -7841,7 +7856,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
 
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
-  const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  // A round resumed at Stage 7 is a Stage 7 start, as a handoff's is (pass/start-local.mjs spawnHandoff).
+  const text = resumed.stage === '7' && kind !== 'fix' ? textModel(t, base) : null;
+  if (text) Object.assign(baseEnv, text.env);
+  const rowModel = text?.base ?? base;
+  const launch = launchAttempt(STATE, t, { kind, configured: rowModel, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
   // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
   if (pick.codex && resumed.stage) pick = reviewOf(CTX, pick);
@@ -7852,7 +7871,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
-  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   if (started.wait) { launch.end('usage_limit', refusedAt); break; }
@@ -7894,6 +7913,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
   E.rotateRound(t.key);
   const logBytes = logPreflight(t.key, pre.cost);
+  const tryStart = fixStarted(t);
   const recorded = recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
     `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
     'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
@@ -7909,7 +7929,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `upload_round=${sid}`,
     // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
     // that session (pass/shared.mjs fixInCloud).
-    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
+    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
+    // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
+    ...tryStart]);
   if (!recorded) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
@@ -7940,7 +7962,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const refused = spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
-    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true'] });
+    // A refused spawn ran no worker, so its try is still unrun.
+    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true', ...(tryStart.length ? ['fix.started=null'] : [])] });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
@@ -7949,12 +7972,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.place) SPAWN_HANDLERS.place({ key: t.key, ...verdict.place }, { t });
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.
   if (!t.spawned_at) q('set', t.key, `spawned_at=${spawnedAt}`);
-  // Only once spawn-worker.sh started it: a refused spawn ran no worker, so its try is still unrun.
-  if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the ${text ? 'text' : 'worker'}-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
@@ -9646,7 +9667,7 @@ if (!DRY) {
       mergeMethod: String(E.configValue('merge-method') ?? '').toLowerCase().split(/\s+/)[0] || 'merge',
       // Ended once its exit is recorded, or once the registry, read cleanly, no longer lists its session.
       ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
-      cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+      cleanup: endReview,
       pace: () => PACE,
       room: auditRoom,
     });
@@ -9692,7 +9713,7 @@ if (!DRY) {
         },
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
-        cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+        cleanup: endReview,
         room: () => reviewRoom({ batch: shadowPlan().batchCapped }),
         holdLimitMs: SHADOW_LIMIT.minutes * 60_000,
         // A ticket in the tracker, open or filed in the last 14 days, that already links the merged PR
