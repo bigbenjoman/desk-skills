@@ -166,7 +166,9 @@ const at = (f) => a[a.indexOf(f) + 1];
 const prompt = a[a.length - 1];
 const cd = at('--cd');
 const files = fs.readdirSync(cd);
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ sandbox: at('--sandbox'), cd, files, sheet: files.includes('sheet.md') ? fs.readFileSync(cd + '/sheet.md', 'utf8') : null, prompt }) + '\\n');
+const skills = fs.existsSync(process.env.HOME + '/.agents') || fs.existsSync(process.env.CODEX_HOME + '/AGENTS.md');
+const auth = fs.existsSync(process.env.CODEX_HOME + '/auth.json');
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ skills, auth, home: process.env.HOME, sandbox: at('--sandbox'), cd, files, sheet: files.includes('sheet.md') ? fs.readFileSync(cd + '/sheet.md', 'utf8') : null, prompt }) + '\\n');
 if (prompt.includes('CODEX_OK')) {
   if (process.env.STUB_MODE === 'signed-out') { process.stderr.write('Not logged in\\n'); process.exit(1); }
   fs.writeFileSync(at('--output-last-message'), 'CODEX_OK\\n'); process.exit(0);
@@ -178,11 +180,16 @@ const bad = (process.env.STUB_BAD || '').split(',').includes(task) || ((process.
 fs.writeFileSync(at('--output-last-message'), bad ? 'Change A looks best.\\n' : '\\u0060\\u0060\\u0060csv\\ntask,letter,score\\n' + letters.map((l, i) => task + ',' + l + ',' + (i + 2)).join('\\n') + '\\n\\u0060\\u0060\\u0060\\n');
 `, { mode: 0o755 });
 const judged = benchOut('judge', [{ id: 'j1' }, { id: 'j2' }, { id: 'j3', only: 'alpha' }, { id: 'j4' }]);
+// The person's home and Codex login, with skills and instructions no judge may see.
+const home = join(dir, 'home');
+const codexHome = join(home, '.codex');
+for (const d of [codexHome, join(home, '.agents', 'skills', 'mine')]) mkdirSync(d, { recursive: true });
+for (const f of ['AGENTS.md', 'auth.json']) writeFileSync(join(codexHome, f), '{}');
 const judgeRun = (dest, env) => {
   const log = join(dir, `${dest}.log`);
   writeFileSync(log, '');
   const res = spawnSync(process.execPath, [SCRIPT, 'judge', '--tasks', judged.set, '--dest', join(judged.out, dest)],
-    { cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${stubDir}:${dirname(process.execPath)}`, STUB_LOG: log, ...env } });
+    { cwd: dir, encoding: 'utf8', env: { ...process.env, HOME: home, CODEX_HOME: codexHome, DESK_USAGE_DIR: join(dir, 'usage'), PATH: `${stubDir}:${dirname(process.execPath)}`, STUB_LOG: log, ...env } });
   const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
   return { ...res, calls };
 };
@@ -194,6 +201,8 @@ r = judgeRun('ok', { STUB_BAD_ONCE: 'j2', STUB_BAD: 'j4' });
 const okRows = readFileSync(join(ok, 'scores.csv'), 'utf8').trim().split('\n');
 const sheetCalls = r.calls.filter((c) => !c.prompt.includes('CODEX_OK'));
 t('DS-1226 AC1 every call is codex exec --sandbox read-only', r.calls.every((c) => c.sandbox === 'read-only'), true);
+t('DS-1558 the judge sees none of the person\'s skills or instructions, and its login', r.calls.every((c) => !c.skills && c.auth), true);
+t('DS-1558 in a home that is gone afterwards', r.calls.every((c) => c.home !== home && !existsSync(c.home)), true);
 t('DS-1226 AC1 each sheet is its own session, in its own folder', new Set(sheetCalls.map((c) => c.cd)).size, sheetCalls.length);
 t('DS-1226 AC1 a session is given only its sheet, never key.json', sheetCalls.every((c) => c.files.join() === 'sheet.md'), true);
 t('DS-1226 AC1 the sheet it is given is the exported one', sheetCalls.find((c) => c.prompt.includes('task j1.'))?.sheet, sheetOf({ blind: ok }, 'j1'));

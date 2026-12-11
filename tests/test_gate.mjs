@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, unreported } from '../desk/bin/gate.mjs';
 import { promotionHolds, promotionReadiness, unreadyWhy } from '../desk/bin/batch-state.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -66,7 +66,16 @@ for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
 t('every required check skipped, nothing succeeded', G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
 t('every check skipped, none required', evaluateGate(normaliseRollup([cr('a', 'COMPLETED', 'SKIPPED'), cr('b', 'COMPLETED', 'SKIPPED')])).state, 'fail');
 t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 'SUCCESS')]).state, 'absent');
-t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
+{
+  // DS-1557: whether only a new head starts the required check that has not reported.
+  const nodes = [cr(req[0], 'COMPLETED', 'SUCCESS')], checks = normaliseRollup(nodes);
+  const un = (g, o = {}) => unreported(g, checks, { required: req, ...o });
+  t('DS-1557 a required check that never reported needs a new head', un(G(nodes)), true);
+  t('DS-1557 one that is a state check does not', un(G(nodes), { stateChecks: [{ name: req[1], kind: 'verdict' }] }), false);
+  t('DS-1557 nor one no workflow runs on this base', un(G(nodes, { untriggered: { [req[1]]: 'never runs' } })), false);
+  t('DS-1557 nor one still queued', un(G([...nodes, cr(req[1], 'QUEUED', null)])), false);
+}
+t('required queued',G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
 t('non-required failing blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE', 9)]).state, 'fail');
 t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE')], { advisory: ['e2e'] }).state, 'pass');
 {

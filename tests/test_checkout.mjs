@@ -105,7 +105,7 @@ const before = new Date(2026, 9, 20, 12).toISOString();
 const jiraAt = (iso) => iso.replace('Z', '+0000');
 
 const env = {};
-for (const [k, v] of Object.entries(process.env)) if (!/^(DESK_|JIRA_)/.test(k)) env[k] = v;
+for (const [k, v] of Object.entries(process.env)) if (!/^(DESK_|JIRA_|CLAUDE_CONFIG_DIR$)/.test(k)) env[k] = v;
 Object.assign(env, {
   HOME, PATH: `${BIN}:${process.env.PATH}`, FAKE_DIR: FAKE, PYTHONDONTWRITEBYTECODE: '1',
   DESK_CONFIG_ROOT: CFG, DESK_ENV_MJS: join(REPO, 'desk', 'bin', 'desk-env.mjs'), DESK_CHECKOUT_SIDE_REPOS: 'acme/side',
@@ -281,7 +281,8 @@ t('claude: exits 0', claude.status, 0);
 const co = claude.stdout;
 has('claude: six sessions in the window, less the withheld one', co, '— 5 sessions');
 const after = script('claude_activity.py', '--day', DAY, '--since', '15:00').stdout;
-lacks('#832 the session that drafted the earlier check-out is not listed after it', after, 'eeee5555');
+lacks('#832 the session that drafted the earlier check-out is not listed after it', after, ', session eeee5555');
+has('DS-1505 AC4 it is named as cut instead', after, 'cut: session eeee5555 (');
 lacks('#832 nor what it did once the skill loaded', after, 'MIDDAY-POSTED');
 has('#832 a session that drafted an earlier check-out that day still lists its work after the previous one', after, 'APP-70');
 has('#832 its work before the skill load is kept when the window covers it', co, 'APP-50');
@@ -658,6 +659,97 @@ print(json.dumps([rd(${JSON.stringify(rowCfg('60'))}), rd(${JSON.stringify(rowCf
   has('DS-1509 AC3 items.md names the marking and its row', it, '§3b `checkout-still-running` minutes');
   has('DS-1509 AC3 step 3 reads items.md for every item', readFileSync(join(REPO, 'skills', 'desk-checkout', 'SKILL.md'), 'utf8'), 'ranked and detailed\n   as `references/items.md` says');
   has('DS-1509 sources.md names the row and its default', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), '§3b **Check-out: still running (minutes)** (default `15`, `0` marks none)');
+}
+
+// DS-1505: only a load of desk-checkout itself cuts a session, never another skill that names it.
+{
+  const CHOME = join(R, 'home-cut');
+  const csession = (id, entries) => {
+    const dir = join(CHOME, '.claude', 'projects', APP.replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, `${id}.jsonl`);
+    writeFileSync(f, entries.map((e) => JSON.stringify({ cwd: APP, entrypoint: 'cli', ...e })).join('\n'));
+    utimesSync(f, new Date(at(23)), new Date(at(23)));
+    return f.slice(0, -6);
+  };
+  const skillCall = (ts, skill, args) => ({ type: 'assistant', timestamp: ts, message: { content: [{ type: 'tool_use', name: 'Skill', input: { skill, args } }] } });
+  const body = (ts, dir, text) => ({ type: 'user', isMeta: true, timestamp: ts, message: { content: [{ type: 'text', text: `Base directory for this skill: ${dir}\n\n${text}` }] } });
+  const named = csession('cut1-named', [
+    user(at(9), 'Investigate model routing for APP-700'),
+    skillCall(at(10), 'desk-dev', 'fix desk-checkout so it reads the whole session'),
+    body(at(10, 1), '/h/.agents/skills/desk-dev', '# desk-dev\nSets up the environment.'),
+    user(at(15), 'AFTER-NAMED now set up the OpenCode Go models for APP-701'),
+    said(at(15, 10), 'Set up.', [{ name: 'Agent', id: 'nA', input: {} }, { name: 'Bash', id: 'nPr', input: { command: 'gh pr create --draft --title x' } }]),
+    { type: 'user', timestamp: at(15, 11), message: { content: [{ type: 'tool_result', tool_use_id: 'nPr', content: 'https://github.com/acme/app/pull/705' }] } },
+  ]);
+  agentFile(join(named, 'subagents', 'agent-n1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(15, 12) })]);
+  csession('cut2-mention', [
+    user(at(9), 'Tidy the APP-710 docs'),
+    skillCall(at(10), 'desk-review'),
+    body(at(10, 1), '/h/.agents/skills/desk-review', '# desk-review\nReviews a PR; never the desk-checkout draft.'),
+    user(at(11), 'AFTER-MENTION carry on with APP-711'),
+    said(at(11, 5), 'Done.', [{ name: 'Edit', input: {} }]),
+  ]);
+  csession('cut3-bare', [
+    user(at(9), 'Fix the APP-720 bug'),
+    said(at(9, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    skillCall(at(16), 'desk-checkout'),
+    user(at(16, 1), 'BARE-AFTER the check-out started'),
+  ]);
+  csession('cut4-plugin', [
+    user(at(9), 'Fix the APP-730 bug'),
+    said(at(9, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    skillCall(at(16, 30), 'desk:desk-checkout'),
+    user(at(16, 31), 'PLUGIN-AFTER the check-out started'),
+  ]);
+  csession('cut5-slash', [
+    user(at(9), 'Fix the APP-740 bug'),
+    said(at(9, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    user(at(17), '<command-message>desk-checkout</command-message>\n<command-name>/desk-checkout</command-name>'),
+    body(at(17), '/h/.agents/skills/desk-checkout', '# desk-checkout'),
+    user(at(17, 1), 'SLASH-AFTER the check-out started'),
+  ]);
+  // A 12:00 check-out drafted by a plugin-prefixed load, then worked in after it.
+  csession('cut6-drafter', [
+    user(at(8), 'Fix the APP-750 bug'),
+    said(at(8, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    skillCall(at(11, 55), 'desk:desk-checkout'),
+    user(at(12, 5), 'DRAFTER-POSTED send it'),
+    said(at(12, 6), 'Posted.', [{ name: 'Bash', input: { command: 'ls' } }]),
+  ]);
+  const run = (...args) => spawnSync('python3', ['-B', join(SCRIPTS, 'claude_activity.py'), '--day', DAY, ...args], { cwd: APP, env: { ...env, HOME: CHOME }, encoding: 'utf8' });
+  const r = run();
+  t('DS-1505 the collector exits 0', r.status, 0);
+  const nb = blockOf(r.stdout, 'cut1-nam');
+  has('DS-1505 AC1 a Skill call for another skill naming desk-checkout does not cut: later work is read', nb, 'AFTER-NAMED');
+  has('DS-1505 AC1 and its later agents count', nb, '1 subagent');
+  has('DS-1505 AC1 and its later outputs are listed', nb, 'PR #705');
+  lacks('DS-1505 AC1 and its block says no cut', nb, 'cut at');
+  const mb = blockOf(r.stdout, 'cut2-men');
+  has('DS-1505 AC2 a skill whose body mentions desk-checkout does not cut', mb, 'AFTER-MENTION');
+  lacks('DS-1505 AC2 and its block says no cut', mb, 'cut at');
+  const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+  const bb = blockOf(r.stdout, 'cut3-bar');
+  lacks('DS-1505 AC3 the bare desk-checkout load still cuts', r.stdout, 'BARE-AFTER');
+  has('DS-1505 AC4 its block says where it was cut and why', bb, `cut at ${hm(at(16))}: desk-checkout loaded here (the Skill tool loaded desk-checkout), so nothing after it is read`);
+  lacks('DS-1505 AC3 the plugin-prefixed load still cuts', r.stdout, 'PLUGIN-AFTER');
+  has('DS-1505 AC4 and names the plugin form', blockOf(r.stdout, 'cut4-plu'), `cut at ${hm(at(16, 30))}: desk-checkout loaded here (the Skill tool loaded desk:desk-checkout)`);
+  lacks('DS-1505 AC3 a slash-command load, by its skill body, still cuts', r.stdout, 'SLASH-AFTER');
+  has('DS-1505 AC4 and names the skill directory', blockOf(r.stdout, 'cut5-sla'), `cut at ${hm(at(17))}: desk-checkout loaded here (its skill body from /h/.agents/skills/desk-checkout)`);
+  const after = run('--since', '12:00').stdout;
+  lacks('DS-1505 AC3 the previous check-out\'s drafting session, loaded by its plugin name, is still found', after, 'DRAFTER-POSTED');
+  has('DS-1505 AC3 and the other sessions after it are still listed', after, 'AFTER-NAMED');
+  has('DS-1505 AC4 the dropped drafting session is named under the heading', after, 'cut: session cut6-dra (');
+  has('DS-1505 AC4 with its load time and why', after, `) drafted the previous check-out, desk-checkout loaded at ${hm(at(11, 55))}, so nothing it did since is read`);
+  lacks('DS-1505 AC4 a day window with no previous check-out names no drafter', r.stdout, 'drafted the previous check-out');
+  const loads = probe(`import claude_activity as c
+a = lambda s: c.loads_self({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": s}}]}})
+u = lambda t: c.loads_self({"type": "user", "message": {"content": t}})
+print(json.dumps([a("desk-checkout"), a("/desk-checkout"), a("x:desk-checkout"), a("desk-checkout-extra"), a("desk-dev"), u("Base directory for this skill: C:\\\\skills\\\\desk-checkout\\\\\\n"), u("Base directory for this skill: /s/desk-dev\\n desk-checkout"), u("see Base directory for this skill: /s/desk-checkout")]))`);
+  t('DS-1505 loads_self matches the skill name and directory, never a mention', JSON.stringify(loads), JSON.stringify([
+    'the Skill tool loaded desk-checkout', 'the Skill tool loaded /desk-checkout', 'the Skill tool loaded x:desk-checkout', null, null,
+    'its skill body from C:\\skills\\desk-checkout\\', null, null]));
+  has('DS-1505 AC4 sources.md tells the drafter to raise a wrong cut', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), 'that cut is wrong and its later work is missing: name it under **Check before posting**');
 }
 
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.

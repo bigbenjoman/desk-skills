@@ -65,6 +65,10 @@ const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = 
 
   const run = budgetCtx({ recs, tickets: { ...tickets, 'K-1': { key: 'K-1', state: 'running' } }, running: ['K-1'] });
   t('a running ticket on the file holds a new one', j(collisionHolds(run, tickets['K-2'])), j([{ file: SHARED, with: ['K-1'] }]));
+  const head = 'a'.repeat(40);
+  const sync = (next) => ({ ...tickets['K-2'], fix: { kind: 'sync', format: true, pr: 2517, head }, base_sync: { head, next } });
+  t('DS-1555 AC1 it does not hold the sync try of the PR next to merge, and holds any other sync try',
+    j([budgetHolds(run, sync(true)).length, budgetHolds(run, sync(false)).length]), j([0, 1]));
   const two = { ...run, FILE_BUDGET: { big: 2, small: 2, lines: 400, serial: [] } };
   t('a file with two places holds nobody at one ticket', j(budgetHolds(two, tickets['K-2'])), j([]));
 }

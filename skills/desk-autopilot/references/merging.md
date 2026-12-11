@@ -352,8 +352,8 @@ a PR under a §4 Merge holds glob (logging `HELD` and the reason), disarming any
 either, merges with §4 Merge method and `--match-head-commit <sha>` when the head is green, updates
 a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes` (only when it is
 next in order: the first PR the loop reaches, BEHIND, running checks or past every hold before its merge,
-that is not red, wants no approving review, has no merge_after or merge_order hold and is under the
-day's cap; a red one is updated where it is red only where the base was, takes its turn where it is
+that is not red, wants no approving review, has no merge_after or merge_order hold, is under the
+day's cap and has a clean review at its head where one is wanted, unless a required check never reported there; a red one is updated where it is red only where the base was, takes its turn where it is
 red only on checks the written waiver covers, and is otherwise rerun), updates a green PR the
 same way where the base changed a §4 Stale-check paths glob since its merge base (GitHub reports no
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and

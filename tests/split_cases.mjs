@@ -158,6 +158,16 @@ export const SPLITS = [
       ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
       // auto-merge is armed only through gate.mjs may-arm, never while a §4 Merge extra check is named
       ['DS-1307', "**Arm auto-merge only when GitHub's gate and ours coincide**", 1],
+      // a later body edit goes through pr-body.mjs swap and write, which need no shell redirection
+      ['DS-1548', 'Once the PR is open, the body on GitHub is no longer only yours', 1],
+      ['DS-1548', 'Fetch the live body immediately before you edit', 1],
+      ['DS-1548', "**Change only desk's section**", 1],
+      ['DS-1548', 'edit the live body in place, changing only the lines', 1],
+      ['DS-1548', 'A marker missing its partner, or either one appearing twice', 1],
+      ['DS-1548', '**Run the PR-description checks** on the file (above)', 1],
+      ['DS-1548', 'Fetch the live body once more, just before writing', 1],
+      ['DS-1548', '**Write it back** with `gh pr edit', 1],
+      ['DS-1548', '| `gh pr edit --body-file` from your local draft | It wipes', 1],
     ],
   },
   {
