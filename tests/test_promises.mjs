@@ -369,7 +369,8 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   mkdirSync(W, { recursive: true });
   const wflows = [row('a-flow', { kind: 'file', path: '<state>/a.json' }), row('b-flow', { kind: 'file', path: '<state>/b.json' }, '1d', { ticket: 'DS-1462' }),
     row('c-flow', { kind: 'file', path: '<state>/c.json' })];
-  const r = (id, state, last = null) => ({ id, what: id, window: '1h', ticket: id === 'b-flow' ? 'DS-1462' : null, state, last, age: last ? 7_200_000 : null, why: state === 'n/a' ? 'only on darwin' : null });
+  const r = (id, state, last = null) => ({ id, what: id, window: '1h', ticket: id === 'b-flow' ? 'DS-1462' : null, state, last, age: last ? 7_200_000 : null, why: state === 'n/a' ? 'only on darwin' : null,
+    ...(['late', 'never'].includes(state) ? { due: 'desk promises it on every machine' } : {}) });
   let rows = [], filed = {};
   const asks = new Map(), findings = [], comments = [];
   let nextAsk = 1;
@@ -425,7 +426,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const T = join(S, 'watch-t'); mkdirSync(T, { recursive: true });
   const tdeps = { ...deps, flows: tflows };
   const n0 = asks.size, c0 = comments.length;
-  rows = [{ id: 't-flow', what: 't-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T01:00:00.000Z', age: 1, why: 'called for 2h ago, and no evidence since' }];
+  rows = [{ id: 't-flow', what: 't-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T01:00:00.000Z', age: 1, why: 'called for 2h ago, and no evidence since', due: '<state>/tt.json called for it at 2026-12-10T08:00:00.000Z' }];
   await watchTick(T, tdeps, { now: T0 });
   rows = [{ id: 't-flow', what: 't-flow', window: '1h', ticket: null, state: 'ok', last: '2026-12-10T01:00:00.000Z', age: 1, why: 'called for 5m ago, due within 1h' }];
   w = await watchTick(T, tdeps, { now: T0 + H });
@@ -466,7 +467,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const A = join(S, 'asks-1552'); mkdirSync(A, { recursive: true });
   const T0 = Date.parse('2026-12-10T10:00:00Z'), H = 3600_000;
   let clock = T0;
-  const drows = [{ id: 'd-flow', what: 'd-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 7_200_000, why: null }];
+  const drows = [{ id: 'd-flow', what: 'd-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 7_200_000, why: null, due: 'desk promises it on every machine' }];
   // The live deps, so their ask and unask are the ones the hourly check runs; only the reads are scratch.
   const liveOn = async (asks) => ({ ...(await liveWatchDeps({ repoStateOf: () => asks }, S)), flows: [row('d-flow', { kind: 'file', path: '<state>/d.json' })],
     rows: () => drows, addFindings: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) });
@@ -504,7 +505,7 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
   const { COMMENT_START_MS, liveWatchDeps, machineWide, watchPath } = await import('../desk/bin/promises.mjs');
   const T0 = Date.parse('2026-12-10T10:00:00Z'), H = 3600_000, MINUTE = 60_000;
-  const late = (id, o = {}) => ({ id, what: id, window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 3 * H, why: null, ...o });
+  const late = (id, o = {}) => ({ id, what: id, window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 3 * H, why: null, due: 'desk promises it on every machine', ...o });
   const good = (id, last) => late(id, { state: 'ok', last, age: 0 });
   const folder = (n) => { const d = join(S, `1569-${n}`); mkdirSync(d, { recursive: true }); return d; };
   const findingIds = (d) => { try { return readFileSync(join(d, 'findings.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id); } catch { return []; } };
@@ -630,6 +631,65 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   await seed(held.A, 'a');
   await watchTick(held.A, await held.on(held.A, [good('m-flow', '2026-12-10T12:00:00.000Z'), late('own-flow')]), { now: T0 + H });
   t('DS-1569 AC6 a held machine record leaves its flows to its holder', [flowsOf(held.A), Object.keys(readWatch(held.A).open).sort()], [['m-flow', 'own-flow'], ['m-flow', 'own-flow']]);
+}
+
+// DS-1592: a flow whose evidence is missing is raised only once it was due, and its ask says why it was.
+{
+  const { createHash } = await import('node:crypto');
+  const D = join(S, '1592'), st = join(D, 'state');
+  mkdirSync(join(st, 'images', 'SV-1682'), { recursive: true });
+  const T0 = Date.parse('2026-12-11T17:00:00Z'), H = 3600_000;
+  const cfg = { 'batches-run-by': 'supervisor', 'slot-candidates': 'on' };
+  const dctx = { dirs: { state: st }, platform: 'linux', wsl: false, ghRepo: 'o/r', row: (id) => cfg[id] ?? null, machine: () => null, perm: () => 'yes', lever: () => false };
+  const one = (id, x = T0) => check([flow(id)], dctx, x)[0];
+  const raisedBy = async (id, x = T0) => {
+    const W = join(D, `watch-${id}-${x}`), asks = [];
+    mkdirSync(W, { recursive: true });
+    await watchTick(W, { flows: [flow(id)], rows: () => [one(id, x)], addFindings: () => {}, ask: (text) => { asks.push(text); return asks.length; }, unask: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) }, { now: x });
+    return asks;
+  };
+
+  // AC1: the standing batch ran at its concurrency from 11:21 on, so no pass reached the free-slot block.
+  const pass = (iso, free) => JSON.stringify({ at: iso, running: free ? 1 : 2, concurrency: 2, eligible: 0, free_slot: free });
+  writeFileSync(join(st, 'supervisor.log'), '== 2026-12-11T11:21:00Z pass: exit 0\nfree slot: nothing to propose\n== 2026-12-11T16:57:00Z pass: exit 0\nhealth: all checks pass\n');
+  const full = Array.from({ length: 12 }, (_, i) => pass(new Date(Date.parse('2026-12-11T11:30:00Z') + i * 30 * 60_000).toISOString(), false));
+  writeFileSync(join(st, 'passes.jsonl'), `${full.join('\n')}\n`);
+  t('DS-1592 AC1 a batch at its concurrency all along owes no free slot', [one('free-slot').state, /^nothing has called for it here/.test(one('free-slot').why)], ['n/a', true]);
+  t('DS-1592 AC1 and raises nothing', await raisedBy('free-slot'), []);
+  // A free slot 3h ago and on every pass since, with no free slot line since 11:21: the first unanswered pass is the one owed.
+  writeFileSync(join(st, 'passes.jsonl'), `${[...full.slice(0, 6), ...['14:00', '15:00', '16:00', '16:57'].map((h) => pass(`2026-12-11T${h}:00.000Z`, true))].join('\n')}\n`);
+  const late = one('free-slot');
+  t('DS-1592 AC1 a pass with a free slot and no line since is owed from the first such pass', [late.state, /^called for 3h ago/.test(late.why), late.due], ['late', true, '<state>/passes.jsonl /"free_slot":true/ called for it at 2026-12-11T14:00:00.000Z']);
+  t('DS-1592 AC1 one inside its window is not yet owed', check([flow('free-slot')], dctx, Date.parse('2026-12-11T14:30:00Z'))[0].state, 'ok');
+
+  // AC2: SV-1682's six shots, each recorded in its tags file with the URL it was uploaded to.
+  const shots = [1, 2, 3, 4, 5, 6].map((n) => { const p = join(st, 'images', 'SV-1682', `after-${n}.png`); writeFileSync(p, `png ${n}`); utimesSync(p, ...at('2026-12-10T17:57:00Z')); return p; });
+  mkdirSync(join(st, 'images', 'SV-1682', 'error-pages'), { recursive: true });
+  const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
+  const tags = (ps) => writeFileSync(join(st, 'images', 'SV-1682.tags.json'), JSON.stringify({ files: {}, shas: Object.fromEntries(ps.map((p, i) => [sha(p), `https://github.com/user-attachments/assets/${i}`])), throttle: null }));
+  tags(shots);
+  t('DS-1592 AC2 captured images all uploaded are delivered, and owe no upload', [one('pr-images').state, /not yet uploaded/.test(one('pr-images').why)], ['n/a', true]);
+  t('DS-1592 AC2 and raise nothing', await raisedBy('pr-images'), []);
+  writeFileSync(join(st, 'images', 'SV-1682.tags.json'), JSON.stringify({ files: Object.fromEntries(shots.map((p, i) => [`after-${i + 1}.png`, { sha256: sha(p), url: `https://x/${i}`, at: 'T' }])), shas: {} }));
+  t('DS-1592 AC2 files recorded under files with their sha and URL are uploaded too', one('pr-images').state, 'n/a');
+  tags(shots.slice(1));
+  // 25h after the shots were captured, as the false ask on 11 Dec was.
+  const T25 = Date.parse('2026-12-11T18:57:00Z');
+  const owed = one('pr-images', T25);
+  t('DS-1592 AC2 one shot with no URL is still owed, named as the call', [owed.state, owed.due], ['never', '<state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z']);
+
+  // AC3: the ask names why the flow was due; a broken row with no due condition raises nothing.
+  const asked = await raisedBy('pr-images', T25);
+  t('DS-1592 AC3 the ask names the call that made it due', [asked.length, asked[0]?.includes('It was due because <state>/images/*/* not yet uploaded called for it at 2026-12-10T17:57:00.000Z, but it was called for')], [1, true]);
+  t('DS-1592 AC3 a flow owed under its config names those conditions', check([flow('supervisor-pass')], dctx, T0 + 3 * H)[0].due, 'batches-run-by is supervisor, supervisor.json\'s idle is unset');
+  t('DS-1592 AC3 a flow owed everywhere says so', check([flow('handoff-file')], dctx, T0)[0].due, 'desk promises it on every machine');
+  const W = join(D, 'watch-no-due'), none = [];
+  mkdirSync(W, { recursive: true });
+  const bare = { id: 'x-flow', what: 'x-flow', window: '1h', ticket: null, state: 'late', last: '2026-12-11T10:00:00.000Z', age: 7 * H, why: null };
+  await watchTick(W, { flows: [row('x-flow', { kind: 'file', path: '<state>/x.json' })], rows: () => [bare], addFindings: (es) => none.push(...es), ask: (text) => { none.push(text); return 1; }, unask: () => {}, filedAs: () => null, comment: async () => ({ ok: true }) }, { now: T0 });
+  t('DS-1592 AC3 no due condition means no ask and no finding', [none, Object.keys(readWatch(W).open)], [[], []]);
+  t('DS-1592 a repeating file trigger or an uploaded log trigger is malformed', [rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'file', path: 'q', repeats: true } })), rowErrors(row('x', { kind: 'file', path: 'p' }, '1h', { trigger: { kind: 'log', path: 'q', pattern: 'y', uploaded: true } }))],
+    [['x: only a log trigger repeats'], ['x: only a file trigger is uploaded']]);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

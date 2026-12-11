@@ -37,7 +37,14 @@
 // With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
 // time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
 // named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
-// closed since is settled, not owed.
+// closed since is settled, not owed. A `log` trigger with `repeats` is logged on every pass the flow is
+// due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
+// last. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
+// folder (upload-batches.mjs) records with an uploaded URL is delivered, and calls for nothing.
+//
+// A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
+// is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
+import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -86,7 +93,8 @@ export const FLOWS = Object.freeze([
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: PASSING },
   { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md "filling free slots"',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^free slot: ' },
-    when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE, ['<state>/passes.jsonl', 'eligible', '0']] } },
+    trigger: { kind: 'log', path: '<state>/passes.jsonl', pattern: '"free_slot":true', repeats: true },
+    when: { rows: [RUN_BY_SUPERVISOR, ['slot-candidates', 'on']], last: [NOT_IDLE] } },
   { id: 'findings-filing', what: 'desk files its own findings, at most once a day', source: 'docs/guide/shipping-changes.md "filing its own findings"',
     window: '2d', evidence: { kind: 'file', path: '<state>/findings-runs.jsonl' }, when: { perm: 'desk-file-findings' } },
   { id: 'checkin-digest', what: 'the check-in digest is built at each check-in time', source: 'skills/desk-autopilot/references/check-in-digest.md "Questions and taken calls reach the person at the config §3b"',
@@ -130,7 +138,7 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'Actions run \\d+ completed' }, when: { ...SUPERVISED, perm: 'worker-workflow-dispatch' } },
   { id: 'pr-images', what: 'the pass uploads the screenshots a worker captured into its PR', source: 'skills/desk-autopilot/SKILL.md "| `pr-images` | `pass.mjs` uploads automatically"',
     window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: IMAGES_PLACED },
-    trigger: { kind: 'file', path: '<state>/images/*/*' }, when: { ...SUPERVISED, perm: 'pr-images' } },
+    trigger: { kind: 'file', path: '<state>/images/*/*', uploaded: true }, when: { ...SUPERVISED, perm: 'pr-images' } },
   { id: 'pr-ready', what: 'the pass undrafts a PR once the checks in Stage 7 hold', source: 'skills/desk-autopilot/SKILL.md "`pass.mjs` undrafts once the checks in Stage 7 hold"',
     window: '3d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^undrafted: PR #' },
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^undraft: PR #\\d+ .*stays draft for now: checks still running' }, when: { ...SUPERVISED, perm: 'pr-ready' } },
@@ -264,6 +272,8 @@ export function rowErrors(f) {
   if (f?.trigger != null) {
     if (!TRIGGER_KINDS.includes(f.trigger.kind)) out.push(`${f?.id}: trigger kind "${f.trigger.kind}" is not one of ${TRIGGER_KINDS.join(', ')}`);
     else pathErrors(f.trigger, 'trigger');
+    if (f.trigger.repeats && f.trigger.kind !== 'log') out.push(`${f?.id}: only a log trigger repeats`);
+    if (f.trigger.uploaded && f.trigger.kind !== 'file') out.push(`${f?.id}: only a file trigger is uploaded`);
   }
   if (f?.when?.lever != null && !/^[a-z0-9-]+$/.test(f.when.lever)) out.push(`${f?.id}: when lever "${f.when.lever}" is not a lever name`);
   if (ev.kind === 'workflow' && !ev.workflow) out.push(`${f?.id}: workflow evidence has no workflow file`);
@@ -297,6 +307,7 @@ function filesOf(path) {
 }
 
 const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; } };
+const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
 
 // How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
@@ -341,6 +352,21 @@ function lastMatch(ev, ctx) {
   return newest([...last.values()]);
 }
 
+// The time of the first call trigger `t` logged after `since` (ms, null for any), null with none.
+function firstCall(t, ctx, since) {
+  let first = null;
+  for (const { at } of logMatches(t, ctx)) if (at != null && (since == null || at > since) && (first == null || at < first)) first = at;
+  return first;
+}
+
+// Whether screenshot `p` is uploaded: the tags file beside its folder maps its sha256 to a URL.
+function uploaded(p) {
+  let tags, sha;
+  try { tags = JSON.parse(readFileSync(`${dirname(p)}.tags.json`, 'utf8')); } catch { return false; }
+  try { sha = createHash('sha256').update(readFileSync(p)).digest('hex'); } catch { return false; }
+  return !!tags?.shas?.[sha] || Object.values(tags?.files ?? {}).some((x) => x?.sha256 === sha && !!x.url);
+}
+
 // The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
 function prCalls(t, ctx, since) {
   const calls = new Map();
@@ -378,7 +404,10 @@ function evidenceTime(f, ctx) {
   const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
-    case 'file': return { at: newest(filesOf(expand(ev.path, ctx.dirs)).map(mtime)) };
+    case 'file': {
+      const files = filesOf(expand(ev.path, ctx.dirs));
+      return { at: newest((ev.uploaded ? files.filter((p) => isFile(p) && !uploaded(p)) : files).map(mtime)) };
+    }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
       const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
@@ -443,6 +472,7 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
       let called = evidenceTime({ evidence: f.trigger }, ctx).at;
       if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
       if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
+      if (f.trigger.repeats) called = firstCall(f.trigger, ctx, e.at) ?? called;
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
       if (perPr(f.trigger)) {
@@ -452,22 +482,38 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
         called = open.at;
       }
       const since = Math.max(0, now - called);
-      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since` };
+      return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since`,
+        due: `${evidenceWords({ evidence: f.trigger })} called for it at ${new Date(called).toISOString()}` };
     }
-    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}` };
+    if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}`, due: owedWords(f) };
     const late = seen.age > parseSpan(f.window);
-    return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null };
+    return { ...base, ...seen, state: late ? 'late' : 'ok', why: late ? `last ${spanWords(seen.age)} ago, window ${f.window}` : null, ...(late ? { due: owedWords(f) } : {}) };
   });
 }
 
+// The `when` conditions a flow with no trigger is owed under, met wherever check() reads it broken, in words.
+function owedWords(f) {
+  const w = f.when ?? {};
+  const said = [
+    ...(w.platform ? [`this machine is ${w.platform}`] : []), ...(w.wsl ? ['this machine runs WSL'] : []),
+    ...(w.rows ?? []).map(([id, want]) => `${id} is ${wantWords(want)}`),
+    ...(w.machine ? [`the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`] : []),
+    ...(w.perm ? [`§3 ${w.perm} is yes`] : []), ...(w.lever ? [`the ${w.lever} lever is on`] : []),
+    ...(w.last ?? []).map(([path, field, want]) => `${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`),
+  ];
+  return said.length ? said.join(', ') : 'desk promises it on every machine';
+}
+
 const broken = (r) => r.state === 'late' || r.state === 'never';
+// Broken and known to have been due: what the watch raises and a finding is added for.
+const owing = (r) => broken(r) && !!r.due;
 
 // Where the evidence is looked for, in words.
 function evidenceWords(f) {
   const ev = f.evidence;
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}${ev.event ? `${ev.event} ` : ''}run of ${ev.workflow}${ev.branch ? ` on ${ev.branch}` : ''}${ev.repo ? ` in ${ev.repo}` : ''}`;
   const paths = [ev.path].flat().join(' or ');
-  if (ev.kind === 'file') return paths;
+  if (ev.kind === 'file') return ev.uploaded ? `${paths} not yet uploaded` : paths;
   return `${paths} /${ev.pattern}/`;
 }
 
@@ -492,7 +538,7 @@ export function reportLines(rows) {
 // it by the check that raised it instead, so a flow that breaks again at the same last evidence, after
 // it cleared, is a new finding and not one already filed.
 export function findingsFor(rows, flows, at = new Date().toISOString(), { raised = null } = {}) {
-  return rows.filter((r) => broken(r) && !r.ticket).map((r) => {
+  return rows.filter((r) => owing(r) && !r.ticket).map((r) => {
     const f = flows.find((x) => x.id === r.id);
     return findingEntry({
       id: `promise-${r.id}-${raised ? `raised-${raised}` : r.last ?? 'never'}`.replace(/[^A-Za-z0-9-]/g, ''),
@@ -554,7 +600,7 @@ function missingWords(r, f) {
 }
 
 // The needs-you item for broken row `r` of flow `f`, `finding` the id of its desk finding (null where a ticket covers it).
-export const watchAskText = (r, f, finding) => `desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}), but ${missingWords(r, f)}. `
+export const watchAskText = (r, f, finding) => `desk's promised flow ${r.id} has stopped on this machine: "${f.what}" (${f.source}). It was due because ${r.due}, but ${missingWords(r, f)}. `
   + `${r.ticket ? `${r.ticket} is open for it already.` : `Serious desk finding ${finding} records it for filing.`} This item clears by itself once an hourly check sees its evidence again.`;
 
 // The comment on a recovered flow's filed finding: public, so the flow, the state and the times only.
@@ -569,7 +615,7 @@ export const recoveryComment = (x) => (x.state === 'ok'
 // finding is in the findings log.
 export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(at)) {
   const open = { ...prev.open }, raise = [], clear = [], recovered = [], findings = [];
-  for (const r of rows.filter(broken)) {
+  for (const r of rows.filter(owing)) {
     const f = flows.find((x) => x.id === r.id);
     const was = open[r.id];
     // Open already, with its item added: nothing to do. Open with none (its add failed): add it now.
