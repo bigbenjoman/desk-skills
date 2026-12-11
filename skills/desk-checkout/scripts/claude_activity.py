@@ -28,15 +28,16 @@ with each in-scope repo's §4 Ticket key pattern.
 
 A session in a configured repo is summarised only when that repo's §3 read-transcripts is
 `yes` (or `ask` and passed with --include <slug>); a session in no configured repo follows
-the current repo's row.
+the current repo's row. A session that moved between repos is judged by the last one it was in in the
+window, and what it did in a repo that withholds it is left out, its block saying so.
 
 A session whose transcript was last written to within the current repo's §3b "Check-out: still
 running (minutes)" (read with `desk-env get`; unset is its default, 15) is still running: its block
 says "still running (last activity HH:MM)" and, in place of how it ended, prints its latest replies
 up to now in full, as --session --tail does (read past the window's end when it ends before now, a
-check-out written the morning after, each such reply only where the repo it was made in allows it),
-so its latest state reaches the draft as work in progress. A session that loads the desk-checkout
-skill from the window's start on is never marked: what follows the load is the check-out itself.
+check-out written the morning after), so its latest state reaches the draft as work in progress. A
+session that loads the desk-checkout skill from the window's start on is never marked: what follows
+the load is the check-out itself.
 
 Every source and its permission: references/sources.md.
 
@@ -378,7 +379,8 @@ def read_agents(path, since, until):
         start, inside = active(f)
         made = {}
         for _, e in inside:
-            note_outputs(e, made, out["outputs"])
+            if not e.get("cwd") or readable(e["cwd"])[0]:
+                note_outputs(e, made, out["outputs"])
         return start
 
     for f in sorted(glob.glob(os.path.join(folder, "*.jsonl"))):
@@ -453,11 +455,11 @@ def readable(cwd):
     return desk_repos.allowed(scope_and_repo(cwd)[1] or CURRENT, "read-transcripts")
 
 
-def read_session(path, since, until, drafting_from=None, checked_from=None):
+def read_session(path, since, until, drafting_from=None):
     """One session's activity in [since, until). With drafting_from, also its last skill load in
     [drafting_from, since) as "drafted": main() works out from those which session drafted the
-    previous check-out. With checked_from, a reply at or after it is read only where the directory it
-    was made in is readable, its note kept in "withheld" otherwise."""
+    previous check-out. An entry made in a directory that is not readable is left out, the note
+    saying why kept in "withheld"."""
     s = {
         "id": os.path.basename(path)[:-6], "cwd": None, "branches": Counter(), "prompts": [],
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
@@ -489,15 +491,15 @@ def read_session(path, since, until, drafting_from=None, checked_from=None):
                 break  # everything after this is the check-out being drafted
             s["cwd"] = entry.get("cwd") or s["cwd"]
             s["entrypoint"] = entry.get("entrypoint") or s["entrypoint"]
-            if entry.get("gitBranch") and entry["gitBranch"] != "HEAD":
-                s["branches"][entry["gitBranch"]] += 1
             prompt = human_text(entry)
             text, tools = assistant_parts(entry)
-            if text and checked_from is not None and when >= checked_from:
-                ok, note = readable(s["cwd"])
-                if not ok:
+            ok, note = readable(s["cwd"])
+            if not ok:
+                if prompt or text or tools:
                     s["withheld"].add(note)
-                    continue
+                continue
+            if entry.get("gitBranch") and entry["gitBranch"] != "HEAD":
+                s["branches"][entry["gitBranch"]] += 1
             if prompt:
                 s["prompts"].append(prompt)
                 s["prompt_times"].append(when)
@@ -725,8 +727,11 @@ def print_latest(s, n):
     print(f"latest replies ({min(n, len(texts))}, in full; still running, so this work is in progress, not finished):")
     for when, text in texts[-n:]:
         print(f"  [{when.astimezone():%H:%M}] {text[:2500]}")
+
+
+def print_withheld(s):
     for note in sorted(s["withheld"]):
-        print(f"  (later replies withheld: {note})")
+        print(f"(part of this session withheld: {note})")
 
 
 def tail_mode(prefix, since, until, n):
@@ -740,6 +745,7 @@ def tail_mode(prefix, since, until, n):
         print(f"Session {s['id'][:8]} withheld: {note}")
         return
     print(f"# Session {s['id']} — {repo_label(s['cwd'])}, last {n} substantive replies\n")
+    print_withheld(s)
     print((records_line(s) or "records: none named or written in the window") + "\n")
     for when, text in s["texts"][-n:]:
         print(f"## {when.astimezone().strftime('%H:%M')}\n{text[:2500]}\n")
@@ -784,18 +790,17 @@ def main():
         mark_running(s, minutes, now)
         if s["running"] and until <= now:
             # The window ended before now (a check-out the morning after): its latest replies are read up to now.
-            later = read_session(s["path"], since, now + timedelta(seconds=1), checked_from=until)
+            later = read_session(s["path"], since, now + timedelta(seconds=1))
             s["latest"], s["withheld"] = later["texts"], later["withheld"]
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
     sessions, workers, withheld, batch, unjoined, dropped = [], [], {}, {}, 0, None
     for s in read:
-        if not s["first"]:
-            continue
         ok, note = readable(s["cwd"])
-        if not ok:
+        if not ok and (s["first"] or s["withheld"]):
             withheld[note] = withheld.get(note, 0) + 1
+        if not ok or not s["first"]:
             continue
         if s is drafter:
             dropped = s
@@ -837,6 +842,7 @@ def main():
         if s["cut"]:
             print(f"cut at {s['cut'][0].astimezone():%H:%M}: desk-checkout loaded here ({s['cut'][1]}), "
                   "so nothing after it is read")
+        print_withheld(s)
         if s["branches"]:
             print("branches: " + ", ".join(b for b, _ in s["branches"].most_common(4)))
         if s["tickets"]:
