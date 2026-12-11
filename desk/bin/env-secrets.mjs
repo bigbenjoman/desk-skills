@@ -209,16 +209,45 @@ const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
 // are only tried beside the body as printed, never in place of it. The marker is read after what printing
 // the diff joined before it (unprinted): a grep prefix, a Read or `cat -n` line number, a log timestamp.
 // A grep prefix is a line number between `:`s or `-`s, alone (one file's `6:`) or after a path, which may
-// hold spaces and its own dash-digits-dash (`DS-1528-fix.patch:6:`): the first such number a diff's
-// marker, its context space or the line's end follows, so a placeholder's own dashes are never taken.
+// hold spaces and its own dash-digits-dash (`DS-1528- fix.patch:6:`), so a line can end one at several
+// places a diff's marker, its context space or the line's end follows. One grep prints one path before
+// every line of a body, so each path every prefixed line could hold is tried (grepCuts), the first such
+// place as well, and a placeholder's own dashes are a cut tried beside the right one, never in place of it.
 const GREP_PREFIX = /^(?:\d+[:-](?=[-+ ]|$)|[^\s+-].*?[:-]\d+[:-](?=[-+ ]|$))/;
+const GREP_NUMBER = /[:-]\d+[:-](?=[-+ ]|$)/g;
 const LOG_TIME = /^(?:[^\t\n]*\t){0,2}\d{4}-\d\d-\d\dT[\d:.]+Z /;
-const unprinted = (l) => l.replace(LOG_TIME, '').replace(GREP_PREFIX, '').replace(LINE_NUMBER, '');
+// Each path a grep prefix of line `l` could hold, with the length of that prefix.
+function grepPaths(l) {
+  const out = new Map();
+  const alone = l.match(/^\d+[:-](?=[-+ ]|$)/);
+  if (alone) out.set('', alone[0].length);
+  if (/^[^\s+-]/.test(l)) {
+    for (let at = 1; at < l.length; at++) {
+      GREP_NUMBER.lastIndex = at;
+      const m = GREP_NUMBER.exec(l);
+      if (!m) break;
+      if (!out.has(l.slice(0, m.index))) out.set(l.slice(0, m.index), m.index + m[0].length);
+      at = m.index;
+    }
+  }
+  return out;
+}
+// The body lines less a grep prefix, once for the first place each line's could end, and once for each
+// path every line that could hold one shares.
+function grepCuts(lines) {
+  const paths = lines.map(grepPaths);
+  const held = paths.filter((p) => p.size);
+  const shared = held.length ? [...held[0].keys()].filter((k) => held.every((p) => p.has(k))) : [];
+  return [lines.map((l) => l.replace(GREP_PREFIX, '')),
+    ...shared.map((k) => lines.map((l, i) => (paths[i].has(k) ? l.slice(paths[i].get(k)) : l)))];
+}
 function diffSides(printed) {
-  const lines = printed.map(unprinted);
-  if (!lines.some((l) => /^[+-]/.test(l))) return [];
-  const side = (drop, mark) => lines.filter((l) => l[0] !== drop).map((l) => l.replace(mark, ''));
-  return [side('+', /^[- ]/), side('-', /^[+ ]/)];
+  return grepCuts(printed.map((l) => l.replace(LOG_TIME, ''))).flatMap((cut) => {
+    const lines = cut.map((l) => l.replace(LINE_NUMBER, ''));
+    if (!lines.some((l) => /^[+-]/.test(l))) return [];
+    const side = (drop, mark) => lines.filter((l) => l[0] !== drop).map((l) => l.replace(mark, ''));
+    return [side('+', /^[- ]/), side('-', /^[+ ]/)];
+  });
 }
 // Whether body lines `ls` hold a whole key `label` names: a PKCS#1 or SEC1 key's ciphertext under its two
 // passphrase headers, first or second, or bytes that decode to one (derKey, opensshKey).
