@@ -74,22 +74,23 @@ export const EDIT_GRACE_MS = 2 * 60 * 1000;
 export const jiraTime = (s) => Date.parse(String(s ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
 
 // The last covered answer for `key`, from the asks kept answered and the answers intake acted on: {chose,
-// at (ms), finding} or null. A drop acted on is timed from when it was acted on, after desk's own writes.
+// at (ms), finding, superseded?} or null. A drop acted on is timed from when it was acted on, after desk's own
+// writes; one intake did not act on, from its answer. `superseded` is why a drop no longer holds.
 export function lastCoveredAnswer(state, key) {
   const seen = [
     ...answeredAsks(repoStateOf(state)).filter((a) => coveredKey(a) === key).map((a) => ({ chose: a.chose, at: Date.parse(a.answered_at), finding: coveredFinding(a) })),
-    ...Object.values(readmitDone(state)).filter((d) => d?.key === key).map((d) => ({ chose: d.chose, at: Date.parse(d.at), finding: d.finding ?? 'already covered' })),
+    ...Object.values(readmitDone(state)).filter((d) => d?.key === key).map((d) => ({ chose: d.chose, at: Date.parse(d.at), finding: d.finding ?? 'already covered', ...(d.superseded ? { superseded: d.superseded } : {}) })),
   ].filter((x) => Number.isFinite(x.at));
   return seen.sort((a, b) => a.at - b.at).at(-1) ?? null;
 }
 
-// Why ticket `key` is left out as dropped, or null: its last covered answer is drop and it was not edited
-// since (`updatedOf()` its Jira `updated`, read only then; unread counts as unedited), or, with no answer
+// Why ticket `key` is left out as dropped, or null: its last covered answer is drop, not superseded, and it
+// was not edited since (`updatedOf()` its Jira `updated`, read only then; unread counts as unedited), or, with no answer
 // on record (desk's state reset), it carries DROP_LABEL (`labels`).
 export function droppedWhy(state, key, { labels = [], updatedOf = () => null } = {}) {
   const last = lastCoveredAnswer(state, key);
   if (last) {
-    if (last.chose !== 'drop') return null;
+    if (last.chose !== 'drop' || last.superseded) return null;
     if (jiraTime(updatedOf()) > last.at + EDIT_GRACE_MS) return null;
     return `dropped as ${last.finding} on ${new Date(last.at).toISOString().slice(0, 10)}: edit the ticket to have it triaged again`;
   }

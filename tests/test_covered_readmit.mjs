@@ -2,8 +2,8 @@
 // layer: L1
 // covers: desk/bin/intake.mjs desk/bin/covered.mjs
 // intake.mjs coveredAnswers and readmitCovered against a scratch state folder's asks.json, with the
-// Jira read and the admit stubbed (DS-1406 AC3); a drop acted on and left out (DS-1542).
-import { readFileSync } from 'node:fs';
+// Jira read and the admit stubbed (DS-1406 AC3); a drop acted on and left out (DS-1542), or overtaken (DS-1560).
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
 import { askCovered, dropComment, dropCovered, droppedWhy, DROP_LABEL, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/covered.mjs';
@@ -16,6 +16,8 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 
 const NOW = Date.parse('2026-12-05T17:35:00Z');
 const over = { path: 'desk/bin/pass.mjs', share: '3 of 4 criteria' };
+// A drop with nothing to overtake it: unedited since the answer, in no queue and with no PR.
+const quiet = { updatedOf: () => '2026-12-05T17:34:00.000+0000', queuesOf: () => [], prsOf: () => [] };
 const admitted = (key) => ({ ran: true, lines: [`admitted ${key} behind the queue`], admitted: [key], refused: [], limited: [] });
 const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}`], admitted: [], refused: [key], limited: [] });
 
@@ -99,7 +101,7 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   t('AC2 a drop answer is pending', [coveredDrops(S, NOW + 1).map((a) => [a.key, a.finding]), coveredAnswers(S, NOW + 1)], [[['DS-1536', 'already covered by desk/bin/pass.mjs: 3 of 4 criteria']], []]);
   t('AC1 an answered drop not yet acted on is left out already', droppedWhy(S, 'DS-1536', { updatedOf: () => null }).startsWith('dropped as already covered by desk/bin/pass.mjs: 3 of 4 criteria on 2026-12-05'), true);
   const drops = [];
-  const r = await readmitCovered(S, { now: NOW + 1, clock: () => NOW + 30_000, admit: () => { throw new Error('a drop admits nothing'); }, drop: (k, f) => { drops.push([k, f]); return { did: 'closed', line: `${k} moved to Won't Do, with a comment quoting the finding` }; } });
+  const r = await readmitCovered(S, { ...quiet, now: NOW + 1, clock: () => NOW + 30_000, admit: () => { throw new Error('a drop admits nothing'); }, drop: (k, f) => { drops.push([k, f]); return { did: 'closed', line: `${k} moved to Won't Do, with a comment quoting the finding` }; } });
   t('AC2 readmit acts on the drop with the finding', drops, [['DS-1536', 'already covered by desk/bin/pass.mjs: 3 of 4 criteria']]);
   t('AC2 the tick says so', r.lines, ["intake: DS-1536 answered drop on its already-covered question: DS-1536 moved to Won't Do, with a comment quoting the finding"]);
   const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
@@ -167,11 +169,11 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const S = scratch('covered-drop-retry-');
   const { id } = askCovered(S, 'DS-77', over, NOW - 60_000);
   answerAsk(S, id, { chose: 'drop', at: NOW });
-  await readmitCovered(S, { now: NOW + 1, clock: () => NOW + 300_000, drop: (k) => ({ did: null, retry: true, line: `${k} not moved to Won't Do (HTTP 503); desk's state keeps the drop` }) });
+  await readmitCovered(S, { ...quiet, now: NOW + 1, clock: () => NOW + 300_000, drop: (k) => ({ did: null, retry: true, line: `${k} not moved to Won't Do (HTTP 503); desk's state keeps the drop` }) });
   t('a failed drop is still pending', coveredDrops(S, NOW + 2).map((a) => a.key), ['DS-77']);
   t('a failed drop still leaves the ticket out, its own comment not read as an edit', droppedWhy(S, 'DS-77', { updatedOf: () => '2026-12-05T17:39:50.000+0000' }) !== null, true);
   const tries = [];
-  await readmitCovered(S, { now: NOW + 3, clock: () => NOW + 400_000, updatedOf: () => '2026-12-05T17:39:50.000+0000', drop: (k) => { tries.push(k); return { did: 'closed', line: `${k} moved to Won't Do` }; } });
+  await readmitCovered(S, { ...quiet, now: NOW + 3, clock: () => NOW + 400_000, updatedOf: () => '2026-12-05T17:39:50.000+0000', drop: (k) => { tries.push(k); return { did: 'closed', line: `${k} moved to Won't Do` }; } });
   const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
   t('the next tick tries again, and a success ends it', [tries, coveredDrops(S, NOW + 4), rec.jira, rec.retry, rec.tries], [['DS-77'], [], 'closed', undefined, 2]);
 }
@@ -183,7 +185,7 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const { id } = askCovered(S, 'DS-78', over, NOW - 60_000);
   answerAsk(S, id, { chose: 'drop', at: NOW });
   let r;
-  for (let n = 1; n <= 3; n++) r = await readmitCovered(S, { now: NOW + n, clock: () => NOW + n * 1000, updatedOf: () => null, drop: fail });
+  for (let n = 1; n <= 3; n++) r = await readmitCovered(S, { ...quiet, now: NOW + n, clock: () => NOW + n * 1000, drop: fail });
   const rec = JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
   t('after three failed tries it is not retried, and says so', [coveredDrops(S, NOW + 4), rec.tries, rec.retry, r.lines[0].endsWith('not retried after 3 tries')], [[], 3, undefined, true]);
   t('desk\'s state still keeps the drop', droppedWhy(S, 'DS-78') !== null, true);
@@ -191,10 +193,10 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const E2 = scratch('covered-drop-retry-');
   const ask = askCovered(E2, 'DS-79', over, NOW - 60_000);
   answerAsk(E2, ask.id, { chose: 'drop', at: NOW });
-  await readmitCovered(E2, { now: NOW + 1, clock: () => NOW + 60_000, drop: fail });
+  await readmitCovered(E2, { ...quiet, now: NOW + 1, clock: () => NOW + 60_000, drop: fail });
   const edited = '2026-12-05T17:45:00.000+0000';
   const calls = [];
-  const e = await readmitCovered(E2, { now: NOW + 2, updatedOf: () => edited, drop: (k) => { calls.push(k); return fail(k); } });
+  const e = await readmitCovered(E2, { ...quiet, now: NOW + 2, updatedOf: () => edited, drop: (k) => { calls.push(k); return fail(k); } });
   t('AC3 edited since the last try, the drop is not retried', [calls, coveredDrops(E2, NOW + 3), e.lines], [[], [], ['intake: DS-79 answered drop on its already-covered question: DS-79 was edited since desk last tried Jira, so the drop is not retried']]);
   t('AC3 and the edited ticket may be triaged again', droppedWhy(E2, 'DS-79', { updatedOf: () => edited }), null);
 }
@@ -204,6 +206,64 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const issue = { key: 'DS-1536', fields: { issuetype: { name: 'Bug' }, summary: 'a bug' } };
   t('AC1 candidates leave a dropped ticket out, naming the drop', leftOut(issue, { dropped: (i) => (i.key === 'DS-1536' ? 'dropped as already covered by x: 1 of 1 y on 2026-12-10: edit the ticket to have it triaged again' : null) }), 'dropped as already covered by x: 1 of 1 y on 2026-12-10: edit the ticket to have it triaged again');
   t('AC1 one not dropped is offered as before', leftOut(issue, { dropped: () => null }), null);
+}
+
+// DS-1560: a drop the ticket has moved past is recorded as superseded, with nothing written to Jira.
+{
+  const ANSWER = NOW, HOUR = 3_600_000, LATER = NOW + 48 * HOUR;
+  const at = (ms) => new Date(ms).toISOString();
+  const dropped = (key) => { const S = scratch('covered-overtaken-'); const { id } = askCovered(S, key, over, NOW - 60_000); answerAsk(S, id, { chose: 'drop', at: ANSWER }); return { S, id }; };
+  const rec = ({ S, id }) => JSON.parse(readFileSync(join(S, READMIT_FILE), 'utf8')).done[id];
+  const tick = async (w, opts) => { const drops = []; const r = await readmitCovered(w.S, { ...quiet, now: LATER, clock: () => LATER, drop: (k) => { drops.push(k); return { did: 'closed', line: `${k} closed` }; }, ...opts }); return { drops, line: r.lines[0] }; };
+  const admittedIn = (S, key, ms) => writeFileSync(join(S, 'intake.json'), JSON.stringify({ tickets: { [key]: { at: at(ms), outcome: 'admitted' } } }));
+  const pr = (number, state, ms) => ({ number, state, createdAt: at(ms) });
+  const readmitted = () => [{ tickets: { 'SV-1682': { added_at: at(ANSWER + 30 * HOUR) } } }];
+
+  // SV-1682: dropped, then re-scoped and admitted again, then a PR opened, before any tick acted on the drop.
+  let w = dropped('SV-1682');
+  admittedIn(w.S, 'SV-1682', ANSWER + 30 * HOUR);
+  let r = await tick(w, { updatedOf: () => at(ANSWER + 40 * HOUR), queuesOf: readmitted, prsOf: () => [pr(4418, 'OPEN', ANSWER + 40 * HOUR)] });
+  t('AC3 SV-1682: no comment and no transition come from the drop', r.drops, []);
+  t('AC3 and it is recorded as superseded, saying why', [r.line, rec(w).superseded, rec(w).jira, coveredDrops(w.S, LATER)], ['intake: SV-1682 answered drop on its already-covered question: SV-1682 was edited since the answer, so the drop is not acted on', 'was edited since the answer', null, []]);
+  t('AC1 a superseded drop does not leave the ticket out', droppedWhy(w.S, 'SV-1682', { updatedOf: () => null }), null);
+
+  for (const [name, opts, why] of [
+    ['admitted to a queue again', { queuesOf: readmitted }, 'was admitted again since the answer'],
+    ['got a PR that merged', { prsOf: () => [pr(7, 'MERGED', ANSWER + HOUR)] }, 'got PR #7 (merged) since the answer'],
+    ['got a PR that was closed', { prsOf: () => [pr(7, 'CLOSED', ANSWER + HOUR)] }, 'got PR #7 (closed) since the answer'],
+  ]) {
+    w = dropped('SV-1682');
+    r = await tick(w, opts);
+    t(`AC1 ${name}, the drop is superseded`, [r.drops, rec(w).superseded], [[], why]);
+  }
+  w = dropped('DS-5');
+  admittedIn(w.S, 'DS-5', ANSWER + HOUR);
+  r = await tick(w, {});
+  t('AC1 on the register as admitted since, the drop is superseded', [r.drops, rec(w).superseded], [[], 'was admitted again since the answer']);
+  w = dropped('DS-5');
+  admittedIn(w.S, 'DS-5', ANSWER - HOUR);
+  r = await tick(w, { queuesOf: () => [{ tickets: { 'DS-5': { added_at: at(ANSWER - HOUR) } } }], prsOf: () => [pr(6, 'CLOSED', ANSWER - HOUR)] });
+  t('admitted, and its PR closed, before the answer, the drop is acted on', [r.drops, rec(w).jira], [['DS-5'], 'closed']);
+  w = dropped('DS-5');
+  const again = askCovered(w.S, 'DS-5', over, ANSWER + HOUR);
+  answerAsk(w.S, again.id, { chose: 'build', at: ANSWER + HOUR });
+  r = await tick(w, { admit: admitted });
+  t('AC1 answered build since, the drop is superseded', [r.drops, rec(w).superseded], [[], 'was answered build since']);
+
+  for (const state of ['OPEN', 'MERGED']) {
+    w = dropped('DS-5');
+    r = await tick(w, { prsOf: () => [pr(6, state, ANSWER - HOUR)] });
+    t(`AC2 with a PR ${state} from before the answer, it is not closed, and stays out of triage`, [r.drops, rec(w).held, droppedWhy(w.S, 'DS-5') !== null], [[], `has PR #6 (${state.toLowerCase()})`, true]);
+  }
+  for (const [name, opts] of [['GitHub', { prsOf: () => null }], ['a queue', { queuesOf: () => { throw new Error('bad JSON'); } }]]) {
+    w = dropped('DS-5');
+    r = await tick(w, opts);
+    t(`AC2 with ${name} unread, the drop waits for a later tick`, [r.drops, coveredDrops(w.S, LATER).map((a) => a.key), r.line.endsWith('; the next tick tries again')], [[], ['DS-5'], true]);
+  }
+  w = dropped('DS-5');
+  r = await tick(w, { updatedOf: () => null });
+  const next = await tick(w, { now: LATER + 1, updatedOf: () => at(ANSWER + HOUR) });
+  t('AC1 an edit a try could not read still supersedes the drop at the next', [r.drops, next.drops, typeof rec(w).superseded], [[], [], 'string']);
 }
 
 process.exit(fails ? 1 : 0);
