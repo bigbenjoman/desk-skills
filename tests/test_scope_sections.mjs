@@ -183,7 +183,7 @@ t('DS-1418 a suite naming another by path, with no runs: line, inherits nothing'
 const cf = { ...tree,
   'tests/x.covers': '# modules the suite reads\ndesk/bin/lo*.mjs\ndesk/bin/lone.mjs\n\nskills/desk-b/**\n',
   'tests/test_listed.mjs': "// suite: listed\n// layer: L1\n// covers-file: tests/x.covers\nrun()",
-  'tests/test_globbed.mjs': "// suite: globbed\n// covers: desk/bin/l*.mjs\nrun()",
+  'tests/test_globbed.mjs': "// suite: globbed\n// covers: desk/bin/l*.mjs tests/test_docs*.mjs\nrun()",
 };
 const fmap = buildMap(Object.keys(cf), (p) => cf[p]);
 const fclaims = (p) => [...(fmap.claims.get(p) ?? [])].filter((s) => s !== 'test_lint.sh').sort();
@@ -199,9 +199,9 @@ t('issue-1760 a script only a covers file glob claims is unclaimed: changing it 
   [['test_lint.sh', 'test_listed.mjs'], ['skills/desk-b/bin/helper.mjs']]);
 t('issue-1760 a covers: line glob still claims no script', fclaims('desk/bin/lock.mjs').includes('test_globbed.mjs'), false);
 const cb = (...ch) => coveredBy(ch, fmap).filter((s) => s !== 'test_lint.sh');
-t('DS-1588 AC1 coveredBy: a covers: or covers-file: line naming the file, a glob for a document only, old name or new',
-  [cb(...M('desk/bin/lone.mjs')), cb(...M('desk/bin/lock.mjs')), cb(...M('skills/desk-b/SKILL.md')), cb({ status: 'R', path: 'desk/bin/new.mjs', from: 'desk/bin/lone.mjs' })],
-  [['test_listed.mjs'], [], ['test_docs.mjs', 'test_listed.mjs'], ['test_listed.mjs']]);
+t('DS-1588 AC1 coveredBy: a covers: or covers-file: line naming the file, a glob for a document or a suite only, old name or new',
+  [cb(...M('desk/bin/lone.mjs')), cb(...M('desk/bin/lock.mjs')), cb(...M('skills/desk-b/SKILL.md')), cb(...M('tests/test_docs.mjs')), cb({ status: 'R', path: 'desk/bin/new.mjs', from: 'desk/bin/lone.mjs' })],
+  [['test_listed.mjs'], [], ['test_docs.mjs', 'test_listed.mjs'], ['test_globbed.mjs'], ['test_listed.mjs']]);
 t('issue-1760 the covers file is claimed by the suite naming it, so changing it runs that suite', decide(M('tests/x.covers'), fmap).suites.includes('test_listed.mjs'), true);
 }
 

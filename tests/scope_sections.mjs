@@ -1126,10 +1126,10 @@ export function nearest(changes, map, before = null) {
 }
 
 // The suites whose covers: or covers-file: line names a changed file, old name or new: by its path, or, for
-// one that is not a script, by a glob too. A glob names no script, as in buildMap().
+// a document or a suite, by a glob too. A glob names no other script, as in buildMap().
 export function coveredBy(changes, map) {
   const paths = changes.flatMap((c) => [c.path, c.from]).filter(Boolean);
-  const names = (g, p) => (g.includes('*') ? !CODE_EXT.test(p) && globRe(g).test(p) : g === p);
+  const names = (g, p) => (g.includes('*') ? (isSuite(p) || !CODE_EXT.test(p)) && globRe(g).test(p) : g === p);
   return map.suites.filter((s) => s.covers.some((g) => paths.some((p) => names(g.replace(/,$/, ''), p)))).map((s) => s.file);
 }
 
