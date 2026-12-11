@@ -2,11 +2,11 @@
 // layer: L1
 // covers: desk/bin/intake.mjs desk/bin/covered.mjs
 // intake.mjs coveredAnswers and readmitCovered against a scratch state folder's asks.json, with the
-// Jira read and the admit stubbed (DS-1406 AC3); a drop acted on and left out (DS-1542), or overtaken (DS-1560).
+// Jira read and the admit stubbed (DS-1406 AC3); a drop acted on and left out (DS-1542), or overtaken.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
-import { askCovered, dropComment, dropCovered, droppedWhy, DROP_LABEL, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/covered.mjs';
+import { askCovered, closeMerged, dropComment, dropCovered, droppedWhy, DROP_LABEL, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/covered.mjs';
 import { coveredAnswers, coveredDrops, readmitCovered } from '../desk/bin/intake.mjs';
 import { leftOut } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';
@@ -17,7 +17,7 @@ const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringi
 const NOW = Date.parse('2026-12-05T17:35:00Z');
 const over = { path: 'desk/bin/pass.mjs', share: '3 of 4 criteria' };
 // A drop with nothing to overtake it: unedited since the answer, in no queue and with no PR.
-const quiet = { updatedOf: () => '2026-12-05T17:34:00.000+0000', queuesOf: () => [], prsOf: () => [] };
+const quiet = { updatedOf: () => '2026-12-05T17:34:00.000+0000', queuesOf: () => [], prsOf: () => [], close: () => ({ did: null, line: 'left open' }) };
 const admitted = (key) => ({ ran: true, lines: [`admitted ${key} behind the queue`], admitted: [key], refused: [], limited: [] });
 const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}`], admitted: [], refused: [key], limited: [] });
 
@@ -162,6 +162,48 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   }
   r = dropCovered('DS-1', finding, { perm: yes(['jira-edit']), run: failing('labels').run, done: 'Done', person: 'me' });
   t('a failed label is retried at a later tick', [r.did, r.retry], [null, true]);
+
+  // closeMerged: a ticket in no queue, closed on its merged PR as a pass closes one.
+  const landed = { number: 6, baseRefName: 'main', mergeCommit: { oid: 'abc1234' } };
+  const moving = ({ status = 'To Do', category = 'new', assignee = 'me', comments = '' } = {}) => {
+    const calls = [];
+    let now = status;
+    const run = (cmd, args) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'get') return { ok: true, out: JSON.stringify({ key: args[1], fields: { assignee: { accountId: assignee }, status: { name: now, statusCategory: { key: category } } } }), err: '' };
+      if (args[0] === 'transitions') return { ok: true, out: ts, err: '' };
+      if (args[0] === 'comments') return { ok: true, out: comments, err: '' };
+      if (args[0] === 'transition') now = 'Done';
+      return { ok: true, out: '', err: '' };
+    };
+    return { calls, run, writes: () => calls.filter((c) => /^(comment|transition) /.test(c)) };
+  };
+  const conf = (over = {}) => (id) => ({ 'done-state': 'Done', 'done-when': 'merge', 'default-branch': 'main', ...over })[id] ?? null;
+  const granted = yes(['jira-close-own-merged', 'jira-comment']);
+  const closeIt = (m, pr = landed, opts = {}) => closeMerged('DS-1', pr, { perm: granted, run: m.run, conf: conf(), repo: 'o/r', person: 'me', ...opts });
+  const body = 'PR #6 merged: https://github.com/o/r/pull/6, merge commit abc1234. Moved to Done. (DS-1/desk-autopilot merged PR #6)';
+  let m = moving();
+  r = closeIt(m);
+  t('AC2 a merged PR closes its ticket with its own comment, never the drop\'s', [r.did, r.retry, m.writes()], ['closed', undefined, [`comment DS-1 ${body}`, 'transition DS-1 31']]);
+  for (const [name, mk, pr, opts] of [
+    ['already in a done state', { status: "Won't Do", category: 'done' }, landed, {}],
+    ['another person\'s', { assignee: 'someone-else' }, landed, {}],
+    ['whose PR merged off the default branch', {}, { ...landed, baseRefName: 'epic/x' }, {}],
+    ['with Done when unread', {}, landed, { conf: (id) => { if (id === 'done-when') throw new Error('unread'); return conf()(id); } }],
+  ]) {
+    m = moving(mk);
+    r = closeIt(m, pr, opts);
+    t(`AC2 a ticket ${name} is left as it is`, [r.did, r.retry, m.writes()], [null, undefined, []]);
+  }
+  const asked = [];
+  m = moving();
+  r = closeIt(m, landed, { perm: yes([]), ask: (text) => asked.push(text) });
+  t('AC2 without the grant the move goes on needs-you', [r.did, r.retry, m.writes(), asked.length], [null, undefined, [], 1]);
+  for (const op of ['get', 'transitions', 'comments', 'comment', 'transition']) {
+    m = moving();
+    r = closeIt({ run: (cmd, args) => (args[0] === op ? { ok: false, out: '', err: 'HTTP 503' } : m.run(cmd, args)) });
+    t(`AC2 a failed ${op} call closing on the PR is retried`, [r.did, r.retry, r.line.includes('HTTP 503')], [null, true, true]);
+  }
 }
 
 // A drop whose Jira call failed stays pending, timed from its last try, until one succeeds.
@@ -208,7 +250,7 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   t('AC1 one not dropped is offered as before', leftOut(issue, { dropped: () => null }), null);
 }
 
-// DS-1560: a drop the ticket has moved past is recorded as superseded, with nothing written to Jira.
+// A drop the ticket has moved past is recorded as superseded, with nothing written to Jira.
 {
   const ANSWER = NOW, HOUR = 3_600_000, LATER = NOW + 48 * HOUR;
   const at = (ms) => new Date(ms).toISOString();
@@ -219,7 +261,7 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const pr = (number, state, ms) => ({ number, state, createdAt: at(ms) });
   const readmitted = () => [{ tickets: { 'SV-1682': { added_at: at(ANSWER + 30 * HOUR) } } }];
 
-  // SV-1682: dropped, then re-scoped and admitted again, then a PR opened, before any tick acted on the drop.
+  // Dropped, then edited and admitted again, then a PR opened, before any tick acted on the drop.
   let w = dropped('SV-1682');
   admittedIn(w.S, 'SV-1682', ANSWER + 30 * HOUR);
   let r = await tick(w, { updatedOf: () => at(ANSWER + 40 * HOUR), queuesOf: readmitted, prsOf: () => [pr(4418, 'OPEN', ANSWER + 40 * HOUR)] });
@@ -253,9 +295,30 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   for (const state of ['OPEN', 'MERGED']) {
     w = dropped('DS-5');
     r = await tick(w, { prsOf: () => [pr(6, state, ANSWER - HOUR)] });
-    t(`AC2 with a PR ${state} from before the answer, it is not closed, and stays out of triage`, [r.drops, rec(w).held, droppedWhy(w.S, 'DS-5') !== null], [[], `has PR #6 (${state.toLowerCase()})`, true]);
+    t(`AC2 with a PR ${state} from before the answer, the drop does not close it, and it stays out of triage`, [r.drops, rec(w).held, droppedWhy(w.S, 'DS-5') !== null], [[], `has PR #6 (${state.toLowerCase()})`, true]);
   }
-  for (const [name, opts] of [['GitHub', { prsOf: () => null }], ['a queue', { queuesOf: () => { throw new Error('bad JSON'); } }]]) {
+  const closes = [];
+  const close = (k, p) => { closes.push([k, p.number]); return { did: 'closed', line: `${k} moved to Done` }; };
+  for (const [name, ms, why] of [['before', ANSWER - HOUR, 'has PR #6 (merged)'], ['after', ANSWER + HOUR, 'got PR #6 (merged) since the answer']]) {
+    w = dropped('DS-5');
+    r = await tick(w, { close, prsOf: () => [pr(6, 'MERGED', ms)] });
+    t(`AC2 a PR merged ${name} the answer closes the ticket, not the drop`, [r.drops, closes.splice(0), r.line, rec(w).jira], [[], [['DS-5', 6]], `intake: DS-5 answered drop on its already-covered question: DS-5 ${why}, so the drop is not acted on; DS-5 moved to Done`, 'closed']);
+  }
+  for (const [name, opts] of [
+    ['another PR still open', { prsOf: () => [pr(6, 'MERGED', ANSWER - HOUR), pr(8, 'OPEN', ANSWER - HOUR)] }],
+    ['the ticket in a queue, whose pass closes it', { prsOf: () => [pr(6, 'MERGED', ANSWER - HOUR)], queuesOf: () => [{ tickets: { 'DS-5': {} } }] }],
+    ['the ticket edited since', { prsOf: () => [pr(6, 'MERGED', ANSWER - HOUR)], updatedOf: () => at(ANSWER + HOUR) }],
+    ['its last edit unread', { prsOf: () => [pr(6, 'MERGED', ANSWER - HOUR)], updatedOf: () => null }],
+  ]) {
+    w = dropped('DS-5');
+    r = await tick(w, { close, ...opts });
+    t(`AC2 with ${name}, the tick closes nothing`, [r.drops, closes.splice(0)], [[], []]);
+  }
+  w = dropped('DS-5');
+  await tick(w, { close: () => ({ did: null, retry: true, line: 'DS-5 not closed (HTTP 503)' }), prsOf: () => [pr(6, 'MERGED', ANSWER - HOUR)] });
+  t('AC2 a close that failed is tried again', coveredDrops(w.S, LATER).map((a) => a.key), ['DS-5']);
+
+  for (const [name, opts] of [['GitHub',{ prsOf: () => null }], ['a queue', { queuesOf: () => { throw new Error('bad JSON'); } }]]) {
     w = dropped('DS-5');
     r = await tick(w, opts);
     t(`AC2 with ${name} unread, the drop waits for a later tick`, [r.drops, coveredDrops(w.S, LATER).map((a) => a.key), r.line.endsWith('; the next tick tries again')], [[], ['DS-5'], true]);
