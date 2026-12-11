@@ -18,6 +18,7 @@ import {
   cloudSetupRows,
   cloudStartMode,
   deskReviewEnabled,
+  deskTarget,
   handOver,
   readEnded,
   readPending,
@@ -56,7 +57,10 @@ import {
   refreshDelivered,
   refreshTicketFile,
 } from './start-local.mjs';
-import { onSubscription } from './start-login.mjs';
+import {
+  onSubscription,
+  subscriptionCloudGap,
+} from './start-login.mjs';
 import {
   existsSync,
   readFileSync,
@@ -194,6 +198,13 @@ function placedLocal(ctx, t, why) {
   const at = new Date().toISOString();
   ctx.q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`, `start_place=${JSON.stringify({ where: 'local', why, at })}`);
 }
+// Why no cloud session may start for this repo whatever its login, or null: it codes on a subscription
+// no cloud session runs on (subscriptionCloudGap), or no installed release is one a session could be
+// brought to (deskTarget). Its cloud-eligible tickets run here instead.   -> { why } | null
+export function repoCloudGap(repoSub, repoGo) {
+  const { why } = deskTarget(readInstalled());
+  return subscriptionCloudGap(repoSub, repoGo) ?? (why ? { why } : null);
+}
 // Why no session of this repo may start in the cloud, or null: config §3b "Cloud environment" names no
 // environment id of its own (NO_OWN_ENV), another repo at `cloud` names the same one (as plan-batch
 // refuses), the installed CLI cannot pass one (CLOUD_NO_ENV_FLAG), or this pass's start in it was refused
@@ -254,10 +265,12 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     report.advanced.push(`${t.key}: ${f ? `its ${tryLabel(f)} on PR #${f.pr}` : 'its handoff'} not started in the cloud: ${why}. ` +
       `Pinned to this computer (queue.mjs set ${t.key} location=auto clears that), where a local worker carries it on`);
   };
-  const noEnv = noOwnEnvironment(ctx, cloudEnvRow);
-  if (noEnv) {
-    if (DRY) { report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noEnv})`); return; }
-    notInCloud(noEnv);
+  // Nor does one start that its brief could not bring to the installed release (deskTarget).
+  const desk = deskTarget(readInstalled());
+  const noCloud = noOwnEnvironment(ctx, cloudEnvRow) ?? desk.why;
+  if (noCloud) {
+    if (DRY) { report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noCloud})`); return; }
+    notInCloud(noCloud);
     return;
   }
   // A handoff whose briefing cannot be read parks as a local one does (spawnHandoff), its handoff cleared.
@@ -307,7 +320,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const links = f ? { designs: [], dir: null, missing: [], error: null } : publishedLinks(MAIN, text, `origin/${DEFAULT_BRANCH}`, { key: t.key });
   if (links.error) { designLocal(ctx, t, `the designs it links could not be read for a cloud session (${links.error})`); return; }
   if (links.missing.length) { designLocal(ctx, t, `no design ref or copy on ${DEFAULT_BRANCH} holds ${links.missing.join(', ')}, which it links, so a cloud session could not read it`); return; }
-  const running = ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
+  const running = ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, desk: desk.commit, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
     ...(handoff ? ['handoff=null'] : []),
     ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])];
   if (!recordRunning(t.key, running, 'no cloud session was started')) return;
@@ -318,9 +331,9 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
   const { designs, dir: designDir } = links;
-  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null })
+  const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, desk: desk.commit, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
+      desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
   if (s.error) {
@@ -347,14 +360,15 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // below records the new one without it.
   if (f) lateCloudPush(t, head.head, { strip: false, writer: { kind: 'cloud', session: s.session, pr: f.pr, started, ...(claim ? { claim } : {}) } });
   // config_dir is kept so the retry follow-up (advanceCloud) reaches the session on the same login.
-  // `shots` is the ref a first session's prompt told it to push its screenshots to, which advanceCloud
-  // fetches (a fix try's prompt names none), and `env` the environment it was told to check it runs in,
-  // which a stall report names.
-  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null, ...(pick.fallback ? { fallback: true } : {}) },
+  // `desk` is the release its brief brings it to, which a later fix try sent to it and its PR's
+  // desk-commit line are compared with. `shots` is the ref a first session's prompt told it to push its
+  // screenshots to, which advanceCloud fetches (a fix try's prompt names none), and `env` the environment
+  // it was told to check it runs in, which a stall report names.
+  q('set', t.key, `cloud=${JSON.stringify({ session: s.session, url: s.url, name, started, desk: desk.commit, ...onPr, login: { name: login.name, email, config_dir: login.configDir ?? null, ...(pick.fallback ? { fallback: true } : {}) },
     ...(cloudEnvRow ? { env: cloudEnvRow.name } : {}), ...(!f && cloudEnvRow && needs?.browser ? { shots } : {}) })}`, ...fixStarted(t));
   if (!t.spawned_at) q('set', t.key, `spawned_at=${started}`);
   refreshDelivered(ctx, t, refreshed);
-  const what = f ? ` (${tryLabel(f)} on PR #${f.pr}, ${t.cloud?.local_pr ? 'from its pushed branch' : 'its own session gone'}${relayLabel(relay)})`
+  const what = f ? ` (${tryLabel(f)} on PR #${f.pr}, ${t.cloud?.local_pr ? 'from its pushed branch' : 'its own session gone'}${deskMoved(t.cloud?.desk, desk.commit)}${relayLabel(relay)})`
     : handoff ? ` (its handoff, from its pushed branch ${t.branch})` : '';
   report.spawned.push(`${t.key} in a cloud session on ${who}: ${s.url}${what}${refreshed.line}`);
   ctx.cloudSpawned += 1;
@@ -391,6 +405,10 @@ const relayLabel = (r) => {
   const parts = [r?.answers?.length && `${r.answers.length} answer(s)`, r?.notes?.length && `${r.notes.length} note(s)`].filter(Boolean);
   return parts.length ? `, with ${parts.join(' and ')} recorded for it` : '';
 };
+
+// ", its desk moved from release A to B" for the report, or '' where the session before was on B too or
+// its release was not recorded.
+const deskMoved = (was, now) => (was && was !== now ? `, its desk moved from release ${was.slice(0, 12)} to ${now.slice(0, 12)}` : '');
 
 // PR #`pr`'s head now, read fresh before a fix try goes out to a cloud session: -> { head } or { why }.
 // Neither the try's own head (drafted when its findings were read) nor a later read can stand in for it:
@@ -461,6 +479,14 @@ export function sendCloudFix(ctx, t) {
       `A new writer on login ${REPO_LOGIN.name} takes the try once that session is archived`);
     return;
   }
+  // A session behind the installed release is brought to it by this send (cloudFixMsg `desk`). With no
+  // release it can be brought to, nothing is sent: it may be live, so no local writer takes its PR either.
+  const desk = deskTarget(readInstalled());
+  if (desk.why) {
+    sayWait('step', `${t.key}: its ${tryLabel(f)} on PR #${f.pr} was not sent to its cloud session ${where}, since ${desk.why}. It stays queued; the next pass tries again`);
+    return;
+  }
+  const behind = c.desk !== desk.commit;
   // Recorded running before the send, which cannot be taken back: a refused write sends nothing. What
   // the session's first round left (a scrub, an unfinished PR's follow-ups, a retry) does not carry over.
   const head = cloudFixHead(ctx, f.pr);
@@ -477,11 +503,11 @@ export function sendCloudFix(ctx, t) {
   // What was recorded for the ticket and not yet sent goes with the try, and is recorded with it; a send that
   // fails puts `cloud` back as it was, so what it carried goes again on the next.
   const relay = cloudRelay(ctx, t, c.relayed ?? null, at);
-  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
+  if (!recordRunning(t.key, ['stage=cloud', `cloud=${JSON.stringify({ ...round, desk: desk.commit, fix: cloudFixOut(f, at, head.head), relayed: relay.relayed })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'spawn_failed=null'],
     `its ${tryLabel(f)} was not sent to cloud session ${where}`)) return;
   // There, the session is told again to lease against the head read now and claim its pushes, so a later
   // try's push is not taken for that one's.
-  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim }), { env: cloudEnv(c) });
+  const sent = sendCloud(c.session, cloudFixMsg({ pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), relay, lease: claim ? head.head : null, claim, desk: behind ? desk.commit : null }), { env: cloudEnv(c) });
   if (sent.error) {
     // Back to queued as it was, its try unstarted.
     const back = ['state=triaged', `stage=${t.stage ?? 'null'}`, `result=${t.result ? JSON.stringify(t.result) : 'null'}`];
@@ -509,7 +535,7 @@ export function sendCloudFix(ctx, t) {
   // is its writer now, so the local round it would have resumed is not started after it.
   const local = [...(toResume(t) ? ['resume=null'] : []), ...(toHandoff(t) ? ['handoff=null'] : [])];
   if (local.length) q('set', t.key, ...local);
-  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${cloudOn(c)}${relayLabel(relay)}`);
+  report.spawned.push(`${t.key}: ${tryLabel(f)} on PR #${f.pr} sent to its cloud session ${where}${cloudOn(c)}${deskMoved(c.desk, desk.commit)}${relayLabel(relay)}`);
   runningKeys.add(t.key);
   cloudKeys.add(t.key);
   actedOn(t);
