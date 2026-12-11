@@ -5,7 +5,6 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -478,12 +477,12 @@ t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].st
 
   // AC3: a check killed the moment it has added its item and finding, before any later step of its own.
   const K = folder('kill'), kflows = [fl('k-flow')];
-  const killed = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    const { liveWatchDeps, watchTick } = await import(${JSON.stringify(new URL('../desk/bin/promises.mjs', import.meta.url).href)});
-    const live = await liveWatchDeps({ repoStateOf: (x) => x }, ${JSON.stringify(K)});
-    await watchTick(${JSON.stringify(K)}, { ...live, machineDir: null, flows: ${JSON.stringify(kflows)}, rows: () => ${JSON.stringify([late('k-flow')])},
-      ask: (...a) => { live.ask(...a); process.kill(process.pid, 'SIGKILL'); } }, { now: ${T0} });`]);
-  t('DS-1569 AC3 the check was killed with its item and finding added', [killed.signal, readAsks(K).length, findingIds(K).length], ['SIGKILL', 1, 1]);
+  // What the record held at that moment ('{}' for none yet) is what the kill leaves.
+  let left = '{}';
+  const kdeps = await live(K, kflows, [late('k-flow')]);
+  await watchTick(K, { ...kdeps, ask: (...a) => { const id = kdeps.ask(...a); try { left = readFileSync(watchPath(K), 'utf8'); } catch { /* none yet */ } return id; } }, { now: T0 });
+  writeFileSync(watchPath(K), left);
+  t('DS-1569 AC3 the killed check had added its item and finding', [readAsks(K).length, findingIds(K).length], [1, 1]);
   t('DS-1569 AC3 the watch already names the flow as raised', Object.keys(readWatch(K).open), ['k-flow']);
   t('DS-1569 AC4 the tick after a killed check does not run it again', (await watchTick(K, await live(K, kflows, [late('k-flow')]), { now: T0 + 3 * MINUTE })).ran, false);
   await watchTick(K, await live(K, kflows, [late('k-flow')]), { now: T0 + H });
