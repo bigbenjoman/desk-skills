@@ -679,6 +679,7 @@ function interval() {
 // -> false when a batch's pass was skipped because another run held its lock.
 function intervalRound(named) {
   let ran = true;
+  const start = Date.now();
   driverWanted = false;
   const batches = tickBatches(named);
   tickStates = batches.map((b) => b.state);
@@ -693,7 +694,6 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
-  if (!named) promiseCheck(batches[0].state);
   reclaimCheck(batches[0].state);
   graduationDaily(batches[0].state);
   prStatusTick(batches);
@@ -718,6 +718,10 @@ function intervalRound(named) {
   try { mkdirSync(batches[0].state, { recursive: true }); driverRound(batches); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} merge driver: the tick could not watch or start it, and the next tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
+  // After the passes, which leave the evidence it reads: before them, the first round after the computer
+  // slept reads every flow as stopped. Not where a run still going held a batch's lock: its evidence is
+  // still to come.
+  if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
@@ -908,12 +912,14 @@ function templateCheck(standing) {
 // promises.mjs watchTick), in the standing batch's state folder: it raises one needs-you item and one
 // serious desk finding for each flow that stopped, and clears the item and comments the finding once its
 // evidence is back. A tick within the hour prints nothing. What it did, and a failure, are logged.
+// Ages are taken at `start`, when the round of passes began, so a round longer than a flow's window
+// never makes what it wrote at its start read as late.
 const PROMISE_CHECK_MS = 5 * 60 * 1000;
-function promiseCheck(standing) {
+function promiseCheck(standing, start) {
   if (Date.now() - (Date.parse(readWatch(standing).checked_at ?? '') || 0) < WATCH_EVERY_MS) return;
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'promises', '--watch'], { encoding: 'utf8', env: process.env, timeout: PROMISE_CHECK_MS, killSignal: 'SIGKILL' });
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'promises', '--watch', '--as-of', new Date(start).toISOString()], { encoding: 'utf8', env: process.env, timeout: PROMISE_CHECK_MS, killSignal: 'SIGKILL' });
   const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter(Boolean)
-    : [`promises: the hourly check failed and the next tick tries again: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
+    : [`promises: the hourly check failed and a later tick tries again: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
   if (!lines.length) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} promises check:`, ...lines]); } catch { /* nowhere to say it */ }
 }
