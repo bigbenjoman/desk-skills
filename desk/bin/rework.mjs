@@ -143,12 +143,16 @@ export function ticketStarts(logs) {
 }
 
 // A command that writes a PR's title or body, or a ticket comment.
+const EDITS_TITLE = /\bgh\s+pr\s+edit\b[^;|&]*\s(?:--title|-t)(?=[\s=]|$)/;
+const EDITS_BODY = /\bgh\s+pr\s+edit\b[^;|&]*\s(?:--body(?:-file)?|-[bF])(?=[\s=]|$)/;
+const EDITS_COMMENT = /\bdesk-jira(?:\.mjs)?\s+rest\s+PUT\s+\S*\/comment/;
 const WRITES_TEXT = [
-  /\bgh\s+pr\s+edit\b[^;|&]*\s(?:--title|--body(?:-file)?|-[tbF])(?=[\s=]|$)/,
-  /\bdesk-jira(?:\.mjs)?\s+(?:comment\s|rest\s+(?:PUT|POST)\s+\S*\/comment)/,
+  EDITS_TITLE, EDITS_BODY, EDITS_COMMENT,
+  /\bdesk-jira(?:\.mjs)?\s+(?:comment\s|rest\s+POST\s+\S*\/comment)/,
   /\bgh\s+issue\s+comment\b/,
 ];
-const writesText = (text) => bashCalls(text).some((c) => c.exit === 0 && WRITES_TEXT.some((re) => re.test(c.command)));
+const ranCommands = (text) => bashCalls(text).filter((c) => c.exit === 0).map((c) => c.command);
+const writesText = (text) => ranCommands(text).some((c) => WRITES_TEXT.some((re) => re.test(c)));
 const reachedStage7 = (s) => workerMarkers(s.text).some(([k, v]) => k === 'AUTOPILOT_STAGE' && /^7\b/.test(v.trim()));
 
 // A ticket's Stage 7 work, from its starts (ticketStarts). A Stage 7 start is a fresh session started at
@@ -156,12 +160,18 @@ const reachedStage7 = (s) => workerMarkers(s.text).some(([k, v]) => k === 'AUTOP
 // recorded or none ran; `models` is the model each ran on, null where its start line named none. `redos`
 // is the later starts that ran Stage 7 again, or wrote the PR's title or body or a ticket comment, after
 // the first Stage 7 start: each is the text written again after review, a start the person sent
-// included. A Stage 7 start that only carries on one that handed off mid-stage is not one.
-// -> { starts, cost, models, redos }
+// included. A Stage 7 start that only carries on one that handed off mid-stage is not one. `edits` is how
+// often any of the starts edited the PR's title or body (`pr`) or a comment already posted (`comment`),
+// which tells a person's own edits apart (hand-edits.mjs).
+// -> { starts, cost, models, redos, edits: { pr, comment } }
 export function stage7Of(starts) {
-  const out = { starts: 0, cost: 0, models: [], redos: 0 };
+  const out = { starts: 0, cost: 0, models: [], redos: 0, edits: { pr: 0, comment: 0 } };
   let within = false, known = true, open = false, prev = null;
   for (const s of starts) {
+    for (const c of ranCommands(s.text)) {
+      out.edits.pr += EDITS_TITLE.test(c) + EDITS_BODY.test(c);
+      out.edits.comment += Number(EDITS_COMMENT.test(c));
+    }
     const resumed = !s.first || s.stage === 'resume';
     const at7 = s.stage === '7';
     const carriesOn = within && (resumed || (at7 && prev?.end?.kind === 'AUTOPILOT_HANDOFF'));

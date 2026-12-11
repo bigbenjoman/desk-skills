@@ -185,7 +185,8 @@ every other start as it would have. `trial:text-model` in the Phase 0 levers row
 moves that one start, a ticket may carry it beside any other lever, `worker-model` included, whose
 model never reaches that ticket's Stage 7 start. A model the CLI cannot start on falls back as
 `worker-model`'s does. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
-counts each later start that wrote the PR's title or body or a ticket comment again. A ticket whose
+counts each later start that wrote the PR's title or body or a ticket comment again, and one more where
+the person rewrote any of them by hand. A ticket whose
 Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on
 another model than its arm's is weighed under neither.
 

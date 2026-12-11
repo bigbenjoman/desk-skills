@@ -447,8 +447,8 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     // The times Stage 7 ran again on it, a Stage 7 lever's redo guardrail.
     stage7_redos: Math.max(0, x.stage7Runs - 1),
     // Its Stage 7 starts, their cost and models, and the later starts that wrote their text again
-    // (rework.mjs stage7Of): what the text-model lever is weighed on.
-    stage7_starts: stage7.starts, stage7_cost: stage7.cost, stage7_models: stage7.models, text_redos: stage7.redos,
+    // (rework.mjs stage7Of): what the text-model lever is weighed on, with the edits its workers made.
+    stage7_starts: stage7.starts, stage7_cost: stage7.cost, stage7_models: stage7.models, text_redos: stage7.redos, text_edits: stage7.edits,
     // Each park as { at, class }: `at` the time its log line carries, null where it carries none.
     park_records: x.parkRecords,
     // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).

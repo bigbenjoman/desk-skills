@@ -67,6 +67,7 @@ import { postMergePath, readPostMerge } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, ticketHours, timeMissing } from './phase0-report.mjs';
 import { everyTicket } from './queue-store.mjs';
+import { handRewritten } from './hand-edits.mjs';
 import { readQueue } from './batch-state.mjs';
 import { readAsks } from './ask-ledger.mjs';
 import { fold, ASK_TOKEN_STEPS } from './ticket-ledger.mjs';
@@ -1228,32 +1229,49 @@ function sweepEvidence(state, now) {
 }
 
 // ---- the daily run -----------------------------------------------------------------------------------------
-// gh for the evaluation's one read of failed runs, ended after GH_TIMEOUT_MS so a hung call cannot
-// hold the pass.
+// gh for the evaluation's reads, ended after GH_TIMEOUT_MS so a hung call cannot hold the pass.
 const GH_TIMEOUT_MS = 60_000;
-const ghBounded = (args) => spawnSync('gh', args, { encoding: 'utf8', timeout: GH_TIMEOUT_MS });
+const ghBounded = (args) => spawnSync('gh', args, { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
+
+// The checkout of a repo whose tracker is Jira, or null.
+function jiraCheckout(slug) {
+  try { return E.repoConfigValue(slug, 'tracker')?.trim().toLowerCase() === 'jira' ? E.repoConfigValue(slug, 'repo-root') : null; } catch { return null; }
+}
+
+// The rows with one more text redo on each ticket on a text-model arm whose text a person rewrote by
+// hand (hand-edits.mjs). `ticketOf` gives a row's queue entry.
+function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, jira }) {
+  const drew = rows.filter((r) => r.stage7_starts > 0 && Object.keys(r.pin?.arms ?? {}).some((l) => REGISTRY[l]?.model === 'text'));
+  if (!drew.length) return rows;
+  const by = handRewritten(drew.map((r) => ({ key: r.key, pr: Number(ticketOf(r)?.result?.pr) || null, edits: r.text_edits })), { repo: ghRepo, cwd: jiraCheckout(slug), gh, ...(jira ? { jira } : {}) });
+  return rows.map((r) => (drew.includes(r) && by.has(r.key) ? { ...r, text_redos: r.text_redos + 1 } : r));
+}
 
 // The per-ticket rows the evaluation reads for one repo: every row admitted in the evidence window,
 // with red CI counted from one list of the repo's failed runs since the earliest admission among the
-// tickets on an evaluated arm.
-export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded }) {
+// tickets on an evaluated arm, and the text-model lever's tickets' hand edits.
+export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, jira = null }) {
   const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
   const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo });
   const armed = all.rows.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
   if (!armed.length) return { rows: all.rows, batches };
+  // The rows name no branch or PR, so each is matched through its batch's queue.
+  const tickets = new Map();
+  for (const b of batches) {
+    try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) tickets.set(`${b.name ?? ''}|${t.key}`, t); } catch { /* no queue */ }
+  }
+  const ticketOf = (r) => tickets.get(`${r.batch ?? ''}|${r.key}`);
+  const rows = withHandEdits(all.rows, ticketOf, { slug, ghRepo, gh, jira });
   const from = Math.min(...armed.map((r) => Date.parse(r.admitted_at)));
   const ci = failedRuns({ repo: ghRepo, since: from, gh, jobs: false });
-  if (ci.unreadable) return { rows: all.rows, batches };
-  // The rows name no branch, so red CI is matched through each batch's queue.
-  const branchOf = new Map();
-  for (const b of batches) {
-    try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) if (t.branch) branchOf.set(`${b.name ?? ''}|${t.key}`, t.branch); } catch { /* no queue */ }
-  }
-  const rows = all.rows.map((r) => {
-    const branch = branchOf.get(`${r.batch ?? ''}|${r.key}`);
-    return { ...r, ci_reds: branch ? ci.runs.filter((x) => x.branch === branch).length : 0 };
-  });
-  return { rows, batches };
+  if (ci.unreadable) return { rows, batches };
+  return {
+    rows: rows.map((r) => {
+      const branch = ticketOf(r)?.branch;
+      return { ...r, ci_reds: branch ? ci.runs.filter((x) => x.branch === branch).length : 0 };
+    }),
+    batches,
+  };
 }
 
 // The evaluation as a pass runs it: at most once a day across every repo on this computer, by whichever

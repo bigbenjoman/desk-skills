@@ -1565,6 +1565,45 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('AC5 the report carries each arm\'s redos per ticket', [redo.value_report.sonnet.redos_per_ticket, redo.value_report.config.redos_per_ticket], [2, 0]);
   t('AC3 another Stage 7 lever\'s redos are still its Stage 7 re-runs', GUARDS.redo.value({ stage7_redos: 3, text_redos: 1 }), 3);
   t('AC5 no other model lever\'s report carries redos', evalsOf(R).filter((x) => x.lever !== TM && x.value_report).some((x) => Object.values(x.value_report).some((v) => 'redos_per_ticket' in v)), false);
+
+  // A person's own rewrite of the text: what GitHub and Jira hold beyond the workers' own edits.
+  const { handRewritten } = await import('../desk/bin/hand-edits.mjs');
+  const user = { __typename: 'User' };
+  const body = (text, shot) => `<!-- desk-pr: body -->\n${text}\n| Before | After |\n| ${shot} | x |\n<!-- desk-pr: end -->\npreview: ${shot}`;
+  const edits = (...bodies) => ({ nodes: bodies.map(([diff, editor = user], i) => ({ editedAt: at(-5 + i), diff, editor })).reverse() });
+  const none = { nodes: [] };
+  const PRS = {
+    p1: { userContentEdits: edits([body('A', '_drag a.png_')], [body('A', 'img')]), timelineItems: none },
+    p2: { userContentEdits: edits([body('A', 'x')], [body('B', 'x')]), timelineItems: none },
+    p3: { userContentEdits: edits([body('A', 'x')], [body('B', 'x')]), timelineItems: none },
+    p4: { userContentEdits: none, timelineItems: { nodes: [{ actor: user }] } },
+    p5: { userContentEdits: edits([body('A', 'x')], [body('B', 'x'), { __typename: 'Bot' }]), timelineItems: none },
+    p6: null, p7: { userContentEdits: none, timelineItems: none }, p8: { userContentEdits: none, timelineItems: none },
+  };
+  const ghHand = () => ({ status: 1, stdout: JSON.stringify({ data: { repository: PRS } }) });
+  const comment = (key, edited, marker = `(${key}/desk-ticket)`) => ({ created: at(-3), updated: edited ? at(-2) : at(-3), body: { content: [{ text: marker }] } });
+  const jiraHand = () => ({ stdout: JSON.stringify({ issues: [
+    { key: 'H-7', fields: { comment: { comments: [comment('H-7', true)] } } },
+    { key: 'H-8', fields: { comment: { comments: [comment('H-8', true, 'my own note'), comment('H-8', false)] } } },
+  ] }) });
+  const asked = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ key: `H-${n}`, pr: n, edits: { pr: n === 2 ? 1 : 0, comment: 0 } }));
+  t('AC3 a rewrite by the person is one the workers did not make: an image filled in, a worker\'s or a bot\'s edit, an unreadable PR and the person\'s own comment are none',
+    [...handRewritten(asked, { repo: 'o/n', cwd: T, gh: ghHand, jira: jiraHand })], ['H-3', 'H-4', 'H-7']);
+  t('AC3 with no Jira tracker its comments are not asked for', [...handRewritten(asked, { repo: 'o/n', cwd: null, gh: ghHand, jira: () => { throw new Error('asked'); } })], ['H-3', 'H-4']);
+
+  // repoRows counts it as one more redo, on the tickets that drew an arm of the lever alone.
+  const { repoRows } = await import('../desk/bin/levers-evaluate.mjs');
+  const dir = join(T, 'hand-batch');
+  mkdirSync(join(dir, 'state', 'logs'), { recursive: true });
+  const added = new Date(NOW - 3 * DAY).toISOString();
+  const pinned = (arms) => ({ set: [], arms, trial_ids: {}, fp: {}, block: null, at: added });
+  writeFileSync(join(dir, 'queue.json'), JSON.stringify({ tickets: Object.fromEntries([['H-3', 3, { [TM]: 'sonnet' }], ['H-4', 4, { wrappers: 'on' }]].map(([key, pr, arms]) => [key, { key, state: 'done', added_at: added, merged_at: at(-1), result: { pr }, branch: `feat/${key}`, levers: pinned(arms) }])) }));
+  for (const key of ['H-3', 'H-4']) {
+    writeFileSync(join(dir, 'state', 'logs', `${key}.log`), [{ type: 'desk_spawn', session: key, stage: '7', model: 'sonnet', at: at(-2) }, { type: 'system', subtype: 'init', session_id: key }, { type: 'result', total_cost_usd: 1 }].map((x) => `${JSON.stringify(x)}\n`).join(''));
+  }
+  const gh = (args) => (args[0] === 'api' ? ghHand() : { status: 0, stdout: '[]' });
+  const got = repoRows({ slug: 'acme__hand', ghRepo: 'o/n', now: NOW, batches: [{ name: 'h', queue: join(dir, 'queue.json'), state: join(dir, 'state') }], gh });
+  t('AC3 a hand rewrite is one more text redo, on a ticket of the lever alone', got.rows.map((r) => [r.key, r.stage7_starts, r.text_redos, r.ci_reds]), [['H-3', 1, 1, 0], ['H-4', 1, 0, 0]]);
 }
 
 // DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
