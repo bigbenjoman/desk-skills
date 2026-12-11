@@ -418,11 +418,14 @@ function* fixTry(t, p, s) {
     const fb = yield { type: 'feedback', key: t.key, pr: n };
     if (fb && fb.head === p.head && mergeOnlyOf(fb, reads, reads.moves())()) c = gateTry(t, p, { ...ctx, baseMerge, mergeOnly: () => true });
   }
-  c ??= fixCall(t, p, ctx) ?? (yield* feedbackCall(t, p, s, ctx.waived, reads, settled));
+  c ??= fixCall(t, p, ctx);
+  // A wait on the driver's rerun of a failed runner setup (c.setup) gives way to review feedback, which the
+  // driver reruns nothing beside.
+  if (!c || c.setup) c = (yield* feedbackCall(t, p, s, ctx.waived, reads, settled)) ?? c;
   if (!c) { if (t.stuck && !s.dry) yield set(t.key, 'stuck=null'); return; }
-  // Waiting on an outside reviewer leaves the person nothing to do, so an earlier stuck record goes.
+  // Waiting on an outside reviewer or a rerun leaves the person nothing to do, so an earlier stuck record goes.
   if (c.call === 'wait') {
-    if ((c.external || c.answered) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
+    if ((c.external || c.answered || c.setup) && t.stuck && !s.dry) yield set(t.key, 'stuck=null');
     // A wait on an outside reviewer is the pass's to report, once it knows whether that reviewer is down.
     if (c.external) yield { type: 'external-wait', key: t.key, pr: n, head: p.head, login: c.login, line: `fix tries: PR #${n} (${t.key}) is out of draft: ${c.why}` };
     else yield out(`fix tries: PR #${n} (${t.key}) is out of draft: ${c.why}`);

@@ -420,6 +420,12 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pas
 check "red again after the rerun, the repair is admitted and started, with no second rerun" \
   '[ "$(grep -c "^run rerun 78" "$T/gh-calls")" = 1 ] && [ "$(field base-red-main-rr state)" = "\"running\"" ] && echo "$out" | grep -q "base-red-main-rr port="'
 q set base-red-main-rr state=done session_id=null; q drop base-red-main-rr
+# The rerun needs §3 ci-rerun alone: with no push grant it is made all the same, and only the repair is not.
+cp "$T/fx/run-78-jobs.json" "$T/fx/run-82-jobs.json"
+redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-np" | .checks[0].url = "https://github.com/acme/widgets/actions/runs/82/job/5"' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+out=$(DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1554 AC2 with no push grant, a red main failing only at an install step is still re-run once" \
+  '[ "$(grep -c "^run rerun 82 --repo acme/widgets --failed$" "$T/gh-calls")" = 1 ] && [ "$(field base-red-main-np state)" = null ] && echo "$red" | grep -qF "No repair ticket is admitted: its failed run 82 failed at a setup step"'
 # A red main whose only failure is a test step that ran out of time is the runner's as well: rerun
 # once, nothing admitted.
 printf '%s\n' '{"jobs":[{"name":"Lint","databaseId":7901,"conclusion":"failure","steps":[{"name":"Set up job","conclusion":"success"},{"name":"Run tests","conclusion":"failure"}]}]}' > "$T/fx/run-79-jobs.json"

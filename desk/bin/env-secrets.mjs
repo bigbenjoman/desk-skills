@@ -158,17 +158,17 @@ const holdsKey = (text) => SECRET_ANYWHERE.test(text)
 const PEM_BODY_MIN = 64;
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
 const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
-function pemKeyBody(text) {
-  for (const m of text.matchAll(PEM_BEGIN_ALL)) {
+// The base64 runs after each BEGIN line of `text`, as an array per line that could hold key material.
+function pemBodies(text) {
+  return [...text.matchAll(PEM_BEGIN_ALL)].map((m) => {
     const after = text.slice(m.index + m[0].length);
     const end = after.search(/-----(BEGIN|END) /);
-    const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]/);
-    const material = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1));
-    const n = material.flatMap((l) => l.match(BASE64_RUN) ?? []).reduce((sum, r) => sum + r.length, 0);
-    if (n >= PEM_BODY_MIN) return true;
-  }
-  return false;
+    const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]+/);
+    return lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1).match(BASE64_RUN) ?? []);
+  });
 }
+const longEnough = (lines) => lines.flat().reduce((sum, r) => sum + r.length, 0) >= PEM_BODY_MIN;
+const pemKeyBody = (text) => pemBodies(text).some(longEnough);
 
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
@@ -186,11 +186,44 @@ export function keyPrefixesIn(text) {
   }
   return [...out];
 }
-// The words of free text that keyPrefixesIn names a key by, whole: key material, for comparing what a
-// read printed with what a file holds (pass/key-scan.mjs committedFile). Never shown, logged or kept.
-export function keyWordsIn(text) {
+// The words of free text that keyPrefixesIn names a key by, whole: key material.
+// Never shown, logged or kept.
+function keyWordsIn(text) {
   return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
 }
+// The key material alone in free text of any shape (a grep's, a diff's, a pipeline's output), for looking
+// for it in a repo: { material, vague }. Each key word less what the text joined to its end (an escaped
+// newline, a `:12`, a full stop); each PEM body's base64 runs, less a diff's leading `+`, up to the first
+// line with none, since a body printed with no END line runs on into whatever was printed next; and a
+// service account's private_key values, or its type where it printed no key. A generated key's run holds a
+// digit and letters of both cases, so a body's other runs (a path, an identifier) are left out where it has
+// one. `vague` is those of `material` that only a body with none gave: nothing says which of them are a key.
+// Never shown, logged or kept.
+const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
+const ACCOUNT_KEY = /private_key(?:_id)?\\*"\s*:\s*\\*"([^"]*)/g;
+export function keyMaterialIn(text) {
+  const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+  const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
+  const unsure = new Set();
+  for (const lines of pemBodies(raw).filter(longEnough)) {
+    const from = lines.findIndex((l) => l.length);
+    const to = lines.findIndex((l, i) => i > from && !l.length);
+    const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
+    const keys = runs.filter((r) => GENERATED.test(r));
+    for (const r of keys.length ? keys : runs) (keys.length ? out : unsure).add(r);
+  }
+  if (SERVICE_ACCOUNT.test(raw)) {
+    const keys = [...raw.matchAll(ACCOUNT_KEY)].flatMap((m) => m[1].replace(/\\+[nr]/g, '\n').match(BASE64_RUN) ?? []);
+    for (const r of keys.length ? keys : ['service_account']) out.add(r);
+  }
+  const vague = [...unsure].filter((r) => !out.has(r));
+  return { material: [...out, ...vague], vague };
+}
+// An extended regular expression matching a line that could hold a key of the kinds `prefixes` names
+// (keyPrefixesIn): for finding the commits that held one without naming the key itself.
+export const keyLineRegex = (kinds) => [...new Set(kinds.flatMap((p) => (p === 'private key' ? ['PRIVATE KEY-----']
+  : p === 'service account' ? ['PRIVATE KEY-----', 'service_account']
+    : [`(^|[^A-Za-z0-9]|\\\\[nrt])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[A-Za-z0-9/._-]{12}`])))].join('|');
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
 const pemOpen = (text) => PEM_PRIVATE.test(text) && !PEM_END.test(text);

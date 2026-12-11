@@ -32,7 +32,7 @@ const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { 
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
 const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `7 ${valued.map(() => 'off').join(' ')}`);
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `8 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -554,7 +554,37 @@ t('rework: a usage limit that lifted before the worker was killed is a kill, as 
 t('rework: a handoff printed in the final result text is read as harvest reads it, so the next session is not rework',
   `${kwRow('K-3').rework_share} ${JSON.stringify(kwRow('K-3').rework_starts)}`, '0 []');
 
-// ---- spawn-worker.sh appends the line for every start -------------------------------------
+// ---- DS-1551: a ticket's Stage 7 work, and the later starts that wrote its text again.
+// S-1 ran Stage 7 once. S-2's Stage 7 was resumed, then handed off and carried on; then one fix round
+// edited the PR body and commented, one edited only a label and had an edit refused, and one ran Stage 7.
+// S-3's Stage 7 left no result event, S-4 has none, and S-5 wrote its PR with no Stage 7 session.
+const S7 = join(T, 'stage7');
+const s7Q = join(S7, 'queue.json');
+for (const d of ['logs', 'workers', 'triage']) mkdirSync(join(S7, d), { recursive: true });
+const s7Log = (name, ...lines) => writeFileSync(join(S7, 'logs', name), `${lines.join('\n')}\n`);
+const start7 = (h, stage, model) => JSON.stringify({ type: 'desk_spawn', session: 'x', stage, model, effort: 'high', at: at(h) });
+const ranCmd = (id, command, ok = true) => [use(id, 'Bash', { command }), JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: !ok, content: ok ? 'ok' : 'Exit code 1' }] } })];
+s7Log('S-1.log.round1', start7(0, '0', 'opus'), init('s1'), result(5, 10, 1), say('AUTOPILOT_HANDOFF: 7'));
+s7Log('S-1.log', pre(1, 0.25), start7(1, '7', 'sonnet'), init('s1b'), ...ranCmd('a', 'gh pr edit 4 --body-file /tmp/b.md'), result(1, 10, 1), say('AUTOPILOT_DONE: pr=1 jira=Done'));
+s7Log('S-2.log.round1', start7(0, '0', 'opus'), init('s2'), result(5, 10, 1), say('AUTOPILOT_HANDOFF: 7'));
+s7Log('S-2.log.round2', start7(1, '7', 'sonnet'), init('s2b'), result(1, 10, 1), start7(2, 'resume', 'sonnet'), init('s2b'), result(1.5, 10, 1), say('AUTOPILOT_HANDOFF: 7'));
+s7Log('S-2.log.round3', start7(3, '7', 'sonnet'), init('s2c'), result(2, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-2.log.round4', start7(4, 'task', 'opus'), init('s2d'), ...ranCmd('b', 'gh pr edit 2 --body-file /tmp/b.md'), ...ranCmd('c', 'desk-jira comment S-2 --file /tmp/c.md'), result(3, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-2.log.round5', start7(5, 'task', 'opus'), init('s2e'), ...ranCmd('d', 'gh pr edit 2 --add-label ready'), ...ranCmd('e', 'gh pr edit 2 --title x', false), result(3, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-2.log', start7(6, 'task', 'opus'), init('s2f'), say('AUTOPILOT_STAGE: 7/9 PR'), result(3, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-3.log', start7(0, '7', null), init('s3'), say('AUTOPILOT_STAGE: 7/9 PR'));
+s7Log('S-4.log', start7(0, '0', 'opus'), init('s4'), result(1, 10, 1));
+s7Log('S-5.log.round1', start7(0, '0', 'opus'), init('s5'), ...ranCmd('f', 'gh pr edit 5 --title y'), result(1, 10, 1), say('AUTOPILOT_DONE: pr=5 jira=In Review'));
+s7Log('S-5.log', start7(1, 'task', 'opus'), init('s5b'), ...ranCmd('g', 'gh pr edit 5 --title z'), result(1, 10, 1));
+writeFileSync(s7Q, JSON.stringify({ tickets: Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`S-${n}`, { key: `S-${n}`, added_at: at(-1), branch: `feat/S-${n}` }])) }));
+const s7 = perTicket({ slug: 'o__r', batches: [{ name: 'S7', queue: s7Q, state: S7 }], since: SINCE, until: NOW, ci: false });
+const s7Of = (k) => { const r = s7.rows.find((x) => x.key === k); return JSON.stringify([r.stage7_starts, r.stage7_cost, r.stage7_models, r.text_redos]); };
+t('DS-1551 AC3: a ticket\'s Stage 7 cost is its Stage 7 start\'s, its preflight included, and writing the text once is no redo', s7Of('S-1'), '[1,1.25,["sonnet"],0]');
+t('DS-1551 AC3: its resumes and carried-on starts are the same Stage 7; a start that rewrote the PR or ran Stage 7 again is one redo, and a label or a refused edit none', s7Of('S-2'), '[2,3.5,["sonnet","sonnet"],2]');
+t('DS-1551 AC6: a Stage 7 start with no result has no known cost, and one whose line named no model says so', s7Of('S-3'), '[1,null,[null],0]');
+t('DS-1551: a ticket with no Stage 7 start has no Stage 7 cost and no redo', `${s7Of('S-4')} ${s7Of('S-5')}`, '[0,null,[],0] [0,null,[],0]');
+
+// ---- spawn-worker.sh appends the line for every start-------------------------------------
 const spawn = readFileSync(join(ROOT, 'desk', 'bin', 'spawn-worker.sh'), 'utf8');
 const from = spawn.indexOf('# The desk commit and levers this start runs on');
 const to = spawn.indexOf('\ncd "$WT"', from);

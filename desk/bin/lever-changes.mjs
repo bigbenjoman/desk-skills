@@ -10,7 +10,7 @@
 //   import { leverDecision, recordLeverDecision, changeLine, overrideEvent, summaryLine } from './lever-changes.mjs'
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { shortName } from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, TESTING_STATES, reasonWording, isValued, trialValues } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, TESTING_STATES, reasonWording, isValued, notDrawing, trialValues } from './lever-registry.mjs';
 import { leverStatesIn, trialId, inHoldback } from './levers-auto.mjs';
 
 export const CATEGORY = 'engineering';
@@ -145,9 +145,10 @@ export function overrideEvent(d, choice, events, { registry = REGISTRY, at = new
 // Each lever in a repo whose levers row reads `auto`, as the summary line words it: `<lever> pinned`, a
 // trial's smaller arm against its minimum (`memory trial 31/30`), an adopt's holdback tickets while it
 // runs (`wrappers adopted (holdback 23)`), `<lever> overridden off`, or its state. A lever off in the
-// repo, by the row or by its state, is left out. -> the line, or null for a row with no `auto`.
+// repo, by the row or by its state, is left out, as is one eligible but not drawing (lever-registry.mjs
+// notDrawing, `trial` the levers the row's `trial:` names). -> the line, or null for a row with no `auto`.
 // `arms` is the arms the row names for each lever's trial (lever-registry.mjs trialArms), the arms it counts.
-export function summaryLine({ slug, states, events, registry = REGISTRY, minPerArm = DECISION_RULE.min_per_arm, now = Date.now(), arms = {} }) {
+export function summaryLine({ slug, states, trial, events, registry = REGISTRY, minPerArm = DECISION_RULE.min_per_arm, now = Date.now(), arms = {} }) {
   if (!Object.values(states ?? {}).includes('auto')) return null;
   const byLever = leverStatesIn(events ?? [], registry);
   const assigns = (events ?? []).filter((e) => e.kind === 'assign');
@@ -157,7 +158,7 @@ export function summaryLine({ slug, states, events, registry = REGISTRY, minPerA
     if (states[name] === 'pinned') { parts.push(`${name} pinned`); continue; }
     if (states[name] !== 'auto') continue;
     const s = byLever[name];
-    if (s.state === 'off') continue;
+    if (s.state === 'off' || notDrawing(l, s.state, trial)) continue;
     const id = trialId(slug, name, s, s.state === 'trial' ? arms[name] : null);
     if (s.state === 'trial') {
       // A lever with more than two arms counts its smallest value's tickets, of the values it draws.

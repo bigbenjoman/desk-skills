@@ -35,12 +35,14 @@
 // A flow that runs only when something calls for it (an archive once a batch is ready, an upload once
 // a worker captured screenshots) names that call as `trigger`, a `file` or `log` evidence of its own.
 // With no trigger found the flow is n/a; its evidence must then appear at or after the trigger's last
-// time, and only once the trigger is older than the window is its absence broken.
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+// time, and only once the trigger is older than the window is its absence broken. A `log` trigger whose
+// named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
+// closed since is settled, not owed.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { lock, tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
 import { tailText } from './harvest.mjs';
 
@@ -193,8 +195,8 @@ export const FLOWS = Object.freeze([
     trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
     when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
   { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md "to a capture worker on the PR\'s branch (`captureTry`, once per PR"',
-    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+[),]|(^spawned: | \\| )\\S+: capture try on PR #\\d+ sent to its cloud session ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'capture try: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
   // The crash line that promises a retry is not itself the retry: a later upload line for a PR is.
   { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md "a later pass retries it once from the same directory"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: `${IMAGES_PLACED}|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))` },
@@ -222,7 +224,7 @@ export const FLOWS = Object.freeze([
   { id: 'fix-try', what: 'the pass sends a red PR back to a fix worker', source: 'skills/desk-autopilot/SKILL.md "checks the pass never sends back to a fix worker"',
     window: '2h', evidence: { kind: 'log', path: BATCH_LOGS,
       pattern: '^spawned: .*\\((extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+[),]|(^spawned: | \\| )\\S+: (extra fix try|fix try \\d+ of \\d+( \\([^)]*\\))?) on PR #\\d+ sent to its cloud session ' },
-    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #\\d+ — ' }, when: SUPERVISED },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'fix try \\d+ of \\d+( \\([^)]*\\))?: \\S+ (requeued|sent) for PR #(?<pr>\\d+) — ' }, when: SUPERVISED },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -315,24 +317,51 @@ export function lineTime(line) {
   return Number.isFinite(t) ? t : null;
 }
 
-// The time of the last line matching `re` across `files`: the time the match's group `at` captured,
+// Each match of a log evidence's pattern, as { p, m, at }: at is the time the match's group `at` captured,
 // else the line's own (lineTime), else the nearest timed line's above it, else its file's mtime.
-function lastLine(files, re) {
-  let best = null;
-  for (const p of files) {
-    let text;
+function* logMatches(ev, ctx) {
+  const re = new RegExp(ev.pattern, 'g');
+  for (const p of filesOf(expand(ev.path, ctx.dirs))) {
+    let text, above = null;
     try { text = tailText(p, TAIL_BYTES); } catch { continue; }
-    let above = null, hit;
     for (const l of text.split('\n')) {
-      const own = lineTime(l);
-      const m = re.exec(l);
-      const said = m?.groups?.at ? Date.parse(m.groups.at) : NaN;
-      if (m) hit = (Number.isFinite(said) ? said : null) ?? own ?? above ?? mtime(p);
-      if (own != null) above = own;
+      above = lineTime(l) ?? above;
+      for (const m of l.matchAll(re)) {
+        const said = m.groups?.at ? Date.parse(m.groups.at) : NaN;
+        yield { p, m, at: Number.isFinite(said) ? said : above ?? mtime(p) };
+      }
     }
-    if (hit != null && (best == null || hit > best)) best = hit;
   }
-  return best;
+}
+
+// The time of the last match in each file, the newest of them.
+function lastMatch(ev, ctx) {
+  const last = new Map();
+  for (const { p, at } of logMatches(ev, ctx)) last.set(p, at);
+  return newest([...last.values()]);
+}
+
+// The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
+function prCalls(t, ctx, since) {
+  const calls = new Map();
+  for (const { m, at } of logMatches(t, ctx)) if (at != null && (since == null || at > since)) calls.set(m.groups.pr, Math.max(at, calls.get(m.groups.pr) ?? at));
+  return [...calls].map(([pr, at]) => ({ pr, at })).sort((a, b) => b.at - a.at);
+}
+
+// Whether a trigger's calls name the PR each is for, so a merge or close can settle one.
+const perPr = (t) => t.kind === 'log' && t.pattern.includes('(?<pr>');
+
+// The newest call after `since` whose PR is still open, as { at } (null when every one is settled), or
+// { error } when GitHub did not say.
+function openCall(t, ctx, since) {
+  const calls = prCalls(t, ctx, since);
+  if (calls.length && !ctx.ghRepo) return { error: 'no <gh-repo> to read its PRs in' };
+  for (const c of calls) {
+    const state = (ctx.gh ?? ghJson)(['pr', 'view', c.pr, '--repo', ctx.ghRepo, '--json', 'state'])?.state;
+    if (!state) return { error: `GitHub did not answer for PR #${c.pr} in ${ctx.ghRepo}` };
+    if (state === 'OPEN') return { at: c.at };
+  }
+  return { at: null };
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
@@ -350,7 +379,7 @@ function evidenceTime(f, ctx) {
   if (ev.kind === 'workflow' && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
   switch (ev.kind) {
     case 'file': return { at: newest(filesOf(expand(ev.path, ctx.dirs)).map(mtime)) };
-    case 'log': return { at: lastLine(filesOf(expand(ev.path, ctx.dirs)), new RegExp(ev.pattern)) };
+    case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
       const only = [...(ev.branch ? ['--branch', ev.branch] : []), ...(ev.event ? ['--event', ev.event] : [])];
       const runs = gh(['run', 'list', '--repo', repo(ev.repo), '--workflow', ev.workflow, ...only, '--limit', ev.conclusion ? '30' : '1', '--json', 'createdAt,conclusion']);
@@ -366,19 +395,21 @@ function evidenceTime(f, ctx) {
 const meets = (got, want) => (want.startsWith('!') ? got != null && got !== want.slice(1) : got === want);
 const wantWords = (want) => (want.startsWith('!') ? `not ${want.slice(1)}` : want);
 
-// Why the flow is not owed on this machine, or null when it is.
+// Why the flow is not owed on this machine, or null when it is: { why, passing }, `passing` where only a
+// `last` field says so, which comes and goes with the work (an idle batch).
 function notOwed(f, ctx) {
   const w = f.when ?? {};
-  if (w.platform && ctx.platform !== w.platform) return `only on ${w.platform}`;
-  if (w.wsl && !ctx.wsl) return 'only on WSL';
-  for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return `only where ${id} is ${wantWords(want)}`;
-  if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return `only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`;
-  if (w.perm && ctx.perm(w.perm) !== 'yes') return `only where §3 ${w.perm} is yes`;
-  if (w.lever && !ctx.lever?.(w.lever)) return `only while the ${w.lever} lever is on`;
+  const no = (why, passing = false) => ({ why, passing });
+  if (w.platform && ctx.platform !== w.platform) return no(`only on ${w.platform}`);
+  if (w.wsl && !ctx.wsl) return no('only on WSL');
+  for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return no(`only where ${id} is ${wantWords(want)}`);
+  if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return no(`only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`);
+  if (w.perm && ctx.perm(w.perm) !== 'yes') return no(`only where §3 ${w.perm} is yes`);
+  if (w.lever && !ctx.lever?.(w.lever)) return no(`only while the ${w.lever} lever is on`);
   for (const [path, field, want] of w.last ?? []) {
     const got = lastField(expand(path, ctx.dirs), field);
     const ok = want === null ? got == null : want.startsWith('!') ? got != null && String(got) !== want.slice(1) : got != null && String(got) === want;
-    if (!ok) return `only while ${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`;
+    if (!ok) return no(`only while ${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`, true);
   }
   return null;
 }
@@ -401,18 +432,26 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
     const base = { id: f.id, what: f.what, window: f.window, ticket: f.ticket ?? null, last: null, age: null };
     const bad = rowErrors(f);
     if (bad.length) return { ...base, state: 'unread', why: `malformed row: ${bad.join('; ')}` };
-    const why = notOwed(f, ctx);
-    if (why) return { ...base, state: 'n/a', why };
+    const not = notOwed(f, ctx);
+    if (not && !not.passing) return { ...base, state: 'n/a', why: not.why };
     const e = evidenceTime(f, ctx);
-    if (e.error) return { ...base, state: 'unread', why: e.error };
     const seen = e.at == null ? {} : { last: new Date(e.at).toISOString(), age: Math.max(0, now - e.at) };
+    if (not) return { ...base, ...seen, state: 'n/a', why: not.why, passing: true };
+    if (e.error) return { ...base, state: 'unread', why: e.error };
     if (f.trigger) {
       // Owed only once called for, and then only evidence from that call on counts.
-      const called = evidenceTime({ evidence: f.trigger }, ctx).at;
+      let called = evidenceTime({ evidence: f.trigger }, ctx).at;
       if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
       if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
+      const within = Math.max(0, now - called);
+      if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
+      if (perPr(f.trigger)) {
+        const open = openCall(f.trigger, ctx, e.at);
+        if (open.error) return { ...base, ...seen, state: 'unread', why: open.error };
+        if (open.at == null) return { ...base, ...seen, state: 'n/a', why: 'the PR of each try it was called for merged or closed before the try started' };
+        called = open.at;
+      }
       const since = Math.max(0, now - called);
-      if (since <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(since)} ago, due within ${f.window}` };
       return { ...base, ...seen, state: e.at == null ? 'never' : 'late', why: `called for ${spanWords(since)} ago (${evidenceWords({ evidence: f.trigger })}), and no ${evidenceWords(f)} since` };
     }
     if (e.at == null) return { ...base, state: 'never', why: `no ${f.evidence.kind} evidence: ${evidenceWords(f)}` };
@@ -477,10 +516,29 @@ export function findingsFor(rows, flows, at = new Date().toISOString(), { raised
 // no longer registered, has its item removed, and its finding is commented with the time it recovered on
 // the issue or Jira ticket the filing step filed it as: at once where it is filed, else at a later check
 // once it is, for RECOVERY_KEPT_MS. An unread row changes nothing, so a GitHub that does not answer
-// neither raises nor clears a flow.
+// neither raises nor clears a flow. Nor does an n/a from a passing condition (notOwed's `passing`, an
+// idle batch) clear one, unless evidence came after the flow was raised.
+//
+// A flow whose evidence is one for the machine (machineWide) is kept open in one record for every repo,
+// in the folder `machineDir` (~/.desk-autopilot/promises), so whichever repo's check sees it stop first
+// raises it and no other does. Its entry names the raising repo's state folder (`dir`), where its item
+// and finding are: evidence back, seen by any repo, clears it, but an n/a only by the repo that raised it,
+// since config may owe the flow in one repo and not another.
+//
+// Each record is written before what it records is done, and again as each part is, so a check killed
+// part way leaves the next one knowing what it raised: it finishes those, and raises none twice.
 export const WATCH_EVERY_MS = HOUR;
 export const RECOVERY_KEPT_MS = 14 * DAY;
+// No recovery comment starts once a check has run this long: one can take a minute to give up, and the
+// supervisor kills the check at 5 (PROMISE_CHECK_MS). Those left wait for the next check.
+export const COMMENT_START_MS = 3 * MIN;
 export const watchPath = (dir) => join(dir, 'promises-watch.json');
+
+// Whether a flow's evidence, and what calls for it, is the machine's or desk's home repo's rather than
+// this repo's, so every repo's check reads the same.
+const MACHINE_PATH = /^<(desk|autopilot|home)>/;
+export const machineWide = (f) => [f.evidence, f.trigger].filter(Boolean).every((e) => (e.kind === 'workflow' ? e.repo === '<home-repo>'
+  : [e.path].flat().every((p) => MACHINE_PATH.test(p))));
 
 export function readWatch(dir) {
   let w = {};
@@ -505,93 +563,180 @@ export const recoveryComment = (x) => (x.state === 'ok'
   : `desk's hourly promises check: flow ${x.flow} is no longer owed on this machine as of ${x.at} (${x.why}). Its needs-you item is cleared.`);
 
 // One check's changes, decided from `rows` (check()) and the watch kept before (`prev`), at ISO `at`.
-// -> {open, raise: [{flow, text, finding, again}], findings: [entry], clear: [{flow, ask, state}], recovered: [..]}
-export function watchPlan(rows, flows, prev, at) {
+// `self`, in the machine's record, is the state folder of the repo checking; `asOf` the time ages were taken at.
+// -> {open, raise: [{flow, text, finding, again}], findings: [{flow, entry, dir}], clear: [{flow, ask, state, since, dir}], recovered: [..]}
+// An open flow is { since, finding, ask }, with `dir` in the machine's record, and `unlogged` until its
+// finding is in the findings log.
+export function watchPlan(rows, flows, prev, at, self = null, asOf = Date.parse(at)) {
   const open = { ...prev.open }, raise = [], clear = [], recovered = [], findings = [];
   for (const r of rows.filter(broken)) {
     const f = flows.find((x) => x.id === r.id);
     const was = open[r.id];
     // Open already, with its item added: nothing to do. Open with none (its add failed): add it now.
     if (was && was.ask != null) continue;
-    const entry = was ? null : findingsFor([r], flows, at, { raised: at })[0] ?? null;
-    if (entry) findings.push(entry);
+    const entry = !was || was.unlogged ? findingsFor([r], flows, at, { raised: was?.since ?? at })[0] ?? null : null;
     const finding = was ? was.finding : entry?.id ?? null;
+    if (entry && entry.id === finding) findings.push({ flow: r.id, entry, dir: was?.dir ?? self });
     raise.push({ flow: r.id, finding, text: watchAskText(r, f, finding), again: !!was });
-    open[r.id] = was ?? { since: at, finding, ask: null };
+    open[r.id] = { ...(was ?? { since: at, finding, ask: null, ...(entry ? { unlogged: true } : {}), ...(self ? { dir: self } : {}) }) };
   }
   // Settled: the evidence is back (ok with no why: check() gives a why to an ok that only waits inside
   // a new trigger's window, with no evidence since), or the flow is not owed here, or not registered.
-  const settled = (id) => {
+  const settled = (id, was) => {
     const r = rows.find((x) => x.id === id);
     if (!r) return { state: 'n/a', why: 'it is no longer in the registry' };
-    return (r.state === 'ok' && r.why == null) || r.state === 'n/a' ? r : null;
+    const ranSince = r.last != null && Date.parse(r.last) > Date.parse(was.since);
+    // Read ok as of a time before another repo's check raised it, the evidence can be what that check found late.
+    if (r.state === 'ok') return r.why == null && (ranSince || asOf >= Date.parse(was.since)) ? r : null;
+    if (r.state !== 'n/a') return null;
+    // Not owed for now only: the flow has recovered where it ran after it was raised, and else stays open.
+    if (r.passing) return ranSince ? { ...r, state: 'ok', why: null } : null;
+    return was.dir && was.dir !== self ? null : r;
   };
   for (const [id, was] of Object.entries(prev.open)) {
-    const r = settled(id);
+    const r = settled(id, was);
     if (!r) continue;
-    clear.push({ flow: id, ask: was.ask ?? null, state: r.state });
+    const dir = was.dir ? { dir: was.dir } : {};
+    clear.push({ flow: id, ask: was.ask ?? null, state: r.state, since: was.since, ...dir, ...(was.ask_dir ? { ask_dir: was.ask_dir } : {}) });
     delete open[id];
-    if (was.finding) recovered.push({ flow: id, finding: was.finding, state: r.state, why: r.why ?? null, at, recovered_at: r.state === 'ok' ? r.last ?? at : at });
+    if (was.finding) recovered.push({ flow: id, finding: was.finding, state: r.state, why: r.why ?? null, at, recovered_at: r.state === 'ok' ? r.last ?? at : at, ...dir });
   }
   return { open, raise, findings, clear, recovered };
 }
 
 // The hourly check in state folder `dir`, due once WATCH_EVERY_MS has passed since the last.
-// `deps`: rows() (check()'s rows), flows, addFindings(entries), ask(text) -> its id, unask(id),
-// filedAs(findingId) -> the issue or ticket the filing step filed or commented it as, or null, and
-// comment(ref, body) -> {ok, err}. -> {ran, lines}. An item whose add failed is added by the next
+// `deps`: rows(asOf) (check()'s rows, ages taken at `asOf`), flows, addFindings(entries), ask(text) -> its id, unask(id),
+// asked(flow, since) -> the id of the flow's item added since, or null, filedAs(findingId) -> the issue
+// or ticket the filing step filed or commented it as, or null, and comment(ref, body) -> {ok, err}.
+// With `machineDir`, the machine-wide flows are kept there (above), and addFindings, unask, asked and
+// filedAs are passed the state folder of the repo that raised the flow as their last argument.
+// -> {ran, lines}. An item whose add failed is added by the next
 // check, and one whose removal failed is removed by it (`unclear`).
 // Two checks started together (two ticks a second apart) would both read the watch before either wrote
 // it and raise each flow twice: the second finds the first holding the watch's lock and does not run.
-export async function watchTick(dir, deps, { now = Date.now() } = {}) {
+export async function watchTick(dir, deps, { now = Date.now(), asOf = now } = {}) {
   const held = `${watchPath(dir)}.lock`;
   if (tryLock(held) !== true) return { ran: false, lines: [] };
-  try { return await watchOnce(dir, deps, now); } finally { unlock(held); }
+  try { return await watchOnce(dir, deps, now, asOf); } finally { unlock(held); }
 }
-async function watchOnce(dir, deps, now) {
+
+async function watchOnce(dir, deps, now, asOf) {
+  const clock = deps.clock ?? Date.now, started = clock();
   const prev = readWatch(dir);
   if (prev.checked_at && now - Date.parse(prev.checked_at) < WATCH_EVERY_MS) return { ran: false, lines: [] };
-  const at = new Date(now).toISOString();
-  const plan = watchPlan(deps.rows(), deps.flows, prev, at);
-  const lines = [];
-  if (plan.findings.length) deps.addFindings(plan.findings);
-  // Each item to remove: those a removal left before, then those of the flows settled now. The old ones
-  // go before any raise, which could otherwise take one over as its flow's kept item.
-  const unclear = [];
-  const unask = (id, flow) => {
-    try { deps.unask(id); return true; } catch (e) { unclear.push(id); lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
-  };
-  for (const id of prev.unclear) unask(id, 'an earlier flow');
-  for (const x of plan.raise) {
-    let id = null;
-    // A raise of the flow within its window, from a check in another state folder too, updates the
-    // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
-    try { id = deps.ask(x.text, { flow: x.flow, window: parseSpan(deps.flows.find((f) => f.id === x.flow)?.window) ?? WATCH_EVERY_MS, now }); } catch (e) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${e.message}); the next check adds it`); }
-    plan.open[x.flow] = { ...plan.open[x.flow], ask: id };
-    if (id != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${id}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
-  }
-  for (const x of plan.clear) {
-    const gone = x.ask == null || unask(x.ask, x.flow);
-    lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
-  }
-  // Each recovery waiting on its finding's issue: commented once it is filed, kept till then.
-  const recovered = [];
-  for (const x of [...prev.recovered, ...plan.recovered]) {
-    const ref = deps.filedAs(x.finding);
-    if (!ref) {
-      if (now - Date.parse(x.at) < RECOVERY_KEPT_MS) recovered.push(x);
-      else lines.push(`promises: ${x.flow}: finding ${x.finding} was not filed within ${spanWords(RECOVERY_KEPT_MS)} of recovering, so its recovery is not commented`);
-      continue;
+  const wide = new Set(deps.machineDir ? deps.flows.filter(machineWide).map((f) => f.id) : []);
+  const shared = wide.size ? `${watchPath(deps.machineDir)}.lock` : null;
+  // With another repo's check holding the machine's record, this one leaves those flows to it.
+  let mine = false;
+  if (shared) try { lock(shared, { waitMs: 2000 }); mine = true; } catch { /* held past the wait */ }
+  try {
+    const run = { deps, now, asOf, at:new Date(now).toISOString(), lines: [], commentsOver: () => clock() - started >= COMMENT_START_MS };
+    const rows = deps.rows(asOf);
+    const part = (inWide) => ({ flows: deps.flows.filter((f) => wide.has(f.id) === inWide), rows: rows.filter((r) => wide.has(r.id) === inWide) });
+    const open = { true: {}, false: {} };
+    for (const [id, x] of Object.entries(prev.open)) open[wide.has(id)][id] = x;
+    const scopes = [];
+    if (mine) {
+      // Machine-wide flows this repo's record held open, from before there was a machine's: moved into it,
+      // and the item of one another repo has raised there removed.
+      const m = readWatch(deps.machineDir);
+      for (const [id, x] of Object.entries(open.true)) {
+        const has = m.open[id];
+        if (!has) m.open[id] = { ...x, dir };
+        else if (x.ask != null && !(has.dir === dir && has.ask === x.ask)) m.unclear.push({ ask: x.ask, dir });
+      }
+      scopes.push(watchScope(run, { dir: deps.machineDir, prev: m, self: dir, ...part(true) }));
     }
-    let r;
-    try { r = await deps.comment(ref, recoveryComment(x)); } catch (e) { r = { ok: false, err: e.message }; }
-    const label = refLabel(ref);
-    if (r?.ok) lines.push(`promises: ${x.flow}: commented the recovery on ${label}`);
-    else { recovered.push(x); lines.push(`promises: ${x.flow}: the recovery comment on ${label} failed (${r?.err ?? 'no answer'}); the next check tries again`); }
+    scopes.push(watchScope(run, { dir, prev: { ...prev, open: open.false }, keep: mine ? {} : open.true, ...part(false) }));
+    for (const s of scopes) s.save();
+    for (const s of scopes) s.settle();
+    for (const s of scopes) await s.comment();
+    return { ran: true, lines: run.lines };
+  } finally { if (mine) unlock(shared); }
+}
+
+// One record's part of a check (`run`), kept in folder `dir`: its plan made, for save() to record before
+// settle() adds and removes its items and comment() comments its recoveries, each recorded as it is done.
+// `self` as watchPlan's; `keep`, open flows recorded as they are.
+function watchScope({ deps, now, asOf, at, lines, commentsOver }, { dir, prev, flows, rows, self = null, keep = {} }) {
+  const plan = watchPlan(rows, flows, prev, at, self, asOf);
+  const item = (ask, d) => (self ? { ask, dir: d ?? self } : ask);
+  for (const x of plan.clear) {
+    // One raised by a check killed before it recorded its item's id is found by its flow.
+    x.ask ??= deps.asked?.(x.flow, x.since, x.dir) ?? null;
+    if (x.ask != null) x.item = item(x.ask, x.ask_dir ?? x.dir);
   }
-  mkdirSync(dir, { recursive: true });
-  writeJsonAtomic(watchPath(dir), { checked_at: at, open: plan.open, recovered, unclear });
-  return { ran: true, lines };
+  let unclear = [...prev.unclear, ...plan.clear.map((x) => x.item).filter((x) => x != null)];
+  let recovered = [...prev.recovered, ...plan.recovered].map((x) => ({ ...x }));
+  const save = () => writeJsonAtomic(watchPath(dir), { checked_at: at, open: { ...keep, ...plan.open }, recovered, unclear });
+  const unask = (x, flow) => {
+    const id = x?.ask ?? x;
+    try { deps.unask(id, x?.dir); } catch (e) { lines.push(`promises: ${flow}: needs-you item ${id} was not removed (${e.message}); the next check removes it`); return false; }
+    unclear = unclear.filter((y) => y !== x);
+    save();
+    return true;
+  };
+  const settle = () => {
+    for (const x of plan.findings) {
+      deps.addFindings([x.entry], x.dir ?? undefined);
+      delete plan.open[x.flow].unlogged;
+      save();
+    }
+    // Each item to remove: those a removal left before, then those of the flows settled now. The old ones
+    // go before any raise, which could otherwise take one over as its flow's kept item.
+    for (const x of prev.unclear) unask(x, 'an earlier flow');
+    for (const x of plan.raise) {
+      const e = plan.open[x.flow];
+      try {
+        e.ask = x.again ? deps.asked?.(x.flow, e.since, e.dir) ?? null : null;
+        // A raise of the flow within its window, from a check in another state folder too, updates the
+        // item already there rather than adding a second (asks.mjs addAsk `settles: 'promise'`).
+        if (e.ask == null) {
+          e.ask = deps.ask(x.text, { flow: x.flow, window: parseSpan(flows.find((f) => f.id === x.flow)?.window) ?? WATCH_EVERY_MS, now });
+          if (self && e.dir !== self) e.ask_dir = self;
+        }
+      } catch (err) { lines.push(`promises: ${x.flow}: the needs-you item was not added (${err.message}); the next check adds it`); }
+      save();
+      if (e.ask != null) lines.push(`promises: ${x.flow} ${x.again ? 'still stopped' : 'stopped'}: needs-you item ${e.ask}${x.finding && !x.again ? `, serious finding ${x.finding}` : ''}`);
+    }
+    for (const x of plan.clear) {
+      const gone = x.item == null || unask(x.item, x.flow);
+      lines.push(`promises: ${x.flow} ${x.state === 'ok' ? 'recovered' : 'no longer owed here'}${gone && x.ask != null ? `: needs-you item ${x.ask} cleared` : ''}`);
+    }
+  };
+  // Each recovery waiting on its finding's issue: commented once it is filed, kept till then. One that
+  // fails goes last, so several that hang never keep the others from their turn.
+  const comment = async () => {
+    for (const x of [...recovered]) {
+      const drop = () => { recovered = recovered.filter((y) => y !== x); };
+      const old = now - Date.parse(x.at) >= RECOVERY_KEPT_MS;
+      if (x.posting) {
+        drop(); save();
+        lines.push(`promises: ${x.flow}: the check posting its recovery comment was stopped part way, so it may be there and is not posted again`);
+        continue;
+      }
+      const ref = deps.filedAs(x.finding, x.dir);
+      if (!ref) {
+        if (!old) continue;
+        drop(); save();
+        lines.push(`promises: ${x.flow}: finding ${x.finding} was not filed within ${spanWords(RECOVERY_KEPT_MS)} of recovering, so its recovery is not commented`);
+        continue;
+      }
+      if (commentsOver()) continue;
+      x.posting = at;
+      save();
+      let r;
+      try { r = await deps.comment(ref, recoveryComment(x)); } catch (e) { r = { ok: false, err: e.message }; }
+      delete x.posting;
+      drop();
+      const label = refLabel(ref);
+      if (r?.ok) lines.push(`promises: ${x.flow}: commented the recovery on ${label}`);
+      else if (old) lines.push(`promises: ${x.flow}: the recovery comment on ${label} failed (${r?.err ?? 'no answer'}) and it recovered over ${spanWords(RECOVERY_KEPT_MS)} ago, so it is not tried again`);
+      else { recovered.push(x); lines.push(`promises: ${x.flow}: the recovery comment on ${label} failed (${r?.err ?? 'no answer'}); the next check tries again`); }
+      save();
+    }
+  };
+  return { save, settle, comment };
 }
 
 // The issue or ticket a finding was filed as, or commented on, by the filing step's runs: {tracker,
@@ -608,15 +753,18 @@ export function filedAs(runs, findingId) {
 // desk-jira under §3 jira-comment, or on the home repo's GitHub issue under §3 desk-file-findings yes,
 // as the filing step posts.
 export async function liveWatchDeps(E, dir) {
-  const { addAsk, removeAsk } = await import('./asks.mjs');
+  const { addAsk, readAsks, removeAsk } = await import('./asks.mjs');
   const asks = E.repoStateOf(dir);
   return {
     flows: FLOWS,
-    rows: () => check(FLOWS, liveContext(E)),
-    addFindings: (entries) => addFindings(entries, dir),
+    machineDir: join(homedir(), '.desk-autopilot', 'promises'),
+    rows: (asOf) => check(FLOWS, liveContext(E), asOf),
+    addFindings: (entries, at = dir) => addFindings(entries, at),
     ask: (text, { flow = null, window = 0, now = Date.now() } = {}) => addAsk(asks, text, now, { settles: 'promise', flow, window }).id,
-    unask: (id) => removeAsk(asks, id),
-    filedAs: (id) => filedAs(readRuns(dir), id),
+    // Another repo's item is looked for first, so a folder that has gone is never made again.
+    unask: (id, at = dir) => (at !== dir && !readAsks(E.repoStateOf(at)).some((a) => a.id === id) ? false : removeAsk(E.repoStateOf(at), id)),
+    asked: (flow, since, at = dir) => readAsks(E.repoStateOf(at)).findLast((a) => a.settles === 'promise' && a.flow === flow && Date.parse(a.at) >= Date.parse(since))?.id ?? null,
+    filedAs: (id, at = dir) => filedAs(readRuns(at), id),
     comment: async (ref, body) => {
       const F = await import('./desk-findings.mjs');
       if (ref.tracker === 'jira') {

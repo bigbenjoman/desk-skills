@@ -32,7 +32,8 @@
 //                                             row_value where it is on with none, off otherwise. A row unlike the last one the
 //                                             repo's lever log recorded is logged as a row_change. With
 //                                             `auto` in the row, a last `levers: …` line gives each managed
-//                                             lever's state in this repo (lever-changes.mjs summaryLine)
+//                                             lever's state in this repo (lever-changes.mjs summaryLine),
+//                                             and a lever no `trial:` names reads `eligible, not drawing`
 //   node desk-env.mjs levers freeze|thaw [reason]  set or clear the machine-wide freeze
 //                                             (~/.desk-autopilot/levers.freeze), logged in every repo's log
 //   node desk-env.mjs lines <file> <A>[,<B>]  with the wrappers lever on, print what `sed -n A,Bp <file>`
@@ -131,7 +132,10 @@
 //                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
 //                                             config that does not read it keeps from Jest, with the file and
 //                                             what to add to it (NOCAP), a §4 Pre-merge steps item
-//                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
+//                                             keyed to a job of several steps (JOBKEY), a command a required
+//                                             check runs that needs no secret or service and that no §4 Lint,
+//                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK), a
+//                                             §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
 //                                             "no drift" and exit 0, else exit 1. --all: every repo. --rows: then
@@ -232,7 +236,7 @@
 //                                             take the preview-build slot for §4 Vercel's team before a push
 //                                             that starts a preview build, waiting up to <s> (default 600)
 //                                             for the one in flight; nothing to take with no team (exit 0)
-//   node desk-env.mjs promises [--json] [--findings] | promises --watch
+//   node desk-env.mjs promises [--json] [--findings] | promises --watch [--as-of <ISO time>]
 //                                             each flow desk promises happens on its own (promises.mjs FLOWS),
 //                                             its last evidence and whether it is inside its window;
 //                                             --findings logs a finding for each broken flow no open
@@ -437,12 +441,25 @@ try {
       // A row naming a trial's arms prints the lever with the arms it draws; one naming arms the lever
       // does not have is refused, and the lever reads as off. The registry imports desk-env.mjs, so it
       // is loaded without await, and the rest is printed once it has loaded.
-      import('./lever-registry.mjs').then(({ REGISTRY, trialArms, trialValues, preconditions, repoValues }) => {
+      import('./lever-registry.mjs').then(async ({ REGISTRY, trialArms, drawWords, preconditions, repoValues }) => {
         const checked = trialArms(s, REGISTRY);
+        // With `auto`, each lever's state in this repo is read from its lever log.
+        let managed = null;
+        let managedError = null;
+        let byLever = {};
+        if (Object.values(checked.states).includes('auto')) {
+          const { leverStatesIn } = await import('./levers-auto.mjs');
+          try {
+            const slug = repoSlug();
+            managed = { slug, events: (await import('./lever-log.mjs')).read(slug).events };
+          } catch (e) { managedError = e; }
+          byLever = leverStatesIn(managed?.events ?? [], REGISTRY);
+        }
+        const draws = (n) => drawWords(REGISTRY[n], { state: checked.states[n] === 'auto' ? byLever[n]?.state : null, trial: checked.trial, arms: checked.arms[n] });
         for (const m of Object.values(checked.refused)) console.error(`desk-env: ${row}: ${m}`);
         console.log(`on: ${l.on.join(' ') || 'none'}`);
         console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
-        for (const n of LEVERS) console.log(`${n}: ${checked.states[n]}${checked.arms[n] ? `, drawing ${trialValues(REGISTRY[n], checked.arms[n]).join(' and ')}` : ''}`);
+        for (const n of LEVERS) console.log([`${n}: ${checked.states[n]}`, draws(n)].filter(Boolean).join(', '));
         if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
         const f = leversFrozen();
         if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
@@ -456,14 +473,12 @@ try {
           const only = Object.keys(REGISTRY).filter((n) => preconditions(n, values).notes.length);
           if (only.length) console.log(`eligible, local share only: ${only.join(' ')} (config §3b "Worker location" keeps ${share}% of cloud-able tickets on this computer; only those, and the tickets placement keeps here, draw them)`);
         }
-        // With `auto`, one line of each managed lever's state in this repo, from its lever log.
-        if (Object.values(checked.states).includes('auto')) {
-          Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {
-            const slug = repoSlug();
-            const line = LC.summaryLine({ slug, states: checked.states, arms: checked.arms, events: LL.read(slug).events });
-            if (line) console.log(line);
-          }).catch((e) => { console.error(`desk-env levers: the summary line: ${e.message}`); process.exitCode = 1; });
-        }
+        // With `auto`, one line of each managed lever's state in this repo.
+        if (managed) {
+          const { summaryLine } = await import('./lever-changes.mjs');
+          const line = summaryLine({ ...managed, states: checked.states, trial: checked.trial, arms: checked.arms });
+          if (line) console.log(line);
+        } else if (managedError) { console.error(`desk-env levers: the summary line: ${managedError.message}`); process.exitCode = 1; }
       }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
       break;
     }
@@ -857,7 +872,9 @@ try {
         const root = configRepoRoot(parsed, { cwd: !slug });
         const premerge = driftValues(parsed, 'pre-merge-steps');
         const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
+        const { uncoveredCommands, ciCheckLine } = await import('./ci-commands.mjs');
+        const ciChecks = root ? uncoveredCommands(parsed, root).map(ciCheckLine) : [];
+        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed, ciChecks });
         if (lines[0] !== 'no drift') drift = true;
         // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
         if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
@@ -1426,8 +1443,10 @@ try {
       // and whether that is inside its window (promises.mjs). --findings adds a finding to this repo's
       // findings log for each broken flow no open ticket covers. --watch is the supervisor's hourly
       // check (promises.mjs watchTick): it prints what it raised and cleared, nothing when not yet due.
-      if (args.some((a) => !['--json', '--findings', '--watch'].includes(a)) || (args.includes('--watch') && args.length > 1)) {
-        console.error('usage: desk-env promises [--json] [--findings] | promises --watch'); process.exit(2);
+      // Its --as-of is the time its round of passes started, at which each flow's age is taken.
+      const asOf = args[0] === '--watch' && args.length === 3 && args[1] === '--as-of' ? Date.parse(args[2]) : undefined;
+      if (Number.isNaN(asOf) || (asOf == null && (args.some((a) => !['--json', '--findings', '--watch'].includes(a)) || (args.includes('--watch') && args.length > 1)))) {
+        console.error('usage: desk-env promises [--json] [--findings] | promises --watch [--as-of <ISO time>]'); process.exit(2);
       }
       if ((args.includes('--findings') || args.includes('--watch')) && process.env.DESK_AUTOPILOT_WORKER === '1') {
         console.error(`desk-env promises ${args[0]}: refused in an autopilot worker; print a DESK_FINDING line for each instead.`);
@@ -1436,7 +1455,7 @@ try {
       const P = await import('./promises.mjs');
       if (args.includes('--watch')) {
         const E = await import('./desk-env.mjs');
-        const w = await P.watchTick(stateDir(), await P.liveWatchDeps(E, stateDir()));
+        const w = await P.watchTick(stateDir(), await P.liveWatchDeps(E, stateDir()), { asOf });
         if (w.lines.length) console.log(w.lines.join('\n'));
         break;
       }
