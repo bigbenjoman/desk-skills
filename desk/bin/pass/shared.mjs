@@ -14,6 +14,7 @@ import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
+import { syncTryNext } from '../spawn-order.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -529,6 +530,20 @@ export const runningHere = (t) => t?.state === 'running' && !runsInCloud(t);
 // dead one: the pass leaves it running (advance.mjs), and desk-q counts it running too (desk-q-audit.mjs
 // workerLive), so neither drops a live worker the registry does not list yet.
 export const FRESH_LOG_MS = 120_000;
+// Whether running ticket `t` is a local start that never came up (DS-1553): the pass writes state=running
+// (recordRunning) before spawn-worker.sh starts the worker, and a spawn that failed between the two left
+// a record no exit ever reconciles, holding a worker slot. It is one only where every sign of a worker is
+// missing: no recorded pid, no worker output in its log (`wrote`, worker-cost.mjs workerWrote: false with
+// no log), the registry read and not listing its session (`live` false), no process running its session
+// (`procs` 0; null unread), the caller holding the pass lock (`locked`), so no pass is mid-spawn on it,
+// and its running write (`running_at`) at least FRESH_LOG_MS old. A record from before running_at was
+// written has none and counts as old: under the pass lock, no spawn of it is under way.
+export function neverStarted(t, { wrote, live, procs, locked, now }) {
+  if (!runningHere(t) || !t.session_id || t.pid != null || !locked) return false;
+  if (wrote !== false || live !== false || procs !== 0) return false;
+  const at = Date.parse(t.running_at ?? '');
+  return Number.isNaN(at) || now - at >= FRESH_LOG_MS;
+}
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';
@@ -550,8 +565,11 @@ const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
 // A fronted start held for a free local slot at this many passes in a row (its `front_waits`) goes ahead
 // of every pending resume and handoff from the next pass, which wait a pass with their worktrees kept:
 // else resumes that take every freed slot in turn starve it.
+// The sync try of the PR next to merge (spawn-order.mjs syncTryNext) is promised that slot with no wait.
 export const FRONT_WAITS_FIRST = 2;
-export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+const syncStart = (t) => syncTryNext(t) && readyToStart(t) && !toHandoff(t) && !toResume(t);
+export const frontFirst = (t) => syncStart(t) || (frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST);
+const heldAtFront = (t) => (syncStart(t) ? 'as the sync try of the PR next to merge' : `after ${t.front_waits} passes held at the front of the spawn order`);
 // The spawn loop's bookkeeping for fronted starts promised the next free local slot (frontFirst), one per
 // loop (issue-1975). A resume or handoff takes a slot past the person-use floor that caps a new ticket's
 // (`localSlots` against the batch's `ticketSlots`); a fronted start takes one of those in its place, a
@@ -610,7 +628,7 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
 // The line a pass says when a fronted start promised the next free local slot (frontFirst) is passed
 // over and `taker` takes a local slot after it: `why` what held it (pass/spawn-loop.mjs skip's `why`).
 export const passedOverLine = (t, taker, why) =>
-  `${t.key}: passed over for a free local slot after ${t.front_waits} passes held at the front of the spawn order (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
+  `${t.key}: passed over for a free local slot ${heldAtFront(t)} (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
 // What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
 export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
   : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
@@ -652,11 +670,11 @@ export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slo
     const { sets, waits } = frontWaitsAfter(t, { started, tried: tried.has(t.key), slotHeld: held.has(t.key), everyHeld });
     if (sets.length) writes.push({ key: t.key, sets });
     if (started && frontFirst(t) && behind.length) {
-      lines.push(`${t.key}: took a free local slot ahead of ${ahead} after ${t.front_waits} passes held at the front of the spawn order; they wait a pass with their worktrees kept`);
+      lines.push(`${t.key}: took a free local slot ahead of ${ahead} ${heldAtFront(t)}; they wait a pass with their worktrees kept`);
     }
     if (waits == null) continue;
     const goes = `it takes the next free local slot ahead of ${ahead}`;
-    lines.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${holders} hold the slots); ${waits >= FRONT_WAITS_FIRST ? goes : `from ${FRONT_WAITS_FIRST} in a row ${goes}`}`);
+    lines.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${holders} hold the slots); ${frontFirst({ ...t, front_waits: waits }) ? goes : `from ${FRONT_WAITS_FIRST} in a row ${goes}`}`);
   }
   return { writes, lines };
 }

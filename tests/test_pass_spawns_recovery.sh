@@ -227,10 +227,17 @@ mkdir -p "$T/locks-ll/desk-light.lock.d"; echo "9101 9102" > "$T/locks-ll/desk-l
 git -C "$T/repo" worktree add -q -b fix/LL-2 "$T/wt/LL-2"
 q add LL-1; q set LL-1 state=triaged lane=A branch=fix/LL-1
 q add LL-2; q set LL-2 state=triaged lane=A branch=fix/LL-2 "worktree=$T/wt/LL-2" session_id=sess-ll2 stage=4/9 resume=pending resume_why=x
+for k in LL-3 LL-4; do
+  git -C "$T/repo" worktree add -q -b "fix/$k" "$T/wt/$k"
+  q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k" "worktree=$T/wt/$k" 'fix={"kind":"sync","format":true,"try":1,"of":2,"pr":8,"head":"x","what":"behind main"}' 'base_sync={"head":"x","next":false}'
+done
+q set LL-3 base_sync.next=true
 out=$(AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-ll" DESK_CONFIG="$T/config-ll.md" DESK_MACHINE="$T/no-machine.md" node "$B/pass.mjs" 2>&1)
+check "DS-1555 AC1 with only the light queue full, the sync try of the PR next to merge starts as a new ticket does, and another sync try is held" \
+  '[ "$(spawns_of LL-3)" = 1 ] && [ "$(spawns_of LL-4)" = 0 ]'
 check "#1458 AC2 with only the light queue full, a new ticket starts and a resume into Stage 4 is held, naming the light lock queue" \
-  '[ "$(spawns_of LL-1)" = 1 ] && [ "$(spawns_of LL-2)" = 0 ] && [ "$(field LL-2 resume)" = "\"pending\"" ] && echo "$out" | grep -qF "light lock queue: 2 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2" && echo "$out" | grep -q "Stage 4 (LL-2)"'
-for k in LL-1 LL-2; do q set "$k" state=done session_id=null; done
+  '[ "$(spawns_of LL-1)" = 1 ] && [ "$(spawns_of LL-2)" = 0 ] && [ "$(field LL-2 resume)" = "\"pending\"" ] && echo "$out" | grep -qF "light lock queue: 2 run(s) waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2" && echo "$out" | grep -q "Stage 4 (LL-4, LL-2)"'
+for k in LL-1 LL-2 LL-3 LL-4; do q set "$k" state=done session_id=null; done
 # issue-1587: while the person uses this computer (processes not desk's over the machine profile's
 # baseline by its threshold), the local cap is person-use-floor; the cap comes back once their use has
 # stayed under it for person-use-calm-min. A desk worker's own tree never counts.
@@ -1486,7 +1493,7 @@ printf '{"files_in_scope":["src/a.ts"]}\n' > "$T/state-sw/triage/SA-2.json"
 printf '{"files_in_scope":["src/c.ts","src/d.ts"],"labels":["sweep"]}\n' > "$T/state-sw/triage/SW-3.json"
 q init sw; q set-batch concurrency=5 concurrency_by=user
 q add SW-1; q set SW-1 state=running branch=fix/SW-1 session_id=live-1
-q add SR-1; q set SR-1 state=running branch=fix/SR-1 session_id=live-2
+q add SR-1; q set SR-1 state=running branch=fix/SR-1 session_id=live-2 "running_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 q add SA-2; q set SA-2 state=triaged branch=fix/SA-2
 q add SW-3; q set SW-3 state=triaged branch=fix/SW-3
 # SW-4, a sweep requeued after a start, keeps its first spawned_at and waits as a new one does. SH-5, a
