@@ -23,14 +23,15 @@
 # and bash versions, the suites and these scripts; a base suite that failed a check is left out of it
 # and replayed again next time. PASS_CMP_CACHE=0 replays both trees.
 # Exit 0 when nothing differs, 1 when something does, 2 when a run was not compared (it ran on one tree
-# only, or crashed on one only) or the trees could not be built.
+# only, or crashed on one only), the trees could not be built, or a suite reached for a real Windows
+# program on WSL (one FAIL line each; none is started).
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"
 suites=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --suite) [ $# -ge 2 ] || { echo "compare_pass: --suite needs a suite name" >&2; exit 2; }; suites+=("${2##*/}"); shift 2 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,27p' "$0"; exit 0 ;;
     -*) echo "compare_pass: unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -75,6 +76,10 @@ chmod +x "$W/shim/node"
 
 # shellcheck source=suite_env.sh
 . "$S/suite_env.sh"
+# DS-1566: no replayed suite starts a real Windows program on WSL, as under run.sh. One that reaches for
+# one is named in its own guard file, $W/windows/<replay>.<tree>.<suite>, which fails the comparison.
+# shellcheck source=lib/automount_path.sh
+. "$S/lib/automount_path.sh"; isolate_windows "$W" "$S/../desk/bin/wsl-tools.mjs" && mkdir -p "$W/windows" || exit 2
 export PASS_CMP_NODE="$NODE" PASS_CMP_RECORDER="$S/compare_pass.mjs"
 # The machine's own usage dir, whose probe stamps the recorder never holds (compare_pass.mjs holdProbeStamps).
 export PASS_CMP_LIVE_USAGE="${DESK_USAGE_DIR:-$HOME/.desk-autopilot/usage}"
@@ -88,7 +93,7 @@ export GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 # The records go under $W/$REC: rec for the first replay, rec2 for a suite replayed again.
 REC=rec
 run(){ echo "compare_pass: $2 on the $1${3:+ $3}" >&2
-  (cd "$W/$1" && PATH="$W/shim:$PATH" PASS_CMP_OUT="$W/$REC/$1/$2" PASS_CMP_SUITE_LOG="$W/$REC/$1/$2.log" \
+  (cd "$W/$1" && PATH="$W/shim:$PATH" PASS_CMP_OUT="$W/$REC/$1/$2" PASS_CMP_SUITE_LOG="$W/$REC/$1/$2.log" DESK_WINDOWS_GUARD="$W/windows/$REC.$1.$2" \
     "$SH" "tests/$2" > "$W/$REC/$1/$2.log" 2>&1 < /dev/null)
   echo $? > "$W/st/$1/$2"
   mkdir -p "$W/$REC/$1/$2"; }
@@ -126,7 +131,7 @@ side_by_side(){ local it t su note
 C="${XDG_CACHE_HOME:-$HOME/.cache}/desk-skills/compare-pass"; key=; hit=
 if [ "${PASS_CMP_CACHE:-1}" != 0 ] && [ ! -d "$base" ]; then
   key=$({ echo "$base"; "$NODE" --version; git --version; echo "$BASH_VERSION"
-    printf '%s\n' "${suites[@]}" | sort; cat "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh"
+    printf '%s\n' "${suites[@]}" | sort; cat "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$S/lib/automount_path.sh"
     echo "$PASS_CMP_LIVE_USAGE"
     for f in "$S/../desk/bin/usage-probe.mjs" "$S/../desk/bin/usage-pace.mjs"; do
       if [ -f "$f" ]; then cat "$f"; else echo "no ${f##*/}"; fi
@@ -181,7 +186,8 @@ if [ -n "$key" ] && [ ${#bsuites[@]} -gt 0 ]; then
     st=$(cat "$W/st/base/$s" 2>/dev/null) || st='with no status'
     f=$(grep -m 1 '^FAIL ' "$W/rec/base/$s.log" 2>/dev/null)
     case "$st" in ''|*[!0-9]*) stop=1 ;; *) [ "$st" -lt 128 ] || stop=1 ;; esac
-    if [ -n "$f" ]; then why="${why:+$why; }$s: $f"
+    if [ -s "$W/windows/rec.base.$s" ]; then why="${why:+$why; }$s reached a real Windows program"
+    elif [ -n "$f" ]; then why="${why:+$why; }$s: $f"
     elif [ "$st" != 0 ]; then why="${why:+$why; }$s exited $st"
     else good="$good$s"$'\n'; fi
   done
@@ -224,6 +230,10 @@ else
     "$NODE" "$S/compare_pass.mjs" settle "$W/diff1.json" "$W/diff2.json"; rc=$?
   fi
 fi
+for f in "$W/windows"/*; do
+  [ -e "$f" ] || continue
+  t=${f##*/}; t=${t#*.}; windows_reached "$f" "${t#*.} on the ${t%%.*}" || rc=2
+done
 if [ "${PASS_CMP_KEEP:-}" = 1 ] && [ $rc -ne 0 ]; then
   trap - EXIT
   echo "compare_pass: kept the recordings and both trees in $W; list them again with:" >&2
