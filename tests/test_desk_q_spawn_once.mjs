@@ -75,6 +75,8 @@ writeFileSync(join(BIN, 'claude'), `#!/bin/sh\nprintf '%s\\t%s\\n' claude "\${CL
 const LOGIN_B = join(T, 'login-b');
 Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), DESK_REPO_DIR: T, PATH: `${BIN}${delimiter}${process.env.PATH}`, CLAUDE_CONFIG_DIR: LOGIN_B });
+// Free memory sets Home's room for more workers: pinned here, and on macOS by the fake vm_stat.
+if (process.platform !== 'darwin') process.env.DESK_MEM_AVAIL_GB = '12';
 mkdirSync(join(process.env.HOME, '.claude'), { recursive: true });
 mkdirSync(LOGIN_B, { recursive: true });
 writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
@@ -162,8 +164,6 @@ const holding = () => askedKeys().length > 0;
 const BUILD_MS = 1500;
 const registryReads = (cs) => cs.filter((c) => c.startsWith('claude\t')).map((c) => c.split('\t')[1].split(' ')[0]).sort();
 const NOW = Date.now();
-// The machine's free memory, sampled live by each build, is the one figure two builds may differ in.
-const sameBut = (s) => String(s).replace(/[\d.]+ GiB free/g, 'N GiB free').replace(/"avail_gib": [\d.]+/g, '"avail_gib": N');
 // ALPHA-3's worktree read, as its row asks it.
 const worktreeRead = (cs) => cs.some((c) => c.startsWith(`git\t-C ${HERE} rev-list`));
 const readsWorktree = [];
@@ -183,7 +183,7 @@ for (const argv of [['--plain', '--all'], ['--json', 'home', '--all'], ['--plain
     t(`AC2 ${name} (${pass} build): the registry read once in each login's folder`, registryReads(calls()), ['default', LOGIN_B].sort());
     t(`AC2 ${name} (${pass} build): no command ran twice`, repeated(calls()), []);
     if (worktreeRead(calls())) readsWorktree.push(`${name} (${pass})`);
-    t(`${name} (${pass} build) shows what a build reading each command in turn shows`, sameBut(p.value), sameBut(sync));
+    t(`${name} (${pass} build) shows what a build reading each command in turn shows`, p.value, sync);
     if (!t(`AC3 ${name} (${pass} build) built within ${BUILD_MS} ms`, p.ms <= BUILD_MS, true)) console.log(profileLines(`slowest functions of ${name}`, p, { top: 8 }).join('\n'));
   }
   t(`${name}: the commands its build asked are kept for the next, the registry among them`, savedReads(viewKey(argv)).some((k) => k[0] === 'desk-q registry'), true);
