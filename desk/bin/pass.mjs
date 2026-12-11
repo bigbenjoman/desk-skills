@@ -813,7 +813,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
-import { scanSession } from './pass/key-scan.mjs';
+import { scanWorker } from './pass/key-scan.mjs';
 import {
   exitCodeOf,
   handedOff,
@@ -1293,6 +1293,7 @@ import {
 import { logTaken } from './standing.mjs';
 import {
   deskSteps,
+  logHostPark,
   relabelCall,
   relabelUndone,
   stepLabel,
@@ -2425,16 +2426,16 @@ function clearsWhenOf(t, log, question) {
 
 // A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
 // with the one it had, after logging the relabel as a decision the digest lists with undo. Null for a
-// hold, a park that names none, or one whose relabel the person undid before. The decision has no
-// run, so an undo holds for that step whichever session parks on it next.
-function stepLabelOf(t, question) {
+// hold, a park that names none, or one whose relabel the person undid before. The decision has no run, so an
+// undo holds for that step whichever session parks on it next; a host park, at `parkedAt` (ms), is logged for phase2-metrics.mjs.
+function stepLabelOf(t, question, parkedAt) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
   const label = stepLabel(question, deskSteps(E.configValues));
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
-  if (!DRY) appendDecisions([entry], STATE);
+  if (!DRY) { appendDecisions([entry], STATE); if (label.kind === 'host') logHostPark(STATE, { at: parkedAt, ticket: t.key, session: t.session_id, id: entry.id }); }
   report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step. The digest lists it; reply undo there to put it back`);
   return { ...label, was, id: entry.id };
 }
@@ -2882,7 +2883,7 @@ const ADVANCE_HANDLERS = {
   'live-read': (a, s) => liveReadOf(s.t, a.question),
   'host-action': (a, s) => hostActionOf(s.t, a.question),
   'clears-when': (a, s) => clearsWhenOf(s.t, s.log.path, a.question),
-  'step-label': (a, s) => stepLabelOf(s.t, a.question),
+  'step-label': (a, s) => stepLabelOf(s.t, a.question, s.log.mtimeMs),
   register: (a, s) => againstRegister(s.t, a.question, s.log.path, a.cond),
   recommends: (a, s) => recommendsOf(s.t, a.question, s.log.path),
   'ask-gate': (a, s) => shadowAskGate(s.t, a.question, s.log.path, a.recommends),
@@ -7426,14 +7427,13 @@ function heldAnyway(git, wt, branch, tip, lost) {
   return null;
 }
 
+// A key in a worker's transcript is a security ask (key-scan.mjs), scanned before its worktree is removed (endReview, for a review).
+function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }), say: (text) => sayWait('step', text) }); }
+function endReview(item) { scanTranscript(item.state_dir ?? STATE, item.key, item.session); if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); }
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;
-  // A key in its transcript is a security ask naming the session and the key's prefix (pass/key-scan.mjs).
-  try {
-    const found = scanSession({ stateDir: STATE, key: t.key, session: t.session_id, log: join(STATE, 'logs', `${t.key}.log`), ask: (text) => addAsk(E.repoStateOf(STATE), text, Date.now(), { kind: 'security' }) });
-    if (found) sayWait('step', `${t.key}: ${found.text}; on needs-you`);
-  } catch (e) { sayWait('step', `${t.key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
+  scanTranscript(STATE, t.key, t.session_id);
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
   const head = workerHeadRecord(wt, t.worker_head, PASS_AT);
@@ -9666,7 +9666,7 @@ if (!DRY) {
       mergeMethod: String(E.configValue('merge-method') ?? '').toLowerCase().split(/\s+/)[0] || 'merge',
       // Ended once its exit is recorded, or once the registry, read cleanly, no longer lists its session.
       ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
-      cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+      cleanup: endReview,
       pace: () => PACE,
       room: auditRoom,
     });
@@ -9712,7 +9712,7 @@ if (!DRY) {
         },
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
-        cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+        cleanup: endReview,
         room: () => reviewRoom({ batch: shadowPlan().batchCapped }),
         holdLimitMs: SHADOW_LIMIT.minutes * 60_000,
         // A ticket in the tracker, open or filed in the last 14 days, that already links the merged PR
