@@ -106,8 +106,8 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
-t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
+t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
@@ -513,7 +513,7 @@ t('AC15 the pooled estimates are written once that day, across the four repos', 
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
 const unenrolledQ = evalsOf('acme__one').filter((x) => x.layer === 'quality-risk');
 t('DS-1454 AC10 the daily run reads each row\'s trial: items: `auto` alone weighs no quality-risk lever', [unenrolledQ.length > 0, unenrolledQ.every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:'))], [true, true]);
-t('AC15 its line names what it did', /^levers evaluate: 52 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 56 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -1169,7 +1169,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1036 AC4 its line carries a report per value: tickets and dollars per ticket', [Object.keys(rep).sort(), rep.config?.tickets, rep.config?.usd_per_ticket, rep.haiku?.usd_per_ticket], [['config', 'haiku', 'sonnet'], 12, 10.25, 4.25]);
   t('DS-1036 AC4 and each model\'s own decision against config, as its row weighed it', ['sonnet', 'haiku'].map((v) => !!rep[v]?.decision && rep[v].decision === line.values[v].decision && rep[v].reason === line.values[v].reason), [true, true]);
   t('DS-1036 the baseline carries no decision of its own', 'decision' in (rep.config ?? {}), false);
-  t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', WM]);
+  t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', 'text-model', WM]);
 
   // DS-1550 AC4: a trial whose row names sonnet alone is weighed on its own trial id, sonnet against
   // config, never on the tickets the full trial drew before.
@@ -1537,6 +1537,34 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const viaPins = costEstimate(mix.map((r, i) => ({ cost: r.cost, on: r.on, slug: 'a', size: 'S', admitted_at: at(-10), merged_at: at(-1), key: `X-${i}`, pin: { arms: { wrappers: r.on ? 'on' : 'off', memory: r.factorial.memory ? 'on' : 'off' } } })), { seed: 'ac12', scope: 'repo', lever: 'wrappers', registry: FAC });
   t('AC12 the evaluation\'s cost estimate reads the factorial arms from each ticket\'s pin', Math.abs(viaPins.ratio - 1) < 0.05, true);
   t('AC12 a factorial arm no ticket varies on is left out, so the fit stands', Math.abs(costRatio(doubled.map((r) => ({ ...r, factorial: { memory: 1 } }))) - 2) < 0.05, true);
+}
+
+// ---- DS-1551: text-model, weighed on its tickets' Stage 7 dollars and redos ----------------------------
+{
+  const { GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
+  const TM = 'text-model';
+  const tmRow = (slug, arm, o = {}) => row(slug, 'off', null, { stage7_starts: 1, stage7_cost: arm === 'sonnet' ? 1 : 2, stage7_models: [arm === 'sonnet' ? 'sonnet' : 'opus'], text_redos: 0, stage7_redos: 0,
+    pin: { set: arm === 'sonnet' ? [TM] : [], arms: { [TM]: arm }, trial_ids: { [TM]: `${slug}/${TM}/initial` }, fp: null }, ...o });
+  const both = (slug, n, sonnet = {}, config = {}) => ['sonnet', 'config'].flatMap((a) => Array.from({ length: n }, () => tmRow(slug, a, a === 'sonnet' ? sonnet : config)));
+  const lineOf = (slug) => evalsOf(slug).filter((x) => x.lever === TM).at(-1);
+
+  const S = 'acme__text';
+  run([repo(S, [...both(S, 12),
+    tmRow(S, 'sonnet', { stage7_models: ['sonnet', 'opus'] }), tmRow(S, 'sonnet', { stage7_models: [null] }), tmRow(S, 'config', { stage7_models: ['sonnet'] }),
+    tmRow(S, 'sonnet', { pin_mismatch: true }), tmRow(S, 'sonnet', { location: 'cloud', tokens: { input: 1 } }), tmRow(S, 'sonnet', { stage7_cost: null }), tmRow(S, 'config', { stage7_starts: 0, stage7_cost: null, stage7_models: [] })])]);
+  const line = lineOf(S);
+  t('AC3 its cost is Stage 7 dollars per ticket, not the ticket\'s whole cost', [line.value_report.sonnet.usd_per_ticket, line.value_report.config.usd_per_ticket, line.cost.usd_per_admitted, Math.round(line.mechanism.est * 100)], [1, 2, { on: 1, off: 2 }, -50]);
+  t('AC6 no ticket is weighed under an arm its Stage 7 did not run on, or that ran no Stage 7', [line.n.on, line.n.off, line.n.excluded['Stage 7 ran on another model'], line.n.excluded.pin_mismatch, line.n.excluded['ran in the cloud'], line.n.excluded.cost_incomplete], [12, 12, 3, 1, 1, 1]);
+  t('AC3 with the arms redone alike the redo guardrail holds nothing', [line.reason_code, line.guardrails.find((g) => g.name === 'redo')?.sprt?.crossed ?? false], ['below_min_sample', false]);
+
+  const R = 'acme__text-redo';
+  run([repo(R, both(R, 30, { text_redos: 2, stage7_redos: 0 }, { text_redos: 0, stage7_redos: 9 }))]);
+  const redo = lineOf(R);
+  t('AC3 an arm whose text is written again more often is held for harm by the sequential test', [redo.decision, redo.reason_code, redo.guardrails.find((g) => g.name === 'redo')?.sprt.crossed], ['hold', 'held_for_harm', true]);
+  t('AC3 and asks for the person\'s call, naming the lever and the guardrail', eventsOf(R, 'needs_you').map((x) => [x.lever, x.reason_code, x.guardrail]), [[TM, 'held_for_harm', 'redo']]);
+  t('AC5 the report carries each arm\'s redos per ticket', [redo.value_report.sonnet.redos_per_ticket, redo.value_report.config.redos_per_ticket], [2, 0]);
+  t('AC3 another Stage 7 lever\'s redos are still its Stage 7 re-runs', GUARDS.redo.value({ stage7_redos: 3, text_redos: 1 }), 3);
+  t('AC5 no other model lever\'s report carries redos', evalsOf(R).filter((x) => x.lever !== TM && x.value_report).some((x) => Object.values(x.value_report).some((v) => 'redos_per_ticket' in v)), false);
 }
 
 // DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.

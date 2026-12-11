@@ -122,6 +122,8 @@ export const MECHANISMS = Object.freeze({
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
   'handoff-threshold': { num: (r) => r.cost, den: () => 1, merged: true },
   'worker-model': { num: (r) => r.cost, den: () => 1, merged: true },
+  // `cost` on its rows is the ticket's Stage 7 dollars (stage7Row).
+  'text-model': { num: (r) => r.cost, den: () => 1, merged: true },
   'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
   'rereview-seats': { num: (r) => r.cost, den: () => 1, merged: true },
 });
@@ -130,6 +132,7 @@ export const MECHANISMS = Object.freeze({
 const ASKING = 'tickets that raised an ask';
 const ROW_FILTERS = Object.freeze({
   [ASKING]: (r) => r.asks > 0,
+  'tickets that ran Stage 7': (r) => r.stage7_starts > 0,
 });
 const rowFilter = (reg) => (reg?.rows ? ROW_FILTERS[reg.rows] ?? (() => false) : () => true);
 // Of those, the tickets its decision counts toward the sample and weighs: an asking ticket only once
@@ -400,8 +403,9 @@ export function startTextReport(rows, value, baseline) {
 }
 // The same per value of a model lever (lever-registry.mjs `model`): the tickets and dollars per ticket,
 // and for each value but the baseline its own decision against the baseline (`decided`, by value).
-export function valueReport(rows, value, baseline, decided = {}) {
-  const out = costByArm(rows, value, baseline);
+// A text-model lever's (`text`) is the Stage 7 dollars and redos per ticket.
+export function valueReport(rows, value, baseline, decided = {}, text = false) {
+  const out = costByArm(rows, value, baseline, (rs) => (text ? { redos_per_ticket: per(rs, (r) => fin(r.stage7_redos)) } : {}));
   for (const [v, d] of Object.entries(decided)) if (out[v]) out[v] = { ...out[v], decision: d.decision, reason: d.reason };
   return out;
 }
@@ -529,6 +533,19 @@ export const cloudUsageMissing = (r) => r.location === 'cloud' && r.tokens?.inpu
 // A ticket that ran in the cloud, on a lever needing local workers (its worker-location precondition):
 // the arm its pin drew never reached it, so it is weighed under none.
 export const RAN_IN_CLOUD = 'ran in the cloud';
+// A ticket on the text-model lever whose Stage 7 starts did not all run on the model of the arm it drew:
+// a start rolled back to the row's model, one whose model its log does not name, or a baseline ticket's
+// on a model the lever tries.
+export const OTHER_STAGE7_MODEL = 'Stage 7 ran on another model';
+const otherStage7Model = (r, l) => {
+  const arm = r.pin?.arms?.[l.name];
+  const tried = l.values.filter((v) => v !== l.baseline);
+  const ran = (m) => (tried.includes(arm) ? m === arm : tried.includes(m) === (arm === 'adopted'));
+  return (r.stage7_models ?? []).some((m) => m == null || !ran(m));
+};
+// A text-model lever's row: its cost is the ticket's Stage 7 starts' alone, and its redos the starts that
+// wrote the ticket's text again.
+const stage7Row = (r) => ({ ...r, cost: r.stage7_cost, stage7_redos: r.text_redos });
 const needsLocal = (l) => !!l?.preconditions?.some((p) => p.id === 'worker-location' && p.want === 'local');
 
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
@@ -536,6 +553,7 @@ export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
   if (r.pin_mismatch) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
+  if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;
   if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
   if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
@@ -551,7 +569,7 @@ export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY, map = n
   const valued = isValued(registry[lever]) && s.state !== 'adopted';
   const off = offArm(registry[lever], s.state);
   const keep = rowFilter(registry[lever]);
-  const drew = rows.filter((r) => arms.includes(r.pin?.arms?.[lever]) && keep(r));
+  const drew = rows.filter((r) => arms.includes(r.pin?.arms?.[lever]) && keep(r)).map(registry[lever]?.model === 'text' ? stage7Row : (r) => r);
   let id;
   if (s.state === 'reverted') {
     // The trial it was reverted from: the latest trial id its tickets drew under.
@@ -844,7 +862,7 @@ const shortName = (state, p) => {
 };
 const excludedCounts = (rows) => {
   const out = { pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, [RAN_IN_CLOUD]: 0, cost_incomplete: 0, fp_reset: 0 };
-  for (const r of rows) if (r.excluded) out[r.excluded] += 1;
+  for (const r of rows) if (r.excluded) out[r.excluded] = (out[r.excluded] ?? 0) + 1;
   return out;
 };
 
@@ -1084,7 +1102,7 @@ export function evaluate({
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
         ...(lever === 'start-text' ? { start_text_report: startTextReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
-        ...(reg.model ? { value_report: valueReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
+        ...(reg.model ? { value_report: valueReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d])), reg.model === 'text') } : {}),
         ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, time: x.time, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
         ...evidence, desk_commit_range: range, claude_versions: versions, inputs_age_s: inputsAge(r, now),
       });

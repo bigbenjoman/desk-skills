@@ -18,6 +18,7 @@
 import { readLogFile, workerMarkers } from './harvest.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { parkClass, fixClass } from './failure-class.mjs';
+import { bashCalls } from './log-tool-calls.mjs';
 import { logRound } from './worker-cost.mjs';
 
 const CAUSES = Object.freeze(['review round', 'CI red', 'conflict', 'base fix', 'killed', 'usage limit', 'other']);
@@ -34,9 +35,10 @@ const isInit = (d) => d?.type === 'system' && d.subtype === 'init';
 
 // One log's starts, in order: a new start opens at each init event after the first, with the preflight
 // and start lines written just before it. Each start: { at, stage, ran, preflight (the dollars its
-// preflights reported), result (its last result's total_cost_usd, or null with none), end ({ kind, value } of the last park,
-// done or handoff marker it printed, read as harvest reads markers, or null), limited (it was at a usage
-// limit when it ended, as usage-limit.mjs reads one), text }.
+// preflights reported), model (the one its start line names), result (its last result's total_cost_usd,
+// or null with none), end ({ kind, value } of the last park, done or handoff marker it printed, read as
+// harvest reads markers, or null), limited (it was at a usage limit when it ended, as usage-limit.mjs
+// reads one), text }.
 function logStarts(text) {
   const groups = [];
   let cur = { lines: [], init: false };
@@ -55,14 +57,14 @@ function logStarts(text) {
   }
   groups.push(cur);
   return groups.map(({ lines }) => {
-    const s = { at: null, stage: null, ran: false, preflight: 0, result: null, end: null, limited: false, text: lines.map((l) => l.line).join('\n') };
+    const s = { at: null, stage: null, model: null, ran: false, preflight: 0, result: null, end: null, limited: false, text: lines.map((l) => l.line).join('\n') };
     for (const { d } of lines) {
       if (!deskLine(d)) s.ran = true;
       if (d?.type === 'desk_preflight') {
         if (typeof d.total_cost_usd === 'number') s.preflight += d.total_cost_usd;
         s.at ??= d.at ?? null;
       }
-      if (d?.type === 'desk_spawn') { s.at = d.at ?? s.at; s.stage = d.stage ?? null; }
+      if (d?.type === 'desk_spawn') { s.at = d.at ?? s.at; s.stage = d.stage ?? null; s.model = d.model ?? null; }
       if (d?.type === 'result') s.result = Number(d.total_cost_usd) || 0;
     }
     for (const [k, v] of workerMarkers(s.text)) if (ENDS.has(k)) s.end = { kind: k, value: String(v).trim() };
@@ -115,13 +117,10 @@ function causeOf(s, prev, sameLog, t, unused) {
   return { cause: 'other', class: null };
 }
 
-// A ticket's rework from its round logs (the files ticketFacts read, in any order) and its queue entry
-// `t` (its fix_tries). -> { share, cost, by_cause, by_class, starts }: `cost` is the rework's dollars,
-// `by_cause` and `by_class` split them, and `starts` lists every start after the first with its cause,
-// class, cost (null where it left no result event) and whether it followed a handoff. `share` is the
-// rework over the ticket's whole cost: 0 with no start after the first, null when a start's cost was
-// not recorded, and over `total` where the row's cost is passed.
-export function ticketRework(logs, t = {}, total = null) {
+// A ticket's starts that ran, in order, from its round logs (the files ticketFacts read, in any order):
+// each a logStarts start with `cost`, its own dollars and its preflights', `known` whether that cost was
+// recorded, and `first` whether it opened its log.
+export function ticketStarts(logs) {
   const starts = [];
   let pending = 0;
   for (const file of [...logs].sort((a, b) => logRound(a) - logRound(b))) {
@@ -140,6 +139,49 @@ export function ticketRework(logs, t = {}, total = null) {
     });
   }
   if (starts.length && pending) starts.at(-1).cost += pending;
+  return starts;
+}
+
+// A command that writes a PR's title or body, or a ticket comment.
+const WRITES_TEXT = [
+  /\bgh\s+pr\s+edit\b[^;|&]*\s(?:--title|--body(?:-file)?|-[tbF])(?=[\s=]|$)/,
+  /\bdesk-jira(?:\.mjs)?\s+(?:comment\s|rest\s+(?:PUT|POST)\s+\S*\/comment)/,
+  /\bgh\s+issue\s+comment\b/,
+];
+const writesText = (text) => bashCalls(text).some((c) => c.exit === 0 && WRITES_TEXT.some((re) => re.test(c.command)));
+const reachedStage7 = (s) => workerMarkers(s.text).some(([k, v]) => k === 'AUTOPILOT_STAGE' && /^7\b/.test(v.trim()));
+
+// A ticket's Stage 7 work, from its starts (ticketStarts). A Stage 7 start is a fresh session started at
+// Stage 7, and the resumes of it are part of it. `cost` is what they cost, null where any of it was not
+// recorded or none ran; `models` is the model each ran on, null where its start line named none. `redos`
+// is the later starts that ran Stage 7 again, or wrote the PR's title or body or a ticket comment, after
+// the first Stage 7 start: each is the text written again after review, a start the person sent
+// included. A Stage 7 start that only carries on one that handed off mid-stage is not one.
+// -> { starts, cost, models, redos }
+export function stage7Of(starts) {
+  const out = { starts: 0, cost: 0, models: [], redos: 0 };
+  let within = false, known = true, open = false, prev = null;
+  for (const s of starts) {
+    const resumed = !s.first || s.stage === 'resume';
+    const at7 = s.stage === '7';
+    const carriesOn = within && (resumed || (at7 && prev?.end?.kind === 'AUTOPILOT_HANDOFF'));
+    // A start and its resumes are one redo at most.
+    if (!resumed && !carriesOn) open = out.starts > 0;
+    if (open && (at7 || reachedStage7(s) || writesText(s.text))) { out.redos += 1; open = false; }
+    within = at7 || carriesOn;
+    if (within) { out.cost += s.cost; known &&= s.known; }
+    if (at7) { out.starts += 1; out.models.push(s.model); }
+    prev = s;
+  }
+  return { ...out, cost: out.starts && known ? out.cost : null };
+}
+
+// A ticket's rework from its starts (ticketStarts) and its queue entry `t` (its fix_tries).
+// -> { share, cost, by_cause, by_class, starts }: `cost` is the rework's dollars, `by_cause` and `by_class` split them, and `starts` lists every start after the first with its cause,
+// class, cost (null where it left no result event) and whether it followed a handoff. `share` is the
+// rework over the ticket's whole cost: 0 with no start after the first, null when a start's cost was
+// not recorded, and over `total` where the row's cost is passed.
+export function ticketRework(starts, t = {}, total = null) {
   const unused = [...(t.fix_tries ?? [])].filter((f) => f && !Number.isNaN(Date.parse(f.at))).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   const later = [];
   let carried = null;

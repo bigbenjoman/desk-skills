@@ -1979,7 +1979,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 // declares some later.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
-  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, preflightStart, actedOn, fixStarted,
+  ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, textModel, preflightStart, actedOn, fixStarted,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -6980,13 +6980,26 @@ function startModel(t, base) {
   return v && v !== E.MODEL_BASELINE ? v : base;
 }
 // lever-part: startModel end
-// A start's preflight on workerEnv's model. Where that is the model the worker-model lever drew and the
-// CLI cannot start on it (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to
-// it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
+// lever-part: textModel start
+// What a ticket's Stage 7 start runs on where its pin carries the text-model lever: the drawn model at
+// `high` effort, or on the baseline `base`, §3b Worker models' text model (its tier's with none), at the
+// effort its row gives. The worker-model lever's draw never reaches it. Null where the pin carries none.
+//   -> { env, base, text: the pin's value } | null
+function textModel(t, tierBase) {
+  let v = null;
+  try { v = leverValueFor('text-model', t); } catch { /* a mangled pin: the row's model */ }
+  if (!v) return null;
+  const base = models.text || tierBase;
+  return { env: v === E.MODEL_BASELINE ? { AUTOPILOT_MODEL: base } : { AUTOPILOT_MODEL: v, AUTOPILOT_EFFORT: 'high' }, base, text: v };
+}
+// lever-part: textModel end
+// A start's preflight on workerEnv's model. Where that is the model the worker-model lever drew, or for a
+// Stage 7 start the text-model lever's (`text`, its pin's value for it), and the CLI cannot start on it
+// (the MODEL check fails), the start runs on `base` instead: workerEnv is moved to it, with AUTOPILOT_MODEL_FALLBACK naming the drawn model for the start's record, and preflighted
 // again. The same for the finder-model lever's drawn finder model and the FINDER check.
 //   -> preflight's result, every call's cost, `fellBack`, the drawn model, with `fellBackWhy` where its
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
-function preflightStart(t, wt, workerEnv, base) {
+function preflightStart(t, wt, workerEnv, base, text = null) {
   const drew = workerEnv.AUTOPILOT_MODEL;
   // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
   // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
@@ -6994,12 +7007,15 @@ function preflightStart(t, wt, workerEnv, base) {
   // Its baseline arm (base) included: a Go run is evidence for no arm. The baseline's model is `base`,
   // which is '' where §3b Worker models is `default`: that arm's model is read as `default`, so a
   // baseline-arm start on the Go model is recorded as fallen back too, not counted as baseline evidence.
-  const leverDrew = startModel(t, base);
-  let pinned = null;
-  try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
+  const leverDrew = !text ? startModel(t, base) : text === E.MODEL_BASELINE ? base : text;
+  let pinned = text;
+  try { pinned ??= leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
   const armModel = pinned ? (leverDrew || 'default') : null;
   // A start on its Codex subscription is the same: codex exec runs Codex's model, never a Claude one.
   const codex = !!workerEnv.AUTOPILOT_CODEX_HOME;
+  // The text-model lever's effort goes with its model, so a start on any other keeps its row's.
+  const noTextEffort = () => { if (text) delete workerEnv.AUTOPILOT_EFFORT; };
+  if (workerEnv.AUTOPILOT_GO_KEY || codex) noTextEffort();
   if ((workerEnv.AUTOPILOT_GO_KEY || codex) && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
     Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'this repo codes on its Codex subscription, whose codex exec runs instead'
       : `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
@@ -7027,6 +7043,7 @@ function preflightStart(t, wt, workerEnv, base) {
   if (pre.failure && !pre.limit && drawn && /^\s*MODEL\s+FAIL/m.test(pre.failure)) {
     workerEnv.AUTOPILOT_MODEL = base;
     workerEnv.AUTOPILOT_MODEL_FALLBACK = drew;
+    noTextEffort();
     pre = retry({ ...pre, fellBack: drew });
   }
   // A drawn finder model the CLI cannot start on: the finders run on the row's model, the worker told so
@@ -7820,7 +7837,11 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
 
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
-  const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  // A round resumed at Stage 7 is a Stage 7 start, as a handoff's is (pass/start-local.mjs spawnHandoff).
+  const text = resumed.stage === '7' && kind !== 'fix' ? textModel(t, base) : null;
+  if (text) Object.assign(baseEnv, text.env);
+  const rowModel = text?.base ?? base;
+  const launch = launchAttempt(STATE, t, { kind, configured: rowModel, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
   // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
   // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
   if (pick.codex && resumed.stage) pick = reviewOf(CTX, pick);
@@ -7831,7 +7852,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
-  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, base));
+  const started = limitPreflight(CTX, t.key, pick, (vars) => preflightStart(t, wt, workerEnv = { ...baseEnv, ...vars }, rowModel, text?.text));
   const refusedAt = { preflight: workerEnv.AUTOPILOT_MODEL, pre: started.pre };
   if (started.noLogin) { launch.end('no_login', refusedAt); continue; }
   if (started.wait) { launch.end('usage_limit', refusedAt); break; }
@@ -7933,7 +7954,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
-  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the worker-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${t.key} port=${port} db=${database} model=${model || 'default'}${pre.fellBack ? ` (the ${text ? 'text' : 'worker'}-model lever drew ${pre.fellBack}, ${pre.fellBackWhy ? `whose endpoint refused the start: ${pre.fellBackWhy}` : 'which the CLI could not start on'})` : ''}${pre.finderFellBack ? ` (finders on the row's model: the finder-model lever drew ${pre.finderFellBack}, which the CLI could not start on)` : ''}${pre.haikuFallback ? ` (its preflight checks fell back from haiku: ${pre.haikuFallback})` : ''}${pick.line}${renamed}${resumed.line}${refreshed.line}${t.fix && !t.fix.finished ? (t.fix.kind === 'gaps' ? ` (the person's call on PR #${t.fix.pr}'s review gaps)` : t.fix.kind === 'capture' ? ` (capture try on PR #${t.fix.pr})` : t.fix.kind === 'rereview' ? (t.fix.extra ? ` (extra review try on PR #${t.fix.pr}, after a merge from the base)` : ` (review try ${t.fix.try} of ${t.fix.of} on PR #${t.fix.pr})`) : ` (${tryLabel(t.fix)} on PR #${t.fix.pr})`) : ''}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
   actedOn(t);
