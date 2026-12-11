@@ -340,7 +340,7 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   t('AC3 it counts as running in the cloud', `${ctx.runningKeys.has('K-2')} ${ctx.cloudKeys.has('K-2')} ${rec.acted}`, 'true true K-2');
 }
 
-// DS-1586: the release a session was brought to is compared with the installed one before its next start.
+// The release a session was brought to is compared with the installed one before its next start.
 const OLD = 'a'.repeat(40);
 const moved = `, its desk moved from release ${OLD.slice(0, 12)} to ${DESK.slice(0, 12)}`;
 for (const [was, behind] of [[DESK, false], [OLD, true]]) {
@@ -360,7 +360,7 @@ for (const [was, behind] of [[DESK, false], [OLD, true]]) {
   t('DS-1586 AC2 and is recorded on it', JSON.parse(rec.q.at(-2)?.[2].slice('cloud='.length) ?? '{}').desk, DESK);
   t('DS-1586 AC3 the report says it moved', ctx.report.spawned[0]?.includes(moved), true);
 }
-// DS-1586 AC3: with no full commit installed, no session starts and none is sent a fix try, each saying why.
+// With no full commit installed, no session starts and none is sent a fix try, each saying why.
 {
   install('release-2026-11');
   const why = 'the installed desk release (release-2026-11) is no full commit, so no cloud session can be brought to it (install desk from a git checkout)';

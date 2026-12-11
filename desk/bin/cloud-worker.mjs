@@ -195,24 +195,27 @@ export const CLOUD_REVIEW_ROUNDS = 3;
 // The desk a cloud session runs is the CLOUD_REVIEW_PLUGIN its environment installed, not this computer's,
 // until its brief brings it to the installed release (deskPluginStep). Its PR body names that plugin's
 // commit on a hidden line of its own (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
-// The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
+// The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs).
 export const DESK_COMMIT_MARK = 'desk-commit';
-// `built` is where the session rebuilt the plugin itself (deskPluginStep): it reads that build's version,
-// as Claude Code may hold an older copy under ~/.claude/plugins.
-export const deskCommitStep = ({ built = false } = {}) => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
-  (built
-    ? `you built at the start (\`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json\`), which reads \`0.0.0-<commit>\`. `
-    : `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`), which reads \`0.0.0-<commit>\`. `) +
-  `Put \`<!-- ${DESK_COMMIT_MARK}: <commit> -->\` on a line of its own in the PR body, or \`<!-- ${DESK_COMMIT_MARK}: none -->\` where no desk plugin is installed.`;
+// It reads the build's own version, as Claude Code may hold an older copy under ~/.claude/plugins.
+export const deskCommitStep = () => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
+  `at \`${CLOUD_MARKETPLACE_DIR}\` (\`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json\`), which reads \`0.0.0-<commit>\`. ` +
+  `Put \`<!-- ${DESK_COMMIT_MARK}: <commit> -->\` on a line of its own in the PR body.`;
 // The repo the desk plugin is built from in a cloud container: public, so it is fetched with no token.
 export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
 const FULL_SHA = /^[0-9a-f]{40}$/;
 // The release a cloud session is brought to: `installed` (installed.mjs readInstalled)'s commit, or why
-// none can be, where it is no full commit (no install recorded, an unversioned one, a `release-<name>`).
+// none can be: it is no full commit (no install recorded, an unversioned one, a `release-<name>`), or the
+// checkout it came from has it on no branch of origin, so a session could not fetch it. A checkout git
+// cannot read says nothing either way.
 //   -> { commit, why }, one of them null
 export function deskTarget(installed) {
   const commit = installed?.commit ?? null;
-  if (FULL_SHA.test(String(commit ?? ''))) return { commit, why: null };
+  if (FULL_SHA.test(String(commit ?? ''))) {
+    const held = installed.from ? gitRun(installed.from)(['for-each-ref', '--count=1', '--contains', commit, 'refs/remotes/origin']) : null;
+    if (held?.status !== 0 || held.stdout.trim()) return { commit, why: null };
+    return { commit: null, why: `the installed desk release ${commit.slice(0, 12)} is on no branch of origin in ${installed.from}, so no cloud session can fetch it (push it, or install desk from its main branch)` };
+  }
   return { commit: null, why: `the installed desk release ${commit ? `(${commit}) is no full commit` : 'is not recorded'}, so no cloud session can be brought to it (install desk from a git checkout)` };
 }
 // The line a session ends with where it could not be brought to that release.
@@ -416,15 +419,14 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL). `usage` is the installer's id
 // (readUsageKey): the brief ends with the desk brief marker naming it, which the environment's usage
 // hook reads (cloud-usage-hook.mjs); null leaves the marker out, and the session's usage uncaptured.
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, usage = null }) {
-  const built = deskPluginStep(desk, { review: !!review });
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, desk, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false, usage = null }) {
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
     '',
     ...envCheck(env),
     ...lfsStep(lfs),
-    ...built,
+    ...deskPluginStep(desk, { review: !!review }),
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
@@ -432,7 +434,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
       ? `3. Commit on the branch named exactly \`${branch}\`: an earlier session's work on this ticket is pushed there, so check it out from origin (cut it from \`${base}\` only where origin has no such branch), build on that work rather than redo it, and push to it.`
       : `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
     `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
-      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep({ built: built.length > 0 })}`,
+      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
     '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
     `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
     ...reviewSteps(review),

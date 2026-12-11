@@ -946,12 +946,10 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   const p = cloudPrompt({ ...base1555, review, desk: full });
   const step = p.split('\n').find((l) => l.startsWith('Before you start the work, bring the desk plugin')) ?? '';
   t('DS-1372 AC1 a reviewing session\'s brief rebuilds the plugin from the installed commit, before step 1', step.includes(`installed desk release \`${full.slice(0, 12)}\``) && step.includes(`fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${full}`) && step.includes(`plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}`) && p.indexOf(step) < p.indexOf('1. Do the smallest'), true);
-  t('DS-1372 AC2 its stamp reads the build it made, not an older copy', p.split('\n').find((l) => l.startsWith('4. ')).includes(`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && p.includes(deskCommitStep({ built: true })), true);
-  t('DS-1372 no rebuild without a full installed commit', [cloudPrompt({ ...base1555, review, desk: null }), cloudPrompt({ ...base1555, review, desk: 'release-2026-11' })]
-    .every((x) => !x.includes('bring the desk plugin') && x.includes(deskCommitStep())), true);
+  t('DS-1372 AC2 its stamp reads the build it made, not an older copy', p.split('\n').find((l) => l.startsWith('4. ')).includes(`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && p.includes(deskCommitStep()), true);
   const plain = cloudPrompt({ ...base1555, desk: full });
   t('DS-1586 AC1 AC4 a brief with no review rebuilds it too, stamps that build and names no review step',
-    plain.includes(`bring the desk plugin to the installed desk release \`${full.slice(0, 12)}\``) && plain.includes(deskCommitStep({ built: true })) && !plain.includes('desk-review'), true);
+    plain.includes(`bring the desk plugin to the installed desk release \`${full.slice(0, 12)}\``) && plain.includes(deskCommitStep()) && !plain.includes('desk-review'), true);
   t('DS-1586 AC3 a session that cannot build it stops, rather than going on with the plugin as it is',
     step.includes('change nothing, push nothing, open no PR, and end with the line `desk release not built: <the error>`') && !p.includes('go on with the plugin as it is'), true);
   t('DS-1586 AC3 the retry and the nudge keep a session that cannot build it stopped', [CLOUD_RETRY_MSG, CLOUD_NUDGE_MSG].every((m) => m.includes(`the ${DESK_NOT_BUILT} line again`)), true);
@@ -963,6 +961,16 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   t('DS-1586 AC2 a fix try sent to a session behind the release has it rebuilt, and one on it does not', [cloudFixMsg({ ...fixArgs, desk: full }).includes(stamped), cloudFixMsg(fixArgs).includes('bring the desk plugin')].join(), 'true,false');
   t('DS-1586 AC2 a full installed commit is the release a session is brought to', JSON.stringify(deskTarget({ commit: full })), JSON.stringify({ commit: full, why: null }));
   t('DS-1586 AC3 an install with no full commit gives why instead', [null, { commit: 'release-2026-11' }, { commit: full.slice(0, 12) }].map((i) => `${deskTarget(i).commit} ${/no cloud session can be brought to it/.test(deskTarget(i).why)}`).join('|'), 'null true|null true|null true');
+  {
+    const from = scratch('desk-target');
+    const g = (...a) => execFileSync('git', ['-C', from, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    g('init', '-q'); g('commit', '-q', '--allow-empty', '-m', 'one');
+    const commit = g('rev-parse', 'HEAD');
+    const unpushed = deskTarget({ commit, from });
+    t('DS-1586 AC3 an installed commit on no branch of origin gives why instead', `${unpushed.commit} ${unpushed.why?.includes('is on no branch of origin')}`, 'null true');
+    g('update-ref', 'refs/remotes/origin/main', commit);
+    t('DS-1586 AC2 one origin holds is the release, and so is one whose checkout is gone', [from, join(from, 'gone')].map((f) => deskTarget({ commit, from: f }).commit).join(), `${commit},${commit}`);
+  }
   t('DS-1419 rebuilt or not, desk-review runs from that build alone: its root, its bin first on PATH, its agents, and a templated temp dir',
     [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`', 'Rebuilt or not,', 'mktemp -d "${TMPDIR:-/tmp}/desk-src.XXXXXX"'].every((x) => step.includes(x)), true);
   t('DS-1372 the step is [] for no commit', deskPluginStep('abc').length, 0);

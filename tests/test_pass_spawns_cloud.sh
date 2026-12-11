@@ -403,6 +403,7 @@ check "issue-1779 AC1 with pr-edit not yes, it is not edited but put on needs-yo
 # The desk a session ran, older than the installed release: the release's checkout is a repo of two commits.
 git init -q "$T/deskrel"; git -C "$T/deskrel" commit -q --allow-empty -m one; git -C "$T/deskrel" commit -q --allow-empty -m two
 REL_OLD=$(git -C "$T/deskrel" rev-parse --short=12 HEAD~1); REL_NEW=$(git -C "$T/deskrel" rev-parse HEAD)
+git -C "$T/deskrel" update-ref refs/remotes/origin/main "$REL_NEW"
 jq -cn --arg c "$REL_NEW" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T10:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
 cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- desk-commit: 0.0.0-%s -->' "$REL_OLD")"
 check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" --arg n "${REL_NEW:0:12}" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"older than the installed release \" + \$n)) and (.what | contains(\"ran desk \" + \$o)))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: cloud sessions ran a desk older than the installed release ${REL_NEW:0:12} (first seen: the session for issue-904 ran desk $REL_OLD)"'
@@ -413,15 +414,15 @@ cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- des
 check "issue-1779 AC2 one on the installed release is no finding" '[ "$(field issue-905 state)" = "\"done\"" ] && ! grep -q "issue-905" "$T/state-cl/findings.jsonl"'
 cloud_issue 906 96 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #906\n\n<!-- desk-commit: none -->')"
 check "issue-1779 AC2 a session that ran no desk plugin is no finding, with a release installed" '[ "$(field issue-906 state)" = "\"done\"" ] && [ -s "$T/state-cl/findings.jsonl" ] && ! grep -q "issue-906" "$T/state-cl/findings.jsonl"'
-# DS-1586: a session brought to a release that ran it is no finding, whatever was installed while it worked.
+# A session brought to a release that ran it is no finding, whatever was installed while it worked.
 REL_MID=$REL_NEW; git -C "$T/deskrel" commit -q --allow-empty -m three; REL_LATE=$(git -C "$T/deskrel" rev-parse HEAD)
+git -C "$T/deskrel" update-ref refs/remotes/origin/main "$REL_LATE"
 rm -f "$T/cloud-prompt"; cloud_ticket issue-908; DESK_CONFIG="$T/config-ck.md" node "$B/pass.mjs" > /dev/null 2>&1
 jq -cn --arg c "$REL_LATE" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T11:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
 cloud_issue_pr 908 98 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #908\n\n<!-- desk-commit: %s -->' "${REL_MID:0:12}")"
 check "DS-1586 AC4 a session on the release installed when it started is no finding after a later one" '[ "$(field issue-908 state)" = "\"done\"" ] && [ "$(field issue-908 cloud.desk)" = "\"$REL_MID\"" ] && ! grep -q "issue-908" "$T/state-cl/findings.jsonl"'
 check "DS-1586 AC2 a cloud session is recorded with the release its brief brings it to" '[ "$(field issue-906 cloud.desk)" = "\"$REL_NEW\"" ] && grep -qF "bring the desk plugin to the installed desk release \`${REL_NEW:0:12}\`" "$T/cloud-prompt"'
-# DS-1586 AC3: with no full commit installed no session could be brought to the release, so none starts and
-# the ticket runs here, the pass saying why.
+# With no full commit installed, no session could be brought to the release.
 printf '{ "commit": "release-2026-11" }\n' > "$DESK_HOME/installed.json"
 rm -f "$T/cloud-prompt"; cloud_ticket CW-86
 out=$(node "$B/pass.mjs" 2>&1)
