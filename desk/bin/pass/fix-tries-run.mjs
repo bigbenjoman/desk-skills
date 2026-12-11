@@ -229,7 +229,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   }
   // Held only on checks the red base names, by their own names or as called jobs (driverHolds, as needs-you
   // reads them), it is one of the PRs the batch's red base line names; held on another too, or red beside
-  // them on a check only a person clears (`theirs`), it keeps its own line, as needs-you keeps its item.
+  // them on a check only a person clears (`theirs`), it keeps its own line.
   const heldOn = c.base_red?.checks ?? [];
   if (c.call === 'held' && !c.label && !c.theirs?.length && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseCallers))) {
     ctx.baseRedHeld.push(`#${n} (${t.key})`);

@@ -114,7 +114,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('a ticket with no triage record has no title', triageTitle(ctx, 'K-9'), null);
 }
 
-// DS-1567 AC1 AC2: a PR held on the base's red, under the red base's own check names or a called job's, is one
+// A PR held on the base's red, under the red base's own check names or a called job's, is one
 // of the PRs the batch's red base line names, as needs-you leaves it off; held on anything else, or red beside it
 // on a check a person clears, it is said on its own line.
 {
