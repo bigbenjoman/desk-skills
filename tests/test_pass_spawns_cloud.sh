@@ -417,7 +417,7 @@ check "issue-1779 AC2 a session that ran no desk plugin is no finding, with a re
 REL_MID=$REL_NEW; git -C "$T/deskrel" commit -q --allow-empty -m three; REL_LATE=$(git -C "$T/deskrel" rev-parse HEAD)
 rm -f "$T/cloud-prompt"; cloud_ticket issue-908; DESK_CONFIG="$T/config-ck.md" node "$B/pass.mjs" > /dev/null 2>&1
 jq -cn --arg c "$REL_LATE" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T11:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
-cloud_issue_pr 908 98"$T/config-ck.md" "$(printf 'Done.\n\nCloses #908\n\n<!-- desk-commit: %s -->' "${REL_MID:0:12}")"
+cloud_issue_pr 908 98 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #908\n\n<!-- desk-commit: %s -->' "${REL_MID:0:12}")"
 check "DS-1586 AC4 a session on the release installed when it started is no finding after a later one" '[ "$(field issue-908 state)" = "\"done\"" ] && [ "$(field issue-908 cloud.desk)" = "\"$REL_MID\"" ] && ! grep -q "issue-908" "$T/state-cl/findings.jsonl"'
 check "DS-1586 AC2 a cloud session is recorded with the release its brief brings it to" '[ "$(field issue-906 cloud.desk)" = "\"$REL_NEW\"" ] && grep -qF "bring the desk plugin to the installed desk release \`${REL_NEW:0:12}\`" "$T/cloud-prompt"'
 # DS-1586 AC3: with no full commit installed no session could be brought to the release, so none starts and
