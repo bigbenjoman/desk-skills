@@ -1579,17 +1579,23 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
     p4: { userContentEdits: none, timelineItems: { nodes: [{ actor: user }] } },
     p5: { userContentEdits: edits([body('A', 'x')], [body('B', 'x'), { __typename: 'Bot' }]), timelineItems: none },
     p6: null, p7: { userContentEdits: none, timelineItems: none }, p8: { userContentEdits: none, timelineItems: none },
+    p9: { userContentEdits: edits([body('- [ ] read it', 'x')], [body('- [x] read it', 'x')]), timelineItems: none },
   };
   const ghHand = () => ({ status: 1, stdout: JSON.stringify({ data: { repository: PRS } }) });
-  const comment = (key, edited, marker = `(${key}/desk-ticket)`) => ({ created: at(-3), updated: edited ? at(-2) : at(-3), body: { content: [{ text: marker }] } });
-  const jiraHand = () => ({ stdout: JSON.stringify({ issues: [
-    { key: 'H-7', fields: { comment: { comments: [comment('H-7', true)] } } },
-    { key: 'H-8', fields: { comment: { comments: [comment('H-8', true, 'my own note'), comment('H-8', false)] } } },
-  ] }) });
-  const asked = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ key: `H-${n}`, pr: n, edits: { pr: n === 2 ? 1 : 0, comment: 0 } }));
-  t('AC3 a rewrite by the person is one the workers did not make: an image filled in, a worker\'s or a bot\'s edit, an unreadable PR and the person\'s own comment are none',
-    [...handRewritten(asked, { repo: 'o/n', cwd: T, gh: ghHand, jira: jiraHand })], ['H-3', 'H-4', 'H-7']);
-  t('AC3 with no Jira tracker its comments are not asked for', [...handRewritten(asked, { repo: 'o/n', cwd: null, gh: ghHand, jira: () => { throw new Error('asked'); } })], ['H-3', 'H-4']);
+  // Jira holds the marker's key as a link, so the marker's two halves are apart in the comment's body.
+  const desk = (key) => [{ type: 'text', text: '(' }, { type: 'inlineCard', attrs: { url: `https://x.test/browse/${key}#icft=${key}` } }, { type: 'text', text: '/desk-ticket)' }];
+  const comment = (edited, content) => ({ created: at(-3), updated: edited ? at(-2) : at(-3), body: { type: 'doc', content: [{ type: 'paragraph', content }] } });
+  const issues = [
+    { key: 'H-7', fields: { comment: { comments: [comment(true, desk('H-7'))] } } },
+    { key: 'H-8', fields: { comment: { comments: [comment(true, [{ type: 'text', text: 'my own note' }]), comment(false, desk('H-8'))] } } },
+  ];
+  const searched = [];
+  const search = (target, jql, max, fields) => { searched.push([target.cwd, jql, fields]); return { ok: true, issues }; };
+  const asked = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ key: `H-${n}`, pr: n, edits: { pr: n === 2 ? 1 : 0, comment: 0 } })), { key: 'issue-4', pr: null, edits: null }];
+  t('AC3 a rewrite by the person is one the workers did not make: an image filled in, a ticked task, a worker\'s or a bot\'s edit, an unreadable PR and the person\'s own comment are none',
+    [...handRewritten(asked, { repo: 'o/n', target: { cwd: T }, gh: ghHand, search })], ['H-3', 'H-4', 'H-7']);
+  t('AC3 Jira is asked about its own keys alone, for their comments', searched, [[T, `key in (${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `H-${n}`).join(', ')})`, ['comment']]]);
+  t('AC3 with no Jira to ask, or a search that failed, no comment counts', [{ why: 'its §4 Tracker is none' }, { cwd: T }].map((target) => [...handRewritten(asked, { repo: 'o/n', target, gh: ghHand, search: () => ({ ok: false, why: 'down' }) })]), [['H-3', 'H-4'], ['H-3', 'H-4']]);
 
   // repoRows counts it as one more redo, on the tickets that drew an arm of the lever alone.
   const { repoRows } = await import('../desk/bin/levers-evaluate.mjs');
@@ -1597,13 +1603,21 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   mkdirSync(join(dir, 'state', 'logs'), { recursive: true });
   const added = new Date(NOW - 3 * DAY).toISOString();
   const pinned = (arms) => ({ set: [], arms, trial_ids: {}, fp: {}, block: null, at: added });
-  writeFileSync(join(dir, 'queue.json'), JSON.stringify({ tickets: Object.fromEntries([['H-3', 3, { [TM]: 'sonnet' }], ['H-4', 4, { wrappers: 'on' }]].map(([key, pr, arms]) => [key, { key, state: 'done', added_at: added, merged_at: at(-1), result: { pr }, branch: `feat/${key}`, levers: pinned(arms) }])) }));
-  for (const key of ['H-3', 'H-4']) {
+  writeFileSync(join(dir, 'queue.json'), JSON.stringify({ tickets: Object.fromEntries([['H-3', 3, { [TM]: 'sonnet' }], ['H-4', 4, { wrappers: 'on' }], ['H-7', 7, { [TM]: 'sonnet' }]].map(([key, pr, arms]) => [key, { key, state: 'done', added_at: added, merged_at: at(-1), result: { pr }, branch: `feat/${key}`, levers: pinned(arms) }])) }));
+  for (const key of ['H-3', 'H-4', 'H-7']) {
     writeFileSync(join(dir, 'state', 'logs', `${key}.log`), [{ type: 'desk_spawn', session: key, stage: '7', model: 'sonnet', at: at(-2) }, { type: 'system', subtype: 'init', session_id: key }, { type: 'result', total_cost_usd: 1 }].map((x) => `${JSON.stringify(x)}\n`).join(''));
   }
   const gh = (args) => (args[0] === 'api' ? ghHand() : { status: 0, stdout: '[]' });
-  const got = repoRows({ slug: 'acme__hand', ghRepo: 'o/n', now: NOW, batches: [{ name: 'h', queue: join(dir, 'queue.json'), state: join(dir, 'state') }], gh });
-  t('AC3 a hand rewrite is one more text redo, on a ticket of the lever alone', got.rows.map((r) => [r.key, r.stage7_starts, r.text_redos, r.ci_reds]), [['H-3', 1, 1, 0], ['H-4', 1, 0, 0]]);
+  // Jira answers only in the repo's own checkout, which its config names under ~, and without the
+  // calling repo's overrides.
+  const checkout = join(T, 'home', 'hand');
+  for (const d of [checkout, join(T, 'config', 'repos', 'acme__hand')]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(T, 'config', 'repos', 'acme__hand', 'config.md'), '## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `~/hand` |\n\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n');
+  const jira = ({ cwd, env }) => (cwd === checkout && env && !('DESK_REPO_DIR' in env) ? { ok: true, issues } : { ok: false, why: 'another repo' });
+  process.env.DESK_REPO_DIR = T;
+  const got = repoRows({ slug: 'acme__hand', ghRepo: 'o/n', now: NOW, batches: [{ name: 'h', queue: join(dir, 'queue.json'), state: join(dir, 'state') }], gh, search: jira });
+  delete process.env.DESK_REPO_DIR;
+  t('AC3 a hand rewrite of the PR or the ticket comment is one more text redo, on a ticket of the lever alone', got.rows.map((r) => [r.key, r.stage7_starts, r.text_redos, r.ci_reds]), [['H-3', 1, 1, 0], ['H-4', 1, 0, 0], ['H-7', 1, 1, 0]]);
 }
 
 // DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
