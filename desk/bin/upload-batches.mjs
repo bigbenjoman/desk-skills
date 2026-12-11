@@ -80,16 +80,19 @@ export const altOf = (path) => basename(path).replace(/\.[^.]+$/, '');
 export const mimeOf = (path) => (/\.png$/i.test(path) ? 'image/png' : 'image/jpeg');
 export const imageMd =(name, url) => `![${altOf(name)}](${url})`;
 
+// Every sha256 the tags file links to an uploaded image, as a Map of sha256 to its URL.
+export const linkedShas = (tags) => new Map([
+  ...Object.values(tags.files ?? {}).filter((e) => e?.sha256 && e?.url).map((e) => [e.sha256, e.url]),
+  ...Object.entries(tags.shas ?? {}).filter(([, url]) => url),
+]);
+
 // What a run does with the files `cells` name: { reuse: { [name]: url } for files whose sha256 already
 // has a link, uploads: [{ sha256, path, names }] one per distinct image, missing: [name] }.
 export function planUpload(cells, index, tags, sha = fileSha) {
   const reuse = {};
   const missing = [];
   const bySha = new Map();
-  const known = new Map([
-    ...Object.values(tags.files ?? {}).filter((e) => e?.sha256 && e?.url).map((e) => [e.sha256, e.url]),
-    ...Object.entries(tags.shas ?? {}).filter(([, url]) => url),
-  ]);
+  const known = linkedShas(tags);
   for (const name of cells) {
     const path = findShot(index, name);
     if (!path) { missing.push(name); continue; }

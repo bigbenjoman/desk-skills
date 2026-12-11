@@ -39,12 +39,11 @@
 // named group `pr` captures a PR number is a call for a try on that PR: one whose PR has merged or
 // closed since is settled, not owed. A `log` trigger with `repeats` is logged on every pass the flow is
 // due (a pass with a free slot), so it is owed from its first call after the last evidence, not its
-// last. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
+// last, and never from a call older than the evidence log's first line read. A `file` trigger with `uploaded` is a screenshot: one whose sha256 the tags file beside its
 // folder (upload-batches.mjs) records with an uploaded URL is delivered, and calls for nothing.
 //
 // A broken row records why the flow was due (`due`: the trigger's call, else the `when` conditions it
 // is owed under, else that it is owed on every machine); the hourly watch raises nothing without one.
-import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -52,6 +51,8 @@ import { spawnSync } from 'node:child_process';
 import { lock, tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { addFindings, findingEntry, readRuns, refLabel } from './findings-log.mjs';
 import { tailText } from './harvest.mjs';
+import { SCREENSHOT_FILE } from './desk-env.mjs';
+import { fileSha, linkedShas, readTags, tagsPath } from './upload-batches.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
@@ -359,12 +360,21 @@ function firstCall(t, ctx, since) {
   return first;
 }
 
-// Whether screenshot `p` is uploaded: the tags file beside its folder maps its sha256 to a URL.
+// Where the read of log evidence `ev` starts: the first timed line of each file's tail, the latest of
+// them, null with none. Nothing before it can show whether a call was answered.
+function readSince(ev, ctx) {
+  if (ev.kind !== 'log') return null;
+  return newest(filesOf(expand(ev.path, ctx.dirs)).map((p) => {
+    let text;
+    try { text = tailText(p, TAIL_BYTES); } catch { return null; }
+    for (const l of text.split('\n')) { const t = lineTime(l); if (t != null) return t; }
+    return null;
+  }));
+}
+
+// Whether screenshot `p` is uploaded: the tags file beside its folder links its sha256 (false when unread).
 function uploaded(p) {
-  let tags, sha;
-  try { tags = JSON.parse(readFileSync(`${dirname(p)}.tags.json`, 'utf8')); } catch { return false; }
-  try { sha = createHash('sha256').update(readFileSync(p)).digest('hex'); } catch { return false; }
-  return !!tags?.shas?.[sha] || Object.values(tags?.files ?? {}).some((x) => x?.sha256 === sha && !!x.url);
+  try { return linkedShas(readTags(tagsPath(dirname(p)))).has(fileSha(p)); } catch { return false; }
 }
 
 // The newest call per PR that trigger `t` logged after `since` (ms, null for any), newest first: [{ pr, at }].
@@ -406,7 +416,7 @@ function evidenceTime(f, ctx) {
   switch (ev.kind) {
     case 'file': {
       const files = filesOf(expand(ev.path, ctx.dirs));
-      return { at: newest((ev.uploaded ? files.filter((p) => isFile(p) && !uploaded(p)) : files).map(mtime)) };
+      return { at: newest((ev.uploaded ? files.filter((p) => SCREENSHOT_FILE.test(p) && isFile(p) && !uploaded(p)) : files).map(mtime)) };
     }
     case 'log': return { at: lastMatch(ev, ctx) };
     case 'workflow': {
@@ -424,23 +434,33 @@ function evidenceTime(f, ctx) {
 const meets = (got, want) => (want.startsWith('!') ? got != null && got !== want.slice(1) : got === want);
 const wantWords = (want) => (want.startsWith('!') ? `not ${want.slice(1)}` : want);
 
-// Why the flow is not owed on this machine, or null when it is: { why, passing }, `passing` where only a
-// `last` field says so, which comes and goes with the work (an idle batch).
-function notOwed(f, ctx) {
+// Each `when` condition of flow `f`, in order, as { met(ctx), is: the condition in words, not: why the flow
+// is not owed while it is unmet, passing: a `last` field, which comes and goes with the work (an idle batch) }.
+function conditions(f) {
   const w = f.when ?? {};
-  const no = (why, passing = false) => ({ why, passing });
-  if (w.platform && ctx.platform !== w.platform) return no(`only on ${w.platform}`);
-  if (w.wsl && !ctx.wsl) return no('only on WSL');
-  for (const [id, want] of w.rows ?? []) if (!meets(ctx.row(id), want)) return no(`only where ${id} is ${wantWords(want)}`);
-  if (w.machine && !meets(ctx.machine(w.machine[0]), w.machine[1])) return no(`only where the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`);
-  if (w.perm && ctx.perm(w.perm) !== 'yes') return no(`only where §3 ${w.perm} is yes`);
-  if (w.lever && !ctx.lever?.(w.lever)) return no(`only while the ${w.lever} lever is on`);
-  for (const [path, field, want] of w.last ?? []) {
+  const c = (met, is, not = `only where ${is}`, passing = false) => ({ met, is, not, passing });
+  const lastMet = (path, field, want, ctx) => {
     const got = lastField(expand(path, ctx.dirs), field);
-    const ok = want === null ? got == null : want.startsWith('!') ? got != null && String(got) !== want.slice(1) : got != null && String(got) === want;
-    if (!ok) return no(`only while ${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`, true);
-  }
-  return null;
+    return want === null ? got == null : want.startsWith('!') ? got != null && String(got) !== want.slice(1) : got != null && String(got) === want;
+  };
+  return [
+    ...(w.platform ? [c((ctx) => ctx.platform === w.platform, `this machine is ${w.platform}`, `only on ${w.platform}`)] : []),
+    ...(w.wsl ? [c((ctx) => !!ctx.wsl, 'this machine runs WSL', 'only on WSL')] : []),
+    ...(w.rows ?? []).map(([id, want]) => c((ctx) => meets(ctx.row(id), want), `${id} is ${wantWords(want)}`)),
+    ...(w.machine ? [c((ctx) => meets(ctx.machine(w.machine[0]), w.machine[1]), `the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`)] : []),
+    ...(w.perm ? [c((ctx) => ctx.perm(w.perm) === 'yes', `§3 ${w.perm} is yes`)] : []),
+    ...(w.lever ? [c((ctx) => !!ctx.lever?.(w.lever), `the ${w.lever} lever is on`, `only while the ${w.lever} lever is on`)] : []),
+    ...(w.last ?? []).map(([path, field, want]) => {
+      const is = `${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`;
+      return c((ctx) => lastMet(path, field, want, ctx), is, `only while ${is}`, true);
+    }),
+  ];
+}
+
+// Why the flow is not owed on this machine, or null when it is: { why, passing }, from its first unmet condition.
+function notOwed(f, ctx) {
+  const miss = conditions(f).find((k) => !k.met(ctx));
+  return miss ? { why: miss.not, passing: miss.passing } : null;
 }
 
 // A field of a JSON file, or of a JSON-lines file's last line, by a dotted name; null when unset or unread.
@@ -472,7 +492,12 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
       let called = evidenceTime({ evidence: f.trigger }, ctx).at;
       if (called == null) return { ...base, state: 'n/a', why: `nothing has called for it here: no ${evidenceWords({ evidence: f.trigger })}` };
       if (e.at != null && e.at >= called) return { ...base, ...seen, state: 'ok', why: null };
-      if (f.trigger.repeats) called = firstCall(f.trigger, ctx, e.at) ?? called;
+      if (f.trigger.repeats) {
+        // Owed from the first call since the evidence, and never from one before the evidence read starts.
+        const from = Math.max(e.at ?? -Infinity, readSince(f.evidence, ctx) ?? -Infinity);
+        called = firstCall(f.trigger, ctx, Number.isFinite(from) ? from : null);
+        if (called == null) return { ...base, ...seen, state: 'n/a', why: `nothing has called for it since ${new Date(from).toISOString()}, where its evidence read starts` };
+      }
       const within = Math.max(0, now - called);
       if (within <= parseSpan(f.window)) return { ...base, ...seen, state: 'ok', why: `called for ${spanWords(within)} ago, due within ${f.window}` };
       if (perPr(f.trigger)) {
@@ -492,17 +517,7 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
 }
 
 // The `when` conditions a flow with no trigger is owed under, met wherever check() reads it broken, in words.
-function owedWords(f) {
-  const w = f.when ?? {};
-  const said = [
-    ...(w.platform ? [`this machine is ${w.platform}`] : []), ...(w.wsl ? ['this machine runs WSL'] : []),
-    ...(w.rows ?? []).map(([id, want]) => `${id} is ${wantWords(want)}`),
-    ...(w.machine ? [`the machine's ${w.machine[0]} is ${wantWords(w.machine[1])}`] : []),
-    ...(w.perm ? [`§3 ${w.perm} is yes`] : []), ...(w.lever ? [`the ${w.lever} lever is on`] : []),
-    ...(w.last ?? []).map(([path, field, want]) => `${basename(path)}'s ${field} is ${want === null ? 'unset' : wantWords(want)}`),
-  ];
-  return said.length ? said.join(', ') : 'desk promises it on every machine';
-}
+const owedWords = (f) => conditions(f).map((k) => k.is).join(', ') || 'desk promises it on every machine';
 
 const broken = (r) => r.state === 'late' || r.state === 'never';
 // Broken and known to have been due: what the watch raises and a finding is added for.

@@ -661,14 +661,20 @@ for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'captu
   const late = one('free-slot');
   t('DS-1592 AC1 a pass with a free slot and no line since is owed from the first such pass', [late.state, /^called for 3h ago/.test(late.why), late.due], ['late', true, '<state>/passes.jsonl /"free_slot":true/ called for it at 2026-12-11T14:00:00.000Z']);
   t('DS-1592 AC1 one inside its window is not yet owed', check([flow('free-slot')], dctx, Date.parse('2026-12-11T14:30:00Z'))[0].state, 'ok');
+  // The evidence log's read starts at 16:00 (rotated, or past its tail), after the one free slot at 12:00: no line can show it unanswered.
+  writeFileSync(join(st, 'supervisor.log'), '== 2026-12-11T16:00:00Z pass: exit 0\nhealth: all checks pass\n');
+  writeFileSync(join(st, 'passes.jsonl'), `${[pass('2026-12-11T12:00:00.000Z', true), ...full.slice(2)].join('\n')}\n`);
+  t('DS-1592 AC1 a free slot from before the evidence read starts is not owed', [one('free-slot').state, one('free-slot').why], ['n/a', 'nothing has called for it since 2026-12-11T16:00:00.000Z, where its evidence read starts']);
+  t('DS-1592 AC1 and raises nothing', await raisedBy('free-slot'), []);
 
   // AC2: SV-1682's six shots, each recorded in its tags file with the URL it was uploaded to.
   const shots = [1, 2, 3, 4, 5, 6].map((n) => { const p = join(st, 'images', 'SV-1682', `after-${n}.png`); writeFileSync(p, `png ${n}`); utimesSync(p, ...at('2026-12-10T17:57:00Z')); return p; });
   mkdirSync(join(st, 'images', 'SV-1682', 'error-pages'), { recursive: true });
+  writeFileSync(join(st, 'images', 'SV-1682', 'after-1.txt'), 'the page text the capture saved beside its shot');
   const sha = (p) => createHash('sha256').update(readFileSync(p)).digest('hex');
   const tags = (ps) => writeFileSync(join(st, 'images', 'SV-1682.tags.json'), JSON.stringify({ files: {}, shas: Object.fromEntries(ps.map((p, i) => [sha(p), `https://github.com/user-attachments/assets/${i}`])), throttle: null }));
   tags(shots);
-  t('DS-1592 AC2 captured images all uploaded are delivered, and owe no upload', [one('pr-images').state, /not yet uploaded/.test(one('pr-images').why)], ['n/a', true]);
+  t('DS-1592 AC2 captured images all uploaded are delivered, and owe no upload, the page text beside them being no image', [one('pr-images').state, /not yet uploaded/.test(one('pr-images').why)], ['n/a', true]);
   t('DS-1592 AC2 and raise nothing', await raisedBy('pr-images'), []);
   writeFileSync(join(st, 'images', 'SV-1682.tags.json'), JSON.stringify({ files: Object.fromEntries(shots.map((p, i) => [`after-${i + 1}.png`, { sha256: sha(p), url: `https://x/${i}`, at: 'T' }])), shas: {} }));
   t('DS-1592 AC2 files recorded under files with their sha and URL are uploaded too', one('pr-images').state, 'n/a');
