@@ -295,6 +295,9 @@ export const liveReadsUnparsed = (readRow) => (readRow.errors.length
 
 // A review try (kind rereview) reviews its PR's head and changes no file.
 export const reviewOnlyTry = (t) => Boolean(t?.fix && !t.fix.finished && t.fix.kind === 'rereview');
+// Set on the spawn that starts a ticket's unfinished fix try, so fixTryStale tells a try whose worker ran
+// from one still waiting for its first: the queue fields to set, none when it has started or finished.
+export const fixStartSets = (t, at) => (t.fix && !t.fix.finished && !t.fix.started ? [`fix.started=${at}`] : []);
 // A cloud ticket runs in the cloud until its PR is read (advanceCloud records result.pr and
 // cloud.pr_at), and its branch is then on origin. A fix try of a kind the session can work from what
 // the PR shows (cloudTakes) goes back to that session (cloudFixRoute), or to a new cloud session

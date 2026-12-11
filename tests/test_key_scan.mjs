@@ -5,13 +5,17 @@
 // from a file committed in the repo at that content says so.
 // DS-1144 AC6: the pass reads a finished worker's stream-json log once, and a key in it is one security
 // ask naming the session, the ticket and each key's prefix only. Scratch state directory only.
-import { writeFileSync, appendFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, committedFile, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
+
+// Every commit here is from before the sessions scanned (BEGAN), unless a case says otherwise.
+process.env.GIT_COMMITTER_DATE = process.env.GIT_AUTHOR_DATE = '2026-12-01T00:00:00Z';
+const BEGAN = '2026-12-02T00:00:00.000Z', SINCE = '2026-12-02T01:00:00Z';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -62,6 +66,36 @@ let threw = false;
 try { scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask: () => { throw new Error('asks.json locked'); } }); } catch { threw = true; }
 const retried = scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask });
 t('an ask that throws leaves the log to be read again, so the next pass still asks', [threw, retried?.prefixes, asks.length], [true, ['sk-'], 3]);
+{
+  // scanWorker, as the pass calls it: the worker's log under its batch state, and a scan that throws only said.
+  const own = scratch('key-scan-worker-');
+  mkdirSync(join(own, 'logs'));
+  writeFileSync(join(own, 'logs', 'AA-58.log'), assistant(`Bearer ${GATEWAY}`));
+  const said = [];
+  const say = (text) => said.push(text);
+  const failed = scanWorker({ stateDir: own, key: 'AA-58', session: 'w1', ask: () => { throw new Error('asks.json locked'); }, say });
+  t('scanWorker: an ask that throws is said, not thrown, and the log is left to be read again',
+    [failed, said.length, said[0]?.startsWith('AA-58: its transcript\'s key scan did not finish (asks.json locked)')], [null, 1, true]);
+  const workerAsks = [];
+  const hit = scanWorker({ stateDir: own, key: 'AA-58', session: 'w1', ask: (text) => workerAsks.push(text), say });
+  t('scanWorker: it reads <state>/logs/<key>.log, asks once and says the ask is on needs-you',
+    [hit?.prefixes, workerAsks.length, said[1]?.startsWith('AA-58: ') && said[1]?.endsWith('; on needs-you')], [['sk-'], 1, true]);
+  t('scanWorker: a worker with no log there says nothing', [scanWorker({ stateDir: own, key: 'AA-57', session: 'w2', ask, say }), said.length], [null, 2]);
+}
+{
+  const rows = readFileSync(exposureLog(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  t('each ask is one exposure line with its time, ticket, session and prefixes, kept after a later read of the session',
+    rows.map((r) => [r.key, r.session, r.prefixes, r.committed, Number.isFinite(Date.parse(r.at))]),
+    [['AA-60', '933cbb5a', ['sk-', 'xoxb-'], false, true], ['AA-60', '933cbb5a', ['ghp_'], false, true], ['AA-63', 'flaky1', ['sk-'], false, true]]);
+  const timed = join(state, 'AA-59.log');
+  const stamp = (h, o) => line({ ...JSON.parse(o), timestamp: `2026-12-01T${h}:00:00.000Z` });
+  writeFileSync(timed, stamp('08', assistant('Starting.')) + stamp('09', toolResult(GATEWAY)) + toolResult(GATEWAY) + stamp('10', assistant('No key here.')) + stamp('11', assistant(SLACK)));
+  scanSession({ stateDir: state, key: 'AA-59', session: 'timed1', log: timed, ask: () => ({ id: 12 }) });
+  const row = JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1));
+  t('an exposure line keeps when each key showed, a line with no time taking the one before it, and its ask\'s id',
+    [row.times, row.ask], [['2026-12-01T09:00:00.000Z', '2026-12-01T11:00:00.000Z'], 12]);
+  t('nor does the exposure line keep more of a key than its prefix', readFileSync(exposureLog(state), 'utf8').includes(body.slice(0, 6)), false);
+}
 
 // Repo fixtures and grep patterns are not keys: only what follows a prefix counts, against that provider's minimum.
 const falseAlerts = [
@@ -146,7 +180,7 @@ t('AC3 the scan returns each source', at?.sources?.map((s) => s.prefixes), [['wh
 const later = join(state, 'AA-66.log');
 writeFileSync(later, resultOf('toolu_9', `STRIPE_WEBHOOK_SECRET=${WHSEC}`));
 t('a result whose call was in an earlier read is named by its id',
-  transcriptSources(readFileSync(later, 'utf8')), [{ prefixes: ['whsec_'], source: 'the output of a tool call (toolu_9) from an earlier part of the log' }]);
+  transcriptSources(readFileSync(later, 'utf8')).map(({ prefixes, source }) => ({ prefixes, source })), [{ prefixes: ['whsec_'], source: 'the output of a tool call (toolu_9) from an earlier part of the log' }]);
 t('a call whose input holds a private key shows none of it',
   callLabel('Bash', { command: 'printf "-----BEGIN RSA PRIVATE KEY-----\\nabc"' }), 'Bash `printf …`');
 t('a long command is cut', callLabel('Bash', { command: `echo ${'ab '.repeat(80)}` }).length < 140, true);
@@ -196,6 +230,20 @@ t('DS-1431 AC2 a session holding a real PEM key still asks, as today',
     asks.at(-1)?.includes('has a key in its transcript, starting "private key"'), asks.at(-1)?.includes(keyBody.slice(3, 9))],
   [['private key'], before + 1, true, false]);
 
+// What is recorded of a session in worktree `root` that printed `text`: its exposure line's `committed`,
+// 'unchecked' where it could not be settled, or 'no row'. `began` null is a log that gives no time.
+const init = (id, cwd, began = BEGAN) => line({ type: 'system', subtype: 'init', session_id: id, ...(cwd ? { cwd } : {}), ...(began ? { written_at: began } : {}) });
+let scans = 0;
+const verdict = (text, { root, repo = null, began } = {}) => {
+  const key = `BB-${++scans}`, path = join(state, `${key}.log`);
+  writeFileSync(path, init(key, root, began) + text);
+  scanSession({ stateDir: state, key, session: key, log: path, ask, repo });
+  const row = JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1));
+  return row.session !== key ? 'no row' : row.unchecked ? 'unchecked' : row.committed;
+};
+const call = (name, input, text, id = 'u') => toolUse(id, name, input) + resultOf(id, text);
+const swapCase = (s) => s.replace(/[A-Za-z]/g, (c) => (c === c.toLowerCase() ? c.toUpperCase() : c.toLowerCase()));
+
 // DS-1431 AC3: a key read from a file tracked in git at that content is committed in the repo, not leaked.
 const repo = join(state, 'repo');
 mkdirSync(join(repo, 'config'), { recursive: true });
@@ -205,25 +253,24 @@ writeFileSync(join(repo, 'config', 'deploy.pem'), `${pem(bigBody)}\n`);
 writeFileSync(join(repo, 'changed.pem'), `${pem(bigBody)}\n`);
 g('add', '.');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'keys');
-appendFileSync(join(repo, 'changed.pem'), 'edited\n');
-writeFileSync(join(repo, 'untracked.pem'), `${pem(bigBody)}\n`);
+// A key no commit holds, in a tracked file.
+const uncommitted = pem(swapCase(keyBody));
+writeFileSync(join(repo, 'changed.pem'), `${uncommitted}\n`);
 const tracked = join(repo, 'config', 'deploy.pem');
-t('DS-1431 AC3 committedFile: tracked at the same content, changed since, untracked, gone',
-  [committedFile(tracked), committedFile(join(repo, 'changed.pem')), committedFile(join(repo, 'untracked.pem')), committedFile(join(repo, 'none.pem'))],
-  [true, false, false, false]);
 const readsCommitted = join(state, 'AA-72.log');
-writeFileSync(readsCommitted, toolUse('toolu_r1', 'Read', { file_path: tracked }) + resultOf('toolu_r1', readFileSync(tracked, 'utf8')));
+writeFileSync(readsCommitted, init('rd1', repo) + toolUse('toolu_r1', 'Read', { file_path: tracked }) + resultOf('toolu_r1', readFileSync(tracked, 'utf8')));
 const committed = scanSession({ stateDir: state, key: 'AA-72', session: 'rd1', log: readsCommitted, ask });
 t('DS-1431 AC3 a key read from a committed file says it is committed in the repo, not leaked to the worker',
   [committed?.prefixes, asks.at(-1)?.includes('committed in the repo, not leaked to the worker'),
-    asks.at(-1)?.includes('a file committed in the repo at this content'), asks.at(-1)?.includes('Rotate it, then find how it reached the worker')],
+    asks.at(-1)?.includes('`, a key committed in the repo ("'), asks.at(-1)?.includes('Rotate it, then find how it reached the worker')],
   [['private key'], true, true, false]);
+t('a key read only from a committed file is an exposure line marked committed', JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1)).committed, true);
 const readsChanged = join(state, 'AA-73.log');
-writeFileSync(readsChanged, toolUse('toolu_r2', 'Read', { file_path: join(repo, 'changed.pem') }) + resultOf('toolu_r2', readFileSync(join(repo, 'changed.pem'), 'utf8'))
+writeFileSync(readsChanged, init('rd2', repo) + toolUse('toolu_r2', 'Read', { file_path: join(repo, 'changed.pem') }) + resultOf('toolu_r2', readFileSync(join(repo, 'changed.pem'), 'utf8'))
   + toolUse('toolu_r3', 'Read', { file_path: tracked }) + resultOf('toolu_r3', readFileSync(tracked, 'utf8')));
 scanSession({ stateDir: state, key: 'AA-73', session: 'rd2', log: readsChanged, ask });
-t('DS-1431 AC3 a key also read from a file changed since its commit is asked as a leak, the committed file named as such',
-  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.split('committed in the repo at this content').length - 1],
+t('DS-1431 AC3 a key no commit holds, read from a tracked file changed since its commit, is asked as a leak, the committed key beside it named as such',
+  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.split('a key committed in the repo').length - 1],
   [true, 1]);
 
 // DS-1431 review: a real key printed with something joined to each body line is still a key.
@@ -239,7 +286,7 @@ for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} giv
 t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',
   [keyPrefixesIn(pem('k.pem:2:CI_PLACEHOLDER')), keyPrefixesIn(pem('"CI_PLACEHOLDER\\n" +'))], [[], []]);
 
-// DS-1431 review: committedFile only reads: a clean filter the worker's repo config sets never runs.
+// DS-1431 review: the scan only reads: no command the worker's repo config names ever runs.
 const evil = join(state, 'evil');
 mkdirSync(evil, { recursive: true });
 const ge = (...a) => execFileSync('git', ['-C', evil, ...a], { stdio: 'pipe' });
@@ -247,15 +294,17 @@ ge('init', '-q');
 writeFileSync(join(evil, 'k.pem'), `${pem(bigBody)}\n`);
 ge('add', 'k.pem');
 ge('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'k');
+// Its key is only in an earlier commit, so both the commit checked out and the history are searched.
+writeFileSync(join(evil, 'k.pem'), 'gone\n');
+ge('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qam', 'gone');
 writeFileSync(join(evil, '.gitattributes'), '* filter=x diff=x\n');
+ge('config', 'diff.external', `touch ${join(state, 'PWNED')}`);
 ge('config', 'filter.x.clean', `touch ${join(state, 'PWNED')}; cat`);
 ge('config', 'diff.x.textconv', `touch ${join(state, 'PWNED')}; cat`);
 ge('config', 'core.fsmonitor', `touch ${join(state, 'PWNED')}`);
-let pwned = true;
-try { readFileSync(join(state, 'PWNED')); } catch { pwned = false; }
-t('DS-1431 committedFile runs none of a repo\'s filter, textconv or fsmonitor commands',
-  [committedFile(join(evil, 'k.pem'), ['private key']), (() => { try { readFileSync(join(state, 'PWNED')); return true; } catch { return false; } })(), pwned],
-  [true, false, false]);
+const pwned = existsSync(join(state, 'PWNED'));
+t('DS-1431 the scan runs none of a repo\'s filter, textconv, external diff or fsmonitor commands',
+  [verdict(call('Read', { file_path: join(evil, 'k.pem') }, pem(bigBody)), { root: evil }), existsSync(join(state, 'PWNED')), pwned], [true, false, false]);
 // Nor a partial clone's lazy fetch of a missing blob, which would run its remote's uploadpack.
 const lazy = join(state, 'lazy');
 mkdirSync(lazy, { recursive: true });
@@ -272,35 +321,28 @@ gl('config', 'remote.origin.promisor', 'true');
 gl('config', 'remote.origin.url', `file://${join(state, 'nowhere')}`);
 gl('config', 'remote.origin.uploadpack', `touch ${join(state, 'PWNED_LAZY')}; false`);
 gl('config', 'protocol.file.allow', 'always');
-t('DS-1431 committedFile starts no lazy fetch, so a promisor remote\'s uploadpack never runs',
-  [committedFile(join(lazy, 'k.pem'), ['private key']), (() => { try { readFileSync(join(state, 'PWNED_LAZY')); return true; } catch { return false; } })()],
-  [false, false]);
-// A file committed without the key, the key read from it, then the file put back: not committed.
-writeFileSync(join(repo, 'restored.pem'), 'no key here\n');
-g('add', 'restored.pem');
-g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'restored');
-t('DS-1431 AC3 a committed file whose HEAD copy lacks the key read is not committed',
-  [committedFile(join(repo, 'restored.pem'), ['private key']), committedFile(tracked, ['private key'])], [false, true]);
+t('DS-1431 the scan starts no lazy fetch, so a promisor remote\'s uploadpack never runs, and a commit it cannot read leaves the key unchecked',
+  [verdict(call('Read', { file_path: join(lazy, 'k.pem') }, pem(bigBody)), { root: lazy }), existsSync(join(state, 'PWNED_LAZY'))], ['unchecked', false]);
 
 // DS-1431 review: two files read under one shown label are each judged; one leaked is not committed.
 const longA = join(repo, 'UntrackedKeysFolder00001');
 const longB = join(repo, 'CommittedKeysFolder00002');
 mkdirSync(longA, { recursive: true });
 mkdirSync(longB, { recursive: true });
-writeFileSync(join(longA, 'k.pem'), `${pem(bigBody)}\n`);
+writeFileSync(join(longA, 'k.pem'), `${uncommitted}\n`);
 writeFileSync(join(longB, 'k.pem'), `${pem(bigBody)}\n`);
 g('add', 'CommittedKeysFolder00002');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'b');
 const sameLabel = join(state, 'AA-74.log');
-writeFileSync(sameLabel, toolUse('toolu_a', 'Read', { file_path: join(longA, 'k.pem') }) + resultOf('toolu_a', readFileSync(join(longA, 'k.pem'), 'utf8'))
+writeFileSync(sameLabel, init('rd3', repo) + toolUse('toolu_a', 'Read', { file_path: join(longA, 'k.pem') }) + resultOf('toolu_a', readFileSync(join(longA, 'k.pem'), 'utf8'))
   + toolUse('toolu_b', 'Read', { file_path: join(longB, 'k.pem') }) + resultOf('toolu_b', readFileSync(join(longB, 'k.pem'), 'utf8'))
   + toolUse('toolu_c', 'Read', { file_path: join(longB, 'k.pem') }) + resultOf('toolu_c', 'nothing'));
 const labelled = transcriptSources(readFileSync(sameLabel, 'utf8'));
 t('DS-1431 files read under one label are kept apart, each with its own keys',
-  [labelled.length, labelled[0]?.files?.map((f) => f.file)], [1, [join(longA, 'k.pem'), join(longB, 'k.pem')]]);
+  [labelled.length, [...new Set(labelled[0]?.held.map((h) => h.file))]], [1, [join(longA, 'k.pem'), join(longB, 'k.pem')]]);
 scanSession({ stateDir: state, key: 'AA-74', session: 'rd3', log: sameLabel, ask });
 t('DS-1431 AC3 a label shared by an untracked key and a committed one is asked as a leak',
-  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content')], [true, false]);
+  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo')], [true, false]);
 
 // DS-1431 review round 4, F1: a placeholder printed by grep with an absolute path before each line is no
 // key: the path's letters and `/` are base64's, but no key holds a `:` or `-`.
@@ -320,16 +362,16 @@ const swapped = join(repo, 'fixture.pem');
 writeFileSync(swapped, `${pem(otherBody)}\n`);
 g('add', 'fixture.pem');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'fixture');
-const leakedRead = pem(bigBody);
+const leakedRead = uncommitted;
 t('DS-1431 AC3 a file put back after a different key of the same kind was read from it is not committed',
-  [committedFile(swapped, ['private key'], leakedRead), committedFile(swapped, ['private key'], readFileSync(swapped, 'utf8'))], [false, true]);
+  [leakedRead, readFileSync(swapped, 'utf8')].map((text) => verdict(call('Read', { file_path: swapped }, text), { root: repo })), [false, true]);
 const swapLog = join(state, 'AA-75.log');
-writeFileSync(swapLog, toolUse('toolu_s', 'Read', { file_path: swapped }) + resultOf('toolu_s', leakedRead));
+writeFileSync(swapLog, init('rd4', repo) + toolUse('toolu_s', 'Read', { file_path: swapped }) + resultOf('toolu_s', leakedRead));
 scanSession({ stateDir: state, key: 'AA-75', session: 'rd4', log: swapLog, ask });
 t('DS-1431 AC3 that read is asked as a leak, and the ask holds none of the key',
-  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
-    [bodyLines[0].slice(0, 16), otherBody.slice(0, 16)].some((b) => asks.at(-1)?.includes(b)),
-    readFileSync(keyScanPath(state), 'utf8').includes(bodyLines[0].slice(0, 16))], [true, false, false, false]);
+  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo'),
+    [swapCase(keyBody).slice(0, 16), otherBody.slice(0, 16)].some((b) => asks.at(-1)?.includes(b)),
+    readFileSync(keyScanPath(state), 'utf8').includes(swapCase(keyBody).slice(0, 16))], [true, false, false, false]);
 
 // AC3: a Bash command that prints one file is a file read too.
 t('DS-1431 AC3 fileRead takes one plain read of one file, and nothing else',
@@ -340,11 +382,11 @@ t('DS-1431 AC3 fileRead takes one plain read of one file, and nothing else',
     fileRead('Bash', { command: 'toString /a' })],
   [tracked, tracked, tracked, '/a/k.pem', null, null, null, null, null, null, null]);
 const bashReads = join(state, 'AA-76.log');
-writeFileSync(bashReads, line({ type: 'system', subtype: 'init', session_id: 'sh1', cwd: repo })
+writeFileSync(bashReads, init('sh1', repo)
   + toolUse('toolu_h1', 'Bash', { command: 'cat config/deploy.pem' }) + resultOf('toolu_h1', readFileSync(tracked, 'utf8')));
 scanSession({ stateDir: state, key: 'AA-76', session: 'sh1', log: bashReads, ask });
 t('DS-1431 AC3 a committed key printed by cat (a path relative to the session\'s cwd) says it is committed',
-  [asks.at(-1)?.includes('committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('Bash `cat …`, a file committed in the repo at this content')],
+  [asks.at(-1)?.includes('committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('Bash `cat …`, a key committed in the repo')],
   [true, true]);
 
 // AC3: every file read is checked, however many.
@@ -353,7 +395,7 @@ mkdirSync(join(repo, 'many'), { recursive: true });
 for (let i = 0; i < 25; i++) writeFileSync(join(repo, 'many', `k${i}.pem`), `${pem(bigBody)}\n`);
 g('add', 'many');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'many');
-writeFileSync(many, Array.from({ length: 25 }, (_, i) => toolUse(`toolu_m${i}`, 'Read', { file_path: join(repo, 'many', `k${i}.pem`) })
+writeFileSync(many, init('rd5', repo) + Array.from({ length: 25 }, (_, i) => toolUse(`toolu_m${i}`, 'Read', { file_path: join(repo, 'many', `k${i}.pem`) })
   + resultOf(`toolu_m${i}`, readFileSync(join(repo, 'many', `k${i}.pem`), 'utf8'))).join(''));
 const all = scanSession({ stateDir: state, key: 'AA-77', session: 'rd5', log: many, ask });
 t('DS-1431 AC3 25 committed files read are each found committed', [all?.sources?.length, all?.sources?.every((s) => s.committed),
@@ -371,13 +413,12 @@ writeFileSync(tokFile, `GITLAB_TOKEN=${fixtureTok}\n`);
 g('add', 'gitlab.env.example');
 g('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'tok');
 t('DS-1431 AC3 a committed glpat- file read with a different token of that kind is not committed; with its own it is',
-  [committedFile(tokFile, ['glpat-'], `     1→GITLAB_TOKEN=${leakedTok}`), committedFile(tokFile, ['glpat-'], `     1→GITLAB_TOKEN=${fixtureTok}`)],
-  [false, true]);
+  [leakedTok, fixtureTok].map((x) => verdict(call('Read', { file_path: tokFile }, `     1→GITLAB_TOKEN=${x}`), { root: repo })), [false, true]);
 const tokLog = join(state, 'AA-78.log');
-writeFileSync(tokLog, toolUse('toolu_t', 'Read', { file_path: tokFile }) + resultOf('toolu_t', `     1→GITLAB_TOKEN=${leakedTok}`));
+writeFileSync(tokLog, init('rd6', repo) + toolUse('toolu_t', 'Read', { file_path: tokFile }) + resultOf('toolu_t', `     1→GITLAB_TOKEN=${leakedTok}`));
 scanSession({ stateDir: state, key: 'AA-78', session: 'rd6', log: tokLog, ask });
 t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
-  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
+  [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo'),
     [leakedTok, fixtureTok, 'Zy8xWv6uTs'].some((x) => asks.at(-1)?.includes(x))], [true, false, false]);
 
 // DS-1589: a placeholder is no key: too short, one unit over and over, characters in order, few different
@@ -434,6 +475,95 @@ writeFileSync(ownTests, toolUse('toolu_o1', 'Read', { file_path: scanner })
 const asked = asks.length;
 t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   [transcriptKeys(readFileSync(ownTests, 'utf8')), scanSession({ stateDir: state, key: 'AA-79', session: 'own1', log: ownTests, ask }), asks.length], [[], null, asked]);
+
+// DS-1191: a key printed any way but a read of one file is looked for in the worktree's commit, then in the
+// pushed commits. `main` is the main checkout, `wt` a worktree of it.
+{
+  const main = join(state, 'main'), wt = join(state, 'wt');
+  mkdirSync(join(main, 'tests'), { recursive: true });
+  const git = (dir, ...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { stdio: 'pipe' }).toString();
+  const commit = (dir, file, text) => { writeFileSync(join(dir, file), text); git(dir, 'add', '.'); git(dir, 'commit', '-qm', file); };
+  const fake = (...p) => `sk-${['Q7w2E9', ...p].join('')}`;
+  const FIXTURE = fake('r4T1y6', 'U3i8O5', 'p0A2s7'), OLD = fake('z9X8c7', 'V6b5N4', 'm3L2k1'), LEAK = fake('j1H2g3', 'F4d5S6', 'a7P8o9');
+  const source = (b) => `const pem = '${pem(b).replace(/\n/g, '\\n')}';\n`;
+  git(state, 'init', '-q', main);
+  commit(main, 'tests/gone.mjs', `const KEY = '${OLD}';\n`);
+  commit(main, 'tests/gone.mjs', 'const KEY = null;\n');
+  commit(main, 'tests/a.mjs', `const KEY = '${FIXTURE}';\n${source(bigBody)}const aLongerIdentifierThanSixteen = 1;\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git(main, 'worktree', 'add', '-q', '-b', 'fix/x', wt);
+  // What scanSession records of a session in worktree `wt` whose one call `name` `input` printed `text`.
+  const scan = (name, input, text, { top, ...o } = {}) => verdict(toolUse('u', name, input)
+    + line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'u', content: text }] }, tool_use_result: top ?? { stdout: text } }), { root: wt, repo: main, ...o });
+  const bash = (command, text, o) => scan('Bash', { command }, text, o);
+  const grepped = `tests/a.mjs:1:const KEY = '${FIXTURE}';\ntests/a.mjs:2:${source(bigBody)}`;
+  t('DS-1191 a committed key printed by grep, through a pipe or not, is committed, not leaked',
+    [bash('grep -rn KEY tests', grepped), bash('grep -rn KEY tests | head -5', grepped), bash('grep -rn --color KEY tests', grepped.replace(FIXTURE, `\x1b[31m${FIXTURE}\x1b[m`))],
+    [true, true, true]);
+  t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
+  t('DS-1191 a grep of the BEGIN line alone, with no END line after it, is judged by the key under it, not by what was printed next',
+    bash('grep -A3 BEGIN k.pem; ls', `${pem(bigBody).split('\n-----END')[0]}\n--\nSomeOther1IdentifierPrintedByTheNextCommand\n`), true);
+  writeFileSync(join(wt, 'tests', 'a.mjs'), `const KEY = '${FIXTURE}';\n// moved\n${source(bigBody)}`);
+  t('DS-1191 a committed key printed by git diff or git show is committed, the file changed since',
+    [bash('git diff', git(wt, 'diff', '-U9')), bash('git show HEAD', git(wt, 'show', 'HEAD')), bash('git diff', `+${pem(bigBody).replace(/\n/g, '\n+')}`)], [true, true, true]);
+  const edit = { file_path: join(wt, 'tests', 'a.mjs'), old_string: `const KEY = '${FIXTURE}';`, new_string: `export const KEY = '${FIXTURE}';` };
+  t('DS-1191 a committed key in an Edit\'s input and result is committed',
+    scan('Edit', edit, `1→export const KEY = '${FIXTURE}';`, { top: { oldString: edit.old_string, newString: edit.new_string, originalFile: grepped } }), true);
+  t('DS-1191 a key only an earlier pushed commit holds, printed by git log -p, is committed; with no checkout at all to look in it is not',
+    [bash('git log -p', `-const KEY = '${OLD}';`), bash('git log -p', `-const KEY = '${OLD}';`, { repo: null, root: null })], [true, false]);
+  t('DS-1191 a committed key printed once the worktree is gone is found in the pushed commits', bash('grep -rn KEY .', grepped, { root: join(state, 'gone') }), true);
+  t('DS-1191 a key in no commit is an exposure, beside a committed one or not, whatever printed it',
+    [bash('printenv', `KEY=${LEAK}`), bash('grep -rn KEY . | head', `${grepped}\n.env:1:KEY=${LEAK}`), bash('cat k.pem | head', pem(otherBody))], [false, false, false]);
+  t('DS-1191 one that cannot be settled is unchecked: its worktree gone and in no pushed commit, or a PEM body with nothing shaped like a key',
+    [bash('printenv', `KEY=${LEAK}`, { root: join(state, 'gone') }), bash('grep BEGIN x', pem(Array(5).fill('someIdentifierOfNoCommit').join('\n')))], ['unchecked', 'unchecked']);
+  t('DS-1191 a Read of a committed file the worker then changed is committed, judged from the pushed commits',
+    scan('Read', { file_path: join(wt, 'tests', 'a.mjs') }, `     1→const KEY = '${FIXTURE}';`), true);
+  // Round 4 of the review: a plain read of one file is judged by the key in it too.
+  const saved = join(state, 'tool-results', 'out.txt');
+  t('DS-1191 a committed key in a saved command output, Read from outside the worktree, is committed; a key in no commit there is an exposure',
+    [scan('Read', { file_path: saved }, grepped), scan('Read', { file_path: saved }, `KEY=${LEAK}`)], [true, false]);
+  const a = join(wt, 'tests', 'a.mjs');
+  const twice = (key) => call('Read', { file_path: a }, `1→const KEY = '${key}';\n2→const aLongerIdentifierThanSixteen = 1;`, 'r1')
+    + call('Edit', { file_path: a, old_string: 'aLongerIdentifierThanSixteen', new_string: 'anotherIdentifierInNoCommit' }, 'ok', 'e1')
+    + call('Read', { file_path: a }, `1→const KEY = '${key}';\n2→const anotherIdentifierInNoCommit = 1;`, 'r2');
+  t('DS-1191 a committed key read, the file edited and read again, is committed; a key in no commit read so is an exposure',
+    [verdict(twice(FIXTURE), { root: wt, repo: main }), verdict(twice(LEAK), { root: wt, repo: main })], [true, false]);
+  t('DS-1191 a committed key read from a clone of another repo is committed', scan('Read', { file_path: tokFile }, `GITLAB_TOKEN=${fixtureTok}`), true);
+
+  // A git read that failed settles nothing.
+  t('DS-1191 a git read that failed leaves a key unchecked, the worktree standing, however it was printed',
+    [scan('Read', { file_path: join(wt, '.env') }, `KEY=${LEAK}`, { repo: state }), bash('printenv', `KEY=${LEAK}`, { repo: state })], ['unchecked', 'unchecked']);
+
+  // A private key's body replaced, and replaced again, under a BEGIN line that stayed.
+  const body2 = swapCase(keyBody), body3 = `${body2.slice(32)}${body2.slice(0, 32)}`;
+  for (const b of [body2, body3, 'none']) commit(main, 'tests/k.pem', `${pem(b)}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t('DS-1191 each body a committed private key had is found', [bash('git log -p', pem(body2)), bash('git log -p', pem(body3))], [true, true]);
+
+  // A key that leaked to the worker, which then committed it: no proof that it is the repo's own.
+  process.env.GIT_COMMITTER_DATE = SINCE;
+  commit(wt, 'tests/b.mjs', `const KEY = '${LEAK}';\n`);
+  process.env.GIT_COMMITTER_DATE = process.env.GIT_AUTHOR_DATE;
+  const printed2 = () => [bash('printenv', `KEY=${LEAK}`), scan('Read', { file_path: join(wt, 'tests', 'b.mjs') }, `1→const KEY = '${LEAK}';`)];
+  t('DS-1191 a key printenv showed a worker that then committed it is unchecked, read back from its commit or not', printed2(), ['unchecked', 'unchecked']);
+  t('DS-1191 and its ask never says it was not leaked', [asks.at(-2), asks.at(-1)].map((x) => x.includes('not leaked to the worker')), [false, false]);
+  git(main, 'update-ref', 'refs/remotes/origin/fix/x', 'refs/heads/fix/x');
+  t('DS-1191 nor is it settled once its branch is pushed, the worktree standing or gone', [...printed2(), bash('printenv', `KEY=${LEAK}`, { root: join(state, 'gone') })], ['unchecked', 'unchecked', 'unchecked']);
+  // Round 5 of the review: a leak beside a key that is not settled. `stamp` dates a call's lines.
+  const stamp = (h, text) => text.trim().split('\n').map((l) => line({ ...JSON.parse(l), timestamp: `2026-12-02T0${h}:00:00.000Z` })).join('');
+  const REAL = fake('k3J4h5', 'G6f7D8', 's9A0q1');
+  const leakCall = stamp(1, call('Bash', { command: 'printenv' }, `KEY=${REAL}`, 'p1')), openCall = stamp(2, call('Bash', { command: 'grep -rn KEY tests' }, `tests/b.mjs:1:const KEY = '${LEAK}';`, 'g1'));
+  const rowOf = (text) => { verdict(text, { root: wt, repo: main }); return JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1)); };
+  t('DS-1191 a key in no commit, beside one only the worker\'s own commit holds, is recorded as leaked at its own time, the other as unchecked, in either order',
+    [leakCall + openCall, openCall + leakCall].map(rowOf).map((r) => [r.leaked, r.times, r.committed, /grep/.test(r.unchecked), /printenv/.test(r.unchecked), keysOf(r), keysOf({ ...r, committed: true })]),
+    Array(2).fill([['2026-12-02T01:00:00.000Z'], ['2026-12-02T02:00:00.000Z'], false, true, false, { leaked: ['2026-12-02T01:00:00.000Z'], open: ['2026-12-02T02:00:00.000Z'] }, { leaked: ['2026-12-02T01:00:00.000Z'], open: [] }]));
+  t('DS-1191 in one output a leaked key is a leak whatever is beside it: one only a later commit holds, or a PEM body with nothing shaped like a key',
+    [bash('cat x y', `KEY=${REAL}\nKEY=${LEAK}`), bash('cat x y', `KEY=${REAL}\n${pem(Array(5).fill('someIdentifierOfNoCommit').join('\n'))}`)], [false, false]);
+  t('DS-1191 a leaked key in a message whose content is its text alone is a leak beside a committed one',
+    verdict(call('Bash', { command: 'grep -rn KEY tests' }, grepped) + line({ type: 'user', message: { role: 'user', content: `use ${REAL}` } }), { root: wt, repo: main }), false);
+  t('DS-1191 a committed key in a log that does not say when its session began is unchecked', bash('grep -rn KEY tests', grepped, { began: null }), 'unchecked');
+  t('DS-1191 no exposure line holds more of a key than its prefix', [FIXTURE, OLD, LEAK, REAL, keyBody].some((k) => readFileSync(exposureLog(state), 'utf8').includes(k.slice(3, 12))), false);
+}
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);
