@@ -10,6 +10,7 @@ import {
   CLOUD_IDLE_FOLLOWUPS,
   CLOUD_NUDGE_MSG,
   CLOUD_RETRY_MSG,
+  DESK_NOT_BUILT,
   attributionFound,
   authorMismatches,
   cloudEta,
@@ -107,7 +108,10 @@ export function advanceCloud(ctx, t) {
     if (cloudNudged(ctx, t, c, where)) return;
     const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started`;
     const stuck = cloudStuck(ctx, t, c);
-    const stopped = c.env ? `, stopped on an error, or stopped as started outside cloud environment ${c.env} (it ends "wrong cloud environment")` : ', or stopped on an error';
+    const causes = ['stopped on an error',
+      ...(c.env ? [`stopped as started outside cloud environment ${c.env} (it ends "wrong cloud environment")`] : []),
+      ...(c.desk ? [`stopped as it could not build desk release ${c.desk.slice(0, 12)} (it ends "${DESK_NOT_BUILT}")`] : [])];
+    const stopped = causes.map((x, i) => `, ${i === causes.length - 1 ? 'or ' : ''}${x}`).join('');
     const flag = (why) => report.stalled.push(`${t.key}: cloud session ${where} possibly stuck (quiet${stopped}) — no PR, and ${why}. ` +
       `Open the session to see; to start it again: queue.mjs stop ${t.key} (records the session abandoned), then queue.mjs requeue ${t.key}`);
     if (!stuck) report.quiet.push(`${t.key}: cloud session ${where}, no PR yet (${since})`);
@@ -288,8 +292,9 @@ export function fetchCloudShots(ctx, t, ref) {
 }
 
 // The desk a cloud session ran, as its PR body names it (cloud-worker.mjs deskCommitOf): a desk finding
-// where it is older than the installed release, judged against the checkout that release was installed
-// from (installed.json `from`). Reported once per installed release (staleDeskId), not once per PR: a
+// where it is older than the release its session was brought to (`cloud.desk`; the installed one where
+// none was recorded), so a release made while it worked is none. Judged against the checkout the
+// installed release came from (installed.json `from`). Reported once per installed release (staleDeskId), not once per PR: a
 // later PR on the same stale build, this pass or a later one, adds nothing.
 function cloudDesk(ctx, t, pr, body) {
   const { report, deskFindings, state: STATE } = ctx;
@@ -300,7 +305,7 @@ function cloudDesk(ctx, t, pr, body) {
     const r = spawnSync('git', ['-C', installed.from, 'merge-base', '--is-ancestor', a, b], { stdio: 'ignore' });
     return r.status === 0 ? true : r.status === 1 ? false : null;
   };
-  const finding = staleDesk({ key: t.key, pr, reported, installed: installed?.commit, older });
+  const finding = staleDesk({ key: t.key, pr, reported, installed: t.cloud?.desk ?? installed?.commit, older });
   if (!finding) return;
   const { release, ...fields } = finding;
   const id = staleDeskId(release);

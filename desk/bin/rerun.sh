@@ -22,7 +22,7 @@ RERUN_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # labelled with the PR, or waits for a later loop while every unit is held. -> 0 to rerun, 1 to wait.
 preview_lease(){ # preview_lease <n> <names> <full>
   # gate.mjs PREVIEW_CHECK tells a preview check by its name; unread, every name counts as one.
-  [ "$3" = true ] || printf '%s\n' "$2" | grep -qiE "$(node -e 'import(process.argv[1] + "/gate.mjs").then((m) => console.log(m.PREVIEW_CHECK))' "$RERUN_BIN" 2>/dev/null)" || return 0
+  [ "$3" = true ] || grep -qiE "$(node -e 'import(process.argv[1] + "/gate.mjs").then((m) => console.log(m.PREVIEW_CHECK))' "$RERUN_BIN" 2>/dev/null)" <<< "$2" || return 0
   preview_unit "$1" "red + completed" "rerunning"
 }
 # The lease step itself, for anything the driver does to PR <n> that starts a preview build (a preview

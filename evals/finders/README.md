@@ -26,7 +26,8 @@ file per replay set:
   or both, each from 0 to 1, compared on the point estimate (the report gives the 95% interval too).
   The thresholds are the eval owner's call, written before the run.
 - **`known`** lists the PR's confirmed P0 and P1 findings at `head`; an empty list is a clean PR. The
-  main set is every PR with a known finding and as many clean PRs, drawn by the seed.
+  main set is every PR with a known finding and as many clean PRs, or all of them
+  when there are fewer, drawn by the seed. The report names the PRs left out.
 - **`"slice": "misses"`** marks a PR whose review called it clean and whose finding the outside
   reviewer later confirmed (the PRs `review-misses.mjs` records in `<state>/review-misses.jsonl`). They
   are scored apart from the main set and the pass rule does not judge them.

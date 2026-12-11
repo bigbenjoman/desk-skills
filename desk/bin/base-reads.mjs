@@ -81,6 +81,15 @@ export const calledJob = (name, callers) => {
   const job = s.slice(i + 3), jobs = callers?.get?.(s.slice(0, i));
   return Array.isArray(jobs) && jobs.some((n) => checkIsJob(job, n)) ? job : null;
 };
+// Whether a PR's check is one of the checks the merge driver holds the base red on (`names`), by its own
+// name or as a called job the driver holds: with `tests` held, `base tests / tests` is, `base tests / plan`
+// and `security / tests` are not (calledJob, over callers(), read at most once and only for a ` / ` name).
+// needs-you leaves such a check off the person's items, and the pass folds its PR into the one RED BASE line.
+export function driverHolds(names, callers) {
+  const held = new Set(names);
+  let map = null;
+  return (name) => held.has(name) || (held.size > 0 && String(name).includes(' / ') && held.has(calledJob(name, map ??= callers())));
+}
 // A read by a job's name that, where the name reads nothing, reads the job it calls (calledJob, over
 // callers()). Nothing is null or an empty list: a commit's runs read in one call give [] for a name with
 // no run there (checkRunsAt), and `base tests / tests` is never run on the base by that name. Where the
@@ -307,5 +316,5 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, 
       return sha ? testsAt(sha, name) : null;
     }),
   });
-  return { checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf: (head, name, held) => called((n) => latestOnBaseOf(head, n, held))(name), forHead };
+  return { callers, checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf: (head, name, held) => called((n) => latestOnBaseOf(head, n, held))(name), forHead };
 }
