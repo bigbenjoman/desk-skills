@@ -5511,6 +5511,9 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
       // Held, its record kept before the pass kept `failing`: the person's until the next pass rewrites it.
       'D-7': { ...draftPr(97, fails(['base tests / tests']), advisory(97, ['base tests / tests'])),
         base_red: { class: 'base red', head: 'h97', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, and red beside it on a §4 State check a person clears, which its undraft call records.
+      'D-10': { ...draftPr(100, fails(['base tests / tests', 'PR title']), { ...advisory(100, ['base tests / tests', 'PR title']), failing: fails(['base tests / tests', 'PR title']) }),
+        base_red: { class: 'base red', head: 'h100', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
       ...extra,
     } });
     workflows(word);
@@ -5524,6 +5527,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1514 AC1 a held draft red on a check the hold does not name beside the base\'s is still listed, its own failure not hidden', red.some((i) => i.t.key === 'D-4'), true);
   t('DS-1514 AC1 a held draft whose other red checks are ones the gate leaves out (advisory, re-run green) is still held, not listed', red.some((i) => i.t.key === 'D-5'), false);
   t('DS-1514 AC1 a held draft whose checks call names no code-red check, or that has no failing record yet, is still listed', `${red.some((i) => i.t.key === 'D-6')} ${red.some((i) => i.t.key === 'D-7')}`, 'true true');
+  t('DS-1567 AC5 a held draft red beside it on a check a person clears is still listed', red.some((i) => i.t.key === 'D-10'), true);
   // A PR held on `security / tests`, whose job calls none of the base's own workflows: not the check the
   // merge driver holds the base on, so the base red item names it rather than leaving it to the driver.
   const sec = world('sec1514', 4516, true, { 'D-8': { state: 'done', lane: 'A', result: { pr: 98 },
