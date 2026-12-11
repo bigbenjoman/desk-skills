@@ -214,6 +214,13 @@ import {
   workerLive,
 } from './desk-q-audit.mjs';
 import {
+  passCap,
+  personCap,
+  personMode,
+  recordedCap,
+  setRepoCaps,
+} from './desk-q-cap.mjs';
+import {
   DAY,
   HOUR,
   MIN_HISTORY,
@@ -390,10 +397,7 @@ import {
 } from './pass/shared.mjs';
 import {
   PERSON_OFF,
-  modeHolds,
   modeLine as personModeLine,
-  personUseRows,
-  storedCap,
 } from './person-use.mjs';
 import {
   mergedPr,
@@ -1416,11 +1420,8 @@ function loadAll(now, word) {
   // once", so a named batch's screen names that limit when a sibling batch fills it.
   const cloud = new Map();
   for (const r of all) if (!r.error) cloud.set(r.slug, (cloud.get(r.slug) ?? 0) + cloudRunning(r));
-  // And the last pass of any of the repo's batches that recorded its cap (passCap).
-  const capped = new Map();
-  const passedAt = (r) => timeOf(r.passLine.at) ?? -Infinity;
-  for (const r of all) if (recordedCap(r) && !(capped.has(r.slug) && passedAt(capped.get(r.slug)) >= passedAt(r))) capped.set(r.slug, r);
-  for (const r of all) { r.machine = machine; r.repoCloud = cloud.get(r.slug) ?? 0; r.repoCap = capped.has(r.slug) ? recordedCap(capped.get(r.slug)) : null; }
+  for (const r of all) { r.machine = machine; r.repoCloud = cloud.get(r.slug) ?? 0; }
+  setRepoCaps(all);
   return all;
 }
 
@@ -5009,13 +5010,6 @@ export function capNow(r) {
   const low = Math.min(...lows);
   return low < r.cap ? low : null;
 }
-// The cap the batch's own last pass recorded (pass-metrics.mjs effectiveCap), or null.
-const recordedCap = (r) => (Number.isInteger(r.passLine?.cap?.effective) ? r.passLine.cap : null);
-// The cap the Queue, home and the audit all show: a named batch's own, or for a repo the last its
-// passes recorded, as home and the Queue merge different batches into a repo's row. Null with none.
-const passCap = (r) => (r.batch ? recordedCap(r) : r.repoCap ?? null);
-// The local cap the pass applies to a stored person-use mode, with person-use-floor read now (storedCap).
-const personCap = (p) => storedCap(p, (k) => machineValue(k));
 // The last pass's cap as shown: "7" where it is config's, "2 (set 7; memory reservations)" where that
 // pass lowered it, "7 (set 3)" where config changed since, or "unknown (set 7)" with none recorded;
 // `short` leaves out the reason. The bracket closes in a run of its own, which a narrow screen never cuts.
@@ -5026,11 +5020,6 @@ const capSegs = (r, short = false) => {
   return [c ? [String(c.effective), WARN] : ['unknown', GREY], [` (set ${r.cap}`, GREY], ...(why ? [['; ', GREY], [why, GREY]] : []), [')', GREY]];
 };
 const capText = (r, short = false) => `cap ${segText(capSegs(r, short))}`;
-// The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
-// recorded it, or null. Only where this machine's profile has `person-use` on: a batch whose pass has
-// not run since the row went off still holds its old record. A lifted mode (past person-use-max-h)
-// holds no cap.
-const personMode = (r) => (personUseRows((k) => machineValue(k)).on ? (r.batches ?? [r]).map((b) => b.q?.person_use).find((x) => modeHolds(x).floor) ?? null : null);
 
 // A repo screen's second header line: who runs the batch (or that passes stopped, or the supervisor is
 // off), the last pass, the workers against the batch's count and cap, and the batch, which a repo of
