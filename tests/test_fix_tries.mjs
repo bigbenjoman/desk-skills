@@ -1093,6 +1093,23 @@ t('DS-1212 AC3 a draft red on it says the same', `${kDraft?.call} ${/^PR title �
 t('DS-1212 AC2 a ready PR stuck on a missing key names the check for the pass\'s label backstop', JSON.stringify(kNone?.waiver), '["PR title"]');
 t('DS-1212 AC2 so does a draft', JSON.stringify(kDraft?.waiver), '["PR title"]');
 t('DS-1212 AC2 a title gate red on anything else carries none', fixCall(tk(), pr([ok('tests'), readRed({ errors: ['No release type found in pull request title'], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.waiver, undefined);
+// DS-1595: a review gate (a §4 State check with a kind) that also wants a key in the title, red for want
+// of one, is stuck on the key and carries the waiver for the pass's label backstop, not routed to the review.
+const gateRed = (lines) => ({ ...red('🔐 Review gate', '78'), jobId: '7801', errors: lines, log_errors: [] });
+for (const kind of [{ kind: 'external', login: 'pullbot' }, { kind: 'verdict' }, { kind: 'approval' }]) {
+  const st = [{ name: '🔐 Review gate', ...kind }];
+  const c = fixCall(tk(), pr([ok('tests'), gateRed([KEY_LINE])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' }));
+  t(`DS-1595 AC2 a ${kind.kind} review gate red on a missing key is stuck naming the key gate and the label, not the review`,
+    `${c?.call} ${c?.why} ${JSON.stringify(c?.waiver)}`,
+    'stuck red on "🔐 Review gate", a PR-title gate wanting a ticket key or a waiver label, with §4 Ticketless PR label no-jira: add it to the PR where it is missing (§3 pr-edit), then push a new head or re-trigger the gate, since a re-run replays the old payload ["🔐 Review gate"]');
+  t(`DS-1595 a ${kind.kind} review gate red on anything else keeps its own route`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot has not reviewed this head'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
+  t(`DS-1595 a ${kind.kind} review gate's "missing API key" is not read as a title key`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot: missing API key'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
+  const d = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [gateRed([KEY_LINE])], checks: [ok('tests'), gateRed([KEY_LINE])] }, readCtx({ stateChecks: st, ticketlessLabel: null }));
+  t(`DS-1595 AC2 a draft red on a ${kind.kind} review gate wanting a key says so too`, `${d?.call} ${/^🔐 Review gate · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(d?.why ?? '')} ${JSON.stringify(d?.waiver)}`, 'stuck true ["🔐 Review gate"]');
+}
+const both1595 = fixCall(tk(), pr([ok('tests'), gateRed([KEY_LINE]), red('desk-review verdict', '79')]), readCtx({ stateChecks: [{ name: '🔐 Review gate', kind: 'external', login: 'pullbot' }, { name: 'desk-review verdict', kind: 'verdict' }], ticketlessLabel: 'no-jira' }));
+t('DS-1595 beside it, another red review gate is named with its own cause, and only the key gate carries the waiver',
+  `${/red on "🔐 Review gate", a PR-title gate .*; red on "desk-review verdict", a §4 State check, which reads the review verdict at the head/.test(both1595?.why ?? '')} ${JSON.stringify(both1595?.waiver)}`, 'true ["🔐 Review gate"]');
 const quoted1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix HTTP 502 on upload"'] })]), readCtx());
 t('#1435 AC3 so is one whose quoted title reads like a read error', `${quoted1435?.call} ${quoted1435?.why}`, `${own1435?.call} ${own1435?.why}`);
 // A draft's: beside a red code check whose tries are spent, the read-error state check is re-run first.
