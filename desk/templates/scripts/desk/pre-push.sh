@@ -88,8 +88,8 @@ near_lint() {
   return 1
 }
 lock_for() {
-  if printf '%s\n' "$typecheck" "$lint" | grep -qxF -- "$1"; then echo tsc
-  elif printf '%s\n' "$unit" | grep -qxF -- "$1"; then echo test
+  if grep -qxF -- "$1" <<< "$typecheck"$'\n'"$lint"; then echo tsc
+  elif grep -qxF -- "$1" <<< "$unit"; then echo test
   elif near_lint "$1"; then echo tsc
   else case "${1#*$'\t'}" in *typecheck*) echo tsc ;; *) echo nolock ;; esac; fi
 }
