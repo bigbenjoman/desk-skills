@@ -183,7 +183,9 @@ repo whose batches a session runs, a pass while the batch is idle, an upload not
 --findings` adds a finding for each of the others. The supervisor checks them once an hour on its
 own: each flow that stops gets one item on `/desk-needs-you` and, where no open ticket covers it, one
 serious desk finding naming the flow, its promise and the evidence missing, and neither is added again
-while it stays broken. Once its evidence is back, the next hourly check clears the item and comments
+while it stays broken, a batch going idle included. A flow of the whole computer or of desk's home
+repo (the check-in digest, the scheduled workflows) is raised once, by whichever repo's check sees it
+first. Once its evidence is back, the next hourly check clears the item and comments
 the time it recovered on the issue or ticket the finding was filed as. A new promise in these pages needs its row,
 unless what calls for it leaves no evidence the registry can tell apart: the supervisor acting on
 the answer to an epic's plan has none, since that answer is saved like any other in the batch's
