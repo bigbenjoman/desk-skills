@@ -511,16 +511,26 @@ function leverRow(l, waiting) {
   return { lever: l.lever, layer: l.layer, min: l.min, cells, group, main, needs, ready: group === 'testing' && main?.n != null && main.min != null && main.n >= main.min };
 }
 
+// The cells of the repos where a lever is eligible but draws no ticket, and whether that is all its
+// standing: it is neither on, tested nor turned off by desk in any repo.
+const eligibleCells = (r) => r.cells.filter((c) => c.state === 'eligible');
+const onlyEligible = (r) => r.group === 'off' && eligibleCells(r).length > 0 && !r.cells.some((c) => c.turned_off_at);
+const eligibleNote = (r) => eligibleCells(r).map((c) => sentence(cap(c.note))).join(' ');
+// `text` on a lever's standing, then the repos where it is eligible but draws no ticket.
+const withEligible = (r, text) => [text, eligibleNote(r)].filter(Boolean).join(' ');
+
 function statusBadges(r, tz) {
   const b = [];
   if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : '<span class="badge b-run">Being tested</span>');
   else if (r.group === 'kept') b.push(`<span class="badge b-done">Kept${r.main?.as_of ? ` · ${esc(dayMonth(r.main.as_of, tz))}` : ''}</span>`);
   else if (r.group === 'pinned') b.push('<span class="badge b-out">On by hand</span>');
   else if (r.group === 'error') b.push('<span class="badge b-grey">Couldn’t read</span>');
-  else {
+  else if (!onlyEligible(r)) {
     const d = r.cells.map((c) => offDate(c, tz)).find(Boolean);
     b.push(`<span class="badge b-grey">Off · ${d ? esc(d) : r.cells.some(sampled) ? 'not tested now' : 'never tested'}</span>`);
   }
+  const eligible = eligibleCells(r);
+  if (eligible.length) b.push(`<span class="badge b-grey">${esc(cap(eligible[0].status))}${onlyEligible(r) ? '' : ` in ${esc(andList(eligible.map((c) => c.repo)))}`}</span>`);
   // Eligible in a repo only for the tickets its Worker location's local share keeps on this computer.
   const share = r.cells.map((c) => c.share_only).find(Boolean);
   if (share) b.push(`<span class="badge b-grey">${esc(cap(share))}</span>`);
@@ -535,13 +545,13 @@ function ticketsCell(r) {
   if (!c || c.on == null || c.off == null) return `<span class="muted">${DASH}</span>`;
   const pct = c.n != null && c.min ? Math.min(100, Math.round((c.n / c.min) * 1000) / 10) : 0;
   const off = r.group !== 'testing' && r.group !== 'kept';
-  return `<div class="num b5">${c.on} on · ${c.off} off</div><div class="prog"><span class="bar"><i class="${off ? 'grey' : r.group === 'kept' ? 'ok' : 'run'}" style="width:${off ? 100 : pct}%"></i></span><span class="note">${off ? 'until it went off' : `needs ${c.min ?? DASH} each`}</span></div>`;
+  return `<div class="num b5">${c.on} on · ${c.off} off</div><div class="prog"><span class="bar"><i class="${off ? 'grey' : r.group === 'kept' ? 'ok' : 'run'}" style="width:${off ? 100 : pct}%"></i></span><span class="note">${c.state === 'eligible' ? esc(c.status) : off ? 'until it went off' : `needs ${c.min ?? DASH} each`}</span></div>`;
 }
 
 // What desk sees so far, in a sentence from the main cell, and any value the draw holds back.
 function seesWords(r) {
   const held = r.cells.map((x) => x.held?.why).filter(Boolean);
-  const base = seesBase(r);
+  const base = onlyEligible(r) ? eligibleNote(r) : withEligible(r, seesBase(r));
   return held.length ? `${base} ${sentence(cap(held.join('; ')))}` : base;
 }
 function seesBase(r) {
@@ -815,9 +825,9 @@ function benchTable(lever, p) {
 function leverHeadline(s, r) {
   const c = r.main;
   const keepRule = `keeping ${s.lever} only if tickets with it cost less and nothing got worse`;
-  if (r.group === 'testing') return r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`;
-  if (r.group === 'kept') return `desk kept ${s.lever}${c?.repo ? ` in ${c.repo}` : ''}.`;
-  if (r.group === 'pinned') return 'On by hand, so desk shows before and after, not a test.';
+  if (r.group === 'testing') return withEligible(r, r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`);
+  if (r.group === 'kept') return withEligible(r, `desk kept ${s.lever}${c?.repo ? ` in ${c.repo}` : ''}.`);
+  if (r.group === 'pinned') return withEligible(r, 'On by hand, so desk shows before and after, not a test.');
   return sentence(seesWords(r));
 }
 
@@ -848,7 +858,7 @@ function leverBody(s, view) {
   const started = (repo) => (s.changes ?? []).filter((e) => e.repo === repo && e.kind === 'transition' && e.to === 'trial').map((e) => e.at).sort()[0];
   const tickets = sampledCells.length
     ? `<section aria-labelledby="tk"><div class="sec-h"><h2 id="tk">Tickets so far</h2><span class="sub">each ticket is on or off at random when it’s admitted</span></div><div class="tbox"><table class="dtable"><thead><tr><th scope="col">Repo</th><th scope="col" class="n">With it on</th><th scope="col" class="n">With it off</th><th scope="col" class="n">Needed each side</th><th scope="col">Since</th></tr></thead><tbody>`
-      + sampledCells.map((c) => `<tr><th scope="row">${esc(c.repo)}</th><td class="n">${c.sample.on ?? DASH}</td><td class="n">${c.sample.off ?? DASH}</td><td class="n">${c.sample.min ?? DASH}</td><td>${started(c.repo) ? esc(dayMonth(started(c.repo), tz)) : DASH}</td></tr>`).join('')
+      + sampledCells.map((c) => `<tr><th scope="row">${esc(c.repo)}${c.state === 'eligible' ? ` <span class="note">${esc(c.status)}</span>` : ''}</th><td class="n">${c.sample.on ?? DASH}</td><td class="n">${c.sample.off ?? DASH}</td><td class="n">${c.sample.min ?? DASH}</td><td>${started(c.repo) ? esc(dayMonth(started(c.repo), tz)) : DASH}</td></tr>`).join('')
       + `${(s.not_enrolled ?? []).length ? `<tr><td colspan="5" class="muted">${esc(andList(s.not_enrolled.map((n) => n.repo)))} ${s.not_enrolled.length === 1 ? 'isn’t' : 'aren’t'} enrolled.</td></tr>` : ''}</tbody></table></div></section>`
     : `<section aria-labelledby="tk"><div class="sec-h"><h2 id="tk">Tickets so far</h2></div><p class="note">${esc(seesWords(r))}</p></section>`;
   const history = (s.changes ?? []).length
