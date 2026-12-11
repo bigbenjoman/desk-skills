@@ -123,21 +123,39 @@ function keyShaped(w, skip = 4) { return w.length >= 24 || (w.length >= 16 && /[
 const SK_FIXTURE = /^[a-z0-9]{1,12}(-[a-z0-9]{1,12})*[?!]*$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
 const skFixture = (b) => SK_FIXTURE.test(b) && !UUID.test(b);
+// A run of 16 or more of one character, or of letters or digits in order (a 9 then a 0 counts), cut to
+// its first: a typed placeholder (`abcdefghijklmnop`, `123456789012345678`, `xxxxxxxxxxxxxxxx`), never
+// part of a generated key.
+const RUN_MIN = 16;
+function cutRuns(s) {
+  let out = '';
+  for (let i = 0; i < s.length;) {
+    const step = s[i + 1] === s[i] ? 0 : 1;
+    let j = i + 1;
+    while (j < s.length && (s.charCodeAt(j) - s.charCodeAt(j - 1) === step || (step && s[j - 1] === '9' && s[j] === '0'))) j++;
+    out += j - i >= RUN_MIN ? s[i] : s.slice(i, j);
+    i = j;
+  }
+  return out;
+}
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
 function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
 // Strict (free text) measures only what follows the prefix: a provider's own body (KEY_BODY), else a
-// key's shape, never an `sk-` fixture (skFixture). -> the key's prefix, or null.
+// key's shape, never an `sk-` fixture (skFixture), and never a placeholder's run (cutRuns; not in a
+// webhook URL, whose ids are plain digits). -> the key's prefix, or null.
 function keyWord(w, strict = false) {
   const whole = WHOLE_VALUE.find(([r]) => r.test(w));
   if (whole) return whole[1];
   const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
   if (!p) return null;
-  const rest = w.slice(p[0].length);
+  const tail = w.slice(p[0].length);
+  const rest = strict && !WEBHOOK.test(w) ? cutRuns(tail) : tail;
   if (strict && KEY_BODY.has(p[0])) return KEY_BODY.get(p[0]).test(rest) ? p[0] : null;
-  const cut = rest.search(/[.:/@]/);
+  // In free text a written escape (`sk-1\nLOG_LEVEL=debug` in a source file) ends a key's body too.
+  const cut = rest.search(strict ? /[.:/@\\]/ : /[.:/@]/);
   if (strict) {
     const b = cut < 0 ? rest : rest.slice(0, cut);
     return keyShaped(b, 0) && !(p[0] === 'sk-' && skFixture(b)) ? p[0] : null;
@@ -174,12 +192,14 @@ function pemKeyBody(text) {
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
 // hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
 // env file's stray line would not), `private key` for a PEM private key with key material (pemKeyBody) and `service account` for a
-// service account file. Never more of a key than its prefix, so the answer can be shown and logged.
+// service account file whose private_key holds some. Never more of a key than its prefix, so the
+// answer can be shown and logged.
+const ACCOUNT_KEY = /\\?"private_key\\?"\s*:\s*\\?"-----BEGIN /g;
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
   if (pemKeyBody(raw)) out.add('private key');
-  if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
+  if (SERVICE_ACCOUNT.test(raw) && [...raw.matchAll(ACCOUNT_KEY)].some((m) => pemKeyBody(raw.slice(m.index)))) out.add('service account');
   for (const w of words(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);

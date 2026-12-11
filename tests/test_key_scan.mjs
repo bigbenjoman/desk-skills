@@ -379,5 +379,35 @@ t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
     [leakedTok, fixtureTok, 'Zy8xWv6uTs'].some((x) => asks.at(-1)?.includes(x))], [true, false, false]);
 
+// DS-1589: a placeholder is no key: too short, a run of one character or of ones in order, or a service account with no key in it.
+const abc = 'abcdefghijklmnopqrstuvwxyz';
+const placeholders = [
+  ['a short body', `sk-abc xoxb-1 sk_live_1`],
+  ['letters in order', `sk-${abc}`], ['letters in order after a label', `sk-proj-${abc.slice(0, 16)}1`],
+  ['digits in order', `xoxb-${'1234567890'.repeat(2)}`], ['one character repeated', `sk-${'x'.repeat(40)}`],
+  ['one character repeated, a GitHub token', `ghp_${'X'.repeat(36)}`],
+  ['a short body before a written newline', 'sk-1\\nLOG_LEVEL=debug\\nPORT=3000'],
+  ['a service account with no private_key', '{"type": "service_account", "project_id": "p"}'],
+  ['a service account with a stub private_key', '{"type": "service_account", "private_key": "abc"}'],
+];
+for (const [name, text] of placeholders) t(`DS-1589 AC1 ${name} gives nothing`, keyPrefixesIn(text), []);
+t('DS-1589 AC1 a key joined to letters in order is still a key', keyPrefixesIn(`sk-${abc}${body}`), ['sk-']);
+const account = JSON.stringify({ type: 'service_account', private_key_id: 'x', private_key: `${pem(bigBody)}\n` }, null, 2);
+t('DS-1589 AC1 a key before a written newline is still a key', keyPrefixesIn(`sk-${body}\\nLOG_LEVEL=debug`), ['sk-']);
+t('DS-1589 a service account holding its private key is still one, as a file, inside a JSON string and with its fields in the other order',
+  [keyPrefixesIn(account), keyPrefixesIn(JSON.stringify(account)), keyPrefixesIn(JSON.stringify({ private_key: pem(bigBody), type: 'service_account' }))],
+  Array(3).fill(['private key', 'service account']));
+t('DS-1589 a stub service account beside another private key is named by that key only',
+  keyPrefixesIn(`{"type": "service_account"}\n${pem(bigBody)}`), ['private key']);
+const scanner = new URL('./test_env_secrets.mjs', import.meta.url).pathname;
+const scannerText = readFileSync(scanner, 'utf8');
+const ownTests = join(state, 'AA-79.log');
+writeFileSync(ownTests, toolUse('toolu_o1', 'Read', { file_path: scanner })
+  + resultOf('toolu_o1', scannerText.split('\n').map((l, i) => `${i + 1}\t${l}`).join('\n'))
+  + toolUse('toolu_o2', 'Bash', { command: `cat ${scanner}` }) + resultOf('toolu_o2', scannerText));
+const asked = asks.length;
+t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
+  [transcriptKeys(readFileSync(ownTests, 'utf8')), scanSession({ stateDir: state, key: 'AA-79', session: 'own1', log: ownTests, ask }), asks.length], [[], null, asked]);
+
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);
