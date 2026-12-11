@@ -8,8 +8,8 @@
 // collision_warned), and a pass where the condition does not hold resets both.
 //
 // A line also carries `workers`, `held_by` and `cap`, which desk-q audit checks the screens against:
-//   workers  { KEY: live } for each local worker `running` counts (desk-q-audit.mjs passWorkers): whether
-//            its session was live, null with the registry unread
+//   workers  the keys of the local workers running, as desk-q counts them (desk-q-audit.mjs passWorkers);
+//            `running` counts the tickets holding a slot, one whose worker has just finished included
 //   held_by  { KEY: reason } for each ticket the pass held: `collision` for one behind a running
 //            ticket's files, `priority` for one held behind a higher priority, else the hold that kept
 //            an eligible ticket unspawned (memory, lock, usage), `other` for any other spawn hold,

@@ -214,7 +214,7 @@ import {
   logWrittenAt,
   olderPasses,
   ranAtPass,
-  workerLive,
+  workerGone,
 } from './desk-q-audit.mjs';
 import {
   DAY,
@@ -752,7 +752,7 @@ function holdContext(r) {
   let shadow;
   const shadowHold = (pr) => { try { return shadowHoldOf((shadow ??= r.slug ? shadowItems(r.slug) : {}), pr); } catch { return null; } };
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
+  return { levers: repoLevers(r.slug), afterKinds, shadowHold, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids ?? liveSessions, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1374,15 +1374,6 @@ const liveSessions = () => {
   if (!sidSets.has(g)) sidSets.set(g, new Set(g.live.map((a) => a.sessionId)));
   return sidSets.get(g);
 };
-// Whether running ticket `t`'s worker has gone before a pass records it, by the audit's own test
-// (desk-q-audit.mjs workerLive). With the registry unread, a local ticket is never gone, nor is one
-// whose log in `stateDir` is still being written (logFresh), which is read only once the registry
-// says it has gone.
-// `sids` is a read the caller made (liveSessions), so a screen built from a load never reads it again;
-// a caller with none (groupsNow, stalledPrs) reads the registry here.
-// The registry is read only for a ticket with a session to look up, so a build with none never runs claude.
-const workerGone = (t, sids = liveSessions, stateDir = null) => t?.state === 'running'
-  && workerLive(t, t.session_id ? sids() : null) === false && (runsInCloud(t) || !stateDir || !logFresh(stateDir, t.key));
 // liveSessions, read at most once by whatever keeps it: a loaded batch, read as it loads.
 const sessionsOnce = () => { let s; return () => (s === undefined ? (s = liveSessions()) : s); };
 
@@ -6900,25 +6891,32 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     repoJson: repoJ,
     workers: place.q ? { local: workersRunning(place), cloud: cloudRunning(place) } : null,
     // Each audited batch's local workers shown running, as they were when its own last pass wrote its line
-    // (desk-q-audit.mjs ranAtPass), beside that line's `running` (pass/shared.mjs runningHere at the pass's
-    // end): every batch of a repo's place, named ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
+    // (desk-q-audit.mjs ranAtPass), beside those that line counts: every batch of a repo's place, named
+    // ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
     // sibling batch's line, perhaps from a pass still spawning, is not held against it. A worker the line
-    // counted whose ticket has left the live queue since ended after it, so it counts too.
+    // names that has left the live queue since ended after it, so it counts too. The base conflict fix's
+    // is held to a line that names workers alone.
     // Workers start only under the batch's orchestrator.lock (a pass, or queue.mjs stop): while another
     // process than the pass running this audit holds it, the live count may be ahead of or behind the
     // last pass's, so that figure is older than the one shown (`older`), and is not held against it.
     passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
       const row = new Map(all.filter((x) => of(x) === b).map((x) => [x.t.key, x]));
-      const tickets = Object.values(b.q.tickets ?? {}), queued = new Set(tickets.map((t) => t.key));
+      const by = b.passLine?.workers ?? null, tickets = Object.values(b.q.tickets ?? {});
+      if (by && b.q.base_fix?.running && baseFixes(b)) {
+        const fix = { key: baseFixKey(b.q.base ?? 'base'), state: 'running', running_at: b.q.base_fix.tries?.at(-1)?.at };
+        tickets.push(fix);
+        row.set(fix.key, { t: fix, k: 'running' });
+      }
+      const queued = new Set(tickets.map((t) => t.key));
       const ran = tickets.filter((t) => {
         const x = row.get(t.key);
         return ranAtPass(t, b.passLine, { running: x != null && groupOf(x.k) === 'running', finishing: x?.k === 'finishing', done: x?.st?.done === true,
           loggedAt: x?.k === 'finishing' ? logWrittenAt(b.stateDir, t.key) : null });
       }).length;
-      const left = Object.keys(b.passLine?.workers ?? {}).filter((k) => !queued.has(k)).length;
+      const left = (by ?? []).filter((k) => !queued.has(k)).length;
       const holder = b.stateDir ? orchestratorHolder(b.stateDir) : null;
       const older = holder != null && holder !== process.ppid && holder !== process.pid;
-      return { name: b.name, pass: b.passLine?.running ?? null, older, shown: ran + left };
+      return { name: b.name, pass: by ? by.length : b.passLine?.running ?? null, older, shown: ran + left };
     }),
     // `finished`: the running tickets whose worker said it finished, which the screens show finishing
     // (holdContext `finished`) and count no worker for.
