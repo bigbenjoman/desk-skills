@@ -1500,7 +1500,7 @@ function artifactsItem(g) {
     const m = copied.length;
     return { kind: ARTIFACTS, repoLevel: true, parked: g.parked, queued: QUEUED_READ,
       need: `${m === 1 ? 'A ticket' : `${m} tickets`} (${andList(copied)}) parked on a claude.ai artifact that now has a copy (saved, published or snapshotted): say done and ${m === 1 ? 'it goes' : 'each goes'} back to a worker`,
-      actions: [['done', 'done sends each ticket whose artifacts all have a copy back to a worker'], ['not-now']] };
+      actions: [['done', 'done checks each ticket\'s artifacts again and sends each one whose artifacts all have a copy back to a worker; one still lacking a copy stays parked'], ['not-now']] };
   }
   const urls = [...new Set(unread.flatMap((p) => p.unread ?? p.urls))];
   const each = urls.map((u) => `${u} (${andList(unread.filter((p) => (p.unread ?? p.urls).includes(u)).map((p) => p.t.key))})`);
