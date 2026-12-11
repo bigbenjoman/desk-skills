@@ -251,13 +251,11 @@ import {
   copiesElsewhere,
   copyWhere,
   finishedOnRecord,
-  lightLooped,
   listBatches,
   mergeAfterKinds,
   otherRunningBatches,
   queuedCopies,
   repoBatchKeys,
-  sweepSkip,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -310,7 +308,6 @@ import {
 } from './desk-design.mjs';
 import {
   PERMISSION_KEYS,
-  REPO_DRIVER_LOCK,
   SAFE_ID,
   createLabelled,
   deskHome,
@@ -318,7 +315,6 @@ import {
   fullMatch,
   isNone,
   machineValue,
-  mergeDriverHolder,
   mergeGrant,
   parseLevers,
   personInputLabels,
@@ -395,6 +391,11 @@ import {
   override,
   readDecisions,
 } from './digest.mjs';
+import {
+  batchSkip,
+  lightLoopRuns,
+  sweptRecords,
+} from './driver-sweep.mjs';
 import {
   dragCells,
   evidenceRecord,
@@ -2781,38 +2782,6 @@ function ticketlessNeed(r, p) {
     return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips ${r.batch == null ? 'the standing batch' : `batch ${r.batch}`}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
   }
   return null;
-}
-// Why the driver's sweep runs no loop for batch `name` of repo `slug` (null: the standing batch), or null
-// where it runs one, as merge-driver-repo.sh judges every batch it lists. A grant that cannot be read is none.
-function batchSkip(slug, name, q, state) {
-  let grant = { by: null, why: 'its grant could not be read' };
-  try { grant = mergeGrant(q, (id) => repoPermissionOrUnset(slug, id)); } catch { /* none */ }
-  return sweepSkip({ name, state }, q, grant);
-}
-// Whether a batch of repo `slug` that the driver's sweep runs records PR `pr` among its ticketless_prs. A
-// queue that cannot be read records nothing here, so the PR stays the person's rather than hidden.
-function sweptRecords(slug, pr) {
-  let batches = [];
-  try { batches = listBatches(slug); } catch { return false; }
-  return batches.some((b) => {
-    let q;
-    try { q = readQueue(b.queue); } catch { return false; }
-    return (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr))
-      && batchSkip(slug, b.name, q, b.state) == null;
-  });
-}
-// Whether the driver's light loop merges the PRs into `base` (batches.mjs lightLooped). Only a driver that
-// runs now, or one the supervisor starts for that base (its last sweep kept it in light-bases), reaches it,
-// and neither while a session's own driver holds the standing batch's lock, which a light loop needs.
-function lightLoopRuns(slug, base, home) {
-  let batches = [];
-  try { batches = listBatches(slug); } catch { return false; }
-  if (!lightLooped(base, batches, home)) return false;
-  const { state } = batches[0];
-  const driver = mergeDriverHolder(state, REPO_DRIVER_LOCK), standing = mergeDriverHolder(state);
-  if (standing != null && standing !== driver) return false;
-  if (driver != null) return true;
-  try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').split('\n').includes(base); } catch { return false; }
 }
 // Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
 // batch first), else on one it skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
