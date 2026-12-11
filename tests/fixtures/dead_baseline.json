@@ -4,7 +4,6 @@
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "declaredRows" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "memCeilingGiB" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "LEVERS_AUTO" },
-  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "EFFORTS" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_ROLES" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_EFFORTS" },
   { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_DEFAULTS" },
