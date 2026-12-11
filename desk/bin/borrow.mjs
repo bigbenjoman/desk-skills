@@ -204,6 +204,7 @@ export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk
 // batch, then its named batches (this repo's own included), in slug order. Each is
 // { slug, batch, path, q } or { slug, batch, path, error } for one that cannot be read or is not a
 // queue, `batch` null for a standing batch.
+/** @param {{ self?: string, home?: string }} [opts] */
 export function otherQueues({ self, home = E.deskHome() } = {}) {
   const dir = join(home, 'repos');
   const out = [];

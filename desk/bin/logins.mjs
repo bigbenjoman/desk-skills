@@ -1244,6 +1244,11 @@ export const goModelCommand = (n) => `desk-env subscription model ${n ?? '<n>'} 
 // Why subscription `s` (numbered) may not take `role`, as a default or a pin, or null: its kind cannot
 // do that work yet, it is off, or it is not signed in (`check`, checkLogin's form). An OpenCode Go row
 // codes only once it has an OpenCode Go model, and only with a key file readKey reads.
+/**
+ * @param {any} s
+ * @param {string} role
+ * @param {{ check?: (s: any) => { state: string, email?: string | null, plan?: string | null, why?: string | null } }} [opts]
+ */
 export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   if (!can.includes(s.tool)) return `${subLabel(s)} is ${s.tool === GO ? 'an' : 'a'} ${KIND_LABEL[s.tool]} subscription, and desk cannot ${role === 'coding' ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet`;
