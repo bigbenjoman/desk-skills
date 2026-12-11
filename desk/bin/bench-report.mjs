@@ -139,8 +139,10 @@ export function loadRun(out, added = new Map()) {
     runs: t.runs.map((r) => {
       if (!arms.includes(r.arm)) arms.push(r.arm);
       const result = r.dir && existsSync(join(r.dir, 'result.json')) ? readJson(join(r.dir, 'result.json'), 'a run result') : null;
-      const status = result?.status ?? r.status;
-      return { arm: r.arm, status, why: r.why ?? result?.why ?? null, result, checks: runChecks(added.get(t.task), status, result, r.dir) };
+      // A void result (bench.mjs voidStored) ran without what its arm names, so it counts as not run.
+      const isVoid = result?.status === 'void';
+      const status = isVoid ? 'not run' : result?.status ?? r.status;
+      return { arm: r.arm, status, why: isVoid ? result.why : r.why ?? result?.why ?? null, result, checks: runChecks(added.get(t.task), status, result, r.dir) };
     }),
   }));
   return { seed: run.seed ?? null, arms: arms.sort(), tasks, leftOut: run.left_out ?? [], armStops: run.arm_stops ?? [] };
