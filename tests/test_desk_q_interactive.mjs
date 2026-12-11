@@ -1765,17 +1765,19 @@ t('DS-218 AC5 behind an unread PR, where nothing releases holds: Starts does not
   'Starts    once the next pass reads its PRs merged and you let it start');
 t('DS-218 AC6 a ticket others wait on lists them with their states', `${at218('DS-150', 'Holding up')} | ${at218('DS-175', 'Holding up')}`,
   'Holding up  ◆ DS-168 (needs you), · DS-175 (waiting) wait on this ticket | Holding up  · DS-180 (waiting) waits on this ticket');
-// DS-1582: 14 held tickets, some with a two-word state, overflow one line at either width.
+// 14 held tickets, some with a two-word state, overflow one line at either width.
 dated('s1582', 5582, { hours: twelveHours, tickets: { 'DS-150': prAt(175, { isDraft: true }),
   ...Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`DS-${200 + i}`, i % 3 ? heldBy('DS-150') : { ...heldBy('DS-150'), open_questions: 1, outside_blockers: outside(1) }])) } });
-for (const width of [80, 175]) {
-  const page = lines(Q.ticketScreen(Q.loadRepos(FIXED).find((r) => r.name === 's1582'), 'DS-150', { now: FIXED, width }));
+for (const [width, how, text] of [80, 175].flatMap((w) => [
+  [w, 'on screen', Q.ticketScreen(Q.loadRepos(FIXED).find((r) => r.name === 's1582'), 'DS-150', { now: FIXED, width: w })],
+  [w, 'with --plain', Q.run(['--plain', 's1582', 'show', 'DS-150'], { now: FIXED, columns: w })]])) {
+  const page = lines(text);
   const at = page.findIndex((l) => l.startsWith('Holding up  '));
   const list = at < 0 ? [] : page.slice(at, page.indexOf('', at));
-  t(`DS-1582 AC1 at ${width} columns a long Holding up list wraps, no line wider than the terminal`, `${list.length > 1} ${list.filter((l) => l.length > width).join(' | ')}`, 'true ');
-  t(`DS-1582 AC2 at ${width} columns it wraps between entries: every ticket is on one line with its state`,
+  t(`DS-1582 AC1 ${how} at ${width} columns a long Holding up list wraps, no line wider than the terminal`, `${list.length > 1} ${list.filter((l) => l.length > width).join(' | ')}`, 'true ');
+  t(`DS-1582 AC2 ${how} at ${width} columns it wraps between entries: every ticket is on one line with its state`,
     `${list.every((l) => /^(\S DS-\d+ \((needs you|waiting)\)(, |,$| wait on this ticket$))+$/.test(l.slice(12)))} ${new Set(list.flatMap((l) => l.match(/DS-2\d\d/g) ?? [])).size} ${list.some((l) => l.includes('(needs you)'))}`, 'true 14 true');
-  t(`DS-1582 AC3 at ${width} columns each further line starts under the first's entries`, list.slice(1).filter((l) => !/^ {12}\S/.test(l)).join(' | '), '');
+  t(`DS-1582 AC3 ${how} at ${width} columns each further line starts under the first's entries`, list.slice(1).filter((l) => !/^ {12}\S/.test(l)).join(' | '), '');
 }
 const why168 = (s) => { const f = s.frame(), i = f.indexOf('Why lane A'); return f.slice(i + 1, f.indexOf('', i)); };
 const files168 = (s) => { const f = s.frame(), i = f.indexOf('Files in scope · 9'); return f.slice(i + 1, f.indexOf('', i)); };

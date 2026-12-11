@@ -2268,7 +2268,8 @@ export async function main(argv = process.argv.slice(2), { early = null, saved =
       const notes = !['--json', '--help'].some((f) => argv.includes(f));
       const newer = notes ? newerRelease(startedRelease()) : null;
       const wait = notes ? macosWaitLines() : [];
-      const out = settles(argv) ? await settledRun(argv) : run(argv);
+      const opts = { columns: process.stdout.columns ?? null };
+      const out = settles(argv) ? await settledRun(argv, opts) : run(argv, opts);
       console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), ...wait.map((l) => l.line), out].join('\n'));
     }
   } catch (e) {

@@ -6032,8 +6032,8 @@ function mergeOf(r, t, events) {
 
 // `jiraUrl` adds the Jira line the interactive screen opens with o. `open` is the interactive screen's
 // set of what a, y and f unfold ('a' blockers, 'y' why lane, 'f' files); null, as in plain output,
-// shows all of it. `can` says which of them has more to show.
-function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), checkin = false, open = null } = {}) {
+// shows all of it. `can` says which of them has more to show. `columns` is the terminal plain output goes to.
+function ticketParts(r, key, { width = null, columns = null, jiraUrl = null, now = Date.now(), checkin = false, open = null } = {}) {
   const t = r.q.tickets[key];
   const k = shownState(r.q, t, r.ctx);
   const row = r.rows.find((x) => x.t.key === key) ?? r.prs.find((x) => x.t.key === key);
@@ -6100,14 +6100,14 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
   const holds = r.rows.filter((x) => x.t.key !== key && blockersOf(x.t).includes(key));
   // A ticket holding many wraps between them onto lines under the first, each within the page's width.
   if (holds.length) {
-    const lead = 'Holding up  ';
+    const lead = 'Holding up  ', hw = columns ? Math.max(20, Math.min(ww, columns - 2)) : ww;
     const each = holds.map((x, i) => [[`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM],
       i < holds.length - 1 ? [',', null] : [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]);
     let line = [['Holding up', DIM], ['  ', null]], len = lead.length, bare = true;
     for (const g of each) {
       const glen = g.reduce((a, [s]) => a + s.length, 0);
-      if (!bare && len + 1 + glen > ww) { out.push(segLine(line)); line = [[pad('', lead.length), null]]; len = lead.length; bare = true; }
-      const segs = cutSegs([...(bare ? [] : [[' ', null]]), ...g], ww - len);
+      if (!bare && len + 1 + glen > hw) { out.push(segLine(line)); line = [[pad('', lead.length), null]]; len = lead.length; bare = true; }
+      const segs = cutSegs([...(bare ? [] : [[' ', null]]), ...g], hw - len);
       line.push(...segs); len += segs.reduce((a, [s]) => a + s.length, 0); bare = false;
     }
     out.push(segLine(line), '');
@@ -6659,7 +6659,7 @@ export async function settledRun(argv, opts) {
 // supplier is due, so a person who never opens the screen still gets one. Never waits, never fails.
 export const costCheck = (costWith, now) => { try { costWith({ now }); } catch { /* the next run tries again */ } };
 
-function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () => refreshLevers(), say = (s) => console.log(s), costWith = startRefresh, needsYou = needsYouSync } = {}) {
+function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () => refreshLevers(), say = (s) => console.log(s), costWith = startRefresh, needsYou = needsYouSync, columns = null } = {}) {
   if (argv.includes('--help')) return 'usage: desk-q [--plain] [--all] | desk-q [--plain] <repo> [show <KEY>] | desk-q ships|days [<repo>] | desk-q costs [<repo>]\n'
     + '       desk-q <repo> up|down|top|bottom <KEY> | desk-q <repo> move <KEY> <n> | desk-q <repo> workers <n>\n'
     + '       desk-q resolve <repo> <id> <option> ["<text>"]\n'
@@ -6696,7 +6696,7 @@ function runView(argv, { now = Date.now(), opener = systemOpener, rebuild = () =
     });
   }
   const r = v.kind === 'repo' ? repoPlace(repos, v.slug) : repos.find((x) => x.id === v.slug);
-  return v.kind === 'repo' ? repoScreen(r, { now, usage: usageOf(repos, now, [r]) }) : ticketScreen(r, v.key, { now });
+  return v.kind === 'repo' ? repoScreen(r, { now, usage: usageOf(repos, now, [r]) }) : ticketScreen(r, v.key, { now, columns });
 }
 
 // ---- --json: the same views as data ------------------------------------------------------------
