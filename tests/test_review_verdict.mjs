@@ -694,6 +694,7 @@ t('DS-1217 whole falls back to the merge base', rangeRule.includes('`since` is t
   t('issue-1694 AC2 an answer naming no criterion is no entry', answerEntry({ text: 'the short copy', who: 'ben', today: '2026-11-28' }), null)
   for (const [what, e, who] of [
     ['a time in parentheses in the who part is kept in it', '2026-11-26 ben (on the call, 14:32 UTC): AC3 measured at 212 lines', 'ben (on the call, 14:32 UTC)'],
+    ['a colon before the time in the parentheses is kept in it', '2026-11-26 ben (Slack: 14:32 UTC): AC3 measured at 212 lines', 'ben (Slack: 14:32 UTC)'],
     ['a plain entry prints its name and decision', '2026-11-26 ben: AC3 measured at 212 lines', 'ben'],
     ['a colon in the decision is kept in it', '2026-11-26 ben: AC3 measured: 212 lines at (14:32), ratio 3:1', 'ben'],
   ]) t(`DS-1584 ${what}`, settledSection(base({ settled: [{ gap: 'AC3', entry: e }] })).split('\n').at(-1), `- AC3: decided by ${who} on 2026-11-26: "${e}"`)
