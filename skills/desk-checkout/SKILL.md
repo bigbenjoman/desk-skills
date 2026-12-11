@@ -83,7 +83,8 @@ python3 $S/jira_activity.py --day $D $W; python3 $S/github_activity.py --day $D 
 peer sessions as `references/peer-sessions.md` says (§3 `ask-peer-sessions`).
 
 `claude_activity.py` cuts each session off where it loads this skill, so neither the drafting
-session nor one that drafted an earlier check-out that day reports itself.
+session nor one that drafted an earlier check-out that day reports itself; each cut is named
+(`references/sources.md`, a cut session).
 
 | Source | How | Permission (per repo) | What it's good for |
 |---|---|---|---|
