@@ -154,7 +154,7 @@ check "DS-1441 AC1 a preflight whose checks ran on haiku and whose start check p
 export DESK_QUEUE="$T/queue-rr.json" DESK_AUTOPILOT_STATE="$T/state-rr"
 mkdir -p "$T/state-rr/logs"
 q init rr; q set-batch concurrency=3
-for k in RR-1 RR-2 RR-3; do q add "$k"; q set "$k" state=running "branch=fix/$k" "session_id=live-$k"; done
+for k in RR-1 RR-2 RR-3; do q add "$k"; q set "$k" state=running "branch=fix/$k" "session_id=live-$k" "running_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; done
 q add RR-4; q set RR-4 state=triaged branch=fix/RR-4
 q add RR-9; q set RR-9 state=triaged branch=fix/RR-9 admitted_by=base-red
 out=$(node "$B/pass.mjs" 2>&1)

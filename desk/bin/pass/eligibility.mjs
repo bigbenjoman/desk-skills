@@ -41,9 +41,10 @@ const goesFirst = (r) => toResume(r) || toHandoff(r);
 // user placed included; expedited tickets keep their queue order, the order they were admitted in.
 // A red base's repair goes ahead of every one, the tiers below included: the merge driver merges nothing
 // until it lands.
-// A ticket that unblocks desk's own release, merging or health goes ahead of all of those, then a fix
-// try on its own PR (`firsts`, pass/budget.mjs firstsOf), each of those two kinds highest priority first.
-// An expedited ticket's extra slot stays its own (pass.mjs ticketsFor). Within one of those two kinds at
+// The sync try of the PR next to merge goes ahead of all of those, then a ticket that unblocks desk's own
+// release, merging or health, then a fix try on its own PR (`firsts`, pass/budget.mjs firstsOf), each of
+// those kinds highest priority first.
+// An expedited ticket's extra slot stays its own (pass.mjs ticketsFor). Within one of those kinds at
 // one priority the order above still holds, so a killed fix try waiting to resume goes ahead of a fix try
 // not yet started: its session is checked against its PR, and ended where the PR closed, before the
 // slots go to new starts.
