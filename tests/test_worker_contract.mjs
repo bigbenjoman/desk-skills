@@ -157,7 +157,10 @@ t('DS-587 AC2 it logs one engineering decision naming the suites and the lock ho
 t('DS-587 AC3 it commits its work before carrying on', /commit all your work, record each suite/.test(lockRule), true);
 t('DS-587 AC4 a run that started is not skipped: its failures are fixed', lockRule.includes('A started run is yours: fix what fails.'), true);
 t('DS-705 AC1 a backgrounded run is waited on in one desk-wait call inside the Bash timeout, never a ps, tail or TaskStop loop',
-  lockRule.includes('Give each run the Bash `timeout` 600000.') && lockRule.includes('never a `ps`, `tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`, same `timeout`.') && !lockRule.includes('`TaskStop` it'), true);
+  lockRule.includes('never a `ps`, `tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`, `timeout` 600000.') && !lockRule.includes('`TaskStop` it'), true);
+t('DS-1540 AC1 each run starts in the background with a timeout past a slot wait and the run deadline',
+  lockRule.includes('Start each run with `run_in_background` and `timeout` 7200000.'), true);
+t('DS-1540 AC2 the desk-wait call keeps 600000, and no run is told to start with it', lockRule.includes('--max 540`, `timeout` 600000.') && !lockRule.includes('Give each run the Bash `timeout` 600000') && !lockRule.includes('same `timeout`'), true);
 t('DS-705 AC1 it names the three answers and calls again on the two that are not done',
   lockRule.includes('Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its last 30 lines.'), true);
 t('DS-705 a run the tool timeout moved to the background is waited on with desk-wait, not stopped and rerun',

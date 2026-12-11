@@ -54,6 +54,34 @@ t('AC1 a quote that spans the sentence, wrapped differently, passes', addedPromi
 const reworded = { ...BASE, 'docs/guide/a.md': 'Intro.\n\nThe supervisor now runs a pass every 3 minutes.\n' };
 t('AC1 rewording a registered promise keeps passing while the quote stays in it', addedPromises(BASE, reworded, quotes), []);
 t('AC1 a promise moved to another page is not new', addedPromises({ ...BASE, 'docs/guide/a.md': 'X.\n\nEvery tick checks it.\n' }, { 'docs/guide/b.md': 'Every tick checks it.\n' }, []), []);
+const said = (s) => ({ 'docs/guide/a.md': `${s}\n` });
+const LIST = 'Many jobs are now features, such as filing findings, filling free slots and auditing desk-q every pass.';
+const listQuotes = ['filing findings', 'filling free slots', 'auditing desk-q every'];
+for (const [joined, want] of [
+  ['and deleting stale worktrees every night', 'and deleting stale worktrees every night.'],
+  [', deleting stale worktrees every pass', 'deleting stale worktrees every pass.'],
+  ['; the supervisor restarts the host', 'the supervisor restarts the host.'],
+  ['while the driver reruns failed checks', 'while the driver reruns failed checks.'],
+  ['(the next pass retries it)', '(the next pass retries it).'],
+  ['and deleting stale worktrees, every night', 'and deleting stale worktrees, every night.'],
+]) t(`DS-1570 AC1 a promise added to a registered sentence is named: ${joined}`, addedPromises(said(LIST), said(LIST.replace(/\.$/, `${/^[,;]/.test(joined) ? '' : ' '}${joined}.`)), listQuotes).map((a) => a.sentence), [want]);
+t('DS-1570 AC1 a verb added after a registered one keeps its subject',
+  addedPromises(said(NEW), said('Each pass archives a finished batch and uploads the screenshots.'), ['archives a finished batch']).map((a) => a.sentence), ['and uploads the screenshots.']);
+for (const [at, to, want] of [
+  ['and auditing', ', deleting stale worktrees and auditing', 'deleting stale worktrees'],
+  ['such as ', 'such as deleting stale worktrees, ', 'such as deleting stale worktrees'],
+]) t(`DS-1570 AC1 an item added inside a registered list is named, by the list's one schedule: ${to}`, addedPromises(said(LIST), said(LIST.replace(at, to)), listQuotes).map((a) => a.sentence), [want]);
+for (const clause of ['before the merge driver reruns failed checks.', 'when the driver restarts it.', 'that deletes stale worktrees every night.', 'that uploads the screenshots.', 'once the driver merges it.'])
+  t(`DS-1570 AC1 a promise added in a subordinate clause is named: ${clause}`, addedPromises(said('The supervisor runs a pass.'), said(`The supervisor runs a pass ${clause}`), ['runs a pass']).map((a) => a.sentence), [clause]);
+t('DS-1570 AC1 an -ing clause beside a registered promise that is no list item adds none',
+  ['The supervisor runs a pass every 3 minutes, using the saved settings.', 'The supervisor runs a pass every 3 minutes, and monitoring is enabled.'].flatMap((s) => addedPromises({}, said(s), quotes)), []);
+t('DS-1570 AC1 a subordinate clause that promises nothing adds none, nor does a "once a day"',
+  ['The supervisor runs a pass when the computer is on.', 'The supervisor runs a pass once a day.', 'The supervisor runs a pass at most once every 3 minutes.'].flatMap((s) => addedPromises({}, said(s), ['runs a pass'])), []);
+t('DS-1570 AC1 with a row\'s quote in the added clause it passes', addedPromises(said(LIST), said(LIST.replace('pass.', 'pass and deleting stale worktrees every night.')), [...listQuotes, 'deleting stale worktrees']), []);
+t('DS-1570 AC1 a schedule set apart from its registered promise is part of it',
+  ['Every 3 minutes, the supervisor runs a pass.', 'The supervisor runs a pass, every 3 minutes and at login.'].flatMap((s) => addedPromises({}, said(s), ['runs a pass'])), []);
+t('DS-1570 AC1 an unregistered clause the base already says is not new when its sentence is reworded',
+  addedPromises(said('The supervisor runs a pass every 3 minutes, and the driver reruns red runs.'), said('The supervisor still runs a pass every 3 minutes, and the driver reruns red runs.'), quotes), []);
 t('a page that is not a promise adds none', addedPromises(BASE, { ...BASE, 'docs/guide/c.md': 'The pass reads the queue.\n' }, quotes), []);
 t('NO_ROW holds only quotes with a why', NO_ROW.filter((n) => !n.quote || !n.why), []);
 
@@ -98,6 +126,12 @@ t('AC2 the guard exits 1 on a promise removed with its row still there, naming t
   [g2.status, g2.stdout.split('\n')[0], /^Remove the row of each promise/m.test(g2.stdout)],
   [1, lostReport(flow), true]);
 git('checkout', '-q', '--', page);
+const shipping = 'docs/guide/shipping-changes.md';
+writeFileSync(join(T, shipping), readFileSync(join(T, shipping), 'utf8').replace(/auditing desk-q every\s+pass\./, 'auditing desk-q every\npass and deleting stale worktrees every night.'));
+const g3 = guard(['--base', 'HEAD']);
+t('DS-1570 AC2 a promise added to the shipping page\'s registered list exits 1, naming the clause',
+  [g3.status, g3.stdout.split('\n')[0]], [1, addedReport({ file: shipping, sentence: 'and deleting stale worktrees every night.' })]);
+git('checkout', '-q', '--', shipping);
 t('a usage error exits 2', [guard([]).status, guard(['--base']).status, guard(['HEAD']).status], [2, 2, 2]);
 
 // ---- CI: the step runs on every pull request, before the suites are chosen ----------------------------

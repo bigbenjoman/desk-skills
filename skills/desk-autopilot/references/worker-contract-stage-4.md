@@ -35,10 +35,10 @@ including on a crash: **do not add a timeout and do not work around a wait; wait
 feature.** If `with-lock.sh` is refused, check headroom, drop to the lower cap, and **say in your
 output that you ran unlocked**.
 
-**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Give each
-run the Bash `timeout` 600000. One it backgrounds, wait on in one call, never a `ps`,
-`tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`, same
-`timeout`. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
+**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Start each
+run with `run_in_background` and `timeout` 7200000. Wait in one call, never a `ps`,
+`tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`,
+`timeout` 600000. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
 last 30 lines. At 20 minutes waiting it stops the run and prints the line to record: commit all your
 work, record each suite in your verification and the PR's Testing as `not run locally: test lock
 busy (<holder>); CI's required tests cover it`, print one `engineering` `AUTOPILOT_DECISION` naming
