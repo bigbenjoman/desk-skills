@@ -365,7 +365,7 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
       const last = out.trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
       // A read desk's gh wrapper held for an empty budget (exit BUDGET_EXIT) is the API limit used up, as
       // GitHub's own refusal is: never a sign-in.
-      finish({ ok: false, why: `${last ? `${cutText(last, 160)};` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
+      finish({ ok: false, why: `${last ? `${cutText(last, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
     });
   });
 }
