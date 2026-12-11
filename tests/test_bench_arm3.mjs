@@ -245,8 +245,8 @@ t('AC5 tokens per accepted task', row('Median output tokens per accepted task'),
 t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2 / Codex login codex-home: 2 / — / —');
 t('AC5 the Claude allowance on its own line', /^— \/ — \/ Claude login \S+: 0\.1 \/ Claude login \S+: 0\.1$/.test(row('Claude quota points per accepted task (median), per account') ?? ''), true);
 
-// DS-1558: a Codex side sees none of the person's skills, its login stays reachable, and a stored
-// result from before that is not comparable.
+// A Codex side sees none of the person's skills, its login stays reachable, and a stored result that
+// records no isolation is not comparable.
 t('DS-1558 AC3 a Codex side sees no skill of the person\'s', cx.map((c) => c.skills.length).join(), '0,0,0,0');
 t('DS-1558 AC1 nor their user-level instructions', cx.map((c) => c.instructions.length).join(), '0,0,0,0');
 t('DS-1558 AC3 its login file and config are reachable', cx.every((c) => [AUTH, '{"refreshed":true}'].includes(c.auth) && c.config === CONFIG), true);
