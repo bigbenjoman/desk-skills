@@ -401,6 +401,16 @@ kept as `system.md` as a Claude arm's is. A stored result for any arm with `syst
 has no `system.md` ran without it: the bench marks it void and runs it again, and the report counts a
 void run as not run.
 
+Every Codex bench run, arm 2's seat included, and the blind judge run in a throwaway home under the
+desk usage dir, so they load none of your skills or user-level instructions, as a Claude side loads
+none. The quota guard's one-line usage probe, which scores nothing, runs in your own home. The
+throwaway home links to everything in your own but `~/.agents`, `~/.claude` and `~/.codex`, and to
+everything in the Codex login's folder but its `AGENTS.md`, `AGENTS.override.md`, `skills`, `plugins`, `memories` and
+`hooks.json`, so the login and its config still work. It is removed when the run ends, and
+`result.json` records it under `isolation`. A stored Codex result with no `isolation` is not
+comparable: the report lists it as not run, it gets no blind sheet, any blind score it has counts
+nowhere, and the next bench runs it again. Score that new run on sheets exported to a new `--dest`.
+
 `--fable` adds a fifth side, `fable`, on Claude Fable. Before you use it, confirm usage credits are
 switched off in the settings of every Claude account desk signs in with. A headless request that
 would bill them goes through without asking, so the side also checks for itself: it probes each
