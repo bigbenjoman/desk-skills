@@ -421,7 +421,7 @@ git init -q -b main "$T/repo"; cp -R "$T/base/." "$T/repo/"
 git -C "$T/repo" add -A; git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit -qm base
 cp "$T/field/desk/bin/pass.mjs" "$T/repo/desk/bin/pass.mjs"
 git -C "$T/repo" -c user.name=t -c user.email=t@example.com commit -qam head
-mkdir -p "$T/repo/tests"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/repo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/repo/desk/bin/"
+mkdir -p "$T/repo/tests/lib"; cp "$S/lib/automount_path.sh" "$T/repo/tests/lib/"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/repo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/repo/desk/bin/"
 out=$(bash "$T/repo/tests/compare_pass.sh" HEAD~1 HEAD 2>/dev/null); rc=$?
 check "DS-763 base and head given as commits compare those commits" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 state: base \"running\", head \"parked\""'
 cmp --suite test_nope.sh "$T/base" "$T/same"
@@ -433,7 +433,7 @@ CD="$T/cache/desk-skills/compare-pass"; rm -rf "$CD"
 git init -q -b main "$T/crepo"; cp -R "$T/base/." "$T/crepo/"; cp "$T/crepo/tests/test_pass.sh" "$T/crepo/tests/test_pass_b.sh"
 commit(){ git -C "$T/crepo" add -A; git -C "$T/crepo" -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
 commit base; cp "$T/line/desk/bin/pass.mjs" "$T/crepo/desk/bin/pass.mjs"; commit head
-cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/crepo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/crepo/desk/bin/"
+mkdir "$T/crepo/tests/lib"; cp "$S/lib/automount_path.sh" "$T/crepo/tests/lib/"; cp "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/crepo/tests/"; cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$T/crepo/desk/bin/"
 ccmp(){ out=$(bash "$T/crepo/tests/compare_pass.sh" "$@" 2>"$T/err"); rc=$?; }
 replayed(){ grep -q " on the base$" "$T/err"; }
 entries(){ find "$CD" -name '*.tar' 2>/dev/null | wc -l | tr -d ' '; }
@@ -456,11 +456,11 @@ for tool in node git; do
   check "DS-963 AC2 another $tool version replays the base" 'replayed && [ "$out" = "$first" ]'
   rm "$T/fake/$tool"
 done
-for f in compare_pass.sh compare_pass.mjs suite_env.sh; do
-  cp "$T/crepo/tests/$f" "$T/$f.orig"; echo '' >> "$T/crepo/tests/$f"
+for f in compare_pass.sh compare_pass.mjs suite_env.sh lib/automount_path.sh; do
+  cp "$T/crepo/tests/$f" "$T/${f##*/}.orig"; echo '' >> "$T/crepo/tests/$f"
   ccmp HEAD~1 HEAD
   check "DS-963 AC3 a changed $f replays the base" 'replayed && [ "$out" = "$first" ]'
-  cp "$T/$f.orig" "$T/crepo/tests/$f"
+  cp "$T/${f##*/}.orig" "$T/crepo/tests/$f"
 done
 # The usage probe the recorder holds stamps by, which the fixture checkout lacked until now.
 printf 'export const PROBE_EVERY_MS = 300000, PROBE_GAP_MS = 60000;\nexport const usageDir = () => process.env.DESK_USAGE_DIR || "%s";\n' "$T/nousage" > "$T/crepo/desk/bin/usage-probe.mjs"
@@ -538,6 +538,44 @@ check "DS-945 a park the suite wrote between the same two runs on both trees is 
 echo "process.kill(process.pid, 'SIGTERM'); setTimeout(() => {}, 5000);" > "$T/stopped.mjs"
 PASS_CMP_NODE="$(command -v node)" PASS_CMP_OUT="$T/stopped" node "$S/compare_pass.mjs" record "$T/stopped.mjs"; rc=$?
 check "DS-763 a pass stopped by a signal ends the recorder with its status" '[ $rc = 143 ] && [ "$(jq -r .signal "$T/stopped/1.json")" = SIGTERM ]'
+
+# DS-1566: no replayed suite starts a real Windows program on WSL. TEST_REAL_WSL_CONF stands in for
+# /etc/wsl.conf: its automount root holds a powershell.exe in a PATH directory and a Docker Desktop.exe,
+# each of which records being run. One pass spawns a bare powershell.exe, as desk-env.mjs windowsFreeGiB does;
+# another asks windowsPath for Docker Desktop.exe under the real root, as health.mjs does.
+REAL="$T/realwin"; PSD="$REAL/c/Windows/System32/WindowsPowerShell/v1.0"; DD="$REAL/c/Program Files/Docker/Docker/Docker Desktop.exe"
+mkdir -p "$PSD" "$(dirname "$DD")"
+for x in "$PSD/powershell.exe" "$DD"; do printf '#!/bin/sh\necho ran >> "%s/win.ran"\n' "$T" > "$x"; chmod +x "$x"; done
+printf '[automount]\nroot = %s\n' "$REAL" > "$T/real-wsl.conf"
+mktree winpath running running; mktree winguard running running
+{ echo 'import { spawnSync } from "node:child_process"; spawnSync("powershell.exe");'; cat "$T/base/desk/bin/pass.mjs"; } > "$T/winpath/desk/bin/pass.mjs"
+cat > "$T/winguard/desk/bin/pass.mjs" <<EOF
+import { spawnSync } from 'node:child_process';
+import { windowsPath } from '$SRC/desk/bin/wsl-tools.mjs';
+const exe = windowsPath('Docker Desktop.exe', { env: { DESK_WSL_CONF: '$T/real-wsl.conf' } });
+if (exe) spawnSync(exe);
+console.log('DESK_WSL=' + process.env.DESK_WSL);
+EOF
+wcmp(){ rm -f "$T/win.ran"; out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" PATH="$PSD:$PATH" bash "$S/compare_pass.sh" "$@" 2>"$T/err"); rc=$?; }
+# One pass run a suite, and no failing check, which alone would keep a base out of the cache.
+for x in winpath winguard; do printf '%s\n' '#!/usr/bin/env bash' 'export DESK_QUEUE="$0.queue.json"; echo "{\"tickets\":{}}" > "$DESK_QUEUE"' \
+  'node desk/bin/pass.mjs >/dev/null; echo "ok   ran"' > "$T/$x/tests/test_pass.sh"; done
+wcmp "$T/winpath" "$T/winpath"
+check "DS-1566 AC1 a replayed suite whose pass spawns a bare powershell.exe does not start the real one" '[ ! -e "$T/win.ran" ] && [ $rc = 0 ]'
+PASS_CMP_KEEP=1 TMPDIR="$T" wcmp "$T/winguard" "$T/winguard"
+check "DS-1566 AC1 a replayed suite that reaches a program under the real automount root does not start it" '[ ! -e "$T/win.ran" ]'
+check "DS-1566 AC1 and fails the comparison, naming the suite, the tree and the program" \
+  '[ $rc = 2 ] && [ "$(echo "$out" | grep -cE "^FAIL test_pass.sh on the (base|head) reached a real Windows program under the automount root $REAL/: $DD ")" = 2 ]'
+check "DS-1566 AC1 every replayed suite runs as off WSL" 'grep -qF "DESK_WSL=0" "$T"/compare-pass.*/rec/head/test_pass.sh/1.json'
+PASS_CMP_RETRY=0 wcmp "$T/base" "$T/winguard"
+check "DS-1566 AC1 a suite that reaches one on the head alone fails the comparison too" '[ $rc = 2 ] && echo "$out" | grep -qF "FAIL test_pass.sh on the head reached" && ! echo "$out" | grep -qF "FAIL test_pass.sh on the base reached"'
+# A base commit whose suite reached one is never cached, so a later comparison still fails.
+git init -q -b main "$T/wrepo"; cp -R "$T/winguard/." "$T/wrepo/"; cp -R "$T/crepo/tests/lib" "$S/compare_pass.sh" "$S/compare_pass.mjs" "$S/suite_env.sh" "$T/wrepo/tests/"
+cp "$SRC/desk/bin/dir-lock.mjs" "$SRC/desk/bin/queue-fields.mjs" "$SRC/desk/bin/wsl-tools.mjs" "$SRC/desk/bin/usage-files.mjs" "$T/wrepo/desk/bin/"
+git -C "$T/wrepo" add -A; git -C "$T/wrepo" -c user.name=t -c user.email=t@example.com commit -qm base
+rm -rf "$CD"
+out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" bash "$T/wrepo/tests/compare_pass.sh" HEAD HEAD 2>"$T/err"); rc=$?
+check "DS-1566 AC1 a base suite that reached one is not cached, and says why" '[ $rc = 2 ] && replayed && [ "$(entries)" = 0 ] && grep -qF "is not cached: test_pass.sh reached a real Windows program" "$T/err"'
 
 # Two suites on each tree, each noting in one file when it starts and when it ends, waiting up to 3 s
 # for all four to start, then running one pass: side by side every one starts before the first ends;
