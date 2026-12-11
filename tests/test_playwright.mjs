@@ -160,14 +160,16 @@ mkdirSync(held.x11);
 t('DS-1541 a /tmp/.X11-unix folder without the socket gets a link to it', `${held.run().status} ${linkOf(join(held.x11, 'X0')) === join(held.at, 'win/wslg/.X11-unix/X0')}`, '0 true');
 const blocked = await wsl('f', { conf: 'win', wslg: 'win/wslg' });
 writeFileSync(blocked.x11, '');
-const notLinked = blocked.run();
+const notLinked = blocked.run({ DISPLAY: '' });
 t('DS-1541 a link that cannot be made exits 6 with the command that makes it', `${notLinked.status} ${notLinked.stderr.trim().split('\n').length} ${notLinked.stderr.includes(`Fix: sudo ln -sfn ${join(blocked.at, 'win/wslg/.X11-unix')} ${blocked.x11}`)}`, '6 1 true');
 
 // No display at all: one line, no stack trace, no browser.
 const off = await wsl('g', { conf: 'win' });
-const offRun = off.run();
+const offRun = off.run({ DISPLAY: '' });
 t('DS-1541 AC2 no WSLg: exits 6 with one line naming WSLg and the fix', `${offRun.status} ${offRun.stderr.trim().split('\n').length} ${offRun.stderr.includes(`WSLg is not running (no X0 socket in ${join(off.at, 'win/wslg/.X11-unix')})`)} ${offRun.stderr.includes('Fix: run wsl --shutdown')}`, '6 1 true true');
 t('DS-1541 AC2 and opens no browser', off.display(), null);
+t('DS-1541 AC2 a DISPLAY set with no WSLg and nothing answering: the same one line', off.run({ FAKE_ERROR: 'launch: Missing X server or $DISPLAY\n  at stack' }).stderr, offRun.stderr);
+t('DS-1541 a DISPLAY answered over TCP, with no socket file, still opens', `${off.run().status} ${off.display()}`, '0 :0');
 const bare = { DESK_PLAYWRIGHT: fake, DISPLAY: '', WAYLAND_DISPLAY: '', DESK_X11_DIR: join(dir, 'none') };
 const noX = signin(bare);
 t('DS-1541 AC2 Linux with no DISPLAY: exits 6 with one line naming it', `${noX.status} ${noX.stderr.trim()}`, "6 [signin] no X display for the browser window: DISPLAY is not set. Fix: open a terminal on a computer with a screen (not over SSH) and run the sign-in there");

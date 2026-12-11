@@ -56,7 +56,8 @@ if (!playwright.entry) {
 }
 const noWindow = (d) => { console.error(`[signin] ${displayLine(d)}`); process.exit(6); };
 const display = ensureDisplay();
-if (!display.ok) noWindow(display);
+// A DISPLAY with no socket file may still answer over TCP, as a Windows X server does.
+if (!display.ok && !process.env.DISPLAY) noWindow(display);
 const { chromium } = await importPlaywright(playwright);
 
 let ctx;
@@ -64,7 +65,7 @@ try {
   ctx = await chromium.launchPersistentContext(PROFILE, { headless: false, viewport: null });
 } catch (e) {
   if (!noDisplay(e)) throw e;
-  noWindow({ why: `nothing answers on ${process.env.DISPLAY ? `DISPLAY ${process.env.DISPLAY}` : 'this terminal'}`, fix: "start this computer's X server (on WSL, WSLg), then run the sign-in in a terminal on its own screen" });
+  noWindow(!display.ok ? display : { why: `nothing answers on ${process.env.DISPLAY ? `DISPLAY ${process.env.DISPLAY}` : 'this terminal'}`, fix: "start this computer's X server (on WSL, WSLg), then run the sign-in in a terminal on its own screen" });
 }
 const page = ctx.pages()[0] ?? await ctx.newPage();
 await page.goto('https://github.com/login');
