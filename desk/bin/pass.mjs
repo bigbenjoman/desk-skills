@@ -947,6 +947,7 @@ import {
   cloudSessionLive,
   conflictFilesIn,
   failedField,
+  fixStartSets,
   fromCloudPr,
   frontHeldWhy,
   frontSlotLedger,
@@ -7499,11 +7500,7 @@ function fixTryStale(t) {
   report.done.push(merged ? `${line}, recorded merged` : line);
   return true;
 }
-// Set on the spawn that starts a ticket's unfinished fix try, so fixTryStale tells a try whose worker ran
-// from one still waiting for its first.
-function fixStarted(t) {
-  return t.fix && !t.fix.finished && !t.fix.started ? [`fix.started=${PASS_AT}`] : [];
-}
+function fixStarted(t) { return fixStartSets(t, PASS_AT); }
 // A spawn from Stage 0, with no worker's session, fix try or PR in this repo behind it.
 const startsFresh = (t) => !toResume(t) && !toHandoff(t) && !t.login_move && !(t.fix && !t.fix.finished) && t.result?.pr == null && t.draft_pr == null;
 // A ticket whose triage record puts its code in another configured repo (desk-env.mjs triagePlacement)
