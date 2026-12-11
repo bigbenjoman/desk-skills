@@ -203,6 +203,15 @@ const CIPHERTEXT_MIN = 48;
 // next PEM line or the text's end. A placeholder, a stub, source text after a quoted BEGIN line and a
 // body cut short are no key. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
+// A unified diff's two sides of a body whose lines carry its `+` and `-` (a key added in place of a
+// placeholder between unchanged BEGIN and END lines): the old side, lines with no `+`, and the new side,
+// lines with no `-`, each less its marker or context space. Base64 may start a line with `+`, so these
+// are only tried beside the body as printed, never in place of it.
+function diffSides(lines) {
+  if (!lines.some((l) => /^[+-]/.test(l))) return [];
+  const side = (drop, mark) => lines.filter((l) => l[0] !== drop).map((l) => l.replace(mark, ''));
+  return [side('+', /^[- ]/), side('-', /^[+ ]/)];
+}
 function privateKeysIn(text) {
   return [...text.matchAll(PEM_BEGIN_ALL)].flatMap((m) => {
     const from = m.index + m[0].length;
@@ -214,7 +223,8 @@ function privateKeysIn(text) {
     const headers = (proc === 0 || proc === 1) && DEK_INFO.test(lines[proc + 1] ?? '');
     if (headers) return pemBytes(lines.slice(proc + 2)).length >= CIPHERTEXT_MIN ? [{ start: m.index, end }] : [];
     const keyIn = (b) => { const der = derSequence(b); return der ? derKey(label, der) : opensshKey(b); };
-    return keyIn(pemBytes(lines)) || keyIn(pemBytes(lines, true)) ? [{ start: m.index, end }] : [];
+    const whole = (ls) => keyIn(pemBytes(ls)) || keyIn(pemBytes(ls, true));
+    return whole(lines) || diffSides(lines).some(whole) ? [{ start: m.index, end }] : [];
   });
 }
 // Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the

@@ -264,6 +264,20 @@ const shapes = [
   ['a line number and a space', bodyLines.map((l, i) => `${String(i + 2).padStart(6)} ${l}`).join('\n')],
 ];
 for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} gives private key`, keyPrefixesIn(pem(b)), ['private key']);
+// DS-1528 review: a diff whose BEGIN and END lines are unchanged context, and whose body swaps a `-`
+// placeholder for a whole key's `+` lines (or the other way round), still names the key.
+const swapDiff = (p, from, to) => {
+  const ls = p.trim().split('\n');
+  const keyLines = ls.slice(1, -1).map((l) => `${to}${l}`);
+  const swap = from === '-' ? [`-CI_PLACEHOLDER`, ...keyLines] : [...keyLines, `+CI_PLACEHOLDER`];
+  return [`diff --git a/k.pem b/k.pem`, `@@ -1,3 +1,${ls.length} @@`, ` ${ls[0]}`, ...swap, ` ${ls.at(-1)}`].join('\n');
+};
+for (const [name, p] of [['Ed25519', pemOf(edKey(), 'pkcs8')], ['RSA', pemOf(rsaKey(), 'pkcs1')], ['OpenSSH', opensshPem()]]) {
+  t(`DS-1528 a diff adding a whole ${name} key in place of a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '-', '+')), ['private key']);
+  t(`DS-1528 a diff removing a whole ${name} key for a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '+', '-')), ['private key']);
+}
+t('DS-1528 a diff swapping one placeholder for another gives nothing',
+  keyPrefixesIn(pem(['-OLD_PLACEHOLDER', '+NEW_PLACEHOLDER'].join('\n'))), []);
 t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',
   [keyPrefixesIn(pem('k.pem:2:CI_PLACEHOLDER')), keyPrefixesIn(pem('"CI_PLACEHOLDER\\n" +'))], [[], []]);
 
