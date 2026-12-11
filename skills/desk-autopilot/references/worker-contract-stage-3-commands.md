@@ -68,8 +68,14 @@ Your settings are an **allow-list**: anything not named here is refused.
 - **After the base comes in**, by a merge or a rebase, and before you push: run each item
   `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a
   format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd`
-  prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what they
-  change in a commit of its own. The base's side can bring files out of the repo's automatic shape
+  prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what the
+  format scope keeps, and what codegen generates, in a commit of its own. The format scope: format only
+  the files your branch differs on from its base (`git diff --name-only origin/<default>...HEAD`,
+  once the merge is committed) and any file you edited while resolving the merge, naming them to the
+  command where it takes file names. Where it cannot be limited to chosen files (it names a whole
+  package or directory), run it on a clean tree, `git add` those files alone, and discard its edits
+  to every other file (`git restore .`) before you commit or run anything else; where you cannot,
+  skip formatting and say so in your report. The base's side can bring files out of the repo's automatic shape
   (an import order, a formatter's, generated files), and pushing them so turns the PR red. Where
   either runs, bring the base in only this way: `gh pr update-branch` merges on GitHub with no fix run
   before it, so it is refused to you there whatever §3 `pr-update-branch` says.
