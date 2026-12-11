@@ -193,7 +193,7 @@ check "DS-1527 AC1 a base change made before the head was committed is no re-che
 S721=$(old_branch fix/T-721); S722=$(old_branch fix/T-722); st_prs 721 T-721 "$S721" 722 T-722 "$S722"; main_change README.md
 stloop any "T-721 T-722"; stloop any "T-721 T-722"
 check "DS-1527 AC2 of two green PRs behind a newer base, only the next in order is updated" \
-  '[ -z "$(merged)" ] && [ "$(updates 721)" = 1 ] && [ "$(updates 722)" = 0 ] && echo "$out" | grep -q "#722 green at ${S722:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#721 is first)"'
+  '[ -z "$(merged)" ] && [ "$(updates 721)" = 1 ] && [ "$(updates 722)" = 0 ] && echo "$out" | grep -q "#722 green at ${S722:0:9}, but main changed README.md since its checks ran at .*, and it is not next in order (#721 is first) — HELD, not updated this loop"'
 # A PR green but for a §4 Known flaky check, waived after its two reruns, takes its turn as a green one does.
 c=$(cat "$T/config-any.md"); c=${c/'| `ci-rerun` | Rerun CI | `yes` | `no` |'/'| `ci-rerun` | Rerun CI | `yes` | `yes` |'}
 printf '%s\n| Known flaky checks | `e2e: e2e/**` |\n' "$c" > "$T/config-flaky.md"
