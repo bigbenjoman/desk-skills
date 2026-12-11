@@ -36,7 +36,7 @@ feature.** If `with-lock.sh` is refused, check headroom, drop to the lower cap, 
 output that you ran unlocked**.
 
 **A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Start each
-run with `run_in_background` and `timeout` 4200000. Wait in one call, never a `ps`,
+run with `run_in_background` and `timeout` 7200000. Wait in one call, never a `ps`,
 `tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`,
 `timeout` 600000. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
 last 30 lines. At 20 minutes waiting it stops the run and prints the line to record: commit all your
