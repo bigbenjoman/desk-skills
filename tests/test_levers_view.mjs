@@ -99,6 +99,21 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   t('DS-1441 a repo not set to auto draws nothing, so nothing is said held', notEnrolled.held ?? null, null);
 }
 
+// DS-1562: a quality-risk lever the row's trial: does not name reads eligible, not drawing, weighed or
+// not, and is not counted as being tested; one it names is.
+{
+  const repos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`progress-budget` `auto` `trial:finder-model=sonnet`' } : r));
+  const v = view(machine({ repos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('codex', { on: null, off: null }), evalRow('finder-model')]) } }));
+  t('DS-1562 an evaluated lever reads eligible, not drawing', j([cell(v, 'codex').state, cell(v, 'codex').status]), j(['eligible', 'eligible, not drawing']));
+  t('DS-1562 so does one never evaluated', cell(v, 'review-reuse').status, 'eligible, not drawing');
+  t('DS-1562 one the row names stays on trial', cell(v, 'finder-model').state, 'trial');
+  t('DS-1562 only that one counts as being tested', v.line.testing, 1);
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const pages = renderPages(v);
+  t('DS-1562 AC2 the Levers page badges it', /data-lever="codex".*?>Eligible, not drawing<\/span>/.test(pages['levers.html']), true);
+  t('DS-1562 AC2 and its own page says why', pages['lever-codex.html'].includes('Eligible, not drawing in desk-skills: its levers row does not name trial:codex.'), true);
+}
+
 // AC1: below the minimum sample, no verdict, the label says how far, and the interval is there.
 {
   const v = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } }));
@@ -161,9 +176,9 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   const c = cell(view(m), 'finder-model');
   t('DS-1000 AC4 the cell reads ineligible', c.state, 'ineligible');
   t('DS-1036 one line says that model would be the baseline', c.note, 'not tested in desk-skills: §3b Worker models already runs its finders on one of sonnet, haiku, so that value would be the baseline');
-  t('DS-1000 AC4 the other levers are unaffected', cell(view(m), 'codex').state, 'off');
+  t('DS-1000 AC4 the other levers are unaffected', cell(view(m), 'codex').state, 'eligible');
   w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker models | \`default\` | \`default finder=opus\` |\n`);
-  t('DS-1036 finder=opus, none of its models: finder-model reads off, as any lever with no evaluation yet', cell(view(m), 'finder-model').state, 'off');
+  t('DS-1036 finder=opus, none of its models: finder-model reads eligible, as any quality-risk lever the row does not name', cell(view(m), 'finder-model').state, 'eligible');
 }
 // DS-1456 AC12: a repo at `cloud local=<n>%` reads the levers needing local workers eligible, noting
 // they are for its local share only; at plain cloud they stay ineligible.
@@ -354,7 +369,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   ];
   // Last week is Monday 2 to Sunday 8 November.
   const rows = [row('DS-1', 10), row('DS-2', 11), row('DS-3', 12)];
-  const v = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } }));
+  const repos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto` `trial:codex`' } : r));
+  const v = view(machine({ repos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } }));
   const { state, cheaper_pct, kept, testing, needs_you } = v.line;
   t('AC15 line', j({ state, cheaper_pct, kept, testing, needs_you }), '{"state":"needs_you","cheaper_pct":4.1,"kept":3,"testing":2,"needs_you":1}');
   t('AC15 the answered item is not counted', v.panels.waiting.items.filter((i) => i.kind === 'lever').map((i) => i.text).join(), 'codex frozen after 2 reverts');

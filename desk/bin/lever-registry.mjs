@@ -551,6 +551,15 @@ export function trialArms({ states = {}, trial = [], arms = {} } = {}, registry 
 // The values a valued lever's trial draws: its values, or with arms named (trialArms) its baseline and those.
 export const trialValues = (l, arms) => (arms?.length ? l.values.filter((v) => v === l.baseline || arms.includes(v)) : l.values);
 
+// Whether lever `l`, in `state` in a repo whose levers row leaves it to `auto`, is eligible for a trial
+// but draws no ticket: a quality-risk lever on trial that the row's `trial:` names (`trial`) leave out.
+// With `trial` unset, every lever on trial counts as named.
+export const notDrawing = (l, state, trial) => l?.layer === 'quality-risk' && state === 'trial' && Array.isArray(trial) && !trial.includes(l.name);
+export const NOT_DRAWING = 'eligible, not drawing';
+// What a lever draws in a repo, as desk-env levers and the Levers page word it, or null with nothing to
+// add. `arms` is the arms the row names for its trial (trialArms).
+export const drawWords = (l, { state, trial, arms } = {}) => (notDrawing(l, state, trial) ? NOT_DRAWING : arms?.length ? `drawing ${trialValues(l, arms).join(' and ')}` : null);
+
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each
 // one; it is null when nothing is refused.

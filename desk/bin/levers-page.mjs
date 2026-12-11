@@ -510,6 +510,9 @@ function leverRow(l, waiting) {
   return { lever: l.lever, layer: l.layer, min: l.min, cells, group, main, needs, ready: group === 'testing' && main?.n != null && main.min != null && main.n >= main.min };
 }
 
+// The cell saying an off lever is eligible but draws no ticket, unless desk turned it off in some repo.
+const eligibleCell = (r) => (r.cells.some((c) => c.turned_off_at) ? undefined : r.cells.find((c) => c.state === 'eligible'));
+
 function statusBadges(r, tz) {
   const b = [];
   if (r.group === 'testing') b.push(r.ready ? '<span class="badge b-out"><span class="dot run"></span>Ready to decide</span>' : '<span class="badge b-run">Being tested</span>');
@@ -518,7 +521,8 @@ function statusBadges(r, tz) {
   else if (r.group === 'error') b.push('<span class="badge b-grey">Couldn’t read</span>');
   else {
     const d = r.cells.map((c) => offDate(c, tz)).find(Boolean);
-    b.push(`<span class="badge b-grey">Off · ${d ? esc(d) : r.cells.some(sampled) ? 'not tested now' : 'never tested'}</span>`);
+    const eligible = eligibleCell(r);
+    b.push(eligible ? `<span class="badge b-grey">${esc(cap(eligible.status))}</span>` : `<span class="badge b-grey">Off · ${d ?esc(d) : r.cells.some(sampled) ? 'not tested now' : 'never tested'}</span>`);
   }
   // Eligible in a repo only for the tickets its Worker location's local share keeps on this computer.
   const share = r.cells.map((c) => c.share_only).find(Boolean);
@@ -557,6 +561,8 @@ function seesBase(r) {
     return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} merged tickets ${side}.`;
   }
   if (r.group === 'kept') return `Kept${c?.repo ? ` in ${c.repo}` : ''}.${so.length ? ` ${cap(so.join(' and '))} with it on.` : ''}`;
+  const eligible = eligibleCell(r);
+  if (eligible) return sentence(cap(eligible.note));
   const reason = r.cells.map((x) => x.reason).find(Boolean);
   if (r.cells.some(sampled) && reason) return sentence(cap(reason));
   if (reg && !reg.trialled) return reg.layer === 'quality-risk' ? 'Tested one at a time with blind reviews, once desk starts trialling it.' : isValued(reg) ? `Not trialled: on only where levers decide sets it to ${reg.values.join(', ')} in a repo.` : 'Not trialled: on only where a repo’s levers row names it.';
