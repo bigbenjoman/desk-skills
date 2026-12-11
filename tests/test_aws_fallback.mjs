@@ -7,9 +7,9 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { watch, off, status, watchHome, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS, HOME_REPO,
+import { watch, off, status, watchHome, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, badReply, RETRY_MS, FALLBACK_VAR, WATCHED_VAR, STUCK_MS, HOME_REPO,
   overflow, overflowQueue, awsMinutes, capOf, capIssue, OVERFLOW_VAR, STATE_VAR, OVERFLOW_WAIT_MS, OVERFLOW_MIN_QUEUED, DRAIN_MS, BOOT_MS, DEFAULT_CAP, OVERFLOW_WORKFLOWS, OVERFLOW_POLLS } from '../desk/bin/aws-fallback.mjs';
-import { parseCiConfig } from '../desk/bin/desk-ci.mjs';
+import { parseCiConfig, ghCall } from '../desk/bin/desk-ci.mjs';
 import { parseWorkflow, jobSteps, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -54,9 +54,10 @@ const runWatch = (routes, env = ENV, writes = ISSUE_WRITES, issueRoutes = {}) =>
   const issues = fakeApi(issueRoutes, writes);
   const log = [];
   const tokens = [];
+  const sleeps = [];
   const apiFor = (token) => (path, opts = {}) => { tokens.push(`${token} ${opts.method ?? 'GET'} ${path}`); return f.api(path, opts); };
-  const code = watch({ env, apiFor, issueApi: issues.api, now: NOW, sleep: () => {}, log: (l) => log.push(l) });
-  return { code, log, tokens, writes: f.writes(), issues: issues.writes() };
+  const code = watch({ env, apiFor, issueApi: issues.api, now: NOW, sleep: (ms) => sleeps.push(ms), log: (l) => log.push(l) });
+  return { code, log, tokens, sleeps, writes: f.writes(), issues: issues.writes() };
 };
 
 // ---- the pure parts ----------------------------------------------------------------------------
@@ -129,6 +130,38 @@ const a6b = runWatch({ ...stuckRoutes, 'repos/acme/app/contents/.github/desk-ci.
 t('AC6 an API error: unchanged, named in the log', [a6b.writes, a6b.issues, a6b.code, /^acme\/app: unchanged, cannot read its .*HTTP 502/.test(a6b.log[0])], [[], [], 1, true]);
 const a6c = runWatch({ ...stuckRoutes, 'repos/acme/app/actions/runs?status=queued&per_page=100': apiErr });
 t('AC6 an API error reading the runs: unchanged, named in the log', [a6c.writes, a6c.code, /^acme\/app: unchanged, .*HTTP 502/.test(a6c.log[0])], [[], 1, true]);
+
+// ---- DS-1571: a reply GitHub cut short or answered with a 5xx ----------------------------------
+const JOBS20 = 'repos/acme/app/actions/runs/20/jobs?filter=latest&per_page=100';
+const jobReads = (r, repo = 'acme/app', run = 20) => r.tokens.filter((c) => c.endsWith(` GET repos/${repo}/actions/runs/${run}/jobs?filter=latest&per_page=100`)).length;
+// gh's own words for a body cut short (Go's encoding/json), and ghCall's JSON.parse's.
+const cutShort = (path) => () => { throw new Error(`gh api -X GET ${path}: unexpected end of JSON input`); };
+const unparsed = (path) => () => { throw new Error(`gh api -X GET ${path}: Unexpected end of JSON input`); };
+const http = (code, path) => () => { const e = new Error(`gh api -X GET ${path}: Server Error (HTTP ${code})`); e.status = code; throw e; };
+const failsThen = (times, fail, ok) => { let n = 0; return () => (n++ < times ? fail() : ok); };
+const once = runWatch({ ...stuckRoutes, [JOBS20]: failsThen(1, cutShort(JOBS20), { jobs: [job(1, 20, 25)] }) });
+t('DS-1571 AC1 a jobs reply cut short is read again, and the run goes on as if it had been whole', [jobReads(once), once.sleeps, once.writes[0], once.code], [2, [RETRY_MS], `POST repos/acme/app/actions/variables {"name":"${FALLBACK_VAR}","value":"on"}`, 0]);
+const twice = runWatch({ ...stuckRoutes, [JOBS20]: failsThen(2, http(502, JOBS20), { jobs: [job(1, 20, 25)] }) });
+t('DS-1571 AC1 a 502 is read again up to twice, each wait longer', [jobReads(twice), twice.sleeps, twice.code], [3, [RETRY_MS, 2 * RETRY_MS], 0]);
+for (const [why, fail] of [['cut short', cutShort(JOBS20)], ['not JSON to ghCall', unparsed(JOBS20)], ['a 502', http(502, JOBS20)], ['a 503', http(503, JOBS20)]]) {
+  const r = runWatch({ ...stuckRoutes, [JOBS20]: fail });
+  t(`DS-1571 AC2 a jobs read still ${why} after its retries: three tries, the repo unchecked naming the run, nothing written, and the run passes`, [jobReads(r), r.writes, r.issues, r.code, /^acme\/app: unchecked, run 20's jobs unreadable after 3 tries, fallback unchanged: /.test(r.log[0])], [3, [], [], 0, true]);
+}
+const notFound = runWatch({ ...stuckRoutes, [JOBS20]: http(404, JOBS20) });
+t('DS-1571 a jobs read GitHub refused (a 404) is not tried again, and still fails the run', [jobReads(notFound), notFound.sleeps, notFound.code, /^acme\/app: unchanged, .*HTTP 404/.test(notFound.log[0])], [1, [], 1, true]);
+const badCfg = runWatch({ ...stuckRoutes, [JOBS20]: cutShort(JOBS20) }, { ...ENV, [WATCHED_VAR]: 'nope,acme/app' });
+t('DS-1571 AC3 a config error still fails the run when a jobs read is unchecked', [badCfg.code, badCfg.log[0]], [1, `nope: not an owner/name in ${WATCHED_VAR}, skipped`]);
+const noFallbackTok = runWatch({ ...stuckRoutes, [JOBS20]: cutShort(JOBS20) }, { ...ENV, FALLBACK_TOKEN: '' });
+t('DS-1571 AC3 a missing token still fails the run', noFallbackTok.code, 1);
+const API30 = 'repos/acme/api/actions/runs/30/jobs?filter=latest&per_page=100';
+const mixed = runWatch({ ...stuckRoutes, ...repoRoutes('acme/api', { queued: [30], jobs: { 30: [job(9, 30, 60)] } }), [API30]: http(502, API30) }, { ...ENV, [WATCHED_VAR]: 'acme/api,acme/app' });
+t('DS-1571 AC4 another repo\'s jobs reads failing: the stuck repo\'s fallback still turns on, the other is unchanged, and the run passes', [
+  mixed.writes.some((w) => w.includes('acme/api')), mixed.writes[0], mixed.code,
+], [false, `POST repos/acme/app/actions/variables {"name":"${FALLBACK_VAR}","value":"on"}`, 0]);
+t('DS-1571 what counts as a bad reply', [
+  badReply(Object.assign(new Error('x: Server Error (HTTP 500)'), { status: 500 })), badReply(new Error('x: invalid character \'<\' looking for beginning of value')),
+  badReply(Object.assign(new Error('x: Not Found (HTTP 404)'), { status: 404 })), badReply(Object.assign(new Error('x: Problems parsing JSON (HTTP 400)'), { status: 400 })), badReply(new Error('x: connection refused')),
+], [true, true, false, false, false]);
 
 // ---- the watched list and the token ------------------------------------------------------------
 const none = runWatch(stuckRoutes, { ...ENV, [WATCHED_VAR]: '' });
@@ -455,6 +488,23 @@ esac
   t('DS-1373 AC3 desk-ci.mjs aws-fallback status reads the watchdog\'s runs in the configured home', readFileSync(LOG, 'utf8').includes('repos/acme/ops/actions/workflows/aws-fallback-watch.yml/runs?per_page=1'), true);
   t('desk-ci.mjs aws-fallback off wants --repo', cli('off').status, 2);
   t('desk-ci.mjs aws-fallback with no subcommand prints the usage', [cli().status, /aws-fallback off --repo/.test(cli().stderr)], [2, true]);
+  // ghCall's own errors from a fake gh: a body cut short, gh failing to read one, a 502 and a 404.
+  const BAD = join(T, 'badbin');
+  mkdirSync(BAD);
+  writeFileSync(join(BAD, 'gh'), `#!/bin/sh
+case "$*" in
+  *cut) printf '{"jobs":[{"id":1' ;;
+  *go) echo 'unexpected end of JSON input' >&2; exit 1 ;;
+  *502) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;
+  *) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+esac
+`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${BAD}:${path}`;
+  const ghErr = (p) => { try { ghCall(p); return null; } catch (e) { return e; } };
+  try {
+    t('DS-1571 ghCall\'s errors for a body cut short, one gh could not read, and a 502 are bad replies; a 404 is not', ['x/cut', 'x/go', 'x/502', 'x/404'].map((p) => badReply(ghErr(p))), [true, true, true, false]);
+  } finally { process.env.PATH = path; }
 } finally { rmSync(T, { recursive: true, force: true }); }
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
