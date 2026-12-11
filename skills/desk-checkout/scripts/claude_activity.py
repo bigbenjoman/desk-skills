@@ -34,9 +34,9 @@ A session whose transcript was last written to within the current repo's §3b "C
 running (minutes)" (read with `desk-env get`; unset is its default, 15) is still running: its block
 says "still running (last activity HH:MM)" and, in place of how it ended, prints its latest replies
 up to now in full, as --session --tail does (read past the window's end when it ends before now, a
-check-out written the morning after), so its latest state reaches the draft as work in progress. A
-session that loads the desk-checkout skill from the window's start on is never marked: what follows
-the load is the check-out itself.
+check-out written the morning after, each such reply only where the repo it was made in allows it),
+so its latest state reaches the draft as work in progress. A session that loads the desk-checkout
+skill from the window's start on is never marked: what follows the load is the check-out itself.
 
 Every source and its permission: references/sources.md.
 
@@ -447,16 +447,23 @@ def section_line(sessions):
             f"or more gets a section, every other item one bullet")
 
 
-def read_session(path, since, until, drafting_from=None):
+def readable(cwd):
+    """(ok, note): a configured repo's own §3 read-transcripts decides; a directory in no configured
+    repo follows the current repo's row."""
+    return desk_repos.allowed(scope_and_repo(cwd)[1] or CURRENT, "read-transcripts")
+
+
+def read_session(path, since, until, drafting_from=None, checked_from=None):
     """One session's activity in [since, until). With drafting_from, also its last skill load in
     [drafting_from, since) as "drafted": main() works out from those which session drafted the
-    previous check-out."""
+    previous check-out. With checked_from, a reply at or after it is read only where the directory it
+    was made in is readable, its note kept in "withheld" otherwise."""
     s = {
         "id": os.path.basename(path)[:-6], "cwd": None, "branches": Counter(), "prompts": [],
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
         "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
-        "path": path, "loaded_self": False, "running": None, "cut": None,
+        "path": path, "loaded_self": False, "running": None, "cut": None, "withheld": set(),
     }
     cut = until
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -486,6 +493,11 @@ def read_session(path, since, until, drafting_from=None):
                 s["branches"][entry["gitBranch"]] += 1
             prompt = human_text(entry)
             text, tools = assistant_parts(entry)
+            if text and checked_from is not None and when >= checked_from:
+                ok, note = readable(s["cwd"])
+                if not ok:
+                    s["withheld"].add(note)
+                    continue
             if prompt:
                 s["prompts"].append(prompt)
                 s["prompt_times"].append(when)
@@ -713,6 +725,8 @@ def print_latest(s, n):
     print(f"latest replies ({min(n, len(texts))}, in full; still running, so this work is in progress, not finished):")
     for when, text in texts[-n:]:
         print(f"  [{when.astimezone():%H:%M}] {text[:2500]}")
+    for note in sorted(s["withheld"]):
+        print(f"  (later replies withheld: {note})")
 
 
 def tail_mode(prefix, since, until, n):
@@ -721,7 +735,7 @@ def tail_mode(prefix, since, until, n):
         print(f"No session starting {prefix} active in the window.")
         return
     s = read_session(matches[0], since, until)
-    ok, note = desk_repos.allowed(scope_and_repo(s["cwd"])[1] or CURRENT, "read-transcripts")
+    ok, note = readable(s["cwd"])
     if not ok:
         print(f"Session {s['id'][:8]} withheld: {note}")
         return
@@ -770,7 +784,8 @@ def main():
         mark_running(s, minutes, now)
         if s["running"] and until <= now:
             # The window ended before now (a check-out the morning after): its latest replies are read up to now.
-            s["latest"] = read_session(s["path"], since, now + timedelta(seconds=1))["texts"]
+            later = read_session(s["path"], since, now + timedelta(seconds=1), checked_from=until)
+            s["latest"], s["withheld"] = later["texts"], later["withheld"]
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
@@ -778,10 +793,7 @@ def main():
     for s in read:
         if not s["first"]:
             continue
-        # Per-repo permission: a configured repo's own §3 read-transcripts decides; a session in
-        # no configured repo follows the current repo's row.
-        owner = scope_and_repo(s["cwd"])[1] or CURRENT
-        ok, note = desk_repos.allowed(owner, "read-transcripts")
+        ok, note = readable(s["cwd"])
         if not ok:
             withheld[note] = withheld.get(note, 0) + 1
             continue
