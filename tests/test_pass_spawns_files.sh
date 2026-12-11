@@ -252,21 +252,18 @@ q add FT-13; q set FT-13 state=triaged lane=A branch=fix/FT-13 result.pr=904 \
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-605 a fix try whose spawn was refused is not marked started, so it is still a try no worker ran" \
   '[ "$(field FT-13 state)" = "\"failed\"" ] && [ "$(field FT-13 spawn_failed)" = true ] && [ "$(field FT-13 fix.started)" = null ]'
-# FT-14 starts, then FT-15. The queue file is copied at each preflight, so FT-15's copy is what desk-q
-# reads while the pass is still starting workers.
+# FT-14's spawn copies the queue file as it starts: what desk-q reads before the worker is up.
 export DESK_QUEUE="$T/queue-ft14.json" DESK_AUTOPILOT_STATE="$T/state-ft14"; mkdir -p "$T/state-ft14/logs"
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then cp "$T/queue-ft14.json" "$T/ft-at-\$1.json"; echo "[preflight] pass"; exit 0; fi
-echo "[spawn] ticket=\$1"
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; exit 0; fi
+cp "$T/queue-ft14.json" "$T/ft-at-spawn.json"; echo "[spawn] ticket=\$1"
 EOF
-q init ft14; q set-batch concurrency=2
-for k in 14 15; do
-  q add "FT-$k"; q set "FT-$k" state=triaged lane=A "branch=fix/FT-$k" result.pr=904 \
-    'fix={"try":1,"of":2,"pr":904,"head":"h1","kind":"checks","what":"red: Lint","checks":[{"name":"Lint","url":null}],"at":"2026-11-12T15:28:05Z"}'
-done
+q init ft14; q set-batch concurrency=1
+q add FT-14; q set FT-14 state=triaged lane=A branch=fix/FT-14 result.pr=904 \
+  'fix={"try":1,"of":2,"pr":904,"head":"h1","kind":"checks","what":"red: Lint","checks":[{"name":"Lint","url":null}],"at":"2026-11-12T15:28:05Z"}'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-1583 a fix try reads started in the queue as soon as its worker runs, before the pass starts the next" \
-  '[ "$(jq -r .tickets[\"FT-14\"].state "$T/ft-at-FT-15.json")" = running ] && [ "$(jq -r .tickets[\"FT-14\"].fix.started "$T/ft-at-FT-15.json")" != null ]'
+check "DS-1583 the queue says a fix try started whenever it says its ticket is running, its worker's start included" \
+  '[ "$(jq -r .tickets[\"FT-14\"].state "$T/ft-at-spawn.json")" = running ] && jq -e ".tickets[\"FT-14\"].fix.started != null" "$T/ft-at-spawn.json" >/dev/null'
 
 # ---- DS-755: tickets naming one file start up to its per-file budget. On main, src/big.ts and
 # src/hot.ts are 1,200 lines and src/edge.ts 1,000. Each case is a queue of its own, cap 8.
