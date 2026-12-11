@@ -96,13 +96,13 @@ repo('screens', {
     'stuck-intervals.jsonl': jsonl([...range(37, (i) => stuck(`X-${i}`, 'suite starts this pass', 3)), ...range(9, (i) => stuck(`Y-${i}`, 'collision', 2)), ...range(4, (i) => stuck(`Z-${i}`, 'park: question', 5))]),
   },
 });
-// held: the last pass held every spawn on a memory harm signal, so its cap is the one worker running,
+// held: the last pass ran under a cap of 5, held every spawn on a memory harm signal with one worker running,
 // and recorded M-2 held on memory (DS-1533: the ready row names the hold its held_by gives).
 repo('held', {
   conc: '2 / 7',
   pass: { hold: { cause: 'harm', scope: 'machine', numbers: null, holders: [], tickets: [], action: null, detail: 'memory harm: VMMEM-HIGH within the last 10m (VMMEM-HIGH: vmmem 17.0G over 15.0G)' } },
   tickets: { 'M-1': { state: 'running', stage: '5/9' }, 'M-2': { state: 'triaged' } },
-  files: { 'passes.jsonl': jsonl([{ at: iso(NOW - 2 * MIN), held_by: { 'M-2': 'memory' } }]) },
+  files: { 'passes.jsonl': jsonl([{ at: iso(NOW - 2 * MIN), held_by: { 'M-2': 'memory' }, cap: { config: 7, effective: 5, why: 'memory reservations' } }]) },
 });
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
@@ -155,9 +155,10 @@ for (const w of WIDTHS) {
   const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  For a session · 1');
   t(`AC1 at ${w}: the counts line counts what needs you and names the check for a session apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
   t(`AC1 at ${w}: the check is under For a session and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
-  // ---- AC2: a cap the last pass's hold lowered says both and why; a narrow screen shortens the reason
-  t(`AC2 at ${w}: the cap a memory harm signal lowered reads with the cap set and its reason`,
-    headOf(held[w].Queue).some((l) => (w >= 175 ? /cap 1 \(set 7; memory: vmmem 17\.0G over 15\.0G\)/ : /cap 1 \(set 7; memory: vmmem/).test(l)), true);
+  // ---- AC2: the cap is the one the last pass ran under, with the cap set and why, and no hold
+  // on every spawn since lowers it
+  t(`AC2 at ${w}: the last pass's cap reads with the cap set and its reason, not the memory hold's 1`,
+    headOf(held[w].Queue).some((l) => l.includes('cap 5 (set 7; memory reservations)')), true);
   t(`AC2 at ${w}: and the ready ticket there names that hold`, /○ ready\s+held with every spawn by memory: vmmem/.test(rowOf(held[w].Queue, 'M-2')), true);
   // ---- AC4: a ready ticket with a free slot starts at the next pass; the hit rate's two figures differ
   const next = new Date(NOW + 8 * MIN), at = `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
@@ -217,6 +218,7 @@ repo('borrow', {
     'B-9': { state: 'done', result: { pr: 919 }, pr_status: { pr: 919, state: 'OPEN', isDraft: true, checks: [{ name: 'Review gate', status: 'in_progress', started_at: iso(NOW - 5 * MIN) }] },
       undraft: { call: 'wait', why: 'checks still running (Review gate)' }, hold_read: { pr: 919, head: 'abc', files: ['.github/workflows/ci.yml'], asked: [], asks: [] } },
   },
+  files: { 'passes.jsonl': jsonl([{ at: iso(NOW - 2 * MIN), cap: { config: 7, effective: 7, why: null } }]) },
 });
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__borrow', 'queue.archive.json'),
   JSON.stringify({ tickets: { 'B-6': { key: 'B-6', state: 'done', result: { pr: 816 }, merged_at: iso(NOW), pr_status: { pr: 816, state: 'MERGED' } } } }));

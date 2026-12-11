@@ -1425,7 +1425,7 @@ t('DS-215 AC16 (DS-279 AC14) at 120 columns the done column comes back, no line 
 // DS-1242: a repo's row leaves out the lines its last pass listed under WAITING ON YOU (passes.jsonl
 // waiting_on_you), which count items put off; NEEDS YOU alone counts what waits on the person.
 put(I.T, I.env, 'onyou', { port: 5400, conc: '2 / 3', beat: 1, queue: { batch: 'onyou', concurrency: 2, tickets: { 'OY-1': { state: 'parked', park: { question: 'which copy?' } } } } });
-writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3 })}\n`);
+writeFileSync(join(I.env.HOME, '.desk-autopilot', 'acme__onyou', 'passes.jsonl'), `${JSON.stringify({ at: new Date(NOW - 60e3).toISOString(), repo: 'acme__onyou', waiting_on_you: 3, cap: { config: 3, effective: 3, why: null } })}\n`);
 const ov1192 = lines(Q.overview(Q.loadRepos(NOW).filter((r) => r.name === 'onyou'), { now: NOW, avail: 30 }));
 t('DS-1242 the repo row leaves out its last pass\'s WAITING ON YOU lines, and NEEDS YOU counts its one ticket',
   (() => {
@@ -1450,7 +1450,7 @@ t('DS-990 AC3 wide enough for the widest layout, WORKERS reads as it did', `${ro
 put(I.T, I.env, 'idlecap', { port: 5301, conc: '12 / 12' });
 const idle990 = (width) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => ['capped', 'idlecap'].includes(r.name)), { now: NOW, avail: 30, width, all: true })).find((l) => l.startsWith('  idlecap '));
 t('DS-990 AC2 with every repo listed, a repo with no batch shows its whole cap or ends with an ellipsis after a whole cell, within the width',
-  [240, least990, least990 - 10, 40].map((n) => { const l = idle990(n) ?? ''; return `${l.endsWith('  cap 12') || (l.endsWith(' …') && !/\d …$/.test(l))} ${l.length <= n}`; }).join('|'),
+  [240, least990, least990 - 10, 40].map((n) => { const l = idle990(n) ?? ''; return `${l.endsWith('  cap unknown (set 12)') ||(l.endsWith(' …') && !/\d …$/.test(l))} ${l.length <= n}`; }).join('|'),
   'true true|true true|true true|true true');
 for (const d of ['capped', 'idlecap'].flatMap((n) => [join(I.env.DESK_CONFIG_ROOT, 'repos', `acme__${n}`), join(I.env.DESK_HOME, 'repos', `acme__${n}`), join(I.env.HOME, '.desk-autopilot', `acme__${n}`)])) rmSync(d, { recursive: true, force: true });
 const setup104 = f104.findIndex((l) => /^(note| {4}) {4}setup /.test(l));
