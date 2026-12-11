@@ -185,7 +185,7 @@ export function hostFault(logText) {
     const m = HOST_FAULT.exec(text);
     if (!m) continue;
     const at = Math.max(0, m.index - 80);
-    return text.slice(at, at + 200).replace(/\s+/g, ' ').trim();
+    return cutText(text.slice(at).toWellFormed(), 200).replace(/\s+/g, ' ').trim();
   }
   return null;
 }

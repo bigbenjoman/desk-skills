@@ -161,6 +161,7 @@ import {
   billingUrl,
   readCosts,
 } from './costs.mjs';
+import * as CT from './cut-text.mjs';
 import { tookForPerson } from './decisions.mjs';
 import {
   FALLBACK_AT_DEFAULT,
@@ -539,11 +540,9 @@ const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
 // A state column: the longest label, "◆ needs you", and two spaces before the next column.
 const STATE_W = 13;
 
-// The first `n` code units of `s`, one fewer where the nth would split a surrogate pair (an emoji).
-const sliceWhole = (s, n) => s.slice(0, n > 0 && /[\uD800-\uDBFF]/.test(s[n - 1] ?? '') ? n - 1 : n);
-const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? sliceWhole(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
+const pad = (s, n) => { s = String(s ?? ''); return s.length >= n ? CT.cutText(s, n).padEnd(n) : s + ' '.repeat(n - s.length); };
 const rpad = (s, n) => { s = String(s ?? ''); return ' '.repeat(Math.max(0, n - s.length)) + s; };
-const cut = (s, n) => { s = String(s ?? ''); return s.length > n ? `${sliceWhole(s, n - 1)}…` : s; };
+const cut = (s, n) => CT.clipText(String(s ?? ''), n);
 // A cell `n` columns wide: one too long is cut with …, a space before the next column.
 const cutPad = (s, n) => pad(cut(s, n - 1), n);
 // A TICKET or EPIC column fits the longest key shown plus a space, and is never narrower than 10.
@@ -3655,7 +3654,7 @@ const repoUses = (repos, bySlug, roles = [], all = []) => byRepo(repos).map((r) 
 function fitCell(segs, w, right = false) {
   const out = [];
   let room = w;
-  for (const [s, k] of segs) { if (room <= 0) break; const t = sliceWhole(String(s), room); out.push([t, k]); room -= t.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; const t = CT.cutText(String(s), room); out.push([t, k]); room -= t.length; }
   const gap = [' '.repeat(Math.max(0, room)), null];
   return right ? [gap, ...out] : [...out, gap];
 }
@@ -5486,7 +5485,7 @@ function cutSegs(segs, max) {
   if (segs.reduce((a, [s]) => a + s.length, 0) <= max) return segs;
   const out = [];
   let room = max - 1;
-  for (const [s, k] of segs) { if (room <= 0) break; out.push([sliceWhole(s, room), k]); room -= s.length; }
+  for (const [s, k] of segs) { if (room <= 0) break; out.push([CT.cutText(s, room), k]); room -= s.length; }
   return [...out, ['…', null]];
 }
 // Coloured runs cut to `max` columns, then padded to `w`.
