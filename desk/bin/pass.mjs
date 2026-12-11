@@ -82,6 +82,7 @@ import {
   repairAfter,
   repairTicket,
   repairTriage,
+  setupOnly,
 } from './base-red.mjs';
 import {
   dropUnpushed,
@@ -681,6 +682,10 @@ import {
   pushClaim,
 } from './needs-you.mjs';
 import {
+  sessionProcs,
+  withUnstarted as markUnstarted,
+} from './never-started.mjs';
+import {
   newHolds,
   writeHoldAsks,
 } from './new-holds.mjs';
@@ -820,6 +825,7 @@ import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
   stallFinding,
+  syncWaits,
 } from './pass/merge-stall.mjs';
 import {
   decideClaimRelease,
@@ -1258,6 +1264,7 @@ import {
   sweepFiles,
   sweepLapseLine,
   sweepWaitMaxH,
+  syncTryNext,
   timedPriorityHold,
   timedSweepWait,
   unstarted,
@@ -1685,10 +1692,11 @@ const kindArgs = (a) => (a.kind ? ['--kind', a.kind] : []);
 // waiting and the next pass would start a second worker on it.
 // Every session start restarts the progress clock: an earlier session's progress_at, hours old after a
 // park, a handoff or a usage limit, would read as a stall the pass it starts (pass/deadlines.mjs). So does
-// its output clock (output_at), which the restart check reads.
+// its output clock (output_at), which the restart check reads. running_at is when the write was made: a
+// start that never came up is told from one still starting by it (pass/shared.mjs neverStarted).
 const recordRunning = (key, pairs, what = 'no worker was started') => {
   // Never over a try withdrawn since this pass read it (queue.mjs withdraw puts it back to done).
-  const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', '--unless', 'state=done'];
+  const args = ['set', key, 'state=running', ...pairs, 'progress_at=null', 'progress_sha=null', 'output_at=null', `running_at=${new Date().toISOString()}`, '--unless', 'state=done'];
   const r = qRun(args);
   if (r.ok) return true;
   report.failed.push(refusedLine(args, `not recorded, so ${what}`, r.out));
@@ -1709,6 +1717,7 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 // login (claude-logins.mjs), and one login's failed read fails it.
 const REGISTRY = registryView(withCodexSessions(readRegistry()));
 const { read: registryOk, sessions: live } = REGISTRY;
+const withUnstarted = (queues) => markUnstarted(queues, () => REGISTRY.liveSids);
 
 const Q = CTX.Q;
 const rows = Object.values(Q.tickets);
@@ -1984,6 +1993,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
   get recordRunning() { return recordRunning; },
+  get withUnstarted() { return withUnstarted; },
   get markFailed() { return markFailed; },
   get sayWait() { return sayWait; },
   get loginDirOf() { return loginDirOf; },
@@ -2807,6 +2817,7 @@ const onJira = /^jira\b/i.test(String(E.configValue('tracker') ?? '').trim());
 const ADVANCE_HANDLERS = {
   ...PHASE_HANDLERS,
   cloud: (a, s) => advanceCloud(CTX, s.t),
+  'session-procs': (a) => sessionProcs(a.sid),
   'open-pr': (a) => openPr(a.branch) ?? '',
   // The open PRs, not from forks, whose title or head names the key, from the pass's one open-PR list;
   // decideAdvance keeps only those naming it first of its family (namedFirst).
@@ -2945,7 +2956,9 @@ for (const t of rows.filter((r) => r.state === 'running')) {
       log = advanceLog(t);
       return { t, log, registry: REGISTRY, now: Date.now(), woken: WOKEN, stateDir: STATE, resume: RESUME, bootMs, budget: WORKER_BUDGET,
         upload: { allowed: uploadPerm === 'yes' || !!process.env.DESK_UPLOAD_APPROVED, ...UPLOAD_GRANT },
-        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t) };
+        read: { branch: READ_BRANCH, checkout: READ_CHECKOUT }, logins: conflictHandle, lockAware: leverFor('liveness-lock-aware', t),
+        // claim() above refused this pass unless it took the pass lock, so no other pass is mid-spawn.
+        locked: true };
     },
     decide: decideAdvance,
     handlers: ADVANCE_HANDLERS,
@@ -4917,6 +4930,7 @@ if (BASE_RED) {
   const was = qB.tickets[key] ?? null;
   const closed = closedRow(was);
   const had = was && !closed ? was : null;
+  const noBasePush = `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it`;
   const merged = chain.last ? `Repair ticket ${chain.last.key}${chain.last.row.result?.pr != null ? ` (PR #${chain.last.row.result.pr})` : ''} merged at ${chain.last.row.merged_at}` : '';
   if (chain.wait === 'before') baseRedRepair = { key, line: `${merged}, and ${BASE_RED.branch}'s newest failed run is on a commit from before it (its merge commit ${String(chain.merge ?? '?').slice(0, 12)}), so no second repair starts: waiting for a run that includes the repair` };
   else if (chain.wait) baseRedRepair = { key, line: `${merged}, and whether ${BASE_RED.branch}'s newest failed run includes it could not be read${chain.why ? ` (${chain.why})` : ''}, so no second repair starts: waiting for a run that includes the repair` };
@@ -4937,9 +4951,8 @@ if (BASE_RED) {
   // An earlier spell's repair still open is told of this red whatever the push grant says: the grant
   // stops a new worker, not word reaching one already there.
   else if ((!BASE_PUSH.ok || DRY) && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
-  else if (!BASE_PUSH.ok) baseRedRepair = { off: `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it` };
-  else if (DRY) baseRedRepair = { key, state: 'to be admitted (dry run)' };
-  else if ((baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
+  else if (DRY) baseRedRepair = BASE_PUSH.ok ? { key, state: 'to be admitted (dry run)' } : { off: noBasePush };
+  else if (BASE_PUSH.ok && (baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
   else {
     const reran = baseReran(), timeouts = baseTimeouts();
     const first = baseRerun(BASE_RED, { reran, timeouts, view: (id) => ghRun(id, 'jobs'), status: (id) => ghRun(id, 'status,conclusion'), perm: E.classPerm('ci-rerun'),
@@ -4951,8 +4964,10 @@ if (BASE_RED) {
       const kept = timeouts.filter((t) => Date.now() - Date.parse(t?.at) < TIMEOUT_AGAIN_MS);
       try { writeFileSync(BASE_RERAN_FILE, `${JSON.stringify({ runs: [...new Set([...reran, ...first.rerun])].slice(-500), timeouts: [...kept, ...(first.timeouts ?? [])].slice(-200) }, null, 2)}\n`); } catch {}
     }
-    if (first.rerun && !refused.length) baseRedRepair = { key, first: first.why };
-    else if (first.wait) baseRedRepair = { key, first: first.wait };
+    // The rerun is config §3 ci-rerun's, so it needs no push grant; the repair after it does.
+    const waits = first.rerun && !refused.length ? first.why : first.wait;
+    if (waits) baseRedRepair = BASE_PUSH.ok ? { key, first: waits } : { key, line: `No repair ticket is admitted: ${waits}` };
+    else if (!BASE_PUSH.ok) baseRedRepair = { off: noBasePush };
     else {
       const after = chain.after ? { key: chain.after.key, pr: chain.after.row.result?.pr ?? null, merged_at: chain.after.row.merged_at } : null;
       const notes = [...(after ? [`after ${after.key} merged with ${BASE_RED.branch} still red on a run that includes it`] : []), ...(refused.length ? [`its re-run was refused (${refused.join('; ')})`] : first.why ? [first.why] : [])];
@@ -5737,11 +5752,12 @@ if (LOCK_QUEUE && !DRY && !LOCK_QUEUE.queues.some((q) => q.unread)) report.recov
 // Bound for the suites: a local session that starts at Stage 0 ('fresh') or one that runs suites
 // ('suite'): an unfinished fix try, a killed worker last at Stage 4 or 4b, a handoff to 4b, or a requeue
 // resuming its last round there (resumeRound, which resumes only in a kept worktree). Null otherwise.
+// The sync try of the PR next to merge counts as 'fresh', so no new ticket starts while it is held.
 const suiteBound = (r) => {
   if (runsInCloud(r)) return null;
   if (toResume(r)) return SUITE_STAGES.includes(roundStage(r.stage)) ? 'suite' : null;
   if (toHandoff(r)) return SUITE_STAGES.includes(String(r.handoff_stage)) ? 'suite' : null;
-  if (r.fix && !r.fix.finished) return 'suite';
+  if (r.fix && !r.fix.finished) return syncTryNext(r) ? 'fresh' : 'suite';
   const round = existsSync(join(WORKTREES, r.key)) ? resumedStage(r) : null;
   return !round ? 'fresh' : SUITE_STAGES.includes(round) ? 'suite' : null;
 };
@@ -6207,7 +6223,7 @@ if (((BORROW.on || MACHINE_CAP != null || SIBLINGS) && concurrency > 0 && lockWa
   } else lockWhy = l.why;
 }
 // Read under the lock when it was taken; without it the count may race another pass, and says so.
-const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? otherQueues({ self: QUEUE_FILE }) : [];
+const otherRepos = MACHINE_CAP != null || borrowLock || SIBLINGS ? withUnstarted(otherQueues({ self: QUEUE_FILE })) : [];
 // A repo's blind audits and shadow reviews running: workers that belong to no batch's queue, which its
 // passes count against its §3b cap (borrow.mjs otherBatches' `sideOf`).
 function repoSideOf(slug) {
@@ -6335,8 +6351,9 @@ const SLOTS_SNAP = {
   repoWeights: MACHINE_CAP == null || MACHINE_CEILING == null ? {} : repoWeights(otherRepos.map((o) => o.slug), {
     ceiling: MACHINE_CEILING, cap: MACHINE_CAP, raw: (slug) => (slug === REPO_SLUG ? E.configValue('worker-memory') : repoWeightRaw(slug)) }),
   otherRepos, repoBatches: otherBatches({ self: QUEUE_FILE, queues: otherRepos.filter((o) => o.slug === REPO_SLUG), urgentOf: (dir, t) => deskTierIn(CTX, dir, t) }),
-  // Its tickets that unblock desk's own health, which the repo's shared slots go to first (borrow.mjs repoBudget).
-  urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) === FIRST_TIERS.desk).length,
+  // Its tickets that unblock desk's own health, and the sync try of the PR next to merge, which the repo's
+  // shared slots go to first (borrow.mjs repoBudget).
+  urgent: spawnableLocal.filter((t) => firstTierOf(CTX, t.key) >= FIRST_TIERS.desk).length,
   batch: E.batchName(), lastStart: fresh.last_start ?? null, maintHold: MAINT.hold,
   memPool: MEM_POOL,
 };
@@ -6510,7 +6527,7 @@ if (process.env.AUTOPILOT_WORKER_CAP !== 'off' && MACHINE_CAP != null && !DRY) (
     .reduce((n, qq) => n + Object.values(qq.tickets ?? {}).filter((t) => prStatusOf(t)?.state === 'OPEN').length, 0);
   // The cap is the machine's, so busy counts every repo's local workers this pass can read, not only
   // this batch's.
-  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q), 0);
+  const localElsewhere = otherRepos.filter((o) => o.q).reduce((n, o) => n + runningIn(o.q, o.unstarted), 0);
   const reading = {
     busy: running.length + localElsewhere + SLOTS_SNAP.ownBaseFix + SLOTS_SNAP.auditWorkers,
     ready: spawnableLocal.length, availGb: mem.availGb, swapGb: mem.swapGb, lockShare: lockShareOf(LOCK_QUEUE),
@@ -6899,7 +6916,10 @@ const ticketsFor = (t) => ticketSlots - (EXTRA_SLOT && !EXPEDITE_TOOK && t.key !
   + (isBaseRedRepair(t) ? BASE_TOOK : 0);
 // A red base's repair is held by neither the person-use floor nor a shadow review's kept slot, an
 // overdue review's held resume slot included.
-const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : Math.min(ticketsFor(t), localSlots));
+// The sync try of the PR next to merge is held by a shadow review's kept slot only once that review is
+// overdue, as a resume is.
+const localFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t)
+  : Math.min(ticketsFor(t), syncTryNext(t) ? shadowPlan().resumeSlots(Math.min(ticketSlots, PERSON_ROOM)) : localSlots));
 const resumeFor = (t) => (isBaseRedRepair(t) ? ticketsFor(t) : shadowPlan().resumeSlots(ticketsFor(t)));
 const slotsFor = (t, ahead) => FRONT_SLOTS.slots(t, ahead, { ticketSlots: resumeFor(t), localSlots: localFor(t), attempts });
 // The report's line on the extra slot only where there was one to keep (a base fix the sync ended this
@@ -7977,7 +7997,8 @@ const capHolder = localNow.length + (baseFixLive ? 1 : 0) >= concurrency ? null
   : capFull(REPO) ? "the repo's worker cap" : null;
 const slotHolders = [...localNow, ...(baseFixLive ? ['the base conflict fix'] : []), ...(capHolder ? [capHolder] : [])];
 const slotsAllStarted = localNow.length - loopFrom.running >= attempts - loopFrom.attempts;
-const slotsHeld = slotStopAt != null && slotsAllStarted && (capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency);
+const slotsFull = capHolder != null || localNow.length + (baseFixLive ? 1 : 0) >= concurrency;
+const slotsHeld = slotStopAt != null && slotsAllStarted && slotsFull;
 // A hold on every spawn is its own report, so a stop on slots under one holds nothing for a slot.
 const everyHeld = !!(spawnHeld || lowMemory || MAINT.hold || repoUnlocked);
 const SLOT_HELD = !slotsHeld || everyHeld ? {}
@@ -9089,7 +9110,7 @@ const faultOf = (f) => {
   } catch { return null; }
 };
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
-const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
+const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps, setup: (f) => { try { return setupOnly(runJobs(f.runId), f.name); } catch { return []; } } };
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes', formatBase: formatOnMerge(E) } : {});
 // Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
 // `marked` is since when this machine's workers post marked as workers, which redraftAsk reads a reason by.
@@ -10641,7 +10662,11 @@ if (!DRY) {
   try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
   catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
-  for (const x of r.stalls) {
+  // A sync try of the PR next to merge that waits to start is what holds that PR, not the driver.
+  const waits = syncWaits({ tickets: Object.values(qEnd.tickets), holders: slotsFull || slotFull.length ? slotHolders : [],
+    heldBy: (t) => handoffHoldOf(t.key) });
+  for (const w of waits) lines.push(w.line);
+  for (const x of r.stalls.filter((s) => !waits.some((w) => w.pr === s.pr))) {
     const mins = Math.floor((Date.now() - x.since) / 60000);
     let logged;
     try {
