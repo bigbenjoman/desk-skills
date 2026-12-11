@@ -370,7 +370,6 @@ import {
 import {
   auditOutcome,
   logBreaks,
-  logWrittenAt,
 } from './desk-q-audit.mjs';
 import {
   MERGED_WINDOW,
@@ -672,10 +671,6 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
-import {
-  DEGRADED_ENV as MIRROR_DEGRADED_ENV,
-  prRead as mirrorPrRead,
-} from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
@@ -848,6 +843,7 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
+import { finishedAt as prReadFinishedAt, prView } from './pass/pr-read.mjs';
 import {
   decidePrStatus,
   followState,
@@ -8572,38 +8568,13 @@ const prStates = {};
 const prUnread = new Set();
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
-// answered from it with no GitHub read. One read `finished` (the ms its worker finished), just after its
-// worker finished, is not: it may have pushed since the tick, so the PR is dropped from the tick's read
-// for the rest of the pass. Any other is read from the GitHub mirror's copy with mirror reads on
-// (mirror/reads.mjs), one too old to decide on unread this pass (null, as a failed read is) while a
-// fresh one is asked of the mirror, and so is a `finished` read's copy fetched before its worker
-// finished, which may predate its push; else live, under DESK_GH_MIRROR=degraded with the mirror down. Only this pass's own read of GitHub keys the
-// PR's kept review threads (PR_FINGERPRINTS): the tick's read and the mirror's copy may each predate a
-// reply, which a thread read from their fingerprint would miss, then resolve the thread.
-// When ticket `key`'s worker finished, for a `finished` read: its log's last write, else 0 (unknown:
-// any copy fresh enough is taken).
-function finishedAt(key) { return logWrittenAt(STATE, key) ?? 0; }
-// `unread` is called where the mirror's copy is unread, so a caller can tell that from a failed read.
-// `gone` is called with the mirror's reason where its copy is GitHub saying it has no such PR: a failed
-// read, as a live one would be, never unread (a refresh would only store the same answer).
+// answered from the tick's batched read, the GitHub mirror's copy or a live read (pass/pr-read.mjs
+// prView); only a live one keys the PR's kept review threads (PR_FINGERPRINTS).
+const finishedAt = (key) => prReadFinishedAt(STATE, key);
 function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
-  if (finished != null) PR_TICK.delete(Number(n));
-  let v = PR_TICK.get(Number(n));
-  let copied = !!v;
-  let live = false;
-  if (!v) {
-    const m = mirrorPrRead(GH_REPO, n, { since: finished });
-    if (m.source === 'unread') { unread?.(); return null; }
-    if (m.source === 'gone') { gone?.(m.why); return null; }
-    if (m.source === 'mirror') { v = m.view; copied = true; }
-    else {
-      // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
-      live = PR_READS.before('gh', args) === undefined;
-      const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...(m.mode === 'degraded' ? { env: { ...process.env, ...MIRROR_DEGRADED_ENV } } : {}) });
-      try { v = JSON.parse(raw); } catch { return null; }
-    }
-  }
+  const r = prView(n, { repo: GH_REPO, args, tick: PR_TICK, finished, unread, gone, before: (a) => PR_READS.before('gh', a), run: (a, o) => sh('gh', a, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...o }) });
+  const { v, copied, live } = r ?? {};
   if (!v?.state) return null;
   if (!copied && v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
   // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
