@@ -98,6 +98,9 @@ export function put(T, env, name, r) {
     if (r.beat != null) {
       mkdirSync(join(state, 'orchestrators'), { recursive: true });
       writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: r.queue.batch, pid: 1, at: minsAgo(r.beat) }));
+      // The cap that pass ran under: config's, nothing lowering it.
+      const cap = Number(r.conc.split('/').at(-1));
+      writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(r.beat), cap: { config: cap, effective: cap, why: null } })}\n`);
     }
     if (r.otherQueueBeat != null) {
       mkdirSync(join(state, 'orchestrators'), { recursive: true });
