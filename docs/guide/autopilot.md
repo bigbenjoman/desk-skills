@@ -96,7 +96,8 @@ Each tick does this for every batch the repo holds, one after another: the stand
 named batch, each on its own base, with its own log and merge driver. A named batch whose last promotion
 PR is merged, or whose promotion PR is closed, with no ticket running and no ticket PR open, is archived under
 `batches/.done/` instead; a ticket PR still open then goes to the check-in digest for you to merge or
-close. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
+close. A ticket left in it, an unfinished follow-on step, a Done move still owed or a preview database
+still to delete holds the archive until it is settled. A merge driver still running for such a batch has nothing left to merge, so the tick stops it
 (one mid-merge finishes that merge first) and a later tick archives the batch. `batch.mjs start <EPIC> <branch>` starts an epic's feature batch (one per repo at a time), and
 `batch.mjs discard <EPIC>` removes one no ticket has started in. An epic's start that fails discards
 its batch with `--keep-triage`, which keeps the children's triage records, so admitting the epic again
