@@ -320,9 +320,7 @@ import {
   switchTo,
   withValues,
 } from './whats-new.mjs';
-import {
-  spawn,
-} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,

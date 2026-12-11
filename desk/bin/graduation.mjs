@@ -34,7 +34,7 @@ import { fileURLToPath } from 'node:url';
 import { BEHAVIOURS, registryProblems } from './behaviours.mjs';
 import { CHANGELOG_PATH, LABEL, REGISTRY_PATH, rowsOf } from './behaviour-change.mjs';
 import { deskHome, machineBehaviour, ownerRepoFromUrl, releaseChannel, sourceCheckout } from './desk-env.mjs';
-import { DESK_PR_FENCE } from './pass/ticketless-prs.mjs';
+import { BEGIN, END } from './pr-body.mjs';
 import { tryLockFile, unlockFile, writeJsonAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
 
@@ -113,7 +113,7 @@ export const prTitle = (name) => `feat(behaviours): ${name} on by default`;
 // and the merge driver merges it once green and clean-reviewed, as any other (pass/ticketless-prs.mjs).
 export function prBody(c, { host, repo, day }) {
   return [
-    DESK_PR_FENCE,
+    BEGIN,
     `Graduates \`${c.name}\` from opt-in to on by default: ${c.row.what}.`,
     '',
     '## Evidence',
@@ -126,7 +126,7 @@ export function prBody(c, { host, repo, day }) {
     `- \`${REGISTRY_PATH}\`: \`${c.name}\` reads \`default: 'on'\` and \`isNew: false\`.`,
     `- \`${CHANGELOG_PATH}\`: one line for it.`,
     '- A machine or repo that set it where it lives keeps that value, so one that pinned it off stays off. A stable machine that left it unset reads on from its next update.',
-    '<!-- desk-pr: end -->',
+    END,
   ].join('\n');
 }
 
