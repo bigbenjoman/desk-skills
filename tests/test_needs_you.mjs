@@ -5753,6 +5753,38 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     N.needsCount(loadRepos(Date.now(), 'empty1482:E-1').find((r) => r.slug === 'acme__empty1482' && r.batch === 'E-1')).items.filter((i) => i.item.kind === 'ticketless').length, 1);
   t('DS-1482 and for the empty batch beside a standing record, counts nothing',
     N.needsCount(loadRepos(Date.now(), 'both1482:E-1').find((r) => r.slug === 'acme__both1482' && r.batch === 'E-1')).items.filter((i) => i.item.kind === 'ticketless').length, 0);
+  // E-1, with no tickets, records #12 into its own feature base, which no batch keeps: the driver's light
+  // loop merges it there, so it is no item. `extra` changes E-1's queue or a second batch's.
+  const state1564 = (name, ...rest) => join(env.HOME, '.desk-autopilot', `acme__${name}`, ...rest);
+  const write1564 = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
+  const world1564 = (name, port, { base = 'feat/e', lightBases = null, driver = false, e1 = {}, e2 = null, r = granted1482, standingPrs = [], archived = null } = {}) => {
+    if (lightBases) write1564(state1564(name, 'merge-driver', 'light-bases'), lightBases);
+    if (driver) write1564(state1564(name, 'merge-driver', 'repo.lock.d', 'pid'), `${process.pid}\n`);
+    if (archived) write1564(state1564(name, 'batches', archived, 'archive-driver-stopped.json'), '{"pid":1}');
+    const c = empty1482(name, port, r, { supervised: true, tickets: {}, ...(base ? { base } : {}), ...e1 }, standingPrs, e2);
+    return `${c.items.filter((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12').length} ${c.moving.filter((m) => m.key === 'ticketless:12').length}`;
+  };
+  const T9 = { 'E-9': { state: 'triaged', lane: 'A' } };
+  t('DS-1564 AC1/AC2 a PR an empty batch records into its own feature base moves without you: a running driver\'s light loop merges it',
+    world1564('light1564', 7500, { driver: true }), '0 1');
+  t('DS-1564 AC1/AC2 and with no driver running, where its last sweep kept that base for the supervisor to start it',
+    world1564('lightbases1564', 7501, { lightBases: 'feat/d\nfeat/e' }), '0 1');
+  t('DS-1564 with no driver running and the base in no sweep\'s record, nothing merges it: listed',
+    world1564('nodriver1564', 7502, { lightBases: 'feat/d' }), '1 0');
+  t('DS-1564 AC2 where another batch with tickets, not handed over, keeps that base, no light loop runs it: listed',
+    world1564('owned1564', 7503, { driver: true, e2: { supervised: false, base: 'feat/e', tickets: T9, ticketless_prs: [] } }), '1 0');
+  t('DS-1564 AC2 into a production branch, no light loop runs it: listed', world1564('prod1564', 7504, { driver: true, base: 'release' }), '1 0');
+  t('DS-1564 AC2 into the default branch, no light loop runs it: listed', world1564('main1564', 7505, { driver: true, base: null }), '1 0');
+  t('DS-1564 AC3 a batch with a ticket not handed over keeps its feature base and is not swept, so its PR is listed',
+    world1564('unhanded1564', 7506, { driver: true, e1: { supervised: false, tickets: T9 } }), '1 0');
+  t('DS-1564 AC4 a batch left to be archived into the default branch is not swept, so its PR is listed',
+    world1564('archiving1564', 7507, { driver: true, base: null, e1: { tickets: T9 }, archived: 'E-1' }), '1 0');
+  t('DS-1564 AC4 and on a feature base it keeps that base no longer, so the light loop merges it',
+    world1564('archivedlight1564', 7508, { driver: true, e1: { tickets: T9 }, archived: 'E-1' }), '0 1');
+  t('DS-1564 AC5 the standing batch not handed over and an empty batch both record a PR into main: listed, not moving',
+    world1564('standing1564', 7509, { driver: true, base: null, standingPrs: [{ ...rec, pr: 12 }] }), '1 0');
+  write1564(join(env.DESK_HOME, 'repos', 'acme__unread1564', 'batches', 'E-2', 'queue.json'), '{ not json');
+  t('DS-1564 a batch queue that cannot be read stops every light loop, so the PR is listed', world1564('unread1564', 7510, { driver: true }), '1 0');
   const need1121 = (name, port, r) => {
     put(name, { port, beat: 1, ...r, batch: { ticketless_prs: [{ ...rec, pr: 79 }] }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
     return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);
