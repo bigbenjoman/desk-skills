@@ -110,7 +110,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     rerunPerm: E.classPerm('ci-rerun'),
     waived: (names) => ctx.waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(ctx, t.branch)),
-    baseAt: () => ctx.baseAtOf(s.head),
+    baseAt: () => ctx.baseReader.baseAtOf(s.head),
     ...ctx.baseReads(s.head),
   };
   return {
@@ -231,7 +231,7 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   // reads them), it is one of the PRs the batch's red base line names; held on another too, or red beside
   // them on a check only a person clears (`theirs`), it keeps its own line.
   const heldOn = c.base_red?.checks ?? [];
-  if (c.call === 'held' && !c.label && !c.theirs?.length && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseCallers))) {
+  if (c.call === 'held' && !c.label && !c.theirs?.length && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseReader.callers))) {
     ctx.baseRedHeld.push(`#${n} (${t.key})`);
     ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
     return;

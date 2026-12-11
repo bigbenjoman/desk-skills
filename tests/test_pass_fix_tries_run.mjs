@@ -120,7 +120,7 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
 {
   const held = (checks, more = {}) => {
     const { ctx, log } = fakeCtx();
-    Object.assign(ctx, { BASE_RED: { branch: 'main', checks: [{ name: 'tests' }] }, baseCallers: () => new Map([['base tests', ['tests', 'plan']]]) });
+    Object.assign(ctx, { BASE_RED: { branch: 'main', checks: [{ name: 'tests' }] }, baseReader: { callers: () => new Map([['base tests', ['tests', 'plan']]]) } });
     applyFix(ctx, ticket(), 702, HEAD, { call: 'held', class: 'base red', why: 'base red: it', base_red: { class: 'base red', head: HEAD, checks, cleared: [] }, ...more });
     return j([ctx.baseRedHeld, ctx.stuckWaits.map((x) => x.cause), log.waits.map(([c, l]) => [c, l])]);
   };
