@@ -103,8 +103,8 @@ for pr in $old; do
   fi
   moved=""
   for s in $theirs; do
-    if ! printf '%s\n' "$held" | grep -qxF -- "$s"; then missing="$missing ${s#*/}"
-    elif ! printf '%s\n%s\n' "$mine" "$equal" | grep -qxF -- "$s"; then moved="$moved ${s#*/}"; fi
+    if ! grep -qxF -- "$s" <<< "$held"; then missing="$missing ${s#*/}"
+    elif ! grep -qxF -- "$s" <<< "$mine"$'\n'"$equal"; then moved="$moved ${s#*/}"; fi
   done
   if [ -z "$theirs" ]; then echo "kept #$n: it changes no pin, so #$new cannot be shown to hold it"; continue; fi
   if [ -n "$missing" ]; then echo "kept #$n: it upgrades$missing, which #$new does not"; continue; fi
