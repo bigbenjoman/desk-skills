@@ -238,6 +238,20 @@ t('DS-368 AC3 round 2 with a P1 is not clean', reads(r2([p2(), f({ id: 'F2' })])
 t('DS-368 AC3 round 2 with a P0 is not clean', reads(r2([f({ severity: 'P0' })])), false)
 t('DS-368 an uncarried P2 on round 2 still blocks', reads(r2([f({ severity: 'P2' })])), false)
 
+// ---- DS-1531 AC1: after a rebase, a round 1 at the rebased head follows the earlier loop's dirty
+// round 3 at the old head on the same PR, and the gate takes the round 1.
+{
+  const REBASED = 'a'.repeat(40)
+  const gate = await import('../desk/templates/scripts/desk/review-gate.mjs')
+  const writers = new Set(['desk'])
+  const posted = (r) => ({ user: { login: 'desk' }, body: render(r) })
+  const reviews = [posted(r3([f()])), posted(base({ sha: REBASED }))]
+  const read = gate.checkVerdict(reviews, REBASED, writers)
+  t('DS-1531 AC1 the gate passes a round 1 at the rebased head after a dirty round 3', `${read.ok} ${/round 1,/.test(read.message)}`, 'true true')
+  t('DS-1531 AC1 the earlier loop\'s head is no longer the reviewed one', /not the head/.test(gate.checkVerdict(reviews, SHA, writers).message), true)
+  t('DS-1531 AC1 and the round 1 is refused a since, so it reads the whole branch', /since/.test(refused(base({ sha: REBASED, since: SINCE }))), true)
+}
+
 // ---- DS-1217 AC4: the range review-range.mjs chose, named in the heading and why under the markers
 const ranged = (kind, why = 'rebased onto origin/main: the first 2 commits are the patches read at fedcba9') => r2([], { range: { kind, why } })
 t('DS-1217 AC4 a rebase range: the heading names it', heading(ranged('rebase')).startsWith('**desk-review, round 2, fix range after a rebase fedcba9..0123456: No P0, P1 or P2 findings at `0123456`**'), true)

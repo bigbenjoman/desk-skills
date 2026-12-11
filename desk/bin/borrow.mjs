@@ -230,8 +230,10 @@ export function liveRunning(slug, { queues = otherQueues({}), now = Date.now(), 
 }
 
 // The workers a queue has running here: its running tickets but those in a cloud session, which hold
-// nothing on this computer, and its base conflict fix while one runs.
-export const runningIn = (q) => Object.values(q.tickets ?? {}).filter(runningHere).length + (q.base_fix?.running ? 1 : 0);
+// nothing on this computer, and its base conflict fix while one runs. `unstarted` holds the keys of those
+// whose start never came up (never-started.mjs), which hold no worker: its withUnstarted puts it
+// on each otherQueues entry.
+export const runningIn = (q, unstarted = null) => Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
 
 // The machine-wide worker budget, borrowing on or off: the machine profile's cap is a hard limit on
 // the workers running in every repo together, so a pass starts at most the cap less every queue's
@@ -262,7 +264,7 @@ export function machineBudget({ running, wanted = 0, machine = machineCap(), que
   const counts = [];
   let why = '';
   for (const o of queues) {
-    const n = o.error ? capOf(o.slug) : runningIn(o.q);
+    const n = o.error ? capOf(o.slug) : runningIn(o.q, o.unstarted);
     if (o.error) why += `; ${queueName(o)}'s queue cannot be read (${o.error}), so it counts at its cap of ${workers(n)}`;
     counts.push([o.slug, n]);
   }
@@ -388,7 +390,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, urg
 // health: their count is `urgent`, which repoBudget deals to first.
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
   bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0, urgentOf = () => false } = {}) {
-  return queues.map(({ slug, batch = null, path, q, error }) => {
+  return queues.map(({ slug, batch = null, path, q, error, unstarted }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
     const dir = batchStateDir(stateRoot, slug, batch);
@@ -402,7 +404,7 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
       slug,
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
-      running: runningIn(q),
+      running: runningIn(q, unstarted),
       ready: (startsNothing(q) ? 0 : tickets.filter(ready).length) + baseFixDue(q),
       urgent: startsNothing(q) ? 0 : tickets.filter((t) => ready(t) && urgentOf(dir, t)).length,
       share: batchConcurrency(q, limits).n,

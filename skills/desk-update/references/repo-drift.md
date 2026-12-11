@@ -35,7 +35,8 @@ grants, and each ticket that needs it parks naming it (needs-you lists those par
 - **No `MISSING  §3` line, no permission question.** A config with every template row asks none.
 - `MISSING` rows in §2, §3b, §4 and §5 are detected facts, not grants: report them on one ROW line and
   offer `/desk-setup` (a re-run asks exactly those). `INVALID`, `CONFLICT`, `STALLS`, `GRANT`, `UNLISTED`, `UNBOUND`, `NODEV`, `JOBKEY` and `DONTASK` lines are
-  `/desk-setup`'s too: report them, change nothing.
+  `/desk-setup`'s too: report them, change nothing. Report a `CICHECK` line with its command as the
+  §4 Lint value, and offer `/desk-setup` to write it.
 
 If any parked ticket names a row answered here, say that `/desk-needs-you` (its `unset:<key>` item,
 `done`) requeues them.

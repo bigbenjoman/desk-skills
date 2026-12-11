@@ -165,6 +165,18 @@ check "DS-1155 AC4: setup — the ask is raised" '[ "$(asks 401)" = 1 ]'
 jq '.["401"].state = "closed"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 rvloop
 check "DS-1155 AC4: the ask goes once the PR is no longer open" '[ "$(asks 401)" = 0 ] && [ ! -f "$SD/dependabot-ask-401" ]'
+
+# DS-1503: where §4 Format names a command, a ticket's BEHIND PR waits for a worker's sync try. A
+# Dependabot PR has no ticket and no worker, so the driver still updates its branch itself.
+db_prs behind_format "401|$SHA401|false|SUCCESS|$PATCH_T"
+jq '.["401"].mergeState = "BEHIND"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+db_config behind_format patch no
+awk '{ print } /^\| `pr-ready`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$RV_CONFIG" > "$T/config-db-format.md"
+echo '| Format | `node fmt.mjs --fix` |' >> "$T/config-db-format.md"
+RV_CONFIG="$T/config-db-format.md"; rvloop
+check "DS-1503: with §4 Format set, a BEHIND Dependabot PR is still updated with gh pr update-branch, and the log says so" \
+  '[ "$(grep -c "^pr update-branch 401 --repo acme/widgets" "$T/gh.log")" = 1 ] && [ -e "$SD/updated-401-$SHA401" ] && [ "$(cut -d" " -f2 "$SD/update-count-401")" = 1 ] && echo "$out" | grep -qF "#401 BEHIND -> gh pr update-branch (new head and fresh checks follow)"'
+check "DS-1503: no sync try is asked for it" '! ls "$SD"/format-sync-401-* >/dev/null 2>&1 && [ "$(qf T-1 .base_sync)" = null ] && ! echo "$out" | grep -q "sync try"'
 RV_CONFIG=""
 
 finish dependabot

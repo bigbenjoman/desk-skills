@@ -23,6 +23,7 @@
 //   budget         the per-worker budget (desk-env.mjs workerBudget): {usd}, {off}, or null unread
 //   read           { branch, checkout }: the live reads' branch and their clean checkout
 //   lockAware      whether the liveness-lock-aware lever is on for the ticket
+//   locked         whether the pass holds the pass lock (it always does: pass.mjs claim refuses it otherwise)
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   cloud {key}                    advance a cloud session (no log here)
@@ -33,6 +34,7 @@
 //   suite-wait {key, worktree}     -> the suite the worktree runs or waits for, or null
 //   progress {key}                 -> {head (the worktree's HEAD), pushed (origin's branch, or null)}, or null unread
 //   kill {key, pid}                stop the worker's process
+//   session-procs {key, sid}       -> how many processes run session sid (worker-stop.mjs workerProcs), or null unread
 //   step-label {key, question}     -> {kind, was, cmd, row, id} where the park names a step desk runs (step-label.mjs), else null
 //   park {key, question, kind?}    park the ticket, as `kind` where given
 //   build-park {key, question}     -> the park waits only on a §4 Check builds check: {pr, head, checks, command}, or null
@@ -70,14 +72,14 @@ import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText, n
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype, startFailure } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
 import { usageLimit, resetText, limitName } from '../usage-limit.mjs';
-import { wroteSince, heartbeatOnly, waitOnly } from '../worker-cost.mjs';
+import { wroteSince, heartbeatOnly, waitOnly, workerWrote } from '../worker-cost.mjs';
 import { progressMs, suiteHoldMs } from './deadlines.mjs';
 import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
 import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, neverStarted, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
 // unmerged before a requeue): that PR will never merge, so its step would never be due.
@@ -139,7 +141,21 @@ function* wedgedPark(t, why) {
 export function* decideAdvance(s) {
   const { t, log, registry } = s;
   if (runsInCloud(t) && t.cloud) { yield { type: 'cloud', key: t.key }; return; }
-  if (!log) return;
+  // A start that never came up (DS-1553): no log, or one holding only the pass's own preflight lines,
+  // read below as a dead worker by no exit. It goes back to wait for a slot, as an environment start
+  // failure rather than the ticket's, and its slot frees. Its processes are read only once every other
+  // sign of a worker is missing.
+  if (!log || !workerWrote(log.text)) {
+    const seen = { wrote: false, live: registry.read && t.session_id ? registry.liveSids.has(t.session_id) : null, locked: !!s.locked, now: s.now };
+    if (neverStarted(t, { ...seen, procs: 0 }) && neverStarted(t, { ...seen, procs: yield { type: 'session-procs', key: t.key, sid: t.session_id } })) {
+      const handoff = t.handoff_stage != null ? String(t.handoff_stage) : null;
+      yield set(t.key, 'state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', ...(handoff ? ['handoff=pending'] : []));
+      yield say(t.key, 'recovered', `${t.key}: its start never came up (running since ${t.running_at ?? 'a time not recorded'}, with no pid, no worker output in its log, and no process or registry entry for session ${t.session_id}): `
+        + `recorded as an environment start failure, its worker slot freed, and queued to start again${handoff ? ` at Stage ${handoff}` : ''}`);
+      return;
+    }
+    if (!log) return;
+  }
   const { h } = log;
   const live = registry.read && !!t.session_id && registry.liveSids.has(t.session_id);
   const pidOf = () => registry.sessions.find((a) => a.sessionId === t.session_id)?.pid;

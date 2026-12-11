@@ -52,7 +52,10 @@ function update(stateDir, change) {
 // `invariant` (the one it broke) is kept on a new ask, and needs-you lists it with both.
 // `contract` ({ blocked, why_you, recommendation, if_silent, reversible }, needs-you-contract.mjs) is kept
 // on the ask; asked again with one, it replaces the one kept.
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, choice = null, kind = null, invariant = null, contract = null } = {}) {
+// `settles: 'promise'` with `flow` marks the promises check's ask that a flow stopped (promises.mjs
+// watchTick): raised again for that flow within `window` ms of the one kept, it takes the new text under
+// the kept id rather than adding a second ask for the same finding.
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null } = {}) {
   const keys = [...new Set(until)];
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
@@ -68,10 +71,12 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     }
     // A reviewer's ask, or the tmpfs one, kept up to date takes the new text and keeps its id, so a not-now on it holds.
     const kept = settles === 'reviewer' && login ? f.asks.find((a) => a.settles === 'reviewer' && a.login === login)
-      : settles === 'tmpfs' ? f.asks.find((a) => a.settles === 'tmpfs') : null;
+      : settles === 'tmpfs' ? f.asks.find((a) => a.settles === 'tmpfs')
+        : settles === 'promise' && flow ? f.asks.find((a) => a.settles === 'promise' && a.flow === flow && now - Date.parse(a.at) < window) : null;
     if (kept) { kept.text = text; return { id: kept.id, added: false, until: [], ask: { ...kept } }; }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
-    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles } : null;
+    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
+      : settles === 'promise' && flow ? { settles, flow } : null;
     const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...(pick ?? {}),
       ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}), ...(told ?? {}) };
     f.asks.push(a);

@@ -142,8 +142,11 @@ export function* decideBaseSync(s) {
   const behindDue = behindNow && (every <= 0 || sinceSync == null || sinceSync >= every || behindBy > s.behindMax || unsettled);
   // So does one whose conflict fix has not started (base_fix.start): the sync is what finds the conflict
   // resolved by hand, and drops the record. A promotion or epic PR this pass opens is opened from a
-  // synced base; the base gate syncs the base itself before it checks it (base-gate.mjs).
-  const wantSync = s.willSpawn || staleCI.length > 0 || s.epicOpen || !!s.promotionDue || behindDue || (bf?.start != null && !bf.running);
+  // synced base; the base gate syncs the base itself before it checks it (base-gate.mjs). And so does a
+  // base whose stuck sync is on needs-you (base_sync_stuck), with tickets to spawn or none: the sync is what
+  // reads it again, and clears it once the base worktree matches origin.
+  const wantSync = s.willSpawn || staleCI.length > 0 || s.epicOpen || !!s.promotionDue || behindDue || (bf?.start != null && !bf.running)
+    || q.base_sync_stuck != null;
   // Deferred: behind, and nothing needs it synced before the interval is up.
   if (behindNow && !wantSync) {
     const at = new Date(lastSynced + every).toISOString().slice(0, 16).replace('T', ' ');
@@ -368,6 +371,11 @@ export function* decideBaseSync(s) {
     const sha = (x) => String(x).slice(0, 12);
     const mergedGone = (r) => `${BASE} is missing on origin, and its last known head ${sha(r.last)} is in ${SOURCE} (merged, then deleted)`;
     if (sync.recreated) yield baseLine(`base sync: ${mergedGone(sync.recreated)}, so it was recreated at ${SOURCE}'s head ${sha(sync.recreated.at)} and pushed`);
+    // Commits only a merged promotion PR carries (base-sync.mjs promotedWork): kept on a ref, never pushed.
+    if (sync.promoted) {
+      const p = sync.promoted;
+      yield baseLine(`base sync: the base worktree held ${p.count} commit(s) origin's ${BASE} does not, none newer than PR #${p.pr}'s merge into ${SOURCE} at ${p.merged_at}, which carries them, so ${p.dry ? `(dry run) they would be saved on ${p.ref} and the worktree moved` : `they are saved on ${p.ref} (${sha(p.sha)}) and the worktree moved`} to origin's ${BASE}`);
+    }
     // Under config §3 standing-base-push yes it is listed under Taken for you (standing.mjs).
     if (sync.ok && !sync.dry && sync.recreated) yield { type: 'taken', class: 'base-push', what: `recreated ${BASE} at ${SOURCE}'s head ${sha(sync.recreated.at)} and pushed it` };
     if (sync.ok && !sync.dry && sync.merged) yield { type: 'taken', class: 'base-push', what: `merged ${sync.merged} commit(s) from ${SOURCE} into ${BASE} and pushed it` };

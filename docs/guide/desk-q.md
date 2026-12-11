@@ -4,7 +4,7 @@
 
 `desk-q` is a full-screen terminal view of every autopilot queue on the computer. It reads the queues
 straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
-count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
+count, switch a supervisor, answer a needs-you item, requeue, park, drop or admit a ticket), so it is fast and safe to leave open.
 
 Press `?` on any screen for every action desk-q takes and its key, grouped by what it acts on: a
 ticket, a repo, this computer or a setting. `?` or `esc` closes the list.
@@ -13,6 +13,28 @@ On a Queue or a ticket's screen, `n` answers the selected needs-you item without
 shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
 type the answer, and `tab` switches between that line and the options. Your choice is recorded by
 the same `needs-you.mjs record` the skill uses, logged as yours.
+
+On a Queue or a ticket's screen, a key acts on the selected ticket through desk's own `queue.mjs`,
+then shows what it printed and the ticket's new state:
+
+| Key | Does |
+|---|---|
+| `r` | requeue it |
+| `p` | park it, on the question you type |
+| `u` | resume it: a capacity hold is released, a park requeued |
+| `x` | drop it from its batch, after you confirm |
+| `m` | move it to another batch of the repo, after you confirm |
+| `e` | set its levers, priority or notes, and show the value read back |
+
+On a repo's Queue, `i` admits tickets: type their keys, `tab` to put them at the front, and `enter`
+runs `intake.mjs admit` in the background with its progress shown as it goes.
+
+`k` on a check after merge starts the claim command after `:`. Type a session id or a person's name and
+press Enter, and desk-q shows the claim it reads back. On a repo's Queue, `s` installs the repo's
+supervisor and this computer's GitHub mirror where they are missing. If the install fails, desk-q shows
+the error and the command to retry. On What's new, `e` starts the command that sets the selected
+setting, for you to finish with its value. `desk-env` checks each value against its row's form before
+it writes, and keeps the file's previous copy.
 
 | Tab | Shows |
 |---|---|
@@ -31,14 +53,24 @@ desk-q storefront               # one repo, by any unique prefix of its name
 desk-q storefront top ABC-763   # move a ticket to the front of the spawn order
 desk-q storefront workers 4     # change the batch's worker count
 desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
+desk-q storefront claim follow:ABC-761 avi   # claim a check after merge for a session or a person
+desk-q storefront supervisor install         # install the supervisor and the GitHub mirror
+desk-q storefront set merge-method squash    # change one row of the repo's config, keeping config.md.bak
+desk-q machine set release-channel=early     # set a value in this computer's machine profile
 desk-q --plain                  # plain text, for pipes
 desk-q --json home              # the same figures as JSON, for scripts
 desk-q --profile home           # how long a view takes to build, and its slowest functions
 ```
 
-desk-q opens on the screen it last showed in a terminal of that size, then fills in. The slow answers
-(git, the supervisor's state, the Claude session registry) are read in the background and the screen
-redraws as they arrive, so a key press never waits on them. To make that possible it keeps one file,
+desk-q opens on the screen it last showed, cut to fit if the terminal has changed size, then fills in.
+The slow answers (git, the supervisor's state, the Claude session registry) are read in the background
+and the screen redraws as they arrive, so a key press never waits on them. The files a screen reads
+are read once each time the queues are reread, so changing view, tab or row draws from what desk-q
+already holds, and a view you have seen draws at once. Started on one repo (`desk-q storefront`), it
+holds only that repo: the first time you leave it (esc to home, or Costs, Usage or What's new) the
+screen says `Reading the queues…` for a moment while it reads the rest. A change you make from the
+screen (a subscription's default, a setting switched on) is read back before the screen says it is
+saved. To make that possible it keeps one file,
 `~/.desk-autopilot/machine/desk-q-start.json`, holding that last screen and the commands each view
 asked. If a screen is slow, `desk-q --profile <view>` (`home`, a repo, `<repo> show <KEY>`, or
 `--json home`) builds the view and lists the functions it spent the most time in.

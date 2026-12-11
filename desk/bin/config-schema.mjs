@@ -274,9 +274,9 @@ export function parseCloudEnv(raw) {
 // an unset row and no config at all read as `none`: off is the side that changes nothing. `none` beside
 // any other name is invalid, and reads as `none`. A name desk does not know is kept in `unknown`, for
 // the caller to name, and is never on.
-//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], invalid: message | null }
+//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -286,21 +286,36 @@ export const MODEL_BASELINE = 'config';
 export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
-export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
+export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/\s+/).flatMap(spanWords)).filter(Boolean))];
 // `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
 // `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
 export const LEVER_TRIAL_PREFIX = 'trial:';
+// `trial:<lever>=<arm>[,<arm>]` names the arms a valued lever's trial draws beside its baseline, kept
+// whole as one word with the comma-separated words after it that are no lever, `auto`, `none` or
+// `trial:`; lever-registry.mjs trialArms checks them against the lever's values.
+const TRIAL_ARMS = /^trial:[^=,\s]+=/;
+const armWord = (w) => !LEVERS.includes(w) && w !== LEVERS_AUTO && !isNone(w) && !w.startsWith(LEVER_TRIAL_PREFIX);
+const spanWords = (w) => w.split(',').reduce((out, p) => {
+  if (out.length && TRIAL_ARMS.test(out.at(-1)) && armWord(p)) out[out.length - 1] += `,${p}`;
+  else out.push(p);
+  return out;
+}, []);
 export function leverRow(items) {
   const words = leverWords(items);
   const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
-  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length));
+  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length).split('=')[0]);
   const names = named.filter((x) => !x.startsWith(LEVER_TRIAL_PREFIX));
   const unknown = [...names, ...trialWords].filter((n) => !LEVERS.includes(n));
   if (words.some((x) => isNone(x)) && words.length > 1) {
-    return { on: [], unknown, auto: false, trial: [], invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
+    return { on: [], unknown, auto: false, trial: [], arms: {}, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
   }
   const auto = words.includes(LEVERS_AUTO);
-  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? trialWords.filter((n) => LEVERS.includes(n)) : [], invalid: null };
+  const arms = {};
+  for (const w of named.filter((x) => TRIAL_ARMS.test(x))) {
+    const [name, list] = w.slice(LEVER_TRIAL_PREFIX.length).split(/=(.*)/s);
+    if (auto && LEVERS.includes(name)) arms[name] = list.split(',').filter(Boolean);
+  }
+  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? [...new Set(trialWords.filter((n) => LEVERS.includes(n)))] : [], arms, invalid: null };
 }
 export function parseLevers(items) {
   const { on, unknown } = leverRow(items);
@@ -594,6 +609,20 @@ export function parseFixChecks(items) {
   return { checks, errors };
 }
 
+// The §4 command rows whose fixes a base merge into a ticket's branch must run, and commit, before its
+// push (DS-1503 AC2): §4 Format where it names a command, and §4 Codegen where it names one and §4
+// "Checks a format or codegen run fixes" maps a check to `codegen`. `read(id)` gives a row's items (any
+// of null, `none` or a list). Where this is non-empty desk never brings the base in with gh pr
+// update-branch, which merges on GitHub with no fix run before it. -> ['format-cmd'?, 'codegen-cmd'?]
+const setItems = (v) => [].concat(v ?? []).map((x) => String(x ?? '').trim()).filter((x) => x && !/^none\b/i.test(x));
+export function mergeFixRows(read) {
+  const get = (id) => { try { return setItems(read(id)); } catch { return []; } };
+  const rows = [];
+  if (get('format-cmd').length) rows.push('format-cmd');
+  if (get('codegen-cmd').length && parseFixChecks(get('fix-checks')).checks.some((c) => c.fix === 'codegen')) rows.push('codegen-cmd');
+  return rows;
+}
+
 // §4 Live reads items: `<name>: <command>`, as parseOperatorChecks reads them, where the name is a file
 // name too, so it holds no path. A paid call carries both its £ caps after the name, as
 // `<name> [£0.10/call, £2/day]: <command>`; a bracket without both, or a name given twice in any case,
@@ -689,6 +718,7 @@ export const TYPES = Object.freeze({
   tracker: oneOf('jira', 'none'),
   'merge-method': oneOf('squash', 'merge', 'rebase'),
   'suite-weight': oneOf('heavy', 'light'),
+  'related-large-runs': oneOf('local', 'ci'),
   'status-table': oneOf('full', 'quiet'),
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
@@ -738,6 +768,9 @@ export const TYPES = Object.freeze({
 // Whether a row's reader is configValues, the list reader, which refuses `none` beside other items: a
 // list row, a cell type's, and a value row marked listRead.
 export const readsAsList = (entry) => entry.kind === 'list' || !!entry.listRead || !!TYPES[entry.type]?.cell;
+// A §3 row whose value form is its own cell parser (opencode-go's model spans), not yes/ask/no: its
+// value is every span as that parser reads them, and it is written and checked by that parser alone.
+export const ownCellPerm = (entry) => entry?.kind === 'perm' && readsAsList(entry);
 
 // A row's items checked by its entry's type: -> { value, errors: [{ item, error, fatal }] }, value null
 // unless errors is empty; never throws. A cell type parses every item together, as its reader reads
@@ -1005,6 +1038,7 @@ export const ROWS = Object.freeze([
   l('incidental-paths', '4', 'Incidental paths', 'text', ['pnpm-lock.yaml', 'docs/**']),
   l('append-only-paths', '4', 'Append-only paths', 'text', ['messages/*.json'], dflt(['none'])),
   l('stale-check-paths', '4', 'Stale-check paths', 'text', ['pnpm-lock.yaml', 'prisma/schema.prisma']),
+  v('recheck-base', '4', 'Re-check on a newer base', 'text', 'node tests/scope_sections.mjs --json', dflt('any')),
   v('merge-method', '4', 'Merge method', 'merge-method', 'squash'),
   v('repo-merge-settings', '4', 'Repo merge settings', 'text', 'auto-merge allowed; delete_branch_on_merge on'),
   v('gh-token-scopes', '4', 'gh token scopes', 'text', 'repo, workflow', unread),
@@ -1029,6 +1063,7 @@ export const ROWS = Object.freeze([
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
   v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
+  v('related-large-runs', '4', 'Large related runs', 'related-large-runs', 'ci', dflt('local')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),

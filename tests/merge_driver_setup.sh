@@ -59,7 +59,10 @@ cat > "$T/config.md" <<EOF
 | Merge method | \`squash\` |
 | Required checks | \`test\` |
 | Merge holds | \`none\` |
+| Re-check on a newer base | \`none\` |
 EOF
+# The re-check is off here: a suite's PR heads are not commits its repo has, so the re-check could never
+# read them. test_merge_driver_stale.sh turns it on against a real scratch origin.
 
 # The fake gh. PRs live in prs.json: { "<n>": { head, base, sha, state, draft, checks: [[name, conclusion]] } }.
 cat > "$T/stub/gh" <<EOF
@@ -264,6 +267,9 @@ if (a[0] === 'pr' && a[1] === 'list') {
   p.state = 'merged';
   fs.writeFileSync(F, JSON.stringify(prs));
   fs.appendFileSync('$T/merges.log', a[2] + ' ' + p.base + ' ' + at('--match-head-commit') + '\n');
+  // gh.onmerge: a shell command run after each merge with PR set to its number, so a suite with a real
+  // origin can land the PR there as GitHub would.
+  if (fs.existsSync('$T/gh.onmerge')) require('child_process').execSync(fs.readFileSync('$T/gh.onmerge', 'utf8'), { stdio: 'ignore', env: { ...process.env, PR: a[2] } });
 } else {
   console.error('fake gh: unhandled ' + a.join(' ')); process.exit(1);
 }

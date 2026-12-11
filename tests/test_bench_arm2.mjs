@@ -309,6 +309,7 @@ t('AC2 a Codex seat that left no session log is failed', `${results(noLog)['one.
 const seatRun = (arm, status) => ({ arm, status, result: status === 'reviewed' ? { seeds: [{ id: 's', file: 'a', line: 1, end: 2 }], findings: [], effort: 'high' } : null });
 const crossed = renderReport({ out: 'x', marks: {}, run: { leftOut: [], tasks: [{ task: 'a', runs: [seatRun('current', 'failed'), seatRun('codex', 'reviewed')] }, { task: 'b', runs: [seatRun('current', 'reviewed'), seatRun('codex', 'failed')] }] } });
 t('equal seed counts over different tasks still say so', crossed.includes('did not review the same seeds'), true);
+t('DS-1558 AC2 a seat run that is not comparable is named with why', renderReport({ out: 'x', marks: {}, run: { leftOut: [], tasks: [{ task: 'a', runs: [{ arm: 'codex', status: 'not run', why: 'not comparable: no isolated home' }] }] } }).includes('## Runs not run\n\n- a (codex): not comparable: no isolated home'), true);
 
 // With config §3 codex-review no, nothing goes to Codex.
 const refusedRoot = join(dir, 'config-refused');

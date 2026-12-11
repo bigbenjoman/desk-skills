@@ -510,6 +510,28 @@ f = await S.until((x) => reviewsCell(rowOf(x, 'spare codex')) === '◉ all');
 t('DS-1416 AC3 and it is the reviews default', reviewsCell(rowOf(f, 'spare codex')), '◉ all');
 S.done();
 
+// ---- DS-1526: with reads held, as bin/desk-q opens the screen, a save's own frame shows what it wrote.
+// desk-env runs as a child process, so its write to the subscriptions file reaches no file this process
+// holds: the frame whose footer says the save is done must already show the row it changed, and so must
+// the undo's (a save of a numbered row, by desk-env subscription default).
+const SPARE9 = join(H, '.codex-logins', 'login-9');
+makeLabelledFolder(SPARE9, 'held codex');
+writeFileSync(join(SPARE9, 'auth.json'), '{}');
+const HR = open({ holdsReads: true });
+await sleep(20);
+await HR.press('6');
+await HR.until((x) => rowOf(x, 'held codex') && reviewsCell(rowOf(x, 'spare codex')) === '◉ all' && has(x, 'a add ·'));
+await selectRow(HR, 'held codex');
+await HR.press('r');
+f = await HR.until((x) => has(x, 'Reviews now use') || has(x, "Can't use"));
+t('DS-1526 with reads held, r says reviews now use it', hasWrapped(f, '✓ Reviews now use Codex (held codex). u undoes.'), true);
+t('DS-1526 and that same frame shows it as the reviews default, the old default unused', `${reviewsCell(rowOf(f, 'held codex'))} ${reviewsCell(rowOf(f, 'spare codex'))}`, '◉ all ○');
+await HR.press('u');
+f = await HR.until((x) => has(x, 'again.') || has(x, 'Not saved') || has(x, 'nothing to undo'));
+t('DS-1526 with reads held, u puts reviews back', hasWrapped(f, 'Reviews use') && hasWrapped(f, 'Codex (spare codex) again.'), true);
+t('DS-1526 and that same frame shows the old default back', `${reviewsCell(rowOf(f, 'held codex'))} ${reviewsCell(rowOf(f, 'spare codex'))}`, '○ ◉ all');
+HR.done();
+
 // ---- DS-1416 AC5: an unlisted row whose listing desk-env refuses writes nothing else, and says why on its row
 const SPARE2 = join(H, '.codex-logins', 'login-8');
 makeLabelledFolder(SPARE2, 'other codex');
