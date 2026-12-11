@@ -50,7 +50,7 @@ function linkEntries(from, to, hidden) {
   for (const n of names) if (!hidden.includes(n)) symlinkSync(join(from, n), join(to, n));
 }
 
-// A throwaway home for one Codex run: links to everything in the person's home and the Codex login
+// A throwaway home for one Codex run, or bench-blind.mjs's Codex judge: links to everything in the person's home and the Codex login
 // folder `loginDir` but the entries hidden above, so the login, its config and the toolchain's caches
 // work as usual. Not under the temporary folder, where codex will not put its helpers, nor the run's
 // own, which no arm may read.   -> { env, record (for result.json), end }; `end` removes it
@@ -63,13 +63,16 @@ export function isolateHome(loginDir, env) {
   // Made where missing, so the run's session log lands in the login's folder.
   mkdirSync(join(loginDir, 'sessions'), { recursive: true });
   linkEntries(loginDir, codexHome, LOGIN_HIDDEN);
+  const signIn = () => { try { return readFileSync(join(loginDir, 'auth.json'), 'utf8'); } catch { return null; } };
+  const before = signIn();
   return { env: { ...env, HOME: home, CODEX_HOME: codexHome },
     record: { home, codex_home: codexHome, hidden: [...HOME_HIDDEN.map((n) => `~/${n}`), ...LOGIN_HIDDEN.map((n) => `CODEX_HOME/${n}`)] },
     end() {
       try {
-        // A refreshed sign-in saved by rename replaces the link: the login must keep it, or its old token is spent.
+        // A refreshed sign-in saved by rename replaces the link: the login must keep it, or
+        // its old token is spent, unless the login signed in again itself meanwhile.
         const auth = join(codexHome, 'auth.json');
-        if (lstatSync(auth, { throwIfNoEntry: false })?.isFile()) copyFileSync(auth, join(loginDir, 'auth.json'));
+        if (lstatSync(auth, { throwIfNoEntry: false })?.isFile() && signIn() === before) copyFileSync(auth, join(loginDir, 'auth.json'));
       } finally { rmSync(home, { recursive: true, force: true }); }
     } };
 }

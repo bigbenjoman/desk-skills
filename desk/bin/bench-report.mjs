@@ -334,7 +334,9 @@ export function armFigures(tasks, arm, scores) {
     }
     return m;
   };
-  const list = scores?.scores ?? [];
+  // A score counts only for a run that counts; a Codex one only where it was exported from this very run
+  // (its `at`), as a run that was not comparable is made again beside its old scores.
+  const list = (scores?.scores ?? []).filter((s) => ran.some((r) => r.task === s.task && (r.result?.runner !== 'codex' || r.result.at === s.at)));
   const model = ran.map((r) => r.result?.model).find(Boolean);
   // Every scored run, accepted or not: what a session costs whatever its outcome.
   const scored = ran.filter((r) => SCORED.has(r.status));

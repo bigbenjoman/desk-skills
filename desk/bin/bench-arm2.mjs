@@ -499,6 +499,8 @@ export function renderReport({ out, run, marks }) {
   for (const [label, cell] of rows) text.push(`| ${label} | ${figures.map((f) => cell(f)).join(' | ')} |`);
   const failed = run.tasks.flatMap((t) => t.runs.filter((r) => r.status === 'failed').map((r) => `- ${t.task} (${r.arm}): ${r.why ?? 'no reason recorded'}`));
   if (failed.length) text.push('', '## Failed runs', '', ...failed);
+  const notRun = run.tasks.flatMap((t) => t.runs.filter((r) => r.status === 'not run' && r.why).map((r) => `- ${t.task} (${r.arm}): ${r.why}`));
+  if (notRun.length) text.push('', '## Runs not run', '', ...notRun);
   const list = unmatchedFindings(run);
   if (list.length) {
     text.push('', '## Findings matching no seed', '', 'Mark each one with `bench-arm2.mjs mark --out <out> <id> real|false-alarm`. It counts only once marked.', '',

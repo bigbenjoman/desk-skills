@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, 
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARMS, CODEX_MODEL, FABLE_ARM, SANDBOX_CONFIG, codexTokens, codexVerdict, parseArgs, sandboxRefusals } from '../desk/bin/bench-arm3.mjs';
+import { ARMS, CODEX_MODEL, FABLE_ARM, SANDBOX_CONFIG, codexTokens, codexVerdict, isolateHome, parseArgs, sandboxRefusals } from '../desk/bin/bench-arm3.mjs';
 import { codexRanAt } from '../desk/bin/codex-usage.mjs';
 import { creditState, newestCredits, usingOverage } from '../desk/bin/bench-credits.mjs';
 import { renderReport, loadRun } from '../desk/bin/bench-report.mjs';
@@ -234,8 +234,10 @@ t('AC4 and the run carries on to its own result', fixHigh.status, 'accepted');
 t('a Codex side spends none of the USD budget', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).spent.toFixed(2), '0.04');
 
 // AC5: the report, Claude and Codex on separate allowance lines.
-const report = renderReport({ out, run: loadRun(out), joined: { arms: Object.fromEntries(ARMS.map((a) => [a.name, { scores: [{ task: 'fix', score: 3 }] }])) }, baseline: { ok: false, why: 'none', path: 'x' } }).text;
-const row = (label) => report.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
+const joined = { arms: Object.fromEntries(ARMS.map((a) => [a.name, { scores: [{ task: 'fix', score: 3, at: res[`fix.${a.name}`].at }] }])) };
+const reportOf = () => renderReport({ out, run: loadRun(out), joined, baseline: { ok: false, why: 'none', path: 'x' } }).text;
+const report = reportOf();
+const row = (label, text = report) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
 t('AC5 all four sides side by side', report.includes('| Figure | Phase 0 baseline | codex-high | codex-medium | opus-medium | sonnet |'), true);
 t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2 / 1 of 2 / 1 of 2 / 1 of 2');
 t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored)');
@@ -258,10 +260,21 @@ const { dir: highDir, isolation, ...before } = fixHigh;
 writeFileSync(join(highDir, 'result.json'), JSON.stringify(before));
 const old = loadRun(out).tasks.find((x) => x.task === 'fix').runs.find((x) => x.arm === 'codex-high');
 t('DS-1558 AC2 a stored Codex result with no isolation is marked not comparable', `${old.status} ${/^not comparable: /.test(old.why)}`, 'not run true');
+t('DS-1558 AC2 and its blind score counts nowhere', /### codex-high\n[\s\S]*?\| Mean blind score \(1 to 5\) \| no baseline \| not scored \|/.test(reportOf()), true);
 const oldExport = spawnSync(process.execPath, [join(dirname(SCRIPT), 'bench-blind.mjs'), 'export', '--tasks', setFile, '--out', out, '--dest', join(dir, 'blind-old')], { encoding: 'utf8', env: gitEnv });
 t('DS-1558 AC2 and gets no blind sheet', `${oldExport.status} ${Object.values(JSON.parse(readFileSync(join(dir, 'blind-old', 'key.json'), 'utf8')).tasks.fix).find((x) => x.arm === 'codex-high').change}`, '0 false');
 r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3'], { DESK_USAGE_DIR: join(dir, 'usage-again') });
 t('DS-1558 AC2 and the next bench runs it alone again', `${r.status} ${calls('codex').length} ${calls('claude').length} ${!!results(out)['fix.codex-high'].isolation}`, '0 1 0 true');
+t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), 'not scored / 3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored)');
+
+// A login that signs in again itself while a run refreshes its own copy keeps its own.
+process.env.DESK_USAGE_DIR = join(dir, 'usage');
+const iso = isolateHome(codexHome, gitEnv);
+rmSync(join(iso.env.CODEX_HOME, 'auth.json'));
+writeFileSync(join(iso.env.CODEX_HOME, 'auth.json'), '{"run":true}');
+writeFileSync(join(codexHome, 'auth.json'), '{"login":true}');
+iso.end();
+t('DS-1558 a sign-in made by the login itself meanwhile is not overwritten', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"login":true}');
 
 // AC2: a Codex side still running at the timeout is ended, and the run fails on it.
 const hung = join(dir, 'out-hang');
