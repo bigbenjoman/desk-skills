@@ -373,11 +373,12 @@ check "DS-763 AC5 a crash on the base is not compared either" '[ $rc = 2 ] && ec
 
 # A recording $1 of one run that parks A-1 for $2, naming scratch dirs mktemp made in the TMPDIR $3
 # ("$3/pass-setup.XXXXXX", so a TMPDIR ending in a slash, as a Mac's does, gives a //) with the random
-# name $4, in its output and its queue.
+# name $4, in its output and its queue, and a stand-in's session id ending in that name as
+# tests/pass_setup.sh's SID_SUFFIX makes it.
 mkrec(){ mkdir -p "$T/$1/test_pass_x.sh"
   cat > "$T/$1/test_pass_x.sh/1.json" <<EOF
 {"run":1,"started":1000,"ended":2000,"at_line":0,"exit":0,"signal":null,"archive":null,
- "out":"parked A-1: $2\nlog in $3/pass-setup.$4/state/logs/A-1.log\n",
+ "out":"parked A-1: $2\nlog in $3/pass-setup.$4/state/logs/A-1.log\nno process for session never-1-passsetup$4\n",
  "queue":{"tickets":{"A-1":{"state":"parked","why":"$2","wt":"$3/test-pass-other.$4/wt/A-1"}}}}
 EOF
 }
