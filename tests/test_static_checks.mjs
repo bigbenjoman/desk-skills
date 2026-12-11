@@ -268,9 +268,11 @@ t('DS-1591 AC3 a text cut to a length, however it is written, is found', bareCut
   'const a = s.slice(0, 200);', 'const b = s.substring(0, 2_000);', 'const c = s.slice(0, LINE_MAX);', 'const d = `${s.slice(0, n - 1)}…`;',
   "const e = x.split('\\n')[0].slice(0, 120);", 'const f = s?.slice(0, 300);', 'const g = s.slice(0, 40);', 'const h = s.slice(0, cap);',
   'const i = s.slice(0, opts.max);', 'const j = s.slice(0, lineWidth - 2);', 'const k = text.slice(at, at + 200);',
-  'const l = summary.slice(0, room);', 'const m = s.slice(0, Math.min(max, 300));', 'const o = s.slice(0, keep(f(x)));'].join('\n')), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  'const l = summary.slice(0, room);', 'const m = s.slice(0, Math.min(max, 300));', 'const o = s.slice(0, keep(f(x)));',
+  'const p = summary.slice(0, 16);', 'const q = String(r.question).slice(0, 3);', 'const r = text.slice(at, at + 5);'].join('\n')),
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
 t('DS-1591 AC3 a hash, a date, a position, a list and a line with a reason are not', bareCuts([
-  'sha.slice(0, 12); iso.slice(0, 19);', 's.slice(0, i);', 'xs.slice(0, SHOWN).map(f);', 'for (const x of xs.slice(0, SHOWN)) f(x);',
+  "sha.slice(0, 12); iso.slice(0, 19); String(r.head ?? '').slice(0, 9); new Date(t).toISOString().slice(0, 10); x.createdAt.slice(0, 16);", 's.slice(0, i);', 'xs.slice(0, SHOWN).map(f);', 'for (const x of xs.slice(0, SHOWN)) f(x);',
   '[...xs.slice(0, n - 1), y];', 'const ys = xs.slice(0, SHOWN); // cut-ok: a list', '// s.slice(0, 200)', 'cutText(s, 200);',
   "s.slice(0, s.indexOf(':')); s.slice(0, -1); s.slice(0, -'.json'.length);", 's.slice(0, i + 1); s.slice(0, m.index); s.slice(0, cutAt);'].join('\n')), []);
 const K = scratch('desk-static-cuts-');

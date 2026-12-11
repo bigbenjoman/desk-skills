@@ -109,7 +109,7 @@ const ERRORISH = /\b(?:error|errors|fatal|failed|failure|denied|forbidden|unauth
 export function stepError(out) {
   const lines = String(out ?? '').split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim()).filter(Boolean);
   const named = lines.filter((l) => ERRORISH.test(l));
-  return (named.length ? named.slice(0, 3) : lines.slice(-3)).map((l) => clipText(l, 300)).join(' / ') || 'no output';
+  return (named.length ? named.slice(0, 3) : lines.slice(-3)).map((l) => clipText(l, 300)).join(' / ') || 'no output'; // cut-ok: a list
 }
 
 // Runs one command in `cwd` through sh. -> { ok, code, out }.

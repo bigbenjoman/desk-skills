@@ -2170,7 +2170,7 @@ export function scaleFor(dur, now, zoom = 'auto') {
     span = Math.min(48, Math.max(12, Math.ceil(dur / HOUR / 6) * 6)) * HOUR;
     const h0 = Math.ceil((now - dayAt(now, 0)) / (6 * HOUR)) * 6;
     for (let h = h0, t; (t = dayAt(now, 0, h)) < now + span; h += 6) {
-      ticks.push({ t, label: new Date(t).getHours() === 0 ? dmy(t).slice(0, 3) : dayAndTime(t).slice(-5) });
+      ticks.push({ t, label: new Date(t).getHours() === 0 ? dmy(t).slice(0, 3) : dayAndTime(t).slice(-5) }); // cut-ok: a date
     }
   } else if (id === 'days') {
     const days = Math.min(28, Math.max(3, Math.ceil(dur / DAY) + 1));
@@ -3821,7 +3821,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
 }
 // A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
 export function usageText(x, now) {
-  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2);
+  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2); // cut-ok: a list
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
@@ -4413,7 +4413,7 @@ const greyNote = (tag, text) => ({ tag: `· ${tag}`, sgr: GREY, text: [[text, nu
 const STALE_TAG = '▲ desk';
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
   const c = String(installed);
-  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
+  const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `; // cut-ok: a sha
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 // The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
@@ -4876,7 +4876,7 @@ function leaseNotes(repos, now) {
 // as one sentence, then the latest test run whose Jest workers went over its test cap, or null with none.
 export function heaviestRuns(peaks, now) {
   const today = (peaks ?? []).filter((e) => now - Date.parse(e.at) < 86_400_000 && Date.parse(e.at) <= now);
-  const top = [...today].sort((a, b) => b.peak_rss_gb - a.peak_rss_gb).slice(0, 3);
+  const top = [...today].sort((a, b) => b.peak_rss_gb - a.peak_rss_gb).slice(0, 3); // cut-ok: a list
   if (!top.length) return null;
   const who = (e) => e.ticket ?? (e.worktree ? basename(e.worktree) : 'a session');
   const over = today.filter((e) => e.jest_cap && e.jest_workers > e.jest_cap);

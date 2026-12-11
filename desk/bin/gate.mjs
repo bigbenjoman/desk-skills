@@ -916,7 +916,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     if (read.some((x) => !Array.isArray(x) || x.length >= ANNOTATION_CAP)) return no('annotations', { checks: [n] });
     const fails = read.flat();
     const stray = fails.filter((a) => !tests.some((t) => namesTest(a, t)));
-    if (!fails.length || stray.length) return no('tests', { checks: [n], lines: stray.map((a) => (a.title ? `${String(a.title).trim()}: ${a.message}` : a.message)).slice(0, 3) });
+    if (!fails.length || stray.length) return no('tests', { checks: [n], lines: stray.map((a) => (a.title ? `${String(a.title).trim()}: ${a.message}` : a.message)).slice(0, 3) }); // cut-ok: a list
     for (const t of tests) if (fails.some((a) => namesTest(a, t))) waivedTests.push({ check: n, file: t.file, title: t.title });
   }
   if (!files) return no('files');
@@ -925,7 +925,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     for (const glob of globs.get(n)) {
       const re = globToRegExp(glob);
       const hit = files.filter((f) => re.test(f));
-      if (hit.length) hits.push({ check: n, glob, files: hit.slice(0, 5) });
+      if (hit.length) hits.push({ check: n, glob, files: hit.slice(0, 5) }); // cut-ok: a list
     }
   }
   if (hits.length) return no('paths', { hits });
@@ -1230,7 +1230,7 @@ if (isMain) {
           externalReview: externalPassed(checks, stateChecks),
           externalRunning: externalRunning(checks, stateChecks),
           unreported: unreported(gate, checks, { required, stateChecks }),
-          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })),
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })), // cut-ok: a list
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),

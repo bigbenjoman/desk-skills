@@ -95,7 +95,7 @@ const isoWeek = (k) => {
   return 1 + Math.round(((d - jan4) / 86_400_000 - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7);
 };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`;
+const monthName = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1].slice(0, 3)} ${m.slice(0, 4)}`; // cut-ok: a month key
 
 // ---- the metrics, as the pages title and format them ----------------------------------------------------
 // `less` and `more` word a figure below and above before levers; every metric is lower-is-better.
@@ -439,7 +439,7 @@ const changesFile = (n) => (n === 1 ? 'changes.html' : `changes-${n}.html`);
 
 function lastChanges(pages, tz, nowMs) {
   const all = pages.flatMap((p) => p.days.flatMap((d) => d.entries.map((e) => ({ e, p }))));
-  const five = all.slice(0, 5);
+  const five = all.slice(0, 5); // cut-ok: a list
   const list = five.length
     ? `<div class="card list">${five.map(({ e, p }) => `<a class="li" href="${changeHref(p.page, e.id)}"><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="w">${esc(when(e.at, tz))}</span><span class="t">${esc(clip(e.title))}</span><span class="ef">${esc(effectWords(e, p, nowMs))}</span></a>`).join('')}</div>`
     : '<div class="card list"><p class="li-empty muted">Nothing has changed how desk works in the last 7 days.</p></div>';
@@ -962,7 +962,7 @@ function quotaCards(q) {
   const calCard = cardTable('t-qcal', 'Calibration', `Each account’s use, headless and interactive apart, over the last ${q.window_days} days`,
     ['Account, use, window', 'Spans', 'Readings', 'Points per unit (90%)', 'Lower bound'], calRows.length ? calRows : [['Accounts', noData('no session on the usage ledger holds a reading of the limits')]],
     '<p class="note">A span is two readings of one limit with only one kind of use between them. A unit is a million tokens at the bench’s weights for each model and token type. Lower bound: a span ended at a full limit, so it rose less than its use.</p>');
-  const days = (q.days ?? []).filter((d) => d.day >= addDays(q.to.slice(0, 10), -(QUOTA_DAYS - 1)));
+  const days = (q.days ?? []).filter((d) => d.day >= addDays(q.to.slice(0, 10), -(QUOTA_DAYS - 1))); // cut-ok: a date
   const dayRows = days.map((d) => (d.unexplained ? [esc(`${dayLabel(d.day)}, ${q.labels?.[d.account] ?? d.account}`), p1(d.movement), range(d.explained), range(d.unexplained), d.share == null ? '' : `${Math.round(d.share * 100)}%`]
     : [esc(`${dayLabel(d.day)}, ${q.labels?.[d.account] ?? d.account}`), noData(d.reason)]));
   const weekRows = (q.weeks ?? []).slice(-4).map((w) => [esc(`Week of ${dayLabel(w.week)}, ${q.labels?.[w.account] ?? w.account}`),

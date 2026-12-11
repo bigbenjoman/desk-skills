@@ -3077,7 +3077,7 @@ function acceptedReverdict(f, key) {
 function targetedBrief(x) {
   if (!x) return [];
   return ['### Targeted: review only what the base changed under the review', '',
-    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` +
+    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` + // cut-ok: a sha
       "So run desk-review's targeted round (its references/targeted.md) on these and nothing else, and carry the rest of that review:", '',
     `- Changed by the base: ${x.files.join(', ')}`,
     `- The PR's code that uses them: ${x.users?.length ? x.users.join(', ') : 'none of its changed files names one'}`, ''];

@@ -4067,7 +4067,7 @@ function publishCodexPatch(t) {
   const recorded = t.park?.codex_committed;
   const onStart = (sha) => !!sha && sh('git', ['-C', wt, 'rev-parse', '-q', '--verify', `${sha}^`], { tolerant: true }) === start;
   let committed = tip === start ? null : onStart(recorded) ? recorded : madeCommit(wt, start);
-  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`);
+  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`); // cut-ok: a sha
   // The config recorded at this commit: a record for another commit (an earlier attempt's) is not this one's.
   let configAt = committed && t.park?.codex_committed === committed ? t.park?.codex_config ?? null : null;
   const configNow = () => { try { return gitConfigDigest(wt); } catch { return null; } };
@@ -7345,7 +7345,7 @@ function busyWorktree(t, { push = false } = {}) {
       const plain = shOut('git', ['-C', wt, 'push', 'origin', branch]);
       if (plain.ok) {
         keepSlot(slot);
-        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`);
+        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`); // cut-ok: a sha
         return null;
       }
       git(['reset', '-q', '--keep', t.worker_head.sha]);

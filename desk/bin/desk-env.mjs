@@ -1985,7 +1985,7 @@ export function branchProblem(name) {
 const BRANCH_PREFIX = { bug: 'fix', chore: 'chore' };
 export function branchFor({ key, type, summary, from }) {
   const prefix = /^([a-z]+)\//.exec(String(from ?? ''))?.[1] ?? BRANCH_PREFIX[String(type ?? '').toLowerCase()] ?? 'feat';
-  const words = String(summary ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 6);
+  const words = String(summary ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 6); // cut-ok: a list of words
   return [`${prefix}/${key}`, ...words].join('-');
 }
 

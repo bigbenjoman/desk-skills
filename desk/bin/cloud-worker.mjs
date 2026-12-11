@@ -334,7 +334,7 @@ function reviewSteps(review) {
 // fetches it into the ticket's screenshot directory, uploads them as a local worker's, then deletes it.
 // `started` (the session's start, ISO) makes it the session's own, so a ref an earlier session of the
 // ticket left on origin is neither uploaded as this one's nor in the way of its push.
-export const shotsRef = (branch, started) => `desk-shots/${branch}/${String(started ?? '').replace(/\D/g, '').slice(0, 14)}`;
+export const shotsRef = (branch, started) => `desk-shots/${branch}/${String(started ?? '').replace(/\D/g, '').slice(0, 14)}`; // cut-ok: digits of a time
 // The variable a cloud environment carries its own name in, as /desk-setup proposes it: nothing else in
 // a session names the environment it runs in.
 export const CLOUD_ENV_VAR = 'DESK_CLOUD_ENV';
@@ -1194,7 +1194,7 @@ const gitWhy = (r) => String(r.stderr || r.stdout || r.error?.message || '').tri
 
 // How far a usage ref's stamp (the session's clock) may run past the pass's record of its end.
 export const USAGE_STAMP_SKEW_MS = 5 * 60_000;
-const stampMs = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14), +s.slice(14, 17));
+const stampMs = (s) => Date.UTC(+s.slice(0, 4), +s.slice(4, 6) - 1, +s.slice(6, 8), +s.slice(8, 10), +s.slice(10, 12), +s.slice(12, 14), +s.slice(14, 17)); // cut-ok: digits of a time
 
 // Collects this installer's usage refs on origin (cloud-usage-hook.mjs) into the ended records of
 // `stateDir` and the usage ledger, then deletes them. Each stop pushes the whole session so far, so a

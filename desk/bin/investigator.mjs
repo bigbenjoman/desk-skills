@@ -167,7 +167,7 @@ export function bugBody({ r, short, permalink, environment, issue, sha, branch, 
   const steps = [].concat(r.steps ?? []).map((s) => oneLine(s, 400)).filter(Boolean);
   const criterion = oneLine(r.criterion, 800);
   const ac = /^given\b/i.test(criterion) ? criterion : `Given the reproduction above, when it is run, then ${oneLine(r.expected, 400) || 'no error is reported'}.`;
-  const seen = String(issue?.lastSeen ?? '').slice(0, 10) || day;
+  const seen = String(issue?.lastSeen ?? '').slice(0, 10) || day; // cut-ok: a date
   const decided = topAsked
     ? `filed from Sentry ${short} as expedited at ${chosen}; it judged ${asked}, which only the person sets, and its case for ${asked} is on the check-in digest`
     : `filed from Sentry ${short} as expedited${chosen ? ` at ${chosen}` : ''}`;

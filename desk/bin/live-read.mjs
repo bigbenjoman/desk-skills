@@ -151,7 +151,7 @@ export function prepareCheckout(dir, { origin, branch }) {
   if (co.status !== 0) return { ok: false, why: `checking out origin's ${branch} in ${dir} failed: ${tail(co)}` };
   const head = git('-C', dir, 'rev-parse', 'HEAD').stdout.trim();
   const want = git('-C', dir, 'rev-parse', ref).stdout.trim();
-  if (!/^[0-9a-f]{40}$/.test(head) || head !== want) return { ok: false, why: `${dir} is at ${head.slice(0, 9) || 'no commit'}, not origin's ${branch} ${want.slice(0, 9)}` };
+  if (!/^[0-9a-f]{40}$/.test(head) || head !== want) return { ok: false, why: `${dir} is at ${head.slice(0, 9) || 'no commit'}, not origin's ${branch} ${want.slice(0, 9)}` }; // cut-ok: a sha
   return { ok: true, sha: head };
 }
 
@@ -216,7 +216,7 @@ export function copyFixtures({ state, key, worktree, max = MAX_BYTES }) {
       if (/[/\\]/.test(name)) { refused.push({ name, why: 'its name holds a path separator' }); continue; }
       const ranAt = hostFixtureHead(name);
       if (ranAt && ranAt !== now()) {
-        refused.push({ name, why: `it is a result for ${ranAt.slice(0, 9)}, and the worktree is at ${now()?.slice(0, 9) ?? 'no commit'}` });
+        refused.push({ name, why: `it is a result for ${ranAt.slice(0, 9)}, and the worktree is at ${now()?.slice(0, 9) ?? 'no commit'}` }); // cut-ok: a sha
         rmSync(join(dir, name), { force: true });
         continue;
       }
