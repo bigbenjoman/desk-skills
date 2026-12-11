@@ -396,7 +396,10 @@ only there. It runs on the Codex login whose weekly reading the quota guard take
 and spends none of the USD budget. Its tokens come from its own session log, kept as
 `codex-session.jsonl`. Every tool call the sandbox refused is listed under `refusals` in its
 `result.json`, and the run is still scored on its hidden tests. The report gives the Claude and Codex
-allowances separate rows.
+allowances separate rows. A caller's Codex arm with `system` text gets it at the head of its prompt,
+kept as `system.md` as a Claude arm's is. A stored result for any arm with `system` text whose folder
+has no `system.md` ran without it: the bench marks it void and runs it again, and the report counts a
+void run as not run.
 
 Every Codex bench call, arm 2's seat and the blind judge included, runs in a throwaway home under the desk usage dir, so
 it loads none of your skills or user-level instructions, as a Claude side loads none. That home links

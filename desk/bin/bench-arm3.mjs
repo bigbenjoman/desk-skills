@@ -10,7 +10,8 @@
 //
 // The Claude sides run as every bench arm does (bench.mjs). A Codex side runs through codex-exec.mjs,
 // as desk-codex's calls do: stdin closed, its final message captured to last-message.txt in the run's
-// folder, ended with its process group at --timeout, and the model and effort on the command line. Its
+// folder, ended with its process group at --timeout, and the model and effort on the command line. A
+// caller's Codex arm with `system` text has it at the head of the prompt, kept as system.md. Its
 // sandbox is workspace-write with the task's throwaway checkout as the workspace, no network, and
 // neither /tmp nor $TMPDIR writable, so it can write only inside that checkout. It runs on the Codex
 // login bench.mjs's quota guard reads before and after it, whose weekly rise is its quota points, in a
@@ -26,7 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { armEnv, parseArgs as benchArgs, printBench, promptFor, runBench, runClaude } from './bench.mjs';
+import { armEnv, keepSystem, parseArgs as benchArgs, printBench, promptFor, runBench, runClaude } from './bench.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
 import { accountFor } from './bench-quota.mjs';
 import { usageDir } from './usage-probe.mjs';
@@ -77,11 +78,20 @@ export function isolateHome(loginDir, env) {
     } };
 }
 
+export const CODEX_TASK_HEADING = '## Task';
+
+// The prompt a Codex side starts from: an arm's `system` text first, then the task under its own
+// heading. It goes at the head of the prompt rather than in a `-c` developer-instructions key, which a
+// codex version that does not know the key may ignore while the run goes on without the brief.
+export const codexPrompt = (task, arm) => (arm.system ? `${arm.system.trim()}\n\n${CODEX_TASK_HEADING}\n\n${promptFor(task, arm)}` : promptFor(task, arm));
+
 // One Codex side: codex in its sandbox in the checkout, workspace-write unless the arm names its own
-// `sandbox` and `config`. -> bench.mjs's runner result.
+// `sandbox` and `config`. An arm's `system` text is kept as the run's system.md, as a Claude side's is.
+// -> bench.mjs's runner result.
 export function runCodex(task, arm, wt, _settings, opts, dir, { env = armEnv(), now = Date.now } = {}) {
   const last = join(dir, 'last-message.txt');
-  const call = { args: execArgs({ sandbox: arm.sandbox ?? 'workspace-write', cd: wt, model: arm.model, effort: arm.effort, last, prompt: promptFor(task, arm), config: arm.config ?? SANDBOX_CONFIG }),
+  keepSystem(arm, dir);
+  const call = { args: execArgs({ sandbox: arm.sandbox ?? 'workspace-write', cd: wt, model: arm.model, effort: arm.effort, last, prompt: codexPrompt(task, arm), config: arm.config ?? SANDBOX_CONFIG }),
     last, cwd: wt, timeout: opts.timeout };
   const loginDir = accountFor('codex', env).login.dir;
   const iso = isolateHome(loginDir, env);
