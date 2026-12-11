@@ -422,7 +422,12 @@ const stepsLeft = { key: 'X-13', state: 'done', result: { pr: 13 }, merged_at: '
 writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: { pr: 9 }, tickets: { 'X-13': stepsLeft } });
 mkdirSync(namedS('X-12'), { recursive: true });
 a = res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' }));
-t('DS-784 follow-on steps not run: not archived', a.archived === false && existsSync(namedQ('X-12')), true);
+const readyMark = (n) => existsSync(join(namedS(n), 'archive-ready.json'));
+t('a batch waiting on follow-on steps is not marked ready to archive', readyMark('X-12'), false);
+writeFileSync(join(namedS('X-12'), 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
+t('nor logged as ready while a pass holds it', (res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).lines ?? []).join(' ').includes('ready to archive'), false);
+rmSync(join(namedS('X-12'), 'orchestrator.lock'));
+t('DS-784 follow-on steps not run: not archived',a.archived === false && existsSync(namedQ('X-12')), true);
 t('DS-784 the child is stamped with the promotion merge', readQ('X-12').tickets['X-13'].promoted_at, MERGED_AT);
 t('DS-784 the report says what the batch waits on', (a.lines ?? []).join(' ').includes('waits on the follow-on steps of X-13'), true);
 t('DS-784 a second check stamps nothing new and says nothing', (res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).lines ?? []).length, 0);
@@ -649,6 +654,15 @@ mkdirSync(namedS('X-4'), { recursive: true });
 writeFileSync(join(namedS('X-4'), 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
 a = res(archive('X-4', { 9: 'MERGED' }));
 t('a live pass keeps the batch for the next tick', a.archived === false && existsSync(namedQ('X-4')) && (a.lines ?? []).join(' ').includes('a pass (pid'), true);
+const readyFile = join(namedS('X-4'), 'archive-ready.json');
+t('a batch held only by a pass is marked ready', existsSync(readyFile), true);
+const marked = readFileSync(readyFile, 'utf8');
+res(archive('X-4', { 9: 'MERGED' }));
+t('a later tick keeps the time it became ready', readFileSync(readyFile, 'utf8'), marked);
+res(run(`const b = B.listBatches().find((x) => x.name === 'X-4'); console.log(JSON.stringify(A.archiveCheck(b, { state: () => null, mergedAt: () => null })))`));
+t('an unread promotion PR keeps the mark', readyMark('X-4'), true);
+res(archive('X-4', { 9: 'OPEN' }));
+t('a batch no longer ready loses the mark', readyMark('X-4'), false);
 rmSync(join(namedS('X-4'), 'orchestrator.lock'));
 
 // A live merge driver on a shut batch is stopped, and the batch archives once it has exited. `stop` is
