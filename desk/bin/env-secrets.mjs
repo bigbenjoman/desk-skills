@@ -206,11 +206,24 @@ const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
 // A unified diff's two sides of a body whose lines carry its `+` and `-` (a key added in place of a
 // placeholder between unchanged BEGIN and END lines): the old side, lines with no `+`, and the new side,
 // lines with no `-`, each less its marker or context space. Base64 may start a line with `+`, so these
-// are only tried beside the body as printed, never in place of it.
-function diffSides(lines) {
+// are only tried beside the body as printed, never in place of it. The marker is read after what printing
+// the diff joined before it (unprinted): a grep prefix, a Read or `cat -n` line number, a log timestamp.
+const GREP_PREFIX = /^[^\s+-]\S*?[:-]\d+[:-]/;
+const LOG_TIME = /^(?:[^\t\n]*\t){0,2}\d{4}-\d\d-\d\dT[\d:.]+Z /;
+const unprinted = (l) => l.replace(LOG_TIME, '').replace(GREP_PREFIX, '').replace(LINE_NUMBER, '');
+function diffSides(printed) {
+  const lines = printed.map(unprinted);
   if (!lines.some((l) => /^[+-]/.test(l))) return [];
   const side = (drop, mark) => lines.filter((l) => l[0] !== drop).map((l) => l.replace(mark, ''));
   return [side('+', /^[- ]/), side('-', /^[+ ]/)];
+}
+// Whether body lines `ls` hold a whole key `label` names: a PKCS#1 or SEC1 key's ciphertext under its two
+// passphrase headers, first or second, or bytes that decode to one (derKey, opensshKey).
+function wholeKey(label, ls) {
+  const proc = ls.findIndex((l) => PROC_TYPE.test(l));
+  if ((proc === 0 || proc === 1) && DEK_INFO.test(ls[proc + 1] ?? '')) return pemBytes(ls.slice(proc + 2)).length >= CIPHERTEXT_MIN;
+  const keyIn = (b) => { const der = derSequence(b); return der ? derKey(label, der) : opensshKey(b); };
+  return keyIn(pemBytes(ls)) || keyIn(pemBytes(ls, true));
 }
 function privateKeysIn(text) {
   return [...text.matchAll(PEM_BEGIN_ALL)].flatMap((m) => {
@@ -219,12 +232,7 @@ function privateKeysIn(text) {
     const end = size < 0 ? text.length : from + size;
     const label = m[0].slice('-----BEGIN '.length, -'-----'.length);
     const lines = text.slice(from, end).replace(/\\+[nr]/g, '\n').replace(/\\+\//g, '/').split(/[\r\n]+/).filter((l) => l.trim());
-    const proc = lines.findIndex((l) => PROC_TYPE.test(l));
-    const headers = (proc === 0 || proc === 1) && DEK_INFO.test(lines[proc + 1] ?? '');
-    if (headers) return pemBytes(lines.slice(proc + 2)).length >= CIPHERTEXT_MIN ? [{ start: m.index, end }] : [];
-    const keyIn = (b) => { const der = derSequence(b); return der ? derKey(label, der) : opensshKey(b); };
-    const whole = (ls) => keyIn(pemBytes(ls)) || keyIn(pemBytes(ls, true));
-    return whole(lines) || diffSides(lines).some(whole) ? [{ start: m.index, end }] : [];
+    return [lines, ...diffSides(lines)].some((ls) => wholeKey(label, ls)) ? [{ start: m.index, end }] : [];
   });
 }
 // Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the

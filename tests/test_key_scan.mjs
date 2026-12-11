@@ -276,6 +276,27 @@ for (const [name, p] of [['Ed25519', pemOf(edKey(), 'pkcs8')], ['RSA', pemOf(rsa
   t(`DS-1528 a diff adding a whole ${name} key in place of a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '-', '+')), ['private key']);
   t(`DS-1528 a diff removing a whole ${name} key for a placeholder gives private key`, keyPrefixesIn(swapDiff(p, '+', '-')), ['private key']);
 }
+// DS-1528 review: the same swap printed by a Read of the .patch, `cat -n`, `grep -n` or a log still names it.
+const printings = [
+  ['Read line numbers', (l, i) => `${String(i + 1).padStart(6)}→${l}`],
+  ['cat -n', (l, i) => `${String(i + 1).padStart(6)}\t${l}`],
+  ['grep -n', (l, i) => `x.patch:${i + 1}:${l}`],
+  ['docker logs -t', (l) => `2026-12-11T10:00:00.123456789Z ${l}`],
+];
+const swapKey = pemOf(rsaKey(), 'pkcs1');
+for (const [name, f] of printings) {
+  for (const [from, to] of [['-', '+'], ['+', '-']]) {
+    t(`DS-1528 a diff swapping a whole key ${from === '-' ? 'in for' : 'out for'} a placeholder printed as ${name} gives private key`,
+      keyPrefixesIn(swapDiff(swapKey, from, to).split('\n').map(f).join('\n')), ['private key']);
+  }
+}
+// DS-1528 review: a passphrase-encrypted PKCS#1 or SEC1 key swapped in for a multi-line placeholder.
+const swapLocked = (p) => {
+  const ls = p.trim().split('\n');
+  return [` ${ls[0]}`, '-CI_PLACEHOLDER', '-CI_PLACEHOLDER_TWO', ...ls.slice(1, -1).map((l) => `+${l}`), ` ${ls.at(-1)}`].join('\n');
+};
+t('DS-1528 a diff swapping a passphrase-encrypted PKCS1 or SEC1 key in for a multi-line placeholder gives private key',
+  [pemOf(rsaKey(), 'pkcs1', locked), pemOf(ecKey(), 'sec1', locked)].map((p) => keyPrefixesIn(swapLocked(p))), [['private key'], ['private key']]);
 t('DS-1528 a diff swapping one placeholder for another gives nothing',
   keyPrefixesIn(pem(['-OLD_PLACEHOLDER', '+NEW_PLACEHOLDER'].join('\n'))), []);
 t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',
