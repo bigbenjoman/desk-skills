@@ -77,7 +77,7 @@ if (existsSync('$T/exit.burst')) {
 }
 // pass.leaves: the pass leaves what a real one does, its heartbeat and the release check's record.
 if (existsSync('$T/pass.leaves')) for (const f of [\`\${E.stateDir()}/orchestrators/beat.json\`, \`\${process.env.HOME}/.desk-autopilot/maintenance/release.json\`]) writeFileSync(f, '{}\\n');
-appendFileSync('$T/pass.args',\`\${process.argv.slice(2).join(' ')}\\n\`);
+appendFileSync('$T/pass.args', \`\${process.argv.slice(2).join(' ')}\\n\`);
 // The hard limit the supervisor gives the pass, from which it works out its soft deadline.
 appendFileSync('$T/pass.limit', \`\${process.env.DESK_PASS_LIMIT_MS ?? '-'}\\n\`);
 // Whether the keep-awake was held as this pass began (DS-1202 AC4).
