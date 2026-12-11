@@ -76,7 +76,7 @@ if (existsSync('$T/exit.burst')) {
   spawn(process.execPath, ['-e', more, E.exitsDir()], { detached: true, stdio: 'ignore' }).unref();
 }
 // pass.leaves: the pass leaves what a real one does, its heartbeat and the release check's record.
-if (existsSync('$T/pass.leaves')) for (const f of ['$T/state/orchestrators/beat.json', '$T/home/.desk-autopilot/maintenance/release.json']) writeFileSync(f, '{}\\n');
+if (existsSync('$T/pass.leaves')) for (const f of [\`\${E.stateDir()}/orchestrators/beat.json\`, \`\${process.env.HOME}/.desk-autopilot/maintenance/release.json\`]) writeFileSync(f, '{}\\n');
 appendFileSync('$T/pass.args',\`\${process.argv.slice(2).join(' ')}\\n\`);
 // The hard limit the supervisor gives the pass, from which it works out its soft deadline.
 appendFileSync('$T/pass.limit', \`\${process.env.DESK_PASS_LIMIT_MS ?? '-'}\\n\`);
@@ -1475,25 +1475,33 @@ rm -f "$T/bin/graduation.mjs"
 
 # ---- DS-1569: the hourly promises check reads what the tick's own passes leave -------------------
 # Every flow's evidence is days old, as after the computer slept, until the pass ($T/pass.leaves) writes it.
+# A home of its own, with no queue or state named: a tick pinned to one batch does not run the check.
 link_bin "$B" "$T/bin"
-SECTION3B='| Batches run by| `supervisor` | `supervisor` |'; config yes yes
-W="$T/state/promises-watch.json"; BEAT="$T/state/orchestrators/beat.json"; REL="$HOME/.desk-autopilot/maintenance/release.json"
+SECTION3B='| Batches run by | `supervisor` | `supervisor` |'; config yes yes
+OLD_HOME="$HOME"; OLD_DESK="$DESK_HOME"; OLD_STATE="$DESK_AUTOPILOT_STATE"; OLD_QUEUE="$DESK_QUEUE"
+unset DESK_AUTOPILOT_STATE DESK_QUEUE
+export HOME="$T/h1569" DESK_HOME="$T/d1569"
+GS="$HOME/.desk-autopilot/acme__widgets"
+W="$GS/promises-watch.json"; BEAT="$GS/orchestrators/beat.json"; REL="$HOME/.desk-autopilot/maintenance/release.json"
 opened(){ node -e 'for (const f of process.argv.slice(1)) try { console.log(Object.keys(JSON.parse(require("fs").readFileSync(f, "utf8")).open).join("\n")); } catch { /* none */ }' "$W" "$HOME/.desk-autopilot/promises/promises-watch.json"; }
 asked(){ node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).asks.map((a) => a.flow ?? "").join("\n")); } catch { /* none */ }' "$1/asks.json"; }
-slept(){ rm -rf "$W" "$HOME/.desk-autopilot/promises" "$T/state/asks.json"; mkdir -p "$(dirname "$BEAT")" "$(dirname "$REL")"; touch -t 202001010000 "$BEAT" "$REL"; }
-queue true '{}' "$RUNNING" p1; verdict "$NOTHING"
+slept(){ rm -rf "$W" "$HOME/.desk-autopilot/promises" "$GS/asks.json"; mkdir -p "$(dirname "$BEAT")" "$(dirname "$REL")"; touch -t 202001010000 "$BEAT" "$REL"; }
+bq "$DESK_HOME/repos/acme__widgets/queue.json" p1 true "$RUNNING"; verdict "$NOTHING"
 slept; touch "$T/pass.leaves"; out=$(tick; opened)
 check "DS-1569 AC1: the first tick after the computer slept raises no flow its own pass refreshes" '[ -f "$W" ] && ! grep -qxE "supervisor-tick|release-check|supervisor-pass|supervisor-code" <<< "$out"'
 rm -f "$T/pass.leaves"; slept; out=$(tick; opened)
 check "DS-1569 AC1: one whose pass leaves nothing is still raised" 'grep -qx supervisor-tick <<< "$out" && grep -qx release-check <<< "$out"'
 out="$(cd "$T/repo" && DESK_AUTOPILOT_STATE="$T/state2" node "$T/bin/desk-env.mjs" promises --watch 2>&1; asked "$T/state2")"
-check "DS-1569 AC7: a second repo's check raises its own stopped flow, and none the first raised for the machine" 'asked "$T/state" | grep -qx release-check && grep -qx supervisor-tick <<< "$out" && ! grep -qxE "release-check|checkin-digest" <<< "$out"'
+check "DS-1569 AC7: a second repo's check raises its own stopped flow, and none the first raised for the machine" 'asked "$GS" | grep -qx release-check && grep -qx supervisor-tick <<< "$out" && ! grep -qxE "release-check|checkin-digest" <<< "$out"'
 slept; sleep 30 & HOLDER=$!
-printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$T/state/supervisor.lock"
+printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$GS/supervisor.lock"
 out=$(tick)
 check "DS-1569 AC1: a tick whose pass another run holds leaves the check to a later one" '[ ! -f "$W" ]'
-kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$T/state/supervisor.lock"
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$GS/supervisor.lock"
+out=$(tick)
+check "DS-1569 AC1: which runs it" '[ -f "$W" ]'
 SECTION3B=""; config yes yes
+export HOME="$OLD_HOME" DESK_HOME="$OLD_DESK" DESK_AUTOPILOT_STATE="$OLD_STATE" DESK_QUEUE="$OLD_QUEUE"
 
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"
