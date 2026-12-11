@@ -319,6 +319,11 @@ put(join(st1547, 'designs/DS-1547/source.json'), JSON.stringify({ url: URL1, ver
 t('DS-1547 restore: copied back from the snapshot of that version', restoreBinaries(cloned1547, { state: st1547 }).join(' '), 'project/fonts/Inter.woff2 project/img/logo.png');
 t('DS-1547 restore: the bytes are the snapshot\'s, and git still leaves them out', `${read(join(cloned1547, 'project/fonts/Inter.woff2'))} ${execFileSync('git', ['-C', clone1547, 'status', '--porcelain'], { encoding: 'utf8' }).trim() || 'clean'}`, 'FONT clean');
 t('DS-1547 restore: nothing to do once they are there', restoreBinaries(cloned1547, { state: st1547 }).length, 0);
+// Published from another checkout, such a folder carries its binaries onto its design ref.
+const clone1547b = join(T, 'r1547-clone-b');
+execFileSync('git', ['clone', '-q', r1547, clone1547b]);
+const pub1547 = publish(join(clone1547b, sv1547.path), { root: clone1547b, dir: DIR, ref: 'origin/main', visibility: 'private', state: st1547, now: '2026-12-02T00:00:00.000Z' });
+t('DS-1547 publish: the ref holds the fonts and images the commit left out', `${pub1547.state} ${git1547('show', `${pub1547.ref}:project/fonts/Inter.woff2`)}`, 'published FONT');
 
 // ---- check (the lint finding) ----
 // checkTicket reads the base from the environment, so pin it: a runner inside a feature batch

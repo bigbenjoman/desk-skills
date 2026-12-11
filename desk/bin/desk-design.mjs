@@ -1498,7 +1498,9 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, st
   if (prev && !force && compareVersions(prev, meta) > 0) return { state: 'older', name, ref: refName, sha: parent, version: String(meta.version), newer: String(prev.version) };
 
   let tree; let version = meta.version; let remoteUrls = []; let dropped = [];
-  if (saved) ({ tree, dropped } = treeOf(root, abs));
+  // A folder committed before design refs lacks, in another checkout, the binaries its commit left
+  // out: they are restored from the snapshot first, or nothing is published.
+  if (saved) { restoreBinaries(abs, { state }); ({ tree, dropped } = treeOf(root, abs)); }
   else {
     const tmp = mkdtempSync(join(tmpdir(), 'desk-design-publish-'));
     try {

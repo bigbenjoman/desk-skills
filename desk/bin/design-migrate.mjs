@@ -39,7 +39,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addAsk } from './asks.mjs';
 import { backfill } from './design-backfill.mjs';
-import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, UNRECORDED_TRAILER, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitJson, gitOut as git, gitRaw, keptFiles, render, restoreBinaries, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 import { childRepoEnv, configFileRoot, configuredRepos } from './desk-env.mjs';
 import { checkItem } from './needs-you-contract.mjs';
 import { revertedPr, WATCH_DAYS } from './post-merge.mjs';
@@ -141,9 +141,10 @@ function prBody({ target, dir, deleted, kept, release }) {
 // (design-backfill.mjs) for every folder confirmed on its ref and every design ref origin holds that no
 // branch tracks, and its result is `backfill`; nothing it finds changes what is deleted. `linking(url)`
 // (design-refs.mjs linkingSearch's {ok, issues} | {ok: false, why}), where given, is asked before a
-// folder retires; null with no Jira tracker, when no search runs.
+// folder retires; null with no Jira tracker, when no search runs. `state` is the repo's state folder,
+// whose snapshots restore the binaries a copy committed before design refs left out (restoreBinaries).
 // -> {state: 'done' | 'visibility' | 'offline', lines, ...}
-export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, linking = null, now = Date.now() }) {
+export async function migrate({ root, dir, remote = 'origin', defaultBranch, bases = [], visibility, ticket, check, gh, release = null, backfill = null, linking = null, state = null, now = Date.now() }) {
   const lines = [];
   const say = (l) => lines.push(l);
   // `held`: a folder published or retired that a branch keeps tracked all the same, {name, branch, why}.
@@ -234,6 +235,9 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
         kept = withTemp('desk-design-migrate-', (tmp) => {
           const at = join(tmp, name);
           unpackTree(root, c.tree, at);
+          // A copy committed with the .gitignore an earlier save wrote lacks the binaries it lists:
+          // restored from the repo state's snapshot, or the copy is not read and the folder is kept.
+          restoreBinaries(at, { state });
           for (const d of keptFiles(at).dropped) {
             const p = `${dir}/${name}/${d}`;
             if (dropped.has(p)) continue;
@@ -620,7 +624,8 @@ function handoffWriter({ E, root, repo, slug, ticket, chromium }) {
   return (designs, say) => backfill({
     root, repo, designs, ticket, jira, say, fileAsk,
     perms: { edit: perm('jira-edit'), others: perm('jira-others') }, me: E.personOf(), projects: jiraProjects(E.configValues('jira-project')),
-    renderDir: (at) => render(at, { chromium }),
+    // The repo's state, whose snapshots restore what a folder committed before design refs left out.
+    renderDir: (at) => render(at, { chromium, state: E.batchPaths(slug).state }),
   });
 }
 
@@ -725,7 +730,7 @@ if (isMain) {
     } };
     const ticket = ticketState({ root, repo, defaultBranch, jira, prs, promoted });
     const r = await migrate({
-      root, dir, defaultBranch, bases, visibility, ticket,
+      root, dir, defaultBranch, bases, visibility, ticket, state: E.batchPaths(slug).state,
       check: (at) => checkCopy(at, { chromium }), gh, release: firstRefsRelease(installed?.from),
       backfill: handoffWriter({ E, root, repo, slug, ticket, chromium }),
       linking: String(E.configValue('tracker') ?? '').trim().split(/\s+/)[0].toLowerCase() === 'jira'
