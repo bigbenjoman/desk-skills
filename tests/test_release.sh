@@ -626,12 +626,13 @@ printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","co
 remember 1102 '{"stamp":"1@2026-12-10T12:30:00Z","pass":false}'
 refetch; release 2026-10-29T10:50:00Z
 check "DS-1565 AC2 a verdict kept by a desk that did not know the picked shards is read again" '[ "$(installed)" = "$h2" ]'
-# The lane failing on a pick: its picked shard is named, with the pick.
-echo '[]' > "$T/macos-runs.json"
-printf '[{"databaseId":1103,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-10T13:30:00Z"}]\n' "$h3" > "$T/macos-done.json"
+# The lane failing on a pick: its picked shard is named, with the pick and not the run's head.
+upstream h4; h4=$(originhead); pass "$h4"; echo '[]' > "$T/macos-runs.json"
+printf '[{"databaseId":1103,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-10T13:30:00Z"}]\n' "$h4" > "$T/macos-done.json"
 printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"failure","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:10:00Z"}]}\n' "$h3" > "$T/jobs.1103"
-release 2026-10-29T10:51:00Z
-check "DS-1565 AC2 a picked shard that failed is named as the lane failing" '[ "$(mwait)" = "$h2 1103 macOS picked shard 1/1: failed" ]'
+refetch; release 2026-10-29T10:51:00Z
+check "DS-1565 AC2 a picked shard that failed is named as the lane failing, on the pick" \
+  '[ "$(mwait)" = "$h2 1103 macOS picked shard 1/1: failed" ] && grep -q "macOS picked shard 1/1 failed in run 1103 on ${h3:0:12}" <<< "$out"'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
