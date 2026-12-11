@@ -209,12 +209,12 @@ const { PassThrough } = await import('node:stream');
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
-function open(columns = 140) {
+function open(columns = 140, opts = {}) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const ui = Q.interactive({ input, output, exit() {}, refreshMs: 600000, probeMs: 600000, probeWith: async () => ({ ran: true }), loginsWith: (a, done) => done({ code: 0, out: '{"logins":[]}', err: '' }) });
+  const ui = Q.interactive({ input, output, exit() {}, refreshMs: 600000, probeMs: 600000, probeWith: async () => ({ ran: true }), loginsWith: (a, done) => done({ code: 0, out: '{"logins":[]}', err: '' }), ...opts });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   const press = async (k) => { input.write(k); await sleep(20); };
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
@@ -229,7 +229,7 @@ await S.press('7');
 let f = S.frame();
 t("7 opens What's new, its tab after Usage", f[1], "1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  6 Usage  7 What's new");
 t('its table has the four columns', f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l)), true);
-t('the keys read o switch on or off · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o switch on or off · enter details · : command · ? help · q quit");
+t('the keys read o switch on or off · e set a value · enter details', f.at(-1), "↑↓ select · ←→ or 1–7 view · o switch on or off · e set a value · enter details · : command · ? help · q quit");
 t('opening it records today', W.readSeen(SEEN).opened, TODAY);
 const first = f.find((l) => l.startsWith('›'));
 t('the first setting is selected', !!first && BEHAVIOURS.some((b) => first.slice(2).startsWith(`${b.name} `)), true);
@@ -250,6 +250,20 @@ t('the row stays listed for the rest of the session', S.frame().some((l) => l.sl
 await S.press('o');
 f = await S.until((x) => x.some((l) => l.startsWith('✓ person-use is off here.')));
 t('DS-1498 AC2: o again switches it off, read back', [f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (machine profile)'), deskEnv('machine', 'get', 'person-use').out], [true, 'off']);
+// DS-1502 AC3: e starts the command that sets the selected machine setting, for the person to finish.
+await S.press('e');
+t('DS-1502 AC3 e types machine set <setting>= after :', S.frame().some((l) => l.startsWith(':machine set person-use=')), true);
+await S.press('maybe');
+await S.press('\r');
+f = await S.until((x) => x.some((l) => l.includes('nothing written')));
+t('DS-1502 AC3 a value the setting does not take is refused naming what it wants, and nothing is written',
+  `${f.some((l) => l.includes('nothing written: `person-use` is "maybe": want on or off'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true off');
+await S.press('e');
+await S.press('on');
+await S.press('\r');
+f = await S.until((x) => x.some((l) => l.trim().startsWith('person-use: on')));
+t('DS-1502 AC3 a value it takes is written, with the previous copy kept, and read back',
+  `${f.join('').replace(/\s+/g, '').includes(`(previouscopy:${env.DESK_MACHINE}.bak)`)} ${f.some((l) => l.trim().startsWith('person-use: on'))} ${deskEnv('machine', 'get', 'person-use').out}`, 'true true on');
 // A repo's row under slot-candidates: o sets that repo's config.
 const soloConfig = join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md');
 for (let i = 0; i < 40 && !S.frame().find((l) => l.startsWith('›'))?.includes('└ in solo'); i++) await S.press('\x1b[A');
@@ -259,7 +273,30 @@ f = await S.until((x) => x.some((l) => l.startsWith('✓ slot-candidates is off 
 t('DS-1498 AC2: o on a repo\'s row switches it in that repo\'s config and reads it back',
   [f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (repo config)'), E.repoBehaviours('slot-candidates').find((x) => x.slug === slug).value, existsSync(`${soloConfig}.bak`)], [true, 'off', true]);
 t('DS-1498 AC2: the machine profile is left alone', deskEnv('machine', 'get', 'slot-candidates').code, 3);
+// DS-1502 AC3: e on a repo's row starts that repo's set, not the machine profile's.
+await S.press('e');
+t('DS-1502 AC3 e on a repo\'s row types <repo> set <setting> after :', S.frame().some((l) => l.startsWith(':solo set slot-candidates ')), true);
 S.done();
+// DS-1526: with reads held, as bin/desk-q opens the screen, the switch's own frame shows what it wrote.
+// desk-env machine set runs as a child process, so its write reaches no file this process holds: the
+// frame that says the setting is on must already read it on.
+{
+  writeFileSync(SEEN, JSON.stringify({ opened: null, seen: {} }));
+  // DS-1502 AC3's e checks above leave person-use on: start this block from off, written to the profile.
+  t('DS-1526 person-use starts off', [deskEnv('machine', 'set', 'person-use=off').code, deskEnv('machine', 'get', 'person-use').out], [0, 'off']);
+  const H = open(140, { holdsReads: true });
+  await sleep(20);
+  await H.press('7');
+  for (let i = 0; i < 20 && !H.frame().find((l) => l.startsWith('›'))?.slice(2).startsWith('person-use '); i++) await H.press(DOWN);
+  t('DS-1526 with reads held, person-use reads off', H.frame().find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (machine profile)'), true);
+  await H.press('o');
+  f = await H.until((x) => x.some((l) => l.startsWith('✓ person-use is on here.') || l.startsWith('Not turned')));
+  t('DS-1526 with reads held, the frame that says it is on shows its row on', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' on (machine profile)'), true);
+  await H.press('o');
+  f = await H.until((x) => x.some((l) => l.startsWith('✓ person-use is off here.') || l.startsWith('Not turned')));
+  t('DS-1526 and the frame that says it is off shows its row off', f.find((l) => l.startsWith('›'))?.trimEnd().endsWith(' off (machine profile)'), true);
+  H.done();
+}
 repoConfig();
 // Opening the view knew every setting there is, so the next look lists none of them.
 t('opening it records every setting there is as known', W.readSeen(SEEN).known, BEHAVIOURS.map((b) => b.name));

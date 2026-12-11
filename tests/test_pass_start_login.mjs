@@ -15,6 +15,7 @@ import {
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
+import { codexFixUp } from '../desk/bin/codex-attempt.mjs';
 import { limitModel, limitName, usageLimit } from '../desk/bin/usage-limit.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -326,6 +327,19 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
   const fixGone = codexCtx({ pro: { state: 'signed out' } });
   t('DS-1303 a fix try or handoff on a Codex repo starts on the pass\'s own login even while Codex is signed out', taskPick(fixGone.ctx)?.login === own, true);
+  // DS-1304 AC7: a review fix-up on a Codex-built PR runs as a Codex worker on the repo's subscription.
+  t('DS-1304 AC7 a review fix-up on a Codex-built PR starts on the Codex subscription', j(startPick(ctx, { task: true, codexFix: true })?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
+  t('DS-1304 AC7 and waits for that subscription while it is signed out', startPick(fixGone.ctx, { task: true, codexFix: true }), null);
+  t('DS-1304 a Fable escalation of it keeps its Claude model', startPick(ctx, { task: true, codexFix: true, fable: true })?.login === own, true);
+}
+// DS-1304 AC7: which fix tries are a Codex-built PR's review fix-ups.
+{
+  const built = { codex_built: { n: 4, plan: 'pro' } };
+  t('DS-1304 AC7 a review try on a Codex-built PR is a Codex fix-up', codexFixUp({ ...built, fix: { kind: 'review', pr: 7 } }), true);
+  t('DS-1304 AC7 so is a review-feedback try', codexFixUp({ ...built, fix: { kind: 'feedback', pr: 7 } }), true);
+  t('DS-1304 a conflict or capture try is not', [codexFixUp({ ...built, fix: { kind: 'conflict', pr: 7 } }), codexFixUp({ ...built, fix: { kind: 'capture', pr: 7 } })].join(' '), 'false false');
+  t('DS-1304 nor a finished one, a Fable escalation, or a Claude-built PR\'s', [codexFixUp({ ...built, fix: { kind: 'review', finished: 'x' } }), codexFixUp({ ...built, fix: { kind: 'review', escalate: 'fable' } }), codexFixUp({ fix: { kind: 'review' } })].join(' '), 'false false false');
+  t('DS-1304 nor a clean rebuild, which builds and commits on a branch of its own', codexFixUp({ ...built, fix: { kind: 'review', escalate: 'clean' } }), false);
 }
 
 // DS-1277 AC10: a start on a Claude subscription names it by number and plan too.

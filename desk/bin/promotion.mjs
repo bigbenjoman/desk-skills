@@ -16,6 +16,7 @@ import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { firstLine } from './ship-times.mjs';
 import { prodTake } from './merge-lease.mjs';
 import { release as releaseLease } from './leases.mjs';
+import { END as DESK_PR_END } from './pr-body.mjs';
 
 // The prod lease a promotion holds while §4 Promotion command runs: the prod-deploy class, refused at
 // `no` (a `yes` config refuses reads as `no`), and the person's go is its approval. The command runs
@@ -74,7 +75,7 @@ export function personSteps(body) {
   if (from < 0) return [];
   const steps = [];
   for (const l of lines.slice(from + 1)) {
-    if (/^#{1,3}\s/.test(l.trim()) || l.trim() === '<!-- desk-pr: end -->') break;
+    if (/^#{1,3}\s/.test(l.trim()) || l.trim() === DESK_PR_END) break;
     const m = /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(l);
     if (m) steps.push(m[1].trim());
   }

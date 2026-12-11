@@ -7,8 +7,7 @@ typecheck, lint or build you run at any stage. It binds exactly as the core does
 
 ### First: every suite is locked and capped, because you are sharing one machine
 
-This rule lives here as well as in `batch-notes.md` because that file gets reset and this one does
-not. Where the two disagree, the stricter wins.
+This rule is in `batch-notes.md` too, which gets reset. Where the two disagree, the stricter wins.
 
 **Cap it and lock it every time. Never the bare §4 Unit tests command.** Each item of
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
@@ -36,10 +35,10 @@ including on a crash: **do not add a timeout and do not work around a wait; wait
 feature.** If `with-lock.sh` is refused, check headroom, drop to the lower cap, and **say in your
 output that you ran unlocked**.
 
-**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Give each
-run the Bash `timeout` 600000. One it backgrounds, wait on in one call, never a `ps`,
-`tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`, same
-`timeout`. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
+**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Start each
+run with `run_in_background` and `timeout` 7200000. Wait in one call, never a `ps`,
+`tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`,
+`timeout` 600000. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
 last 30 lines. At 20 minutes waiting it stops the run and prints the line to record: commit all your
 work, record each suite in your verification and the PR's Testing as `not run locally: test lock
 busy (<holder>); CI's required tests cover it`, print one `engineering` `AUTOPILOT_DECISION` naming
@@ -106,11 +105,9 @@ are yours to run too, capped and locked:
   one.
 - **Changing an EXISTING symbol (its behaviour, its name, or its location)** → the one test above is
   not enough. Anything in a suite the local commands skip that calls it breaks, and a local
-  typecheck/lint/unit run will not tell you, because those callers live outside the project those
-  commands cover. Before pushing: `git grep -l '<symbol>'` across those suites' directories and run
+  typecheck/lint/unit run will not tell you. Before pushing: `git grep -l '<symbol>'` across those suites' directories and run
   every file it names, capped. A precondition added to an existing entry point can pass everything
-  locally and still break pre-existing journeys whose fixtures predate the guard. A rename is the
-  same trap by a different route.
+  locally and still break pre-existing journeys whose fixtures predate the guard; so can a rename.
 - When such a spec fails, the fixture usually predates your change. **Update the fixture so the test
   still exercises its own subject. Never weaken an assertion, skip a test, or relax your change to
   get green**: if a test genuinely asserts behaviour your change made obsolete, park and say which
@@ -151,15 +148,11 @@ screenshot**. A confirmed finding means a code change, and every shot taken befo
 build. With `none`, Stage 4b is a stated skip: say `review=SKIPPED (none configured)` in
 `AUTOPILOT_DONE`, and nothing below about findings or posting applies.
 
-Everything it needs is inside your worktree: where the command is a repo-local skill, the skill
-itself, the rubric it reviews against, and the documentation the repo's knowledge check names for
-each path.
-
 **The review's agents, finders and codex follow the Stage 3 file**, its last section, "Stage 4b's
 review tools" (`worker-contract-stage-3.md`): confirming the named agents are synced, dispatching
 finders read-only, and when and how to call `codex`. Read that section before the first finder.
 
-**There is no approval block here**: that gate belongs to a session with a human in it. Instead:
+**There is no approval block here.** Instead:
 
 - **P0, P1 or P2 on round 1**: fix it, and say in `AUTOPILOT_DONE` what it was and what you did.
 - **Then run it again.** Your fix is itself unreviewed code, so only a round that finds nothing
@@ -169,6 +162,13 @@ finders read-only, and when and how to call `codex`. Read that section before th
   SHA (`since` in its results; `desk-review`'s fix-range rules). With no PR yet the review counts
   every run as round 1, so give it the round of your loop and, from round 2, the previous round's
   reviewed SHA. Say in `AUTOPILOT_DONE` how many rounds ran.
+- **On an open PR (a fix try), push each fix before the round that reviews it** (§4, Stage 5
+  file), so its verdict lands at the PR's head; `--check` that round's report at the pushed head
+  before posting, in place of the pre-push check. With no PR yet, push at Stage 7.
+- **The fresh review after a conflict you resolved (§4, Stage 5 file) is round 1 of a new loop**:
+  no `since`, the whole branch, the ceiling counted afresh (`verdict.mjs` takes it so at that head).
+  On an open PR, push the resolved head first. A clean rebase or base merge keeps the round number,
+  its `since` from `review-range.mjs`.
 - **Round 2, a P0 or P1**: fix it, then run round 3 on the fix range since round 2's reviewed SHA.
 - **Round 3, a P0 or P1**: park, naming each finding and its `file:line`. No fourth round.
   **Where config §3 `autopilot-judgement` is `yes`, do not park: it goes to a fix try.** Carry on
@@ -178,8 +178,7 @@ finders read-only, and when and how to call `codex`. Read that section before th
   `reviewFix`, as for any draft whose review finds a P0 or P1), and to the person, naming each
   finding, only once those tries are spent. End with
   `AUTOPILOT_DONE: pr=<n> jira=<status> review=round 3 left <counts> for a fix try`. Leave the PR in
-  draft. These are findings handed on, not ones you have understood and left, so posting them is not
-  posting a P0 left in place; a P0 you cannot fix still parks (below). Where §3
+  draft. Findings handed on are not a P0 left in place; one you cannot fix still parks. Where §3
   `pr-self-review-comment` is not `yes` there is no posted review for the pass to read, so it parks
   as above.
 - **Round 2 or 3, only P2s**: **carry them, do not park.** Mark each `"carried": true`, so the verdict
@@ -230,7 +229,7 @@ alone, and as §1 GitHub handle where that row is `none`. A `VAR=value` prefix i
 runs, leaving a draft with **no** review while `AUTOPILOT_DONE` reports one. Its refusal (a missing
 config directory, a malformed row) or a gh failure is a park naming its message.
 
-The code reviewer (config §4 People) reads findings on the PR. A clean run posts too: absence of a
+A clean run posts too: absence of a
 review has to mean *not reviewed*. **Never `--approve` or `--request-changes`**, and never post a P0
 you have left in place. After posting, list the PR's reviews (`gh pr view <n> --json reviews`) and confirm exactly one verdict marker
 exists at your head.
@@ -244,8 +243,7 @@ as reviewed.
 
 ### Handing off: Stages 4b and 7 start in a fresh session
 
-Self-review and the PR stage each start in a new session, so neither pays to re-read the context
-the build grew. Hand off at two points, and only at the end of a stage that passed (a stage that
+Self-review and the PR stage each start in a new session. Hand off at two points, and only at the end of a stage that passed (a stage that
 parks just parks):
 
 - **At the end of Stage 4**, before Stage 4b, unless your session started at Stage 4b or later.

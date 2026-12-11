@@ -52,7 +52,7 @@
 //
 // A configured model the reviews subscription will not serve is a configuration fault (DS-1474): the
 // probe tries each §3b Codex review model, the finder's and the refuter's, and a call codex answers
-// with a model not found or not in its catalog says `desk-codex: config fault: config §3b Codex review
+// with a model not found, not accessible or not in its catalog (codex-catalog.mjs modelRefusal) says `desk-codex: config fault: config §3b Codex review
 // <role> model <model> is not servable on <the subscription> …` on stderr, prints no answer, records
 // the model in the probe record, and exits 78. Settings then adds ` unservable=<role>:<model>` while
 // that row still names it. The review does not run codex on it: it records the fault line as the
@@ -74,16 +74,13 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
+import { modelRefusal, readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
 import { codexHome, recordReviewCall } from './codex-usage.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
 
 const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
-// Codex's answer to a model the subscription will not serve: `model not found`, `model_not_found`, or
-// a model `not in catalog`. Read from its error output and any final message.
-const MODEL_REFUSED = /\bmodel\b[^\n]*\bnot found\b|\bmodel_not_found\b|\bnot in (?:the )?(?:model )?catalog\b/i;
 const EXIT_FAULT = 78;
 const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);
@@ -228,7 +225,7 @@ const writeRecord = (ok, refused = []) => {
 };
 
 // A codex call that answered that its model is not servable on this subscription.
-const refusedModel = (r) => pick.runner !== 'claude' && !r.error && !r.timedOut && r.code !== 0 && MODEL_REFUSED.test(`${r.tail ?? ''}\n${r.message ?? ''}`);
+const refusedModel = (r) => pick.runner !== 'claude' && !r.error && !r.timedOut && r.code !== 0 && modelRefusal(`${r.tail ?? ''}\n${r.message ?? ''}`);
 const where = () => (pick.label ? `subscription ${pick.label}` : onLogin() ? `Codex login ${onLogin()}` : 'this Codex login');
 // The roles a model is configured for: a probe call stands for every role on its model.
 const rolesOn = (model) => ['finder', 'refuter'].filter((role) => cfg[role].model === model);

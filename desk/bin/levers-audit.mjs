@@ -30,9 +30,9 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { batchPaths, expandHome, workerModels } from './desk-env.mjs';
-import { REGISTRY, AUDIT_P0, armOn, armOff } from './lever-registry.mjs';
+import { REGISTRY, AUDIT_P0, armOn, armOff, trialArms } from './lever-registry.mjs';
 import { appendWith, read, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, pairTrial, qualityTrials, isPairKey, trialId } from './levers-auto.mjs';
+import { leverStatesIn, pairTrial, qualityTrials, isPairKey, inTrialRun } from './levers-auto.mjs';
 import { REVERTIBLE, applyTrips, tripEvents, lines as rowsOf } from './levers-trips.mjs';
 import { reviewRounds } from './findings.mjs';
 import { readLog, readLogFile } from './harvest.mjs';
@@ -77,15 +77,17 @@ export function weekStart(now) {
 // under the first.
 // The quality-risk trials running in a repo, a pair trial's included (levers-auto.mjs): each with the key
 // its tickets' arms are under, the lever its log events name (a pair's first) and its pair key.
+// `arms` is the arms the levers row names for each lever's trial (desk-env leverStates `arms`), whose
+// trial ids carry them (levers-auto.mjs trialId).
 //   -> [{ key, lever, id, pair? }]
-export function liveTrials({ slug, events, states, registry = REGISTRY }) {
-  return qualityTrials({ slug, events, states, values: null, registry })
+export function liveTrials({ slug, events, states, registry = REGISTRY, arms = {} }) {
+  return qualityTrials({ slug, events, states, values: null, registry, arms: trialArms({ arms }, registry).arms })
     .map((t) => ({ key: t.key, lever: t.levers[0], id: t.id, ...(isPairKey(t.key) ? { pair: t.key } : {}) }));
 }
 
-export function sampleAudits({ slug, events, tickets, states, registry = REGISTRY, now = Date.now() }) {
+export function sampleAudits({ slug, events, tickets, states, registry = REGISTRY, now = Date.now(), arms = {} }) {
   const merged = tickets.filter((t) => t?.key && mergedPr(t) != null && t.levers && typeof t.levers === 'object');
-  const trials = liveTrials({ slug, events, states, registry, now });
+  const trials = liveTrials({ slug, events, states, registry, now, arms });
   // A lever with more than two arms is on on any value but its baseline, and off on the baseline.
   const onOff = (key, a) => armOn(registry[key], a) || armOff(registry[key], a);
   const drawn = (t) => trials.filter((x) => t.levers.trial_ids?.[x.key] === x.id && onOff(x.key, t.levers.arms?.[x.key]));
@@ -307,7 +309,7 @@ function recordAudit({ slug, name, repo = null, item, ended, text, states, now, 
   // decide started since is another one, and a trial an undo restored keeps its id. A lever kept since
   // trips as before. An item queued before it carried trial_ids is checked on its own lever's trial_id.
   const drawnUnder = (lever) => item.trial_ids?.[lever] ?? (lever === item.lever && !item.pair ? item.trial_id : null);
-  const sameTrial = (lever) => byLever[lever]?.state !== 'trial' || drawnUnder(lever) == null || trialId(slug, lever, byLever[lever]) === drawnUnder(lever);
+  const sameTrial = (lever) => byLever[lever]?.state !== 'trial' || drawnUnder(lever) == null || inTrialRun(drawnUnder(lever), slug, lever, byLever[lever]);
   const trips = Object.entries(item.arms ?? {})
     .filter(([lever, a]) => armOn(registry[lever], a) && states?.[lever] === 'auto' && REVERTIBLE.includes(byLever[lever]?.state) && sameTrial(lever))
     .map(([lever]) => ({ lever, trip: TRIP, ticket: item.ticket, from: byLever[lever].state, from_id: byLever[lever].id, file, line,
@@ -339,12 +341,12 @@ const pairRevert = (p, { at, ticket, file, line, reason }) => ({
 // `events`: the lever log as it stands once a levers undo restores the trial, under its trial id. Pure:
 // levers undo appends these in the same locked write as the restore, so no ticket is drawn into the
 // restored trial first. -> [event]: a pair trial's revert, or the lever's trip and its needs_you.
-export function auditP0Replay({ slug, name = slug, events, states, at, registry = REGISTRY }) {
+export function auditP0Replay({ slug, name = slug, events, states, at, registry = REGISTRY, arms = {} }) {
   const file = auditFile(slug);
   const rows = rowsOf(file).filter((r) => r.rec.p0 > 0 && r.rec.arm === 'on');
   if (!rows.length) return [];
   const out = [];
-  for (const t of liveTrials({ slug, events, states, registry })) {
+  for (const t of liveTrials({ slug, events, states, registry, arms })) {
     const r = rows.find((x) => x.rec.trial_id === t.id);
     if (!r) continue;
     const why = `the blind audit of PR #${r.rec.pr} found ${r.rec.p0} P0 while its trial was not running`;
@@ -371,7 +373,7 @@ export function auditP0Replay({ slug, name = slug, events, states, at, registry 
 //   room() -> why no worker may start now, or null
 //   -> { recorded: [row], deferred: [event], started: [item], failed: [text], events: [event], line }
 export async function runAudits({
-  slug, name = slug, repo = slug, states, tickets, now = Date.now(), registry = REGISTRY, model = reviewModel,
+  slug, name = slug, repo = slug, states, arms = {}, tickets, now = Date.now(), registry = REGISTRY, model = reviewModel,
   spawn, mergeCommit, mergeMethod = 'merge', ended = endedFromExit, log = logOf, cleanup = () => {}, pace = () => usagePace(), spend = weeklySpend, room = () => null,
 }) {
   const out = { recorded: [], deferred: [], started: [], failed: [], events: [], line: null };
@@ -412,8 +414,8 @@ export async function runAudits({
   const rows = rowsOf(auditFile(slug));
   const audited = new Set(rows.map((r) => r.rec.ticket));
   const events = read(slug).events;
-  const sample = sampleAudits({ slug, events, tickets: all, states, registry, now });
-  const live = new Set(liveTrials({ slug, events, states, registry, now }).map((x) => x.id));
+  const sample = sampleAudits({ slug, events, tickets: all, states, registry, now, arms });
+  const live = new Set(liveTrials({ slug, events, states, registry, now, arms }).map((x) => x.id));
   const next = withQueue(slug, (q) => {
     // A trial's audit model is the review model when the trial is first seen running, fixed for its life.
     for (const id of live) q.trials[id] ??= { model: model(), at: new Date(now).toISOString() };

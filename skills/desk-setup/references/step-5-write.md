@@ -78,7 +78,9 @@ script run as `bash <path>.sh`; a §4 Local services item starts with its compos
 write it again before going on. An `UNBOUND` line is offered as the bounded form it prints, in
 place of that §4 Unit tests or Typecheck item. A `NODEV` line is offered as a
 §4 Dev server item for its directory (step 1, *Dev server*), and each app a Dev server item names
-is asked for its §4 Test sign-in item where it has none (step 1, *Test sign-in*).
+is asked for its §4 Test sign-in item where it has none (step 1, *Test sign-in*). A `CICHECK` line
+is offered as a §4 Lint value, beside the row's items or in place of its `none`: a required check
+runs that command and no row gives it to workers.
 
 **Where §3b Cloud environment names an environment** (the core's §3b calls ask it as the template
 row reads; Recommended `none` keeps every ticket that renders, needs a database or names a local

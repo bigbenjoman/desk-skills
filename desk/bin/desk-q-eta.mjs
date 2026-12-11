@@ -23,8 +23,17 @@ export const HISTORY_FILE = 'eta-history.jsonl';
 export const WINDOW_DAYS = 30;
 // The ticket size scale, smallest first: triage, planning and the history all read sizes against it.
 export const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
-// The id of a Jira issue's Size field (named Size or T-shirt Size), from `desk-jira get --json`'s names.
-export const sizeFieldOf = (issue) => Object.entries(issue?.names ?? {}).find(([, n]) => /^(t-shirt )?size$/i.test(String(n).trim()))?.[0];
+// The id of the Jira issue's field whose name matches `re`, from `desk-jira get --json`'s names.
+export const fieldNamed = (issue, re) => Object.entries(issue?.names ?? {}).find(([, n]) => re.test(String(n).trim()))?.[0];
+// The id of a Jira issue's Size field (named Size or T-shirt Size).
+export const sizeFieldOf = (issue) => fieldNamed(issue, /^(t-shirt )?size$/i);
+// A text, select or multi-select field's value as one string, or null when it is empty.
+export const asText = (v) => {
+  const s = Array.isArray(v) ? v.map(asText).filter(Boolean).join(', ') : String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
+  return s || null;
+};
+// A Jira issue's Repository field as text, or null when it has none or it is empty.
+export const repositoryOf = (issue) => { const f = fieldNamed(issue, /^repository$/i); return f ? asText(issue.fields?.[f]) : null; };
 const SPAWN_STAMP = /"timestamp":"([^"]+)"/;
 
 export const historyPath = (state) => join(state, HISTORY_FILE);

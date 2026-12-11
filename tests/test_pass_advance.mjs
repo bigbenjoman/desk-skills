@@ -3,6 +3,7 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideAdvance, decideUsageLimit, logMarkers, REBOOT } from '../desk/bin/pass/advance.mjs';
 import { registryView, BUDGET_RESUME_USD, UPLOAD_STEP } from '../desk/bin/pass/shared.mjs';
+import { workerLive } from '../desk/bin/desk-q-audit.mjs';
 import { budgetStop, startFailure } from '../desk/bin/harvest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
@@ -48,7 +49,7 @@ const READS = {
   'open-pr': '', 'open-pr-naming': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
   'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null, 'ask-gate': null,
   'refuse-lease': false, lifted: false, outage: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
-  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
+  'pr-verdict': null, 'park-file': null, 'session-procs': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -77,6 +78,36 @@ const finishes = (as) => as.filter((a) => FINISHES.has(a.type) || (a.type === 's
 t('AC4 a running ticket with no log yet gets no action', j(advance(snap(ticket('A'), null))), '[]');
 t('a cloud session is advanced from its PR, not a log', j(advance(snap(ticket('A', { location: 'cloud', cloud: { started: 'x' } }), null))), j([{ type: 'cloud', key: 'A' }]));
 t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), is not read as the cloud session again', j(advance(snap(ticket('A', { location: 'cloud', cloud: { started: 'x', pr_at: 'y' }, result: null, fix: { kind: 'checks', started: 'z' } }), null))), j([]));
+
+// DS-1553: a start that never came up (no pid, no worker log, no registry entry or process for its
+// session, the pass lock held, its running write past FRESH_LOG_MS) goes back to triaged as an
+// environment start failure. Anything short of every one of those is left as before.
+{
+  const OLD = new Date(NOW - 10 * 60_000).toISOString();
+  const locked = (s) => ({ ...s, locked: true });
+  const never = ticket('NS', { running_at: OLD, port: 47701 });
+  const as = advance(locked(snap(never, null)), { 'session-procs': 0 });
+  t('DS-1553 AC1 a start that never came up goes back to triaged with its slot freed', j(sets(as)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true']));
+  t('DS-1553 AC1 and the report says why', lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
+  t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
+  const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
+  t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
+  const preflight = logOf('NS', '', [{ type: 'desk_preflight', total_cost_usd: 0.01, num_turns: 1, at: OLD }]);
+  t('DS-1553 a log holding only the preflight line is no worker log', sets(advance(locked(snap(never, preflight)), { 'session-procs': 0 }))[0], 'state=triaged');
+  t('DS-1553 a running write with no running_at, from before it was recorded, counts as old', sets(advance(locked(snap(ticket('NS'), null)), { 'session-procs': 0 }))[0], 'state=triaged');
+  const left = (name, s, answers = { 'session-procs': 0 }) => t(`DS-1553 ${name} is left as before`, j(finishes(advance(s, answers))), '[]');
+  left('a running write in the last two minutes', locked(snap(ticket('NS', { running_at: new Date(NOW - 60_000).toISOString() }), null)));
+  left('a session the registry lists', locked(snap(never, null, { sessions: [{ sessionId: 'sid-NS', pid: 9 }] })));
+  left('an unread registry', locked(snap(never, null, { read: false })));
+  left('a process running its session', locked(snap(never, null)), { 'session-procs': 1 });
+  left('an unreadable process table', locked(snap(never, null)), { 'session-procs': null });
+  left('a recorded pid', locked(snap(ticket('NS', { running_at: OLD, pid: 4242 }), null)));
+  left('no session recorded', locked(snap(ticket('NS', { running_at: OLD, session_id: null }), null)));
+  left('the pass lock not held', snap(never, null));
+  t('DS-1553 a log with a spawn line is a worker log, not read as never started', lines(advance(locked(snap(never, logOf('NS', '', [{ type: 'desk_spawn', session: 'sid-NS', at: OLD }]))), { 'session-procs': 0 }), 'recovered').length, 0);
+  // AC3: desk-q's audit counts no worker for it (the slot counts: test_borrow.mjs).
+  t('DS-1553 AC3 desk-q counts no worker for a start that never came up', workerLive(never, new Set(['other'])), false);
+}
 
 // AC1: with the session registry unread, nothing is marked finished or started again, whatever the logs say.
 {

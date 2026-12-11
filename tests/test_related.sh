@@ -15,16 +15,17 @@ T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-related.XXXXXX")" && pwd -P)"; trap '
 mkdir -p "$T/home" "$T/bin"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
-# desk-env answers the default-branch lookup, and run.sh's test-cap one (its default -j).
-printf '#!/usr/bin/env bash\ncase "$2" in test-cap) echo 3 ;; *) echo main ;; esac\n' > "$T/bin/desk-env"; chmod +x "$T/bin/desk-env"
+# desk-env answers the default-branch lookup, run.sh's test-cap one (its default -j) and related.sh's
+# related-large-runs one ($LARGE, else the default).
+printf '#!/usr/bin/env bash\ncase "$2" in test-cap) echo 3 ;; related-large-runs) echo "${LARGE:-local}" ;; *) echo main ;; esac\n' > "$T/bin/desk-env"; chmod +x "$T/bin/desk-env"
 export PATH="$T/bin:$PATH"
 PASS=0; FAIL=0
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
 R="$T/repo"; mkdir -p "$R/tests" "$R/lib" "$R/hooks" "$R/desk/bin"
-cp "$S/related.sh" "$S/run.sh" "$S/suite_env.sh" "$S/scope_sections.mjs" "$R/tests/"
-mkdir -p "$R/tests/lib"; cp "$S/lib/stray_drivers.sh" "$R/tests/lib/"
-cp "$S/../desk/bin/untracked.mjs" "$S/../desk/bin/import-closure.mjs" "$R/desk/bin/"
+cp "$S/related.sh" "$S/run.sh" "$S/suite_env.sh" "$S/scope_sections.mjs" "$S/related_pick.mjs" "$S/plan_shards.mjs" "$R/tests/"
+mkdir -p "$R/tests/lib"; cp "$S/lib/stray_drivers.sh" "$S/lib/automount_path.sh" "$R/tests/lib/"
+cp "$S/../desk/bin/untracked.mjs" "$S/../desk/bin/import-closure.mjs" "$S/../desk/bin/quantile.mjs" "$R/desk/bin/"
 printf 'print("ok attribution hook stub")\n' > "$R/hooks/deny-ai-attribution.py"
 for n in a b c; do
   printf 'echo %s\n' "$n" > "$R/lib/$n.sh"
@@ -171,11 +172,56 @@ check "DS-1364 AC4 a feature base whose merge base with main cannot be read runs
   '[ $rc -eq 0 ] && [ "$(gh_line scope)" = full ] && [[ "$(gh_line reason)" == "the merge base of feat/x with origin/main cannot be read ("*"), so every suite runs" ]]'
 git -C "$R" update-ref refs/remotes/origin/main main
 
+# With §4 Large related runs at ci, a large run takes the always-run suites and the changed
+# ones, then those claiming a changed file directly, then the rest, shortest first in each group, while
+# its recorded seconds stay within 600; the others are left for CI. The branch changes lib/a.sh and
+# lib/b.sh; with lib/c.sh edited too, test_c.sh claims a changed file, and test_e2e.sh none directly.
+durations(){ printf '{ "seconds": { %s } }\n' "$1" > "$R/tests/suite_durations.json"; git -C "$R" update-index --assume-unchanged tests/suite_durations.json; }
+durations '"test_a.sh": 100, "test_b.sh": 350, "test_c.sh": 300, "test_lint.sh": 100, "test_e2e.sh": 1'
+printf 'echo c5\n' > "$R/lib/c.sh"
+related
+check "DS-1539 AC1 at local, the default, a large run takes every suite in scope" '[ $rc -eq 0 ] && ran a && ran b && ran c && ran lint && [ "$(rec left_for_ci)" = 1 ]'
+export LARGE=ci
+related
+check "DS-1539 AC3 at ci a large run takes the always-run suite, then the direct ones, shortest first, within 600 s" '[ $rc -eq 0 ] && ran lint && ran a && ran c && ! ran b && ! ran e2e'
+check "DS-1539 AC4 it names each suite left for CI, and the record counts them with the L3 ones" \
+  '[[ "$out" == *"related: left for CI, as this run is large and stops at 600s of recorded suite time: test_b.sh"* ]] && [ "$(rec left_for_ci)" = 2 ] && [ "$(rec scope)" = changed ] && [[ "$(rec reason)" == *"1 left for CI as the run is large" ]]'
+git -C "$R" checkout -q -- lib/c.sh
+durations '"test_a.sh": 100, "test_b.sh": 100, "test_lint.sh": 100, "test_c.sh": 400, "test_e2e.sh": 400'
+related
+check "DS-1539 AC6 at ci a small run takes what it takes at local" '[ $rc -eq 0 ] && ran a && ran b && ran lint && [[ "$out" == *"a small run"* ]] && [[ "$out" != *"this run is large"* ]]'
+durations '"test_a.sh": 900, "test_b.sh": 100, "test_lint.sh": 100'
+printf '\n' >> "$R/tests/test_a.sh"
+related
+check "DS-1539 AC3 a suite the branch changed runs however long it is" '[ $rc -eq 0 ] && ran a && ran lint && ! ran b'
+git -C "$R" checkout -q -- tests/test_a.sh
+durations '"test_a.sh": 100, "test_b.sh": 100, "test_c.sh": 400, "test_lint.sh": 100'
+printf 'x\n' > "$R/.gitignore"
+related
+check "DS-1539 AC5 at ci a scope of every suite is limited the same way, an unrecorded suite counting as 30 s" \
+  '[ $rc -eq 0 ] && ran a && ran b && ran lint && ran e2e && ! ran c && [[ "$out" == *"stops at 600s of recorded suite time: test_c.sh"* ]] && [ "$(rec scope)" = changed ]'
+git -C "$R" clean -q -f .gitignore
+printf 'echo "ok suite new"\n' > "$R/tests/test_new.sh"; rm "$R/tests/test_b.sh"
+related
+check "DS-1539 AC5 a new untracked suite runs, and one deleted but not staged does not stop the run" '[ $rc -eq 0 ] && ran new && ran a && ran lint && ! ran b && [[ "$out" != *"no such suite"* ]]'
+rm "$R/tests/test_new.sh"; git -C "$R" checkout -q -- tests/test_b.sh
+printf 'x\n' > "$R/.gitignore"; LARGE=CI
+related
+check "DS-1539 AC5 the row's value is read whatever its case, as desk-env checks it" '[ $rc -eq 0 ] && ! ran c && [[ "$out" == *"this run is large"* ]]'
+LARGE=ci; printf 'not json\n' > "$R/tests/suite_durations.json"
+related
+check "DS-1539 AC5 with unreadable durations the limit still holds, each suite counting as 30 s" '[ $rc -eq 0 ] && ran c && ran e2e && [[ "$out" != *"related_pick.mjs failed"* ]]'
+git -C "$R" clean -q -f .gitignore
+git -C "$R" update-index --no-assume-unchanged tests/suite_durations.json; git -C "$R" checkout -q -- tests/suite_durations.json
+(cd "$R" && GITHUB_OUTPUT="$T/gh_near" node tests/scope_sections.mjs --base origin/main --head HEAD --github-output >/dev/null)
+check "DS-1539 AC8 CI's plan carries no changed or direct line" '! grep -qE "^(changed|direct)=" "$T/gh_near"'
+
 cp "$R/tests/scope_sections.mjs" "$T/scope_sections.mjs"
 printf 'process.exit(1);\n' > "$R/tests/scope_sections.mjs"
 related
 check "AC3 scope_sections.mjs failing runs every suite"      '[ $rc -eq 0 ] && ran a && ran b && ran lint'
 check "AC3 and says why"                                     '[[ "$out" == *"related: scope_sections.mjs failed against origin/main, so every suite runs"* ]]'
+check "DS-1539 AC7 at ci an undecided scope still runs every suite" '[ "$(rec scope)" = full ] && ran c && ran e2e && [[ "$out" != *"this run is large"* ]]'
 cp "$T/scope_sections.mjs" "$R/tests/scope_sections.mjs"
 
 git -C "$R" update-ref -d refs/remotes/origin/main
@@ -183,6 +229,7 @@ related
 check "no merge base with the default branch runs every suite" '[ $rc -eq 0 ] && ran a && ran b && ran lint && [[ "$out" == *"related: no merge base with origin/main, so every suite runs"* ]]'
 check "DS-924 with no with-lock.sh to find it says so and runs with no slot" '[[ "$out" == *"related: no with-lock.sh found, so the suites run without a test slot"* ]]'
 git -C "$R" update-ref refs/remotes/origin/main main
+unset LARGE
 
 # DS-924: related.sh takes a test slot first. A stub lock wrapper where the installed one goes records
 # each call and the directory it ran in, then waits, gives up or runs its command as STUB says.

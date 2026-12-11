@@ -34,11 +34,11 @@ import net from 'node:net';
 import * as M from './machine.mjs';
 import * as B from './behaviours.mjs';
 import * as RC from './vmmem-reclaim.mjs';
-import { remember, runOnce, outOrNull } from './build-memo.mjs';
+import { heldFile, remember, runOnce, outOrNull } from './build-memo.mjs';
 import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
 import * as TS from './test-scope.mjs';
 import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
-import { windowsPath } from './wsl-tools.mjs';
+import { windowsPath, deskHome, releaseDirOf } from './wsl-tools.mjs';
 import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
@@ -48,7 +48,7 @@ import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
   permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
-  fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
+  fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, ownCellPerm, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
@@ -294,8 +294,10 @@ const PARSED_MAX = 1024;
 const fileStamp = (st) => `${st.ino}:${st.size}:${st.mtimeNs}`;
 
 // Any config file, not only this repo's: `ports` reads every repo's to keep dev ports apart.
-// The result is shared between callers: read it, never change it.
-export function parseConfigFile(path) {
+// The result is shared between callers: read it, never change it. While desk-q holds its reads, a
+// file is checked once until its next reread (build-memo.mjs heldFile).
+export function parseConfigFile(path) { return heldFile(['config file', path], () => parseConfigNow(path)); }
+function parseConfigNow(path) {
   let st = null;
   if (path) try { st = statSync(path, { bigint: true }); } catch { /* missing: parsed below as absent */ }
   if (!st) { parsedFiles.delete(path); return parseConfigText(path, null); }
@@ -476,7 +478,9 @@ export const costsPath = () => expandHome(process.env.DESK_COSTS ?? join(deskCon
 // default logins.
 export const subscriptionsPath = () => expandHome(process.env.DESK_SUBSCRIPTIONS ?? join(deskConfigRoot(), 'subscriptions.md'));
 // Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset).
-export function configuredRepos(root = deskConfigRoot()) {
+// Held as parseConfigFile is; each call gets a list of its own.
+export function configuredRepos(root = deskConfigRoot()) { return heldFile(['configured repos', root], () => configuredNow(root)).slice(); }
+function configuredNow(root) {
   let slugs = [];
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
@@ -1002,7 +1006,7 @@ export const LINT_BINS = Object.freeze(['eslint', 'biome', 'oxlint', 'stylelint'
 
 // The §4 command rows a worker may run (migrate and seed only against a per-ticket database). Its
 // settings allow each item as the exact configured command, so an item must be one plain command.
-export const WORKER_COMMAND_IDS = ['install-cmd', 'dev-cmd', 'typecheck-cmd', 'lint-cmd', 'test-cmd', 'related-test-cmd', 'integration-cmd', 'e2e-cmd', 'storybook-cmd', 'build-cmd', 'codegen-cmd', 'agents-sync',
+export const WORKER_COMMAND_IDS = ['install-cmd', 'dev-cmd', 'typecheck-cmd', 'lint-cmd', 'test-cmd', 'related-test-cmd', 'integration-cmd', 'e2e-cmd', 'storybook-cmd', 'build-cmd', 'codegen-cmd', 'format-cmd', 'agents-sync',
   'merged-tree-check-cmd', 'pr-description-checks', 'db-migrate-cmd', 'seed-cmd'];
 // Never allowed even as the exact configured command: a prefix rule for `rm -rf build` also matches
 // `rm -rf build /`, and a shell, fetcher or privilege tool is an allow-everything. git, gh and docker
@@ -1229,12 +1233,14 @@ export function finderModel(env = process.env) {
 // Where each lever's state comes from: `pinned` (named in the row, or in this ticket's pin), `auto`
 // (the row reads `auto` and does not name it) or `off`. `from` is `pin` inside a pinned worker, else
 // `row`; `row` is the row as written, null when unset.
-//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], unknown, invalid }
+// `arms` is the arms the row names for each lever's trial (`trial:<lever>=<arm>,…`), unchecked.
+//   -> { from, row, states: { <lever>: 'pinned' | 'auto' | 'off' }, trial: [lever], arms: { <lever>: [arm] }, unknown, invalid }
 export function leverStates(env = process.env) {
   const pin = env.DESK_LEVERS != null;
   const items = pin ? [env.DESK_LEVERS] : leverItems();
   const r = leverRow(items);
-  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: pin || r.invalid ? [] : r.trial, unknown: r.unknown, invalid: r.invalid };
+  const off = pin || r.invalid;
+  return { from: pin ? 'pin' : 'row', row: items?.length ? items.join(' ') : null, states: statesOfRow(r, { auto: !pin }), trial: off ? [] : r.trial, arms: off ? {} : r.arms, unknown: r.unknown, invalid: r.invalid };
 }
 // Each lever's state from a parsed levers row (`leverRow`): `auto: false` reads a pin, where `auto`
 // never applies. `rowStates` is the same for any repo's row items, as the evaluation reads them.
@@ -1243,6 +1249,8 @@ const statesOfRow = (r, { auto = true } = {}) =>
 export const rowStates = (items) => statesOfRow(leverRow(items));
 // The quality-risk levers a repo's row enrols in its trials (`trial:<lever>` beside `auto`), as levers-auto.mjs reads them.
 export const rowTrial = (items) => { const r = leverRow(items); return r.invalid ? [] : r.trial; };
+// The arms a repo's row names for each lever's trial, unchecked (lever-registry.mjs trialArms checks them).
+export const rowArms = (items) => { const r = leverRow(items); return r.invalid ? {} : r.arms; };
 // A slug's name without its owner: the part after the first `__`, or the slug with none.
 export const shortName = (slug) => slug.split('__').slice(1).join('__') || slug;
 // A configured repo's directories from its own config: §2 Repo root, and §2 Worktrees directory, else
@@ -1480,7 +1488,7 @@ function defaultBranchFrom() {
   if (own.value != null) return { ...own, value: expandHome(own.value) };
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
-export const deskHome = () => expandHome(process.env.DESK_HOME ?? join(HOME, '.claude', 'desk'));
+export { deskHome };
 // desk's own source checkout, as install.sh records it, or null.
 export function sourceCheckout() {
   if (process.env.DESK_SOURCE_CHECKOUT) return expandHome(process.env.DESK_SOURCE_CHECKOUT);
@@ -1507,12 +1515,8 @@ export function installedDriver(here, home = deskHome()) {
     return existsSync(script) ? script : own;
   } catch { return own; }
 }
-// The release folder a real bin path belongs to (<DESK_HOME>/releases/<name>/bin), or null outside one.
-export function releaseDirOf(bin, home = deskHome()) {
-  let releases;
-  try { releases = join(realpathSync(home), 'releases'); } catch { return null; }
-  return dirname(dirname(bin)) === releases && basename(bin) === 'bin' ? dirname(bin) : null;
-}
+// The release folder a real bin path belongs to (wsl-tools.mjs releaseDirOf).
+export { releaseDirOf };
 // A PATH folder inside a release folder's bin (<DESK_HOME>/releases/<name>/bin[/…]) named through the
 // stable <DESK_HOME>/bin, which follows the installed release; any other folder as it is.
 function stableFolder(dir, home) {
@@ -2775,7 +2779,7 @@ export function invalidRows(parsed) {
     let items;
     if (e.kind === 'perm') {
       const row = parsed.sections['3']?.byKey[norm(e.label)];
-      items = unset(row?.value) ? null : readsAsList(e) ? row.items : [row.value];
+      items = unset(row?.value) ? null : ownCellPerm(e) ? row.items : [row.value];
     } else if (e.kind === 'table') {
       items = tableItemsIn(parsed, e.id);
     } else {
@@ -2956,7 +2960,7 @@ const jobKeyedLine = (j) => {
 const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh session's start-up already uses ${s.share.toFixed(0)}% of its ${s.window.toLocaleString('en-US')}-token window ` +
   `(the median of its last ${s.n} session${s.n === 1 ? '' : 's'}), so its sessions hand off as soon as they start: set it above ${Math.ceil(s.share)}`;
 
-export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
+export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], ciChecks = [], startup = [], dontAsk }) {
   const lines = [
     ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
@@ -2970,6 +2974,7 @@ export function driftLines({ missing, stalls, grants = [], budgets = [], unliste
     ...noDev.map((g) => `NODEV    §4 Dev server has no item for ${g.dir}, which §4 ${g.rows.join(', ')} name${g.rows.length > 1 ? '' : 's'} and whose package.json has a dev script: a worker on a ticket there cannot run its dev server`),
     ...(weight ? [`WEIGHT   §4 Suite weight is ${weight.row} in the config but ${weight.committed} in the repo's committed settings (env.DESK_SUITE_WEIGHT in ${weight.file}), which win: set the row to ${weight.committed} or remove it`] : []),
     ...jobKeyed.map(jobKeyedLine),
+    ...ciChecks,
     ...startup.map(startupLine),
     ...(dontAsk ? [`DONTASK  ${dontAsk}: ${DONTASK_WARNING}`] : []),
   ];
@@ -3056,9 +3061,15 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
   const entry = ROWS.find((r) => r.section === sec && norm(r.label) === t.id);
-  if (vs.length > 1 && (sec === '3' || !entry || !readsAsList(entry))) throw new DeskConfigError(`desk-env add-row: §${sec} ${t.label} takes one value, not ${vs.length}`);
-  // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
-  if (sec === '3' && t.header[0] === 'key') {
+  // A §3 row with its own cell parser (opencode-go's spans) takes every value that parser accepts, and
+  // refuses with its message rather than yes/ask/no's.
+  const own = sec === '3' && ownCellPerm(entry);
+  if (vs.length > 1 && !own && (sec === '3' || !entry || !readsAsList(entry))) throw new DeskConfigError(`desk-env add-row: §${sec} ${t.label} takes one value, not ${vs.length}`);
+  if (own) {
+    const { errors } = checkRow(entry, vs);
+    if (errors.length) throw new DeskConfigError(`desk-env add-row: ${errors[0].error.replace(/^desk(-env)?: /, '')}`);
+  } else if (sec === '3' && t.header[0] === 'key') {
+    // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
@@ -3078,6 +3089,47 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   renameSync(tmp, config);
   snapshot = null;
   return { section: sec, label: t.label, line };
+}
+
+// Sets config row `row` (a `desk-env ids` id, a §3 key or the row's name) to `value` (an array is one span
+// per item, for a list row), checked first against the row's form (checkRow), so a value its reader would
+// refuse or misread is never written. The whole setting cell is replaced, its note with it, and the file's
+// previous copy kept as <config>.bak. A row the config lacks is added from the template (addTemplateRow)
+// after the same check. Read back from the file written.
+// -> { section, label, was: [item] | null, now: [item], backup } | { section, label, was, now: was, unchanged: true }
+export function setConfigRow({ config, row, value, template = templatePath() }) {
+  const id = norm(String(row ?? '').replace(/^"(.*)"$/, '$1'));
+  const e = ROW_ENTRY.get(id) ?? ROWS.find((x) => norm(x.label) === id);
+  if (!e) throw new DeskConfigError(`desk-env row set: no config row "${row}": desk-env ids lists them`);
+  const where = `§${e.section} ${e.label}`;
+  if (e.kind === 'table') throw new DeskConfigError(`desk-env row set: ${where} is a table of its own rows: change it with /desk-setup`);
+  const vs = [].concat(value ?? []).map((x) => String(x ?? '').trim());
+  if (!vs.length || vs.some((x) => !x || x.includes('`') || /\n/.test(x))) throw new DeskConfigError('desk-env row set: each value must be one line with no backticks');
+  if (vs.length > 1 && !readsAsList(e)) throw new DeskConfigError(`desk-env row set: nothing written: ${where} takes one value, not ${vs.length}`);
+  // A §3 row takes its own key's words (permValues), which the shared perm type does not know; one with
+  // its own cell parser (ownCellPerm, opencode-go's spans) takes what that parser takes, as add-row does.
+  const words = e.kind === 'perm' && !ownCellPerm(e) ? permValues(e.id) : null;
+  const bad = words ? (permMatch(e.id, vs[0]) && !permRefused(e.id, vs[0]) ? [] : [`"${vs[0]}" is not ${words.slice(0, -1).map((w) => `\`${w}\``).join(', ')} or \`${words.at(-1)}\``])
+    : checkRow(e, vs).errors.map((x) => x.error);
+  if (bad.length) throw new DeskConfigError(`desk-env row set: nothing written: ${where}: ${bad.join('; ')}`);
+  if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env row set: no config at ${config ?? configPathHint()}: run /desk-setup`);
+  const find = (text) => tableRows(text).find((r) => r.section === e.section && r.id === norm(e.label));
+  const itemsOf = (r) => (r ? cellItems(r.cells[settingCol(r.header)] ?? '') : null);
+  const text = readFileSync(config, 'utf8');
+  const c = find(text);
+  const was = itemsOf(c);
+  if (was && was.length === vs.length && was.every((x, i) => x === vs[i])) return { section: e.section, label: e.label, was, now: was, unchanged: true };
+  const backup = `${config}.bak`;
+  if (c) {
+    const lines = text.split('\n');
+    lines[c.i] = withSetting(c, vs.map((x) => `\`${x}\``).join(' '));
+    writeWithBackup(config, lines.join('\n'));
+  } else {
+    copyFileSync(config, backup);
+    addTemplateRow({ config, section: e.section, row: e.label, value: vs, template });
+  }
+  snapshot = null;
+  return { section: e.section, label: e.label, was, now: itemsOf(find(readFileSync(config, 'utf8'))), backup };
 }
 
 // Turns `lever` on in repo `slug`'s §3b Phase 0 levers row: its name added as one more backtick span,
@@ -3201,11 +3253,11 @@ export function migratedSubs(L, subs, path = subscriptionsPath(), root = deskCon
   return readSubs(L, path);
 }
 // The repos pinned to login `l`: for coding, by their pin (their Subscription row before the Repos
-// table); for reviews, by the Repos table.   -> [slug]
+// table) or the Repos table, whichever tool codes; for reviews, by the Repos table.   -> [slug]
 export function pinnedRepos(L, subs, l) {
   const coding = l.tool === 'claude' ? repoSubscriptions(L, subs).filter((s) => s.source === 'row' && s.login?.dir === l.dir).map((s) => s.slug) : [];
-  const reviews = (subs.repos ?? []).filter((r) => { const t = L.pinTarget(subs, r.reviews); return t?.tool === l.tool && t.dir === l.dir; }).map((r) => r.slug);
-  return [...new Set([...coding, ...reviews])].sort();
+  const tabled = (subs.repos ?? []).filter((r) => [r.coding, r.reviews].some((p) => { const t = L.pinTarget(subs, p); return t?.tool === l.tool && t.dir === l.dir; })).map((r) => r.slug);
+  return [...new Set([...coding, ...tabled])].sort();
 }
 // A configured repo by its slug, or by its name alone (studia-web for acme__studia-web) where one has it.
 export function repoNamed(name, cmd, root = deskConfigRoot()) {
@@ -3278,11 +3330,11 @@ export const PATHS = {
 export const IDENTITY = { DESK_GITHUB_HANDLE: githubHandle, DESK_JIRA_NAME: jiraName };
 export const MACHINE_PATHS = ['DESK_HOME', 'DESK_BIN', 'DESK_RUN_BIN', 'DESK_SKILLS_DIR', 'DESK_LOCK_DIR', 'DESK_IS_WSL'];
 export const PATH_VARS = Object.keys(PATHS);
-// The subcommands that write the machine profile, the cost sources, the login rules, the subscription
-// or the lever freeze: the user's to
+// The subcommands that write the machine profile, the cost sources, the login rules, the subscription,
+// the lever freeze or a repo config row: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw', 'repo set', 'row set'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
@@ -3343,8 +3395,10 @@ export function logRowChange(row, LL) {
 //     source   'environment' | 'repo' | 'machine', or where nothing did, 'early' for a new behaviour's
 //              early-channel value (behaviours.mjs; not set), 'default' for a row whose
 //              reader still answers (default-branch, suite-weight) and 'unset' for one that does not
-//     value    what `get` prints (`perm` for a permission), null where it exits 3
-//     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission
+//     value    what `get` prints (`perm` for a permission, the first span for a §3 row with its own
+//              cell parser), null where it exits 3
+//     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission,
+//              every span for a §3 row with its own cell parser
 //     parsed   the value as the row's type reads it, null where value is null or errors is not empty
 //     default  the schema's default, never substituted into value; null where it has none
 //     errors   [{ item, error, fatal }]: each item that does not fit the type, and list's refusal (fatal) }
@@ -3365,10 +3419,13 @@ function readRow(id) {
 function permRow(id) {
   const parsed = parseConfig();
   const e = ROW_ENTRY.get(id);
-  const raw = parsed.sections?.['3']?.byKey[norm(e.label)]?.value;
-  const set = !unset(raw);
-  const { value, errors } = set ? checkRow(e, [raw]) : { value: null, errors: [] };
-  return { ...rowHead(e), set, source: set ? 'repo' : 'unset', value: permissionIn(parsed, id), items: null,
+  const row = parsed.sections?.['3']?.byKey[norm(e.label)];
+  const set = !unset(row?.value);
+  // A row with its own cell parser (ownCellPerm) reads every span, as its enforcing reader does, never
+  // as yes/ask/no: its value is the first span and its items every span.
+  const own = set && ownCellPerm(e);
+  const { value, errors } = set ? checkRow(e, own ? row.items : [row.value]) : { value: null, errors: [] };
+  return { ...rowHead(e), set, source: set ? 'repo' : 'unset', value: own ? row.value : permissionIn(parsed, id), items: own ? row.items : null,
     parsed: value, default: null, errors };
 }
 // What `get` prints for a config id, with where it came from: -> { value, source, fromRow }.
@@ -3494,7 +3551,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export const DESK_ENV_COMMANDS = Object.freeze(['where', 'list', 'cmds', 'required-fields', 'get', 'review-cmd', 'verdict-logins',
   'levers', 'lines', 'batch-base', 'ticket-kind', 'ticketless-label', 'tracker-change', 'branch-check', 'perm-or-unset', 'perm', 'config', 'merge-grant', 'key', 'model',
   'effort', 'budget', 'ids', 'paths', 'take-batch', 'identity', 'git-author', 'sentry', 'mem', 'heavy', 'test-scope', 'workspace-test',
-  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
+  'baseline', 'uuid', 'default-mode', 'unset', 'show', 'drift', 'forced', 'add-row', 'row', 'port-in-use', 'ports', 'machine', 'repo', 'diff', 'costs', 'logins', 'subscription', 'lease', 'preview-slot', 'tree-status', 'seats', 'promises']);
 
 // Run as a command, this file hands on to desk-env-cli.mjs: a repo's scripts/desk/pre-push.sh committed
 // before the command line moved still runs `node desk-env.mjs cmds pre-push-checks`, and would read an

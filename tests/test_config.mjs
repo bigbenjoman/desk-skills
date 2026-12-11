@@ -1,13 +1,15 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
 // budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// covers: desk/bin/ci-commands.mjs
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
+import { ciCheckLine, requiredCommands, uncoveredCommands } from '../desk/bin/ci-commands.mjs';
+import { ROWS, coverage, TYPES, parseRow, checkRow, ownCellPerm, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -658,6 +660,124 @@ t('DS-567 AC4 an item named after a step its job shares a name with is keyed to 
 t('DS-567 AC4 a row of none is not drift', drift(pre('`none`')).out, 'no drift');
 rmSync(join(repoDir, '.github'), { recursive: true, force: true });
 
+// A command a required check runs that no §4 row workers run covers is named CICHECK, proposed for §4 Lint.
+{
+  const wf = (...lines) => { mkdirSync(join(repoDir, '.github/workflows'), { recursive: true }); writeFileSync(join(repoDir, '.github/workflows/tests.yml'), `${lines.join('\n')}\n`); };
+  const job = (id, steps, ...keys) => [`  ${id}:`, ...keys.map((k) => `    ${k}`), '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', ...steps.map((s) => `      ${s}`)];
+  const head = ['name: tests', 'on: [pull_request]', 'jobs:'];
+  const rows = (lint, check = 'plan', more = '') => `${conf()}| Required checks | \`${check}\` |\n| Lint | ${lint} |\n${more}`;
+  const line = (cmd, step, jobName = 'plan', check = 'plan', tail = '') => `CICHECK  required check "${check}" runs \`${cmd}\` (step "${step}" of job "${jobName}"), which no §4 Lint, Typecheck, Unit tests or Pre-push checks item runs, so a worker can push code that fails it: add \`${cmd}\` to §4 Lint${tail}`;
+  const STATIC = ['- name: Static checks', '  run: node tests/static_checks.mjs'];
+  wf(...head, ...job('plan', STATIC));
+  d = drift(rows('`none`'));
+  t('DS-1546 AC3 a required check\'s command with Lint none is proposed for Lint, naming its step', d.out, line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC3 and exits 1', d.code, 1);
+  t('DS-1546 AC3 with Lint that command it is not', drift(rows('`node tests/static_checks.mjs`')).out, 'no drift');
+  // The lines drift prints, read in this process.
+  const lines = (...args) => { const c = join(T, 'cicheck.md'); writeFileSync(c, rows(...args)); return uncoveredCommands(parseConfigFile(c), repoDir).map(ciCheckLine).join('\n') || 'none'; };
+  for (const row of ['Typecheck', 'Unit tests', 'Pre-push checks']) {
+    t(`DS-1546 AC1 ${row} running it covers it`, lines('`none`', 'plan', `| ${row} | \`node tests/static_checks.mjs\` |\n`), 'none');
+  }
+  t('DS-1546 AC1 a row that is not one workers run before a push does not', lines('`none`', 'plan', '| Build | `node tests/static_checks.mjs` |\n'), line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC1 a check that is not required is not read', lines('`none`', 'other'), 'none');
+  t('DS-1546 AC1 the same command in another directory is not covered', lines('`apps/api: node tests/static_checks.mjs`'), line('node tests/static_checks.mjs', 'Static checks'));
+  wf(...head, ...job('plan', STATIC), ...job('tests', ['- run: echo ok'], 'needs: [plan]'));
+  t('DS-1546 AC1 a job the required one needs counts as its', lines('`none`', 'tests'), line('node tests/static_checks.mjs', 'Static checks', 'plan', 'tests'));
+  wf(...head, ...job('plan', ['- run: pnpm install', '- name: Two', '  run: |', '    # both', '    pnpm lint', '    echo done >> $GITHUB_STEP_SUMMARY', '    pnpm format:check', '- name: Api', '  working-directory: ./apps/api', '  run: uv run ruff check .', '- name: Npx', '  run: npx eslint .']));
+  t('DS-1546 each plain command is named, in its directory, and one workers are refused says so', lines('`none`'), [
+    line('pnpm lint', 'Two'), line('pnpm format:check', 'Two'), line('apps/api: uv run ruff check .', 'Api'),
+    line('npx eslint .', 'Npx', 'plan', 'plan', ', as a script run as `bash <path>.sh`, since it starts with npx, which is never allow-listed'),
+  ].join('\n'));
+  t('DS-1546 a row running it through another runner covers it', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`'), 'none');
+  writeFileSync(join(repoDir, 'lint.sh'), 'set -euo pipefail\ncd "$(dirname "$0")"\nnpx eslint .\n');
+  t('DS-1546 a row\'s shell script covers what it runs', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `bash lint.sh`'), 'none');
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  wf(...head, ...job('plan', ['- name: Web', '  run: cd apps/web && pnpm lint', '- name: Back', '  run: |', '    cd apps', '    cd ..', '    pnpm types', '- name: Away', '  run: cd "$RUNNER_TEMP" && pnpm away', '- name: Choice', '  run: |', '    echo "first; then"', '    pnpm first', '    if [ -f x ]; then', '    pnpm choice', '    fi', '- name: Quoted', '  run: |', '    node -e "', '    pnpm quoted', '    "', '- run: echo "a && pnpm echoed"']));
+  t('DS-1546 a cd is followed, and no command that may not run is read', lines('`none`'), [line('apps/web: pnpm lint', 'Web'), line('pnpm types', 'Back'), line('pnpm first', 'Choice')].join('\n'));
+  // A quoted `&&` chain is text handed to the command holding it: none of its pieces is a command of the step's.
+  const asScript = ', as a script run as `bash <path>.sh`, since it is a compound or env-prefixed shell command';
+  const NIX = 'nix develop --command bash -c "cd apps/web && pnpm lint && pnpm test"';
+  const SINGLE = "sh -c 'cd apps/api && pnpm a && pnpm b && pnpm c'";
+  wf(...head, ...job('plan', ['- name: Nix', `  run: ${NIX}`, '- name: Single', `  run: ${SINGLE}`, '- run: echo "run a && pnpm b && c"', '- run: echo "never closed && pnpm open && c',
+    '- name: Outside', '  run: cd apps/web && node x.mjs --when "a && b && c" && pnpm after']));
+  t('DS-1546 a quoted chain of three or more commands stays whole, and a chain outside quotes is still split', lines('`none`'), [
+    line(NIX, 'Nix', 'plan', 'plan', asScript), line(SINGLE, 'Single', 'plan', 'plan', asScript),
+    line('apps/web: node x.mjs --when "a && b && c"', 'Outside', 'plan', 'plan', asScript), line('apps/web: pnpm after', 'Outside'),
+  ].join('\n'));
+  t('DS-1546 a row running a command a quoted chain holds does not cover the chain', lines('`pnpm lint` `apps/web: pnpm lint` `pnpm a` `pnpm b`').split('\n').slice(0, 2).join('\n'),
+    [line(NIX, 'Nix', 'plan', 'plan', asScript), line(SINGLE, 'Single', 'plan', 'plan', asScript)].join('\n'));
+  wf(...head, ...job('plan', ['- name: Root', '  run: eslint .']));
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'bash -c "cd apps/web && eslint . && node x.mjs"' } }));
+  t('DS-1546 a row\'s package.json script running a quoted chain does not cover a command inside it', lines('`npm run check`'), line('eslint .', 'Root'));
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  writeFileSync(join(repoDir, 'lint.sh'), 'bash -c "cd apps/web && eslint . && node x.mjs"\necho "never closed && eslint . && c\n');
+  t('DS-1546 nor does a row\'s shell script running one', lines('`bash lint.sh`'), line('eslint .', 'Root'));
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  wf(...head, ...job('plan', ['- name: Scan for secrets', '  run: pnpm lint:secrets']));
+  t('DS-1546 a step that only names secrets is read', lines('`none`'), line('pnpm lint:secrets', 'Scan for secrets'));
+  wf(...head, ...job('plan', ['- name: Make', '  run: make ci', '- name: Migrations', '  run: pnpm run check:migrations']));
+  t('DS-1546 a target or script named like a setup word is still named', lines('`none`'), [line('make ci', 'Make'), line('pnpm run check:migrations', 'Migrations')].join('\n'));
+  for (const [row, cmd] of [['tsc --noEmit', 'tsc --noEmit -p tsconfig.test.json'], ['eslint .', 'eslint . --max-warnings 0'], ['pnpm vitest run', 'pnpm vitest run --coverage']]) {
+    wf(...head, ...job('plan', ['- name: Check', `  run: ${cmd}`]));
+    t(`DS-1546 AC1 a row running ${row} does not cover ${cmd}`, lines(`\`${row}\``), line(cmd, 'Check'));
+    t(`DS-1546 AC1 a row running ${cmd} does`, lines(`\`${cmd}\``), 'none');
+  }
+  wf(...head, ...job('plan', ['- run: eslint . --format stylish --color', '- run: CI=true FORCE_COLOR=1 ruff check . --output-format=github']));
+  t('DS-1546 AC1 an option or variable that only changes how it runs or prints does not count', lines('`eslint .` `ruff check .`'), 'none');
+  wf(...head, ...job('plan', ['- name: Env','  run: NODE_ENV=test node x.mjs', '- name: Quoted', '  run: env A="b c" D=e node y.mjs', '- run: NODE_ENV=production pnpm install', '- run: NODE_ENV=test']));
+  t('DS-1546 AC1 a command with variables set before it is named, and one only setting up is not', lines('`none`'),
+    [line('NODE_ENV=test node x.mjs', 'Env', 'plan', 'plan', asScript), line('env A="b c" D=e node y.mjs', 'Quoted', 'plan', 'plan', asScript.replace(/is a compound.*$/, 'starts with env, which is never allow-listed'))].join('\n'));
+  t('DS-1546 AC1 a row running it without them does not cover it', lines('`node x.mjs` `node y.mjs`').split('\n').length, 2);
+  writeFileSync(join(repoDir, 'lint.sh'), 'NODE_ENV=test node x.mjs\nA="b c" D=e node y.mjs\n');
+  t('DS-1546 AC1 the script a row runs with them does', lines('`bash lint.sh`'), 'none');
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'eslint . && node x.mjs' } }));
+  wf(...head, ...job('plan', ['- run: NODE_ENV=test npm run check']));
+  t('DS-1546 AC1 a script\'s commands run with the variables set before it', lines('`eslint .` `node x.mjs`').includes('CICHECK'), true);
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  wf(...head, ...job('plan', ['- run: NODE_ENV=test pnpm test:db --bail']));
+  t('DS-1546 AC1 an Integration tests command needs services whatever CI adds to it', lines('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n'), 'none');
+  wf(...head, ...job('plan', ['- run: pnpm vitest run']));
+  t('DS-1546 a row running it with a worker cap covers it', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --maxWorkers=2` |\n'), 'none');
+  t('DS-1546 a row running it with options of its own does not', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --project web --coverage` |\n').includes('CICHECK'), true);
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'node tests/static_checks.mjs && pnpm run types', types: 'tsc -p .' } }));
+  wf(...head, ...job('plan', [...STATIC, '- run: npm run types']));
+  t('DS-1546 a row\'s package.json script covers what it runs', lines('`npm run check`'), 'none');
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  for (const cond of ['success() || failure()', '${{ !cancelled() }}', "(github.event_name == 'push' || github.event_name == 'pull_request') && always()"]) {
+    wf(...head, ...job('plan', [...STATIC, `  if: ${cond}`]));
+    t(`DS-1546 AC1 a step run on a pull request is read: ${cond}`, lines('`none`'), line('node tests/static_checks.mjs', 'Static checks'));
+  }
+  const quiet = (what, ...body) => { wf(...head, ...body); t(`DS-1546 AC1 ${what} is not proposed`, lines('`none`'), 'none'); };
+  for (const cond of ["github.event_name != 'pull_request'", "github.ref_name == 'main'", "startsWith(github.ref, 'refs/tags/')", 'false', "${{ (success() || always()) && github.event_name == 'push' }}"]) {
+    quiet(`a step with ${cond}`, ...job('plan', [...STATIC, `  if: ${cond}`]));
+  }
+  quiet('a step handed a secret', ...job('plan', [...STATIC, '  env:', '    TOKEN: ${{ secrets.NPM_TOKEN }}']));
+  quiet('a step in a job handed one', ...job('plan', STATIC, 'env:', '  TOKEN: ${{ secrets.NPM_TOKEN }}'));
+  quiet('a step handed a value of the run\'s', ...job('plan', [...STATIC, '  env:', '    EVENT: ${{ github.event_name }}']));
+  quiet('a step in a job with services', ...job('plan', STATIC, 'services:', '  db:', '    image: postgres:16'));
+  quiet('a step after one that starts services', ...job('plan', ['- run: docker compose up -d', ...STATIC]));
+  quiet('a step that needs a database or a browser', ...job('plan', ['- run: pnpm prisma migrate deploy', '- run: pnpm playwright test']));
+  quiet('a command reading a variable, an expression or a merge commit\'s parent', ...job('plan', ['- run: node a.mjs "$RUNNER_TEMP"', '- run: node b.mjs ${{ matrix.x }}', '- run: node c.mjs --base HEAD^1']));
+  quiet('setting the job up', ...job('plan', ['- run: npm ci', '- run: yarn --frozen-lockfile', '- run: python -m pip install ruff', '- run: node --version', '- run: git fetch origin']));
+  quiet('a step that cannot fail the check', ...job('plan', [...STATIC, '  continue-on-error: true', '- if: failure()', '  run: node why.mjs']));
+  quiet('a step no pull request runs', ...job('plan', ["- if: github.event_name == 'push'", '  run: node record.mjs']));
+  wf('name: nightly', 'on:', '  schedule:', "    - cron: '0 0 * * *'", 'jobs:', ...job('plan', STATIC));
+  t('DS-1546 AC1 a workflow no pull request or push runs is not read', lines('`none`'), 'none');
+  wf('name: deploy', 'on:', '  push:', '    branches: [main]', 'jobs:', ...job('plan', STATIC));
+  t('DS-1546 AC1 a workflow only a push to main runs is not read', lines('`none`'), 'none');
+  wf(...head, ...job('plan', ['- run: pnpm test:db']));
+  t('DS-1546 AC1 an Integration tests command needs services', lines('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n'), 'none');
+  wf(...head, '  call:', '    uses: ./.github/workflows/lint.yml', ...job('plan', ['- run: echo ok'], 'needs: call'));
+  writeFileSync(join(repoDir, '.github/workflows/lint.yml'), `${['on: workflow_call', 'defaults:', '  run:', '    working-directory: apps/web', 'jobs:', ...job('eslint', ['- name: Lint', '  run: pnpm lint']), ...job('slow', ['- name: Slow', '  run: pnpm slow'])].join('\n')}\n`);
+  const called = (check) => [line('apps/web: pnpm lint', 'Lint', 'eslint', check), line('apps/web: pnpm slow', 'Slow', 'slow', check)];
+  t('DS-1546 AC1 a workflow a needed job calls is read, in its default directory', lines('`none`'), called('plan').join('\n'));
+  t('DS-1546 AC1 a required check named after a called job reads that job alone', lines('`none`', 'call / eslint'), called('call / eslint')[0]);
+  rmSync(join(repoDir, '.github'), { recursive: true, force: true });
+  t('DS-1546 desk\'s own required check has its static checks read from the job it needs',
+    requiredCommands(['tests'], join(dirname(fileURLToPath(import.meta.url)), '..')).map((c) => c.cmd).join(' | '), 'node tests/static_checks.mjs');
+}
+
 // --all: every repo under DESK_CONFIG_ROOT, by slug.
 const croot = join(T, 'cfgroot');
 for (const [slug, body] of [['acme__clean', conf()], ['acme__stale', conf({ omit: ['git-push'] })]]) {
@@ -717,6 +837,82 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: and desk-env reads both items back', items.join(' | '), 'web = pnpm --filter web test | python = apps/data/scripts/test-like-ci.sh');
   const v = run('4', 'Merge method', 'merge', 'squash');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
+}
+
+// DS-1532: a §3 row whose schema names its own cell parser (opencode-go's model spans) is read by
+// `show --rows` and `get --json`, and written by add-row, as that parser reads it, never as yes/ask/no.
+// Every such key needs a valid multi-value sample here, so a new one is walked too.
+{
+  const SAMPLES = {
+    'opencode-go': { valid: ['kimi-k3.1-pro eu zero-retention', 'minimax-m4 eu zero-retention', 'glm-5.4 us zero-retention'], bad: 'kimi-k3.1-pro eu' },
+  };
+  const own = ROWS.filter(ownCellPerm);
+  t('DS-1532 AC3 opencode-go is a §3 row with its own cell parser', own.some((e) => e.id === 'opencode-go'), true);
+  t('DS-1532 AC3 every such row has a multi-value sample here', own.filter((e) => !(SAMPLES[e.id]?.valid.length > 1)).map((e) => e.id).join(', '), '');
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const c = join(T, 'own-cell.md');
+  const env = driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const run = (...args) => { const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
+  for (const e of own) {
+    const { valid, bad } = SAMPLES[e.id] ?? { valid: [] };
+    const fresh = () => writeFileSync(c, tplText.split('\n').filter((l) => !l.startsWith(`| \`${e.id}\` |`)).join('\n'));
+    const enforced = checkRow(e, valid);
+    t(`DS-1532 AC3 ${e.id}: the enforcing reader takes the sample`, `${enforced.errors.length} ${Array.isArray(enforced.value)}`, '0 true');
+    fresh();
+    const w = run('add-row', '3', e.id, ...valid, '--note', 'set by you');
+    const shown = `§3 ${e.label} (${e.id}) = ${valid.join(' · ')}`;
+    t(`DS-1532 AC2 ${e.id}: add-row writes every value, one span each, and reads every span back`, `${w.code}\n${w.out}`,
+      `0\nADDED §3 ${e.label}: ${tplText.split('\n').find((l) => l.startsWith(`| \`${e.id}\` |`)).replace(/`TODO` \|$/, `${valid.map((x) => `\`${x}\``).join(' ')} (set by you) |`)}\n${shown}`);
+    t(`DS-1532 AC1 ${e.id}: show --rows prints each span, not the yes/ask/no fallback`, run('show', '--rows', e.id).out, shown);
+    const row = JSON.parse(run('get', '--json', e.id).out).rows[e.id];
+    t(`DS-1532 AC3 ${e.id}: get --json agrees with the enforcing reader`, JSON.stringify({ value: row.value, items: row.items, parsed: row.parsed, errors: row.errors }),
+      JSON.stringify({ value: valid[0], items: valid, parsed: enforced.value, errors: [] }));
+    fresh();
+    const r = run('add-row', '3', e.id, valid[0], bad);
+    const said = checkRow(e, [bad]).errors[0]?.error.replace(/^desk(-env)?: /, '');
+    t(`DS-1532 AC2 ${e.id}: a value its parser refuses is refused with that parser's message, and nothing is written`,
+      `${r.code} ${!!said && r.err.includes(said)} ${/takes yes, ask or no|takes one value/.test(r.err)} ${readFileSync(c, 'utf8').includes(`| \`${e.id}\` |`)}`, '4 true false false');
+    // `row set` (DS-1502) checks and writes the row by the same parser, on a row the config has.
+    const seeded = run('add-row', '3', e.id, valid[0]).code;
+    const s = run('row', 'set', e.id, ...valid);
+    t(`DS-1532 ${e.id}: row set writes every value its parser takes, one span each, over the row the config has`,
+      `${seeded} ${s.code} ${s.out.endsWith(`: \`${valid[0]}\` -> ${valid.map((x) => `\`${x}\``).join(' ')} (previous copy: ${c}.bak)`)} ${run('show', '--rows', e.id).out}`, `0 0 true ${shown}`);
+    const before = readFileSync(c, 'utf8');
+    const sb = run('row', 'set', e.id, valid[0], bad);
+    t(`DS-1532 ${e.id}: row set refuses a value its parser refuses with that parser's message, and writes nothing`,
+      `${sb.code} ${!!said && sb.err.includes(said)} ${/is not `yes`/.test(sb.err)} ${readFileSync(c, 'utf8') === before}`, '4 true false true');
+  }
+}
+
+// DS-1502 AC3: `desk-env row set` changes a row the config has, checked against the row's form first and
+// keeping the previous copy, and adds one the config lacks from the template.
+{
+  const f = join(T, 'set.md');
+  const set = (env, ...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'row', 'set', ...args], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: f, ...env }), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const perm = (id) => execFileSync('node', [BIN, 'perm', id], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: f }) }).trim();
+  writeFileSync(f, conf({ omit: ['pr-ready'] }));
+  const was = readFileSync(f, 'utf8');
+  let s = set({}, 'git-push', 'ask');
+  t('DS-1502 AC3 row set changes a §3 row and prints the value read back from the file, with the backup',
+    `${s.code} ${/^SET §3 git-push: `\w+` -> `ask` \(previous copy: .*set\.md\.bak\)$/.test(s.out)} ${perm('git-push')}`, '0 true ask');
+  t('DS-1502 AC3 the previous copy is the config as it was', readFileSync(`${f}.bak`, 'utf8') === was, true);
+  const now = readFileSync(f, 'utf8');
+  s = set({}, 'git-push', 'maybe');
+  t('DS-1502 AC3 a value the row\'s form refuses is refused naming the form, and nothing is written',
+    `${s.code} ${/nothing written: §3 git-push: "maybe" is not `yes`.* or `no`/.test(s.err)} ${readFileSync(f, 'utf8') === now}`, '4 true true');
+  s = set({}, 'git-push', 'ask');
+  t('DS-1502 AC3 the value the row already holds writes nothing', `${s.code} ${s.out}`, '0 UNCHANGED §3 git-push: already `ask`. Nothing written.');
+  s = set({}, 'pr-ready', 'yes');
+  t('DS-1502 AC3 a row the config lacks is added from the template, and read back',
+    `${s.code} ${/^SET §3 pr-ready: \(no row\) -> `yes`/.test(s.out)} ${perm('pr-ready')} ${readFileSync(`${f}.bak`, 'utf8') === now}`, '0 true yes true');
+  s = set({}, 'default-branch', 'main', 'trunk');
+  t('DS-1502 AC3 a value row given two values is refused', `${s.code} ${/takes one value, not 2/.test(s.err)}`, '4 true');
+  s = set({}, 'handoff-pct', 'lots');
+  t('DS-1502 AC3 a whole-number row refuses a word', `${s.code} ${/nothing written: §2 Handoff at context %: "lots" is not/.test(s.err)}`, '4 true');
+  s = set({}, 'no-such-row', 'x');
+  t('DS-1502 AC3 a row desk does not know is refused', `${s.code} ${/no config row "no-such-row"/.test(s.err)}`, '4 true');
+  s = set({ DESK_AUTOPILOT_WORKER: '1' }, 'git-push', 'yes');
+  t('DS-1502 a worker is refused row set, and nothing is written', `${s.code} ${/refused in an autopilot worker/.test(s.err)} ${perm('git-push')}`, '4 true ask');
 }
 
 // DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
@@ -1067,6 +1263,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-rules-first|3b|Triage rules first', // DS-1136
     "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
+    'related-large-runs|4|Large related runs',
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
     'batch-priority|3b|Batch priority', // #1938
@@ -1111,6 +1308,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
     'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
     'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
+    'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
@@ -1157,7 +1355,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
-    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
+    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
     ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],

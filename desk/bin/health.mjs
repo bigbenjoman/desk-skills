@@ -32,7 +32,8 @@
 //            none with that login while it fails (upload-queue.mjs signedIn). It is one item for the
 //            machine per login, however many repos and batches find it (browserSignins): told by the
 //            first slot to find it, or one taking over from a slot whose state folder is gone, and gone
-//            once a slot checking that login, not reusing an earlier pass's results, finds it passing
+//            once a slot checking that login, not reusing an earlier pass's results, finds it passing.
+//            With no X display for the sign-in window (x-display.mjs), its fix is the display's
 //   disk     free space on the worktrees disk, against config §3b "Free disk floor (GB)" (default 20)
 //   database `docker exec <container> pg_isready`  where §4 Local database is `postgres container <name>`
 //                                                 and setup-worktree.sh makes a per-ticket database in it
@@ -137,6 +138,7 @@ import { probeNow } from './usage-probe.mjs';
 import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
+import { findDisplay } from './x-display.mjs';
 import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
@@ -147,6 +149,7 @@ import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
 import { automountRoot, isWsl, windowsTool } from './notify.mjs';
+import { launchWindowsProgram } from './wsl-tools.mjs';
 import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
@@ -376,6 +379,12 @@ function browserCheck() {
     const s = signedIn({ profile });
     return s.ok ? { ok: true, file: s.file } : { ok: false, why: s.why, file: s.file };
   } catch (e) { return { ok: false, why: file ? `the GitHub login in ${file} could not be read (${e.message})` : e.message, file }; }
+}
+
+// How the person signs the profile in: the display the sign-in window lacks comes before the sign-in.
+function signinFix() {
+  const d = findDisplay({ background: true });
+  return d.ok ? byId.browser.fix : `the sign-in window has no X display (${d.why}), so first ${d.fix}`;
 }
 
 // The machine's browser sign-in items, one per saved GitHub login (its session file, `file`) found
@@ -805,6 +814,11 @@ const restartsOn = (state, day) => usedOn(restartsFile(state), day);
 // tray (-Autostart, as Windows starts it at sign-in), so no dashboard window comes forward; where
 // Windows' process list (tasklist.exe) shows it running already, it is not started again, and desk
 // only waits for its daemon (DS-1497). That wait counts against the day's starts as a start does.
+// Where tasklist.exe cannot tell (not found, or failing), it is not started either: a start while it
+// runs brings its window forward (DS-1520). It is started only through wsl-tools.mjs
+// launchWindowsProgram, which refuses any process but desk's own pass or supervisor run from the
+// installed release (a test, a worker, a worktree's code) and logs each launch and refusal; a refused
+// start is said, and docker is not waited for.
 // -> null off WSL, else { ok, tried }: ok once docker answers, tried what was done and how it went.
 const ENGINE_STARTS_PER_DAY = 3;
 const ENGINE_POLLS = 12;
@@ -812,8 +826,8 @@ const DESKTOP_EXE = 'Docker Desktop.exe';
 const engineStartsFile = (state) => join(E.repoStateOf(state), 'engine-starts.json');
 export const engineStartsOn = (state, day) => usedOn(engineStartsFile(state), day);
 // Whether Docker Desktop.exe is in Windows' process list: true or false from tasklist.exe's CSV (a
-// row whose image name is it, or none), null where tasklist.exe is not found or fails, which starts
-// it as before. A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
+// row whose image name is it, or none), null where tasklist.exe is not found or fails, which does
+// not start it (startEngine). A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
 export async function desktopRunning(env, timeoutMs) {
   const tl = windowsTool('tasklist.exe', { env });
   if (!tl) return null;
@@ -821,17 +835,14 @@ export async function desktopRunning(env, timeoutMs) {
   if (!r.ok) return null;
   return String(r.out ?? '').split(/\r?\n/).some((l) => l.trim().toLowerCase().startsWith(`"${DESKTOP_EXE.toLowerCase()}",`));
 }
-async function startEngine(env, timeoutMs, retryMs, why) {
+export async function startEngine(env, timeoutMs, retryMs, why) {
   if (!isWsl(env)) return null;
   const exe = windowsTool(DESKTOP_EXE, { env });
   if (!exe) return { ok: false, tried: `docker did not answer (${why}), and Docker Desktop.exe was not found under ${automountRoot(env)}c/ to start it` };
   const running = await desktopRunning(env, timeoutMs);
-  if (!running) {
-    try {
-      const child = spawn(exe, ['-Autostart'], { detached: true, stdio: 'ignore', windowsHide: true });
-      child.on('error', () => { /* the polls below say it did not answer */ });
-      child.unref();
-    } catch (e) { return { ok: false, tried: `docker did not answer (${why}); starting Docker Desktop (${exe}) failed: ${e.message}` }; }
+  if (running === false) {
+    const l = launchWindowsProgram(exe, ['-Autostart'], { caller: 'health.mjs startEngine', reason: `docker did not answer (${why}) and tasklist.exe does not list ${DESKTOP_EXE}` });
+    if (!l.started) return { ok: false, tried: `docker did not answer (${why}); desk did not start Docker Desktop (${exe}): ${l.why}` };
   }
   let probe = { ok: false, why };
   let i = 0;
@@ -841,6 +852,8 @@ async function startEngine(env, timeoutMs, retryMs, why) {
   }
   const did = running
     ? `Docker Desktop (${exe}) was already running (tasklist.exe shows it), so desk did not start it again and waited for its daemon`
+    : running === null
+    ? `desk could not tell from Windows' process list (tasklist.exe not found or failing) whether Docker Desktop (${exe}) runs, so it did not start it and waited for its daemon`
     : `desk started Docker Desktop (${exe}) in the tray (-Autostart) through Windows interop`;
   return probe.ok
     ? { ok: true, tried: `docker did not answer (${why}), so ${did}, and docker answered after ${i} check(s)` }
@@ -1253,8 +1266,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     push.push({ key: `health:${slug}:claude:${loginKey(l)}`, text: `desk ${slug}: Claude login ${l.name} ${out}. Fix: ${fix}` });
   }
   if (tellsBrowser) {
-    stalls.push(`health: ${label('browser')} failed: ${browserOut.why} — fix: ${byId.browser.fix}; every repo's screenshot uploads with that login wait in the machine's upload queue until it passes, and new workers still start`);
-    push.push({ key: `${SIGNIN_KEY}:${signinId(browserOut.file)}`, text: `desk: the browser profile's GitHub login is not signed in (${browserOut.why}), so every repo's screenshot uploads with that login wait in the machine's upload queue; workers still start. Fix: ${byId.browser.fix}` });
+    const fix = signinFix();
+    stalls.push(`health: ${label('browser')} failed: ${browserOut.why} — fix: ${fix}; every repo's screenshot uploads with that login wait in the machine's upload queue until it passes, and new workers still start`);
+    push.push({ key: `${SIGNIN_KEY}:${signinId(browserOut.file)}`, text: `desk: the browser profile's GitHub login is not signed in (${browserOut.why}), so every repo's screenshot uploads with that login wait in the machine's upload queue; workers still start. Fix: ${fix}` });
   }
   const missingDir = missingLoginsDir();
   clearFound(missingDir, missing);
