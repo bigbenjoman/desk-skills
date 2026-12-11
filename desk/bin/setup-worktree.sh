@@ -269,7 +269,7 @@ APPS=""
 while IFS= read -r d; do
   [ -n "$d" ] || continue
   if [ "$d" = . ]; then n="$DB"; else n="$(printf '%s_%s_%s' "$REPO_PART" "$TICKET_PART" "$(lc "$d" | tr -c 'a-z0-9\n' '_' | tr -d '\n')" | cut -c1-63)"; fi
-  printf '%s\n' "$APPS" | cut -f2 | grep -qxF "$n" \
+  grep -qxF "$n" < <(printf '%s\n' "$APPS" | cut -f2) \
     && fail "config §4 Database URL variable: apps $(printf '%s\n' "$APPS" | awk -F '\t' -v n="$n" '$2 == n { print $1 }') and $d would share database $n (Postgres names cap at 63 characters) — give one a shorter directory"
   APPS="${APPS:+$APPS
 }$d	$n"
@@ -521,7 +521,7 @@ remigrate_if_needed() {
   [ -f "$MIGRATE_LOG" ] && failed="$(sed -n 's/^== failed app //p' "$MIGRATE_LOG")"
   while IFS="$(printf '\t')" read -r d n; do
     [ -n "$d" ] || continue
-    if printf '%s\n' "$failed" | grep -qxF -e "$d" || [ "$(db_table_count "$n" </dev/null)" = 0 ]; then
+    if grep -qxF -e "$d" <<< "$failed" || [ "$(db_table_count "$n" </dev/null)" = 0 ]; then
       again="${again:+$again
 }$d	$n"
     fi
