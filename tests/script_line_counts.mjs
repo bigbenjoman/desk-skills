@@ -1,14 +1,16 @@
 // The scripts most tickets edit only shrink: tests/fixtures/script_line_counts.json records each one's
 // line count (newlines, as `wc -l` counts them) and a mode. A script longer than its count, or a pull
 // request that raises a count above its base's, warns in mode `warn` and fails in mode `fail`. A script
-// more than SLACK lines under its count fails in either mode, so the drop is recorded and kept.
+// the base already has over its count only warns in either mode, unless the pull request adds lines to
+// it: two pull requests can each pass and together take main over. A script more than SLACK lines under
+// its count fails in either mode, so the drop is recorded and kept.
 //
-//   node tests/script_line_counts.mjs --base <ref>    the counts at <ref> against the working tree's, and
-//                                                     each script's length against the working tree's count
+//   node tests/script_line_counts.mjs --base <ref>    the counts and lengths at <ref> against the working
+//                                                     tree's, and each script's length against its count
 //
 // CI runs it for every pull request, against its base (HEAD^1 of the merge commit); tests/test_script_
-// line_counts.mjs runs the length check as a suite. A counts file missing at the base, or a script it
-// does not list, raises nothing. Exit 1 on a failure, 2 on a usage error, 0 otherwise.
+// line_counts.mjs runs the length check as a suite, where over only warns. A counts file missing at the
+// base, or a script it does not list, raises nothing. Exit 1 on a failure, 2 on a usage error, 0 otherwise.
 import { readFileSync, existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { baseArg, fileAtRef } from './prose_baseline_guard.mjs';
@@ -29,16 +31,21 @@ export const modeProblems = (mode) => (MODES.includes(mode) ? [] : [`${COUNTS_PA
 const MODULE_HINT = 'new code goes in a module under desk/bin/pass/ or beside the script';
 
 // Each script against its recorded count, given `lines` (path -> its line count, undefined for a missing
-// file): { over: [message], under: [message] }. Over is warned or failed by the mode; under always fails.
-export function lengthProblems(counts, lines) {
-  const over = [], under = [];
+// file) and the same two at the base: { over, baseOver, under }, each a list of messages. Over is warned
+// or failed by the mode; baseOver, a script the base had over its own count and the head adds no lines
+// to, only ever warns; under always fails.
+export function lengthProblems(counts, lines, base = { counts: {}, lines: {} }) {
+  const over = [], baseOver = [], under = [];
   for (const [path, n] of Object.entries(counts)) {
     const got = lines[path];
+    const was = base.lines[path] > base.counts[path] ? base.lines[path] : undefined;
     if (got === undefined) under.push(`${path} is recorded in ${COUNTS_PATH} but does not exist: take it off`);
-    else if (got > n) over.push(`${path} is ${got} lines, over its recorded ${n}: ${MODULE_HINT}`);
+    else if (got > n && was === undefined) over.push(`${path} is ${got} lines, over its recorded ${n}: ${MODULE_HINT}`);
+    else if (got > n && got > was) over.push(`${path} grows from ${was} lines at the base to ${got}, and the base is already over its recorded ${n}: ${MODULE_HINT}`);
+    else if (got > n) baseOver.push(`${path} is ${got} lines, over its recorded ${n}, but the base is already over at ${was} and this adds none`);
     else if (got < n - SLACK) under.push(`${path} is ${got} lines, more than ${SLACK} under its recorded ${n}: record ${got} in ${COUNTS_PATH}`);
   }
-  return { over, under };
+  return { over, baseOver, under };
 }
 
 // The counts the head raises above the base's, one message each.
@@ -49,11 +56,14 @@ export const raised = (base, head) => Object.entries(head).filter(([p, n]) => p 
 export const sort = (mode, { soft, hard }) => (mode === 'fail' ? { warnings: [], failures: [...soft, ...hard] } : { warnings: soft, failures: hard });
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const base = parseCounts(fileAtRef(baseArg(process.argv.slice(2), 'script_line_counts.mjs'), COUNTS_PATH)).counts;
+  const ref = baseArg(process.argv.slice(2), 'script_line_counts.mjs');
+  const base = parseCounts(fileAtRef(ref, COUNTS_PATH)).counts;
   const head = parseCounts(existsSync(COUNTS_PATH) ? readFileSync(COUNTS_PATH, 'utf8') : '');
   const lines = Object.fromEntries(Object.keys(head.counts).map((p) => [p, existsSync(p) ? lineCount(readFileSync(p, 'utf8')) : undefined]));
-  const { over, under } = lengthProblems(head.counts, lines);
+  const baseLines = Object.fromEntries(Object.keys(base).map((p) => [p, lineCount(fileAtRef(ref, p))]));
+  const { over, baseOver, under } = lengthProblems(head.counts, lines, { counts: base, lines: baseLines });
   const { warnings, failures } = sort(head.mode, { soft: [...over, ...raised(base, head.counts)], hard: [...modeProblems(head.mode), ...under] });
+  warnings.push(...baseOver);
   const gh = process.env.GITHUB_ACTIONS === 'true';
   for (const w of warnings) console.log(`${gh ? '::warning::' : 'warning: '}${w}`);
   for (const f of failures) console.log(`${gh ? '::error::' : 'error: '}${f}`);

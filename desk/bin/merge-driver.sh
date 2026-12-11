@@ -1031,9 +1031,9 @@ update_capped(){
 format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
-# (fix-tries.mjs fixCall), once per head. Each ask counts toward the day's cap as an update does, and
-# none is made at the cap (3); one already made at that head is logged as waited for. UPDATE_OUT says
-# why, for a caller that logs a refusal.
+# (fix-tries.mjs fixCall), once per head; sync_turns adds its `next` as the loop ends. Each ask counts
+# toward the day's cap as an update does, and none is made at the cap (3); one already made at that head
+# is logged as waited for. UPDATE_OUT says why, for a caller that logs a refusal.
 update_branch(){
   if format_route; then
     UPDATE_OUT="a base merge has fixes to run (§4 Format, or §4 Codegen for a check mapped to codegen), so a worker merges $BASE_BRANCH in and runs them (the pass's sync try) rather than gh pr update-branch"
@@ -1078,10 +1078,11 @@ queue_holds(){
 # next_in_order <n> <key> <gate json> -> 0 when #n is this loop's next in order: the first PR try_pr reaches,
 # past its earlier holds, that is not red, wants no approving review, has no merge_after or merge_order
 # hold, is not at the day's update cap and has a clean review at its head (unreviewed; `reviewed` as the
-# 5th argument where the caller has read it or updates it unreviewed). The first such PR claims it (NEXT_PR) for the loop; NOT_NEXT
-# says why another is not. A PR that is not BEHIND claims it only while a check of its is running or once
-# past every hold before its merge. From try_pr's first claim on, each return without a merge gives it
-# back (next_release) or says in a `turn:` comment why not; test_merge_driver_reruns.sh checks that.
+# 5th argument where the caller has read it or updates it unreviewed). The first such PR claims it
+# (NEXT_PR, its ticket NEXT_KEY) for the loop; NOT_NEXT says why another is not. A PR that is not BEHIND
+# claims it only while a check of its is running or once past every hold before its merge. From try_pr's
+# first claim on, each return without a merge gives it back (next_release) or says in a `turn:` comment
+# why not; test_merge_driver_reruns.sh checks that.
 NEXT_PR=""
 next_in_order(){
   NOT_NEXT=""
@@ -1097,7 +1098,7 @@ next_in_order(){
   update_capped "$1" && { NOT_NEXT="$CAP_WHY"; return 1; }
   sync_dead "$1" "$2" "$(printf '%s' "$3" | jq -r '.sha // empty')" && { NOT_NEXT="the sync try asked at its head will not move it (its ticket is stuck there, parked or failed), so it is the person's"; return 1; }
   [ "${5:-}" != reviewed ] && unreviewed "$1" "$2" "$3" && return 1
-  NEXT_PR="$1"
+  NEXT_PR="$1"; NEXT_KEY="$2"
 }
 # unreviewed <n> <key> <gate json> -> 0 when the merge waits on a clean review at #n's head, with NOT_NEXT
 # saying why: such a PR cannot merge this loop, so it takes no turn. An outside reviewer's check that
@@ -1131,6 +1132,22 @@ recheck_mark(){
   v=$(jq -c --arg k "$1" --arg at "$now" --arg head "$2" \
     '.tickets[$k].recheck // {} | { first: (.first // $at), at: $at, head: $head, count: ((.count // 0) + 1) }' "$DESK_QUEUE" 2>/dev/null) || return 0
   node "$Q" set "$1" "recheck=$v" >/dev/null 2>&1 || log "its re-check could not be recorded on $1"
+}
+
+# sync_turns: once a loop has settled which PR is next in order, each ticket's `base_sync.next` says whether
+# it is that PR's, whose try the pass starts first (spawn-order.mjs syncTryNext): an ask made before its PR
+# came next is marked, and one whose PR lost the turn, or gave it back with no other taking it, is unmarked.
+# A base's light loop (--base) changes none: the queue is the standing batch's, whose PRs merge into
+# another base.
+sync_turns(){
+  local k next
+  [ -z "$BASE_ONLY" ] && [ -f "$DESK_QUEUE" ] || return 0
+  while IFS="$TAB" read -r k next; do
+    [ -n "$k" ] || continue
+    node "$Q" set "$k" "base_sync.next=$next" >/dev/null 2>&1 </dev/null || log "could not record on $k whether its sync try is the next in order's"
+  done <<EOF_TURNS
+$(jq -r --arg k "${NEXT_PR:+$NEXT_KEY}" '.tickets | to_entries[] | select(.value.base_sync) | (.key == $k) as $next | select((.value.base_sync.next == true) != $next) | "\(.key)\t\($next)"' "$DESK_QUEUE" 2>/dev/null)
+EOF_TURNS
 }
 
 # behind <n> <sha> <key> [<why> <what> <note>] -> 0 once it updated the branch: once per head where §3
@@ -2709,6 +2726,7 @@ while true; do
   done <<EOF_READY
 $ready
 EOF_READY
+  sync_turns
   # A merge ends the loop before the PRs after it are read, and a red base reads its repair alone, so
   # either adds what it read to the record rather than replacing it.
   if [ -n "$merged" ]; then offline_record --keep --drop "$n"
