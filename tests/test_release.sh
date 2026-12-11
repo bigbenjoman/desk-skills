@@ -597,7 +597,7 @@ echo '[git config --get-regexp ^remote\..*\.gh-resolved$]' > "$T/stdout.noise"
 refetch; viawrapper 2026-10-29T10:20:00Z
 check "DS-1525 AC2 a run view whose stdout is not a commit caches nothing and installs nothing" '[ "$(kept 1002)" = none ] && [ "$(installed)" = "$g1" ]'
 # A verdict an older desk cached from that line is read again, not trusted.
-node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, 1002: { stamp: "1@2026-12-10T09:30:00Z", pass: "[git config --get-regexp ^remote\\..*\\.gh-resolved$]" } }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"
+node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, 1002: { stamp: "picked:1@2026-12-10T09:30:00Z", pass: "[git config --get-regexp ^remote\\..*\\.gh-resolved$]" } }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"
 rm "$T/stdout.noise"; viawrapper 2026-10-29T10:21:00Z
 check "DS-1525 AC2 a kept verdict that is not a commit is read again, and the commit installed" '[ "$(kept 1002)" = "$g2" ] && [ "$(installed)" = "$g2" ]'
 # With no wrapper to strip them (GH_DEBUG set for gh directly), the echoes reach the release's stderr: only stdout is read.
@@ -608,6 +608,31 @@ dbg=$(calls ghdebug); refetch
 out=$(GH_DEBUG=1 DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:30:00Z node "$B/maintenance.mjs" step 2>&1)
 check "DS-1525 AC2 with the git echoes on gh's stderr, the release reads stdout only, caches the tested commit and installs it" \
   '[ "$(calls ghdebug)" = $((dbg+1)) ] && [ "$(kept 1003)" = "$g3" ] && [ "$(installed)" = "$g3" ]'
+
+# ---- DS-1565: a run that tested a commit other than its head, and what an older desk kept of it --------
+# remember <id> <JSON>: release.json's macos_runs keeps that for run <id>.
+remember(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, [process.argv[2]]: JSON.parse(process.argv[3]) }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1" "$2"; }
+release(){ out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
+upstream h1; h1=$(originhead); pass "$h1"; upstream h2; h2=$(originhead); pass "$h2"
+printf '[{"databaseId":1101,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T11:30:00Z"}]\n' "$h2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS picked shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS picked shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$h1" "$h1" > "$T/jobs.1101"
+remember 1101 true
+refetch; release 2026-10-29T10:40:00Z
+check "DS-1565 AC2 AC3 AC4 the pick a run tested is installed, not its head, though a desk from before the pick kept the run as its head's pass" \
+  '[ "$(installed)" = "$h1" ] && [ "$(kept 1101)" = "$h1" ]'
+upstream h3; h3=$(originhead); pass "$h3"
+printf '[{"databaseId":1102,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T12:30:00Z"}]\n' "$h3" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"success"}]}\n' "$h2" > "$T/jobs.1102"
+remember 1102 '{"stamp":"1@2026-12-10T12:30:00Z","pass":false}'
+refetch; release 2026-10-29T10:50:00Z
+check "DS-1565 AC2 a verdict kept by a desk that did not know the picked shards is read again" '[ "$(installed)" = "$h2" ]'
+# The lane failing on a pick: its picked shard is named, with the pick and not the run's head.
+upstream h4; h4=$(originhead); pass "$h4"; echo '[]' > "$T/macos-runs.json"
+printf '[{"databaseId":1103,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-10T13:30:00Z"}]\n' "$h4" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"failure","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:10:00Z"}]}\n' "$h3" > "$T/jobs.1103"
+refetch; release 2026-10-29T10:51:00Z
+check "DS-1565 AC2 a picked shard that failed is named as the lane failing, on the pick" \
+  '[ "$(mwait)" = "$h2 1103 macOS picked shard 1/1: failed" ] && grep -q "macOS picked shard 1/1 failed in run 1103 on ${h3:0:12}" <<< "$out"'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -4738,7 +4738,9 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   put('ds609', { port: 3609, beat: 1, supervised: true, tickets: Object.fromEntries(['F-1', 'F-2', 'F-3', 'F-4', 'F-5'].map((k) => [k, parked('A', 30, 'I need a real capture from a test Meet')])) });
   const fx = (k) => join(env.HOME, '.desk-autopilot', 'acme__ds609', 'fixtures', k);
   const ls = (d) => (existsSync(d) ? readdirSync(d).sort().join() : '-');
-  const cap = join(T, 'AA-48-recall-capture');
+  // In the suite's home, as the copier refuses any other path with a dot-folder above it, and a worker's temp dir has one.
+  const saved = join(env.HOME, 'Downloads');
+  const cap = join(saved, 'AA-48-recall-capture');
   mkdirSync(join(cap, 'sub'), { recursive: true });
   writeFileSync(join(cap, 'capture.json'), '{"a":1}');
   writeFileSync(join(cap, 'notes.txt'), 'meet');
@@ -4748,7 +4750,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-609 AC1 the reply names what was copied', f1.line.includes(`Copied ${cap} into ${fx('F-1')}/ for its next worker: capture.json, notes.txt.`), true);
   t('DS-609 the answer is recorded as written', answers().at(-1).args.join('|'), `F-1|--all|Saved the capture in ${cap}/.`);
 
-  const gone = join(T, 'no-such-capture');
+  const gone = join(saved, 'no-such-capture');
   const f2 = N.record({ word: 'ds609', ticket: 'F-2', action: 'resume', text: `It is in ${gone}` });
   t('DS-609 AC2 a path not found copies nothing, records the answer, and says so', `${f2.ok} ${ls(fx('F-2'))} ${answers().at(-1).args[0]} ${f2.line.includes(`${gone} was not found, so nothing was copied from it.`)}`, 'true - F-2 true');
 
@@ -4757,7 +4759,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const f3 = N.record({ word: 'ds609', ticket: 'F-3', action: 'resume', text: `Saved it at ${join(fx('F-3'), 'capture.json')}` });
   t('DS-609 AC3 a path already under fixtures/<TICKET>/ copies nothing', `${f3.ok} ${ls(fx('F-3'))} ${/Copied|not copied|not found/.test(f3.line)}`, 'true capture.json false');
 
-  const big = join(T, 'big-capture');
+  const big = join(saved, 'big-capture');
   mkdirSync(big);
   const fd = openSync(join(big, 'recording.bin'), 'w');
   ftruncateSync(fd, 51 * 1024 * 1024);
@@ -4765,7 +4767,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   const f4 = N.record({ word: 'ds609', ticket: 'F-4', action: 'resume', text: `see ${big}` });
   t('DS-609 AC4 a folder over 50 MB copies nothing, records the answer, and says it is too large', `${f4.ok} ${ls(fx('F-4'))} ${answers().at(-1).args[0]} ${f4.line.includes(`${big} is too large to copy (51 MB, over 50 MB), so nothing was copied from it.`)}`, 'true - F-4 true');
 
-  const hidden = join(T, '.ssh');
+  const hidden = join(env.HOME, '.ssh');
   mkdirSync(hidden);
   writeFileSync(join(hidden, 'id_rsa'), 'secret');
   const f5 = N.record({ word: 'ds609', ticket: 'F-5', action: 'resume', text: `the key is ${join(hidden, 'id_rsa')}, and ~/ is home` });
@@ -4774,7 +4776,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-609 a file in a hidden folder, or home itself, is never copied', `${f5.ok} ${ls(fx('F-5'))} ${f5.line.includes('was not copied: it is in a hidden folder.')} ${f5.line.includes('was not copied: it is your home folder or above it.')}`, 'true - true true');
   t('DS-609 a quoted or escaped path keeps its spaces', JSON.stringify(pathsIn('In "/tmp/Meet capture" and `/tmp/b c/d.json`, /tmp/Screen\\ Recording.mov, and it\'s at \'/tmp/x y\'.', '/h')), JSON.stringify(['/tmp/Meet capture', '/tmp/b c/d.json', '/tmp/Screen Recording.mov', '/tmp/x y']));
 
-  const spaced = join(T, 'Meet capture');
+  const spaced = join(saved, 'Meet capture');
   mkdirSync(spaced);
   writeFileSync(join(spaced, 'meet.json'), '{}');
   const lib = join(env.HOME, 'Library', 'Cookies');
@@ -4790,7 +4792,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     t('DS-609 ~/Library spelled in another case is never copied either', `${odd.copied.length} ${odd.refused.filter((x) => x.why.startsWith('it is in ~/Library')).length}`, '0 2');
   }
 
-  const [ca, cb] = [join(T, 'cap-a'), join(T, 'cap-b')];
+  const [ca, cb] = [join(saved, 'cap-a'), join(saved, 'cap-b')];
   for (const d of [ca, cb]) { mkdirSync(d); writeFileSync(join(d, 'data.csv'), d); }
   writeFileSync(join(ca, 'notes.txt'), 'new');
   mkdirSync(fxb('F-6'), { recursive: true });
@@ -4799,7 +4801,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-609 a second file of the same name is not copied over the first, and says so', `${readFileSync(join(fxb('F-6'), 'data.csv'), 'utf8') === ca} ${f6.line.includes(`${join(cb, 'data.csv')} was not copied: a file named data.csv was already copied from ${ca}`)} ${f6.line.includes(`Copied ${cb}`)}`, 'true true false');
   t('DS-609 a file already in the fixtures folder that a copy replaces is named', `${readFileSync(join(fxb('F-6'), 'notes.txt'), 'utf8')} ${f6.line.includes('That replaced the copies already there of notes.txt.')}`, 'new true');
 
-  const cc = join(T, 'cap-c');
+  const cc = join(saved, 'cap-c');
   mkdirSync(cc); writeFileSync(join(cc, 'kept'), 'incoming');
   mkdirSync(join(fxb('F-9'), 'kept'), { recursive: true });
   writeFileSync(join(fxb('F-9'), 'kept', 'mine.txt'), 'person');
@@ -5470,6 +5472,9 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
       // Held, its record kept before the pass kept `failing`: the person's until the next pass rewrites it.
       'D-7': { ...draftPr(97, fails(['base tests / tests']), advisory(97, ['base tests / tests'])),
         base_red: { class: 'base red', head: 'h97', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
+      // Held, and red beside it on a §4 State check a person clears, which its undraft call records.
+      'D-10': { ...draftPr(100, fails(['base tests / tests', 'PR title']), { ...advisory(100, ['base tests / tests', 'PR title']), failing: fails(['base tests / tests', 'PR title']) }),
+        base_red: { class: 'base red', head: 'h100', merge_base: 'm', checks: ['base tests / tests'], cleared: [], since: minsAgo(20), held: true } },
       ...extra,
     } });
     workflows(word);
@@ -5483,6 +5488,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1514 AC1 a held draft red on a check the hold does not name beside the base\'s is still listed, its own failure not hidden', red.some((i) => i.t.key === 'D-4'), true);
   t('DS-1514 AC1 a held draft whose other red checks are ones the gate leaves out (advisory, re-run green) is still held, not listed', red.some((i) => i.t.key === 'D-5'), false);
   t('DS-1514 AC1 a held draft whose checks call names no code-red check, or that has no failing record yet, is still listed', `${red.some((i) => i.t.key === 'D-6')} ${red.some((i) => i.t.key === 'D-7')}`, 'true true');
+  t('DS-1567 AC5 a held draft red beside it on a check a person clears is still listed', red.some((i) => i.t.key === 'D-10'), true);
   // A PR held on `security / tests`, whose job calls none of the base's own workflows: not the check the
   // merge driver holds the base on, so the base red item names it rather than leaving it to the driver.
   const sec = world('sec1514', 4516, true, { 'D-8': { state: 'done', lane: 'A', result: { pr: 98 },

@@ -298,7 +298,7 @@ export function releaseCheck(dir, sha) {
 
 // The macOS lane (.github/workflows/nightly-macos.yml) on `sha`, which must also have passed before a
 // commit is installed, so a macOS-only break never reaches the person's machines. It passed where a
-// run on that commit concluded success with each of its suite shard jobs ('macOS shard …') a
+// run on that commit concluded success with each of its suite shard jobs (MACOS_SHARD) a
 // success; a run that only planned, skipping the suite, does not count. A scheduled run tests the newest
 // main commit whose tests check passed, not always its own head: each shard job's name ends `on <sha>`,
 // the commit it tested (a run from before that tested its head). It runs every 6 hours, so most commits
@@ -311,11 +311,14 @@ export function releaseCheck(dir, sha) {
 // with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit appended; it prints success for a commit the
 // lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
-export const MACOS_SHARD = 'macOS shard';
+// Its shard jobs' names: `macOS picked shard` in a run that tested a commit other than its head.
+export const MACOS_SHARD = '^macOS (picked )?shard';
+const isShard = (j) => new RegExp(MACOS_SHARD).test(String(j?.name ?? ''));
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
-// A listed run's attempt and update time: a verdict read at another stamp is read again.
-const runStamp = (x) => `${x.attempt ?? ''}@${x.updatedAt ?? ''}`;
+// A listed run's attempt and update time: a verdict read at another stamp, or by a desk that did not know
+// `macOS picked shard`, is read again.
+const runStamp = (x) => `picked:${x.attempt ?? ''}@${x.updatedAt ?? ''}`;
 const fresh = (kept, x) => kept != null && typeof kept === 'object' && !Array.isArray(kept) && kept.stamp === runStamp(x);
 // A run's jobs, as `gh run view --json jobs` gives them, with one still queued or running (no conclusion yet).
 const JOBS_PENDING = 'any(.jobs[]; (.status // "completed") != "completed" or (.conclusion // "") == "")';
@@ -348,7 +351,7 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
     // A run found still running is read once a step.
     if (runs.pending?.has(id)) continue;
     if (!fresh(seen[id], x) || !keptPass(seen[id])) {
-      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end end`;
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.stdout).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
@@ -372,7 +375,7 @@ const testedSha = (jobs) => (Array.isArray(jobs) ? jobs : []).map((j) => TESTED_
 // The shard jobs of a finished macOS run that timed out or failed: [{name, why}], each name without
 // its ` on <sha>`. A job's {name, conclusion, startedAt, completedAt} as `gh run view --json jobs` gives it.
 export function macosShardFaults(jobs) {
-  return (Array.isArray(jobs) ? jobs : []).filter((j) => String(j?.name ?? '').startsWith(MACOS_SHARD)).flatMap((j) => {
+  return (Array.isArray(jobs) ? jobs : []).filter(isShard).flatMap((j) => {
     const ran = (Date.parse(j.completedAt) - Date.parse(j.startedAt)) / 60e3;
     const name = String(j.name).replace(TESTED_SHA, '');
     if (j.conclusion === 'timed_out' || (j.conclusion === 'cancelled' && ran >= MACOS_SHARD_TIMEOUT_MIN)) return [{ name, why: `timed out at ${MACOS_SHARD_TIMEOUT_MIN} min` }];
@@ -408,7 +411,7 @@ function macosFault(dir, line, faults) {
     const id = String(x.databaseId);
     if (!line.has(x.headSha)) continue;
     if (!fresh(faults[id], x)) {
-      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
+      const jq = `if ${JOBS_PENDING} then "pending" else [.jobs[] | select(.name | test("${MACOS_SHARD}")) | {name, conclusion, startedAt, completedAt}] end`;
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const jobs = parsed(v.stdout);
       if (v.ok && v.stdout === 'pending') { delete faults[id]; continue; }

@@ -345,8 +345,9 @@ function disagrees701({ json, plain }) {
     const rest = row.slice(row.indexOf(r.last_pass) + r.last_pass.length).replace(/⧗/g, ' ').trim().replace(/\s+/g, ' ');
     const want = [r.running, r.ready, r.merging, r.waiting, `${r.needs_you}${r.put_off ? ` (+${r.put_off} put off)` : ''}`, r.done].join(' ');
     if (!row.includes(r.last_pass) || !rest.startsWith(`${want} `)) bad.push(`${r.name} row "${rest}" vs ${want}`);
-    // The cap a pass ran under, where lower than config's, and why (issue-1747 capNow).
-    const cap = r.workers.cap_now < r.workers.cap ? `${r.workers.cap_now} (set ${r.workers.cap}; ${r.workers.cap_why})` : `${r.workers.cap}`;
+    // The cap the last pass ran under, and why (issue-1747 passCap), or unknown.
+    const { cap: set, cap_now: ran, cap_why: why } = r.workers;
+    const cap = ran === set ? `${set}` : `${ran ?? 'unknown'} (set ${set}${why ? `; ${why}` : ''})`;
     if (!row.includes(`${r.workers.running} of ${r.workers.allowed} · cap ${cap}`)) bad.push(`${r.name} workers`);
   }
   const n = json.needs_you.count;

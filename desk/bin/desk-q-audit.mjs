@@ -270,19 +270,18 @@ const checks = {
   }),
 
   // The pass is held to the cap it recorded, the one in force as it started (pass-metrics.mjs
-  // effectiveCap). A pass line from before a config change ran under another config, so it says nothing
-  // of the cap now. A screen may show a cap lower than the pass's, with why: the person using this
-  // computer and a hold on every spawn lower it on desk-q's screens alone (capNow), not a break.
+  // effectiveCap), and each screen to showing that cap, with config's beside it where they differ, or
+  // unknown where no pass recorded one.
   cap(v) {
     const p = v.passCap;
     const over = capExceeded(p) ? [`the last pass started ${p.started} worker(s) beside ${p.running} running, past the cap of ${p.effective} it ran under`] : [];
-    const want = Number.isInteger(p?.effective) && p.config === v.configCap ? p.effective : v.configCap;
+    const want = Number.isInteger(p?.effective) ? String(p.effective) : 'unknown';
     return [...over, ...(v.capLines ?? []).flatMap(({ view, line }) => {
-      const m = /\bcap (\d+)( \(([^)]*)\))?/.exec(line);
+      const m = /\bcap (\d+|unknown)( \(([^)]*)\))?/.exec(line);
       if (!m) return [`the cap is not on ${view}'s line: ${line}`];
-      const shown = Number(m[1]);
-      if (shown > want || (shown < want && !m[3])) return [`${view} shows cap ${shown}, but the last pass ran under ${want}`];
-      if (shown !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
+      const shown = m[1];
+      if (shown !== want) return [`${view} shows cap ${shown}, but ${want === 'unknown' ? 'no pass recorded one' : `the last pass ran under ${want}`}`];
+      if (want !== 'unknown' && shown !== String(v.configCap) && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
       return [];
     })];
   },
