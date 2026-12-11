@@ -1,7 +1,7 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageSource, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
 import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
 import { answerEntry } from '../desk/bin/decisions-change.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
@@ -1696,6 +1696,61 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('outage: a UUID request id does not split one line', outageLine('Blocked (request 3f2a1b4c-b222-4e5f-9a0b-0123456789ab)'), outageLine('Blocked (request 7e8d9c0b-c222-4f1e-8d2c-ba9876543210)'));
   t('outage: the line drops ids, numbers and URLs', outageLine('Build 4812 failed: see https://x.dev/r/9 (id 0a1b2c3d4e) in 3s'), 'build <n> failed: see <url> (id <sha>) in #s');
   t('outage: a description is a platform status\'s line', outageText({ name: 'Vercel', conclusion: 'failure', runId: null, description: 'Deployment has failed' }), 'Deployment has failed');
+  // DS-1543: the 10 Dec logs of #2457 and #2487, whose aggregate `tests` job failed on its plan job's
+  // different static checks, and whose `tests` logs echo the same summary script.
+  {
+    const REC = JSON.parse(readFileSync(new URL('./fixtures/ds-1543-aggregate-logs.json', import.meta.url), 'utf8')).prs;
+    // The pass's record of a check (pass/pr-status.mjs statusOfView): its times as `started` and `completed`.
+    const job = (j, name) => ({ name, status: 'completed', conclusion: 'failure', runId: j.runId, jobId: j.jobId, started: j.startedAt, completed: j.completedAt, errors: [], log_errors: errorLinesIn(j.log) });
+    const recorded = (n) => ({ s: { pr: Number(n), checks: [job(REC[n].plan, 'plan'), job(REC[n].tests, 'tests')] } });
+    const both = [recorded('2457'), recorded('2487')];
+    t('DS-1543 AC2 the echoed script line is never the aggregate\'s error line', ['2457', '2487'].map((n) => errorLinesIn(REC[n].tests.log).join('|')).join(' / '), 'plan: failure / plan: failure');
+    t('DS-1543 AC2 a step\'s first line, after its byte-order mark, still opens the echo block', errorLinesIn(REC['2457'].tests.log).some((l) => /sed -n|\[36;1m/.test(l)), false);
+    t('DS-1543 AC2 lines in the runner\'s command colour are left out outside the block too', errorLinesIn('job\tRun\t2026-12-10T00:00:00.0Z ^[[36;1mfailed=$(x)^[[0m\njob\tRun\t2026-12-10T00:00:01.0Z \x1b[36;1mfailed=$(y)\x1b[0m\njob\tRun\t2026-12-10T00:00:02.0Z Error: boom').join('|'), 'Error: boom');
+    t('DS-1543 AC1 #2457 compares its plan job\'s first error line, not the aggregate\'s', outageText(outageSource(both[0].s.checks[1], both[0].s.checks)), 'static checks: imports (2) failed, in 5.7s');
+    t('DS-1543 AC1 #2487 compares its own plan job, which names no line the same', `${outageSource(both[1].s.checks[1], both[1].s.checks).name} ${outageText(outageSource(both[1].s.checks[1], both[1].s.checks))}`, 'plan null');
+    t('DS-1543 AC3 no outage is reported for the two PRs', outageChecks(both, { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC3 #2487\'s own failure is named: its plan job\'s log names the guide its promise guard failed on', pathsIn(REC['2487'].plan.log).includes('docs/guide/desk-q.md'), true);
+    t('DS-1543 AC1 negative: a job that failed in its run after the check started is not what it reports', outageSource({ ...job(REC['2457'].tests, 'tests'), started: '2026-12-10T11:46:40Z' }, both[0].s.checks).name, 'tests');
+    const rollup = (x) => { const { started, completed, ...rest } = x; return { ...rest, startedAt: started, completedAt: completed }; };
+    t('DS-1543 AC1 the rollup\'s startedAt and completedAt are read too', outageSource(rollup(both[0].s.checks[1]), both[0].s.checks.map(rollup)).name, 'plan');
+    // A red check whose own lines name no earlier failure of its run reports itself, not that failure.
+    const deploy = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'lint'), log_errors: [`Error: lint failed on PR ${pr}`] }, { ...job(REC[n].tests, 'deploy'), log_errors: ['Error: the platform is unavailable, retry later'] }] } });
+    // tests.yml labels its `types` job `type check`: a line that is only a job's result still reports it.
+    const typed = (n, pr, err) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'types'), log_errors: [err] }, { ...job(REC[n].tests, 'tests'), log_errors: ['type check: failure'] }] } });
+    t('DS-1543 AC1 an aggregate labelling its job otherwise compares that job, so different type errors are no outage', outageChecks([typed('2457', 2457, 'error TS2322: Type string is not assignable'), typed('2487', 2487, 'error TS2304: Cannot find name foo')], { required: ['tests'], advisory: [] }).size, 0);
+    // A shard that flaked on the same run prints a flake line beside the result: it names no failure.
+    const flaky = (n, pr, err) => { const r = typed(n, pr, err); r.s.checks[1].log_errors = ['shard 2/6 flaked (failed, then passed its retry): tests/test_x.mjs', 'type check: failure']; return r; };
+    t('DS-1543 AC1 a flake line beside the result still compares the job it labels', outageSource(flaky('2457', 2457, 'error TS2322: x').s.checks[1], flaky('2457', 2457, 'error TS2322: x').s.checks).name, 'types');
+    t('DS-1543 AC1 so different type errors on a run with a flaked shard are no outage', outageChecks([flaky('2457', 2457, 'error TS2322: Type string is not assignable'), flaky('2487', 2487, 'error TS2304: Cannot find name foo')], { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 negative: a job its lines do not name is not what a check reports, so its own outage still shows', JSON.stringify(outageChecks([deploy('2457', 2457), deploy('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')?.prs), '[2457,2487]');
+    // The same plan error on both PRs is still one: a platform failing in the job the aggregate reports.
+    const same = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'plan'), log_errors: ['Error: the platform is unavailable, retry later'] }, job(REC[n].tests, 'tests')] } });
+    t('DS-1543 AC1 the plan job\'s same platform line on both PRs is still an outage of the aggregate', JSON.stringify(outageChecks([same('2457', 2457), same('2487', 2487)], { required: ['tests'], advisory: [] }).get('tests')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');
+    // The plan's bash 3.2 check is `continue-on-error`, so the plan job passes and only `tests` fails, on
+    // the one line tests.yml prints for it (test_run_jobs.sh DS-1362 AC4 holds that line to these words).
+    const BASH32 = 'bash 3.2 check (the plan\'s "Shell scripts under bash 3.2" step): failure';
+    const summary = (...lines) => errorLinesIn([...lines, '##[error]Process completed with exit code 1.'].map((l, i) => `tests\tEvery shard passed\t2026-12-10T11:46:55.218${i}000Z ${l}`).join('\n'));
+    const passed = (j, name) => ({ name, status: 'completed', conclusion: 'success', runId: j.runId, jobId: `${j.jobId}1`, started: j.startedAt, completed: j.completedAt });
+    const shell = (n, pr, o = {}) => ({ s: { pr, checks: [passed(REC[n].plan, 'plan'), passed(REC[n].plan, 'types'), { ...job(REC[n].tests, 'tests'), log_errors: summary(BASH32, 'shard 1/2 passed', 'shard 2/2 passed', 'bash 3.2 shards: skipped, the change touches no shell script'), ...o }] } });
+    const shells = [shell('2457', 2457), shell('2487', 2487)];
+    t('DS-1543 AC1 a failed bash 3.2 check leaves the aggregate one error line, the result tests.yml prints', shells[0].s.checks[2].log_errors.join('|'), BASH32);
+    t('DS-1543 AC1 a result passed on from a step of a job that passed is compared by nothing', outageText(outageSource(shells[0].s.checks[2], shells[0].s.checks)), null);
+    t('DS-1543 AC1 so two PRs failing only the bash 3.2 check are no outage of the aggregate', outageChecks(shells, { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 nor where the result is its annotation too', outageChecks(shells.map((p, i) => shell(['2457', '2487'][i], p.s.pr, { errors: [BASH32] })), { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 nor where the aggregate\'s record has no start time', outageText(outageSource({ ...shells[0].s.checks[2], started: undefined }, shells[0].s.checks)), null);
+    t('DS-1543 AC1 nor beside a flake line, which is no failure of its own', outageChecks(['2457', '2487'].map((n) => shell(n, Number(n), { log_errors: summary('shard 1/2 flaked (failed, then passed its retry): tests/test_x.mjs', BASH32) })), { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 a flake line alone is compared by nothing', outageText(outageSource({ ...shells[0].s.checks[2], log_errors: ['shard 1/2 flaked (failed, then passed its retry): tests/test_x.mjs'] }, shells[0].s.checks)), null);
+    // Beside a job that did fail, the result lines still report that job.
+    const typesToo = shell('2457', 2457, { log_errors: summary(BASH32, 'type check: failure') });
+    typesToo.s.checks[1] = { ...job(REC['2457'].plan, 'types'), log_errors: ['error TS2322: Type string is not assignable'] };
+    t('DS-1543 AC1 a failed job beside the bash 3.2 result is still the one compared', outageSource(typesToo.s.checks[2], typesToo.s.checks).name, 'types');
+    // A check with a line of its own beside a result line is compared by its own line, never the result.
+    const mixed = (n, pr) => ({ s: { pr, checks: [passed(REC[n].plan, 'build'), { ...job(REC[n].tests, 'deploy'), log_errors: ['smoke test: failure', 'Error: the platform is unavailable, retry later'] }] } });
+    t('DS-1543 AC1 negative: a line of its own beside a result line is still what a check is compared by', JSON.stringify(outageChecks([mixed('2457', 2457), mixed('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');
+    const plain = deploy('2457', 2457).s.checks[1];
+    t('DS-1543 AC1 negative: a check with no line that only reports is read as it is', outageSource(plain, [plain]) === plain, true);
+  }
   const octx = (o = {}) => ctx({ required: lists.required, outage: new Map([...many].map(([k, v]) => [k, { ...v, runnable: false }])), ...o });
   const held = fixCall(tk(), pr([ok('tests'), red('Vercel Preview')], { pr: 701 }), octx());
   t('outage: a PR red only on it is held, with no fix try', `${held?.call} ${held?.label}`, 'held OUTAGE');
