@@ -132,12 +132,11 @@ const TMP = new RegExp(String.raw`(?:` + tmpdirs.map((d) => `${d}|`).join('')
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
 const PID = /\b(pid:? |"pid":\s*)\d+/g;
 const SLUG = /\b(local__[\w.-]*?)-[0-9a-f]{8}\b/g;
-// A stand-in worker's session id ends in tests/pass_setup.sh's SID_SUFFIX: its scratch dir's name
-// (pass-setup.XXXXXX) with all but letters and digits dropped, which each run makes up afresh.
-const SID_SUFFIX = /\bpasssetup[A-Za-z0-9]{6}\b/g;
 // A port the pass took from what was free on the machine when it ran ("port=47704", "port 47704"),
 // named per run as a SHA is (renamer), cut short by the pass or not.
 const PORT = /\b(port[= ]|localhost:|127\.0\.0\.1:)(\d{2,5}\b(?!…)|\d{1,5}(?=…))/g;
+// The end a suite run's own session ids share (tests/pass_setup.sh SID_SUFFIX), drawn afresh each run.
+const SID = /passsetup[A-Za-z0-9]{6}\b/g;
 // git words one refused fetch differently, depending on which side of the connection reports it first.
 const UPLOAD_PACK = /\bfatal: (?:remote error: |git )?upload-pack: /g;
 // A stack frame or error header in a script of the tree ("<TREE>/desk/bin/pass.mjs:4909:40"): a head
@@ -159,7 +158,7 @@ function normalizer(roots) {
       .replace(MEM, (_, key) => `${key || ''}<MEM>`)
       .replace(PID, '$1<PID>')
       .replace(SLUG, '$1-<HASH>')
-      .replace(SID_SUFFIX, 'passsetup<TMP>')
+      .replace(SID, '<SID>')
       .replace(UPLOAD_PACK, 'fatal: upload-pack: ');
   };
 }
