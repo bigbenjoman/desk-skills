@@ -369,13 +369,13 @@ async function drive(out = console.log) {
   const ready = promotionReadiness(q);
   // The GitHub mirror's copy with mirror reads on (mirror/reads.mjs), one too old to decide on unread this
   // look; else live, marked in the call log where the mirror is down. While a feature's children are not
-  // all through, a fresh copy is read again live, as epic_armed's read is: an auto-merge armed since the
-  // mirror's copy would otherwise stand until the next look, and could land the unfinished feature
-  // (armedStep). An unread copy is unread for it too: no live read, the look is tried again next loop.
+  // all through it is always live, whatever the copy says, as epic_armed's own read is: it decides a
+  // write (armedStep's disarm), not a verdict, and an auto-merge armed since the mirror's copy, or while
+  // the copy is unread, would otherwise stand a whole look and could land the unfinished feature.
   const m = prRead(repo, p.pr);
   const unfinished = ready?.kind === 'promotion' && !ready.ready;
   const fromCopy = m.source === 'mirror' && !unfinished;
-  const view = fromCopy ? m.view : m.source === 'live' || (m.source === 'mirror' && unfinished) ? live(m.mode === 'degraded' ? DEGRADED_ENV : {}) : null;
+  const view = fromCopy ? m.view : m.source === 'live' || unfinished ? live(m.mode === 'degraded' ? DEGRADED_ENV : {}) : null;
   const pr = view && { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null, base: view.baseRefName ?? null };
   if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
   if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);

@@ -1604,10 +1604,11 @@ EOF_EPIC
 # Whatever §3b "Promotion owner" says: the epic PR is this driver's to merge, as a child is, and it
 # disarms an armed auto-merge on every PR it holds. Read at most once every PROMOTION_OWNER_SECS while
 # held (it costs a gh call), unless epic_pr read it this loop, and read again next loop when GitHub
-# refused the disarm. That read is live whatever MIRROR_MODE says: it decides a write (the disarm), and
-# an auto-merge armed since the mirror's copy would stand until the next read, a whole
-# PROMOTION_OWNER_SECS later, and could land the half-finished epic. It runs inside epic_pr's $( ), so
-# it logs to stderr.
+# refused the disarm. Its own read is live whatever MIRROR_MODE says: it decides a write (the disarm),
+# and an auto-merge armed since the mirror's copy would stand until the next read, a whole
+# PROMOTION_OWNER_SECS later, and could land the half-finished epic. The read epic_pr passes in, for
+# an epic whose children are through, is the loop's own and is read again every loop. It runs inside
+# epic_pr's $( ), so it logs to stderr.
 epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
   local stamp="$SD/epic-armed-$1-at" now v="${3:-}" g
   if [ -z "$v" ]; then
