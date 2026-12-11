@@ -1124,12 +1124,14 @@ export const readRunJobs = (repo, id) => {
 // PR n's `gh pr view --json <fields>`: the GitHub mirror's copy with mirror reads on (mirror/reads.mjs
 // prRead), its `read` 'mirror'; else a live read, its `read` 'live', compared in shadow (with
 // `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,
-// naming the refresh asked: the PR is unread this loop. With the mirror down, the gate's every gh call
+// naming the refresh asked: the PR is unread this loop. So does a copy that is GitHub saying it has no
+// such PR, as a live read would, with no live read. With the mirror down, the gate's every gh call
 // runs under DESK_GH_MIRROR=degraded, so the call log names them.
 async function prView(repo, n, fields, { shadowExtra = '' } = {}) {
   const RD = await import('./mirror/reads.mjs').catch(() => null);
   const m = RD ? RD.prRead(repo, n) : { source: 'live', mode: 'off' };
   if (m.source === 'unread') throw new Error(`PR #${n} is unread this loop: ${m.why}; a fresh copy was asked of the GitHub mirror`);
+  if (m.source === 'gone') throw new Error(`PR #${n} is not on GitHub in ${repo}: ${m.why}`);
   if (m.source === 'mirror') return { ...Object.fromEntries(fields.split(',').map((k) => [k, m.view[k]])), read: 'mirror', fingerprint: m.fingerprint };
   if (m.mode === 'degraded') Object.assign(process.env, RD.DEGRADED_ENV);
   const SH = await import('./mirror/shadow.mjs').catch(() => null);

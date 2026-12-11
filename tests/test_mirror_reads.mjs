@@ -123,11 +123,14 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
 
 // ---- the open-PR list, and a PR's review threads ---------------------------------------------------------------
 {
-  const other = fixture(3);
+  // PR 1 was opened after PR 3, so the order below is the PR number's, not the creation time's.
+  const one = fixture(1), other = fixture(3);
+  one.node.createdAt = iso(NOW - 3600000);
   other.node.baseRefName = 'feat/x';
-  const root = mirror('list', { 1: { node: fixture(1).node, fetchedAgo: 30000 }, 3: { node: other.node, fetchedAgo: 30000 } });
+  other.node.createdAt = iso(NOW - 2 * 86400000);
+  const root = mirror('list', { 1: { node: one.node, fetchedAgo: 30000 }, 3: { node: other.node, fetchedAgo: 30000 } });
   const l = RD.listRead('acme/widgets', { root, now: NOW, mode: ON });
-  t('AC7 the open PRs come from the mirror, newest first, each with its fingerprint', [l.source, l.list.map((p) => [p.number, p.baseRefName, !!p.fingerprint])], ['mirror', [[3, 'feat/x', true], [1, 'main', true]]]);
+  t('AC7 the open PRs come from the mirror, highest number first as gh pr list orders them, each with its fingerprint', [l.source, l.list.map((p) => [p.number, p.baseRefName, !!p.fingerprint])], ['mirror', [[3, 'feat/x', true], [1, 'main', true]]]);
   t('AC7 the list carries every field the driver reads from gh pr list', Object.keys(l.list[1]).filter((k) => ['number', 'title', 'headRefName', 'baseRefName', 'isDraft', 'author', 'body', 'createdAt', 'headRefOid', 'mergeStateStatus', 'reviewDecision', 'autoMergeRequest', 'statusCheckRollup'].includes(k)).length, 13);
   t('AC7 a list of one base', RD.listRead('acme/widgets', { base: 'main', root, now: NOW, mode: ON }).list.map((p) => p.number), [1]);
   t('AC5 a list the mirror last confirmed 3 minutes ago is unread', RD.listRead('acme/widgets', { root: mirror('list-old', {}, { synced: 180000 }), now: NOW, mode: ON }).source, 'unread');

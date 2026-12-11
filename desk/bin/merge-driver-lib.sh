@@ -49,25 +49,18 @@ gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 
 # How this loop reads PRs (mirror/reads.mjs, MIRROR_READS its path): `on` from the GitHub mirror's copy,
 # `degraded` live with the mirror down, `off` live as before. Read once per loop into MIRROR_MODE.
 mirror_mode(){ node "$MIRROR_READS" mode 2>/dev/null | cut -f1 | grep -E '^(on|off|degraded)$' || echo off; }
-# gh_pr_view <n> --repo <owner/name> --json <fields>: one PR as open_prs (below) reads a list: with
-# MIRROR_MODE on, the mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked)
-# or 1 (a field its copy lacks); read live and marked where the mirror says to, or degraded; off, as gh
-# gives it.
+# gh_pr_view <n> <fields>: PR <n> of $REPO as open_prs (below) reads a list: with MIRROR_MODE on, the
+# mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked) or 1 (a field its
+# copy lacks); read live and marked where the mirror says to, or degraded; off, as gh gives it.
 gh_pr_view(){
-  local a prev="" repo="" fields="" out rc
-  for a in "$@"; do
-    case "$prev" in --repo|-R) repo="$a" ;; --json) fields="$a" ;; esac
-    prev="$a"
-  done
+  local out rc
   case "${MIRROR_MODE:-off}" in
-    on) if [ -n "$repo" ] && [ -n "$fields" ]; then
-          out=$(node "$MIRROR_READS" view "$repo" "$1" --json "$fields"); rc=$?
-          if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded gh pr view "$@"; return; fi
-          [ "$rc" -ne 0 ] || printf '%s\n' "$out"
-          return "$rc"
-        else gh pr view "$@"; fi ;;
-    degraded) DESK_GH_MIRROR=degraded gh pr view "$@" ;;
-    *) gh pr view "$@" ;;
+    on) out=$(node "$MIRROR_READS" view "$REPO" "$1" --json "$2"); rc=$?
+        if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded gh pr view "$1" --repo "$REPO" --json "$2"; return; fi
+        [ "$rc" -ne 0 ] || printf '%s\n' "$out"
+        return "$rc" ;;
+    degraded) DESK_GH_MIRROR=degraded gh pr view "$1" --repo "$REPO" --json "$2" ;;
+    *) gh pr view "$1" --repo "$REPO" --json "$2" ;;
   esac
 }
 

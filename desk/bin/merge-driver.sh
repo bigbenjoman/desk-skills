@@ -1569,7 +1569,7 @@ EOF_EPIC
   # Read with its state, so an unchanged epic PR reuses its verdict (pr_state): from the mirror with its
   # fingerprint where reads are on (gh_pr_view). The pass records an epic PR that was already open,
   # whoever wrote it: only the handle's own is merged.
-  view=$(gh_pr_view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null) || view=""
+  view=$(gh_pr_view "$n" "number,state,isDraft,title,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null) || view=""
   [ -z "$view" ] || printf '%s' "$view" | jq -c '[.]' > "$LIST_EPIC" 2>/dev/null || true
   st=$(printf '%s' "$view" | jq -r --arg me "$AUTHOR" '"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
@@ -1604,7 +1604,10 @@ EOF_EPIC
 # Whatever §3b "Promotion owner" says: the epic PR is this driver's to merge, as a child is, and it
 # disarms an armed auto-merge on every PR it holds. Read at most once every PROMOTION_OWNER_SECS while
 # held (it costs a gh call), unless epic_pr read it this loop, and read again next loop when GitHub
-# refused the disarm. It runs inside epic_pr's $( ), so it logs to stderr.
+# refused the disarm. That read is live whatever MIRROR_MODE says: it decides a write (the disarm), and
+# an auto-merge armed since the mirror's copy would stand until the next read, a whole
+# PROMOTION_OWNER_SECS later, and could land the half-finished epic. It runs inside epic_pr's $( ), so
+# it logs to stderr.
 epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
   local stamp="$SD/epic-armed-$1-at" now v="${3:-}" g
   if [ -z "$v" ]; then
@@ -2534,11 +2537,11 @@ EOF_RESOLVE
   # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
   # head GitHub merged, and nothing is merged here. Open at another head than the gate read, or at it but
   # a draft, closed, its review decision changed or a check failed since the state this loop read
-  # (pr_state): not merged on that verdict. GitHub pins a merge to its head, never to its target, so a
-  # promotion or epic PR's read also checks it still targets the branch its gate read (--base): one
-  # retargeted since is not merged into. Unread: a verdict that rests on the mirror's copy (the gate's
-  # `read`, or mirror reads on), or a promotion or epic PR whose target went unread, is never merged on
-  # alone, so it waits; otherwise it merges as before, pinned to the head the gate read.
+  # (pr_state): not merged on that verdict. GitHub pins a merge to its head, never to its target, so the
+  # read also checks the PR still targets the branch its gate read (--base): one retargeted since is not
+  # merged into. Unread: a verdict that rests on the mirror's copy (the gate's `read`, or mirror reads
+  # on), or a promotion or epic PR whose target went unread, is never merged on alone, so it waits;
+  # otherwise it merges as before, pinned to the head the gate read.
   # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
   # merger nor credits this driver with a merge someone else makes meanwhile.
   # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which
@@ -2552,7 +2555,7 @@ EOF_RESOLVE
     lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the state to confirm the merge against could not be built"
     log "#$n at ${sha:0:9}: the state its confirming read compares with could not be built — not merging it this loop"; next_release "$n"; return 1
   fi
-  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${cst:+--state "$cst"} ${PROMO_KIND:+--base "$want"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
+  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${cst:+--state "$cst"} --base "$want" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
   case "$crc" in
     0) ;;
     5) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
