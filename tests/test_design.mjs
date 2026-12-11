@@ -301,7 +301,7 @@ git1547('add', '--', sv1547.path); git1547('commit', '-q', '-m', 'canvas');
 const committed1547 = git1547('ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n').map((f) => f.slice(sv1547.path.length));
 t('DS-1547 AC4 commit: no binary file is in the commit', committed1547.filter((f) => /\.(?:woff2|png)$/.test(f)).join(' '), '');
 t('DS-1547 AC2 commit: the text files are', committed1547.join(' '),
-  '.gitignore README.md project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/styles/fonts.css project/support.js source.json');
+  '.gitignore README.md project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/styles/fonts.css project/support.js project/unrelated.txt source.json');
 t('DS-1547 AC4 status: the binaries are ignored, nothing else is left over', git1547('status', '--porcelain', '--ignored').trim(),
   `!! ${sv1547.path}project/fonts/\n!! ${sv1547.path}project/img/`);
 // Another checkout of the commit lacks the binaries: render and compare copy them back from the snapshot.
