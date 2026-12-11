@@ -65,7 +65,7 @@ import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
 import { HOME, goModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
-import { loadPlans, SCORED } from './bench-report.mjs';
+import { loadPlans, notComparable, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
@@ -396,7 +396,7 @@ export function runInWorkspace({ dir, result, setup, run, score: scoreRun, charg
 }
 
 function stored(file) {
-  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) ? r : null; } catch { return null; }
+  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) && !notComparable(r) ? r : null; } catch { return null; }
 }
 
 export const VOID = 'void';
