@@ -694,6 +694,25 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
   rmSync(join(repoDir, 'lint.sh'), { force: true });
   wf(...head, ...job('plan', ['- name: Web', '  run: cd apps/web && pnpm lint', '- name: Back', '  run: |', '    cd apps', '    cd ..', '    pnpm types', '- name: Away', '  run: cd "$RUNNER_TEMP" && pnpm away', '- name: Choice', '  run: |', '    echo "first; then"', '    pnpm first', '    if [ -f x ]; then', '    pnpm choice', '    fi', '- name: Quoted', '  run: |', '    node -e "', '    pnpm quoted', '    "', '- run: echo "a && pnpm echoed"']));
   t('DS-1546 a cd is followed, and no command that may not run is read', lines('`none`'), [line('apps/web: pnpm lint', 'Web'), line('pnpm types', 'Back'), line('pnpm first', 'Choice')].join('\n'));
+  // A quoted `&&` chain is text handed to the command holding it: none of its pieces is a command of the step's.
+  const asScript = ', as a script run as `bash <path>.sh`, since it is a compound or env-prefixed shell command';
+  const NIX = 'nix develop --command bash -c "cd apps/web && pnpm lint && pnpm test"';
+  const SINGLE = "sh -c 'cd apps/api && pnpm a && pnpm b && pnpm c'";
+  wf(...head, ...job('plan', ['- name: Nix', `  run: ${NIX}`, '- name: Single', `  run: ${SINGLE}`, '- run: echo "run a && pnpm b && c"', '- run: echo "never closed && pnpm open && c',
+    '- name: Outside', '  run: cd apps/web && node x.mjs --when "a && b && c" && pnpm after']));
+  t('DS-1546 a quoted chain of three or more commands stays whole, and a chain outside quotes is still split', lines('`none`'), [
+    line(NIX, 'Nix', 'plan', 'plan', asScript), line(SINGLE, 'Single', 'plan', 'plan', asScript),
+    line('apps/web: node x.mjs --when "a && b && c"', 'Outside', 'plan', 'plan', asScript), line('apps/web: pnpm after', 'Outside'),
+  ].join('\n'));
+  t('DS-1546 a row running a command a quoted chain holds does not cover the chain', lines('`pnpm lint` `apps/web: pnpm lint` `pnpm a` `pnpm b`').split('\n').slice(0, 2).join('\n'),
+    [line(NIX, 'Nix', 'plan', 'plan', asScript), line(SINGLE, 'Single', 'plan', 'plan', asScript)].join('\n'));
+  wf(...head, ...job('plan', ['- name: Root', '  run: eslint .']));
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'bash -c "cd apps/web && eslint . && node x.mjs"' } }));
+  t('DS-1546 a row\'s package.json script running a quoted chain does not cover a command inside it', lines('`npm run check`'), line('eslint .', 'Root'));
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  writeFileSync(join(repoDir, 'lint.sh'), 'bash -c "cd apps/web && eslint . && node x.mjs"\necho "never closed && eslint . && c\n');
+  t('DS-1546 nor does a row\'s shell script running one', lines('`bash lint.sh`'), line('eslint .', 'Root'));
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
   wf(...head, ...job('plan', ['- name: Scan for secrets', '  run: pnpm lint:secrets']));
   t('DS-1546 a step that only names secrets is read', lines('`none`'), line('pnpm lint:secrets', 'Scan for secrets'));
   wf(...head, ...job('plan', ['- name: Make', '  run: make ci', '- name: Migrations', '  run: pnpm run check:migrations']));
@@ -705,8 +724,7 @@ rmSync(join(repoDir, '.github'), { recursive: true, force: true });
   }
   wf(...head, ...job('plan', ['- run: eslint . --format stylish --color', '- run: CI=true FORCE_COLOR=1 ruff check . --output-format=github']));
   t('DS-1546 AC1 an option or variable that only changes how it runs or prints does not count', lines('`eslint .` `ruff check .`'), 'none');
-  const asScript = ', as a script run as `bash <path>.sh`, since it is a compound or env-prefixed shell command';
-  wf(...head, ...job('plan', ['- name: Env', '  run: NODE_ENV=test node x.mjs', '- name: Quoted', '  run: env A="b c" D=e node y.mjs', '- run: NODE_ENV=production pnpm install', '- run: NODE_ENV=test']));
+  wf(...head, ...job('plan', ['- name: Env','  run: NODE_ENV=test node x.mjs', '- name: Quoted', '  run: env A="b c" D=e node y.mjs', '- run: NODE_ENV=production pnpm install', '- run: NODE_ENV=test']));
   t('DS-1546 AC1 a command with variables set before it is named, and one only setting up is not', lines('`none`'),
     [line('NODE_ENV=test node x.mjs', 'Env', 'plan', 'plan', asScript), line('env A="b c" D=e node y.mjs', 'Quoted', 'plan', 'plan', asScript.replace(/is a compound.*$/, 'starts with env, which is never allow-listed'))].join('\n'));
   t('DS-1546 AC1 a row running it without them does not cover it', lines('`node x.mjs` `node y.mjs`').split('\n').length, 2);

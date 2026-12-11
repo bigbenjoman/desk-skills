@@ -49,9 +49,15 @@ const SETUP_WORD = new Set(['install', 'i', 'add', 'sync', 'download', 'login', 
 
 // Shell that decides whether or how the lines around it run.
 const FLOW = /\|\||;|<<|`|(?:^|[^&>])&(?![&>])|^\(|^(?:if|for|while|until|case|function)\b|\{$/;
+// A whole quoted string of a shell line.
+const QUOTED = /"(?:\\.|[^"\\])*"|'[^']*'/g;
 // A shell line with the text of each whole quoted string taken out; a quote left is one not closed.
-const unquoted = (l) => l.replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '');
+const unquoted = (l) => l.replace(QUOTED, '');
 const isFlow = (l) => /["']/.test(unquoted(l)) || FLOW.test(unquoted(l));
+// The commands a shell line chains with `&&`. Inside a quoted string, and after a quote not closed,
+// `&&` is text handed to the command holding it, never a command of the line's own.
+const CHAIN = new RegExp(`${QUOTED.source}|["'].*|&&`, 'gs');
+const chained = (l) => l.replace(CHAIN, (m) => (m === '&&' ? '\0' : m)).split('\0');
 // The plain commands in a shell text run in `dir`, each with the directory it runs in, up to the first
 // line that is FLOW and the first `cd` that cannot be followed. `loose` reads past both.
 function plainCommands(text, dir, loose = false) {
@@ -59,7 +65,7 @@ function plainCommands(text, dir, loose = false) {
   const flow = loose ? -1 : lines.findIndex(isFlow);
   const out = [];
   let at = dir;
-  for (const part of lines.slice(0, flow < 0 ? lines.length : flow).flatMap((l) => l.split('&&'))) {
+  for (const part of lines.slice(0, flow < 0 ? lines.length : flow).flatMap(chained)) {
     const cmd = part.trim().split(/\s+/).join(' ');
     if (/^(?:cd|pushd|popd)\b/.test(cmd)) {
       const to = /^cd ([\w.@][\w.@/-]*)$/.exec(cmd)?.[1];
@@ -149,7 +155,7 @@ function reading({ dir, cmd }, root, prefix) {
   if (m) { try { scripts = JSON.parse(read('package.json')).scripts ?? {}; } catch { /* no package.json */ } }
   const body = m && (m[2] || m[1] !== 'npm' || /^(?:test|start)$/.test(m[3])) && Object.hasOwn(scripts, m[3]) ? String(scripts[m[3]]) : null;
   const key = body == null ? c.replace(RUNNER, '').replace(/^(?:pnpm|yarn) (?!run )/, '') : `script ${m[3]}${m[4]}`;
-  const parts = body == null || m[4].trim() || /[;|<>`]|\$\(/.test(body) ? [] : body.split('&&').map((p) => ({ dir, cmd: p.trim() }));
+  const parts = body == null || m[4].trim() || /[;|<>`]|\$\(/.test(body) ? [] : chained(body).map((p) => ({ dir, cmd: p.trim() }));
   const sh = /^(?:(?:ba)?sh )?([\w./-]+\.sh)$/.exec(c)?.[1];
   const within = (held) => held.map((h) => ({ ...h, cmd: `${env}${h.cmd}` }));
   return { key: `${dir}\t${env}${key}`, bare: `${dir}\t${key}`, parts: within(parts), shell: sh ? within(plainCommands(read(sh), dir, true)) : [] };
