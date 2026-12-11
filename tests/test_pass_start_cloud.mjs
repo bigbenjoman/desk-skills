@@ -286,12 +286,12 @@ const pinnedHere = (key, why) => ['set', key, 'location=local', `start_place=${j
   t('DS-1427 AC4 it is not parked', ctx.report.parked.length, 0);
   t('DS-1427 AC4 its running fields are put back as they were', at(rec.q.at(-1)), j(['set', 'K-4', 'state=triaged', 'stage=null', 'location=auto', 'cloud=null', 'session_id=null', 'port=null',
     'result=null', 'draft_pr=null', 'spawn_failed=null', 'images_uploaded=null', 'images_reported=null', 'images_dir=null', 'progress_at=null',
-    'progress_sha=null', 'output_at=null', 'pinned=login-trust:main']));
+    'progress_sha=null', 'output_at=null', 'running_at=null', 'pinned=login-trust:main']));
   // The queue writer takes the put-back after the running write (a ticket with no location stored once
   // left one at location=null, which it refuses whole, so the ticket stayed running).
   const running = rec.running.find(([key]) => key === 'K-4')[1];
   const written = { ...k4 };
-  applySet(written, ['state=running', ...running, 'progress_at=null', 'progress_sha=null', 'output_at=null']);
+  applySet(written, ['state=running', ...running, 'progress_at=null', 'progress_sha=null', 'output_at=null', 'running_at=2026-12-10T00:00:00.000Z']);
   applySet(written, rec.q.at(-1).slice(2));
   t('DS-1427 AC4 the queue writer takes it: back to triaged, unplaced, its pin kept', j([written.state, written.location ?? null, written.cloud, written.pinned]), j(['triaged', null, null, 'login-trust:main']));
   t('DS-1427 AC4 and it is not counted as started', ctx.cloudSpawned, 0);
