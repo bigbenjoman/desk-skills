@@ -53,7 +53,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, trialArms, trialValues } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
@@ -870,7 +870,7 @@ const excludedCounts = (rows) => {
 
 // Whether a quality-risk lever on trial in repo `r` is outside its trials: its levers row (`r.trial`,
 // desk-env rowTrial) does not enrol it with `trial:<lever>`. A repo given no `trial` enrols every one.
-const unenrolled = (r, lever, s, registry) => Array.isArray(r.trial) && registry[lever]?.layer === 'quality-risk' && s.state === 'trial' && !r.trial.includes(lever);
+const unenrolled = (r, lever, s, registry) => notDrawing(registry[lever], s.state, r.trial);
 // A worker lever's trial open in repo `r`: on trial there, enrolled, with a ticket drawn under it.
 //   -> { lever, id } | null
 function openWorkerTrial(r, registry) {
@@ -1449,7 +1449,7 @@ export function changedText(changed) {
 // The needs-you item for `lever` on trial in repo `name`, whose recount leaves under half its tickets.
 export function trialRecountText(lever, name, c, registry = REGISTRY) {
   const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
-  return `${lever} is on trial in ${name} on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
+  return `The ${lever} trial in ${name} has ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
     + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
 }
 
