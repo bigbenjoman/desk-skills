@@ -2003,11 +2003,14 @@ const undatedBlockers = (r, F, t) => blockersOf(t).filter((b) => r.q.tickets[b] 
 
 // Why a ticket has no date, short enough for a row.
 function undatedWhy(r, F, x) {
-  // A cloud row needs no worker (startHold): with no cloud session free it says which.
   if (unadmittedKey(x.k)) return 'not admitted: no pass starts it';
-  const cloud = x.k === 'ready' && startsInCloud(x.t) ? startHold(r, x.t) : null;
-  if (cloud?.kind === 'cloud' || cloud?.kind === 'config') return cloud.text;
-  if (r.workers === 0 && !startsInCloud(x.t)) return 'workers set to 0: nothing starts';
+  // A ready ticket that starts in a cloud session, which needs no worker, or with workers at 0, names
+  // what holds it as its Queue row does (startHold): the hold the last pass recorded on it, else for a
+  // cloud one the cloud session or config row it waits for, and for a local one the worker count below.
+  const cloud = startsInCloud(x.t);
+  const hold = x.k === 'ready' && (cloud || r.workers === 0) ? startHold(r, x.t) : null;
+  if (hold && (cloud || hold.kind !== 'config')) return hold.text;
+  if (r.workers === 0 && !cloud) return 'workers set to 0: nothing starts';
   // Passes stopped: what each would be doing, without a date.
   if (F.paused && ['ready', 'waiting'].includes(x.k)) return detail(r, x);
   const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx);
@@ -5118,30 +5121,55 @@ function heldWords(r, key) {
   const clash = (rec?.with ?? []).filter((w) => holderHolds(r, w, key));
   return clash.length ? `waits for ${clash.join(', ')} (shared files)` : null;
 }
+// The spawn hold the last pass recorded on ticket `key` (its metrics line's held_by: memory, lock, usage
+// or other), as startHold's { kind, text }, or null for none of those. The views name these from the
+// line, not from what they read now, so each shows the hold the pass decided (desk-q audit ready-hold).
+// The pass's hold on every spawn gives the words where it is the cause recorded: memory or memory harm
+// for memory, any hold but a slot or memory one for other.
+const PASS_HOLD_WORDS = { memory: 'waits for memory', lock: 'waits for the borrow lock', usage: 'waits for the usage limit', other: 'waits for a hold on every spawn' };
+function passSpawnHold(r, key) {
+  const why = r.passLine?.held_by?.[key];
+  if (!Object.hasOwn(PASS_HOLD_WORDS, why)) return null;
+  const h = r.stall?.hold;
+  const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
+  return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${PASS_HOLD_WORDS[why]} (the last pass held it there)` };
+}
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
-// collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0.
+// collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0,
+// `memory` or `pass` a spawn hold the last pass recorded on it (passSpawnHold).
 export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
-  // that PR's session (spawn-loop's archiveWait).
+  // that PR's session (spawn-loop's archiveWait). One the pass held on shared files too names those
+  // first, as the pass records it (held_by `collision`: its file-budget step comes before that wait),
+  // with the archive after them.
   const session = archiveSession(r, t);
-  if (session) return { kind: 'archive', text: `waits for you to archive cloud session ${session} (needs-you)` };
   const held = heldWords(r, t.key);
+  if (session && held) return { kind: 'files', text: `${held}, then for you to archive cloud session ${session} (needs-you)` };
+  if (session) return { kind: 'archive', text: `waits for you to archive cloud session ${session} (needs-you)` };
   // A ticket that starts in a cloud session waits on shared files, which the pass holds a cloud start
   // behind too (spawn-loop's file-budget step), then only on §3b "Cloud sessions at once", never on a
   // worker or machine slot, counted over every batch of its repo (loadRepos repoCloud). A resume or
-  // handoff of one runs here, so it waits as a local ticket does.
+  // handoff of one runs here, so it waits as a local ticket does. The pass records a spawn hold on it as
+  // on a local one (passSpawnHold).
   if (startsInCloud(t)) {
     if (held) return { kind: 'files', text: held };
+    const spawn = passSpawnHold(r, t.key);
+    if (spawn) return spawn;
     const limit = cloudLimit(r);
     if (limit.bad) return { kind: 'config', text: `waits for config §3b "Cloud sessions at once" to read as a whole number` };
     const busy = Math.max(r.repoCloud ?? 0, cloudRunning(r));
     return busy >= limit.n ? { kind: 'cloud', text: `waits for a cloud session (${busy} of ${limit.n} busy)` } : null;
   }
-  if (r.workers === 0) return { kind: 'config', text: 'workers set to 0' };
   if (held) return { kind: 'files', text: held };
-  // The last pass's hold on every spawn (capNow) holds it whatever slot is free.
+  // The spawn hold the last pass recorded on this ticket holds it whatever slot is free. It and a
+  // collision are named before a worker count of 0, as the pass records them under that count too.
+  const spawn = passSpawnHold(r, t.key);
+  if (spawn) return spawn;
+  if (r.workers === 0) return { kind: 'config', text: 'workers set to 0' };
+  // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
+  // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
-  if (h && CAP_HOLDS.has(h.cause)) return { kind: ['machine', 'repo-cap'].includes(h.cause) ? 'slot' : 'memory', text: `held with every spawn by ${capWhy(h)}` };
+  if (h && ['machine', 'repo-cap'].includes(h.cause)) return { kind: 'slot', text: `held with every spawn by ${capWhy(h)}` };
   // The free slots go in queue order to the ready local tickets ahead of it that nothing else holds.
   const ahead = localAhead(r, t);
   // Those ahead are named only where they, not the running workers, fill the slots.
@@ -5206,7 +5234,7 @@ export const slotPlan = (r) => {
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
-  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !archiveSession(r, x.t)).length;
+  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !passSpawnHold(r, x.t.key) && !archiveSession(r, x.t)).length;
 };
 const startWait = (r, t) => startHold(r, t)?.text ?? null;
 // Why a ready ticket has not started: startWait, or the pass that will start it.
@@ -5885,7 +5913,9 @@ function moveOf(r, row, k, t, h, now) {
     return { text: 'Needs you. Not admitted: it has a triage record, but its queue entry has stayed queued since before the last pass, and no pass starts a queued ticket.',
       lead: `Take it out of the queue, then admit it again, which triages it afresh and holds it behind its blockers, in ${r.name}:`, cmds: admitCmds(r, t.key) };
   }
-  if (r.workers === 0) return { text: 'Will not start: workers are set to 0. Raise them with +.' };
+  // With workers at 0, a hold the pass recorded on it is named beside that count (startHold).
+  const hold = r.workers === 0 ? startHold(r, t) : null;
+  if (r.workers === 0) return { text: `Will not start: workers are set to 0${hold && hold.kind !== 'config' ? `, and ${hold.text}` : ''}. Raise them with +.` };
   return { text: `Moves without you: it ${readyWhy(r, t)}.` };
 }
 

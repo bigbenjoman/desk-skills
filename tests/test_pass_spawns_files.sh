@@ -518,6 +518,17 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC7 a running worker still fills its place with the batch held on a usage limit" \
   'echo "$out" | grep "^held back by a collision:" | grep -qF "HO-26 (src/big.ts has 1 running of its 1: HO-25)"'
 
+# ---- DS-1533: a fix try on a cloud PR that waits for the person to archive its session, on a full file
+# too, is recorded held on the collision, as any other ticket on that file is: another batch's pass keeps
+# no worker slot for a ticket recorded so (borrow.mjs isReady), and desk-q names the file first.
+fbq hoe '1'; fbt HO-27 running src/big.ts; q set HO-27 session_id=live-1
+fbt HO-28 triaged src/big.ts; fbt HO-29 triaged src/big.ts
+q set HO-28 location=cloud result.pr=40 'fix={"try":1,"of":2,"pr":40,"kind":"checks","what":"red: Lint","head":"x","checks":[{"name":"Lint","runId":"7"}]}' \
+  "cloud={\"session\":\"session_ho28\",\"pr_at\":\"2026-11-20T10:00:00Z\",\"abandoned_at\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1533 AC1 AC3 a fix try waiting on its session's archive and on a full file is recorded held on the collision, as a ticket only on the file is" \
+  'echo "$out" | grep "^held back by a collision:" | grep -qF "HO-28 (src/big.ts" && tail -n 1 "$T/state-hoe/passes.jsonl" | jq -e ".held_by | .[\"HO-28\"] == \"collision\" and .[\"HO-29\"] == \"collision\"" >/dev/null'
+
 # ---- #1667: a ticket a person placed at the front (--front, or a move) above a pending handoff takes a
 # serial file they both need ahead of it; the handoff waits with its briefing kept. Unplaced, a ticket
 # moved to the front by the pass (a released chain head) does not beat the handoff.

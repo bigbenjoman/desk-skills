@@ -14,6 +14,7 @@ import { LIVE_READ_FORMS, LOCAL_SHARE, LOCAL_SHARE_WHY } from '../config-schema.
 import { blockersOf } from '../queue-states.mjs';
 import { openFindings } from '../fix-tries.mjs';
 import { pendingDisputes, standingRulings, withRulings } from '../dispute-judge.mjs';
+import { syncTryNext } from '../spawn-order.mjs';
 
 // ---- the snapshot ---------------------------------------------------------
 // The session registry (claude-logins.mjs readRegistry) as a phase reads it. A failed read must never
@@ -564,8 +565,11 @@ const frontedStart = (t) => !!t?.fronted && placedFront({ ...t, placed: true });
 // A fronted start held for a free local slot at this many passes in a row (its `front_waits`) goes ahead
 // of every pending resume and handoff from the next pass, which wait a pass with their worktrees kept:
 // else resumes that take every freed slot in turn starve it.
+// The sync try of the PR next to merge (spawn-order.mjs syncTryNext) is promised that slot with no wait.
 export const FRONT_WAITS_FIRST = 2;
-export const frontFirst = (t) => frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST;
+const syncStart = (t) => syncTryNext(t) && readyToStart(t) && !toHandoff(t) && !toResume(t);
+export const frontFirst = (t) => syncStart(t) || (frontedStart(t) && (Number(t.front_waits) || 0) >= FRONT_WAITS_FIRST);
+const heldAtFront = (t) => (syncStart(t) ? 'as the sync try of the PR next to merge' : `after ${t.front_waits} passes held at the front of the spawn order`);
 // The spawn loop's bookkeeping for fronted starts promised the next free local slot (frontFirst), one per
 // loop (issue-1975). A resume or handoff takes a slot past the person-use floor that caps a new ticket's
 // (`localSlots` against the batch's `ticketSlots`); a fronted start takes one of those in its place, a
@@ -624,7 +628,7 @@ export function frontSlotLedger({ slotless = () => false } = {}) {
 // The line a pass says when a fronted start promised the next free local slot (frontFirst) is passed
 // over and `taker` takes a local slot after it: `why` what held it (pass/spawn-loop.mjs skip's `why`).
 export const passedOverLine = (t, taker, why) =>
-  `${t.key}: passed over for a free local slot after ${t.front_waits} passes held at the front of the spawn order (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
+  `${t.key}: passed over for a free local slot ${heldAtFront(t)} (${why ?? 'the spawn loop did not say why'}); ${taker} took it`;
 // What held a ticket the spawn loop gave a verdict other than `start` (pass/spawn-loop.mjs decideSpawn).
 export const frontHeldWhy = (v) => (v?.type === 'skip' ? v.why
   : v?.type === 'park' ? 'it was parked' : v?.type === 'park-ask' ? 'it was parked with a question for you'
@@ -666,11 +670,11 @@ export function frontWaitsPass(tickets, { spawnable = [], slotStopAt = null, slo
     const { sets, waits } = frontWaitsAfter(t, { started, tried: tried.has(t.key), slotHeld: held.has(t.key), everyHeld });
     if (sets.length) writes.push({ key: t.key, sets });
     if (started && frontFirst(t) && behind.length) {
-      lines.push(`${t.key}: took a free local slot ahead of ${ahead} after ${t.front_waits} passes held at the front of the spawn order; they wait a pass with their worktrees kept`);
+      lines.push(`${t.key}: took a free local slot ahead of ${ahead} ${heldAtFront(t)}; they wait a pass with their worktrees kept`);
     }
     if (waits == null) continue;
     const goes = `it takes the next free local slot ahead of ${ahead}`;
-    lines.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${holders} hold the slots); ${waits >= FRONT_WAITS_FIRST ? goes : `from ${FRONT_WAITS_FIRST} in a row ${goes}`}`);
+    lines.push(`${t.key}: at the front of the spawn order, held for a free local slot ${waits} pass${waits === 1 ? '' : 'es'} in a row (${holders} hold the slots); ${frontFirst({ ...t, front_waits: waits }) ? goes : `from ${FRONT_WAITS_FIRST} in a row ${goes}`}`);
   }
   return { writes, lines };
 }
