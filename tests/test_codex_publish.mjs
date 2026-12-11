@@ -30,6 +30,7 @@ import {
   titleFrom,
 } from '../desk/bin/codex-publish.mjs';
 import { codexMark, cloudMark, decideTrackerSteps } from '../desk/bin/pass/tracker-steps.mjs';
+import { pemOf, rsaKey } from './lib/private_keys.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -102,10 +103,11 @@ mkdirSync(other);
   t('a long title with none is cut to 200', told({ title: `feat: DS-9 ${'a'.repeat(300)}` }).title.length, 200);
   const gone = j(["(withheld: the ticket's criteria hold what looks like a key)"]);
   t('criteria holding one are all withheld', j(told({ title: 'x', criteria: ['AC1: a', `AC2: ${key}`] }).criteria), gone);
-  const pem = [`-----BEGIN ${'PRIVATE'} KEY-----`, ...Array.from({ length: 4 }, () => 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7'), `-----END ${'PRIVATE'} KEY-----`];
+  // A whole key, generated: a body that does not decode to one is not named a key (DS-1528).
+  const pem = pemOf(rsaKey(), 'pkcs8').split('\n');
   t('a private key over several criteria lines withholds them all', j(told({ title: 'x', criteria: criteriaFrom(`h2. Acceptance criteria\n# AC1: a\n${pem.join('\n')}\n`) }).criteria), gone);
   const env = readFileSync(join(wt, '.env'), 'utf8');
-  writeFileSync(join(wt, '.env'), `${env}OTHER_PRIVATE_KEY="${pem.join('\n').replaceAll('MIIEvQ', 'MIIEvA')}"\n`);
+  writeFileSync(join(wt, '.env'), `${env}OTHER_PRIVATE_KEY="${pemOf(rsaKey(), 'pkcs8')}"\n`);
   t('... and still does where an env file holds another one under the same header line', j(told({ title: 'x', criteria: pem }).criteria), gone);
   writeFileSync(join(wt, '.env'), env);
   t('a record with no criteria has none', j(told({ title: 'x' }).criteria), '[]');
