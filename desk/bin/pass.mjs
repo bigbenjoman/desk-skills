@@ -5739,11 +5739,12 @@ if (LOCK_QUEUE && !DRY && !LOCK_QUEUE.queues.some((q) => q.unread)) report.recov
 // Bound for the suites: a local session that starts at Stage 0 ('fresh') or one that runs suites
 // ('suite'): an unfinished fix try, a killed worker last at Stage 4 or 4b, a handoff to 4b, or a requeue
 // resuming its last round there (resumeRound, which resumes only in a kept worktree). Null otherwise.
+// The sync try of the PR next to merge counts as 'fresh', so no new ticket starts while it is held.
 const suiteBound = (r) => {
   if (runsInCloud(r)) return null;
   if (toResume(r)) return SUITE_STAGES.includes(roundStage(r.stage)) ? 'suite' : null;
   if (toHandoff(r)) return SUITE_STAGES.includes(String(r.handoff_stage)) ? 'suite' : null;
-  if (r.fix && !r.fix.finished) return 'suite';
+  if (r.fix && !r.fix.finished) return syncTryNext(r) ? 'fresh' : 'suite';
   const round = existsSync(join(WORKTREES, r.key)) ? resumedStage(r) : null;
   return !round ? 'fresh' : SUITE_STAGES.includes(round) ? 'suite' : null;
 };
