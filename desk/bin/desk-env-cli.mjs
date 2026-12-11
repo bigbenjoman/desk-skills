@@ -237,7 +237,7 @@
 //                                             take the preview-build slot for §4 Vercel's team before a push
 //                                             that starts a preview build, waiting up to <s> (default 600)
 //                                             for the one in flight; nothing to take with no team (exit 0)
-//   node desk-env.mjs promises [--json] [--findings] | promises --watch
+//   node desk-env.mjs promises [--json] [--findings] | promises --watch [--as-of <ISO time>]
 //                                             each flow desk promises happens on its own (promises.mjs FLOWS),
 //                                             its last evidence and whether it is inside its window;
 //                                             --findings logs a finding for each broken flow no open
@@ -1451,8 +1451,10 @@ try {
       // and whether that is inside its window (promises.mjs). --findings adds a finding to this repo's
       // findings log for each broken flow no open ticket covers. --watch is the supervisor's hourly
       // check (promises.mjs watchTick): it prints what it raised and cleared, nothing when not yet due.
-      if (args.some((a) => !['--json', '--findings', '--watch'].includes(a)) || (args.includes('--watch') && args.length > 1)) {
-        console.error('usage: desk-env promises [--json] [--findings] | promises --watch'); process.exit(2);
+      // Its --as-of is the time its round of passes started, at which each flow's age is taken.
+      const asOf = args[0] === '--watch' && args.length === 3 && args[1] === '--as-of' ? Date.parse(args[2]) : undefined;
+      if (Number.isNaN(asOf) || (asOf == null && (args.some((a) => !['--json', '--findings', '--watch'].includes(a)) || (args.includes('--watch') && args.length > 1)))) {
+        console.error('usage: desk-env promises [--json] [--findings] | promises --watch [--as-of <ISO time>]'); process.exit(2);
       }
       if ((args.includes('--findings') || args.includes('--watch')) && process.env.DESK_AUTOPILOT_WORKER === '1') {
         console.error(`desk-env promises ${args[0]}: refused in an autopilot worker; print a DESK_FINDING line for each instead.`);
@@ -1461,7 +1463,7 @@ try {
       const P = await import('./promises.mjs');
       if (args.includes('--watch')) {
         const E = await import('./desk-env.mjs');
-        const w = await P.watchTick(stateDir(), await P.liveWatchDeps(E, stateDir()));
+        const w = await P.watchTick(stateDir(), await P.liveWatchDeps(E, stateDir()), { asOf });
         if (w.lines.length) console.log(w.lines.join('\n'));
         break;
       }
