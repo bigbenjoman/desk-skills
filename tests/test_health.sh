@@ -159,6 +159,8 @@ signin "$(( $(date +%s) + 31536000 ))"
 export PATH="$T/stub:$PATH" DESK_CONFIG="$T/config.md" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" \
   DESK_QUEUE="$T/queue.json" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_ORCHESTRATOR=test \
   DESK_BROWSER_PROFILE="$T/profile" DESK_FREE_DISK_GB=100 DESK_HEALTH_RETRY_MS=0
+# A display for the sign-in window, whatever machine this runs on.
+export DESK_WSL=0 DISPLAY=:0
 # As tests/run.sh does, so this suite run on its own reads no real test lock queue; DS-994's check
 # turns it on against its own listing.
 export AUTOPILOT_LOCK_QUEUE=off
@@ -327,6 +329,10 @@ check "DS-675 AC1 told at once as one machine item, naming the sign-in command" 
 json=$(DESK_AUTOPILOT_STATE="$T/state2" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json")
 check "DS-675 AC1 a second slot raises no second item"        '[ -z "$(pushes)" ] && ! grep -q "browser profile failed" <<< "$out" && grep -q "told once for the machine by" <<< "$out"'
 rm -rf "$T/state2"
+# A WSL with no WSLg: the sign-in could open no window, so its display comes first.
+printf '[automount]\nroot = %s/win\n' "$T" > "$T/nox.conf"
+DESK_PLATFORM=linux DESK_WSL=1 DESK_WSL_CONF="$T/nox.conf" DESK_PROC_MOUNTS=/dev/null DESK_X11_DIR="$T/nox" pj
+check "DS-1541 AC3 with no X display the item names the display fix, not the sign-in" 'grep -qF "fix: the sign-in window has no X display (WSLg is not running (no X0 socket in $T/win/wslg/.X11-unix)), so first run wsl --shutdown" <<< "$out" && grep -q "so first run wsl --shutdown" <<< "$json" && ! grep -q github-signin <<< "$json"'
 mode codex out
 pj
 check "a local check is told on its first failing run"     '[[ "$(pushes)" =~ ^health:browser-signin:[0-9a-f]{12}$ ]] && grep -q "rechecking before telling you: codex" <<< "$out"'
