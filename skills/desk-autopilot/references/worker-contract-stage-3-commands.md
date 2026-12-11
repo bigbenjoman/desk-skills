@@ -110,7 +110,9 @@ Your settings are an **allow-list**: anything not named here is refused.
   a measurement with no item parks naming the command it needs.
 - **psql**, only where you have a per-ticket database, only as
   `docker exec [-i] <container> psql [-U postgres] -d <your database>`.
-- No `$( )` substitution, no output redirection (`> file`), no loops in a command that must succeed
+- No `$( )` substitution, no output redirection (`> file`), no loops in a command that must succeed.
+  To refresh your PR's body, where §3 grants `pr-edit`, run `node ~/.claude/desk/bin/pr-body.mjs swap`
+  then `write` (`desk-pr` opening.md, "Editing the body later"), never `gh pr view … > file`
 - `rm` is denied: `git clean -f <paths>` (or `-fdx` for directories) removes scratch files and proves the tree is clean
 - `curl` is denied: drive a page with Playwright rather than probing it over HTTP
 - Scratch scripts go at the worktree root and get `git clean`ed; `/tmp` is readable, not writable
