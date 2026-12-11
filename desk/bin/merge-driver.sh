@@ -1028,7 +1028,28 @@ update_capped(){
 # the ticket's `base_sync`). A PR no ticket owns (ticketless, Dependabot, an epic or promotion PR, as
 # try_pr set them) has no worker and no ticket to record the ask on, and AC2 is about a ticket's branch:
 # its branch is still updated with gh pr update-branch, as it was before DS-1503.
-format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY" ]; }
+format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
+# stale_update <n> <sha> <key> <what>: drops #n's `updated-` marker at <sha> when no update will follow it
+# (DS-1593), so the PR is updated again rather than holding the turn for good. An ask of the format route
+# (`format-sync-`) is dropped, with it, once §4 Format is none or no sync try at that head is queued or
+# running: none on the ticket (`fix`), and the ask is gone or older than UPDATE_STALE minutes. Its update
+# then goes through gh (NO_SYNC), since no sync try is coming. A gh update's is dropped at that age.
+UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
+stale_update(){
+  local f="$SD/updated-$1-$2" old="" why
+  [ -f "$f" ] || return 0
+  [ -n "$(find "$f" -mmin "+$UPDATE_STALE" 2>/dev/null)" ] && old=1
+  if [ -f "$SD/format-sync-$1-$2" ]; then
+    if [ -z "$FORMAT_SET" ]; then why="§4 Format is now none"
+    elif [ -n "$3" ] && [ -f "$DESK_QUEUE" ] && jq -e --arg k "$3" --arg h "$2" --arg old "$old" '.tickets[$k] | (.fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and (.state == "triaged" or .state == "running")) or ($old == "" and .base_sync.head == $h)' "$DESK_QUEUE" >/dev/null 2>&1; then return 0
+    elif [ -n "$old" ]; then why="no sync try at its head is queued or running, ${UPDATE_STALE} minutes after the ask"
+    else why="no sync try at its head is queued or running (its ticket's ask is gone)"; fi
+    rm -f "$SD/format-sync-$1-$2"; NO_SYNC=1
+  elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"
+  else return 0; fi
+  rm -f "$f"
+  log "#$1 $4; the update requested at ${2:0:9} is stale ($why) — dropped, and updating again"
+}
 #   update_branch <n> <why> [<sha> <key>] -> 4 on the format route (format_route): no update here; with
 # <sha> and <key> the ticket's `base_sync` ({ head, at, why }) asks the pass for a sync try at that head
 # (fix-tries.mjs fixCall), once per head; sync_turns adds its `next` as the loop ends. Each ask counts
@@ -1156,12 +1177,14 @@ EOF_TURNS
 behind(){
   local rc=0 why="${4:-BEHIND}" what="${5:-BEHIND}" note="${6:-behind $BASE_BRANCH; §3 pr-update-branch is $UPDATE_PERM}"
   if [ "$UPDATE_PERM" = yes ]; then
+    stale_update "$1" "$2" "$3" "$what"
     if [ -f "$SD/updated-$1-$2" ]; then log "#$1 $what; update already requested at ${2:0:9} — waiting for it"; return 1; fi
     # 4: on the format route the pass's sync try merges it, and update_branch has logged the ask or
     # the wait for it; 2 and 3 (the preview build, the day's cap) are logged there too. An ask made at
     # this head is an update in flight, as gh's is: it keeps its next-in-order turn (try_pr reads
     # `updated-`), so one PR at a time is synced and each merge does not make every other one stale.
     update_branch "$1" "$why" "$2" "$3" || rc=$?
+    NO_SYNC=""
     if [ "$rc" = 0 ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"; log "#$1 $what -> gh pr update-branch (new head and fresh checks follow)"; return 0
     elif [ "$rc" = 4 ] && [ -f "$SD/format-sync-$1-$2" ]; then touch "$SD/updated-$1-$2"; recheck_mark "$3" "$2"
     elif [ "$rc" = 1 ]; then log "#$1 $what and update-branch refused: $(printf '%s' "$UPDATE_OUT" | tail -1)"; back_off "$1"; fi
