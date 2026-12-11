@@ -96,11 +96,13 @@ repo('screens', {
     'stuck-intervals.jsonl': jsonl([...range(37, (i) => stuck(`X-${i}`, 'suite starts this pass', 3)), ...range(9, (i) => stuck(`Y-${i}`, 'collision', 2)), ...range(4, (i) => stuck(`Z-${i}`, 'park: question', 5))]),
   },
 });
-// held: the last pass held every spawn on a memory harm signal, so its cap is the one worker running.
+// held: the last pass held every spawn on a memory harm signal, so its cap is the one worker running,
+// and recorded M-2 held on memory (DS-1533: the ready row names the hold its held_by gives).
 repo('held', {
   conc: '2 / 7',
   pass: { hold: { cause: 'harm', scope: 'machine', numbers: null, holders: [], tickets: [], action: null, detail: 'memory harm: VMMEM-HIGH within the last 10m (VMMEM-HIGH: vmmem 17.0G over 15.0G)' } },
   tickets: { 'M-1': { state: 'running', stage: '5/9' }, 'M-2': { state: 'triaged' } },
+  files: { 'passes.jsonl': jsonl([{ at: iso(NOW - 2 * MIN), held_by: { 'M-2': 'memory' } }]) },
 });
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
