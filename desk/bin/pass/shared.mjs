@@ -530,6 +530,20 @@ export const runningHere = (t) => t?.state === 'running' && !runsInCloud(t);
 // dead one: the pass leaves it running (advance.mjs), and desk-q counts it running too (desk-q-audit.mjs
 // workerLive), so neither drops a live worker the registry does not list yet.
 export const FRESH_LOG_MS = 120_000;
+// Whether running ticket `t` is a local start that never came up (DS-1553): the pass writes state=running
+// (recordRunning) before spawn-worker.sh starts the worker, and a spawn that failed between the two left
+// a record no exit ever reconciles, holding a worker slot. It is one only where every sign of a worker is
+// missing: no recorded pid, no worker output in its log (`wrote`, worker-cost.mjs workerWrote: false with
+// no log), the registry read and not listing its session (`live` false), no process running its session
+// (`procs` 0; null unread), the caller holding the pass lock (`locked`), so no pass is mid-spawn on it,
+// and its running write (`running_at`) at least FRESH_LOG_MS old. A record from before running_at was
+// written has none and counts as old: under the pass lock, no spawn of it is under way.
+export function neverStarted(t, { wrote, live, procs, locked, now }) {
+  if (!runningHere(t) || !t.session_id || t.pid != null || !locked) return false;
+  if (wrote !== false || live !== false || procs !== 0) return false;
+  const at = Date.parse(t.running_at ?? '');
+  return Number.isNaN(at) || now - at >= FRESH_LOG_MS;
+}
 // A killed worker waiting to resume, and a session handed off to its next stage (both run here).
 export const toResume = (r) => ['pending', 'usage', 'maintenance', 'reboot', 'budget'].includes(r.resume);
 export const toHandoff = (r) => r.handoff === 'pending';

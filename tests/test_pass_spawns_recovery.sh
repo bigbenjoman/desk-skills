@@ -1493,7 +1493,7 @@ printf '{"files_in_scope":["src/a.ts"]}\n' > "$T/state-sw/triage/SA-2.json"
 printf '{"files_in_scope":["src/c.ts","src/d.ts"],"labels":["sweep"]}\n' > "$T/state-sw/triage/SW-3.json"
 q init sw; q set-batch concurrency=5 concurrency_by=user
 q add SW-1; q set SW-1 state=running branch=fix/SW-1 session_id=live-1
-q add SR-1; q set SR-1 state=running branch=fix/SR-1 session_id=live-2
+q add SR-1; q set SR-1 state=running branch=fix/SR-1 session_id=live-2 "running_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 q add SA-2; q set SA-2 state=triaged branch=fix/SA-2
 q add SW-3; q set SW-3 state=triaged branch=fix/SW-3
 # SW-4, a sweep requeued after a start, keeps its first spawned_at and waits as a new one does. SH-5, a
