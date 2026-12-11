@@ -7,6 +7,7 @@
 // ask naming the session, the ticket and each key's prefix only. Scratch state directory only.
 import { writeFileSync, appendFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, committedFile, fileRead } from '../desk/bin/pass/key-scan.mjs';
@@ -379,19 +380,44 @@ t('DS-1431 AC3 that read is asked as a leak, holding none of either token',
   [asks.at(-1)?.includes('Rotate it, then find how it reached the worker'), asks.at(-1)?.includes('committed in the repo at this content'),
     [leakedTok, fixtureTok, 'Zy8xWv6uTs'].some((x) => asks.at(-1)?.includes(x))], [true, false, false]);
 
-// DS-1589: a placeholder is no key: too short, a run of one character or of ones in order, or a service account with no key in it.
+// DS-1589: a placeholder is no key: too short, one unit over and over, characters in order, few different
+// ones, plain words, or a service account with no key in it.
 const abc = 'abcdefghijklmnopqrstuvwxyz';
 const placeholders = [
   ['a short body', `sk-abc xoxb-1 sk_live_1`],
   ['letters in order', `sk-${abc}`], ['letters in order after a label', `sk-proj-${abc.slice(0, 16)}1`],
   ['digits in order', `xoxb-${'1234567890'.repeat(2)}`], ['one character repeated', `sk-${'x'.repeat(40)}`],
   ['one character repeated, a GitHub token', `ghp_${'X'.repeat(36)}`],
-  ['a short body before a written newline', 'sk-1\\nLOG_LEVEL=debug\\nPORT=3000'],
+  ['two characters in turn, a GitHub token', `ghp_${'ab'.repeat(18)}`], ['a word over and over', `glpat-${'changeme'.repeat(4)}`],
+  ['letters in reverse order', `sk-${[...abc].reverse().join('')}`], ['digits counting down', `xoxb-${'9876543210'.repeat(3)}`],
+  ['groups of one digit, then one letter', `xoxb-${'0'.repeat(12)}-${'0'.repeat(12)}-${'x'.repeat(24)}`],
+  ['groups of digits in order, then letters in order', `xoxb-123456789012-1234567890123-${abc.slice(0, 24)}`],
+  ['groups of 12 of five characters', `xoxb-${['1', '2', '3', 'a', 'b'].map((c) => c.repeat(12)).join('-')}`],
+  ['plain words', 'xoxb-your-slack-bot-token-goes-here GROQ=gsk_YOUR_GROQ_API_KEY_GOES_HERE'],
+  ['a Slack webhook with one letter for its secret', `https://hooks.slack.com/services/T00000000/B00000000/${'X'.repeat(24)}`],
+  ['a Slack workflow webhook with one letter for its secret', `https://hooks.slack.com/workflows/T0123ABCD/A0123ABCD/123456789012345678/${'x'.repeat(24)}`],
+  ['a Discord webhook with one letter for its token', `https://discord.com/api/webhooks/123456789012345678/${'x'.repeat(68)}`],
+  ['a Doppler token of one letter', `dp.st.prd.${'x'.repeat(20)}`], ['an Airtable token of one digit', `pat${'X'.repeat(14)}.${'0'.repeat(64)}`],
+  ['a PEM body of one letter', pem('A'.repeat(64))], ['a PEM body of one letter, over lines', pem(Array(4).fill('A'.repeat(64)).join('\n'))],
+  ['a PEM body of five letters', pem(['a', 'b', 'c', 'd', 'e'].map((c) => c.repeat(14)).join(''))],
+  ['a short body before a written newline','sk-1\\nLOG_LEVEL=debug\\nPORT=3000'],
   ['a service account with no private_key', '{"type": "service_account", "project_id": "p"}'],
   ['a service account with a stub private_key', '{"type": "service_account", "private_key": "abc"}'],
 ];
 for (const [name, text] of placeholders) t(`DS-1589 AC1 ${name} gives nothing`, keyPrefixesIn(text), []);
 t('DS-1589 AC1 a key joined to letters in order is still a key', keyPrefixesIn(`sk-${abc}${body}`), ['sk-']);
+t('DS-1589 AC1 a real secret beside placeholder ids or labels is still a key',
+  [`xoxb-${'0'.repeat(12)}-${'0'.repeat(12)}-${body}`, `dp.st.xxxx.${body}`, `https://hooks.slack.com/services/T00000000/B00000000/${body}`].map(keyPrefixesIn),
+  [['xoxb-'], ['dp.'], ['https://hooks.slack.com/']]);
+// Generated bodies, in the alphabets and lengths providers use, are never taken for placeholders.
+const missed = [];
+for (const [alphabet, n] of [['0123456789abcdef', 32], ['0123456789abcdef', 64], [`${abc}0123456789`, 24], [`${abc}${abc.toUpperCase()}0123456789`, 24]]) {
+  for (let k = 0; k < 2000; k++) {
+    const key = `glpat-${Array.from({ length: n }, () => alphabet[randomInt(alphabet.length)]).join('')}`;
+    if (keyPrefixesIn(key)[0] !== 'glpat-') missed.push(n);
+  }
+}
+t('DS-1589 AC1 8000 generated bodies are all still keys', missed, []);
 const account = JSON.stringify({ type: 'service_account', private_key_id: 'x', private_key: `${pem(bigBody)}\n` }, null, 2);
 t('DS-1589 AC1 a key before a written newline is still a key', keyPrefixesIn(`sk-${body}\\nLOG_LEVEL=debug`), ['sk-']);
 t('DS-1589 a service account holding its private key is still one, as a file, inside a JSON string and with its fields in the other order',

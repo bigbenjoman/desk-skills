@@ -122,43 +122,61 @@ function keyShaped(w, skip = 4) { return w.length >= 24 || (w.length >= 16 && /[
 // a part longer than 12, or a UUID (`sk-lf-<uuid>`), which stays a key.
 const SK_FIXTURE = /^[a-z0-9]{1,12}(-[a-z0-9]{1,12})*[?!]*$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
-const skFixture = (b) => SK_FIXTURE.test(b) && !UUID.test(b);
-// A run of 16 or more of one character, or of letters or digits in order (a 9 then a 0 counts), cut to
-// its first: a typed placeholder (`abcdefghijklmnop`, `123456789012345678`, `xxxxxxxxxxxxxxxx`), never
-// part of a generated key.
-const RUN_MIN = 16;
-function cutRuns(s) {
+// `whole` is the body before its filler was cut (cutFiller), which could cut a UUID's digits.
+const skFixture = (b, whole) => SK_FIXTURE.test(b) && !UUID.test(whole);
+// A typed placeholder's filler, cut to its first part: a unit of 1 to 12 characters 3 times or more over
+// 16 characters or more (`xxxxxxxxxxxxxxxx`, `abababab…`), then 8 or more letters or digits in order, up
+// or down, a 9 and a 0 being neighbours (`abcdefgh`, `9876543210`). A generated key holds neither.
+const REPEAT = /(.{1,12}?)\1{2,}/g;
+const REPEAT_MIN = 16;
+const ORDER_MIN = 8;
+const follows = (a, b) => (a === '9' && b === '0') || (/^[A-Za-z0-9]{2}$/.test(a + b) && b.charCodeAt(0) - a.charCodeAt(0) === 1);
+function cutFiller(text) {
+  const s = text.replace(REPEAT, (run, unit) => (run.length >= REPEAT_MIN ? unit : run));
   let out = '';
   for (let i = 0; i < s.length;) {
-    const step = s[i + 1] === s[i] ? 0 : 1;
+    const down = i + 1 < s.length && follows(s[i + 1], s[i]);
     let j = i + 1;
-    while (j < s.length && (s.charCodeAt(j) - s.charCodeAt(j - 1) === step || (step && s[j - 1] === '9' && s[j] === '0'))) j++;
-    out += j - i >= RUN_MIN ? s[i] : s.slice(i, j);
+    while (j < s.length && (down ? follows(s[j], s[j - 1]) : follows(s[j - 1], s[j]))) j++;
+    out += j - i >= ORDER_MIN ? s[i] : s.slice(i, j);
     i = j;
   }
   return out;
 }
+// Whether a key's body is a typed placeholder: fewer than 6 different letters and digits once its filler
+// is cut (`000000000000-xxxx…`), or 3 or more words of letters in one case joined by `-` or `_`
+// (`your-bot-token-here`). A body a provider generates is neither.
+const VARIETY_MIN = 6;
+const WORDS = /^(?:[a-z]{1,12}(?:[-_][a-z]{1,12}){2,}|[A-Z]{1,12}(?:[-_][A-Z]{1,12}){2,})$/;
+const placeholder = (b) => WORDS.test(b) || new Set(cutFiller(b).match(/[A-Za-z0-9]/g)).size < VARIETY_MIN;
+// The longest part of a body between dots or slashes: the secret, past a webhook's ids or a Doppler
+// token's config.
+const secretPart = (b) => b.split(/[./]/).reduce((a, p) => (p.length > a.length ? p : a), '');
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
 function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
 // Strict (free text) measures only what follows the prefix: a provider's own body (KEY_BODY), else a
-// key's shape, never an `sk-` fixture (skFixture), and never a placeholder's run (cutRuns; not in a
-// webhook URL, whose ids are plain digits). -> the key's prefix, or null.
+// key's shape, never an `sk-` fixture (skFixture), and never a placeholder: its filler is cut first
+// (cutFiller; not in a webhook URL, whose ids are plain digits) and what is left judged (placeholder).
+// -> the key's prefix, or null.
 function keyWord(w, strict = false) {
   const whole = WHOLE_VALUE.find(([r]) => r.test(w));
-  if (whole) return whole[1];
+  if (whole) return strict && placeholder(secretPart(whole[0].exec(w)[0])) ? null : whole[1];
   const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
   if (!p) return null;
   const tail = w.slice(p[0].length);
-  const rest = strict && !WEBHOOK.test(w) ? cutRuns(tail) : tail;
-  if (strict && KEY_BODY.has(p[0])) return KEY_BODY.get(p[0]).test(rest) ? p[0] : null;
+  const rest = strict && !WEBHOOK.test(w) ? cutFiller(tail) : tail;
+  if (strict && KEY_BODY.has(p[0])) {
+    const own = KEY_BODY.get(p[0]).exec(rest);
+    return own && !placeholder(secretPart(own[0])) ? p[0] : null;
+  }
   // In free text a written escape (`sk-1\nLOG_LEVEL=debug` in a source file) ends a key's body too.
   const cut = rest.search(strict ? /[.:/@\\]/ : /[.:/@]/);
   if (strict) {
     const b = cut < 0 ? rest : rest.slice(0, cut);
-    return keyShaped(b, 0) && !(p[0] === 'sk-' && skFixture(b)) ? p[0] : null;
+    return keyShaped(b, 0) && !placeholder(b) && !(p[0] === 'sk-' && skFixture(b, tail)) ? p[0] : null;
   }
   return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null;
 }
@@ -182,8 +200,9 @@ function pemKeyBody(text) {
     const end = after.search(/-----(BEGIN|END) /);
     const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]/);
     const material = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1));
-    const n = material.flatMap((l) => l.match(BASE64_RUN) ?? []).reduce((sum, r) => sum + r.length, 0);
-    if (n >= PEM_BODY_MIN) return true;
+    // A placeholder's filler counts for nothing (`AAAA…`), as in a key's body (keyWord).
+    const b = cutFiller(material.flatMap((l) => l.match(BASE64_RUN) ?? []).join(''));
+    if (b.length >= PEM_BODY_MIN && !placeholder(b)) return true;
   }
   return false;
 }
