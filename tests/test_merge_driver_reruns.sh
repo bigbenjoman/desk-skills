@@ -606,8 +606,8 @@ marks944 old; q set T-944 "base_sync={\"head\":\"$SHA944\",\"why\":\"BEHIND\"}";
 check "DS-1593 AC2: an ask older than the bound with no sync try queued or running is dropped and the branch updated" \
   '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "is stale (no sync try at its head is queued or running, 45 minutes after the ask)"'
 marks944 old; q set T-944 state=running "fix={\"kind\":\"sync\",\"format\":true,\"pr\":1944,\"head\":\"$SHA944\"}"; stloop config-format.md
-check "DS-1593: an old ask whose sync try is running is still waited for" \
-  '[ "$(ups 1944)" = 0 ] && [ -f "$SD/format-sync-1944-$SHA944" ] && echo "$out" | grep -qF "#1944 BEHIND; update already requested at f94400000 — waiting for it"'
+check "DS-1593 AC2: an old ask whose sync try is running is logged stale and asked again, its ask kept and no gh update" \
+  '[ "$(ups 1944)" = 0 ] && [ -f "$SD/format-sync-1944-$SHA944" ] && [ -f "$SD/updated-1944-$SHA944" ] && [ -z "$(find "$SD/updated-1944-$SHA944" -mmin +45)" ] && echo "$out" | grep -qF "is stale (its sync try has not moved the head 45 minutes after the ask)" && echo "$out" | grep -qF "#1944 BEHIND; its sync try was already asked of the pass at f94400000 — waiting for it"'
 q set T-944 state=done fix=null base_sync=null; rm -f "$SD"/format-sync-1944-* "$SD/update-count-1944"; touch -t 202001010000 "$SD/updated-1944-$SHA944"; : > "$T/gh.log"; stloop config-up.md
 check "DS-1593 AC2: a gh update older than the bound whose head has not moved is logged stale, dropped and asked again" \
   '[ "$(ups 1944)" = 1 ] && echo "$out" | grep -qF "#1944 BEHIND; the update requested at f94400000 is stale (no new head 45 minutes after it) — dropped, and updating again"'

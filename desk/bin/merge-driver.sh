@@ -1029,22 +1029,24 @@ update_capped(){
 # try_pr set them) has no worker and no ticket to record the ask on, and AC2 is about a ticket's branch:
 # its branch is still updated with gh pr update-branch, as it was before DS-1503.
 format_route(){ [ -n "$FORMAT_SET" ] && [ -z "$TICKETLESS$EPIC_KEY$NO_SYNC" ]; }
-# stale_update <n> <sha> <key> <what>: drops #n's `updated-` marker at <sha> when no update will follow it
-# (DS-1593), so the PR is updated again rather than holding the turn for good. An ask of the format route
-# (`format-sync-`) is dropped, with it, once §4 Format is none or no sync try at that head is queued or
-# running: none on the ticket (`fix`), and the ask is gone or older than UPDATE_STALE minutes. Its update
-# then goes through gh (NO_SYNC), since no sync try is coming. A gh update's is dropped at that age.
+# stale_update <n> <sha> <key> <what>: drops #n's `updated-` marker at <sha> when no update will follow it,
+# or once it is UPDATE_STALE minutes old, so the PR is updated again rather than holding the turn for good.
+# An ask of the format route (`format-sync-`) is dropped with it, and the update goes through gh
+# (NO_SYNC), once §4 Format is none or no sync try at that head is queued or running: none on the ticket
+# (`fix`), and its `base_sync` ask is gone or that old. A sync try still running keeps its ask.
 UPDATE_STALE="${MERGE_DRIVER_UPDATE_STALE_MIN:-45}"; NO_SYNC=""
 stale_update(){
-  local f="$SD/updated-$1-$2" old="" why
+  local f="$SD/updated-$1-$2" old="" why held=none
   [ -f "$f" ] || return 0
   [ -n "$(find "$f" -mmin "+$UPDATE_STALE" 2>/dev/null)" ] && old=1
   if [ -f "$SD/format-sync-$1-$2" ]; then
+    [ -n "$3" ] && [ -f "$DESK_QUEUE" ] && held=$(jq -r --arg k "$3" --arg h "$2" '.tickets[$k] | if .fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and (.state == "triaged" or .state == "running") then "try" elif .base_sync.head == $h then "ask" else "none" end' "$DESK_QUEUE" 2>/dev/null || echo none)
     if [ -z "$FORMAT_SET" ]; then why="§4 Format is now none"
-    elif [ -n "$3" ] && [ -f "$DESK_QUEUE" ] && jq -e --arg k "$3" --arg h "$2" --arg old "$old" '.tickets[$k] | (.fix.kind == "sync" and .fix.head == $h and (.fix.finished | not) and (.state == "triaged" or .state == "running")) or ($old == "" and .base_sync.head == $h)' "$DESK_QUEUE" >/dev/null 2>&1; then return 0
+    elif [ -z "$old" ] && [ "$held" != none ]; then return 0
+    elif [ "$held" = try ]; then why="its sync try has not moved the head ${UPDATE_STALE} minutes after the ask"
     elif [ -n "$old" ]; then why="no sync try at its head is queued or running, ${UPDATE_STALE} minutes after the ask"
     else why="no sync try at its head is queued or running (its ticket's ask is gone)"; fi
-    rm -f "$SD/format-sync-$1-$2"; NO_SYNC=1
+    [ -n "$FORMAT_SET" ] && [ "$held" = try ] || { rm -f "$SD/format-sync-$1-$2"; NO_SYNC=1; }
   elif [ -n "$old" ]; then why="no new head ${UPDATE_STALE} minutes after it"
   else return 0; fi
   rm -f "$f"
