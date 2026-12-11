@@ -296,10 +296,10 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const flog = join(F, 'claude.jsonl'), clog = join(F, 'codex.jsonl');
   const read = (f) => (existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)));
-  const finders = (args, script = SCRIPT) => {
+  const finders = (args, script = SCRIPT, more = {}) => {
     rmSync(flog, { force: true }); rmSync(clog, { force: true });
     return spawnSync(process.execPath, [script, '--finders', '--repo', repo, '--max-budget-usd', '0.5', '--total-budget-usd', '50', '--providers', providersFile, ...args], { cwd: F, encoding: 'utf8', env: {
-      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md') } });
+      ...env, HOME: home, CODEX_HOME: join(home, '.codex'), PATH: `${fbin}:${process.env.PATH}`, STUB_LOG: flog, CODEX_LOG: clog, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(F, 'state'), DESK_SUBSCRIPTIONS: join(F, 'no-subscriptions.md'), ...more } });
   };
   const SEATS = ['--seat', 'lena-code-reviewer=opus', '--seat', 'nadia-security-auditor=sonnet', '--seat', 'lena-code-reviewer=opencode-go/kimi-k3.1-pro', '--seat', 'codex'];
 
@@ -331,7 +331,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 AC1 the intent carries the PR description, and the house asks follow the bar', [seatCalls.filter((c) => titleOf(c) === 'flag one').every((c) => c.args[c.args.indexOf('-p') + 1].includes('DESC-F1 the author wrote this')), p1.includes('## What review here consistently asks for\n\nASK-1 check the money')].join(), 'true,true');
   t('DS-1455 AC1 the repo\'s instructions files at head are named, paths only', p1.includes('## Repo instructions\n\nAGENTS.md\n\n'), true);
   t('DS-1559 AC6 a Claude seat is not given the codex finder\'s task', p1.includes('Argue that this change should not ship'), false);
-  // DS-1559 AC4: every claude session, the refuter's included, is denied the credentials.
+  // Every claude session, the refuter's included, is denied the credentials.
   const denies = calls1.map((c) => (c.args.includes('--settings') ? JSON.parse(readFileSync(c.args[c.args.indexOf('--settings') + 1], 'utf8')).permissions.deny : []));
   tj('DS-1559 AC4 every claude run denies the provider key file, its folder and the Claude and Codex credentials', [denies.length,
     denies.every((d) => [`Read(/${keyFile})`, `Read(/${dirname(keyFile)}/**)`, `Bash(*${keyFile}*)`, `Read(/${join(home, '.claude', '.credentials.json')})`, `Read(/${join(home, '.codex', 'auth.json')})`].every((r) => d.includes(r)))], [17, true]);
@@ -382,7 +382,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   t('DS-1455 and its seat gets no result, not a fail', dl.some((l) => l.startsWith('| lena-code-reviewer@opus:high | ') && l.endsWith('| **no result**: 1 of 2 runs did not finish |')), true);
   const dref = read(flog).find((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
   t('DS-1455 a decorated FINDING header is read, with its multi-line mechanism', /mechanism: first line\nsecond line\n/.test(dref?.args[dref.args.indexOf('-p') + 1] ?? ''), true);
-  // DS-1559 AC5: a decorated verdict counts, and a refuter that gives none is asked again, then not scored.
+  // A decorated verdict counts, and a refuter that gives none is asked again, then not scored.
   tj('DS-1559 AC5 a decorated verdict is read', parseVerdicts('**VERDICT 1: REJECTED**\n- VERDICT 2: CONFIRMED\n`VERDICT 3: REJECTED`\n4. **VERDICT 4:** **REJECTED**\n### Verdict 5: confirmed\nthe VERDICT 6: REJECTED', 6), ['REJECTED', 'CONFIRMED', 'REJECTED', 'REJECTED', 'CONFIRMED', null]);
   const mute = (title) => {
     const out = join(F, `out-${title.replace(/ /g, '-')}`);
@@ -391,10 +391,16 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   };
   tj('DS-1559 AC5 a refuter with no verdict is asked again', mute('refuter mute once'), [0, 2, ['**pass**: recall ≥ 50% and PRs with a false positive ≤ 20% |']]);
   tj('DS-1559 AC5 one with none twice leaves the run not finished, never a false positive', mute('refuter mute always'), [0, 2, ['**no result**: 1 of 2 runs did not finish |', '- lena-code-reviewer@opus:high on c1: failed: its refutation: it gave 1 finding(s) no verdict, asked twice']]);
-  // DS-1559 AC3: the report names the PRs a run left out.
-  const cut = finders(['--eval', evalFile('cut', { pass_rule: RULE, prs: [...prs.slice(0, 3), { id: 'f3', title: 'flag three', base, head: prs[0].head, known: prs[0].known }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--sample', '2', '--out', join(F, 'out-cut')]);
+  // The report names the PRs a run left out. This run's subscriptions.md names logins kept anywhere.
+  const subsFile = join(F, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| claude | away | ${join(F, 'away-claude')} | unused |`, `| codex | away | ${join(F, 'away-codex')} | unused |`,
+    `| opencode-go | away | ${join(F, 'away', 'go.key')} | unused |`, '', '| Tool | Name | Folder |', '|---|---|---|', `| codex | gone | ${join(F, 'gone-codex')} |`, ''].join('\n'));
+  const cut = finders(['--eval', evalFile('cut', { pass_rule: RULE, prs: [...prs.slice(0, 3), { id: 'f3', title: 'flag three', base, head: prs[0].head, known: prs[0].known }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--sample', '2', '--out', join(F, 'out-cut')], SCRIPT, { DESK_SUBSCRIPTIONS: subsFile });
+  const cutDeny = JSON.parse(readFileSync(join(F, 'out-cut', 'settings.json'), 'utf8')).permissions.deny;
+  tj('DS-1559 AC4 the logins and keys subscriptions.md names, and each under the logins folder, are denied', [join(F, 'away-claude', '.credentials.json'), join(F, 'away-codex', 'auth.json'), join(F, 'gone-codex', 'auth.json'), join(F, 'away', 'go.key'),
+    join(home, '.claude-logins', '*', '.credentials.json'), join(home, '.codex-logins', '*', 'auth.json')].filter((f) => !cutDeny.includes(`Read(/${f})`)), []);
   t('DS-1559 AC3 the report counts each half and names the PRs left out', [cut.status, /\(2 with a known P0 or P1, 1 clean\)/.test(cut.stdout), /^Left out of the main set: with a known finding: f[123]\.$/m.test(cut.stdout)].join(), '0,true,true');
-  // DS-1559 AC1, AC2, AC6: an installed release holds bin with no skills beside it, so desk-review's files
+  // An installed release holds bin with no skills beside it, so desk-review's files
   // come from the installed skills; its FINDING format is the brief's, and §4 Review bar is the bar.
   const release = join(home, '.claude', 'desk', 'releases', 'r1', 'bin');
   for (const d of ['bin', 'templates']) cpSync(join(dirname(SCRIPT), '..', d), join(release, '..', d), { recursive: true });

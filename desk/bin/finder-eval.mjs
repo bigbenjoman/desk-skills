@@ -52,8 +52,8 @@ import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv, both, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
-import { EFFORTS, skillsDir } from './desk-env.mjs';
-import { loginsFolder } from './logins.mjs';
+import { EFFORTS, readSubs, skillsDir } from './desk-env.mjs';
+import * as logins from './logins.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -325,14 +325,20 @@ export function renderReport(run) {
 // ---- running -------------------------------------------------------------------------------------
 const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', env: armEnv(), maxBuffer: 64 * 1024 * 1024 });
 
-// The settings every claude session runs with: the Claude and Codex logins' credentials and each endpoint
-// seat's key file and its folder, denied by name to every tool.
+// The settings every claude session runs with, denied by name to every tool: the credentials file of every
+// Claude and Codex login (the default, each folder under the logins folder, each row of subscriptions.md,
+// removed ones too, and this session's own), every OpenCode Go key, and each endpoint seat's key file and
+// its folder. A login's other files stay readable: claude saves a seat's long outputs under its own.
+const CREDENTIALS = Object.freeze({ claude: ['.credentials.json', 'CLAUDE_CONFIG_DIR'], codex: ['auth.json', 'CODEX_HOME'] });
 function credentialSettings(seats) {
-  const home = process.env.HOME || homedir();
-  const files = [join(home, '.claude', '.credentials.json'), join(home, '.codex', 'auth.json'), loginsFolder('claude'), loginsFolder('codex'),
-    ...(process.env.CLAUDE_CONFIG_DIR ? [join(process.env.CLAUDE_CONFIG_DIR, '.credentials.json')] : []),
-    ...(process.env.CODEX_HOME ? [join(process.env.CODEX_HOME, 'auth.json')] : [])].map((f) => resolve(f));
-  const deny = [...secretDenies(files.flatMap((f) => (existsSync(f) ? both(f) : [f]))), ...seats.flatMap((s) => (s.endpoint ? keyDenies(s.endpoint.keyFile) : []))];
+  const subs = readSubs(logins);
+  const real = (p) => (existsSync(p) ? both(p) : [p]);
+  const listed = [...subs.logins, ...subs.go, ...subs.removed];
+  const files = Object.entries(CREDENTIALS).flatMap(([tool, [file, variable]]) => [
+    logins.defaultLogin(tool).dir, ...real(logins.loginsFolder(tool)).map((d) => join(d, '*')),
+    ...listed.filter((l) => l.tool === tool).map((l) => l.dir), ...(process.env[variable] ? [resolve(process.env[variable])] : [])].map((d) => join(d, file)));
+  const keys = [logins.goKeysFolder(), ...listed.filter((l) => l.tool === logins.GO).map((l) => l.dir)];
+  const deny = [...secretDenies([...files, ...keys].flatMap(real)), ...seats.flatMap((s) => (s.endpoint ? keyDenies(s.endpoint.keyFile) : []))];
   return { permissions: { deny: [...new Set(deny)] } };
 }
 
