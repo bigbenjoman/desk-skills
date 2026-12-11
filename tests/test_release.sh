@@ -14,7 +14,7 @@ mkdir -p "$T/home" "$T/desk" "$T/state"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
-  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD DESK_RELEASE_MACOS_CMD DESK_RELEASE_RERUN_CMD
+  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD DESK_RELEASE_MACOS_CMD DESK_RELEASE_RERUN_CMD DESK_RELEASE_MACOS_SHARD
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -92,6 +92,8 @@ if [ "\$1 \$2" = "run view" ]; then
   if [ -n "\${GH_DEBUG:-}" ]; then echo "\$3" >> "$T/ghdebug.calls"; printf '%s\n' '[git remote -v]' '[git config --get-regexp ^remote\..*\.gh-resolved\$]' >&2; fi
   jq -r "\$7" "$T/jobs.\$3"; [ -f "$T/stdout.noise" ] && cat "$T/stdout.noise"; exit 0
 fi
+# A dispatch of the lane records its arguments in dispatch.calls, and fails while $T/dispatch.down exists.
+if [ "\$1 \$2" = "workflow run" ]; then [ -f "$T/dispatch.down" ] && exit 1; echo "\$*" >> "$T/dispatch.calls"; exit 0; fi
 [ "\$1 \$2" = "pr view" ] || exit 1
 s=\$(cat "$T/pr.\$3" 2>/dev/null || echo OPEN)
 printf '{"state":"%s"}\n' "\$s"
@@ -509,15 +511,17 @@ check "DS-1494 AC1 the cancelled tests run of a commit the lane passed is re-run
   '[ "$(installed)" = "$was" ] && [ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: re-ran main.s tests run on ${d1:0:12}, which the macOS lane passed, and whose tests check has not passed (cancelled), once; it installs once that passes" <<< "$out"'
 step 2026-10-28T09:10:00Z
 check "DS-1494 AC1 it is re-run once" '[ "$(calls rerun)" = 1 ] && ! grep -q "re-ran" <<< "$out"'
-step 2026-10-29T08:49:00Z
+step 2026-10-28T20:49:00Z
 # fyi: the needs-you state folder the item and finding land in (release-watch.mjs fyiState: this repo's batch here).
 fyi(){ find "$HOME/.desk-autopilot" -name "$1" 2>/dev/null | head -1; }
-check "DS-1494 AC3 under 24 hours stalled: nothing is raised" '! grep -q "raised" <<< "$out" && [ -z "$(fyi findings.jsonl)" ]'
-step 2026-10-29T08:50:00Z
-check "DS-1494 AC3 24 hours with nothing installable raises a serious finding and a needs-you item naming what each candidate lacks" \
-  'grep -q "release: raised a serious desk finding and a needs-you item: desk-skills main ${hd2:0:12} has been ahead of the installed ${was:0:12} for 24h 0m with no commit that passed both .*: ${p1:0:12}, the newest commit whose tests check passed, lacks the macOS lane; ${d1:0:12}, passed by the macOS lane, lacks a passing tests check (cancelled, re-run once)" <<< "$out"'
+check "DS-1494 AC3 DS-1594 AC2 under 12 hours stalled: nothing is raised" '! grep -q "raised" <<< "$out" && [ -z "$(fyi findings.jsonl)" ]'
+step 2026-10-28T20:50:00Z
+check "DS-1494 AC3 DS-1594 AC2 12 hours with nothing installable raises a serious finding and a needs-you item naming what each candidate lacks" \
+  'grep -q "release: raised a serious desk finding and a needs-you item: desk-skills main ${hd2:0:12} has been ahead of the installed ${was:0:12} for 12h 0m with no commit that passed both .*: ${p1:0:12}, the newest commit whose tests check passed, lacks the macOS lane; ${d1:0:12}, passed by the macOS lane, lacks a passing tests check (cancelled, re-run once)" <<< "$out"'
+check "DS-1594 AC2 the stall names the cause release.json records: the wait on macOS" \
+  'grep -q "release.json records the wait on macOS since .*: the macOS lane has passed no commit since" <<< "$out"'
 check "DS-1494 AC3 the finding is serious and the item is on the needs-you list" \
-  'grep -q "serious: releases stopped" "$(fyi findings.jsonl)" && grep -q "lacks the macOS lane" "$(fyi asks.json)"'
+  'grep -q "serious: releases stopped" "$(fyi findings.jsonl)" && grep -q "lacks the macOS lane" "$(fyi asks.json)" && grep -q "release.json records the wait on macOS" "$(fyi asks.json)"'
 step 2026-10-29T09:10:00Z
 check "DS-1494 AC3 raised once" '! grep -q "raised" <<< "$out" && [ "$(wc -l < "$(fyi findings.jsonl)" | tr -d " ")" = 1 ]'
 pass "$d1"; step 2026-10-29T09:20:00Z
@@ -633,6 +637,37 @@ printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","co
 refetch; release 2026-10-29T10:51:00Z
 check "DS-1565 AC2 a picked shard that failed is named as the lane failing, on the pick" \
   '[ "$(mwait)" = "$h2 1103 macOS picked shard 1/1: failed" ] && grep -q "macOS picked shard 1/1 failed in run 1103 on ${h3:0:12}" <<< "$out"'
+
+# ---- DS-1594: an installed desk older than a job-name change dispatches the lane on main's head ------
+# DESK_RELEASE_MACOS_SHARD stands in for the shard names an older desk knows: one from before
+# `macOS picked shard` counts `macOS shard` only. Run 1201 on k1 tested the pick h3 and passed, which
+# that desk cannot count, so it waits on macOS with nothing to install.
+old_desk(){ out=$(DESK_RELEASE_MACOS_SHARD='^macOS shard' DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
+# since <time>: release.json's wait on macOS began then.
+since(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_wait = { ...s.macos_wait, since: process.argv[2] }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1"; }
+dispatched(){ node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).macos_dispatch; console.log(d ? d.sha : "")' "$T/maint/release.json"; }
+echo '[]' > "$T/macos-done.json"; inst=$(installed)
+upstream k1; k1=$(originhead); echo pending > "$T/check.$k1"
+printf '[{"databaseId":1201,"headSha":"%s","attempt":1,"updatedAt":"2026-12-11T18:50:00Z"}]\n' "$k1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"success"}]}\n' "$h3" > "$T/jobs.1201"
+refetch; old_desk 2026-10-29T10:52:00Z; since 2026-10-29T05:00:00Z
+old_desk 2026-10-29T10:59:00Z
+check "DS-1594 AC1 under 6 hours on macOS: no dispatch" '[ "$(calls dispatch)" = 0 ] && [ "$(installed)" = "$inst" ] && grep -q "waiting on macOS" <<< "$out"'
+old_desk 2026-10-29T11:01:00Z
+check "DS-1594 AC1 past 6 hours with main's head still waiting on its tests check: no dispatch, and it says it waits for that check" \
+  '[ "$(calls dispatch)" = 0 ] && grep -q "dispatches the macOS lane on main once main.s head ${k1:0:12} passes its tests check (pending)" <<< "$out"'
+pass "$k1"; old_desk 2026-10-29T11:02:00Z
+check "DS-1594 AC1 AC3 an older desk that cannot count a passed picked-shard run dispatches the lane on main's head, whose tests check passed, and logs it" \
+  '[ "$(cat "$T/dispatch.calls")" = "workflow run nightly-macos.yml --ref main" ] && [ "$(dispatched)" = "$k1" ] && [ "$(installed)" = "$inst" ] && mlog | grep -q "release: dispatched the macOS lane (nightly-macos.yml) on main.s head ${k1:0:12}, whose tests check passed"'
+old_desk 2026-10-29T11:12:00Z
+check "DS-1594 AC1 once per commit" '[ "$(calls dispatch)" = 1 ] && ! grep -q "dispatched" <<< "$out"'
+upstream k2; k2=$(originhead); pass "$k2"; touch "$T/dispatch.down"; refetch; old_desk 2026-10-29T11:20:00Z
+check "DS-1594 AC1 a dispatch that fails is said, and not recorded" '[ "$(calls dispatch)" = 1 ] && [ "$(dispatched)" = "$k1" ] && grep -q "could not dispatch the macOS lane" <<< "$out"'
+rm "$T/dispatch.down"; old_desk 2026-10-29T11:21:00Z
+check "DS-1594 AC1 a new head is dispatched once more" '[ "$(calls dispatch)" = 2 ] && [ "$(dispatched)" = "$k2" ]'
+# This desk counts the picked shard (its verdict kept as an older desk kept one, so read again) and installs the pick.
+remember 1201 true; release 2026-10-29T11:22:00Z
+check "DS-1594 this desk counts the picked shard and installs the pick, with no dispatch" '[ "$(installed)" = "$h3" ] && [ "$(calls dispatch)" = 2 ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
