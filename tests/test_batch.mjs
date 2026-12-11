@@ -13,6 +13,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE } from '../desk/bin/spawn-order.mjs';
+import { FLOWS, check as checkPromises } from '../desk/bin/promises.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -680,6 +681,61 @@ rmSync(driverLock, { recursive: true, force: true });
 a = res(archiveStop('X-4', { 9: 'MERGED' }));
 t('DS-525 AC1 the next tick archives it', a.archived === true && !existsSync(namedQ('X-4')), true);
 t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(' ').includes(`its merge driver (pid ${process.pid}) was stopped for it`), true);
+
+// DS-1529: a held batch that still waits on something logs no line the batch-archive promise reads as an
+// archive due; one with nothing left to wait for does, and the promise raises if none follows.
+{
+  const flow = FLOWS.find((f) => f.id === 'batch-archive');
+  const due = (lines) => (lines ?? []).some((l) => new RegExp(flow.trigger.pattern).test(l));
+  const lockDir = join(namedS('W-1'), 'merge-driver.lock.d');
+  const passLock = join(namedS('W-1'), 'orchestrator.lock');
+  const ask = (stop) => res(run(`const b = B.listBatches().find((x) => x.name === 'W-1'); const told = [];
+    const a = A.archiveCheck(b, { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}', stop: (p) => { told.push(p); ${stop} } });
+    console.log(JSON.stringify({ ...a, told }))`));
+  const steps = [{ step: 'check on staging', row: 'staging-write' }];
+  const merged = (key, pr, more = {}) => ({ [key]: { key, state: 'done', result: { pr }, merged_at: '2026-10-30T11:00:00Z', ...more } });
+  const parked = { 'W-5': { key: 'W-5', state: 'parked', park: { question: 'which copy?', since: MERGED_AT } } };
+  // What the promise check makes of the lines, logged by a tick two days before it runs.
+  const promise = (name, lines) => {
+    const state = join(T, 'promise', name);
+    mkdirSync(join(state, 'batches', 'W-1'), { recursive: true });
+    writeFileSync(join(state, 'batches', 'W-1', 'supervisor.log'), `== 2026-12-08T10:00:00Z ${lines.join('\n')}\n`);
+    return checkPromises([flow], { dirs: { state }, row: () => 'supervisor' }, Date.parse('2026-12-10T10:00:00Z'))[0].state;
+  };
+  for (const [name, tickets, waitsOn] of [
+    ['a parked ticket and two tickets\' follow-on steps', { ...merged('W-2', 12, { follow_on: steps }), ...merged('W-3', 13, { follow_on: steps }), ...parked }, 'waits on W-5, left in it and the follow-on steps of W-2, W-3'],
+    ['three tickets\' follow-on steps', { ...merged('W-2', 12, { follow_on: steps }), ...merged('W-3', 13, { follow_on: steps }), ...merged('W-4', 14, { follow_on: steps }) }, 'waits on the follow-on steps of W-2, W-3, W-4'],
+    ['a parked ticket alone', { ...merged('W-2', 12), ...parked }, 'waits on W-5, left in it'],
+    ['a Done move its pass still owes', merged('W-2', 12, { done_when: 'due' }), 'waits on its pass to move W-2 to Done'],
+    ['nothing', merged('W-2', 12), null],
+    ['nothing but a ticket the archive moves itself', { ...merged('W-2', 12), 'W-6': { key: 'W-6', state: 'triaged' } }, null],
+  ]) {
+    const says = (a) => (waitsOn ? !due(a.lines) && (a.lines ?? []).some((l) => l.includes(waitsOn)) : due(a.lines));
+    const want = waitsOn ? 'not logged as due' : 'logged as due';
+    writeQ('W-1', { epic: 'W-1', base: 'feat/w-1', promotion: lastRecorded, tickets });
+    mkdirSync(lockDir, { recursive: true });
+    writeFileSync(join(lockDir, 'pid'), String(process.pid));
+    const logged = [];
+    let w = ask("throw Object.assign(new Error('no'), { code: 'EPERM' })");
+    logged.push(...(w.lines ?? []));
+    t(`DS-1529 waits on ${name}, its driver cannot be stopped: ${want}`, says(w), true);
+    w = ask('');
+    logged.push(...(w.lines ?? []));
+    t(`DS-1529 AC4 waits on ${name}: the driver is told to stop`, `${w.archived} ${w.stopped} ${w.told}`, `false true ${process.pid}`);
+    t(`DS-1529 waits on ${name}, its driver stopped: ${want}`, says(w), true);
+    w = ask('');
+    logged.push(...(w.lines ?? []));
+    t(`DS-1529 waits on ${name}, its driver still exiting: ${want}`, w.told?.length === 0 && says(w), true);
+    rmSync(lockDir, { recursive: true, force: true });
+    writeFileSync(passLock, JSON.stringify({ pid: process.pid }));
+    w = ask('');
+    logged.push(...(w.lines ?? []));
+    t(`DS-1529 waits on ${name}, a pass holding it: ${want}`, (w.lines ?? []).join(' ').includes('a pass (pid') && says(w), true);
+    t(`DS-1529 waits on ${name}: the promise two days on`, promise(name.replace(/\W+/g, '-'), logged), waitsOn ? 'n/a' : 'never');
+    rmSync(dirname(namedQ('W-1')), { recursive: true, force: true });
+    rmSync(namedS('W-1'), { recursive: true, force: true });
+  }
+}
 
 // A ticket moved to another batch takes its holds and its answers with it (queue.mjs transfer).
 {
