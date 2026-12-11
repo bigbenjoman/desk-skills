@@ -270,6 +270,9 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   const seeds = new Set(['1', '2', '3', '4', '5', '6'].map((s) => ids(pickPrs(set, s)).main.join(',')));
   t('DS-1455 AC9 another seed can pick another order', seeds.size > 1, true);
   t('DS-1455 --sample caps each half', ids(pickPrs(set, 'seed-1', 2)).main.length, 4);
+  const few = pickPrs([pr('f1', 1), pr('f2', 1), pr('f3', 1), pr('f4', 1), pr('c1')], 'seed-1');
+  t('DS-1559 AC3 every PR with a known finding is replayed when clean PRs are fewer', [[...ids(few).main].sort(), few.leftOut], [['c1', 'f1', 'f2', 'f3', 'f4'], []]);
+  t('DS-1559 AC3 the PRs left out are returned', pickPrs(set, 'seed-1', 2).leftOut.map((p) => p.id[0]).sort(), ['c', 'c', 'c', 'f']);
   t('DS-1455 a set with no clean PR is refused', (() => { try { pickPrs([pr('f1', 1)], 's'); return ''; } catch (e) { return e.message; } })(), 'the replay set needs at least one PR with a known P0 or P1 finding and one clean PR (it has 1 and 0)');
   t('DS-1455 AC8 a Claude seat with no effort named runs at high', parseSeat('nadia-security-auditor=sonnet'), { label: 'nadia-security-auditor@sonnet:high', kind: 'claude', seat: 'nadia-security-auditor', model: 'sonnet', effort: 'high' });
   t('DS-1455 a named effort is kept', parseSeat('lena-code-reviewer=opus:max').effort, 'max');
