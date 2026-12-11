@@ -14,7 +14,8 @@
 // Names of models, arms and efforts in a diff are replaced with [redacted]. An arm name shorter than
 // three characters is replaced only after "arm", since it would otherwise hit ordinary words.
 // judge has ChatGPT score the sheets, never a Claude judge: each sheet alone, copied into an empty
-// folder, goes to its own `codex exec --sandbox read-only` session, and its reply fills that sheet's
+// folder, goes to its own `codex exec --sandbox read-only` session, in a home without the person's
+// skills or instructions (bench-arm3.mjs isolateHome), and its reply fills that sheet's
 // rows of scores.csv. A reply that is not one task,letter,score line per letter to score is asked
 // again once, then the sheet's rows are left blank and named. It first checks codex is installed
 // (`codex --version`) and answers a call (`codex login status` proves nothing on a seat out of usage),
@@ -31,6 +32,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readTasks } from './skill-eval.mjs';
 import { readOnlyCall } from './codex-exec.mjs';
+import { isolateHome } from './bench-arm3.mjs';
+import { accountFor } from './bench-quota.mjs';
+import { notComparable } from './bench-report.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 const USAGE = 'usage: bench-blind.mjs export|judge|join --tasks <file.json> [--out <dir>] [--dest <dir>] [--rubric <file>]';
@@ -103,9 +107,10 @@ function loadRuns(out) {
     task: t.task,
     runs: t.runs.map((r) => {
       const result = r.dir && existsSync(join(r.dir, 'result.json')) ? readJson(join(r.dir, 'result.json'), 'a run result') : {};
-      const failed = (result.status ?? r.status) === 'failed';
+      // A void run (bench.mjs voidStored) ran without its arm's brief: like a failed one, it gets no sheet.
+      const failed = ['failed', 'void'].includes(result.status ?? r.status) || notComparable(result) != null;
       const patch = !failed && r.dir && existsSync(join(r.dir, kind.file)) ? readFileSync(join(r.dir, kind.file), 'utf8') : '';
-      return { arm: r.arm, model: result.model ?? null, effort: result.effort ?? null, diff: patch.trim() ? patch : null };
+      return { arm: r.arm, at: result.at, model: result.model ?? null, effort: result.effort ?? null, diff: patch.trim() ? patch : null };
     }),
   })) };
 }
@@ -138,7 +143,7 @@ export function exportBlind(o) {
     if (t.runs.length > LETTERS.length) throw new Error(`task ${t.task} has more than ${LETTERS.length} arms`);
     const entries = shuffle(t.runs).map((r, i) => ({ ...r, letter: LETTERS[i], diff: r.diff && scrub(r.diff, arms) }));
     writeFileSync(join(o.dest, 'sheets', `${t.task}.md`), sheet(t.task, task.prompt, rubric, entries, kind));
-    key.tasks[t.task] = Object.fromEntries(entries.map((e) => [e.letter, { arm: e.arm, model: e.model, effort: e.effort, change: !!e.diff }]));
+    key.tasks[t.task] = Object.fromEntries(entries.map((e) => [e.letter, { arm: e.arm, at: e.at, model: e.model, effort: e.effort, change: !!e.diff }]));
     for (const e of entries) if (e.diff) rows.push(`${t.task},${e.letter},`);
   }
   writeFileSync(join(o.dest, 'scores.csv'), `${rows.join('\n')}\n`);
@@ -238,29 +243,32 @@ export async function judgeBlind(o, { env = process.env, say = () => {}, timeout
     try { return [task, readFileSync(file, 'utf8')]; } catch (e) { throw new Error(`cannot read the sheet ${file}: ${e.message}`); }
   }));
   const version = codexVersion(env);
-  await codexProbe(env);
   const scores = new Map();
   const leftBlank = [];
-  for (const task of order) {
-    const letters = rows.filter(([t]) => t === task).map(([, l]) => l);
-    let why = null;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      const r = await freshSession({ [SHEET_FILE]: sheets.get(task) }, judgePrompt(task, letters), timeout, env);
-      const got = r.code === 0 ? parseReply(r.message, task, letters) : null;
-      if (got) { for (const [l, s] of got) scores.set(`${task},${l}`, s); why = null; break; }
-      why = r.error ? `codex did not start: ${r.error}` : r.timedOut ? `codex timed out after ${timeout}s` : r.code ? `codex exited ${r.code}: ${lastLine(r.tail)}`
-        : `the reply was not one ${task},<letter>,<score> line for each of ${letters.join(', ')}`;
+  const iso = isolateHome(accountFor('codex', env).login.dir, env);
+  try {
+    await codexProbe(iso.env);
+    for (const task of order) {
+      const letters = rows.filter(([t]) => t === task).map(([, l]) => l);
+      let why = null;
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const r = await freshSession({ [SHEET_FILE]: sheets.get(task) }, judgePrompt(task, letters), timeout, iso.env);
+        const got = r.code === 0 ? parseReply(r.message, task, letters) : null;
+        if (got) { for (const [l, s] of got) scores.set(`${task},${l}`, s); why = null; break; }
+        why = r.error ? `codex did not start: ${r.error}` : r.timedOut ? `codex timed out after ${timeout}s` : r.code ? `codex exited ${r.code}: ${lastLine(r.tail)}`
+          : `the reply was not one ${task},<letter>,<score> line for each of ${letters.join(', ')}`;
+      }
+      if (why) { leftBlank.push({ task, why: `${why} (asked twice)` }); say(`left blank ${task}: ${why} (asked twice)`); }
+      else say(`scored ${task}`);
     }
-    if (why) { leftBlank.push({ task, why: `${why} (asked twice)` }); say(`left blank ${task}: ${why} (asked twice)`); }
-    else say(`scored ${task}`);
-  }
+  } finally { iso.end(); }
   writeFileSync(csvFile, `${['task,letter,score', ...rows.map(([t, l]) => `${t},${l},${scores.get(`${t},${l}`) ?? ''}`)].join('\n')}\n`);
   const scored = order.filter((t) => !leftBlank.some((b) => b.task === t));
   writeFileSync(join(o.dest, 'judge.json'), `${JSON.stringify({ judge: JUDGE_NAME, tool: 'codex', version, sandbox: 'read-only', at: now().toISOString(), scored, left_blank: leftBlank }, null, 2)}\n`);
   return { version, scored, left_blank: leftBlank };
 }
 
-// key + the scores.csv text -> { arms: {name: {scores: [{task, score}]}}, left_out: [{task, why}], no_change: [{task, arm}] }
+// key + the scores.csv text -> { arms: {name: {scores: [{task, score, at: the scored run's}]}},left_out: [{task, why}], no_change: [{task, arm}] }
 export function joinScores(key, csv) {
   const given = new Map();
   const problems = new Map();
@@ -286,7 +294,7 @@ export function joinScores(key, csv) {
       else if (!/^[1-5]$/.test(s)) note(task, `letter ${letter}'s score ${s} is not a whole number from 1 to 5`);
     }
     if (problems.has(task)) continue;
-    for (const [letter, e] of Object.entries(sheetKey)) if (e.change) arms[e.arm].scores.push({ task, score: Number(given.get(task).get(letter)) });
+    for (const [letter, e] of Object.entries(sheetKey)) if (e.change) arms[e.arm].scores.push({ task, score: Number(given.get(task).get(letter)), at: e.at });
   }
   return { arms, left_out: [...problems].map(([task, why]) => ({ task, why: why.join('; ') })), no_change: noChange };
 }

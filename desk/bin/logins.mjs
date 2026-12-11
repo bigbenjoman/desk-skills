@@ -29,6 +29,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { heldFile } from './build-memo.mjs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { isRealDay, localDay, splitRow } from './machine.mjs';
 
@@ -40,7 +41,7 @@ export const GO = 'opencode-go';
 export const KINDS = Object.freeze([...TOOLS, GO]);
 export const KIND_LABEL = Object.freeze({ claude: 'Claude', codex: 'Codex', [GO]: 'OpenCode Go' });
 // The kinds desk can code and review on today; a kind joins its list once its runner has merged.
-export const CODES_ON = Object.freeze(['claude', GO]);
+export const CODES_ON = Object.freeze(['claude', 'codex', GO]);
 export const REVIEWS_ON = Object.freeze(['codex', 'claude', GO]);
 export const ROLES = Object.freeze(['coding', 'reviews']);
 export const RULES = Object.freeze(['in rotation', 'standby', 'off']);
@@ -232,7 +233,8 @@ export function feeUsd(v) {
 // gives; repos: each Repos table row's coding and reviews pin ({ kind, name }, a Claude account's
 // { email }, or null); pinsMigrated: the file has a Repos table, so it alone holds the repos' pins;
 // reviewer: the Reviews table's subscription ({ kind, name }), the reviews default in place of the Codex
-// default, or null.
+// default, or null; coder: the Coding table's Codex subscription ({ kind, name }), the coding default in
+// place of the Claude default and any OpenCode Go row, or null.
 // Every row carries `seq`, its place among the subscriptions: the Logins table's order, then the logins
 // desk adds for a tool the file lists none of.
 export function parseSubscriptions(text, { exists = true } = {}) {
@@ -244,6 +246,7 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   const goInfo = [];
   let repos = null;
   let reviewer = null;
+  let coder = null;
   let seq = 0;
   let header = null;
   let accounts = false;
@@ -289,6 +292,13 @@ export function parseSubscriptions(text, { exists = true } = {}) {
       if (c.length !== 1 || !pin || pin.email) errors.push(`${at}: the reviews default is <kind> <name> (${KINDS.join(', ')})`);
       else if (reviewer) errors.push(`${at}: a second reviews default: only one subscription reviews by default`);
       else reviewer = pin;
+      return;
+    }
+    if (header.join('|') === CODER_HEADER) {
+      const pin = parsePin(c[0]);
+      if (c.length !== 1 || !pin || pin.kind !== 'codex') errors.push(`${at}: the Coding table's default is codex <name>`);
+      else if (coder) errors.push(`${at}: a second coding default: only one subscription codes by default`);
+      else coder = pin;
       return;
     }
     const dated = header.join('|') === 'tool|name|folder|removed';
@@ -348,7 +358,7 @@ export function parseSubscriptions(text, { exists = true } = {}) {
   }
   const listed = (r) => logins.some((l) => l.tool === r.tool && l.dir === r.dir) || go.some((o) => o.tool === r.tool && o.dir === r.dir);
   return { exists, accounts, logins: sortLogins(logins), removed: removed.filter((r) => !listed(r)), errors,
-    go, repos: repos ?? [], pinsMigrated: repos !== null, reviewer, nextSeq: seq };
+    go, repos: repos ?? [], pinsMigrated: repos !== null, reviewer, coder, nextSeq: seq };
 }
 const sortLogins = (ls) => [...ls].sort((a, b) => KINDS.indexOf(a.tool) - KINDS.indexOf(b.tool));
 // Subscriptions in their numbered order: by `seq`, one without (added since the file was read) last.
@@ -356,6 +366,7 @@ const bySeq = (rows) => rows.map((r, i) => [r, i]).sort(([a, i], [b, j]) => (a.s
 const GO_HEADER = 'name|account|plan|model';
 const REPOS_HEADER = 'repo|coding|reviews';
 const REVIEWER_HEADER = 'reviews default';
+const CODER_HEADER = 'coding default';
 // A Repos cell: null for `-`, { email } for a Claude account, { kind, name }, else undefined.
 function parsePin(v) {
   const s = String(v ?? '').trim();
@@ -411,8 +422,8 @@ export const toolDefault = (subs, tool) => defaultOf(migrateLogins(subs.logins),
 
 const cell = (v) => `\`${String(v).replace(/\|/g, '\\|')}\``;
 // What a write keeps of the file besides its logins and Removed table.
-export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], pinsMigrated: !!subs.pinsMigrated, reviewer: subs.reviewer ?? null });
-export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null } = {}) {
+export const restOf = (subs) => ({ go: subs.go ?? [], repos: subs.repos ?? [], pinsMigrated: !!subs.pinsMigrated, reviewer: subs.reviewer ?? null, coder: subs.coder ?? null });
+export function renderSubscriptions(logins, removed = [], { go = [], repos = [], pinsMigrated = false, reviewer = null, coder = null } = {}) {
   const pinned = logins.some((l) => l.account);
   const rows = bySeq([...logins, ...go]);
   const row = (l) => `| ${cell(l.tool)} | ${cell(l.name)} | ${cell(l.folder)} | ${pinned ? `${cell(l.tool === GO ? '-' : l.account ?? '-')} | ` : ''}${cell(l.stored ?? l.rule)} |`;
@@ -468,6 +479,17 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
       `| ${cell(pinWord(reviewer))} |`,
       '',
     ] : []),
+    ...(coder ? [
+      '## Coding',
+      '',
+      'The Codex subscription that codes by default in place of the Claude default (`desk-env subscription',
+      'default coding <n>`; naming a Claude login or an OpenCode Go row there drops this table).',
+      '',
+      '| Coding default |',
+      '|---|',
+      `| ${cell(pinWord(coder))} |`,
+      '',
+    ] : []),
     ...(logins.some((l) => l.fee) ? [
       '## Fees',
       '',
@@ -495,7 +517,8 @@ export function renderSubscriptions(logins, removed = [], { go = [], repos = [],
 }
 
 // ---- the account check -----------------------------------------------------------------------
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+const readJson = (p) => heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
 export const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 function run(bin, args, env) {
@@ -919,6 +942,8 @@ export function repoSubscription(subs, { value = undefined, source, pin = undefi
   if (pin === null) value = 'default';
   const v = String(pin?.email ?? value ?? '').trim().toLowerCase();
   if (!v || v === 'default') {
+    const c = subs.coder ? pinTarget(subs, subs.coder) : null;
+    if (c?.tool === 'codex') return { email: accountOf(c), login: null, go: null, codex: c, source: 'default', off: c.rule === 'off' ? c : null, fallback: null };
     const g = goCodingDefault(subs);
     if (g) return { email: g.account ?? null, login: null, go: g, source: 'default', off: null, fallback: null };
     // With accounts pinned and no pinned row readable there is no default: no login, never ~/.claude.
@@ -970,6 +995,8 @@ export function removeLogin(subs, { tool, name, check, repos = () => [] }) {
   if (toolDefault(subs, tool)?.dir === target.dir) throw notDefault(tool, name);
   const reviewer = subs.reviewer && roleDefault(subs, 'reviews');
   if (reviewer?.tool === tool && reviewer.dir === target.dir) throw new Error(`logins: ${tool} ${name} is the reviews default: make another subscription the reviews default first (desk-env subscription default reviews <n>)`);
+  const coder = subs.coder && roleDefault(subs, 'coding');
+  if (coder?.tool === tool && coder.dir === target.dir) throw new Error(`logins: ${tool} ${name} is the coding default: make another subscription the coding default first (desk-env subscription default coding <n>)`);
   pinnedOn(repos(target), tool, name);
   lastUsable(tool, name, target, check, 'removing this one');
   // The last pinned account is kept whatever its state: without a pin the file would leave
@@ -1117,23 +1144,25 @@ export function withBenchGo(subs, keyFile) {
   return { ...subs, go: [...go, goRow({ name, dir, source: 'bench', seq: subs.nextSeq ?? 0 })], nextSeq: (subs.nextSeq ?? 0) + 1 };
 }
 
-// The subscription a role falls to by default: the OpenCode Go row marked default codes, else the
-// Claude default; the Reviews table's subscription reviews, else the Codex default. A Reviews table
-// naming no listed subscription reviews on none, never on the Codex default.
+// The subscription a role falls to by default: the Coding table's Codex subscription codes, else the
+// OpenCode Go row marked default, else the Claude default; the Reviews table's subscription reviews, else
+// the Codex default. A Reviews or Coding table naming no listed subscription leaves that role on none.
 export const goCodingDefault = (subs) => (subs.go ?? []).find((g) => g.stored === 'default') ?? null;
-export const roleDefault = (subs, role) => (role === 'coding' ? goCodingDefault(subs) ?? toolDefault(subs, 'claude')
+export const roleDefault = (subs, role) => (role === 'coding' ? (subs.coder ? pinTarget(subs, subs.coder) : goCodingDefault(subs) ?? toolDefault(subs, 'claude'))
   : subs.reviewer ? pinTarget(subs, subs.reviewer) : toolDefault(subs, 'codex'));
 // The Claude default as repoSubscription resolves it, whatever codes by default: where work that runs on
-// Claude goes for a repo that codes on an OpenCode Go subscription.
-export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, go: [] }, { value: 'default', source: 'default' });
-// The file's text with subscription `s` (a Claude login or an OpenCode Go row) the coding default: a Go
-// row by its Rule cell, which every other Go row loses; a Claude login as its tool's default, with no Go
-// row marked.   -> { text, was: the coding default before, or null }
+// Claude goes for a repo that codes on an OpenCode Go or Codex subscription.
+export const claudeDefaultSubscription = (subs) => repoSubscription({ ...subs, go: [], coder: null }, { value: 'default', source: 'default' });
+// The file's text with subscription `s` the coding default: a Go row by its Rule cell, which every other
+// Go row loses; a Codex login by the Coding table, leaving the Codex default (which reviews) as it was; a
+// Claude login as its tool's default. Each drops what the others marked.
+//   -> { text, was: the coding default before, or null }
 export function setCodingDefault(subs, s) {
   noErrors(subs);
   const was = roleDefault(subs, 'coding');
   const go = (subs.go ?? []).map((g) => ({ ...g, ...(s.tool === GO && g.dir === s.dir ? asGoDefault : asGoUnused) }));
-  const text = s.tool === GO ? write(subs, { go }) : setDefault({ ...subs, go }, { tool: s.tool, who: s.name }).text;
+  const text = s.tool === GO ? write(subs, { go, coder: null }) : s.tool === 'codex' ? write(subs, { go, coder: pinOf(s) })
+    : setDefault({ ...subs, go, coder: null }, { tool: s.tool, who: s.name }).text;
   return { text, was: was && !(was.tool === s.tool && was.dir === s.dir) ? was : null };
 }
 // The file's text with subscription `s` the reviews default: a Codex login as its tool's default, with

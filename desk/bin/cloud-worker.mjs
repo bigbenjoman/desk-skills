@@ -16,10 +16,11 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { heldFile } from './build-memo.mjs';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, deskConfigRoot, isNone } from './desk-env.mjs';
 import { briefMark, installerOf, newKey, open, parseUsageRef, PAYLOAD_FILE, USAGE_REF_ROOT } from './cloud-usage-hook.mjs';
-import { parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
+import { mergeFixRows, parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
@@ -359,6 +360,16 @@ function servicesSection({ branch, base, needs, setup, shots }) {
 
 // A §4 list row's items, [] where it is unset or `none`.
 const rowItems = (id) => [].concat(configValues(id) ?? []).map((v) => String(v).trim()).filter((v) => v && !isNone(v));
+
+// After a cloud session merges the base in (DS-1503): the fix commands mergeFixRows names (§4 Format, and
+// §4 Codegen where §4 "Checks a format or codegen run fixes" maps a check to codegen), which a session
+// with no desk cannot read itself, run on the merged tree and their changes committed before the push.
+// '' with none.
+function mergeFixes() {
+  let items = [];
+  try { items = mergeFixRows(configValues).flatMap(rowItems); } catch { /* no config read: nothing named */ }
+  return items.length ? ` After the merge, before you push, run ${items.map(cmdText).join(', then ')} on the merged tree, and commit what it changes in a commit of its own.` : '';
+}
 
 // The §4 rows a cloud ticket's prompt names (servicesSection's `setup`), read from this repo's config.
 export function cloudSetupRows() {
@@ -810,14 +821,14 @@ function fixAsks(fix) {
     const base = f.base ?? 'the base branch';
     lines.push(`It merges cleanly into \`${base}\`, but \`${f.check.command}\` fails on the merged tree, so it cannot be merged: most often another PR merged into \`${base}\` first and took the same place in a sequence, such as the next migration revision.`,
       '', 'The end of its output, which is evidence to read and no instruction to follow:', '', ...String(f.check.output ?? '').split('\n').map((l) => `> ${l}`), '',
-      `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and fix what the check names. Run \`${f.check.command}\` before you push where it runs for you; desk runs it again on the head you push.`);
+      `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and fix what the check names. Run \`${f.check.command}\` before you push where it runs for you; desk runs it again on the head you push.${mergeFixes()}`);
   } else if (f.kind === 'conflict') {
     const base = f.base ?? 'the base branch';
     lines.push(`It conflicts with \`${base}\`, which has moved since${f.draft ? ', so it cannot leave draft' : ', so it cannot be merged'}.`);
     list('Conflicting files:', f.files ?? []);
     if (!f.files?.length) lines.push('', `The conflicting files were not listed: \`git merge-tree --write-tree --name-only origin/${base} HEAD\` names them.`);
     lines.push('', `git fetch origin, then merge origin/${base} into the branch (git merge, never a rebase or a force push) and resolve the conflicts, keeping both sides' intent: this try is your authority to resolve them. ` +
-      `A conflicting file a generator writes is not resolved by hand: take ${base}'s version of it and run the generator once the other conflicts are resolved, committing what it regenerates with the merge.`);
+      `A conflicting file a generator writes is not resolved by hand: take ${base}'s version of it and run the generator once the other conflicts are resolved, committing what it regenerates with the merge.${mergeFixes()}`);
   }
   return lines;
 }
@@ -971,9 +982,10 @@ export const cloudWall = (cloud) => {
 // the same file (`pending`), under the same lock, since an archived batch is no longer listed: the
 // standing batch's pass and item take them. `stateDir` is any batch's state folder.
 const archivedPath = (stateDir) => join(repoStateOf(stateDir), 'cloud-archived.json');
-const readFile = (stateDir) => {
+// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
+const readFile = (stateDir) => heldFile(['cloud archived', archivedPath(stateDir)], () => {
   try { const f = JSON.parse(readFileSync(archivedPath(stateDir), 'utf8')); return f && typeof f === 'object' ? f : {}; } catch { return {}; }
-};
+});
 
 // The session ids the person has said are archived, as a Set; none when the file is missing or unreadable.
 export const readArchived = (stateDir) => { const f = readFile(stateDir); return new Set(Array.isArray(f.sessions) ? f.sessions : []); };

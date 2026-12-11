@@ -3,6 +3,7 @@
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { heldFile } from './build-memo.mjs';
 import { describeCond, personClears, restating } from './clears-when.mjs';
 import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
@@ -199,8 +200,10 @@ export const targetsText = (ts) => (ts.length ? ts.map((b) => `${b.word} (on ${b
 export const moveOffer = (ts) => `move <batch> takes it out of this batch and queues it in another, its next worker on that base: ${targetsText(ts)}`;
 
 // Ticket `key`'s park record, parsed, or null where it has none or it is half-written.
+// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
 function readPark(stateDir, key) {
-  try { return JSON.parse(readFileSync(statePath(stateDir, 'parks', key), 'utf8')); } catch { return null; }
+  const p = statePath(stateDir, 'parks', key);
+  return heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
 }
 // Ticket `key`'s park file as `file`, and as `rec` only where it is on `question`: a file on another
 // question than the one parked on is an earlier round's, read as no file.
@@ -209,10 +212,18 @@ function currentPark(stateDir, key, question) {
   return { file, rec: file && String(file.question ?? '').trim() === String(question ?? '').trim() ? file : null };
 }
 
+// The patch a Codex worker parked on for the supervisor to publish (codex-worker.mjs `codex_patch`), or
+// null: only from a park file on the question parked on.
+export const codexPatchOf = (stateDir, key, question) => {
+  const p = currentPark(stateDir, key, question).rec?.codex_patch;
+  return p && typeof p === 'object' && typeof p.worktree === 'string' ? p : null;
+};
+
 // The question a worker parked on and nobody has answered yet, or null: its park file's `question`
 // while no answer file sits beside it. A half-written park file is not an error.
 export function openQuestion(stateDir, t) {
-  if (existsSync(statePath(stateDir, 'answers', t))) return null;
+  const answer = statePath(stateDir, 'answers', t);
+  if (heldFile(['exists', answer], () => existsSync(answer))) return null;
   return readPark(stateDir, t)?.question || null;
 }
 

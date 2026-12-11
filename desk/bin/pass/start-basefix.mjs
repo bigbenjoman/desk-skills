@@ -109,7 +109,7 @@ export async function sharedRoom(ctx) {
   if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
   ctx.borrowLock = l;
   process.on('exit', l.release);
-  const queues = otherQueues({ self: QUEUE_FILE });
+  const queues = ctx.withUnstarted(otherQueues({ self: QUEUE_FILE }));
   // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
   // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
   const [again] = decideSlots({

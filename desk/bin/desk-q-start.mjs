@@ -62,11 +62,39 @@ function keep(list, key, entry, file) {
 // The view the words open, as a key: the words without flags but --all, `home` with none.
 export const viewKey = (argv) => argv.filter((a) => !a.startsWith('--') || a === '--all').join(' ') || 'home';
 
-// The frame view `key` last drew in a terminal `cols` wide and `rows` tall, or null.
+// The frame view `key` last drew, fitted to a terminal `cols` wide and `rows` tall (fitFrame) where it
+// was drawn in another size, or null where it has drawn none.
 export function savedFrame(key, cols, rows, file = startFile()) {
   const f = readStart(file).frames?.[key];
-  return f && f.cols === cols && f.rows === rows && typeof f.text === 'string' ? f.text : null;
+  if (!f || typeof f.text !== 'string') return null;
+  return f.cols === cols && f.rows === rows ? f.text : fitFrame(f.text, cols, rows);
 }
+
+// A frame drawn in another size, its first `rows` lines each cut to `cols` characters, escape codes
+// kept whole, every line cleared to its end.
+const ESCAPE = /\x1b(?:\[[0-9;?]*[A-Za-z]|\]8;;[^\x07]*\x07)/y;
+export function fitFrame(text, cols, rows) {
+  const cutLine = (l) => {
+    let out = '', n = 0;
+    for (let i = 0; i < l.length;) {
+      ESCAPE.lastIndex = i;
+      const m = ESCAPE.exec(l);
+      if (m) { if (m[0] !== '\x1b[K') out += m[0]; i += m[0].length; continue; }
+      const ch = String.fromCodePoint(l.codePointAt(i));
+      if (n < cols) { out += ch; n += 1; }
+      i += ch.length;
+    }
+    return `${out}\x1b[K`;
+  };
+  const body = text.replace(/^\x1b\[H/, '').replace(/\x1b\[J$/, '');
+  return `\x1b[H${body.split('\r\n').slice(0, Math.max(1, rows)).map(cutLine).join('\r\n')}\x1b[J`;
+}
+
+// What a start with no saved frame draws at once: the view's breadcrumb and that it is reading.
+// READING is also what an open screen started on one repo draws of a place outside it, until it has
+// read every repo (desk-q.mjs readingScreen).
+export const READING = 'Reading the queues…';
+export const readingFrame = (key) => `\x1b[H\x1b[1m${['desk-q', ...(key === 'home' ? [] : [key])].join(' › ').replace(/[^\x20-\x7e›]/g, '')}\x1b[22m\x1b[K\r\n\x1b[K\r\n${READING}\x1b[K\x1b[J`;
 export const saveFrame = (key, cols, rows, text, file = startFile()) => keep('frames', key, { cols, rows, text, at: new Date().toISOString() }, file);
 
 // The key view `key`'s commands are kept under. Built from desk-ui's listing (`served`) a view asks far

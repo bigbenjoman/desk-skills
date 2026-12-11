@@ -158,6 +158,16 @@ export const SPLITS = [
       ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
       // auto-merge is armed only through gate.mjs may-arm, never while a §4 Merge extra check is named
       ['DS-1307', "**Arm auto-merge only when GitHub's gate and ours coincide**", 1],
+      // a later body edit goes through pr-body.mjs swap and write, which need no shell redirection
+      ['DS-1548', 'Once the PR is open, the body on GitHub is no longer only yours', 1],
+      ['DS-1548', 'Fetch the live body immediately before you edit', 1],
+      ['DS-1548', "**Change only desk's section**", 1],
+      ['DS-1548', 'edit the live body in place, changing only the lines', 1],
+      ['DS-1548', 'A marker missing its partner, or either one appearing twice', 1],
+      ['DS-1548', '**Run the PR-description checks** on the file (above)', 1],
+      ['DS-1548', 'Fetch the live body once more, just before writing', 1],
+      ['DS-1548', '**Write it back** with `gh pr edit', 1],
+      ['DS-1548', '| `gh pr edit --body-file` from your local draft | It wipes', 1],
     ],
   },
   {
@@ -283,6 +293,7 @@ export const SPLITS = [
         "If the ticket type isn't obvious yet"].map((s) => ['#1308', s, 1]),
       ['#1771', '| 0 | Triage | Read the ticket fully', 1], // Stage 0 checks for existing coverage before the lane
       ['DS-1307', '```bash gh pr ready <n> && gh pr merge <n> --auto', 1], // armed only through gate.mjs may-arm
+      ['DS-1547', 'It writes `screens/<board>@<width>.png` for each width in §5 Breakpoints', 1], // the binaries save copied stay out of the commit
     ],
   },
   {
@@ -338,6 +349,13 @@ export const SPLITS = [
       ['issue-1592', 'so echoing one from Bash records', 1],
       // shortened to fit the Stage 3 file's cap with desk-codex exit 76, a review waiting for its subscription, which parks
       ['DS-1278', 'If codex is genuinely unusable after a correctly-shaped call', 1],
+      ['DS-1503', '- **`gh`**: reads (`pr view`, `pr list`, `pr checks`, `pr diff`, `run view`, `run list`,', 1], // pr update-branch is refused where a base merge has fixes to run
+      // cut or shortened to fit the Stage 4 file's cap with the push-before-its-round and new-loop rules
+      ['DS-1531', 'because that file gets reset and this one does', 1],
+      ['DS-1531', 'because those callers live outside the project those', 1],
+      ['DS-1531', 'Everything it needs is inside your worktree', 1],
+      ['DS-1531', 'that gate belongs to a session with a human in it', 1],
+      ['DS-1531', 'The code reviewer (config §4 People) reads findings on the PR.', 1],
     ],
   },
 ];

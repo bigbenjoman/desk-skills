@@ -17,8 +17,9 @@ import {
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
-import { repoStateOf, stateDir } from './desk-env.mjs';
+import { cacheDir, repoStateOf, stateDir } from './desk-env.mjs';
 import { staleCall } from './fix-tries.mjs';
+import { readWorkflows, workflowsCache } from './gate.mjs';
 
 const [repo, branch, key, head] = process.argv.slice(2);
 if (!repo || !branch || !key || !/^[0-9a-f]{40}$/.test(head ?? '')) {
@@ -38,7 +39,9 @@ let repoState = null;
 try { repoState = repoStateOf(stateDir()); } catch { /* no state dir: nothing kept */ }
 const disk = openBaseDisk(repoState);
 process.on('exit', () => disk.save());
-const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch, disk }).forHead(head), { base: branch });
+// The base's workflow files, for which `<caller> / <job>` checks run the base's own jobs (calledJob).
+const workflows = () => readWorkflows({ repo, ref: branch, run: (args) => { const r = gh(args); if (!r.ok) throw new Error(r.out); return r.out; }, cache: workflowsCache(cacheDir) });
+const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch, disk, workflows }).forHead(head), { base: branch });
 if (c?.call === 'wait') { console.log(c.why); process.exit(3); }
 if (c?.call !== 'refresh') process.exit(1);
 for (const n of c.checks) console.log(n);

@@ -99,7 +99,8 @@ const FINDER_MODELS = Object.freeze(['sonnet', 'haiku']);
 // An endpoint model (`<provider>/<model>`) among them is drawn only once its bench row passes and while
 // its allowance has room (bench-gate.mjs), and its workers run through the endpoint (worker-endpoint.mjs).
 const WORKER_MODELS = Object.freeze(['sonnet', 'opencode-go/kimi-k3.1-pro']);
-const MODEL_KINDS = Object.freeze(['finder', 'worker']);
+const TEXT_MODELS = Object.freeze(['sonnet']);
+const MODEL_KINDS = Object.freeze(['finder', 'worker', 'text']);
 
 // A lever's code: a whole file, or with `part` only the lines its file marks for that part (partBlocks),
 // where the file is shared with code that is not the lever's.
@@ -117,12 +118,14 @@ const metric = (name, minimum) => Object.freeze({ metric: name, direction: 'down
 // two arms, on), where any other is refused since the row names no value; and in `after_evaluation` the
 // values a low-risk one is drawn on only once it has an evaluation on record in the repo
 // (leverEvaluated). A model
-// lever names in `model` the §3b Worker models model it moves (`worker`, every start's, or `finder`,
-// desk-review's Claude finders'): its baseline is `config`, that model as the row names it, and each
+// lever names in `model` the §3b Worker models model it moves (`worker`, every start's, `finder`,
+// desk-review's Claude finders', or `text`, the Stage 7 start's): its baseline is `config`, that model as the row names it, and each
 // other value is a model to run instead (a finder's an Agent tool alias). A lever weighed on
 // only some of its tickets names them in `rows`; one with a guardrail of its own declares it in
 // `guardrails`, beside the shared ones, its breach code `guardrail_` and its key in snake_case. A lever
 // that acts at one desk-ticket stage names it in `stage`; one at Stage 7 gets REDO_GUARDRAIL as `redo`.
+// A model lever that names one moves that stage's start alone (startScoped), so it shares a ticket with
+// any lever but another model lever on the same start (levers-auto.mjs qualityDraw).
 // A quality-risk or factorial lever may name the `bands` (BANDS) whose tickets alone draw it and a fixed
 // `share` (at most MAX_SHARE) it is drawn on for in place of its layer's ramp or on share (scopeOf).
 // A lever whose dropped review seats run in shadow beside it declares `shadow: true`, and like a finder
@@ -199,7 +202,10 @@ export const ENTRIES = Object.freeze({
     mechanism: metric('dollars per start', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
     code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder')],
-    preconditions: [Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` })],
+    preconditions: [
+      Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` }),
+      Object.freeze({ id: 'worker-location', want: 'local', status: 'review runs in the cloud', why: 'a cloud session\'s review never gets the pin, and runs its finders on §3b Worker models\' finder=' }),
+    ],
   },
   // desk-review's seats per round (rereview-seats.mjs): `config` runs the whole panel every round;
   // `narrow` runs only correctness and codex from round 2, with each seat holding an open finding and
@@ -224,6 +230,22 @@ export const ENTRIES = Object.freeze({
     preconditions: [
       Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the model is set on the local claude launch; a cloud worker never takes it' }),
       Object.freeze({ id: 'worker-model', not: WORKER_MODELS, status: 'workers already on a tried model', why: `§3b Worker models already runs its standard workers on one of ${WORKER_MODELS.join(', ')}, so that value would be the baseline` }),
+    ],
+  },
+  // A ticket's Stage 7 start, which writes its PR and ticket comment, on each model in place of §3b
+  // Worker models' `text=` (`config`; the start's own tier with none), at `high` effort, every other start
+  // left as it is (pass.mjs textModel). A model the CLI cannot start on runs the start on the row's
+  // instead, recorded as model_fallback. Weighed on the Stage 7 starts' dollars, with the redo guardrail
+  // counting each later start that wrote the PR's text or a ticket comment again (rework.mjs stage7Of).
+  'text-model': {
+    layer: 'quality-risk', trialled: true, model: 'text', stage: 7, values: [MODEL_BASELINE, ...TEXT_MODELS], baseline: MODEL_BASELINE,
+    mechanism: metric('Stage 7 dollars per ticket', null),
+    rows: 'tickets that ran Stage 7',
+    trips: [POST_MERGE_REVERT, AUDIT_P0],
+    code: [code('desk/bin/pass.mjs', 'textModel')],
+    preconditions: [
+      Object.freeze({ id: 'worker-location', want: 'local', status: 'Stage 7 runs in the cloud', why: 'the model is set on the local claude launch; a cloud session runs Stage 7 on its own model' }),
+      Object.freeze({ id: 'worker-text-model', not: TEXT_MODELS, status: 'Stage 7 already on a tried model', why: `§3b Worker models already runs Stage 7 on one of ${TEXT_MODELS.join(', ')}, so that value would be the baseline` }),
     ],
   },
   // How a parked ticket's question reaches the person (question-arms.mjs): `batched` waits for the
@@ -461,7 +483,7 @@ export function loadRegistry(entries = ENTRIES, names = LEVERS) {
     if (!Array.isArray(e.code) || !e.code.length || e.code.some((c) => !c?.path)) throw missing('code');
     for (const key of ['trips', 'preconditions']) if (!Array.isArray(e[key])) throw missing(key);
     if (typeof e.trialled !== 'boolean') throw missing('trialled');
-    if ('model' in e && !MODEL_KINDS.includes(e.model)) throw new LeverRegistryError(`lever-registry: lever "${name}" has model "${e.model}"; want ${MODEL_KINDS.join(' or ')}`);
+    if ('model' in e && !MODEL_KINDS.includes(e.model)) throw new LeverRegistryError(`lever-registry: lever "${name}" has model "${e.model}"; want ${MODEL_KINDS.slice(0, -1).join(', ')} or ${MODEL_KINDS.at(-1)}`);
     if ('model' in e && !('values' in e)) throw missing('values');
     if ('rows' in e && !(typeof e.rows === 'string' && e.rows)) throw missing('rows');
     if ('stage' in e && !(Number.isInteger(e.stage) && e.stage >= 0 && e.stage <= 9)) throw new LeverRegistryError(`lever-registry: lever "${name}" has stage "${e.stage}"; want a desk-ticket stage from 0 to 9`);
@@ -505,6 +527,8 @@ export function heldValues(l, evaluated) {
 export const lever = (name, registry = REGISTRY) => registry[name] ?? null;
 // Whether a registry lever has more than two arms, each a value.
 export const isValued = (l) => Array.isArray(l?.values);
+// Whether registry lever `l` moves the model of one stage's start alone.
+export const startScoped = (l) => !!l?.model && l.stage != null;
 // Whether a ticket's trial arm `arm` for registry lever `l` (undefined for a pair key) is its on arm:
 // `on`, or for a lever with more than two arms any of its values but the baseline; and its off arm:
 // `off`, or the baseline. A pin or event from when a valued lever had two arms names `on` or `off`,
@@ -520,6 +544,33 @@ export const inBand = (l, size) => !l?.bands || l.bands.includes(size ?? 'unsize
 export const decideChoices = (name, registry = REGISTRY) => (isValued(registry[name]) ? [...registry[name].values, 'trial'] : ['off', 'trial']);
 // The choices it takes for an ended pair trial (levers.mjs decidePair): off leaves it ended, trial tests it again.
 export const PAIR_CHOICES = Object.freeze(['off', 'trial']);
+
+// The arms a levers row names for each valued lever's trial (`trial:<lever>=<arm>[,<arm>]`, desk-env
+// leverStates `arms`), checked: the trial draws the lever's baseline and those arms alone. A row naming
+// a value the lever does not have, or arms of a lever with none, is refused, and that lever reads as
+// off (`states`, its `trial` dropped). One naming every value but the baseline draws as if it named none.
+//   -> { states, trial, arms: { <lever>: [arm but the baseline] }, refused: { <lever>: message } }
+export function trialArms({ states = {}, trial = [], arms = {} } = {}, registry = REGISTRY) {
+  const out = { arms: {}, refused: {} };
+  for (const [name, named] of Object.entries(arms ?? {})) {
+    const l = registry[name];
+    if (!l) continue;
+    const row = `trial:${name}=${named.join(',')}`;
+    if (!isValued(l)) { out.refused[name] = `${row} names arms, but ${name} has none, only on and off; ${name} reads as off`; continue; }
+    const others = l.values.filter((v) => v !== l.baseline);
+    const bad = named.filter((v) => !l.values.includes(v));
+    const drawn = others.filter((v) => named.includes(v));
+    if (bad.length || !drawn.length) {
+      out.refused[name] = `${row} names ${bad.length ? `${bad.join(', ')}, not ${bad.length === 1 ? 'one' : 'any'} of ${name}'s values` : `no value of ${name}'s but its baseline`} (${others.join(', ')}, beside its baseline ${l.baseline}); ${name} reads as off`;
+      continue;
+    }
+    if (drawn.length < others.length) out.arms[name] = drawn;
+  }
+  const off = Object.keys(out.refused);
+  return { states: Object.fromEntries(Object.entries(states ?? {}).map(([n, s]) => [n, off.includes(n) ? 'off' : s])), trial: (trial ?? []).filter((n) => !off.includes(n)), ...out };
+}
+// The values a valued lever's trial draws: its values, or with arms named (trialArms) its baseline and those.
+export const trialValues = (l, arms) => (arms?.length ? l.values.filter((v) => v === l.baseline || arms.includes(v)) : l.values);
 
 // Which levers in a repo's levers row (its items, read as desk-env's parseLevers reads them) may be
 // trialled: the ones the registry declares. Every other name is refused, and `message` names each
@@ -540,18 +591,23 @@ export function trialable(items, registry = REGISTRY) {
 const finderOf = (read) => { try { return read().finder ?? 'none'; } catch { return null; } };
 // `worker-model` is its standard model, `default` for a row of `default`, null when unreadable.
 const standardOf = (read) => { try { const m = read(); return m.off ? 'default' : m.standard; } catch { return null; } };
+// `worker-text-model` is the model its Stage 7 starts run on: `text=`, else its tier's, named where either
+// tier is one the text-model lever tries; `default` for a row of `default`, null when unreadable.
+const textOf = (read) => {
+  try { const m = read(); return m.text ?? (m.off ? 'default' : [m.standard, m.high].find((x) => TEXT_MODELS.includes(x)) ?? m.high); } catch { return null; }
+};
 // `ledger` is `on` where the Phase 0 levers row names the ledger lever, as the ledger's writers read it
 // (queue-ledger.mjs ledgerOn), else `off`; null when the row cannot be read.
 const ledgerOf = (read) => { try { return parseLevers(read()).on.includes('ledger') ? 'on' : 'off'; } catch { return null; } };
 // `local-share` is the share of a `cloud local=<n>%` Worker location, 0 without one.
-export const repoValues = () => ({ 'worker-location': workerLocation(), 'local-share': workerLocalShare(), 'worker-finder-model': finderOf(workerModels), 'worker-model': standardOf(workerModels), ledger: ledgerOf(() => configValues('levers')) });
+export const repoValues = () => ({ 'worker-location': workerLocation(), 'local-share': workerLocalShare(), 'worker-finder-model': finderOf(workerModels), 'worker-model': standardOf(workerModels), 'worker-text-model': textOf(workerModels), ledger: ledgerOf(() => configValues('levers')) });
 export function repoValuesOf(slug, root) {
   const raw = (id) => repoConfigValue(slug, id, root) ?? ROWS.find((e) => e.id === id).default;
   let location = null;
   let share = 0;
   try { location = parseWorkerLocation(raw('worker-location')); share = parseLocalShare(raw('worker-location')); } catch { /* unreadable: left null */ }
   const models = () => parseWorkerModels(raw('worker-models'));
-  return { 'worker-location': location, 'local-share': share, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
+  return { 'worker-location': location, 'local-share': share, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), 'worker-text-model': textOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
 }
 
 // Where install.sh puts a registry code path: `desk/<rest>` under DESK_HOME, anything else (`hooks/…`)

@@ -15,7 +15,7 @@ check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1";
 
 R="$T/repo/tests"; mkdir -p "$R/lib" "$T/repo/desk/bin"
 for f in run.sh suite_env.sh plan_shards.mjs scope_sections.mjs; do cat "$S/$f" > "$R/$f"; done
-cat "$S/lib/stray_drivers.sh" > "$R/lib/stray_drivers.sh"
+for f in stray_drivers.sh automount_path.sh; do cat "$S/lib/$f" > "$R/lib/$f"; done
 for f in quantile.mjs untracked.mjs import-closure.mjs; do cat "$S/../desk/bin/$f" > "$T/repo/desk/bin/$f"; done
 printf 'sleep 2; echo "ok slow"\n' > "$R/test_a_slow.sh"
 printf 'echo "ok quick"\n' > "$R/test_b_quick.sh"

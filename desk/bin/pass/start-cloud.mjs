@@ -172,7 +172,7 @@ function noOwnEnvironment(ctx, env) {
 // location is location=auto (queue-writer.mjs locationOf takes no null), and a pin's reason, which a
 // location write drops, goes back with it.
 function runningBack(t, running) {
-  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at'];
+  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at', 'running_at'];
   return [...keys.map((k) => (k === 'location' ? `location=${t.location ?? 'auto'}`
     : `${k}=${t[k] == null ? 'null' : typeof t[k] === 'object' ? JSON.stringify(t[k]) : String(t[k])}`)),
   ...(t.pinned != null ? [`pinned=${t.pinned}`] : [])];

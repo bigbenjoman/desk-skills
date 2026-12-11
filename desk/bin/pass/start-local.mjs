@@ -87,7 +87,7 @@ import { join } from 'node:path';
 // instruction to commit, push and finish its stage, not counted either; the advance step parks a
 // second stop in that session.
 export async function resumeKilled(ctx, t) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, handoffPctEnv, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, fixStarted } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, inherits: INHERITS, E, RESUME, freePort, handoffPctEnv, leaseToWorker, logPreflight, loginDirOf, markFailed, memHeld, q, rebootReady, recordRunning, recordUnlessTalk, report, resumeRefusal, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, textModel, fixStarted } = ctx;
   const usage = t.resume === 'usage';
   const maint = t.resume === 'maintenance';
   const budget = t.resume === 'budget';
@@ -129,7 +129,10 @@ export async function resumeKilled(ctx, t) {
   // key file, its allowance), it waits.
   const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
   if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
+  // A Stage 7 session on the text-model lever's model keeps its effort, which its start alone was given.
+  const drawn = !go && !t.model_fallback && !(t.fix && !t.fix.finished) && parseInt(t.stage, 10) >= 7 ? textModel(t, model)?.env : null;
+  const textEffort = drawn?.AUTOPILOT_EFFORT && drawn.AUTOPILOT_MODEL === model ? { AUTOPILOT_EFFORT: drawn.AUTOPILOT_EFFORT } : {};
+  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...textEffort, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
@@ -382,7 +385,7 @@ export function decisionsRestart(ctx, t, { resumable = true } = {}) {
 // on the same branch, starting at the stage it named with the handoff briefing in its first message.
 // Its log starts as a round of its own, so the batch report adds every session's tokens and cost.
 export async function spawnHandoff(ctx, t, pick) {
-  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPctEnv, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, tierFor } = ctx;
+  const { state: STATE, dry: DRY, bin: BIN, main: MAIN, DEFAULT_BRANCH, E, actedOn, fixStarted, freePort, handoffMemHeld, handoffPctEnv, handoffPr, handoffStart, leaseToWorker, logPreflight, markFailed, memHeld, models, preflightStart, q, recordRunning, recordUnlessTalk, report, reviewKeys, runningKeys, sayWait, shOut, spawnRefusal, startModel, textModel, tierFor } = ctx;
   const parkIt = (why) => { q('set', t.key, 'handoff=null'); q('park', t.key, why); report.parked.push(`${t.key}: ${why}`); };
   const { stage: handedTo, refused } = handoffStart(t);
   if (refused) return parkIt(refused);
@@ -407,16 +410,19 @@ export async function spawnHandoff(ctx, t, pick) {
   // A Stage 7 session runs on §3b Worker models' text model where one is set, which the worker-model
   // lever leaves alone; the tier is kept, so a requeue raises the same tier it would have.
   const tier = tierFor(t);
+  // The text-model lever moves it, where the ticket's pin carries one (pass.mjs textModel).
   const text = stage === '7' && models.text;
-  const base = text ? models.text : models.off ? '' : models[tier];
-  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base) };
+  const tierBase = models.off ? '' : models[tier];
+  const drawn = stage === '7' ? textModel(t, tierBase) : null;
+  const base = drawn?.base ?? (text ? models.text : tierBase);
+  const baseEnv = { AUTOPILOT_BRANCH: t.branch, AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: text ? base : startModel(t, base), ...drawn?.env };
   let workerEnv = { ...baseEnv, ...pick.vars, ...handoffPctEnv(t) };
   const fail = (why) => {
     markFailed(t.key, `handed off to Stage ${stage}, and the new session could not be spawned: ${why}`, { sets: ['handoff=null', 'session_id=null', 'port=null', 'spawn_failed=true'] });
   };
   // Refused on the default, with new work moved to the fallback: the handoff starts there instead
   // (limitPreflight); refused on every login it tried, it waits.
-  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base));
+  const started = limitPreflight(ctx, t.key, pick, (vars) => preflightStart(t, t.worktree, workerEnv = { ...baseEnv, ...vars, ...handoffPctEnv(t) }, base, drawn?.text));
   if (started.wait) return undefined;
   ({ pick } = started);
   const { pre } = started;
@@ -435,7 +441,7 @@ export async function spawnHandoff(ctx, t, pick) {
     E.rotateRound(t.key);
     const logBytes = logPreflight(t.key, pre.cost);
     return recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-      'handoff=null', 'last_round=null', 'cleared=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
+      'handoff=null', 'last_round=null', 'cleared=null', 'spawn_failed=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
     `no Stage ${stage} session was started; the handoff waits for the next pass`);
   });
   if (recorded === 'held') logPreflight(t.key, pre.cost);

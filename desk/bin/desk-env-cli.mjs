@@ -131,7 +131,10 @@
 //                                             whose JEST_WORKER_CAP fallback turbo's strict env mode or a Jest
 //                                             config that does not read it keeps from Jest, with the file and
 //                                             what to add to it (NOCAP), a §4 Pre-merge steps item
-//                                             keyed to a job of several steps (JOBKEY), a §2 handoff row a fresh
+//                                             keyed to a job of several steps (JOBKEY), a command a required
+//                                             check runs that needs no secret or service and that no §4 Lint,
+//                                             Typecheck, Unit tests or Pre-push checks item runs (CICHECK), a
+//                                             §2 handoff row a fresh
 //                                             worker session's measured start-up use already reaches (STARTUP),
 //                                             a dontAsk settings file (DONTASK);
 //                                             "no drift" and exit 0, else exit 1. --all: every repo. --rows: then
@@ -147,8 +150,16 @@
 //                                             add one row drift names MISSING, from the template, with that
 //                                             value (a list row: one span per value), and the row's
 //                                             template subsection or section where the config lacks it; prints
-//                                             ADDED, and a §3 row's perm read back
-//   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
+//                                             ADDED, and a §3 row's perm read back (a §3 row
+//                                             with its own cell parser, as opencode-go: its
+//                                             `show --rows` line, every span its parser takes)
+//   node desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]
+//                                             change one row's value (a list row: one span per value), or add
+//                                             it from the template where the config lacks it, keeping the
+//                                             previous file as config.md.bak; a value the row's form refuses
+//                                             exits 4 naming the form, and nothing is written. Prints SET
+//                                             with the value read back from the file, or UNCHANGED
+//   node desk-env.mjs machine detect        print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
 //                                             write ~/.config/desk/machine.md (only after the user confirms),
@@ -275,10 +286,10 @@ import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { treeStatus } from './untracked.mjs';
 import { benchedModels } from './usage-files.mjs';
-import { PERMISSION_KEYS, CONFIG_ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS } from './config-schema.mjs';
+import { PERMISSION_KEYS, CONFIG_ROWS, ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS, ownCellPerm } from './config-schema.mjs';
 import {
   DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
-  addTemplateRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
+  addTemplateRow, setConfigRow, appGapLines, appPermissionGaps, appSetupGaps, askLines, askRows, availableGiB, batchBase, batchBudget, behaviourValues,
   binDir, branchProblem, checkIds, checkSections, commandPrefix, concurrencyLimits, configDrift, configPathHint, configPathOrNull,
   configRepoRoot, configRows, configValue, configValues, configuredRepos, costsPath, credsDir, currentRepo, defaultBranch, deskConfigRoot,
   driftLines, driftValues, fallbackAt, finderModel, forcedIn, forcedLine, getJson, ghRepoSettings, git, gitAuthor, githubGrantDrift,
@@ -427,32 +438,37 @@ try {
         }, (e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
         break;
       }
-      console.log(`on: ${l.on.join(' ') || 'none'}`);
-      console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
-      for (const n of LEVERS) console.log(`${n}: ${s.states[n]}`);
-      if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
-      const f = leversFrozen();
-      if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
-      if (l.unknown.length) console.log(`unknown: ${l.unknown.join(' ')} (${row} names levers desk does not know; each is read as off; ${known})`);
-      // At a Worker location with a local share, the levers needing local workers are eligible for the
-      // tickets that run here alone (lever-registry.mjs preconditions).
-      let share = 0;
-      try { share = workerLocalShare(); } catch { /* a row that does not parse is said where it is read */ }
-      if (share) {
-        import('./lever-registry.mjs').then(({ REGISTRY, preconditions, repoValues }) => {
+      // A row naming a trial's arms prints the lever with the arms it draws; one naming arms the lever
+      // does not have is refused, and the lever reads as off. The registry imports desk-env.mjs, so it
+      // is loaded without await, and the rest is printed once it has loaded.
+      import('./lever-registry.mjs').then(({ REGISTRY, trialArms, trialValues, preconditions, repoValues }) => {
+        const checked = trialArms(s, REGISTRY);
+        for (const m of Object.values(checked.refused)) console.error(`desk-env: ${row}: ${m}`);
+        console.log(`on: ${l.on.join(' ') || 'none'}`);
+        console.log(`from: ${s.from === 'pin' ? 'this ticket\'s pin (DESK_LEVERS)' : `${row}, \`${s.row ?? 'none'}\``}`);
+        for (const n of LEVERS) console.log(`${n}: ${checked.states[n]}${checked.arms[n] ? `, drawing ${trialValues(REGISTRY[n], checked.arms[n]).join(' and ')}` : ''}`);
+        if (process.env.DESK_LEVER_VALUES) console.log(`values: ${process.env.DESK_LEVER_VALUES} (this ticket's pin, DESK_LEVER_VALUES)`);
+        const f = leversFrozen();
+        if (f) console.log(`frozen: every trial in every repo is stopped, since ${f.at}${f.reason ? ` (${f.reason})` : ''}; desk-env levers thaw ends it`);
+        if (l.unknown.length) console.log(`unknown: ${l.unknown.join(' ')} (${row} names levers desk does not know; each is read as off; ${known})`);
+        // At a Worker location with a local share, the levers needing local workers are eligible for the
+        // tickets that run here alone (lever-registry.mjs preconditions).
+        let share = 0;
+        try { share = workerLocalShare(); } catch { /* a row that does not parse is said where it is read */ }
+        if (share) {
           const values = repoValues();
           const only = Object.keys(REGISTRY).filter((n) => preconditions(n, values).notes.length);
           if (only.length) console.log(`eligible, local share only: ${only.join(' ')} (config §3b "Worker location" keeps ${share}% of cloud-able tickets on this computer; only those, and the tickets placement keeps here, draw them)`);
-        }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
-      }
-      // With `auto`, one line of each managed lever's state in this repo, from its lever log.
-      if (Object.values(s.states).includes('auto')) {
-        Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {
-          const slug = repoSlug();
-          const line = LC.summaryLine({ slug, states: s.states, events: LL.read(slug).events });
-          if (line) console.log(line);
-        }).catch((e) => { console.error(`desk-env levers: the summary line: ${e.message}`); process.exitCode = 1; });
-      }
+        }
+        // With `auto`, one line of each managed lever's state in this repo, from its lever log.
+        if (Object.values(checked.states).includes('auto')) {
+          Promise.all([import('./lever-log.mjs'), import('./lever-changes.mjs')]).then(([LL, LC]) => {
+            const slug = repoSlug();
+            const line = LC.summaryLine({ slug, states: checked.states, arms: checked.arms, events: LL.read(slug).events });
+            if (line) console.log(line);
+          }).catch((e) => { console.error(`desk-env levers: the summary line: ${e.message}`); process.exitCode = 1; });
+        }
+      }).catch((e) => { console.error(`desk-env levers: the lever registry: ${e.message}`); process.exitCode = 1; });
       break;
     }
     case 'lines': {
@@ -845,7 +861,9 @@ try {
         const root = configRepoRoot(parsed, { cwd: !slug });
         const premerge = driftValues(parsed, 'pre-merge-steps');
         const jobKeyed = root && premerge && !isNone(premerge) ? jobKeyedPremerge(premerge, root) : [];
-        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed });
+        const { uncoveredCommands, ciCheckLine } = await import('./ci-commands.mjs');
+        const ciChecks = root ? uncoveredCommands(parsed, root).map(ciCheckLine) : [];
+        const lines = driftLines({ ...configDrift({ config, root }), grants: githubGrantDrift(parsed, ghRepoSettings), budgets: await repoBudgetDrift(parsed), jobKeyed, ciChecks });
         if (lines[0] !== 'no drift') drift = true;
         // --rows: every §3 row with the asks it brings, which is not drift and leaves the exit code.
         if (args.includes('--rows')) lines.push(...askLines(askRows(parsed)));
@@ -871,7 +889,17 @@ try {
       if (pos.length < 3) throw new Error('usage: desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]');
       const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos.slice(2), note });
       console.log(`ADDED §${r.section} ${r.label}: ${r.line}`);
-      if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
+      // A row with its own cell parser is read back as `show --rows` reads it, every span, not as a perm.
+      if (r.section === '3' && ownCellPerm(ROWS.find((e) => e.kind === 'perm' && e.id === norm(r.label)))) console.log(showRows([norm(r.label)]));
+      else if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
+      break;
+    }
+    case 'row': {
+      if (args[0] !== 'set' || args.length < 3) throw new Error('usage: desk-env.mjs row set <id | §3 key | "row name"> <value> [<value>…]');
+      const r = setConfigRow({ config: configPathOrNull(), row: args[1], value: args.slice(2) });
+      const spans = (xs) => (xs ? xs.map((x) => `\`${x}\``).join(' ') : '(no row)');
+      if (r.unchanged) { console.log(`UNCHANGED §${r.section} ${r.label}: already ${spans(r.now)}. Nothing written.`); break; }
+      console.log(`SET §${r.section} ${r.label}: ${spans(r.was)} -> ${spans(r.now)} (previous copy: ${r.backup})`);
       break;
     }
     case 'port-in-use':

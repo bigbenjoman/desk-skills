@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { heldFile } from './build-memo.mjs';
 import * as E from './desk-env.mjs';
 import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
@@ -330,7 +331,7 @@ const sites = new Map();
 function siteOf(slug) {
   const path = join(E.deskConfigRoot(), 'repos', slug, 'config.md');
   let at;
-  try { at = statSync(path).mtimeMs; } catch { return null; /* no config: no tracker */ }
+  try { at = heldFile(['mtime', path], () => statSync(path).mtimeMs); } catch { return null; /* no config: no tracker */ }
   if (sites.get(path)?.at === at) return sites.get(path).site;
   const site = siteFrom((id) => E.repoConfigValue(slug, id));
   sites.set(path, { at, site });
@@ -348,7 +349,8 @@ export function queuedCopies() {
     if (!site) return [];
     try { return listBatches(r.slug).map((b) => ({ ...b, slug: r.slug, ghRepo: r.ghRepo, site })); } catch { return []; }
   });
-  const stamp = batches.map((b) => { try { const s = statSync(b.queue); return `${b.site}:${b.queue}:${s.mtimeMs}:${s.size}`; } catch { return ''; } }).join('\n');
+  const stamp = batches.map((b) => heldFile(['queue stamp', b.queue], () => { try { const s = statSync(b.queue); return `${s.mtimeMs}:${s.size}`; } catch { return null; } }))
+    .map((s, i) => (s == null ? '' : `${batches[i].site}:${batches[i].queue}:${s}`)).join('\n');
   if (copiesSeen?.stamp === stamp) return copiesSeen.copies;
   const copies = new Map();
   for (const b of batches) {

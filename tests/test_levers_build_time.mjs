@@ -1,6 +1,6 @@
 // suite: levers build time (the Levers view and page built from inputs as large as the machine's)
 // layer: L1
-import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -163,6 +163,24 @@ for (const r of REPOS) {
   w(log, `${result(5.5)}\n`);
   utimesSync(log, new Date(NOW - 2 * DAY), new Date(NOW - 2 * DAY));
   t('DS-1067 a log that changed is read again', build()[0]?.cost, 5.5);
+}
+
+// DS-1493: the measured figures read every ticket merged in the window, however long ago it was admitted,
+// and keep no row for a cloud ticket whose usage is not collected yet, so a later build reads it again.
+{
+  const state = join(base, 'batch-1493');
+  const queue = join(state, 'queue.json');
+  w(queue, JSON.stringify({ tickets: {
+    'M-1': { key: 'M-1', added_at: iso(NOW - 200 * DAY), merged_at: iso(NOW - 10 * DAY) },
+    'M-2': { key: 'M-2', added_at: iso(NOW - 300 * DAY), merged_at: iso(NOW - 190 * DAY) },
+    'M-3': { key: 'M-3', added_at: iso(NOW - 3 * DAY), merged_at: iso(NOW - 2 * DAY), location: 'cloud', cloud: { session: 'sess-1', url: 'https://claude.ai/code/sess-1' } },
+  } }));
+  const memoFile = join(base, 'memo', 'measured-rows.json');
+  const memo = V.spendMemo(memoFile);
+  const rows = V.measuredRows('o__r', [{ name: null, queue, state }], NOW, memo);
+  memo.save();
+  t('DS-1493 measured: by merge time, admitted before the window or not', rows.map((r) => r.key).sort().join(), 'M-1,M-3');
+  t('DS-1493 measured: a cloud ticket with no usage yet is not kept', Object.keys(JSON.parse(readFileSync(memoFile, 'utf8')).tickets).sort().join(), 'o__r||M-1');
 }
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');

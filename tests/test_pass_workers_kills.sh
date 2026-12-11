@@ -113,10 +113,11 @@ q set K-5 state=done
 killed K-6 sess-k6
 out=$(DESK_CONFIG="$T/config-k0.md" node "$B/pass.mjs" 2>&1)
 check "DS-145 AC6 with the row at 0 a killed worker is marked failed, and the report says resuming is off" '[ "$(field K-6 state)" = "\"failed\"" ] && echo "$out" | grep -q "K-6: killed before it finished .*Resuming is off (config §3b \"Resume a killed worker (times)\" is 0)" && ! spawned_for K-6'
-# DS-554: K-11's log holds only the preflight's cost line, as FW-87's did, and spawn-worker.sh recorded
-# its session's exit code. K-12's exit file is an earlier session's.
+# DS-554: K-11's log holds only the preflight's cost line, as FW-87's did, and the line spawn-worker.sh
+# writes as it launches a session (with none, it is a start that never came up: test_pass_never_started.sh),
+# and spawn-worker.sh recorded its session's exit code. K-12's exit file is an earlier session's.
 mkdir -p "$T/state-k/workers"
-preflight_only(){ killed "$1" "$2"; printf '{"type":"desk_preflight","total_cost_usd":0.1,"num_turns":3}\n' > "$T/state-k/logs/$1.log"; touch -t 202601010000 "$T/state-k/logs/$1.log"; }
+preflight_only(){ killed "$1" "$2"; printf '{"type":"desk_preflight","total_cost_usd":0.1,"num_turns":3}\n{"type":"desk_spawn","session":"%s"}\n' "$2" > "$T/state-k/logs/$1.log"; touch -t 202601010000 "$T/state-k/logs/$1.log"; }
 preflight_only K-11 sess-k11; printf '{"session":"sess-k11","code":1,"at":"2026-11-04T09:10:00Z"}\n' > "$T/state-k/workers/K-11.exit.json"
 preflight_only K-12 sess-k12; printf '{"session":"sess-old","code":0,"at":"2026-11-04T09:10:00Z"}\n' > "$T/state-k/workers/K-12.exit.json"
 out=$(DESK_CONFIG="$T/config-k0.md" node "$B/pass.mjs" 2>&1)

@@ -115,15 +115,13 @@ rm -rf "$mt"
 # under the real automount root (/etc/wsl.conf's, or TEST_REAL_WSL_CONF's in test_run_env.sh). A
 # Windows tool desk still finds under the real root (wsl-tools.mjs windowsPath) is not started, and the
 # suite fails: it is named in the suite's DESK_WINDOWS_GUARD file (job, below), never retried.
-real_root=$(DESK_WSL_CONF="${TEST_REAL_WSL_CONF:-}" node -e 'import(process.argv[1]).then((m) => console.log(m.automountRoot()))' "$T/../desk/bin/wsl-tools.mjs" 2>/dev/null)
-[ -n "$real_root" ] || real_root=/mnt/
+real_root=''   # set by drop_automount_path (lint runs shellcheck without following the source)
+# shellcheck source=lib/automount_path.sh
+. "$T/lib/automount_path.sh"; drop_automount_path "$T/../desk/bin/wsl-tools.mjs" "${TEST_REAL_WSL_CONF:-}"
 unset TEST_REAL_WSL_CONF
-kept_path=; old_ifs=$IFS; IFS=:; set -f
-for d in $PATH; do case "${d%/}/" in "$real_root"[A-Za-z]/*) ;; *) kept_path="$kept_path${kept_path:+:}$d" ;; esac; done
-set +f; IFS=$old_ifs
 mkdir -p "$OUT/automount" || exit 1
 printf '[automount]\nroot = %s/automount/\n' "$OUT" >"$OUT/wsl.conf"
-export PATH="$kept_path" DESK_WSL=0 DESK_WSL_CONF="$OUT/wsl.conf" DESK_WINDOWS_GUARD_ROOT="$real_root"
+export DESK_WSL=0 DESK_WSL_CONF="$OUT/wsl.conf" DESK_WINDOWS_GUARD_ROOT="$real_root"
 # Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
 # (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
 # and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its

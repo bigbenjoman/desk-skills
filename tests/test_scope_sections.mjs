@@ -8,7 +8,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, BASH32_PR_SLOW } from './scope_sections.mjs';
+import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, nearest, BASH32_PR_SLOW } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -226,6 +226,13 @@ t('DS-986 AC5 without l3Direct (CI) L3 suites are selected through imports as be
   [decide(M('desk/bin/queue.mjs'), lmap).suites.join(' '), 'ci' in decide(M('desk/bin/queue.mjs'), lmap), decide(M('desk/bin/queue.mjs'), lmap).reason],
   ['test_drive.sh test_e2e.sh test_lint.sh test_pass.mjs', false, '1 changed file(s) reach 4 of 8 suites']);
 t('DS-986 direct claims are what a suite names or globs, before any load is followed', [[...(lmap.direct.get('desk/bin/pass.mjs') ?? [])].sort(), [...(lmap.direct.get('desk/bin/queue.mjs') ?? [])]], [['test_drive.sh', 'test_e2e.sh', 'test_pass.mjs'], []]);
+
+// What a large related.sh run takes first (test_related_pick.mjs has what fits its limit).
+const near = (ch, before) => { const n = nearest(ch, lmap, before); return [n.changed.join(' '), n.direct.join(' ')]; };
+t('DS-1539 AC3 nearest: the suites changed, and those claiming a changed file directly, not through imports', near(M('tests/test_drive.sh', 'desk/bin/lock.mjs')), ['test_drive.sh', 'test_data.mjs test_e2e_lock.sh']);
+t('DS-1539 AC3 nearest: a deleted or renamed file counts for the suites claiming it in the base tree', [near([{ status: 'D', path: 'desk/bin/pass.mjs' }], lmap), near([{ status: 'R', path: 'desk/bin/new.mjs', from: 'desk/bin/pass.mjs' }], lmap)], [['', 'test_drive.sh test_e2e.sh test_pass.mjs'], ['', 'test_drive.sh test_e2e.sh test_pass.mjs']]);
+t('DS-1539 AC5 nearest: a new suite git does not track yet is a changed one', near([{ status: 'A', path: 'tests/test_new.sh' }])[0], 'test_new.sh');
+t('DS-1539 AC3 nearest: a deleted suite is not a changed one', near([{ status: 'D', path: 'tests/test_drive.sh' }], lmap)[0], '');
 
 // DS-818: root documents and scripts, and files under tests/ that are not suites, are claimed like any
 // other file; desk-env.mjs gaining exports runs the suites that use them.

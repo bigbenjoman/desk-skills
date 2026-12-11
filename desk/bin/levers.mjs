@@ -28,9 +28,9 @@
 import { realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowStates } from './desk-env.mjs';
+import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues, rowArms, rowStates } from './desk-env.mjs';
 import { auditP0Replay } from './levers-audit.mjs';
-import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued } from './lever-registry.mjs';
+import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued, trialArms } from './lever-registry.mjs';
 import { appendChecked, BY_HAND, byHand, isStateChange, keptByDesk, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
 import { exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
@@ -171,7 +171,7 @@ export function decide({ repo, lever, choice, share = null, configRoot = deskCon
   const event = written ?? pending;
   // The share goes in before the decision line, so a run stopped between the two is finished by the
   // same command: the override is found pending, and a ramp already written for its trial is not repeated.
-  const ramp = share == null ? null : startShare({ r, lever, share, override: event, now, registry });
+  const ramp = share == null ? null : startShare({ r, lever, share, override: event, now, registry, configRoot });
   const entry = {
     id: event.decision_id, at: event.at, repo: r.ghRepo, ticket: null, question: `Is ${lever} ${choice}${share == null ? '' : ` at ${pct(share)}`} in ${r.name}?`,
     options: [choice, ...choices.filter((c) => c !== choice)], chose: choice, category: CATEGORY, pr: null, source: 'levers', run: null,
@@ -186,13 +186,15 @@ export function decide({ repo, lever, choice, share = null, configRoot = deskCon
 
 // Writes the `ramp` event that starts the trial `override` began at `share`: its trial id is the one
 // admission draws under (levers-auto.mjs trialId over the lever's state), so it must still be that
-// trial. -> the ramp event, written now or by an earlier run of the same command.
-function startShare({ r, lever, share, override, now, registry }) {
+// trial, with the arms the repo's row names for it. -> the ramp event, written now or by an earlier run
+// of the same command.
+function startShare({ r, lever, share, override, now, registry, configRoot }) {
   let found = null;
+  const arms = trialArms({ arms: rowArms(repoConfigValues(r.slug, 'levers', configRoot)) }, registry).arms[lever];
   const written = appendFrom(r.slug, (events) => {
     const s = leverStatesIn(events, registry)[lever];
     if (s.state !== 'trial' || s.id !== override.id) return { why: `${lever}'s trial in ${r.name} changed before its share was set (it is ${s.state} now), so no share was written: decide it again` };
-    const id = trialId(r.slug, lever, s);
+    const id = trialId(r.slug, lever, s, arms);
     found = events.find((e) => e.kind === 'ramp' && e.lever === lever && e.trial_id === id && e.to === share) ?? null;
     if (found) return null;
     const from = exposureOf(events, { key: lever, id }, registry[lever].ramp, undefined, registry).share;
@@ -319,7 +321,7 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
       const relist = spentBy(events, i, lever).map(({ v, id: itemId, at: _at, repo: _repo, ...rest }) => ({ ...rest, at, relisted_from: itemId, relisted_by: id }));
       // A trial the undo restores answers a blind audit P0 recorded while it was off, in this same write.
       // Each carries the undo's decision id, so a run finishing this undo logs the trip's decision too.
-      const replay = auditP0Replay({ slug: r.slug, name: r.name, events: [...events, override], states: rowStates(repoConfigValues(r.slug, 'levers', configRoot)), at })
+      const replay = auditP0Replay({ slug: r.slug, name: r.name, events: [...events, override], states: rowStates(repoConfigValues(r.slug, 'levers', configRoot)), arms: rowArms(repoConfigValues(r.slug, 'levers', configRoot)), at })
         .map((e) => ({ ...e, replayed_by: id }));
       replays = replay.length;
       return [override, ...relist, ...replay];
