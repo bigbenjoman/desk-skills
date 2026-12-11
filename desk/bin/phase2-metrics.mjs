@@ -161,6 +161,7 @@ const promotionPrs = (promotions) => promotions.flatMap((p) => [...(p?.merged ??
 // its queue tickets or its batches' `promotions` record, which no desk process made unless the record names
 // the merge driver. A kept PR or a promotion PR none of them shows merged is asked of GitHub (`view`, as
 // ghPr gives it): it counts, at GitHub's time, only where it merged. Throws where GitHub does not give one.
+// One they do show merged, and not by the driver, is asked too, for the earlier time GitHub may give it.
 // A merge made outside desk is logged when it is found, so a PR is dated by the earliest time any record
 // gives it, and made by whom the first of them names.
 export function deskMerges(log, repo, tickets, view, promotions = []) {
@@ -180,9 +181,13 @@ export function deskMerges(log, repo, tickets, view, promotions = []) {
   for (const m of own.flatMap((o) => o.merges)) note(m.pr, m.at, m.by, m.rough);
   for (const m of promoted) note(m.pr, m.at, null);
   const asked = [...own.flatMap((o) => o.kept).map((pr) => [pr, 'which a reworked ticket kept']), ...promoted.map((m) => [m.pr, 'a batch\'s promotion PR'])];
+  // One already dated is asked too unless the driver merged it: a merge made outside desk is logged when a
+  // pass found it, and a kept PR has no ticket merge record to date it earlier, so GitHub's time is the only one.
   for (const [pr, what] of asked) {
-    if (out.has(String(pr))) continue;
+    const had = out.get(String(pr));
+    if (had?.driver) continue;
     const v = view(pr);
+    if (had && !v?.state) continue;
     if (!v?.state) throw new Error(`PR #${pr}, ${what}, could not be read from GitHub, so whether it merged is not known`);
     if (v.state === 'MERGED') note(pr, v.mergedAt, null);
   }

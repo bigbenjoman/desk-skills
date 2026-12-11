@@ -191,6 +191,14 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
     M.deskMerges(lateLog, 'o/r', [{ result: { pr: 50 }, pr_status: { pr: 50, state: 'MERGED', merged_at: iso(WIN.to - 1000) } },
       { merged_at: iso(WIN.from), result: { pr: 52 }, pr_status: { pr: 52, state: 'MERGED' } }], view, [{ pr: 51, merged_at: iso(WIN.to - 2000) }]).map((m) => [m.pr, m.by, iso(m.at)]),
     [[50, 'github someone', iso(WIN.to - 1000)], [51, 'github someone', iso(WIN.to - 2000)], [52, 'github someone', iso(WIN.to + DAY)]]);
+  const keptLate = (...rows) => M.deskMerges(rows, 'o/r', [{ merged_at: iso(WIN.from), merge: { by: null, pr: 11, at: iso(WIN.from) }, merged_pr: [11, 15] }], view)
+    .filter((m) => m.pr === 15).map((m) => [m.pr, m.by, iso(m.at)]);
+  t('hand merges: a reworked ticket\'s kept PR logged only when it was found is dated when GitHub merged it, and one the driver logged is not asked',
+    [keptLate(found(15, WIN.to + DAY)), keptLate({ event: 'merged', repo: 'o/r', pr: 15, by: 'merge-driver o__r', at: iso(WIN.to + DAY) })],
+    [[[15, 'github someone', iso(WIN.from + 15_000)]], [[15, 'merge-driver o__r', iso(WIN.to + DAY)]]]);
+  t('hand merges: a kept PR the merge log dates keeps that date where GitHub does not give it',
+    M.deskMerges([found(99, WIN.to)], 'o/r', [{ merge: { by: null, pr: 11, at: iso(WIN.from) }, merged_pr: [11, 99] }], view).filter((m) => m.pr === 99).map((m) => iso(m.at)),
+    [iso(WIN.to)]);
   const driven = n(19, (i) => ({ event: 'merged', repo: 'o/r', pr: 100 + i, by: 'merge-driver o__r', ticket: `M-${i}`, at: iso(WIN.from) }));
   const byHand = n(2, (i) => ({ event: 'merged', repo: 'o/r', pr: 200 + i, by: 'session x', ticket: `N-${i}`, at: iso(WIN.from) }));
   const shareOf = (ps) => {
