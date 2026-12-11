@@ -744,6 +744,7 @@ const goneAt = { session: 'session_x', pr_at: 'x', abandoned_at: 'y', abandoned_
 t('issue-1743 AC3 once its session is recorded abandoned, those run here as before: a local worker',
   [cloudFixRoute(onPr({ fix: { ...treeFix }, cloud: goneAt })), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt }), { effort: true }), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt, resume: 'pending' })), cloudFixRoute(onPr({ fix: { ...conflictFix }, cloud: goneAt, handoff: 'pending' }))].join(), ',,,');
 t('issue-1743 a checks try keeps its exclusions: with the effort lever on, or as a resume, it is a local worker', [cloudFixRoute(onPr(), { effort: true }), cloudFixRoute(onPr({ handoff: 'pending' }))].join(), ',');
+t('DS-1578 an escalation try is a local worker, a conflict try on a live session too', [cloudFixRoute(onPr({ fix: { ...checksFix, escalate: 'fable' } })), cloudFixRoute(onPr({ fix: { ...conflictFix, escalate: 'rebuild' } }))].join(), ',');
 t('issue-1552 a review-only try is a local worker', cloudFixRoute(onPr({ fix: { ...checksFix, kind: 'rereview' } })), null);
 t('issue-1552 a resume runs here', cloudFixRoute(onPr({ resume: 'pending' })), null);
 t('issue-1552 a finished try goes nowhere', cloudFixRoute(onPr({ fix: { ...checksFix, finished: true } })), null);

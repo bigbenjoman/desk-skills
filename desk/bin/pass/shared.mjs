@@ -390,8 +390,9 @@ export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } =
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
-// resume or handoff (which run here), or with the effort lever on (`effort`), which no cloud session
-// can be given. A conflict try on a live session is sent to it whatever else holds (issue-1743 AC1):
+// resume or handoff (which run here), an escalation try (fix-tries.mjs escalationStep), whose model, effort
+// and Codex diagnosis are set at a local start, or with the effort lever on (`effort`), which no cloud
+// session can be given. Any other conflict try on a live session is sent to it (issue-1743 AC1):
 // one the merged-tree check holds, a resume or handoff, or with the effort lever on. Otherwise it would
 // wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
 // its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
@@ -401,7 +402,7 @@ export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } =
 // test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
 export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
   const f = t?.fix;
-  if (!f || f.finished) return null;
+  if (!f || f.finished || f.escalate) return null;
   if (!cloudPrHere(t)) return !effort && localConflictCloud(t, unpushed) ? 'new' : null;
   if (t.cloud?.local_pr && !(conflictOnly(t) && unpushed() === 0)) return null;
   if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
