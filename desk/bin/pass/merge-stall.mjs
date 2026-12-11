@@ -6,8 +6,9 @@
 // The first pass that sees one ready at a head keeps the time in `seen` ({ <pr>: { head, since } }, kept
 // in <state>/merge-driver/ready-seen.json). Once it has stayed ready for STALL_MS, it is a stall unless the
 // driver accounts for it: a merge or a hold, of no head or of this one, among what the driver said of it
-// (below), or a loop line in the log's last LOOP_TAIL lines holding every merge (a red base, merges paused,
-// the base or the PR list unreadable). A stall is a desk finding naming the PR and what the driver last
+// (below), a loop line in the log's last LOOP_TAIL lines holding every merge (a red base, merges paused,
+// the base or the PR list unreadable), or the sync try the driver asked for at this head was asked within
+// STALL_MS or is running. A stall is a desk finding naming the PR and what the driver last
 // said of it, and the pass wakes the driver to look again. One per PR and head.
 //
 // What the driver said of a PR is `said[<pr>]` ({ at, lines }), its record of the PR's lines in the last
@@ -17,19 +18,22 @@
 // here), the driver's log, oldest first, stands in for it: its latest line naming the PR.
 import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
 import { prNames } from '../recoveries.mjs';
-import { syncTryNext } from '../spawn-order.mjs';
+import { finishingTry, syncTryNext } from '../spawn-order.mjs';
 import { statusOfView } from './pr-status.mjs';
 import { readyToStart } from './shared.mjs';
 
 export const STALL_MS = 15 * 60 * 1000;
 // A driver line that says why a PR is not merging, or that it merged: a hold, a refusal, a wait.
-const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bnot yet green\b/;
+const ACCOUNTED = /\bMERGED\b|\bHELD\b|\bNOT merged\b|\bnot merging\b|\bcould not\b|\bbacked off\b|\bwaits on\b|\bred at\b|\bnot based on\b|\bnot green yet\b/;
 // A loop's line that holds every PR, naming none.
 const LOOP_HOLD = /\bHOLDING on red\b|\bmerges paused: |\bbase unreadable on\b|\bcould not list (the open )?PRs\b|\bgh is signed out\b/;
 const LOOP_TAIL = 40;
 // The head a driver line is about ("#5 red at 1a2b3c4d5 …"): a line about another head accounts for none.
 const ofHead = (line, head) => { const m = /\bat ([0-9a-f]{9})\b/.exec(line); return !m || head.startsWith(m[1]); };
 const accounts = (lines, head) => lines.some((l) => ACCOUNTED.test(l) && ofHead(l, head));
+// A sync try of the PR at this head that was asked within STALL_MS, or whose worker is running.
+const syncing = (t, head, now) => t.base_sync?.head === head && (now - Date.parse(t.base_sync.at) < STALL_MS
+  || (t.state === 'running' && finishingTry(t) && t.fix.kind === 'sync' && t.fix.head === head));
 
 // GitHub's mergeStateStatus values a green PR merges from: CLEAN, and HAS_HOOKS and UNSTABLE (a check no
 // branch rule requires is failing or pending), which GitHub merges too. BEHIND, BLOCKED, DIRTY, DRAFT and
@@ -56,7 +60,7 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
   const found = new Map();
   for (const t of tickets) {
     const s = prStatusOf(t);
-    if (!t.merged_at && ready(s)) found.set(Number(s.pr), { key: t.key, s });
+    if (!t.merged_at && ready(s)) found.set(Number(s.pr), { t, s });
   }
   const list = Array.isArray(prs) ? prs : [];
   const listed = new Set(list.map((p) => Number(p?.number)));
@@ -67,18 +71,18 @@ export function mergeStalls({ tickets, prs = [], base = null, said = null, seen 
     // A PR the pass has since read closed or merged is no longer the driver's to merge.
     if (!t || (Number(t.pr_status?.pr) === n && t.pr_status.state !== 'OPEN')) continue;
     const s = statusOfView({ ...p, state: 'OPEN' }, n);
-    if (ready(s)) found.set(n, { key: t.key, s });
+    if (ready(s)) found.set(n, { t, s });
   }
-  for (const [pr, { key, s }] of found) {
+  for (const [pr, { t, s }] of found) {
     const was = seen[pr];
     const since = was?.head === s.head && Number.isFinite(was.since) ? was.since : now;
     next[pr] = { head: s.head, since };
-    if (now - since < STALL_MS || holdingAll) continue;
+    if (now - since < STALL_MS || holdingAll || syncing(t, s.head, now)) continue;
     const logged = lines.findLast((l) => new RegExp(`#${pr}(?![0-9])`).test(l)) ?? null;
     const rec = said?.[pr];
     const fresh = rec && Number.isFinite(rec.at) && now - rec.at < STALL_MS ? rec.lines ?? [] : null;
     if (said == null ? logged && accounts([logged], s.head) : fresh && accounts(fresh, s.head)) continue;
-    stalls.push({ key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
+    stalls.push({ key: t.key, pr, head: s.head, since, last: rec?.lines?.at(-1) ?? logged ?? lines.at(-1) ?? null });
   }
   return { seen: next, stalls };
 }
