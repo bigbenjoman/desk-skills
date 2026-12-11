@@ -32,7 +32,8 @@
 //            none with that login while it fails (upload-queue.mjs signedIn). It is one item for the
 //            machine per login, however many repos and batches find it (browserSignins): told by the
 //            first slot to find it, or one taking over from a slot whose state folder is gone, and gone
-//            once a slot checking that login, not reusing an earlier pass's results, finds it passing
+//            once a slot checking that login, not reusing an earlier pass's results, finds it passing.
+//            With no X display for the sign-in window (x-display.mjs), its fix is the display's
 //   disk     free space on the worktrees disk, against config §3b "Free disk floor (GB)" (default 20)
 //   database `docker exec <container> pg_isready`  where §4 Local database is `postgres container <name>`
 //                                                 and setup-worktree.sh makes a per-ticket database in it
@@ -137,6 +138,7 @@ import { probeNow } from './usage-probe.mjs';
 import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
+import { findDisplay } from './x-display.mjs';
 import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { highestFilable, priorityOf } from './candidates.mjs';
@@ -377,6 +379,12 @@ function browserCheck() {
     const s = signedIn({ profile });
     return s.ok ? { ok: true, file: s.file } : { ok: false, why: s.why, file: s.file };
   } catch (e) { return { ok: false, why: file ? `the GitHub login in ${file} could not be read (${e.message})` : e.message, file }; }
+}
+
+// How the person signs the profile in: the display the sign-in window lacks comes before the sign-in.
+function signinFix() {
+  const d = findDisplay({ background: true });
+  return d.ok ? byId.browser.fix : `the sign-in window has no X display (${d.why}), so first ${d.fix}`;
 }
 
 // The machine's browser sign-in items, one per saved GitHub login (its session file, `file`) found
@@ -1258,8 +1266,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     push.push({ key: `health:${slug}:claude:${loginKey(l)}`, text: `desk ${slug}: Claude login ${l.name} ${out}. Fix: ${fix}` });
   }
   if (tellsBrowser) {
-    stalls.push(`health: ${label('browser')} failed: ${browserOut.why} — fix: ${byId.browser.fix}; every repo's screenshot uploads with that login wait in the machine's upload queue until it passes, and new workers still start`);
-    push.push({ key: `${SIGNIN_KEY}:${signinId(browserOut.file)}`, text: `desk: the browser profile's GitHub login is not signed in (${browserOut.why}), so every repo's screenshot uploads with that login wait in the machine's upload queue; workers still start. Fix: ${byId.browser.fix}` });
+    const fix = signinFix();
+    stalls.push(`health: ${label('browser')} failed: ${browserOut.why} — fix: ${fix}; every repo's screenshot uploads with that login wait in the machine's upload queue until it passes, and new workers still start`);
+    push.push({ key: `${SIGNIN_KEY}:${signinId(browserOut.file)}`, text: `desk: the browser profile's GitHub login is not signed in (${browserOut.why}), so every repo's screenshot uploads with that login wait in the machine's upload queue; workers still start. Fix: ${fix}` });
   }
   const missingDir = missingLoginsDir();
   clearFound(missingDir, missing);

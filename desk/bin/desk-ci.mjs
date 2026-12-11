@@ -43,7 +43,7 @@ export { parseWorkflow, checkNameOf };
 // ---- the rules --------------------------------------------------------------------------------
 
 const all = (k) => (k ? [k.line, ...k.block] : []);
-const textOf = (k) => (k ? [k.value, ...k.block.map((l) => l.text)].join('\n') : '');
+export const textOf = (k) => (k ? [k.value, ...k.block.map((l) => l.text)].join('\n') : '');
 
 // Every secret but GITHUB_TOKEN a set of lines hands over, one hit per line.
 function secretHits(lines, why = '') {
@@ -231,7 +231,7 @@ function dependabotBranch(text, aws) {
   return new RegExp(ACTOR('[!=]=')).test(text) ? 'not-hosted' : 'missing';
 }
 
-const tokens = (s) => s.split(/[\s,[\]"'{}]+/).filter((t) => t && t !== '-' && !/^[\w-]+:$/.test(t));
+export const tokens = (s) => s.split(/[\s,[\]"'{}]+/).filter((t) => t && t !== '-' && !/^[\w-]+:$/.test(t));
 
 // A YAML flow sequence's items, split at top-level commas: a `${{ }}` or a quoted item may hold one.
 function flowItems(s) {
