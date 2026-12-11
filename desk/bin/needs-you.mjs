@@ -1851,14 +1851,31 @@ const GATE_WORDS = { main: 'the default branch has', production: 'production run
 // from the claim at the latest (claimLive, as pass.mjs releases a ticket's claim). 0 never lapses while a
 // transcript is there; with none the claim has lapsed, and the item needs the person again. Null where
 // none is live. A claim for a person (claim --for) has no transcript, so it lapses that many hours after
-// it was made, and with 0 never.
+// it was made, and with 0 never. A claim on a check something waits on (holdingOf) lapses once it has
+// held that wait past those hours, however active its session is (heldPast).
 export function liveClaim(r, key, register = readRegister(r.stateDir), now = Date.now()) {
   const c = claimOf(register, key);
   if (!c) return null;
   const { hours } = claimHoursOf(r.slug);
+  if (heldPast(c, holdingOf(r.q, key), hours, now)) return null;
   if (c.person) return !(hours > 0) || now - (Date.parse(c.at) || 0) <= hours * 3600e3 ? c : null;
   return claimLive(transcriptOf(c.session), c.at, hours, now) ? c : null;
 }
+// What waits on follow item `key` of queue `q`, { flow, since } (ms), or null: the batch's archive, once
+// the archive check has stamped the item's ticket promoted_at as it logs that the batch waits on its
+// follow-on steps (batch.mjs archiveCheck). The archive can run from that time, so it has waited since.
+export function holdingOf(q, key) {
+  if (!String(key ?? '').startsWith(FOLLOW)) return null;
+  const t = q?.tickets?.[String(key).slice(FOLLOW.length).split(':')[0]];
+  const at = Date.parse(t?.promoted_at ?? '');
+  return followOnPending(t) && Number.isFinite(at) ? { flow: `batch ${q.batch ?? 'standing'}'s archive`, since: at } : null;
+}
+// Whether claim `c` has held what waits on its item (`holding`, holdingOf) past `hours`, counted from the
+// claim or the start of the wait, whichever is later. 0 never releases it.
+export const heldPast = (c, holding, hours, now = Date.now()) => !!c && !!holding && hours > 0
+  && now - Math.max(Date.parse(c.at) || 0, holding.since) > hours * 3600e3;
+// The words for claim `c` holding `holding` at `now`: "holding batch X's archive for 2d".
+export const holdingText = (holding, now = Date.now()) => `holding ${holding.flow} for ${since(now - holding.since)}`;
 // A session's live claim on parked ticket `t` (claim <KEY> --by <session>), made since it last parked:
 // desk-q's Waiting row "being handled by <session>". A park after the claim needs the person again.
 export function parkClaim(r, t, register = readRegister(r.stateDir), now = Date.now()) {
@@ -3608,7 +3625,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap((b) => [...followItems(b, reads), ...linkItems(b), ...unpromotedItems(b), ...duplicateItems(b)])) {
     const claim = f.item.kind === 'follow' ? liveClaim(f.r, f.t.key, readRegister(f.r.stateDir), now) : null;
     const key = claim && putOffKey(f.r, f.t, f.item);
-    if (claim && !['put_off', 'dismissed'].includes(lookupItem(readRegister(f.r.stateDir), key).status)) checking.push({ r: f.r, t: f.t, ...f.item, claim, putOffKey: key, putOffDir: f.r.stateDir, since: f.item.since, broken: false });
+    if (claim && !['put_off', 'dismissed'].includes(lookupItem(readRegister(f.r.stateDir), key).status)) checking.push({ r: f.r, t: f.t, ...f.item, claim, holding: holdingOf(f.r.q, f.t.key), putOffKey: key, putOffDir: f.r.stateDir, since: f.item.since, broken: false });
     else repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind ?? 0);
   }
   for (const f of inScope.flatMap(noPrItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, f.said);
@@ -3694,8 +3711,9 @@ const runLine = (r) => {
 // The put-off count, after the item count: they are not listed again until their inputs change.
 const putOffLine = (c) => (c.putOff ? ` ${c.putOff} put off with not-now, left out until ${c.putOff === 1 ? 'it changes' : 'they change'}.` : '');
 // The PRs that move without the person, on the same line, in desk-q's words for its Merging row.
-const movingLine = (c) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
-  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}.`).join('')
+// A claimed check something waits on says what, and for how long (holdingText).
+const movingLine = (c, now = Date.now()) => (c.moving ?? []).map((m) => ` Moves without you: PR #${m.pr} (${m.key}${c.named ? '' : `, ${m.r.name}`}), ${m.text}.`).join('')
+  + (c.checking ?? []).map((i) => ` Checking (${i.claim.session ?? i.claim.person}): ${i.t.key}${c.named ? '' : `, ${i.r.name}`}, a check after merge ${i.claim.person ? 'claimed for them' : 'that session took on'}${i.holding ? `, ${holdingText(i.holding, now)}` : ''}.`).join('')
   + (c.waiting ?? []).map((i) => ` Waiting on ${andList(i.waitingOn)}: PR #${i.pr}${c.named ? '' : ` (${i.r.name})`}, a review requested from ${i.waitingOn.length === 1 ? 'them' : 'each'}; yours again once it is answered.`).join('')
   + (c.held ?? []).map((h) => ` Held by the orchestrator: ${h.key}${c.named ? '' : ` (${h.r.name})`}, ${h.text}.`).join('')
   + (c.usage ?? []).map((u) => ` Lifts by itself${c.named ? '' : ` (${u.r.name})`}: ${u.text}.`).join('');
@@ -3720,10 +3738,21 @@ const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.lengt
 export const forSession = (i) => i.kind === 'follow' && i.who === 'agent';
 const sessionText = (c) => `For a session: ${c.length} check${c.length === 1 ? '' : 's'} after merge a session can run or read; claim one (claim <item> --by <session>), or say done once it has run.`;
 const fyiText = (c) => `For your information: ${c.length} item${c.length === 1 ? '' : 's'} desk counts as nothing for you to do; done or gone clears one.`;
-export function listText(c, now = Date.now()) {
+// A check session `me` claimed that something waits on (holdingOf) comes first in its own list, under a
+// line naming what it holds, so the session that took it on sees what its claim keeps waiting.
+const heldByText = (i, now) => [`Claimed by you, holding ${i.holding.flow}:`,
+  `${i.r.word} ${i.t.key} ${i.kind} ${since(now - i.holding.since)} | ${i.need} | ${holdingText(i.holding, now)}: check it, then record ${i.r.word} ${i.t.key} done, and it goes ahead`];
+export function listText(c, now = Date.now(), me = process.env.CLAUDE_CODE_SESSION_ID || null) {
+  const first = me ? (c.checking ?? []).filter((i) => i.holding && i.claim.session === me) : [];
+  if (first.length) c = { ...c, checking: c.checking.filter((i) => !first.includes(i)) };
+  const top = first.flatMap((i) => heldByText(i, now));
+  const body = listBody(c, now);
+  return top.length ? [...top, body].join('\n') : body;
+}
+function listBody(c, now) {
   const fyi = c.items.filter(forInfo);
   const mine = c.items.filter((i) => !forSession(i) && !forInfo(i)), theirs = c.items.filter((i) => forSession(i) && !forInfo(i));
-  const nothing = `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c)}`;
+  const nothing = `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c, now)}`;
   if (!mine.length && !theirs.length && !fyi.length) return nothing;
   // A repo-level item is the person's own step, so who runs the batch says nothing about it.
   const lines = mine.length ? [...new Set(mine.filter((i) => !i.repoLevel).map((i) => i.r))].map(runLine) : [nothing];
@@ -3744,7 +3773,7 @@ export function listText(c, now = Date.now()) {
   };
   shown.forEach(itemLines);
   const n = new Set(repos.map((r) => r.slug)).size;
-  if (mine.length) lines.push(`${shown.length} item${shown.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c)}`);
+  if (mine.length) lines.push(`${shown.length} item${shown.length === 1 ? '' : 's'} in ${n} repo${n === 1 ? '' : 's'}.${putOffLine(c)}${movingLine(c, now)}`);
   if (theirs.length) {
     lines.push(sessionText(theirs));
     byRoot(theirs).forEach(itemLines);

@@ -95,7 +95,7 @@ t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status)
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
 t('AC16 it is a transition event with its reason code', [a1t[0].kind, a1t[0].reason_code, a1t[0].actor], ['transition', 'adopt_all_conditions', 'levers-auto']);
-t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, cost_incomplete: 2, fp_reset: 0 }]);
+t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, 'ran in the cloud': 0, cost_incomplete: 2, fp_reset: 0 }]);
 const e = a1t[0];
 t('AC11 the line holds n per arm, both estimates with 90% intervals, each guardrail, the commit range, the fingerprint and the reason',
   [e.n.on != null && e.n.off != null, ['est', 'lo90', 'hi90'].every((k) => Number.isFinite(e.mechanism[k])), ['ratio', 'lo90', 'hi90'].every((k) => Number.isFinite(e.cost[k])),
@@ -1170,6 +1170,19 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1036 AC4 and each model\'s own decision against config, as its row weighed it', ['sonnet', 'haiku'].map((v) => !!rep[v]?.decision && rep[v].decision === line.values[v].decision && rep[v].reason === line.values[v].reason), [true, true]);
   t('DS-1036 the baseline carries no decision of its own', 'decision' in (rep.config ?? {}), false);
   t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', WM]);
+
+  // DS-1550 AC4: a trial whose row names sonnet alone is weighed on its own trial id, sonnet against
+  // config, never on the tickets the full trial drew before.
+  const SS = 'acme__wm-subset';
+  const sid = `${SS}/${WM}/initial=sonnet`;
+  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
+  const subset = [['config', 10], ['sonnet', 6]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => srow(v, c + (i % 2) * 0.5, sid)));
+  const before = [['config', 30], ['haiku', 1]].flatMap(([v, c]) => Array.from({ length: 12 }, () => srow(v, c, `${SS}/${WM}/initial`)));
+  evaluate({ repos: [{ ...repo(SS, [...subset, ...before]), arms: { [WM]: ['sonnet'] } }], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
+  const sline = evalsOf(SS).filter((e) => e.lever === WM).at(-1);
+  t('DS-1550 AC4 a subset trial weighs only the arms it drew', [Object.keys(sline?.values ?? {}), sline?.p_required], [['sonnet'], DECISION_RULE.probability]);
+  t('DS-1550 AC4 on its own tickets: none the full trial drew is counted', [sline?.values?.sonnet?.n?.on, sline?.values?.sonnet?.n?.off], [12, 12]);
+  t('DS-1550 AC4 and its report, which the Levers page lists, names only those arms', Object.keys(sline?.value_report ?? {}).sort(), ['config', 'sonnet']);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
@@ -1538,6 +1551,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1445 a pin mismatch still comes first', why({ ...cloud, pin_mismatch: true }, null, null), 'pin_mismatch');
   t('DS-1445 a cloud ticket whose usage was captured is not "cloud usage missing"', why({ ...cloud, tokens: read }, null, null), 'cost_incomplete');
   t('DS-1445 a local ticket is never "cloud usage missing"', [why({ location: 'local', cost: 1, cost_complete: true, tokens: unread }, null, null), why({ location: 'local', cost: 1, cost_complete: false, tokens: unread }, null, null)], [null, 'cost_incomplete']);
+  const ran = { location: 'cloud', cost: 1, cost_complete: true, tokens: read };
+  t('DS-1550 AC7 a ticket that ran in the cloud is weighed under no finder-model arm, its pin drawn before or not', [why(ran, 'finder-model', null), why({ ...ran, location: 'local' }, 'finder-model', null)], ['ran in the cloud', null]);
+  t('DS-1550 AC7 a lever not needing local workers still weighs it, as does the ticket-wide reading', [why(ran, 'codex', null), why(ran, null, null)], [null, null]);
 }
 // DS-1437: the start-text lever is weighed on desk text bytes per start (the system prompt, first message,
 // --agents file and desk skill files read before the first edit), over the starts that recorded all four,

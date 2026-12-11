@@ -110,13 +110,21 @@ export const runFailed = (rec, left) => !!rec?.runId && rec.state === 'done'
   && (rec.conclusion === 'failure' || (rec.conclusion === 'success' && rec.cells != null && left >= rec.cells));
 
 // The first error line of `gh run view <id> --log-failed` (each line `<job>\t<step>\t<time> <text>`),
-// or null when it has none.
-const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+// or null when it has none. The echoed step script is skipped (unechoed).
+// gh prints a colour code's escape byte as the two characters `^[`, so either is one. A step's first
+// line opens with a byte-order mark before its time.
+const ANSI = /(?:\x1b|\^\[)\[[0-9;]*[A-Za-z]/g;
 const STAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s*/;
+// The runner's command colour, which it prints each line of the step's script in.
+const COMMAND = /^(?:\x1b|\^\[)\[36;1m/;
 const ERROR = /\b(?:error|errors|fatal|failed|failure|exception)\b/i;
-const logLines = (log) => String(log ?? '').split(/\r?\n/).map((l) => l.replace(ANSI, '').split('\t').pop().replace(STAMP, '').trim());
+// Each line's text, with `echo` where the runner printed it in its command colour.
+const logEntries = (log) => String(log ?? '').split(/\r?\n/).map((l) => {
+  const raw = l.split('\t').pop().replace(/^﻿/, '').replace(STAMP, '');
+  return { text: raw.replace(ANSI, '').trim(), echo: COMMAND.test(raw) };
+});
 export function firstErrorLine(log) {
-  const line = logLines(log).find((l) => ERROR.test(l));
+  const line = unechoed(logEntries(log)).find((l) => ERROR.test(l));
   return line ? line.replace(/^##\[error\]\s*/, '').trim() || null : null;
 }
 
@@ -137,21 +145,21 @@ export const readError = (line) => READ_ERROR.test(String(line ?? '').replace(/"
 // cannot crowd out the line naming the file that failed. GitHub's echo of the step script is left out
 // (unechoed).
 export function errorLinesIn(log) {
-  const lines = failureLines(unechoed(logLines(log)).map((l) => ({ annotation_level: 'failure', message: l.replace(/^##\[error\]\s*/, '').trim() })));
+  const lines = failureLines(unechoed(logEntries(log)).map((l) => ({ annotation_level: 'failure', message: l.replace(/^##\[error\]\s*/, '').trim() })));
   const named = [...new Set(lines.filter(namesError))];
   const inRepo = (l) => (l.match(PATH_TOKEN) ?? []).some((m) => m.includes('/') && isPath(m));
   return [...named.filter(inRepo), ...named.filter((l) => !inRepo(l))].slice(0, LOG_ERRORS_MAX);
 }
 const namesError = (l) => (NAMES_CAUSE.test(l) || ERROR.test(l) || readError(l)) && !NO_CAUSE.test(l);
-// A log's lines less each `##[group]Run` block: GitHub echoing the step's script, the same on every job
-// and every PR.
-const unechoed = (lines) => {
+// A log's lines (logEntries) less each `##[group]Run` block and each line in the runner's command colour:
+// GitHub echoing the step's script, the same on every job and every PR.
+const unechoed = (entries) => {
   let echo = false;
-  return lines.filter((l) => {
+  return entries.filter(({ text: l, echo: script }) => {
     if (/^##\[group\]Run\b/.test(l)) echo = true;
     else if (echo && /^##\[endgroup\]/.test(l)) { echo = false; return false; }
-    return !echo;
-  });
+    return !echo && !script;
+  }).map((e) => e.text);
 };
 
 // Every path a failed job's log names, each once, for the relatedness check (fix-tries.mjs namesChanged):
@@ -169,7 +177,7 @@ const isPath = (s) => /[A-Za-z]/.test(s) && (s.includes('/') || /\.[A-Za-z][A-Za
 const WORKSPACE = /^\/(?:(?:home|Users)\/runner\/work|__w|\S*\/_work)\/[^/]+\/[^/]+\//;
 export function pathsIn(log, { failing = false } = {}) {
   const first = [], rest = [];
-  for (const l of unechoed(logLines(log))) {
+  for (const l of unechoed(logEntries(log))) {
     const line = l.replace(/^##\[error\]\s*/, '');
     const err = namesError(line);
     if (failing && !err) continue;
