@@ -19,8 +19,10 @@
 //       support.js the snapshot lacks is copied from its dc-runtime.js, which the artifact serves
 //       in its place. A Slides deck (deck.json and slides/<id>.html) is saved the same way, with an
 //       index.html beside it that shows every slide in order offline. source.json records the
-//       kind: canvas, deck or page. --shared is whether the artifact is shared with the user's
-//       organisation: `no` prints an unshared: line naming how to share it, `unknown` a check: line
+//       kind: canvas, deck or page. The design directory goes into the clone's info/exclude, so
+//       nothing saved (its fonts and images included) is picked up by a commit. --shared is
+//       whether the artifact is shared with the user's organisation: `no` prints an unshared: line
+//       naming how to share it, `unknown` a check: line
 //   node desk-design.mjs import <file> --url <u> --key <K> [--boards <a,b>] [--key ...] [--epic <E>]
 //       takes a design's self-contained HTML export as a single-page snapshot under
 //       <state>/designs/<EPIC or KEY>/ (or the folder already holding the artifact): source.json
@@ -73,7 +75,10 @@
 //       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
 //       them; screens/ ignores itself in git, and source.json and the README are left as saved. Exit
 //       4 (nothing written) when a board fails to load a file, asks claude.ai for one, or renders
-//       blank, 6 when there is no browser to render with (Playwright or its Chromium missing)
+//       blank, 6 when there is no browser to render with (Playwright or its Chromium missing). In a
+//       folder committed before designs moved to design refs, a binary file its desk-written .gitignore
+//       lists and this checkout lacks is first copied back from the artifact's snapshot of that
+//       version; exit 4 when none holds it. compare does the same
 //   node desk-design.mjs attach <saved dir> --key <K>
 //       attaches one screen per board of <K>'s, at the width it was drawn for, to the Jira ticket <K>
 //       as design-<folder>@<board>@<width>.png, then deletes the ones an earlier attach of the same
@@ -539,6 +544,9 @@ export function designDir() {
   return rel;
 }
 
+// Outside a repo desk knows there is no state folder, so no snapshot to restore from.
+const stateOrNull = () => { try { return E.stateDir(); } catch { return null; } };
+
 const toplevel = () => {
   try { return execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
   catch { return fail('not inside a git checkout: run it from the worktree the canvas is committed in'); }
@@ -610,8 +618,35 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
   });
   // Saved into a checkout, the design stays out of what a commit picks up, as an unpacked one does: it
   // goes on its design ref (publish), never a branch. A folder the branch already tracks stays tracked.
+  // So no commit carries its fonts and images, which a repo's CI may refuse outside its asset folders.
   excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
   return { path: destRel, source, files: saved, remote, dropped, reused: !!existing, previous: prev?.version ?? null };
+}
+
+// What a save wrote at the head of a saved folder's .gitignore, before designs moved to design refs,
+// to keep the folder's binary files (fonts, images) out of its commit.
+const IGNORE_HEAD = '# Written by desk-design save, which rewrites it on every save.';
+// One .gitignore line matching exactly one file, relative to the folder the .gitignore sits in.
+const ignoreLine = (f) => `/${f.replace(/[\\*?[!#]/g, '\\$&').replace(/ $/, '\\ ')}`;
+
+// A folder committed by such a save lacks, in any other checkout, the binary files its .gitignore
+// lists. render and compare copy them back from the artifact's snapshot under <state>/designs/ when it
+// holds the saved version, and exit 4 naming them when it does not. Returns the files copied.
+export function restoreBinaries(dir, { state } = {}) {
+  const at = join(dir, '.gitignore');
+  const listed = existsSync(at) && readFileSync(at, 'utf8').startsWith(IGNORE_HEAD) ? new Set(readFileSync(at, 'utf8').split('\n')) : new Set();
+  const source = readJson(join(dir, 'source.json'));
+  const lacking = (source?.files ?? []).filter((f) => listed.has(ignoreLine(f)) && !existsSync(join(dir, f)));
+  if (!lacking.length) return [];
+  const snap = state && source?.url ? snapshotOf(state, source.url) : null;
+  const same = !!snap && String(readJson(join(snap, 'source.json'))?.version) === String(source.version);
+  const copyFrom = same ? collect(snap).copyFrom : {};
+  const from = (f) => join(snap, copyFrom[f] ?? f);
+  if (!same || !lacking.every((f) => existsSync(from(f)))) {
+    fail(`${dir} lacks ${lacking.join(', ')}, which save keeps out of the commit, and no snapshot of version ${source.version} under ${state ? join(state, 'designs') : 'the state folder'} holds them: snapshot the artifact again and save it in this checkout (desk-design save)`, 4);
+  }
+  for (const f of lacking) { mkdirSync(dirname(join(dir, f)), { recursive: true }); copyFileSync(from(f), join(dir, f)); }
+  return lacking;
 }
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
@@ -882,10 +917,12 @@ const painted = (page) => page.evaluate(() => !!document.body && (document.body.
 // nothing: a board that fails to load a file, or paints nothing, fails the render naming the board
 // and the file, and no image is written. The images replace whatever screens/ held, beside a
 // screens.json listing them and a .gitignore that keeps the folder out of git. `chromium` is
-// Playwright's. Returns the screens.json record.
-export async function render(dir, { chromium, widths = [], now = new Date().toISOString(), height = 900 }) {
+// Playwright's. `state` is the state folder whose snapshots restoreBinaries reads. Returns the
+// screens.json record.
+export async function render(dir, { chromium, state, widths = [], now = new Date().toISOString(), height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source?.url) fail(`no saved canvas at ${dir}: render a folder desk-design save wrote`);
+  restoreBinaries(dir, { state });
   const { canvas, deck, home, files } = collect(dir);
   if (deck) fail(`${dir} is a Slides deck, drawn at a fixed 1920×1080: open its index.html rather than rendering it`);
   // A single-page artifact's pages have no width of their own.
@@ -1036,9 +1073,10 @@ async function storybookAt(target) {
 // board no story matches is listed, not shot. A board that fails to load a file, or a story that
 // shows Storybook's error screen, fails the run and writes nothing. Requests a story makes that fail
 // are returned as notes: a story may load what its mocks do not serve.
-export async function compare(dir, { chromium, storybook, out, widths = [], boards = [], height = 900 }) {
+export async function compare(dir, { chromium, state, storybook, out, widths = [], boards = [], height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source?.url) fail(`no saved canvas at ${dir}: compare a folder desk-design save wrote`);
+  restoreBinaries(dir, { state });
   const { canvas, home } = collect(dir);
   if (!canvas) fail(`${dir} is a single page with no boards: compare it with the build by hand`);
   const all = parseBoards(readJson(join(dir, canvas)) ?? {});
@@ -2008,7 +2046,7 @@ if (isMain) {
       const widths = parseWidths(opt(rest, '--widths'));
       // Playwright loads at launch, so a missing one fails as a missing browser, naming the design.
       const chromium = { launch: async (...a) => (await playwrightChromium()).launch(...a) };
-      const s = await render(resolve(target), { chromium, widths });
+      const s = await render(resolve(target), { chromium, state: stateOrNull(), widths });
       console.log(`rendered: ${join(target, SCREENS)}/ (${s.images.length} images, version ${s.version}; git-ignored)`);
       for (const w of s.widths) {
         if (w.drawn.length) console.log(`  ${w.width}px drawn: ${w.drawn.join(', ')}`);
@@ -2020,7 +2058,7 @@ if (isMain) {
       const widths = parseWidths(opt(rest, '--widths'));
       // Playwright loads at launch, so a --boards name matching no board exits 2 even with none installed.
       const chromium = { launch: async (...a) => (await playwrightChromium()).launch(...a) };
-      const r = await compare(resolve(target), { chromium, storybook: resolve(storybook), out: resolve(out), boards: opt(rest, '--boards') ?? [], widths });
+      const r = await compare(resolve(target), { chromium, state: stateOrNull(), storybook: resolve(storybook), out: resolve(out), boards: opt(rest, '--boards') ?? [], widths });
       for (const p of r.pairs) {
         console.log(`pair: ${p.board} = story ${p.story.id} (${p.by === 'story' ? 'its id or title and name' : 'its title'} matches the board)`);
         for (const s of p.shots) console.log(`  ${s.width}px${s.drawn ? ' (drawn)' : ` (${NOT_DRAWN})`}: ${s.canvas} ${s.built}`);

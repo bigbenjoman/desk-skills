@@ -100,6 +100,15 @@ fieldtree port3 'port: 47704, cloud: { port: 47705 }' 'spawned: A-1 port=47704 m
 cmp "$T/port1" "$T/port3"
 check "DS-819 AC1 two ports where the base had one is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 port: base port <PORT1>, head port <PORT2>"'
 
+# A suite's own session ids end in what tests/pass_setup.sh draws afresh each run (SID_SUFFIX).
+fieldtree sid1 'session_id: "never-2-passsetupq6x772"' 'A-1: no process for session never-1-passsetupq6x772): queued'
+fieldtree sid2 'session_id: "never-2-passsetupDAPBBt"' 'A-1: no process for session never-1-passsetupDAPBBt): queued'
+cmp "$T/sid1" "$T/sid2"
+check "session ids that differ only in the run's own suffix are not reported" "$same0"
+fieldtree sid3 'session_id: "never-3-passsetupDAPBBt"' 'A-1: no process for session never-1-passsetupDAPBBt): queued'
+cmp "$T/sid1" "$T/sid3"
+check "a session id that differs before that suffix is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 session_id: base \"never-2-<SID>\", head \"never-3-<SID>\""'
+
 # A pass drops the stale leases an earlier pass left, on ports that pass picked from what was free then,
 # and picks this run's ports from what is free now, so which stale port a ticket
 # of this run shares differs between replays.

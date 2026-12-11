@@ -121,6 +121,11 @@ holds a newer save than its ref. What `publish` prints:
 An autopilot worker saves and never publishes: `publish` is refused to it, and the orchestrator
 publishes a snapshot at admission (`/desk-admit` step 1a).
 
+A folder committed on a branch before designs moved to design refs may have a `.gitignore` an
+earlier `save` wrote, listing its fonts and images, which that commit left out. `render` and
+`compare` copy those back from the artifact's snapshot under `$DESK_STATE/designs/` when it holds
+the saved version, and exit 4 naming them when none does: snapshot the artifact again and save it.
+
 Then make the ticket's Design section carry both the artifact URL and the design folder (the
 `design:` line `save` prints), via `desk-jira edit` under §3 `jira-edit`.
 

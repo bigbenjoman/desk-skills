@@ -8,7 +8,8 @@
 //   workers     the workers shown running (local and cloud) equal the live worker sessions (the
 //               registry's sessions of running tickets and the base conflict fix, and each running
 //               ticket whose log was written in the last 2 minutes, as the pass reads it) plus the cloud
-//               sessions in use; skipped when the registry cannot be read
+//               sessions in use, leaving out a ticket whose worker said it finished, which desk-q shows
+//               finishing while its session exits; skipped when the registry cannot be read
 //   pass-running  the audited batch's local workers shown running equal its last pass's `running`
 //               (passes.jsonl), which counts every local ticket recorded running; a row that went
 //               finishing as the pass ran counts on both sides, and so does a worker stopped since
@@ -28,6 +29,8 @@
 //               "asks you about N" agree; the key line is skipped where home does not show it
 //   width       no line of any view is wider than the terminal the audit renders at
 //   render      every view renders, as text and as JSON
+//   tools       the outside programs desk-q's keys run (the page opener for v, o and g, a clipboard
+//               command for y) can run on this machine (desk-q-model.mjs keysBroken); a break names the keys
 //
 // auditViews(input) -> [{ invariant, text }], one per break, [] when clean. logBreaks, below, is what
 // a pass does with them, and the one write here.
@@ -39,7 +42,9 @@ import { endedNormally } from './harvest.mjs';
 import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
 import { capExceeded } from './pass-metrics.mjs';
 
-export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width'];
+export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
+// The invariants whose break stops a desk-q key working, not only misreports something.
+const STOPS_KEYS = new Set(['tools']);
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
@@ -60,13 +65,22 @@ export function sectionsOf(rows) {
 }
 
 // The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
-// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold.
+// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold. A hold on every
+// spawn is read by the cause it names first, never by its detail's words: the machine budget's names the
+// memory ceiling, yet the pass records it as slots, as it does the repo's shared cap. A worker count of 0
+// is slots too: the batch has no slot to start in, which is how the pass records a ticket it leaves
+// unspawned under that count, and a ready row the pass left out of its eligible tickets (one in a blocker
+// cycle, one whose worker printed DONE) shows those words with nothing recorded. A fix try held on shared
+// files that also waits on an archive names the files first, and reads as the collision the pass records.
 export function shownHold(wait) {
   if (wait == null) return 'none';
   if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
+  if (/^workers set to 0$/.test(wait)) return 'slots';
+  const every = /^held with every spawn by (.*)/s.exec(wait);
+  if (every) return /^memory\b/.test(every[1]) ? 'memory' : /^(the machine budget|the repo's shared cap)\b/.test(every[1]) ? 'slots' : 'other';
   if (/\bmemory\b/.test(wait)) return 'memory';
-  if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
+  if (/\b(test (lock|suite)|borrow lock)\b/.test(wait)) return 'lock';
   if (/\busage\b/.test(wait)) return 'usage';
   if (/^waits for (a worker|a machine slot|a cloud session) /.test(wait)) return 'slots';
   return 'other';
@@ -139,12 +153,14 @@ export function homeNeedsOf({ head, rows, foot }) {
 
 // The live sessions of a place's batches: each running ticket that holds a worker (workerLive) and
 // each batch's base conflict fix that does (baseFixLive). A batch's `fresh` holds the keys of its
-// running tickets whose log was written in the last FRESH_LOG_MS.
+// running tickets whose log was written in the last FRESH_LOG_MS, and its `finished` those whose worker
+// said it finished (its log's last marker, desk-q-model.mjs rowStage `done`): desk-q shows such a row
+// finishing and counts no worker for it while its session exits, so neither does this.
 export function liveWorkers(batches, liveSids) {
   let local = 0, cloud = 0;
   for (const b of batches) {
     for (const t of b.tickets ?? []) {
-      if (t?.state !== 'running' || !workerLive(t, liveSids, !!b.fresh?.has(t.key))) continue;
+      if (t?.state !== 'running' || b.finished?.has(t.key) || !workerLive(t, liveSids, !!b.fresh?.has(t.key))) continue;
       if (runsInCloud(t)) cloud += 1; else local += 1;
     }
     if (baseFixLive(b, liveSids)) local += 1;
@@ -198,10 +214,11 @@ const checks = {
     if (!x.heldBy) return [];
     const shown = shownHold(x.wait), last = x.heldBy[x.key] ?? 'none';
     // The pass and the screen count slots apart (the pass its batch's own, the screen the machine's too,
-    // and a slot frees between them), so slots and no hold match either way, and the pass's slots match
-    // a screen's other slot words ("workers set to 0"). Anything else must name the same hold: a
-    // collision, memory, lock or usage on one side only breaks, so does another spawn hold the pass kept
-    // that the screen shows as no hold, and a hold the screen names that the pass held nothing on.
+    // and a slot frees between them), so slots and no hold match either way. A screen's worker count of
+    // 0 ("workers set to 0", read as slots) so matches the pass's slots, or nothing recorded on a ready
+    // row the pass left out of its eligible tickets. Anything else must name the same hold: a collision,
+    // memory, lock or usage on one side only breaks, so does another spawn hold the pass kept that the
+    // screen shows as no hold, and a hold the screen names that the pass held nothing on.
     const named = (h) => h === 'collision' || NAMED_HOLDS.includes(h);
     const breaks = ((named(last) || named(shown)) && last !== shown) || (last === 'other' && shown === 'none') || (last === 'none' && shown === 'other');
     return breaks ? [`${x.key} shows ${x.wait == null ? 'no hold' : `"${x.wait}"`}, but the last pass held it on ${last}`] : [];
@@ -246,6 +263,8 @@ const checks = {
 
   width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)
     .map((l) => `${l.view} has a line ${l.text.length} wide at ${v.width} columns: ${l.text.slice(0, 60)}…`),
+
+  tools: (v) => v.tools ?? [],
 };
 
 // What desk-q audit says of each batch whose last pass's figure is older than the count shown (a pass
@@ -292,12 +311,13 @@ export function logBreaks(repoState, breaks, { repo, day, findingsDir, now = Dat
     for (const b of breaks) by.set(b.invariant, [...(by.get(b.invariant) ?? []), b.text]);
     const fresh = [...by.keys()].filter((inv) => logged[inv] !== day);
     const at = new Date(now).toISOString();
-    // parseFinding holds each to the log's limits, as it does a worker's DESK_FINDING.
-    addFindings(fresh.map((inv) => findingEntry({ source: 'desk-q-audit', at, finding: parseFinding(JSON.stringify({
+    // parseFinding holds each to the log's limits, as it does a worker's DESK_FINDING. A break that stops
+    // keys working is filed serious whatever the filing model calls it (desk-findings.mjs checkGroups).
+    addFindings(fresh.map((inv) => ({ ...findingEntry({ source: 'desk-q-audit', at, finding: parseFinding(JSON.stringify({
       what: `desk-q audit found ${repo}'s ${inv} invariant broken${by.get(inv).length > 1 ? ` ${by.get(inv).length} times` : ''}`,
       evidence: by.get(inv),
       fix: `Make desk-q's views keep the ${inv} invariant (desk-q-audit.mjs names what it checks); desk-q audit ${repo} lists every break.`,
-    })).finding })), findingsDir);
+    })).finding }), ...(STOPS_KEYS.has(inv) ? { label: 'serious' } : {}) })), findingsDir);
     for (const inv of fresh) logged[inv] = day;
     if (fresh.length) writeJsonAtomic(loggedPath(repoState), logged);
     return fresh;

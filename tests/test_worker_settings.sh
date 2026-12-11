@@ -794,6 +794,20 @@ check "DS-576 AC8 a GH_CONFIG_DIR or gh token prefix is still refused" \
 settings '`bash tests/run.sh`' '' "$(rows3 pr-self-review-comment=no)"
 check "DS-576 AC8 review-post.mjs is refused where §3 pr-self-review-comment is not yes" 'no "node $B/review-post.mjs $RP" "$B/review-post.mjs $RP"'
 
+# DS-1548: a worker refreshes its PR body through pr-body.mjs, under §3 pr-edit: the swap writes the
+# live body to a file with no shell redirect, and every step after it is already allowed.
+PB="$T/repo/pr-body.md"
+settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=yes)"
+check "DS-1548 AC2 pr-body.mjs swap and write are allowed where §3 pr-edit is yes" \
+  'ok "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB --repo acme/widgets" "node $B/pr-body.mjs write 42 $PB --repo acme/widgets"'
+check "DS-1548 AC5 the edit's other steps are allowed too" 'ok "node $B/closing-keywords.mjs $PB" "gh pr view 42 --repo acme/widgets --json body"'
+settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=no)"
+check "DS-1548 AC2 pr-body.mjs is refused where §3 pr-edit is not yes" 'no "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB" "node $B/pr-body.mjs write 42 $PB"'
+# pr-body.mjs runs gh pr edit itself, so a §4 Worker read-only repo is refused on its command line too.
+settings '`bash tests/run.sh`' '| Worker read-only repos | `studia/web` |' "$(rows3 pr-edit=yes)"
+check "DS-1548 pr-body.mjs naming a §4 Worker read-only repo is refused, and this repo's own still runs" \
+  'no "node $B/pr-body.mjs write 42 $PB --repo studia/web" "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB --repo studia/web" "node $B/pr-body.mjs write --repo studia/web 42 $PB" && ok "node $B/pr-body.mjs write 42 $PB --repo acme/widgets"'
+
 # issue-1559: desk-review's desk-script calls read `node <desk bin>/<script>`, and a worker resolves
 # <desk bin> to the desk bin path (no CLAUDE_PLUGIN_ROOT in a worker). Each call so resolved is allowed
 # where its row is granted. The `${CLAUDE_PLUGIN_ROOT:-…}` spelling never is: Claude Code refuses a
@@ -818,5 +832,20 @@ settings '`bash tests/run.sh`' '' "$(attr5 '`TODO` (`forbidden` or `allowed`)')"
 check "DS-610 AC3 TODO: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
 settings '`bash tests/run.sh`'
 check "DS-610 AC3 unset: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
+
+# DS-1503 AC2 (fix try 5): where a base merge has fixes to run (config-schema.mjs mergeFixRows), a
+# ticket's worker may not bring the base in with gh pr update-branch, whatever §3 pr-update-branch says.
+upd3(){ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `pr-update-branch` | Update branch | `yes` | `yes` |\n'; }
+denies(){ jq -e --arg r "$1" '.permissions.deny | index($r)' "$T/ws.json" >/dev/null 2>&1; }
+settings '`bash tests/run.sh`' '' "$(upd3)"
+check "DS-1503 no fix rows set: §3 pr-update-branch yes still grants gh pr update-branch" '[ $rc -eq 0 ] && allows "Bash(gh pr update-branch:*)"'
+settings '`bash tests/run.sh`' '| Format | `node fmt.mjs --fix` |' "$(upd3)"
+check "DS-1503 AC2 §4 Format set: gh pr update-branch denied though §3 says yes, and no CONFIG_DENIED line for it" \
+  '[ $rc -eq 0 ] && ! allows "Bash(gh pr update-branch:*)" && denies "Bash(gh pr update-branch:*)" && [[ "$out" != *"CONFIG_DENIED: "*"update-branch"* ]]'
+settings '`bash tests/run.sh`' '| Codegen | `node gen.mjs` |
+| Checks a format or codegen run fixes | `Static checks: codegen` |' "$(upd3)"
+check "DS-1503 AC2 §4 Codegen set and a check mapped to codegen: gh pr update-branch denied" '[ $rc -eq 0 ] && ! allows "Bash(gh pr update-branch:*)" && denies "Bash(gh pr update-branch:*)"'
+settings '`bash tests/run.sh`' '| Codegen | `node gen.mjs` |' "$(upd3)"
+check "DS-1503 §4 Codegen set but no check mapped to codegen: gh pr update-branch still granted" '[ $rc -eq 0 ] && allows "Bash(gh pr update-branch:*)"'
 
 echo "worker-settings: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

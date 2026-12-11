@@ -4,7 +4,7 @@
 // any shard (.github/workflows/tests.yml), and they serve as a pre-push check (config §4 Pre-push
 // checks). Each reads files only, and prints one line per problem naming the file:
 //
-//   imports  the modules in IMPORT_FILES keep the import shape of tests/import_order.mjs
+//   imports  the modules in IMPORT_FILES keep the import shape of tests/import_shape.mjs
 //   size     each skill core and worker contract stage file is within its byte cap (tests/skill_size.mjs)
 //   split    each skill split keeps every heading, row and paragraph of the old file (tests/split_cases.mjs)
 //   prose    the skills and agents make no code reference the prose baseline does not hold, and the
@@ -26,7 +26,7 @@ import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deadCheck } from './dead_code.mjs';
 import { datesCheck } from './fixture_dates.mjs';
-import { fileProblems } from './import_order.mjs';
+import { fileProblems } from './import_shape.mjs';
 import {
   CORE_CAPS,
   UNSPLIT,

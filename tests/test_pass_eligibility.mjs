@@ -10,6 +10,7 @@ import {
   usageHeldText,
 } from '../desk/bin/pass/shared.mjs';
 import { decideSpawn } from '../desk/bin/pass/spawn-loop.mjs';
+import { firstTier } from '../desk/bin/spawn-order.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -413,8 +414,8 @@ const linesOf = (p, key) => p.lines.filter((l) => l.startsWith(`${key}: `));
 // (frontSlotLedger): settle before each candidate and after the last, its slots from the ledger, the real
 // decideSpawn, then the verdict recorded. A start runs (joins `running`) unless `refused` names it, as a
 // preflight or memory share refusal leaves it. `reads` answers decideSpawn's reads per ticket.
-function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSlots = 0, personUse = false, reads = {}, refused = [] } = {}) {
-  const order = eligibility(snap(tickets)).spawnable;
+function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSlots = 0, personUse = false, reads = {}, refused = [], firsts = {} } = {}) {
+  const order = eligibility(snap(tickets, { firsts })).spawnable;
   const ledger = frontSlotLedger({ slotless: (x) => x.cloudFix === 'send' || !!x.archiveWait });
   const running = new Set();
   const started = [];
@@ -594,6 +595,37 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
   const red = byKey(triaged('D'), triaged('F'), triaged('B', { admitted_by: 'base-red' }), triaged('N'));
   t('DS-1496 a red base\'s repair goes ahead of a ticket that unblocks desk and a fix try',
     keys(eligibility(snap(red, { firsts: { D: { tier: 2, rank: 0 }, F: { tier: 1, rank: 0 } } })).spawnable).join(), 'B,D,F,N');
+}
+
+// ---- DS-1555: the sync try of the PR next to merge takes the next free slot ----
+{
+  const head = 'a'.repeat(40);
+  const syncing = (more = {}) => triaged('S', { fix: { kind: 'sync', format: true, extra: true, pr: 2517, head }, base_sync: { head, next: true, at: '2026-12-10T19:44:00Z' }, ...more });
+  const firstsFor = (ts, desk = []) => Object.fromEntries(Object.values(ts).map((x) => [x.key, { tier: firstTier(x, { components: desk.includes(x.key) ? ['health'] : [] }, true), rank: 1 }])
+    .filter(([, f]) => f.tier > 0));
+  const order = (ts, desk) => keys(eligibility(snap(ts, { firsts: firstsFor(ts, desk) })).spawnable).join();
+  const F = triaged('F', { fix: { kind: 'conflict', pr: 9, head } });
+  const R = triaged('R', { resume: 'pending' });
+  t('DS-1555 AC1 it goes ahead of every ticket not yet started, desk-tier and expedited ones included',
+    order(byKey(triaged('N'), triaged('X', { expedited: true }), R, F, triaged('D'), syncing()), ['D']), 'S,D,F,X,R,N');
+  t('DS-1555 AC1 a red base\'s repair still goes ahead of it', order(byKey(triaged('N'), syncing(), triaged('B', { admitted_by: 'base-red' }))), 'B,S,N');
+  t('DS-1555 AC1 one not next in merge order, or asked at another head, is an ordinary fix try',
+    j([order(byKey(triaged('D'), syncing({ base_sync: { head, next: false } })), ['D']), order(byKey(triaged('D'), syncing({ base_sync: { head: 'b'.repeat(40), next: true } })), ['D'])]), j(['D,S', 'D,S']));
+  // AC3: 3 new tickets hold the 3 slots; one frees with the sync try and a new ticket queued.
+  const ts = () => byKey(triaged('N'), syncing());
+  const full = (running) => slots(slotsSnap({ spawnable: Object.values(ts()), spawnHeld: null }, { concurrency: 3, cap: 3, running })).slots;
+  t('DS-1555 AC3 with 3 slots held by new tickets nothing starts', j([full(3), spawnPass(ts(), { ticketSlots: full(3), firsts: firstsFor(ts()) }).started]), j([0, []]));
+  t('DS-1555 AC3 the next free slot goes to the sync try ahead of the queued new ticket', j([full(2), spawnPass(ts(), { ticketSlots: full(2), firsts: firstsFor(ts()) }).started]), j([1, ['S']]));
+  const floor = byKey(R, syncing());
+  t('DS-1555 AC1 it takes a pending resume\'s slot past the person-use floor with no 2-pass wait',
+    j(spawnPass(floor, { ticketSlots: 1, localSlots: 0, firsts: firstsFor(floor) }).started), j(['S']));
+  t('DS-1555 AC1 a priority hold never holds it', frontSlotLedger().priorityExempt(syncing()), true);
+  t('DS-1555 passed over, the line says what it is, not a count of passes',
+    j(spawnPass(byKey(triaged('N'), syncing()), { firsts: firstsFor(ts()), reads: { S: { busy: { why: 'x', cause: 'step' } } } }).lines),
+    j(['S: passed over for a free local slot as the sync try of the PR next to merge (its worktree is in use (x)); N took it']));
+  const front = syncing({ fronted: true, placed: true });
+  t('DS-1555 fronted, its first held pass already promises the next free slot',
+    /1 pass in a row \(N1 hold the slots\); it takes the next free local slot/.test(frontWaitsPass(byKey(front), { spawnable: [front], slotStopAt: 0, slotsHeld: true, holders: 'N1' }).lines[0]), true);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');

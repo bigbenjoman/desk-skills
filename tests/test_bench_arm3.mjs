@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, 
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARMS, CODEX_MODEL, FABLE_ARM, SANDBOX_CONFIG, codexTokens, codexVerdict, parseArgs, sandboxRefusals } from '../desk/bin/bench-arm3.mjs';
+import { ARMS, CODEX_MODEL, FABLE_ARM, SANDBOX_CONFIG, codexTokens, codexVerdict, isolateHome, parseArgs, sandboxRefusals } from '../desk/bin/bench-arm3.mjs';
 import { codexRanAt } from '../desk/bin/codex-usage.mjs';
 import { creditState, newestCredits, usingOverage } from '../desk/bin/bench-credits.mjs';
 import { renderReport, loadRun } from '../desk/bin/bench-report.mjs';
@@ -115,7 +115,13 @@ const configs = a.filter((x, i) => a[i - 1] === '-c');
 let stdin = 'closed';
 try { if (fs.readFileSync(0, 'utf8').length) stdin = 'data'; } catch { stdin = 'unreadable'; }
 const cd = val('--cd'), prompt = a[a.indexOf('--') + 1];
-fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a, configs, stdin, cwd: process.cwd() }) + '\\n');
+const ls = (...p) => { try { return fs.readdirSync(path.join(...p)); } catch { return []; } };
+const read = (...p) => { try { return fs.readFileSync(path.join(...p), 'utf8'); } catch { return null; } };
+const H = process.env.HOME, C = process.env.CODEX_HOME;
+const skills = [...ls(H, '.agents', 'skills'), ...ls(H, '.claude', 'skills'), ...ls(C, 'skills'), ...ls(C, 'plugins')];
+fs.appendFileSync(process.env.STUB_LOG, JSON.stringify({ tool: 'codex', args: a, configs, stdin, cwd: process.cwd(), home: H, codexHome: C, skills,
+  instructions: [read(C, 'AGENTS.md'), read(C, 'AGENTS.override.md')].filter(Boolean), auth: read(C, 'auth.json'), config: read(C, 'config.toml'), homeFile: read(H, '.toolrc') }) + '\\n');
+if (prompt.startsWith('nofix')) { fs.writeFileSync(path.join(C, 'auth.new'), '{"refreshed":true}'); fs.renameSync(path.join(C, 'auth.new'), path.join(C, 'auth.json')); }
 if (prompt.includes('HANG')) { setInterval(() => {}, 1000); return; }
 const u = JSON.parse(fs.readFileSync(process.env.STUB_CODEX_USAGE, 'utf8'));
 u.used += 2; fs.writeFileSync(process.env.STUB_CODEX_USAGE, JSON.stringify(u));
@@ -144,6 +150,15 @@ writeFileSync(join(codexHome, 'sessions', '2026', '11', '07', 'rollout-seed.json
   JSON.stringify({ timestamp: new Date(Date.now() - 60000).toISOString(), type: 'event_msg', payload: { type: 'token_count', info: null,
     rate_limits: { primary: { used_percent: 1, window_minutes: 300, resets_at: reset }, secondary: { used_percent: 10, window_minutes: 10080, resets_at: reset }, plan_type: 'pro' } } }),
 ].join('\n') + '\n');
+// The person's own skills and instructions, and the login files a run still needs.
+for (const f of [join(home, '.agents', 'skills', 'desk-ticket', 'SKILL.md'), join(home, '.claude', 'skills', 'mine', 'SKILL.md'), join(codexHome, 'skills', 'mine', 'SKILL.md'),
+  join(codexHome, 'plugins', 'mine', 'SKILL.md'), join(codexHome, 'AGENTS.md'), join(codexHome, 'AGENTS.override.md'), join(home, '.toolrc')]) {
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, 'the person\'s own\n');
+}
+const AUTH = '{"tokens":{}}', CONFIG = 'personality = "none"\n';
+writeFileSync(join(codexHome, 'auth.json'), AUTH);
+writeFileSync(join(codexHome, 'config.toml'), CONFIG);
 
 const log = join(dir, 'calls.jsonl');
 const calls = (tool) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((c) => c.tool === tool) : []);
@@ -219,14 +234,47 @@ t('AC4 and the run carries on to its own result', fixHigh.status, 'accepted');
 t('a Codex side spends none of the USD budget', JSON.parse(readFileSync(join(out, 'run.json'), 'utf8')).spent.toFixed(2), '0.04');
 
 // AC5: the report, Claude and Codex on separate allowance lines.
-const report = renderReport({ out, run: loadRun(out), joined: { arms: Object.fromEntries(ARMS.map((a) => [a.name, { scores: [{ task: 'fix', score: 3 }] }])) }, baseline: { ok: false, why: 'none', path: 'x' } }).text;
-const row = (label) => report.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
+const joined = { arms: Object.fromEntries(ARMS.map((a) => [a.name, { scores: [{ task: 'fix', score: 3, at: res[`fix.${a.name}`].at }] }])) };
+const reportOf = () => renderReport({ out, run: loadRun(out), joined, baseline: { ok: false, why: 'none', path: 'x' } }).text;
+const report = reportOf();
+const row = (label, text = report) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(2).map((c) => c.replace(/ \|$/, '')).join(' / ');
 t('AC5 all four sides side by side', report.includes('| Figure | Phase 0 baseline | codex-high | codex-medium | opus-medium | sonnet |'), true);
 t('AC5 accepted tasks', row('Tasks accepted, of tasks run'), '1 of 2 / 1 of 2 / 1 of 2 / 1 of 2');
 t('AC5 blind score', row('Mean blind score (1 to 5)'), '3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored)');
 t('AC5 tokens per accepted task', row('Median output tokens per accepted task'), '50 / 50 / 20 / 20');
 t('AC5 the Codex allowance on its own line', row('Codex quota points per accepted task (median), per account'), 'Codex login codex-home: 2 / Codex login codex-home: 2 / — / —');
 t('AC5 the Claude allowance on its own line', /^— \/ — \/ Claude login \S+: 0\.1 \/ Claude login \S+: 0\.1$/.test(row('Claude quota points per accepted task (median), per account') ?? ''), true);
+
+// A Codex side sees none of the person's skills, its login stays reachable, and a stored result that
+// records no isolation is not comparable.
+t('DS-1558 AC3 a Codex side sees no skill of the person\'s', cx.map((c) => c.skills.length).join(), '0,0,0,0');
+t('DS-1558 AC1 nor their user-level instructions', cx.map((c) => c.instructions.length).join(), '0,0,0,0');
+t('DS-1558 AC3 its login file and config are reachable', cx.every((c) => [AUTH, '{"refreshed":true}'].includes(c.auth) && c.config === CONFIG), true);
+t('DS-1558 AC1 and so is the rest of the home', cx.every((c) => c.homeFile === 'the person\'s own\n'), true);
+t('DS-1558 each run has a home of its own, gone afterwards', `${new Set(cx.map((c) => c.home)).size} ${cx.some((c) => existsSync(c.home))}`, '4 false');
+t('DS-1558 a sign-in refreshed during a run is kept by the login', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"refreshed":true}');
+t('DS-1558 the person\'s own files are left alone', existsSync(join(home, '.agents', 'skills', 'desk-ticket', 'SKILL.md')) && existsSync(join(codexHome, 'skills', 'mine', 'SKILL.md')), true);
+t('DS-1558 AC2 the result records the home it ran in', cx.some((c) => c.home === fixHigh.isolation.home && c.codexHome === fixHigh.isolation.codex_home), true);
+t('DS-1558 AC2 a Claude side records none', res['fix.opus-medium'].isolation, undefined);
+const { dir: highDir, isolation, ...before } = fixHigh;
+writeFileSync(join(highDir, 'result.json'), JSON.stringify(before));
+const old = loadRun(out).tasks.find((x) => x.task === 'fix').runs.find((x) => x.arm === 'codex-high');
+t('DS-1558 AC2 a stored Codex result with no isolation is marked not comparable', `${old.status} ${/^not comparable: /.test(old.why)}`, 'not run true');
+t('DS-1558 AC2 and its blind score counts nowhere', /### codex-high\n[\s\S]*?\| Mean blind score \(1 to 5\) \| no baseline \| not scored \|/.test(reportOf()), true);
+const oldExport = spawnSync(process.execPath, [join(dirname(SCRIPT), 'bench-blind.mjs'), 'export', '--tasks', setFile, '--out', out, '--dest', join(dir, 'blind-old')], { encoding: 'utf8', env: gitEnv });
+t('DS-1558 AC2 and gets no blind sheet', `${oldExport.status} ${Object.values(JSON.parse(readFileSync(join(dir, 'blind-old', 'key.json'), 'utf8')).tasks.fix).find((x) => x.arm === 'codex-high').change}`, '0 false');
+r = run(['--tasks', setFile, '--max-budget-usd', '1', '--out', out, '--seed', '3'], { DESK_USAGE_DIR: join(dir, 'usage-again') });
+t('DS-1558 AC2 and the next bench runs it alone again', `${r.status} ${calls('codex').length} ${calls('claude').length} ${!!results(out)['fix.codex-high'].isolation}`, '0 1 0 true');
+t('DS-1558 AC2 whose score the replaced run\'s sheet does not give', row('Mean blind score (1 to 5)', reportOf()), 'not scored / 3.00 (1 scored) / 3.00 (1 scored) / 3.00 (1 scored)');
+
+// A login that signs in again itself while a run refreshes its own copy keeps its own.
+process.env.DESK_USAGE_DIR = join(dir, 'usage');
+const iso = isolateHome(codexHome, gitEnv);
+rmSync(join(iso.env.CODEX_HOME, 'auth.json'));
+writeFileSync(join(iso.env.CODEX_HOME, 'auth.json'), '{"run":true}');
+writeFileSync(join(codexHome, 'auth.json'), '{"login":true}');
+iso.end();
+t('DS-1558 a sign-in made by the login itself meanwhile is not overwritten', readFileSync(join(codexHome, 'auth.json'), 'utf8'), '{"login":true}');
 
 // AC2: a Codex side still running at the timeout is ended, and the run fails on it.
 const hung = join(dir, 'out-hang');
@@ -236,6 +284,22 @@ const hres = results(hung);
 const hc = Object.values(hres).find((x) => x.arm.startsWith('codex'));
 t('AC2 a hung Codex side is ended at the bench timeout', `${hc?.status} ${hc?.why}`, 'failed timed out after 2s');
 t('AC2 well before the hidden-test ceiling', (Date.now() - start) < 60000, true);
+
+// DS-1481 AC4: a Codex side whose model the login's catalog does not list (the recorded catalog,
+// tests/fixtures/codex_models_cache.json) is refused before any call, and the other sides run.
+const oneFile = join(setDir, 'one.json');
+writeFileSync(oneFile, JSON.stringify({ tasks: [task('nofix', 'nofix: leave it')] }));
+writeFileSync(join(codexHome, 'models_cache.json'), readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'codex_models_cache.json')));
+const unlisted = join(dir, 'out-unlisted');
+r = run(['--tasks', oneFile, '--max-budget-usd', '1', '--out', unlisted, '--seed', '1']);
+const ures = JSON.parse(readFileSync(join(unlisted, 'run.json'), 'utf8'));
+const uruns = Object.fromEntries(ures.tasks[0].runs.map((x) => [x.arm, x]));
+t('DS-1481 AC4 no Codex call ran', calls('codex').length, 0);
+t('DS-1481 AC4 each Codex side is not run, naming its model and the models the login offers', ['codex-medium', 'codex-high'].map((a) => `${uruns[a].status}: ${uruns[a].why}`).join(' | '),
+  ['codex-medium', 'codex-high'].map((a) => `not run: stopped: bench arm ${a}'s model ${CODEX_MODEL} is not in this Codex login's catalog (${join(codexHome, 'models_cache.json')}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review`).join(' | '));
+t('DS-1481 AC4 the bench goes on with its other sides', [r.status, uruns['opus-medium'].status, uruns.sonnet.status].join(), '0,rejected,rejected');
+t('DS-1481 AC4 run.json records each stop', ures.arm_stops.map((s) => s.arm).sort().join(), 'codex-high,codex-medium');
+rmSync(join(codexHome, 'models_cache.json'));
 
 // The Fable side and the usage-credit gate.
 const event = (info) => JSON.stringify({ type: 'rate_limit_event', rate_limit_info: info });

@@ -36,7 +36,7 @@ import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
-import { ticketRework, reworkSummary } from './rework.mjs';
+import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { quantile } from './quantile.mjs';
@@ -69,7 +69,7 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     ...startFields({ stage, model, effort }),
     // The endpoint a start on an endpoint model ran through (worker-endpoint.mjs): its provider and URL.
     ...(endpoint ? { endpoint: { provider: endpoint, base_url: endpointUrl ?? null } } : {}),
-    // The model the worker-model lever drew that the CLI could not start on, or whose endpoint refused
+    // The model the worker-model or text-model lever drew that the CLI could not start on, or whose endpoint refused
     // the start (with why), so `model` ran instead; and the finder model the finder-model lever drew, so
     // its finders ran on §3b Worker models' finder.
     ...(modelFallback ? { model_fallback: modelFallback } : {}),
@@ -411,49 +411,59 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       continue;
     }
     if (!(at < until)) continue;
-    const x = admittedFacts(state, t, records);
-    const size = sizeOf(state, t.key);
-    const rework = ticketRework(x.logs, t, x.cost);
-    const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
-    const starts = startRecords(x);
-    rows.push({
-      slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
-      admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
-      reworked: liveReworked(q, t),
-      cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
-      // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
-      location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
-      preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
-      starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
-      // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a
-      // needs-you answer, an instruction, a review they sent back: fix-tries.mjs byPerson), for the release
-      // watch, which charges a release only the tries made on it and not the person's.
-      fix_try_records: madeTries(t.fix_tries).map((y) => ({ at: y.at ?? null, kind: y.kind ?? null, person: byPerson(y) })),
-      // What the levers evaluation reads as non-convergence (levers-evaluate.mjs nonConverged): the fix tries
-      // a model could change (conflict and the person's own left out), a stuck mark, now or ever (pass.mjs
-      // was_stuck), and one naming the progress budget spent.
-      model_tries: triesMade((t.fix_tries ?? []).filter((y) => y.kind !== 'conflict' && !byPerson(y))),
-      stuck: !!t.stuck || !!t.was_stuck,
-      budget_spent: !!t.was_stuck?.budget || /progress budget:/.test(`${t.stuck?.why ?? ''} ${t.park?.question ?? ''}`),
-      // The times Stage 7 ran again on it, a Stage 7 lever's redo guardrail.
-      stage7_redos: Math.max(0, x.stage7Runs - 1),
-      // Each park as { at, class }: `at` the time its log line carries, null where it carries none.
-      park_records: x.parkRecords,
-      // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).
-      handoffs: Number(t.handoffs) || 0,
-      review_rounds: x.reviewRounds, codex_calls: x.codexCalls, codex_dead: x.codexDead, wait_calls: x.waitCalls, denials: Object.values(x.denials).reduce((n, v) => n + v, 0), denials_by_command: x.denials,
-      ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
-      desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
-      start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
-      // A start that recorded levers other than the pin's set, or ran on another model than the one its
-      // worker-model or finder-model lever drew: false with no pin.
-      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
-      // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
-      rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
-      rework_starts: rework.starts,
-    });
+    rows.push(ticketRow({ q, state, slug, batch, t, records, ciRuns }));
   }
   return { rows, carriedIn };
+}
+
+// One admitted ticket `t` of queue `q` as ticketRows gives it, its batch's spawn records in `records`.
+export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = null }) {
+  const x = admittedFacts(state, t, records);
+  const size = sizeOf(state, t.key);
+  const ran = ticketStarts(x.logs);
+  const rework = ticketRework(ran, t, x.cost);
+  const stage7 = stage7Of(ran);
+  const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
+  const starts = startRecords(x);
+  return {
+    slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
+    admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
+    reworked: liveReworked(q, t),
+    cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
+    // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
+    location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
+    preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
+    starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
+    // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a
+    // needs-you answer, an instruction, a review they sent back: fix-tries.mjs byPerson), for the release
+    // watch, which charges a release only the tries made on it and not the person's.
+    fix_try_records: madeTries(t.fix_tries).map((y) => ({ at: y.at ?? null, kind: y.kind ?? null, person: byPerson(y) })),
+    // What the levers evaluation reads as non-convergence (levers-evaluate.mjs nonConverged): the fix tries
+    // a model could change (conflict and the person's own left out), a stuck mark, now or ever (pass.mjs
+    // was_stuck), and one naming the progress budget spent.
+    model_tries: triesMade((t.fix_tries ?? []).filter((y) => y.kind !== 'conflict' && !byPerson(y))),
+    stuck: !!t.stuck || !!t.was_stuck,
+    budget_spent: !!t.was_stuck?.budget || /progress budget:/.test(`${t.stuck?.why ?? ''} ${t.park?.question ?? ''}`),
+    // The times Stage 7 ran again on it, a Stage 7 lever's redo guardrail.
+    stage7_redos: Math.max(0, x.stage7Runs - 1),
+    // Its Stage 7 starts, their cost and models, and the later starts that wrote their text again
+    // (rework.mjs stage7Of): what the text-model lever is weighed on, with the edits its workers made.
+    stage7_starts: stage7.starts, stage7_cost: stage7.cost, stage7_models: stage7.models, text_redos: stage7.redos, text_edits: stage7.edits,
+    // Each park as { at, class }: `at` the time its log line carries, null where it carries none.
+    park_records: x.parkRecords,
+    // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).
+    handoffs: Number(t.handoffs) || 0,
+    review_rounds: x.reviewRounds, codex_calls: x.codexCalls, codex_dead: x.codexDead, wait_calls: x.waitCalls, denials: Object.values(x.denials).reduce((n, v) => n + v, 0), denials_by_command: x.denials,
+    ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
+    desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
+    start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
+    // A start that recorded levers other than the pin's set, or ran on another model than the one its
+    // worker-model, text-model or finder-model lever drew: false with no pin.
+    pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
+    // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
+    rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
+    rework_starts: rework.starts,
+  };
 }
 
 // Each start in the window whose recorded levers differ from its ticket's pin, oldest first:

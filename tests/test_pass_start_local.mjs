@@ -129,6 +129,7 @@ const spawnCtx = (state, extra = {}) => {
     handoffPr: () => 31,
     tierFor: () => 'deep',
     startModel: (tk, base) => base,
+    textModel: () => null,
     preflightStart: () => ({ failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }),
     conflictHandle: null,
     envOutage: () => false,
@@ -216,7 +217,7 @@ const spawnCtx = (state, extra = {}) => {
   await spawnHandoff(ctx, tk, pick);
   t('AC4 nothing failed or parked', `${rec.failed.length} ${ctx.report.parked.length}`, '0 0');
   t('AC4 its running row is recorded as at the merge-base', j(rec.running), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
-    'handoff=null', 'last_round=null', 'cleared=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'preflight_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
+    'handoff=null', 'last_round=null', 'cleared=null', 'spawn_failed=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'preflight_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
     'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null']]]));
   t('AC4 no other queue write', j(rec.q), '[]');
   t('AC4 one spawn, of the new session, with its briefing', j(rec.spawns.map((s) => s.args.slice(1))), j([['DS-7', wt, 'sid-new', join(state, 'briefings', 'DS-7.md')]]));
@@ -228,6 +229,40 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-7 fresh session from Stage 4b (handed off) port=3238 model=opus login=spare; preflight $0.01, 1 turn(s)']));
   t('AC4 it counts as running', ctx.runningKeys.has('DS-7'), true);
+}
+
+// DS-1551: a Stage 7 start on the text-model lever runs on its model and effort, against the row's text
+// model as its fallback; every other start, and a ticket with no arm, is as before.
+{
+  const loginDir = join(T, 'login-ds1551');
+  mkdirSync(loginDir, { recursive: true });
+  const asked = [];
+  const extra = {
+    models: { finder: null, text: 'haiku', off: false, deep: 'opus' },
+    textModel: (tk, tierBase) => (tk.arm ? { env: { AUTOPILOT_MODEL: tk.arm, AUTOPILOT_EFFORT: 'high' }, base: 'haiku', text: tk.arm } : null),
+    preflightStart: (tk, wt, env, base, text) => { asked.push([tk.handoff_stage, base, text ?? null]); return { failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }; },
+    loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+  };
+  const start = async (stage, arm) => {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-11.json'), j({ ticket: 'DS-11', criteria: ['AC1: it works'] }));
+    const { ctx, rec } = spawnCtx(state, extra);
+    await spawnHandoff(ctx, { key: 'DS-11', worktree: wt, branch: 'task/DS-11-x', handoff_stage: stage, arm }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    const { env } = rec.spawns.at(-1);
+    return `${env.AUTOPILOT_MODEL} ${env.AUTOPILOT_EFFORT ?? '-'}`;
+  };
+  t('DS-1551 AC1 its Stage 7 start runs on the drawn model at high effort', await start('7', 'sonnet'), 'sonnet high');
+  t('DS-1551 AC1 its Stage 4b start is unchanged', await start('4b', 'sonnet'), 'opus -');
+  t('DS-1551 AC1 a ticket with no arm starts Stage 7 on the row\'s text model', await start('7', null), 'haiku -');
+  t('DS-1551 AC2 the preflight is given the row\'s model to fall back to, and the drawn one', j(asked), j([['7', 'haiku', 'sonnet'], ['4b', 'opus', null], ['7', 'haiku', null]]));
+  const resume = async (o) => {
+    const { state, wt } = dirs();
+    const { ctx, rec } = spawnCtx(state, extra);
+    await resumeKilled(ctx, { key: 'DS-12', worktree: wt, branch: 'task/DS-12-x', session_id: 'sid-old', model: 'sonnet', resume: 'killed', resume_why: 'reboot or crash', resumes: 0, stage: '7/9', arm: 'sonnet', ...o });
+    return rec.spawns.at(-1).env.AUTOPILOT_EFFORT ?? '-';
+  };
+  t('DS-1551 a killed Stage 7 session on the drawn model resumes at its effort, and no other does', [await resume({}), await resume({ stage: '4/9' }), await resume({ model: 'haiku', model_fallback: 'sonnet' }), await resume({ arm: null }), await resume({ fix: { try: 1 } })].join(' '), 'high - - - -');
 }
 
 // AC4: a handoff start pass.mjs refuses (handoffStart) parks with its reason, starting nothing.

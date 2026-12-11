@@ -18,10 +18,10 @@ import { join, resolve } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo,
-  cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
+  cloudEnvironment, cloudEnvSharers, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
-import { placement, featureRole, runsText, designFetchSetting, LOCAL_SHARE } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, cliNamesEnvironment, designFetchSetting, LOCAL_SHARE } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere, finished, siblingEpicBatch, listBatches } from './batches.mjs';
 import { MAIN_FIRST_ROW, mainFirstMode, mainFirstWhy } from './main-first.mjs';
@@ -802,6 +802,12 @@ try {
   location = workerLocation(); budget = location === 'cloud' ? workerBudget() : null; cloudEnv = location === 'cloud' ? cloudEnvironment() : null;
   share = location === 'cloud' ? workerLocalShare() : 0;
 } catch (e) { refuse(e.message); }
+// Each repo's cloud sessions run in its own environment, so two repos at `cloud` naming one id refuse
+// the plan: each would read the other's variables.
+const sharers = cloudEnv?.id ? cloudEnvSharers(cloudEnv.id, { self: ghRepo() }) : [];
+if (sharers.length) refuse(`desk: config §3b "Cloud environment": ${[ghRepo(), ...sharers].join(' and ')} ${sharers.length === 1 ? 'both' : 'all'} name environment ${cloudEnv.id}, so each repo's cloud sessions would read the others' variables. Give each repo an environment of its own (desk-setup's Cloud environment step) and put its id in that repo's row. Refusing to plan.`);
+// Whether the installed CLI can name the environment (`claude --help` lists --environment): read once.
+const cliEnv = location === 'cloud' && cloudEnv?.id ? cliNamesEnvironment() : null;
 const featureBatch = feature?.on ? { spine: feature.spine, owners: feature.plan?.owners } : null;
 // The effort lever is read per ticket: from the pin of one already in the queue (an epic's child,
 // seeded before its plan), else from the row, which `queue.mjs add` pins it with.
@@ -810,7 +816,7 @@ try { pinned = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } ca
 const rowLevers = levers();
 const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
 const designFetch = designFetchSetting(location);
-const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, designFetch, share, key: r.ticket })]));
+const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, cli: cliEnv, designFetch, share, key: r.ticket })]));
 
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
 // whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed

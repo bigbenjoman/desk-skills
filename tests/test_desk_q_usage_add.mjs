@@ -68,14 +68,18 @@ function open(opts = {}) {
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns: 126, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  const copied = [];
+  // With `noCopy` set, the system's copier runs on Linux with no clipboard program and no terminal.
+  const copied = [], at = { noCopy: false };
+  const missing = () => { throw Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' }); };
   const ui = Q.interactive({ input, output, start: { kind: 'overview', all: false }, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000,
-    probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s), addCheckMs: 50, ...opts });
+    probeWith: async () => ({ ran: true }), copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', wsl: false, run: missing }) : copied.push(s)), addCheckMs: 50, ...opts });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   // Each key on its own read, as a terminal sends them.
   const press = async (...ks) => { for (const k of ks) { input.write(k); await sleep(60); } };
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
-  return { frame, press, until, copied, done() { ui.finish(0); delete process.env.NO_COLOR; } };
+  // What the footer says from `start`, its wrapped lines joined.
+  const said = (start) => { const j = frame().join(' ').replace(/\s+/g, ' '); const i = j.indexOf(start); return i < 0 ? null : j.slice(i); };
+  return { frame, press, until, copied, said, noCopy: (b) => { at.noCopy = b; }, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
 // A subscription row's name is 5 columns in, after its number.
 const rowOf = (f, name) => f.find((l) => /^. [ \d]{3}/.test(l) && l.slice(5).startsWith(`${name} `)) ?? null;
@@ -186,6 +190,11 @@ t('AC1 the keys', f.at(-1), KEYS);
 // ---- AC4: y copies the panel's command
 await B.press('y');
 t('AC4 y copies the sign-in command', B.copied.at(-1), 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude');
+B.noCopy(true);
+await B.press('y');
+const noCopyB = 'Could not copy the command (no clipboard command (wl-copy, xclip) worked). Run it in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude';
+t('DS-1492 AC5 y with no clipboard program says it could not copy, and gives the command', B.said('Could not copy')?.slice(0, noCopyB.length), noCopyB);
+B.noCopy(false);
 
 // ---- AC2: the new folder signs in to an account desk doesn't have: it is pinned on standby
 account(join(L('login-3'), '.claude.json'), 'third@example.test', 'Max 5x');
@@ -284,6 +293,11 @@ t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith(
 t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
 await G.press('y');
 t('DS-1281 AC2 y copies the path', G.copied.at(-1), '~/.config/desk/opencode-logins/work-kimi.key');
+G.noCopy(true);
+await G.press('y');
+t('DS-1492 AC5 y with no clipboard program says it could not copy the path, and gives it', G.said('Could not copy')?.startsWith(
+  `Could not copy the path (no clipboard command (wl-copy, xclip) worked). Save the key in ${G.copied.at(-1)}.`), true);
+G.noCopy(false);
 t('DS-1281 nothing is written while the key is awaited', subsText().includes('work-kimi'), false);
 
 // ---- DS-1281 AC4: a key OpenCode refuses: the row says so and the panel stays
@@ -495,6 +509,28 @@ t('DS-1416 AC3 its row is written, unused for coding', /^\| `codex` \| `login-7`
 f = await S.until((x) => reviewsCell(rowOf(x, 'spare codex')) === '◉ all');
 t('DS-1416 AC3 and it is the reviews default', reviewsCell(rowOf(f, 'spare codex')), '◉ all');
 S.done();
+
+// ---- DS-1526: with reads held, as bin/desk-q opens the screen, a save's own frame shows what it wrote.
+// desk-env runs as a child process, so its write to the subscriptions file reaches no file this process
+// holds: the frame whose footer says the save is done must already show the row it changed, and so must
+// the undo's (a save of a numbered row, by desk-env subscription default).
+const SPARE9 = join(H, '.codex-logins', 'login-9');
+makeLabelledFolder(SPARE9, 'held codex');
+writeFileSync(join(SPARE9, 'auth.json'), '{}');
+const HR = open({ holdsReads: true });
+await sleep(20);
+await HR.press('6');
+await HR.until((x) => rowOf(x, 'held codex') && reviewsCell(rowOf(x, 'spare codex')) === '◉ all' && has(x, 'a add ·'));
+await selectRow(HR, 'held codex');
+await HR.press('r');
+f = await HR.until((x) => has(x, 'Reviews now use') || has(x, "Can't use"));
+t('DS-1526 with reads held, r says reviews now use it', hasWrapped(f, '✓ Reviews now use Codex (held codex). u undoes.'), true);
+t('DS-1526 and that same frame shows it as the reviews default, the old default unused', `${reviewsCell(rowOf(f, 'held codex'))} ${reviewsCell(rowOf(f, 'spare codex'))}`, '◉ all ○');
+await HR.press('u');
+f = await HR.until((x) => has(x, 'again.') || has(x, 'Not saved') || has(x, 'nothing to undo'));
+t('DS-1526 with reads held, u puts reviews back', hasWrapped(f, 'Reviews use') && hasWrapped(f, 'Codex (spare codex) again.'), true);
+t('DS-1526 and that same frame shows the old default back', `${reviewsCell(rowOf(f, 'held codex'))} ${reviewsCell(rowOf(f, 'spare codex'))}`, '○ ◉ all');
+HR.done();
 
 // ---- DS-1416 AC5: an unlisted row whose listing desk-env refuses writes nothing else, and says why on its row
 const SPARE2 = join(H, '.codex-logins', 'login-8');

@@ -65,10 +65,19 @@ Your settings are an **allow-list**: anything not named here is refused.
   It works only while origin's branch is still at that SHA. `git rebase origin/<default>` is allowed
   only while your branch is not on origin, or §3 `git-force-with-lease` is `yes`; otherwise bring the
   base in with `git merge origin/<default>`.
+- **After the base comes in**, by a merge or a rebase, and before you push: run each item
+  `desk-env cmds format-cmd` prints (§4 Format), and, where `desk-env list fix-checks` (§4 "Checks a
+  format or codegen run fixes") maps a check to `codegen`, each item `desk-env cmds codegen-cmd`
+  prints (§4 Codegen), on the merged tree (none where a row prints nothing), and commit what they
+  change in a commit of its own. The base's side can bring files out of the repo's automatic shape
+  (an import order, a formatter's, generated files), and pushing them so turns the PR red. Where
+  either runs, bring the base in only this way: `gh pr update-branch` merges on GitHub with no fix run
+  before it, so it is refused to you there whatever §3 `pr-update-branch` says.
 - **`gh`**: reads (`pr view`, `pr list`, `pr checks`, `pr diff`, `run view`, `run list`,
   `issue view`, `repo view`), and only where §3 grants them `gh pr create --draft …` (it must begin
   exactly `gh pr create --draft` or `gh pr create --repo <§0 GitHub repo> --draft`), `pr edit`,
-  `pr review` (commented only), `pr comment`, `pr update-branch`, `run rerun`. **`gh api` is refused
+  `pr review` (commented only), `pr comment`, `pr update-branch` (never where a base merge has fixes
+  to run, above), `run rerun`. **`gh api` is refused
   in every form**, and `gh alias` too: read reviews with `gh pr view <n> --json reviews,comments`,
   and answer a review thread with a `gh pr comment` naming it (§3 `pr-reply`); resolving threads is
   the orchestrator's. A read those do not cover (a GraphQL query, a REST GET) goes through
@@ -101,7 +110,9 @@ Your settings are an **allow-list**: anything not named here is refused.
   a measurement with no item parks naming the command it needs.
 - **psql**, only where you have a per-ticket database, only as
   `docker exec [-i] <container> psql [-U postgres] -d <your database>`.
-- No `$( )` substitution, no output redirection (`> file`), no loops in a command that must succeed
+- No `$( )` substitution, no output redirection (`> file`), no loops in a command that must succeed.
+  To refresh your PR's body, where §3 grants `pr-edit`, run `node ~/.claude/desk/bin/pr-body.mjs swap`
+  then `write` (`desk-pr` opening.md, "Editing the body later"), never `gh pr view … > file`
 - `rm` is denied: `git clean -f <paths>` (or `-fdx` for directories) removes scratch files and proves the tree is clean
 - `curl` is denied: drive a page with Playwright rather than probing it over HTTP
 - Scratch scripts go at the worktree root and get `git clean`ed; `/tmp` is readable, not writable

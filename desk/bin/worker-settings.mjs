@@ -23,7 +23,8 @@
 //     `git -C <this worktree> <subcommand>`, by the path given or its real path.
 //     `git config`, `git -c`, `git -C` anywhere else, aliases (any unknown subcommand), `git stash`,
 //     `rebase --exec` and `--upload-pack` are refused.
-//   - gh: named read subcommands, plus `pr create --draft`, `pr edit`, `pr comment`, `pr review`,
+//   - gh: named read subcommands, plus `pr create --draft`, `pr edit` (and pr-body.mjs swap and
+//     write, its redirect-free form), `pr comment`, `pr review`,
 //     `pr update-branch`, `run rerun` each only where its §3 row is `yes`, and `workflow run` only as
 //     the exact §4 Worker workflows commands on the ticket's own branch, or through dispatch.mjs,
 //     which holds an entry's `-f key=~<regex>` inputs to their regex. `gh api` (any method) and
@@ -80,6 +81,7 @@ import { envFileRels, wrappersFile } from './desk-lines.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
 import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
 import { parseRecipe } from './preview-db.mjs';
+import { mergeFixRows } from './config-schema.mjs';
 
 const [mode, ...rest] = process.argv.slice(2);
 const opt = {};
@@ -605,7 +607,11 @@ if (mode === 'triage') {
     deny.push(`Edit(${abs(path)}/**)`);
     // Listing this repo itself must not cost its workers their own PRs.
     if (REPO && repo.toLowerCase() === REPO.toLowerCase()) warns.push(`§4 Worker read-only repos item "${repo}" is this repo — its workers' gh writes stay allowed`);
-    else deny.push(...bash('gh', ...[' pr create', ' pr edit', ' pr comment', ' pr review', ' pr update-branch', ' run rerun'].flatMap((w) => ghNamesRepo(repo).map((n) => `${w} ${n}`))));
+    else {
+      deny.push(...bash('gh', ...[' pr create', ' pr edit', ' pr comment', ' pr review', ' pr update-branch', ' run rerun'].flatMap((w) => ghNamesRepo(repo).map((n) => `${w} ${n}`))));
+      // pr-body.mjs runs `gh pr edit` itself, where the rule above cannot see it.
+      deny.push(...BIN_FORMS.flatMap((b) => ghNamesRepo(repo).map((n) => `Bash(node ${b}/pr-body.mjs ${n})`)));
+    }
     readRepoLines.push(`CONFIG_READ_REPO: ${repo} at ${path}`);
   }
   // git takes a subcommand after `remote -v`, and `remote -v add` would give a clone a remote to push to.
@@ -697,7 +703,9 @@ if (mode === 'triage') {
 
   const draftForms = [' pr create --draft', ...(REPO ? [` pr create --repo ${REPO} --draft`] : [])];
   grant('pr-open', bash('gh', ...draftForms), bash('gh', ' pr create'));
-  grant('pr-edit', bash('gh', ' pr edit'));
+  // pr-body.mjs edits the body from the live copy with no shell redirection (desk-pr opening.md).
+  const prBody = BIN_FORMS.flatMap((b) => [`Bash(node ${b}/pr-body.mjs swap *)`, `Bash(node ${b}/pr-body.mjs write *)`]);
+  grant('pr-edit', [...bash('gh', ' pr edit'), ...prBody]);
   // The self-review post is a COMMENTED review; --approve / --request-changes stay denied above.
   // review-post.mjs posts as §4 Review account, setting GH_CONFIG_DIR itself; it refuses a verdict flag.
   const reviewPost = BIN_FORMS.flatMap((b) => [`Bash(${b}/review-post.mjs:*)`, `Bash(node ${b}/review-post.mjs:*)`]);
@@ -706,7 +714,12 @@ if (mode === 'triage') {
   deny.push(...['GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'].map((v) => `Bash(*${v}=*)`));
   // Replies go in as PR comments: resolving a thread needs `gh api graphql`, which no worker has.
   if (!grant('pr-reply', bash('gh', ' pr comment'), []) && !selfReview) deny.push(...bash('gh', ' pr comment', ' issue comment'));
-  grant('pr-update-branch', bash('gh', ' pr update-branch'));
+  // Where a base merge has fixes to run (config-schema.mjs mergeFixRows: §4 Format, or §4 Codegen for a
+  // check mapped to codegen), gh pr update-branch is denied whatever §3 says: it merges on GitHub with no
+  // fix run before it (DS-1503 AC2). The worker merges the base itself, runs them and commits their fixes
+  // (worker-contract-stage-3-commands.md), so this is no CONFIG_DENIED line: nothing to park on.
+  if (mergeFixRows((id) => E.configValues(id)).length) deny.push(...bash('gh', ' pr update-branch'));
+  else grant('pr-update-branch', bash('gh', ' pr update-branch'));
   grant('ci-rerun', bash('gh', ' run rerun'));
   if (DISPATCH !== 'yes') denied.push(`${E.permissionKey('worker-workflow-dispatch')} (${setting('worker-workflow-dispatch')})`);
   else if (!DISPATCH_SCRIPT_RULES.length && !EVIDENCE_RULES.length) warns.push(`§3 worker-workflow-dispatch is yes, but ${dispatchRef ? '§4 Worker workflows names no usable workflow' : 'this ticket has no branch of its own to run one on'} — no workflow is allowed`);
@@ -825,6 +838,7 @@ if (mode === 'triage') {
       ...bash('git', ' push'),
       ...bash('gh', ' pr create', ' pr edit', ' pr review', ' pr comment', ' issue comment', ' pr update-branch', ' run rerun', ' workflow'),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/evidence.mjs dispatch:*)`),
+      ...BIN_FORMS.map((b) => `Bash(node ${b}/pr-body.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/dispatch.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/preview-db.mjs up:*)`),
       ...bash('desk-jira', ' edit', ' comment', ' create', ' create-batch', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,

@@ -11,10 +11,12 @@ by the most work, and its last. No token count, cost or usage figure is printed.
 instead: its key (from the branch name, else the most-mentioned), the stages reached and the
 session count. The output is evidence for a check-out, not the check-out itself, so it stays terse.
 
-A session that loads the desk-checkout skill is cut off at that point, so the drafting
-session never reports itself and needs no session ID. When the window starts at a
+A session that loads the desk-checkout skill (a Skill call naming it, bare or plugin-prefixed, or
+its body from its own directory; never another skill whose arguments or body only mention it) is
+cut off at that point, and its block says where and how, so the drafting session never reports
+itself and needs no session ID. When the window starts at a
 previous check-out, the session that drafted that one (its skill load the last before the
-post, on the post's day) is cut off at its load too.
+post, on the post's day) is cut off at its load too, and named in one line under the heading.
 
 Every session under those folders is considered, whatever repo it ran in. Its scope
 comes from the per-repo desk configs (see desk_repos.py): a session whose directory is under
@@ -26,7 +28,8 @@ with each in-scope repo's §4 Ticket key pattern.
 
 A session in a configured repo is summarised only when that repo's §3 read-transcripts is
 `yes` (or `ask` and passed with --include <slug>); a session in no configured repo follows
-the current repo's row.
+the current repo's row. A session that moved between repos is judged by the last one it was in in the
+window, and what it did in a repo that withholds it is left out, its block saying so.
 
 A session whose transcript was last written to within the current repo's §3b "Check-out: still
 running (minutes)" (read with `desk-env get`; unset is its default, 15) is still running: its block
@@ -82,9 +85,15 @@ HOUSEKEEPING = re.compile(
 # A usage-limit, cost or token figure in Claude's reply: never printed, so no block names one.
 USAGE = re.compile(r"usage limit|limit reached|hit your limit|resets \d|Total cost|\d[\d.,]*[kKM]? tokens\b", re.I)
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
+# A record file: a notes, findings or data file a session keeps, by its extension. A session's
+# records are the ones it wrote with a file tool or named by path (with a slash) in its replies.
+RECORD_EXT = r"(?:md|markdown|txt|json|jsonl|csv|tsv|ya?ml|log)"
+RECORD_FILE = re.compile(r"\." + RECORD_EXT + r"$", re.I)
+RECORD_PATH = re.compile(r"(?<![\w/.~:@-])((?:~|\.{1,2})?/?(?:[\w.~-]+/)+[\w.-]+\." + RECORD_EXT + r")(?![\w/])", re.I)
 PR_IN_COMMAND = re.compile(r"gh pr (?:merge|ready|view|edit|checks|review|comment|close)\s+(?:-\S+\s+\S+\s+)*#?(\d{3,5})\b")
 PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 SELF_MARKER = "desk-checkout"
+SKILL_BASE = re.compile(r"\s*Base directory for this skill:\s*(\S+)")
 # What a session produced, read from the result of the tool call that made it.
 ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[\w-]+")
 # An artifact tool action or name part that only looks at artifacts, or removes one: never a publish.
@@ -175,16 +184,24 @@ def assistant_parts(entry):
 
 
 def loads_self(entry):
-    """True when this entry is the desk-checkout skill being loaded."""
-    if entry.get("type") == "assistant":
-        for c in (entry.get("message") or {}).get("content") or []:
+    """How this entry loads the desk-checkout skill, or None: a Skill call naming it, bare or
+    plugin-prefixed, or a skill body from its own directory. Another skill whose arguments or body
+    only mention desk-checkout is not a load."""
+    content = (entry.get("message") or {}).get("content") or []
+    if entry.get("type") == "assistant" and isinstance(content, list):
+        for c in content:
             if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Skill":
-                if SELF_MARKER in json.dumps(c.get("input", {})):
-                    return True
+                skill = str((c.get("input") or {}).get("skill") or "").strip()
+                if skill.lstrip("/").split(":")[-1] == SELF_MARKER:
+                    return f"the Skill tool loaded {skill}"
     if entry.get("type") == "user":
-        raw = json.dumps((entry.get("message") or {}).get("content", ""))[:600]
-        return "Base directory for this skill" in raw and SELF_MARKER in raw
-    return False
+        texts = [content] if isinstance(content, str) else \
+            [c.get("text") or "" for c in content if isinstance(c, dict) and c.get("type") == "text"]
+        for text in texts:
+            m = SKILL_BASE.match(text)
+            if m and re.split(r"[\\/]", m.group(1).rstrip("/\\"))[-1] == SELF_MARKER:
+                return f"its skill body from {m.group(1)}"
+    return None
 
 
 def shorten(text, limit):
@@ -362,7 +379,8 @@ def read_agents(path, since, until):
         start, inside = active(f)
         made = {}
         for _, e in inside:
-            note_outputs(e, made, out["outputs"])
+            if not e.get("cwd") or readable(e["cwd"])[0]:
+                note_outputs(e, made, out["outputs"])
         return start
 
     for f in sorted(glob.glob(os.path.join(folder, "*.jsonl"))):
@@ -431,16 +449,23 @@ def section_line(sessions):
             f"or more gets a section, every other item one bullet")
 
 
+def readable(cwd):
+    """(ok, note): a configured repo's own §3 read-transcripts decides; a directory in no configured
+    repo follows the current repo's row."""
+    return desk_repos.allowed(scope_and_repo(cwd)[1] or CURRENT, "read-transcripts")
+
+
 def read_session(path, since, until, drafting_from=None):
     """One session's activity in [since, until). With drafting_from, also its last skill load in
     [drafting_from, since) as "drafted": main() works out from those which session drafted the
-    previous check-out."""
+    previous check-out. An entry made in a directory that is not readable is left out, the note
+    saying why kept in "withheld"."""
     s = {
         "id": os.path.basename(path)[:-6], "cwd": None, "branches": Counter(), "prompts": [],
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
-        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {},
-        "path": path, "loaded_self": False, "running": None,
+        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
+        "path": path, "loaded_self": False, "running": None, "cut": None, "withheld": set(),
     }
     cut = until
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -459,15 +484,22 @@ def read_session(path, since, until, drafting_from=None):
                 s["loaded_self"] = True  # a check-out drafted here, in the window or after it: never still running
             if not (since <= when < until):
                 continue
-            if loads_self(entry):
+            how = loads_self(entry)
+            if how:
                 cut = when
+                s["cut"] = (when, how)
                 break  # everything after this is the check-out being drafted
             s["cwd"] = entry.get("cwd") or s["cwd"]
             s["entrypoint"] = entry.get("entrypoint") or s["entrypoint"]
-            if entry.get("gitBranch") and entry["gitBranch"] != "HEAD":
-                s["branches"][entry["gitBranch"]] += 1
             prompt = human_text(entry)
             text, tools = assistant_parts(entry)
+            ok, note = readable(s["cwd"])
+            if not ok:
+                if prompt or text or tools:
+                    s["withheld"].add(note)
+                continue
+            if entry.get("gitBranch") and entry["gitBranch"] != "HEAD":
+                s["branches"][entry["gitBranch"]] += 1
             if prompt:
                 s["prompts"].append(prompt)
                 s["prompt_times"].append(when)
@@ -475,12 +507,19 @@ def read_session(path, since, until, drafting_from=None):
                 s["turns"].append({"when": when, "prompt": prompt, "reply": None})
             if text:
                 s["texts"].append((when, text))
+                for named in RECORD_PATH.findall(text):
+                    note_record(s, named, "named", when)
                 if not s["turns"]:
                     s["turns"].append({"when": when, "prompt": None, "reply": None})  # a turn begun before the window
                 s["turns"][-1]["reply"] = text  # the last text before the next prompt is the turn's final reply
             for tool in tools:
                 name = tool.get("name", "?")
                 s["tools"][name] += 1
+                if name in EDIT_TOOLS:
+                    args = tool.get("input") or {}
+                    target = str(args.get("file_path") or args.get("notebook_path") or "")
+                    if RECORD_FILE.search(target):
+                        note_record(s, target, "written", when)
                 if s["prompt_work"]:
                     s["prompt_work"][-1] += 1
                 if name == "Bash":
@@ -511,6 +550,36 @@ def read_session(path, since, until, drafting_from=None):
         if i >= 0:
             s["prompt_work"][i] += 1
     return s
+
+
+def note_record(s, path, how, when):
+    """Note a record file the session wrote or named, keeping its latest time and how; a write
+    outranks a naming. A relative path is the session's, read against its directory. A record
+    outside that directory, under a hidden one in it, or in a configured repo other than the
+    session's own, is only counted: it may be another repo's, under that repo's own §3 rows,
+    or a credentials file a reply happened to name, so it is never listed to be read."""
+    cwd = os.path.realpath(s["cwd"]) if s["cwd"] else None
+    full = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(path)))
+    if not cwd or os.path.commonpath([cwd, full]) != cwd \
+            or any(part.startswith(".") for part in os.path.relpath(full, cwd).split(os.sep)) \
+            or desk_repos.repo_for_path(full, REPOS, CURRENT) is not scope_and_repo(s["cwd"])[1]:
+        s["outside"].add(full)
+        return
+    old = s["records"].get(full)
+    if old and old[0] == "written" and how == "named":
+        how = "written"
+    s["records"][full] = (how, when)
+
+
+def records_line(s):
+    """The records: line, every record file listed, the latest last, or None when it names none."""
+    if not s["records"] and not s["outside"]:
+        return None
+    recs = sorted(s["records"].items(), key=lambda kv: kv[1][1])
+    parts = [f"{p} ({how} {when.astimezone():%H:%M})" for p, (how, when) in recs]
+    if s["outside"]:
+        parts.append(f"{len(s['outside'])} outside the session's directory, not listed")
+    return "records: " + ", ".join(parts)
 
 
 def work_line(s):
@@ -660,17 +729,24 @@ def print_latest(s, n):
         print(f"  [{when.astimezone():%H:%M}] {text[:2500]}")
 
 
+def print_withheld(s):
+    for note in sorted(s["withheld"]):
+        print(f"(part of this session withheld: {note})")
+
+
 def tail_mode(prefix, since, until, n):
     matches = [f for f in find_files(since) if os.path.basename(f).startswith(prefix)]
     if not matches:
         print(f"No session starting {prefix} active in the window.")
         return
     s = read_session(matches[0], since, until)
-    ok, note = desk_repos.allowed(scope_and_repo(s["cwd"])[1] or CURRENT, "read-transcripts")
+    ok, note = readable(s["cwd"])
     if not ok:
         print(f"Session {s['id'][:8]} withheld: {note}")
         return
     print(f"# Session {s['id']} — {repo_label(s['cwd'])}, last {n} substantive replies\n")
+    print_withheld(s)
+    print((records_line(s) or "records: none named or written in the window") + "\n")
     for when, text in s["texts"][-n:]:
         print(f"## {when.astimezone().strftime('%H:%M')}\n{text[:2500]}\n")
 
@@ -714,22 +790,20 @@ def main():
         mark_running(s, minutes, now)
         if s["running"] and until <= now:
             # The window ended before now (a check-out the morning after): its latest replies are read up to now.
-            s["latest"] = read_session(s["path"], since, now + timedelta(seconds=1))["texts"]
+            later = read_session(s["path"], since, now + timedelta(seconds=1))
+            s["latest"], s["withheld"] = later["texts"], later["withheld"]
     drafted = [s for s in read if s["drafted"]]
     drafter = max(drafted, key=lambda s: s["drafted"]) if drafted else None
 
-    sessions, workers, withheld, batch, unjoined = [], [], {}, {}, 0
+    sessions, workers, withheld, batch, unjoined, dropped = [], [], {}, {}, 0, None
     for s in read:
-        if not s["first"]:
-            continue
-        # Per-repo permission: a configured repo's own §3 read-transcripts decides; a session in
-        # no configured repo follows the current repo's row.
-        owner = scope_and_repo(s["cwd"])[1] or CURRENT
-        ok, note = desk_repos.allowed(owner, "read-transcripts")
-        if not ok:
+        ok, note = readable(s["cwd"])
+        if not ok and (s["first"] or s["withheld"]):
             withheld[note] = withheld.get(note, 0) + 1
+        if not ok or not s["first"]:
             continue
         if s is drafter:
+            dropped = s
             continue
         # A session with no tool calls and one short prompt is a probe ("reply with just OK").
         if not s["tools"] and sum(len(p) for p in s["prompts"]) < 60:
@@ -754,6 +828,9 @@ def main():
 
     tz = since.astimezone().tzname() or "local time"
     print(f"# Claude Code activity, {window.label(since, until)} ({tz}) — {len(sessions)} sessions\n")
+    if dropped:
+        print(f"cut: session {dropped['id'][:8]} ({repo_label(dropped['cwd'])}) drafted the previous check-out, "
+              f"desk-checkout loaded at {dropped['drafted'].astimezone():%H:%M}, so nothing it did since is read\n")
     if not sessions and not batch:
         print("No Claude Code activity in the window.")
     for s in sessions:
@@ -762,6 +839,10 @@ def main():
         span = f"{s['first'].astimezone():%H:%M}–{s['last'].astimezone():%H:%M}"
         running = f", still running (last activity {s['running']:%H:%M})" if s["running"] else ""
         print(f"## {repo_label(s['cwd'])}  [{span}, interactive{scope}, session {s['id'][:8]}{running}]")
+        if s["cut"]:
+            print(f"cut at {s['cut'][0].astimezone():%H:%M}: desk-checkout loaded here ({s['cut'][1]}), "
+                  "so nothing after it is read")
+        print_withheld(s)
         if s["branches"]:
             print("branches: " + ", ".join(b for b, _ in s["branches"].most_common(4)))
         if s["tickets"]:
@@ -771,6 +852,8 @@ def main():
         if s["outputs"]:
             labels = {"artifact": "artifact", "ticket": "ticket", "pr": "PR"}
             print("outputs: " + ", ".join(f"{labels[k]} {o}" for k, o in s["outputs"]))
+        if records_line(s):
+            print(records_line(s))
         if s["commits"]:
             print("commits: " + " | ".join(shorten(c, 90) for c in s["commits"][:6]))
         if s["prs"]:

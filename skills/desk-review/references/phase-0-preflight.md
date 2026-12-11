@@ -78,8 +78,10 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and
   its reset, and the pass requeues it then; with no time (signed out) the row asks the person to sign
   it in.
-- **Exit 78 is a configuration fault**: the subscription will not serve a model config §3b Codex review
-  names (codex answered model not found, or not in its catalog). The probe tries the finder's model and
+- **Exit 78 is a configuration fault**: config §3b Codex review names a model the Codex login's catalog
+  does not list (checked before any call, printing `config fault: … is not in this Codex login's
+  catalog …, which offers <its models>`, so the row needs one of those or `default`), or one the
+  subscription will not serve (codex answered model not found, not accessible, or not in its catalog). The probe tries the finder's model and
   the refuter's; each refused one prints `desk-codex: config fault: … <role> model <model> is not
   servable on …`, and `desk-codex settings` adds ` unservable=<role>:<model>` while the row names it.
   Codex is unusable for this run (below), and the review never drops to same-vendor unsaid: record the

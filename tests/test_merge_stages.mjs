@@ -41,6 +41,12 @@ t('#1378 with no required checks set, every passing check counts, a neutral one 
 t('#1378 a required check with no passing run leaves the merge stage unread', MS.stagesOf(rq, { desk: DESK, clean: CLEAN, required: ['tests', 'e2e'] }).merge, null);
 t('#1378 a repo with no outside reviewer has no external stage', MS.stagesOf(p, { desk: DESK, external: null, clean: CLEAN }).external, null);
 t('#1378 a PR not merged has no stages', MS.stagesOf(pr({ merged: null }), { desk: DESK, clean: CLEAN }), null);
+// DS-1527 AC3: the merge driver's update of its branch from a newer base (the ticket's recheck, at 12:00)
+// to the last required green after it (12:40) is its own stage, apart from merge.
+t('DS-1527 AC3 the re-check on a newer base runs from its first update to the last required green',
+  j((({ recheck, merge }) => [recheck, merge])(MS.stagesOf(p, { desk: DESK, clean: CLEAN, recheck: { first: H(12, 0), at: H(12, 5), count: 2 } }))), j([40, 20]));
+t('DS-1527 AC3 a PR never updated from its base has no re-check stage', s.recheck, null);
+t('DS-1527 AC3 an update from before the PR opened is not its re-check', MS.stagesOf(p, { desk: DESK, clean: CLEAN, recheck: { first: H(8, 0) } }).recheck, null);
 t('#1378 a PR never in draft has no undraft, and its desk rounds run to the merge', j((({ undraft, desk }) => [undraft, desk.rounds.length])(MS.stagesOf(pr({ ready: [], reviews: [[DESK, H(9, 30), verdict('abc1234', 0)]] }), { desk: DESK, clean: CLEAN }))), j([null, 1]));
 
 // Desk's review runs locally before the PR opens: it starts at the worker's last Stage 4b session.
@@ -78,6 +84,9 @@ t('#1378 a PR read as never merged has no stages and is left out', MS.summary([e
 t('#1378 the line names each stage\'s median and p75, and the waits left out',
   MS.stagesLine(sum), 'merge time by stage over 4 merged PRs (median / p75): desk review 1.6h / 1.8h · undraft 25m / 33m · external review wait 40m / 45m · external re-reviews 5m / 13m · merge 13m / 16m; 1 external wait inside a reviewer outage left out');
 t('#1378 with nothing recorded there is no line', MS.stagesLine(MS.summary([])), null);
+t('DS-1527 AC3 the line names the re-check stage over the PRs that had one, before merge',
+  MS.stagesLine(MS.summary([{ ...e(60, 10, 30, 0, 5), recheck: 30 }, { ...e(60, 10, 30, 0, 5), recheck: null }])),
+  'merge time by stage over 2 merged PRs (median / p75): desk review 60m / 60m · undraft 10m / 10m · external review wait 30m / 30m · external re-reviews 0m / 0m · re-check on a newer base 30m / 30m · merge 5m / 5m');
 
 // What a pass reads: merged tickets with no stages yet, oldest first, a few at a time; the record keeps
 // the latest line per PR.

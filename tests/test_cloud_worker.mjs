@@ -20,6 +20,7 @@ import { runningHere } from '../desk/bin/maintenance.mjs';
 import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, staleDeskId, deskPluginStep, DESK_SOURCE_REPO, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
+import { NO_OWN_ENV, environmentListed } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -31,18 +32,21 @@ const S = scratch('desk-cloud-');
 
 // ---- placement (AC3) --------------------------------------------------------
 const rec = (o) => ({ ticket: 'K-1', lane: 'A', renders: false, needs_db: false, needs_local: null, ...o });
+// With no environment row a ticket stays local for want of one (DS-1480), and says why first.
 const at = (o, loc = 'cloud') => { const p = placement(o, loc); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
+const own = parseCloudEnv('widgets (env_01Widgets)');
+const NOENV = `local: ${NO_OWN_ENV}`;
 t('AC3 at local every ticket runs locally, with no reason to give', at(rec({}), 'local'), 'local');
-t('AC3 a ticket that needs nothing local runs in the cloud', at(rec({})), 'cloud');
-t('AC3 one that renders runs locally: the browser lock and a dev server', at(rec({ renders: true })), 'local: it renders: its screenshots need the browser lock and a local dev server');
-t('AC3 a lane D build runs locally', at(rec({ lane: 'D' })).startsWith('local: it renders'), true);
-t('AC3 one that needs a database runs locally', at(rec({ needs_db: true })), 'local: it needs a local database');
+t('AC3 a ticket that needs nothing local runs in the cloud, in the repo\'s own environment', `${placement(rec({}), 'cloud', { env: own }).where}`, 'cloud');
+t('AC3 one that renders runs locally: the browser lock and a dev server', at(rec({ renders: true })), `${NOENV}; it renders: its screenshots need the browser lock and a local dev server`);
+t('AC3 a lane D build runs locally', at(rec({ lane: 'D' })).startsWith(`${NOENV}; it renders`), true);
+t('AC3 one that needs a database runs locally', at(rec({ needs_db: true })), `${NOENV}; it needs a local database`);
 // DS-1291 AC4: a ticket linking a design runs locally until the repo records that cloud sessions fetch design refs.
 const designed = rec({ design: { ref: 'origin/main', canvases: [{ url: 'https://claude.ai/design/p/x', saved: 'docs/design/K-1/', snapshot: null }], artifacts: [] } });
-const fetchAt = (designFetch, r = designed) => { const p = placement(r, 'cloud', { designFetch }); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
+const fetchAt = (designFetch, r = designed) => { const p = placement(r, 'cloud', { env: own, designFetch }); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
 t('DS-1291 AC4 a design ticket stays local while cloud-design-fetch is unknown, naming why', fetchAt('unknown'), 'local: it links a design, and config §3b "Cloud sessions fetch design refs" is unknown, not yes, so its design is fetched and rendered on this computer');
 t('DS-1291 AC4 and while it is no', fetchAt('no').startsWith('local: it links a design, and config §3b "Cloud sessions fetch design refs" is no, not yes'), true);
-t('DS-1291 AC4 with no setting given it stays local', at(designed).startsWith('local: it links a design'), true);
+t('DS-1291 AC4 with no setting given it stays local', fetchAt(undefined).startsWith('local: it links a design'), true);
 t('DS-1291 AC4 at yes it may run in the cloud', fetchAt('yes'), 'cloud');
 t('DS-1291 AC4 a spec page linked outside the Design section counts too', fetchAt('unknown', rec({ design: { canvases: [], artifacts: [{ url: 'https://claude.ai/public/artifacts/s' }] } })).startsWith('local: it links a design'), true);
 t('DS-1291 AC4 a ticket linking no design is placed as before', fetchAt('unknown', rec({ design: { canvases: [], artifacts: [], figma: false } })), 'cloud');
@@ -64,19 +68,28 @@ t('DS-1291 AC4 a design triage could not read counts as one, naming why', fetchA
   if (was === undefined) delete process.env.DESK_CONFIG; else process.env.DESK_CONFIG = was;
 }
 t('AC3 triage\'s own reason (stub binaries) is the plan\'s reason', at(rec({ needs_local: 'its checks run the stub gh and claude binaries in tests/' })),
-  'local: its checks run the stub gh and claude binaries in tests/');
-t('AC3 every reason is given', at(rec({ renders: true, needs_db: true })).split('; ').length, 2);
+  `${NOENV}; its checks run the stub gh and claude binaries in tests/`);
+t('AC3 every reason is given', at(rec({ renders: true, needs_db: true })).split('; ').length, 3);
 t('AC3 a record that never answered needs_local stays local, and says so', at({ ticket: 'K-1', lane: 'A' }).includes('re-run triage.sh'), true);
-const spine = placement(rec({}), 'cloud', { feature: 'it is the feature spine' });
+const spine = placement(rec({}), 'cloud', { feature: 'it is the feature spine', env: own });
 t('AC3 a feature spine or spec owner runs locally, and says so', `${spine.where}: ${spine.why}`, 'local: it is the feature spine');
-const leverOnAt = (loc) => { const p = placement(rec({}), loc, { effort: true }); return `${p.where}: ${p.why}`; };
+const leverOnAt = (loc) => { const p = placement(rec({}), loc, { effort: true, env: own }); return `${p.where}: ${p.why}`; };
 t('DS-450 AC1 with the effort lever on, a ticket that could run in the cloud runs locally, and says why', leverOnAt('cloud'), `local: ${CLOUD_NO_EFFORT}`);
 t('DS-450 AC5 at local the lever gives no reason to state', leverOnAt('local'), 'local: null');
+// DS-1480: a session runs only in the repo's own environment, named by id.
+t('DS-1480 AC2 with the row naming no environment id, a ticket that needs nothing local stays local, and says why',
+  [at(rec({})), runsText(placement(rec({}), 'cloud', { env: parseCloudEnv('widgets') }))].join(' | '), `${NOENV} | runs: local — the repo has no cloud environment of its own: config §3b "Cloud environment" names no environment id`);
+t('DS-1480 AC5 a CLI whose --help lists no --environment keeps it local, and says the CLI cannot name an environment',
+  runsText(placement(rec({}), 'cloud', { env: own, cli: false })), 'runs: local — the installed Claude Code CLI cannot name an environment: `claude --help` lists no --environment');
+t('DS-1480 AC5 one that lists it, or one not read, places it in the cloud', [true, null].map((cli) => placement(rec({}), 'cloud', { env: own, cli }).where).join(), 'cloud,cloud');
+t('DS-1480 AC5 --environment is read from claude --help as an option, not a longer one or prose',
+  [environmentListed('Options:\n  --environment <environment_id>  Create a cloud session in this environment'), environmentListed('  --environment-file <f>'), environmentListed('an environment variable'), environmentListed('')].join(), 'true,false,false,false');
 
 // ---- DS-1456: a local share of a cloud repo's cloud-able tickets --------------
 const j = (x) => JSON.stringify(x);
 const keys = Array.from({ length: 400 }, (_, i) => `FX-${i + 1}`);
-const shared = (o, share, key) => placement(o, 'cloud', { share, key });
+// The repo names its own environment (DS-1480), which provides nothing a ticket needs.
+const shared = (o, share, key) => placement(o, 'cloud', { env: own, share, key });
 const drawnLocal = keys.filter((k) => shared(rec({ ticket: k }), 25, k).share).length;
 // The binomial 95% interval of 25% over 400 draws: 100 ± 1.96·√(400·0.25·0.75), so 83 to 117.
 t('DS-1456 AC5 at 25% the share drawn local over 400 keys lies in the binomial 95% interval', drawnLocal >= 83 && drawnLocal <= 117, true);
@@ -88,33 +101,39 @@ t('DS-1456 AC4 one out of the share runs in the cloud', j(shared(rec({}), 25, ou
 t('DS-1456 AC6 the draw depends only on the key: the same key lands on the same side again', keys.every((k) => inLocalShare(k, 25) === inLocalShare(String(k), 25)), true);
 t('DS-1456 AC4 a different record for the same key lands on the same side', shared(rec({ lane: 'B', size: 'M' }), 25, inKey).share, true);
 t('DS-1456 AC8 a ticket placement keeps local for its own reason is not counted in the share', j(shared(rec({ renders: true }), 25, inKey)),
-  j({ where: 'local', why: 'it renders: its screenshots need the browser lock and a local dev server' }));
+  j({ where: 'local', why: 'it renders, and cloud environment widgets provides no browser (config §3b "Cloud environment")' }));
 t('DS-1456 AC8 nor one needing a database', shared(rec({ needs_db: true }), 99, inKey).share, undefined);
-t('DS-1456 the effort lever is no reason of its own: a share ticket stays in the share', placement(rec({}), 'cloud', { share: 25, key: inKey, effort: true }).share, true);
-t('DS-1456 AC3 with no share, placement is as today', j(placement(rec({}), 'cloud', { key: inKey })), j({ where: 'cloud', why: null }));
+t('DS-1456 the effort lever is no reason of its own: a share ticket stays in the share', placement(rec({}), 'cloud', { env: own, share: 25, key: inKey, effort: true }).share, true);
+t('DS-1456 AC3 with no share, placement is as today', j(placement(rec({}), 'cloud', { env: own, key: inKey })), j({ where: 'cloud', why: null }));
+t('DS-1480 a ticket in the share of a repo with no environment of its own stays local for that, not the share',
+  j(placement(rec({}), 'cloud', { share: 25, key: inKey })), j({ where: 'local', why: NO_OWN_ENV }));
 t('DS-1456 AC3 at local, a share is never read', j(placement(rec({}), 'local', { share: 25, key: inKey })), j({ where: 'local', why: null }));
 t('DS-1456 no share and no key draws nothing', [inLocalShare(inKey, 0), inLocalShare(null, 50)].join(), 'false,false');
 
 // ---- config §3b "Cloud environment": parsing it, and placement against it ------
 const envOf = (raw) => { try { return JSON.stringify(parseCloudEnv(raw)); } catch (e) { return `refused: ${/is "/.test(e.message)}`; } };
 t('issue-1550 AC1 the row reads as the environment and what it provides', envOf('widgets: db browser services:redis,mailpit'),
-  JSON.stringify({ name: 'widgets', db: true, browser: true, services: ['redis', 'mailpit'] }));
-t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', db: false, browser: false, services: [] }));
+  JSON.stringify({ name: 'widgets', id: null, db: true, browser: true, services: ['redis', 'mailpit'] }));
+t('issue-1550 AC1 a name alone provides nothing', envOf('widgets'), JSON.stringify({ name: 'widgets', id: null, db: false, browser: false, services: [] }));
 t('issue-1550 AC3 unset, none and TODO are no environment', [envOf(''), envOf('none'), envOf('TODO'), envOf(null)].join(), 'null,null,null,null');
 t('issue-1550 a word it does not know refuses the row', envOf('widgets: db gpu'), 'refused: true');
+t('DS-1480 AC1 the row reads the environment id beside its name', envOf('widgets (env_01AbC-d_9): db services:redis'),
+  JSON.stringify({ name: 'widgets', id: 'env_01AbC-d_9', db: true, browser: false, services: ['redis'] }));
+t('DS-1480 AC1 a name and id alone provide nothing', envOf('my widgets (env_01W)'), JSON.stringify({ name: 'my widgets', id: 'env_01W', db: false, browser: false, services: [] }));
+t('DS-1480 AC1 parentheses that hold no env_ id refuse the row, as does an id after the colon', [envOf('widgets (staging): db'), envOf('widgets ()'), envOf('widgets: db (env_01W)')].join(), 'refused: true,refused: true,refused: true');
 const dbAndBrowser = rec({ renders: true, needs_db: true });
 const atEnv = (o, raw) => { const p = placement(o, 'cloud', { env: parseCloudEnv(raw) }); return `${p.where}${p.why ? `: ${p.why}` : ''}`; };
-t('issue-1550 AC1 a ticket that renders and needs a database runs in the cloud where the row provides both', atEnv(dbAndBrowser, 'widgets: db browser'), 'cloud');
+t('issue-1550 AC1 a ticket that renders and needs a database runs in the cloud where the row provides both', atEnv(dbAndBrowser, 'widgets (env_01W): db browser'), 'cloud');
 t('issue-1550 AC3 with the row unset it stays local, as before', atEnv(dbAndBrowser, 'none'), at(dbAndBrowser));
-t('issue-1550 AC1 where the environment lacks one, it stays local naming the row', atEnv(dbAndBrowser, 'widgets: db'),
+t('issue-1550 AC1 where the environment lacks one, it stays local naming the row', atEnv(dbAndBrowser, 'widgets (env_01W): db'),
   'local: it renders, and cloud environment widgets provides no browser (config §3b "Cloud environment")');
-t('issue-1550 AC1 a service the row names runs in the cloud', atEnv(rec({ needs_services: ['redis'] }), 'widgets: services:redis'), 'cloud');
-t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_services: ['redis', 'typesense'] }), 'widgets: services:redis'),
+t('issue-1550 AC1 a service the row names runs in the cloud', atEnv(rec({ needs_services: ['redis'] }), 'widgets (env_01W): services:redis'), 'cloud');
+t('issue-1550 AC1 a service it does not name stays local', atEnv(rec({ needs_services: ['redis', 'typesense'] }), 'widgets (env_01W): services:redis'),
   'local: it needs the local service typesense, which cloud environment widgets does not provide (config §3b "Cloud environment")');
-t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets: browser'), 'local: stub binaries');
-t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
+t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, needs_local: 'stub binaries', needs_services: [] }), 'widgets (env_01W): browser'), 'local: stub binaries');
+t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets (env_01W): browser'),
   'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
-t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
+t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), `${NOENV}; a local dev server`);
 t('issue-1550 a lane D ticket needs the browser', ticketNeeds(rec({ lane: 'D' })).browser, true);
 
 // ---- the maintenance window counts only workers on this computer --------------
@@ -369,6 +388,21 @@ const startArgs = (row) => { rmSync(join(S, 'argv.txt'), { force: true }); const
 t('#1976 AC4 with the row on, the argv carries --permission-mode auto', startArgs('on'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 unset, the row is on', startArgs(null), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--permission-mode|auto|');
 t('#1976 AC4 with the row off, the argv carries no permission mode', startArgs('off'), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|');
+// DS-1480 AC1: the repo's environment id goes as --environment, before the other flags.
+const envArgs = () => { rmSync(join(S, 'argv.txt'), { force: true }); const s = startCloud(prompt, { claude: argvOf, name: 'widgets-ticket-K-1', mode: 'auto', environment: 'env_01W', timeout: 30_000 }); try { return `${s.session} ${readFileSync(join(S, 'argv.txt'), 'utf8')}`; } catch { return 'not run'; } };
+t('DS-1480 AC1 a start given the repo\'s environment id carries --environment with it', envArgs(), 'session_01Vy49H7Z4T3CSgAhSxsuhqj --name|widgets-ticket-K-1|--environment|env_01W|--permission-mode|auto|');
+// A refusal naming the environment is never made again without it, while a refused mode still is.
+const refusesEnv = fake('claude-no-env', `printf x >> "${join(S, 'env-starts.txt')}"\nfor a in "$@"; do [ "$a" = --environment ] && { echo 'Error: environment env_01W not found' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+rmSync(join(S, 'env-starts.txt'), { force: true });
+const envNo = startCloud(prompt, { claude: refusesEnv, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a start whose --environment is refused returns the refusal, marked, after one start', `${envNo.error} ${envNo.environmentRefused} ${!!envNo.session} ${readFileSync(join(S, 'env-starts.txt'), 'utf8')}`, 'Error: environment env_01W not found (exit 1) true false x');
+const envKept = fake('claude-env-kept', `has_env=no; for a in "$@"; do [ "$a" = --environment ] && has_env=yes; [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\necho "$has_env" > "${join(S, 'env-kept.txt')}"\ncat "${join(FIX, 'created.txt')}"`);
+const keptEnv = startCloud(prompt, { claude: envKept, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a refused mode is dropped and the start made again, still with --environment', `${keptEnv.session} ${keptEnv.modeRefused} ${readFileSync(join(S, 'env-kept.txt'), 'utf8').trim()}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true yes');
+// Only a refusal naming --environment or the id is the environment's: one that merely says "environment" is not.
+const modeWord = fake('claude-mode-word', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available in this environment' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
+const wordKept = startCloud(prompt, { claude: modeWord, mode: 'auto', environment: 'env_01W', timeout: 30_000 });
+t('DS-1480 a refused mode whose message says "environment" is still dropped, not read as the environment refused', `${wordKept.session} ${wordKept.modeRefused} ${wordKept.environmentRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true undefined');
 const refusesMode = fake('claude-no-mode', `for a in "$@"; do [ "$a" = --permission-mode ] && { echo 'Error: Auto mode is not available for this account.' >&2; exit 1; }; done\ncat "${join(FIX, 'created.txt')}"`);
 const unmoded = startCloud(prompt, { claude: refusesMode, mode: 'auto', timeout: 30_000 });
 t('#1976 a start refused with the mode starts again without it, marked, whatever the refusal says', `${unmoded.session} ${unmoded.modeRefused}`, 'session_01Vy49H7Z4T3CSgAhSxsuhqj true');

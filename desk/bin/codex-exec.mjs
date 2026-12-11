@@ -1,6 +1,7 @@
 // One `codex exec` call, run the way every desk caller runs it: stdin closed, so it never waits on a
 // terminal; its final message read from its --output-last-message file, never from the progress it
-// prints; the model and effort on the command line, so ~/.codex/config.toml's own never apply; and at
+// prints; the model and effort on the command line where the caller names them, so ~/.codex/config.toml's
+// own apply only to one it leaves out; and at
 // the timeout, ended with its whole process group (SIGTERM, then SIGKILL after KILL_GRACE_MS).
 //
 // desk-codex.mjs (the review's read-only calls) and bench-arm3.mjs (the bench's implementation runs)
@@ -26,12 +27,16 @@ import { fileURLToPath } from 'node:url';
 import { globToRegExp } from './gate.mjs';
 
 export const KILL_GRACE_MS = 5000;
-// The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker.
+// The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker. Each
+// checks it against its login's catalog (codex-catalog.mjs) before any call.
 export const CODEX_MODEL = 'gpt-6.1-sol';
 // A coding run's workspace-write sandbox, the command line's `-c` overrides: only the workspace is
 // writable, with no network, no approval asked, and neither temporary folder codex adds by default.
-export const SANDBOX_CONFIG = Object.freeze(['sandbox_workspace_write.network_access=false',
-  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']);
+// SANDBOX_WRITE is the sandbox part alone, which a Codex patch's pre-push checks run under too
+// (codex-publish.mjs checksSandbox), so a change here reaches both.
+export const SANDBOX_WRITE = Object.freeze(['sandbox_workspace_write.network_access=false',
+  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true']);
+export const SANDBOX_CONFIG = Object.freeze([...SANDBOX_WRITE, 'approval_policy="never"']);
 const EXIT_FOR = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 
 // A coding run's codexExec result -> { ok, why }: the bench's and a Codex worker's one reading of it.
@@ -44,10 +49,10 @@ export function codexVerdict({ code, timedOut, message, tail, error }, timeout) 
 }
 
 // The exec arguments. `config` items are extra `-c key=value` overrides, after the effort. With no
-// model, neither model nor effort is passed, so ~/.codex/config.toml's apply.
+// model, ~/.codex/config.toml's (else the login's default) applies, and with no effort its effort does.
 export function execArgs({ sandbox, cd = null, model = null, effort, last, prompt, config = [] }) {
   return ['exec', '--sandbox', sandbox, '--skip-git-repo-check', ...(cd ? ['--cd', cd] : []),
-    ...(model ? ['-m', model, '-c', `model_reasoning_effort="${effort}"`] : []), ...config.flatMap((c) => ['-c', c]),
+    ...(model ? ['-m', model] : []), ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), ...config.flatMap((c) => ['-c', c]),
     '--output-last-message', last, '--', prompt];
 }
 
@@ -136,7 +141,7 @@ export function finderRun(review, globs, files) {
 }
 
 // One read-only review call, its final message read from a scratch file removed afterwards. With no
-// model, ~/.codex/config.toml's model and effort apply. -> codexExec's result.
+// model or effort, ~/.codex/config.toml's apply. -> codexExec's result.
 export async function readOnlyCall({ prompt, cd = null, model = null, effort, env, timeout }) {
   const dir = mkdtempSync(join(tmpdir(), 'codex-review-'));
   const last = join(dir, 'last-message.txt');

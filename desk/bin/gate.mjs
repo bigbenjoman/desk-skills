@@ -976,6 +976,18 @@ export function externalPassed(checks, stateChecks) {
   }
   return null;
 }
+// Whether a §4 State check of kind external is reported at the head and has not finished.
+export function externalRunning(checks, stateChecks) {
+  const names = new Set((stateChecks ?? []).filter((x) => x.kind === 'external').map((x) => x.name));
+  return latestPerCheck(checks ?? []).some((c) => names.has(c.name) && c.status !== 'completed');
+}
+// Whether the gate is absent on a required check that only a new head starts: not a §4 State check,
+// which the PR's state starts, nor one no workflow runs on this base (gate.untriggered).
+export function unreported(gate, checks, { required = [], stateChecks = [] } = {}) {
+  if (gate.state !== 'absent') return false;
+  const not = new Set([...latestPerCheck(checks ?? []).map((c) => c.name), ...(gate.untriggered ?? []), ...(stateChecks ?? []).map((x) => x.name)]);
+  return required.some((n) => !not.has(n));
+}
 // The gate's failing checks that are state checks, each with its kind. lineOf(f) is the run's error
 // line, where it was read: one listed as approval whose line says no verdict it accepts is at the head
 // failed its verdict step, so it takes kind verdict, with `listed` the kind §4 gives it.
@@ -1353,6 +1365,8 @@ if (isMain) {
           mergeState: pr.mergeStateStatus, reviewDecision: pr.reviewDecision || 'NONE', autoMerge: !!pr.autoMergeRequest,
           gate: { ...gate, failedRuns: [...ids], failedJobs, stateFailing: state },
           externalReview: externalPassed(checks, stateChecks),
+          externalRunning: externalRunning(checks, stateChecks),
+          unreported: unreported(gate, checks, { required, stateChecks }),
           holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })),
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,

@@ -104,9 +104,16 @@ window on the row serving the model. The 5-hour window is 20% of that limit, the
 month 100%, and the cap and reserve apply to each window. A run's `quota.points` is its share of the
 weekly window, and `quota.windows` holds its share of each window. Every stop line and report row
 for Go says it counts the bench's own use only, since use of the plan outside the bench is invisible
-to it. The bench stops before the next run on that model, naming the model and the reason, when a
-response's allowance is missing, is not a finite non-negative number or has a shape it does not know,
-or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
+to it. A response that carries no allowance does not stop the bench: the run counts what its other
+responses carried, and its ledger line says how many carried none (`missing`). Where none carried one,
+or the run ended on an upstream error (the proxy records each error response by its status; an error
+the client retried past counts nothing), the run is
+read from Go's usage meter instead: the rise in its monthly `percent` across the run, read as the run
+starts and ends, times the model's monthly limit, never less than what its responses did report. That
+line says `method: "meter"`. The bench stops before the next run on that model, naming the model and
+the reason, when the meter cannot be read either (the stop names the meter's error and the `settle`
+command below), when a response's allowance is not a finite non-negative number or has a shape it does
+not know, or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
 holds that model's runs until the run is 30 days old, or until it is settled with
 `node bench-quota.mjs settle <run id, or a unique part of it> <usd> [why]`, which appends the run's
 line with those dollars as its allowance and the reason given. State what the run counted, from the
@@ -389,7 +396,20 @@ only there. It runs on the Codex login whose weekly reading the quota guard take
 and spends none of the USD budget. Its tokens come from its own session log, kept as
 `codex-session.jsonl`. Every tool call the sandbox refused is listed under `refusals` in its
 `result.json`, and the run is still scored on its hidden tests. The report gives the Claude and Codex
-allowances separate rows.
+allowances separate rows. A caller's Codex arm with `system` text gets it at the head of its prompt,
+kept as `system.md` as a Claude arm's is. A stored result for any arm with `system` text whose folder
+has no `system.md` ran without it: the bench marks it void and runs it again, and the report counts a
+void run as not run.
+
+Every Codex bench run, arm 2's seat included, and the blind judge run in a throwaway home under the
+desk usage dir, so they load none of your skills or user-level instructions, as a Claude side loads
+none. The quota guard's one-line usage probe, which scores nothing, runs in your own home. The
+throwaway home links to everything in your own but `~/.agents`, `~/.claude` and `~/.codex`, and to
+everything in the Codex login's folder but its `AGENTS.md`, `AGENTS.override.md`, `skills`, `plugins`, `memories` and
+`hooks.json`, so the login and its config still work. It is removed when the run ends, and
+`result.json` records it under `isolation`. A stored Codex result with no `isolation` is not
+comparable: the report lists it as not run, it gets no blind sheet, any blind score it has counts
+nowhere, and the next bench runs it again. Score that new run on sheets exported to a new `--dest`.
 
 `--fable` adds a fifth side, `fable`, on Claude Fable. Before you use it, confirm usage credits are
 switched off in the settings of every Claude account desk signs in with. A headless request that

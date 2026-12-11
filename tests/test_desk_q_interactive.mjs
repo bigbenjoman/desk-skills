@@ -1181,6 +1181,13 @@ const g7line = G7.frame().find((l) => l.includes('checked by the last pass')) ??
 await G7.press('g');
 t('DS-194 AC7 on the screen the line offers g, and g opens the PR', `${g7line.trim()} | ${G7.opened.join()}`, 'checked by the last pass, 1m ago · g open #164 on GitHub | https://github.com/acme/land/pull/164');
 G7.ui.finish(0);
+// DS-1492 AC5: g with no page opener installed says the PR could not open, with its address.
+const G1492 = screen({ kind: 'ticket', slug: 'acme__land', key: 'LD-2' }, 140, () => NOW, Q, { opener: (u) => Q.systemOpener(u, { plat: 'linux', wsl: false, has: () => false }) });
+await sleep(20);
+await G1492.press('g');
+t('DS-1492 AC5 g with no opener says it could not open the PR', G1492.frame().find((l) => l.startsWith('Could not open')),
+  'Could not open https://github.com/acme/land/pull/164: xdg-open is not on PATH, and nothing else here opens it');
+G1492.ui.finish(0);
 // AC8: with passes stopped, the merging row says when its checks were read, dimmed.
 const stoppedRow = landRow(landQueue(landRepo([ubuntu, macos], { beat: 300 })), 'LD-1');
 const hhmm = new Date(NOW - 60000).toTimeString().slice(0, 5);
@@ -1269,11 +1276,11 @@ const rail217 = (name, key) => railText(Q.ticketScreen(repo217(name), key, { now
 t('DS-218 AC1 (DS-279) a PR\'s own page says whether it needs you: a draft, one nothing merges, a conflict a fix try takes on, a merge hold',
   ['hold B-DRAFT', 'hold B-READY', 'holdsup B-CONF', 'holdsup B-HOLD'].map((s) => rail217(...s.split(' '))).join(' / '),
   'Needs you: PR #175, draft · undraft it once it is reviewed. / Needs you: PR #176, tests running, 0m · 0 of 1 done · merge it once green. / '
-  + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2. / Needs you: PR #180, only a person merges it: build and push the Lambda images first · take that step, then merge it.');
+  + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2. / Needs you: PR #180, only a person merges it: build and push the Lambda images first, checks running · take that step; merge it once its checks are green.');
 // DS-503 asked for a check for such a hold; DS-1157 asks it only once desk ships a hold check to name
 // (gate.mjs holdConfigGap, tested in test_gate.mjs), and desk ships none yet.
 t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can check is the person\'s step', rail217('holdsup', 'B-DRY'),
-  'Needs you: PR #181, only a person merges it: skim the Confluence Sync dry-run comment first · take that step, then merge it.');
+  'Needs you: PR #181, only a person merges it: skim the Confluence Sync dry-run comment first, checks running · take that step; merge it once its checks are green.');
 t('DS-1157 a merge hold note is read for its step, its check and why a failed check failed',
   JSON.stringify(['merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql',
     'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no',

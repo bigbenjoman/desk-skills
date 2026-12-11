@@ -4,7 +4,7 @@
 // Runs the check-out scripts under skills/desk-checkout/scripts/ (window.py, desk_repos.py,
 // claude_activity.py, github_activity.py, jira_activity.py, worklog_activity.py) against a throwaway HOME, a scratch desk
 // config root and fake `gh` and `desk-jira` on PATH: no real GitHub, Jira or ~/.claude.
-import { mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync, utimesSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync, utimesSync, realpathSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -105,7 +105,7 @@ const before = new Date(2026, 9, 20, 12).toISOString();
 const jiraAt = (iso) => iso.replace('Z', '+0000');
 
 const env = {};
-for (const [k, v] of Object.entries(process.env)) if (!/^(DESK_|JIRA_)/.test(k)) env[k] = v;
+for (const [k, v] of Object.entries(process.env)) if (!/^(DESK_|JIRA_|CLAUDE_CONFIG_DIR$)/.test(k)) env[k] = v;
 Object.assign(env, {
   HOME, PATH: `${BIN}:${process.env.PATH}`, FAKE_DIR: FAKE, PYTHONDONTWRITEBYTECODE: '1',
   DESK_CONFIG_ROOT: CFG, DESK_ENV_MJS: join(REPO, 'desk', 'bin', 'desk-env.mjs'), DESK_CHECKOUT_SIDE_REPOS: 'acme/side',
@@ -281,7 +281,8 @@ t('claude: exits 0', claude.status, 0);
 const co = claude.stdout;
 has('claude: six sessions in the window, less the withheld one', co, '— 5 sessions');
 const after = script('claude_activity.py', '--day', DAY, '--since', '15:00').stdout;
-lacks('#832 the session that drafted the earlier check-out is not listed after it', after, 'eeee5555');
+lacks('#832 the session that drafted the earlier check-out is not listed after it', after, ', session eeee5555');
+has('DS-1505 AC4 it is named as cut instead', after, 'cut: session eeee5555 (');
 lacks('#832 nor what it did once the skill loaded', after, 'MIDDAY-POSTED');
 has('#832 a session that drafted an earlier check-out that day still lists its work after the previous one', after, 'APP-70');
 has('#832 its work before the skill load is kept when the window covers it', co, 'APP-50');
@@ -504,6 +505,99 @@ s = {'prompts': list('abcde'), 'prompt_work': [0, 5, 1, 5, 9]}
 print(json.dumps([c.picked_prompts(s, 3), c.picked_prompts(s, 8), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api -X GET repos/a/b/pulls -f state=open'}}), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api repos/a/b/pulls/3/comments -f body=x'}}), [c.output_kind({'name': n}) for n in ('mcp__github__create_pull_request', 'mcp__atlassian__createJiraIssue', 'mcp__atlassian__jira_create_issue_link', 'mcp__github__create_issue_comment', 'mcp__linear__create_issue')]]))`);
 t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing or a comment is not a PR opened (its result counts only for an artifact link)', JSON.stringify(pick), JSON.stringify([[1, 3, 4], [0, 1, 2, 3, 4], 'url', 'url', ['pr', 'ticket', 'url', 'url', 'ticket']]));
 
+// DS-1508: a figure a session gave is checked against its latest reply and its records, so the
+// collector lists the record files a session wrote or named by path, and --session prints them too.
+const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+session('rrrr1616-records', APP, [
+  user(at(4), 'Review the five PRs for APP-600 and keep a findings file'),
+  said(at(4, 10), 'MIDDAY-FIGURE 6 serious bugs across 5 PRs. Notes in notes/review.md for now.', [{ name: 'Write', input: { file_path: join(APP, 'findings', 'APP-600.md') } }]),
+  said(at(4, 20), 'Also see https://github.com/acme/app/blob/main/docs/guide.md, ~/.config/gh/hosts.yml and ../acme__lib/findings/x.md', [{ name: 'Edit', input: { file_path: join(APP, 'src', 'app.py') } }]),
+  said(at(4, 30), 'Saved state.', [{ name: 'Write', input: { file_path: join(APP, '.secrets', 'token.json') } }]),
+  said(at(4, 40), 'Updated the record: 5 serious bugs in 4 PRs, one refuted.', [{ name: 'Edit', input: { file_path: join(APP, 'findings', 'APP-600.md') } }]),
+]);
+const RAPP = realpathSync(APP);
+const rec = script('claude_activity.py', '--day', DAY);
+t('DS-1508 AC1 claude: exits 0 with records', rec.status, 0);
+const rb = blockOf(rec.stdout, 'rrrr1616');
+has('DS-1508 AC1 the records line lists files the session wrote and named, latest last, each with how and when', rb,
+  `records: ${join(RAPP, 'notes', 'review.md')} (named ${hm(at(4, 10))}), ${join(RAPP, 'findings', 'APP-600.md')} (written ${hm(at(4, 40))}), 3 outside the session's directory, not listed`);
+lacks('DS-1508 AC1 a URL is not a record', rb, 'guide.md');
+lacks('DS-1508 AC1 a code file edited is not a record', rb, 'app.py');
+lacks('DS-1508 review a record outside the session directory (another repo, a home dotfile) is never listed', rb, 'hosts.yml');
+lacks('DS-1508 review nor one in another repo', rb, 'acme__lib');
+lacks('DS-1508 review nor one under a hidden directory in it', rb, 'token.json');
+const rt = script('claude_activity.py', '--day', DAY, '--session', 'rrrr', '--tail', '1').stdout;
+has('DS-1508 AC1 --session prints the records line', rt, `records: ${join(RAPP, 'notes', 'review.md')}`);
+has('DS-1508 AC1 and the latest reply with its time', rt, `## ${hm(at(4, 40))}\nUpdated the record: 5 serious bugs in 4 PRs, one refuted.`);
+lacks('DS-1508 AC3 a session that names no record has no records line', blockOf(rec.stdout, 'aaaa1111'), 'records:');
+const none = script('claude_activity.py', '--day', DAY, '--session', 'aaaa', '--tail', '1').stdout;
+has('DS-1508 AC3 --session says it names none, and nothing is guessed', none, 'records: none named or written in the window\n');
+// Review round 1: the record notes must not rebind the transcript path its agents are read from.
+const sub = session('ssss1717-agents', APP, [
+  user(at(3), 'Edit the APP-610 notes and run an agent'),
+  said(at(3, 5), 'Wrote notes/APP-610.md.', [{ name: 'Write', input: { file_path: join(APP, 'notes', 'APP-610.md') } }, { name: 'Agent', input: {} }, { name: 'Edit', input: { file_path: join(APP, 'src', 'x.py') } }]),
+]);
+agentFile(join(sub.slice(0, -6), 'subagents', 'agent-s1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(3, 6) })]);
+// Review round 2: a session in a directory holding a configured repo lists none of that repo's records,
+// and a session with more than six records lists every one.
+const PARENT = join(R, 'parent');
+mkdirSync(PARENT, { recursive: true });
+session('uuuu1818-parent', R, [
+  user(at(2), 'Compare the APP-620 findings across repos'),
+  said(at(2, 5), `Read ${join(R, 'acme__app', 'findings', 'f.md')} and notes/own.md.`, [{ name: 'Write', input: { file_path: join(R, 'notes', 'own.md') } }]),
+]);
+const pb = blockOf(script('claude_activity.py', '--day', DAY).stdout, 'uuuu1818').split('\n').find((l) => l.startsWith('records:')) || '';
+lacks('DS-1508 review a record in another configured repo under the session directory is never listed', pb, join('acme__app', 'findings'));
+has('DS-1508 review it is counted as outside', pb, "1 outside the session's directory, not listed");
+has('DS-1508 review a record of the session\'s own is still listed', pb, `${join(realpathSync(R), 'notes', 'own.md')} (written`);
+session('vvvv1919-many', APP, [
+  user(at(1), 'Write up APP-630 in eight notes'),
+  ...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => said(at(1, n), `Note ${n}.`, [{ name: 'Write', input: { file_path: join(APP, 'notes', `n${n}.md`) } }])),
+]);
+const vb = blockOf(script('claude_activity.py', '--day', DAY).stdout, 'vvvv1919');
+t('DS-1508 review every record inside the session directory is listed, none dropped', [1, 2, 3, 4, 5, 6, 7, 8].every((n) => vb.includes(join(RAPP, 'notes', `n${n}.md`))), true);
+has('DS-1508 review a session that edits files and names records still counts its subagents', blockOf(script('claude_activity.py', '--day', DAY).stdout, 'ssss1717'), 'work: 3 tool calls, 1 subagent');
+const recRef = readFileSync(join(REPO, 'skills/desk-checkout/references/current-state.md'), 'utf8');
+has('DS-1508 AC1 step 3 points at the session figure check', readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8'), "`references/current-state.md` says how, a\n  session's figures too.");
+has('DS-1508 AC1 a session figure is checked against its latest reply and records, the later winning', recRef, '**Read each record file it lists.** The value with the latest time wins');
+has('DS-1508 AC2 a figure neither could check goes under Check before posting with its session and why', recRef, 'goes under **Check before posting** with its\n  session and why it could not be checked');
+has('DS-1508 AC3 a session naming no record is checked against its latest reply alone', recRef, 'is checked against its latest reply alone:\n  never look for, or assume, a record it did not name.');
+has('DS-1508 review a record outside the session directory is never read', recRef, 'is never read: it may belong to a repo whose §3 rows bar it');
+// DS-1508 AC5: a repo whose config is the shipped template (default rows only) still runs this step:
+// no error, and with §3 read-transcripts at its default the session is withheld, not guessed at.
+const CFG0 = join(R, 'cfg-default');
+mkdirSync(join(CFG0, 'repos', 'acme__app'), { recursive: true });
+const template = readFileSync(join(REPO, 'desk-config.md'), 'utf8');
+const withCfg = (root, ...args) => spawnSync('python3', ['-B', join(SCRIPTS, 'claude_activity.py'), ...args], { cwd: APP, env: { ...env, DESK_CONFIG_ROOT: root }, encoding: 'utf8' });
+writeFileSync(join(CFG0, 'repos', 'acme__app', 'config.md'), template);
+const d0 = withCfg(CFG0, '--day', DAY);
+t('DS-1508 AC5 default rows: exits 0', d0.status, 0);
+t('DS-1508 AC5 default rows: no error output', d0.stderr, '');
+lacks('DS-1508 AC5 default rows: no record is read from a withheld session', d0.stdout, 'records:');
+has('DS-1508 AC5 default rows: the session is withheld, so the figure goes under Check before posting', withCfg(CFG0, '--day', DAY, '--session', 'rrrr', '--tail', '1').stdout, 'Session rrrr1616 withheld: acme__app: §3 read-transcripts is');
+writeFileSync(join(CFG0, 'repos', 'acme__app', 'config.md'), template.replace(/(\| `read-transcripts` \|[^\n]*\| `yes` \| )`TODO`/, '$1`yes`'));
+const d1y = withCfg(CFG0, '--day', DAY);
+t('DS-1508 AC5 default rows with read-transcripts at its recommended yes: exits 0', d1y.status, 0);
+has('DS-1508 AC5 and the records line is the same', blockOf(d1y.stdout, 'rrrr1616'), `(written ${hm(at(4, 40))})`);
+// Review round 3: a configured repo nested inside the session's own, whose slug sorts after it, is still
+// another repo: the deepest root wins, so its records are counted, not listed.
+const OUTER = join(realpathSync(R), 'outer');
+const nest = probe(`import claude_activity as c
+class Rp:
+  def __init__(s, slug, root): s.slug, s.roots, s.scope = slug, (root,), 'this'
+outer, inner = Rp('a__outer', ${JSON.stringify(OUTER)}), Rp('b__inner', ${JSON.stringify(join(OUTER, 'inner'))})
+c.REPOS = [outer, inner]
+s = {'cwd': ${JSON.stringify(OUTER)}, 'records': {}, 'outside': set()}
+c.note_record(s, 'inner/findings/f.md', 'written', None)
+c.note_record(s, 'notes/own.md', 'written', None)
+print(json.dumps({'listed': sorted(s['records']), 'outside': len(s['outside']),
+  'deep': c.desk_repos.repo_for_path(${JSON.stringify(join(OUTER, 'inner', 'x'))}, c.REPOS, None).slug,
+  'shallow': c.desk_repos.repo_for_path(${JSON.stringify(join(OUTER, 'x'))}, c.REPOS, None).slug}))`);
+t('DS-1508 review a path in a nested configured repo belongs to it, though the outer slug sorts first', nest?.deep, 'b__inner');
+t('DS-1508 review a path in the outer repo outside the nested one stays the outer repo\'s', nest?.shallow, 'a__outer');
+t('DS-1508 review a record in a nested configured repo is never listed to a session in the outer one', JSON.stringify(nest?.listed), JSON.stringify([join(OUTER, 'notes', 'own.md')]));
+t('DS-1508 review it is counted as outside', nest?.outside, 1);
+
 // DS-1509: a session last written to within §3b Check-out: still running (minutes) is still running.
 // Its own HOME, so the sessions above are untouched; acme/app's config holds no such row (defaults only).
 {
@@ -550,6 +644,59 @@ t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing 
   const turnsRun = run('--window-turns', '--turn-threshold', '10').stdout;
   const tb = turnsRun.slice(turnsRun.indexOf('session rrrr1616'), turnsRun.indexOf('\n## ', turnsRun.indexOf('session rrrr1616')));
   has('DS-1509 AC2 under --window-turns a still-running session also gets its latest replies in full', tb, longReply);
+  // After the window a session may move to a repo whose read-transcripts withholds it, and back.
+  const since = (m) => new Date(Date.now() - m * 60000).toISOString();
+  const OTHER = join(R, 'acme__other');
+  rsession('vvvv2020-moved', [
+    user(at(9), 'Build the APP-650 import screen please'),
+    said(at(10), 'MOVED-WINDOW import half done', [{ name: 'Edit', input: {} }]),
+    { ...said(since(6), 'MOVED-WITHHELD other repo reply'), cwd: OTHER },
+    said(since(4), 'MOVED-BACK import done'),
+  ], 2);
+  rsession('wwww2121-stayed', [
+    user(at(9), 'Build the APP-660 audit screen please'),
+    said(at(10), 'STAYED-WINDOW audit half done', [{ name: 'Edit', input: {} }]),
+    { ...said(since(6), 'STAYED-WITHHELD other repo reply'), cwd: OTHER },
+  ], 2);
+  // The same move inside the window, by a session still running and by one that has ended.
+  for (const [id, ago] of [['xxxx2222-inside', 2], ['yyyy2323-ended', 40]]) {
+    rsession(id, [
+      { ...user(at(9), 'Build the APP-670 rates screen please'), gitBranch: 'feat/rates' },
+      said(at(9, 30), 'INSIDE-BEFORE rates half done', [{ name: 'Edit', input: {} }]),
+      { ...user(at(10), 'INSIDE-ASKED a question about the other repo'), cwd: OTHER, gitBranch: 'INSIDE-BRANCH' },
+      { ...said(at(10, 5), 'INSIDE-WITHHELD other repo reply, PR https://github.com/acme/other/pull/9876', [{ name: 'Bash', input: { command: 'git commit -m "INSIDE-COMMIT"' } }]), cwd: OTHER },
+      said(at(11), 'INSIDE-AFTER rates done'),
+    ], ago);
+    const agents = join(RHOME, '.claude', 'projects', APP.replace(/[^A-Za-z0-9]/g, '-'), id, 'subagents');
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(join(agents, 'agent-a.jsonl'), [
+      { type: 'assistant', timestamp: at(10, 1), cwd: OTHER, message: { content: [{ type: 'tool_use', id: 'x1', name: 'Bash', input: { command: 'gh pr create' } }] } },
+      { type: 'user', timestamp: at(10, 2), cwd: OTHER, message: { content: [{ type: 'tool_result', tool_use_id: 'x1', content: 'https://github.com/acme/other/pull/9875' }] } },
+    ].map((e) => JSON.stringify(e)).join('\n'));
+  }
+  const tailed = run('--session', 'yyyy2323').stdout;
+  has('DS-1568 review --session prints a reply made in an allowed repo', tailed, 'INSIDE-AFTER rates done');
+  lacks('DS-1568 review --session leaves out one made in a withheld repo', tailed, 'INSIDE-WITHHELD');
+  for (const args of [[], ['--window-turns', '--turn-threshold', '10']]) {
+    const out = run(...args).stdout;
+    const part = (id) => { const i = out.indexOf(`session ${id}, still running`); const next = out.indexOf('\n## ', i); return i < 0 ? '' : out.slice(i, next < 0 ? undefined : next); };
+    const how = args[0] ?? 'default';
+    lacks(`DS-1568 AC1 (${how}) a reply made after the window in a withheld repo is not read`, out, 'MOVED-WITHHELD');
+    has(`DS-1568 AC1 (${how}) one made back in an allowed repo still is`, part('vvvv2020'), 'MOVED-BACK import done');
+    has(`DS-1568 AC1 (${how}) and the window's own replies`, part('vvvv2020'), 'MOVED-WINDOW import half done');
+    lacks(`DS-1568 AC1 (${how}) nor one from a session still in the withheld repo`, out, 'STAYED-WITHHELD');
+    has(`DS-1568 AC1 (${how}) whose replies in the window are kept`, part('wwww2121'), 'STAYED-WINDOW audit half done');
+    has(`DS-1568 AC1 (${how}) and which says part of it was withheld`, part('wwww2121'), '(part of this session withheld: acme__other: §3 read-transcripts is no - skipped)');
+    for (const secret of ['INSIDE-ASKED', 'INSIDE-WITHHELD', 'INSIDE-BRANCH', 'INSIDE-COMMIT', '9876', '9875'])
+      lacks(`DS-1568 review (${how}) nothing done in a withheld repo inside the window is read: ${secret}`, out, secret);
+    for (const id of ['xxxx2222', 'yyyy2323']) {
+      const i = out.indexOf(`session ${id}`);
+      const next = out.indexOf('\n## ', i);
+      const b = i < 0 ? '' : out.slice(i, next < 0 ? undefined : next);
+      has(`DS-1568 review (${how}) ${id} keeps what it did in the allowed repo`, b, 'INSIDE-AFTER rates done');
+      has(`DS-1568 review (${how}) ${id} says part of it was withheld`, b, '(part of this session withheld: acme__other: §3 read-transcripts is no - skipped)');
+    }
+  }
   // The row itself: set, 0, not a whole number, and a repo with no desk config.
   const rowCfg = (v) => { const f = join(R, `running-${v}.md`); writeFileSync(f, ['## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', `| Check-out: still running (minutes) | \`15\` | \`${v}\` |`, ''].join('\n')); return f; };
   const mins = probe(`import desk_repos, claude_activity as c
@@ -565,6 +712,97 @@ print(json.dumps([rd(${JSON.stringify(rowCfg('60'))}), rd(${JSON.stringify(rowCf
   has('DS-1509 AC3 items.md names the marking and its row', it, '§3b `checkout-still-running` minutes');
   has('DS-1509 AC3 step 3 reads items.md for every item', readFileSync(join(REPO, 'skills', 'desk-checkout', 'SKILL.md'), 'utf8'), 'ranked and detailed\n   as `references/items.md` says');
   has('DS-1509 sources.md names the row and its default', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), '§3b **Check-out: still running (minutes)** (default `15`, `0` marks none)');
+}
+
+// DS-1505: only a load of desk-checkout itself cuts a session, never another skill that names it.
+{
+  const CHOME = join(R, 'home-cut');
+  const csession = (id, entries) => {
+    const dir = join(CHOME, '.claude', 'projects', APP.replace(/[^A-Za-z0-9]/g, '-'));
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, `${id}.jsonl`);
+    writeFileSync(f, entries.map((e) => JSON.stringify({ cwd: APP, entrypoint: 'cli', ...e })).join('\n'));
+    utimesSync(f, new Date(at(23)), new Date(at(23)));
+    return f.slice(0, -6);
+  };
+  const skillCall = (ts, skill, args) => ({ type: 'assistant', timestamp: ts, message: { content: [{ type: 'tool_use', name: 'Skill', input: { skill, args } }] } });
+  const body = (ts, dir, text) => ({ type: 'user', isMeta: true, timestamp: ts, message: { content: [{ type: 'text', text: `Base directory for this skill: ${dir}\n\n${text}` }] } });
+  const named = csession('cut1-named', [
+    user(at(9), 'Investigate model routing for APP-700'),
+    skillCall(at(10), 'desk-dev', 'fix desk-checkout so it reads the whole session'),
+    body(at(10, 1), '/h/.agents/skills/desk-dev', '# desk-dev\nSets up the environment.'),
+    user(at(15), 'AFTER-NAMED now set up the OpenCode Go models for APP-701'),
+    said(at(15, 10), 'Set up.', [{ name: 'Agent', id: 'nA', input: {} }, { name: 'Bash', id: 'nPr', input: { command: 'gh pr create --draft --title x' } }]),
+    { type: 'user', timestamp: at(15, 11), message: { content: [{ type: 'tool_result', tool_use_id: 'nPr', content: 'https://github.com/acme/app/pull/705' }] } },
+  ]);
+  agentFile(join(named, 'subagents', 'agent-n1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(15, 12) })]);
+  csession('cut2-mention', [
+    user(at(9), 'Tidy the APP-710 docs'),
+    skillCall(at(10), 'desk-review'),
+    body(at(10, 1), '/h/.agents/skills/desk-review', '# desk-review\nReviews a PR; never the desk-checkout draft.'),
+    user(at(11), 'AFTER-MENTION carry on with APP-711'),
+    said(at(11, 5), 'Done.', [{ name: 'Edit', input: {} }]),
+  ]);
+  csession('cut3-bare', [
+    user(at(9), 'Fix the APP-720 bug'),
+    said(at(9, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    skillCall(at(16), 'desk-checkout'),
+    user(at(16, 1), 'BARE-AFTER the check-out started'),
+  ]);
+  csession('cut4-plugin', [
+    user(at(9), 'Fix the APP-730 bug'),
+    said(at(9, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    skillCall(at(16, 30), 'desk:desk-checkout'),
+    user(at(16, 31), 'PLUGIN-AFTER the check-out started'),
+  ]);
+  csession('cut5-slash', [
+    user(at(9), 'Fix the APP-740 bug'),
+    said(at(9, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    user(at(17), '<command-message>desk-checkout</command-message>\n<command-name>/desk-checkout</command-name>'),
+    body(at(17), '/h/.agents/skills/desk-checkout', '# desk-checkout'),
+    user(at(17, 1), 'SLASH-AFTER the check-out started'),
+  ]);
+  // A 12:00 check-out drafted by a plugin-prefixed load, then worked in after it.
+  csession('cut6-drafter', [
+    user(at(8), 'Fix the APP-750 bug'),
+    said(at(8, 5), 'Fixed.', [{ name: 'Edit', input: {} }]),
+    skillCall(at(11, 55), 'desk:desk-checkout'),
+    user(at(12, 5), 'DRAFTER-POSTED send it'),
+    said(at(12, 6), 'Posted.', [{ name: 'Bash', input: { command: 'ls' } }]),
+  ]);
+  const run = (...args) => spawnSync('python3', ['-B', join(SCRIPTS, 'claude_activity.py'), '--day', DAY, ...args], { cwd: APP, env: { ...env, HOME: CHOME }, encoding: 'utf8' });
+  const r = run();
+  t('DS-1505 the collector exits 0', r.status, 0);
+  const nb = blockOf(r.stdout, 'cut1-nam');
+  has('DS-1505 AC1 a Skill call for another skill naming desk-checkout does not cut: later work is read', nb, 'AFTER-NAMED');
+  has('DS-1505 AC1 and its later agents count', nb, '1 subagent');
+  has('DS-1505 AC1 and its later outputs are listed', nb, 'PR #705');
+  lacks('DS-1505 AC1 and its block says no cut', nb, 'cut at');
+  const mb = blockOf(r.stdout, 'cut2-men');
+  has('DS-1505 AC2 a skill whose body mentions desk-checkout does not cut', mb, 'AFTER-MENTION');
+  lacks('DS-1505 AC2 and its block says no cut', mb, 'cut at');
+  const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+  const bb = blockOf(r.stdout, 'cut3-bar');
+  lacks('DS-1505 AC3 the bare desk-checkout load still cuts', r.stdout, 'BARE-AFTER');
+  has('DS-1505 AC4 its block says where it was cut and why', bb, `cut at ${hm(at(16))}: desk-checkout loaded here (the Skill tool loaded desk-checkout), so nothing after it is read`);
+  lacks('DS-1505 AC3 the plugin-prefixed load still cuts', r.stdout, 'PLUGIN-AFTER');
+  has('DS-1505 AC4 and names the plugin form', blockOf(r.stdout, 'cut4-plu'), `cut at ${hm(at(16, 30))}: desk-checkout loaded here (the Skill tool loaded desk:desk-checkout)`);
+  lacks('DS-1505 AC3 a slash-command load, by its skill body, still cuts', r.stdout, 'SLASH-AFTER');
+  has('DS-1505 AC4 and names the skill directory', blockOf(r.stdout, 'cut5-sla'), `cut at ${hm(at(17))}: desk-checkout loaded here (its skill body from /h/.agents/skills/desk-checkout)`);
+  const after = run('--since', '12:00').stdout;
+  lacks('DS-1505 AC3 the previous check-out\'s drafting session, loaded by its plugin name, is still found', after, 'DRAFTER-POSTED');
+  has('DS-1505 AC3 and the other sessions after it are still listed', after, 'AFTER-NAMED');
+  has('DS-1505 AC4 the dropped drafting session is named under the heading', after, 'cut: session cut6-dra (');
+  has('DS-1505 AC4 with its load time and why', after, `) drafted the previous check-out, desk-checkout loaded at ${hm(at(11, 55))}, so nothing it did since is read`);
+  lacks('DS-1505 AC4 a day window with no previous check-out names no drafter', r.stdout, 'drafted the previous check-out');
+  const loads = probe(`import claude_activity as c
+a = lambda s: c.loads_self({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": s}}]}})
+u = lambda t: c.loads_self({"type": "user", "message": {"content": t}})
+print(json.dumps([a("desk-checkout"), a("/desk-checkout"), a("x:desk-checkout"), a("desk-checkout-extra"), a("desk-dev"), u("Base directory for this skill: C:\\\\skills\\\\desk-checkout\\\\\\n"), u("Base directory for this skill: /s/desk-dev\\n desk-checkout"), u("see Base directory for this skill: /s/desk-checkout")]))`);
+  t('DS-1505 loads_self matches the skill name and directory, never a mention', JSON.stringify(loads), JSON.stringify([
+    'the Skill tool loaded desk-checkout', 'the Skill tool loaded /desk-checkout', 'the Skill tool loaded x:desk-checkout', null, null,
+    'its skill body from C:\\skills\\desk-checkout\\', null, null]));
+  has('DS-1505 AC4 sources.md tells the drafter to raise a wrong cut', readFileSync(join(REPO, 'skills', 'desk-checkout', 'references', 'sources.md'), 'utf8'), 'that cut is wrong and its later work is missing: name it under **Check before posting**');
 }
 
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
@@ -1086,7 +1324,7 @@ has('#819 a failed read keeps the collector\'s state and says so', skill, 'If th
 has('#819 Check before posting lists it', skill, 'each PR whose state could not be\n  read again when its line was written');
 has('#819 only in a repo the GitHub collector was allowed to read', skill, 'Read only in a repo the GitHub collector read (its\n  `read-own-work` `yes`, or `ask` and the user agreed)');
 has('#819 and never in any other repo', skill, 'Never read a PR in any other repo: its\n  state stays as its source gave it.');
-has('#1471 step 3 sends each ticket to be read again, DS-1507 and each release claim to the collector\'s first release', skill, '**Read each ticket again as you write its bullet, with every PR naming its key, and give a\n  release claim the collector\'s first release**: `references/current-state.md` says how.');
+has('#1471 step 3 sends each ticket to be read again, DS-1507 and each release claim to the collector\'s first release', skill, '**Read each ticket again as you write its bullet, with every PR naming its key, and give a\n  release claim the collector\'s first release**: `references/current-state.md` says how,');
 has('#1471 one no read settled goes under Check before posting', skill, 'each ticket or deploy claim no read settled.');
 has('#1647 items are built by outcome, not ticket', skill, 'then build **one item per outcome**, not per ticket or source');
 has('#1647 substantive work is every item that changed something', skill, '**Substantive work**: every item that changed something, biggest first');

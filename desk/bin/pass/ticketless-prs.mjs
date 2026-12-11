@@ -17,10 +17,11 @@
 //   ownersUnread   another batch's queue could not be read: the record may lose PRs but gains none
 //   dry       a dry run
 import { prNames } from '../recoveries.mjs';
+import { BEGIN as DESK_PR_FENCE } from '../pr-body.mjs';
 
 // The line desk-pr opens every PR body it writes with: what tells a desk session's PR from one a person
 // opened under the same handle.
-export const DESK_PR_FENCE = '<!-- desk-pr: body -->';
+export { DESK_PR_FENCE };
 
 // The key of the ticket that owns `pr`: its recorded branch is the PR's head, its PR is this one, or the
 // PR's title or head names its key. Null when none does.

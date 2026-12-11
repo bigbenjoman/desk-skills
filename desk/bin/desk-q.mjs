@@ -23,6 +23,13 @@
 //   desk-q <repo> move <KEY> <n>         put it at position n of the unfinished tickets
 //   desk-q <repo> workers <n>            the batch's worker count (queue.mjs set-batch), up to the cap
 //   desk-q <repo> supervisor [on|off]    the repo's supervisor: its status, or install or uninstall it
+//   desk-q <repo> supervisor install     run-by.mjs ensure: the supervisor installed and loaded where it is
+//                                        not, then this computer's GitHub mirror; on failure, the retry
+//   desk-q <repo> claim <item> <who>     a check after merge claimed (needs-you.mjs claim) for the session
+//                                        of that id, or with none here, for the person of that name
+//   desk-q <repo> set <row> <value>...   one row of the repo's config changed or added (desk-env row set),
+//                                        checked against its form, the previous copy kept
+//   desk-q machine set <key>=<value>...  values in this computer's machine profile (desk-env machine set)
 //   desk-q resolve <repo> <id> <option> ["<text>"]
 //                                        a needs-you item answered: the option by its number in
 //                                        needs-you.mjs list or its name, recorded by needs-you.mjs record
@@ -63,17 +70,22 @@
 // batch (an epic's) has a row of its own and is named `<repo>:<name>`. In a terminal, without --plain,
 // the same views open full-screen, with arrow keys, Enter and Esc, ←→, Tab or 1–7 for a place's Queue,
 // Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
-// computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
+// computer, and What's new, the behaviour settings shipped since it was last opened over every setting and its value, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
 // the Levers page); piped output gets the plain text. On a repo's or an epic's Queue, or a ticket's
 // screen, n resolves the selected needs-you item, as enter or a click on a Needs you row of a Queue does: its options as needs-you.mjs list gives them,
 // numbered, or for an open question a line to type the answer in (tab between the two; a digit typed on it while empty picks that option), recorded by
 // needs-you.mjs record as /desk-needs-you records it, as resolve typed after : is.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
-// of the repo named, and resolve's needs-you.mjs record. Usage changes a login's rule or removes it with desk-env's logins set and remove,
+// of the repo named, resolve's needs-you.mjs record, and the ticket keys on a Queue or a ticket's screen:
+// r requeue, p park, u resume (release or requeue), x drop, m move to another batch (transfer), e set
+// a field, each queue.mjs run in the repo's checkout, and i on a repo's Queue, intake.mjs admit. Usage changes a login's rule or removes it with desk-env's logins set and remove,
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
-// is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
-// machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
-// status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
+// is made then, with the label it is listed under. What's new's o switches a setting on or off with
+// desk-env's machine set, or on a repo's row with desk-env's repo set, each keeping the file's previous
+// copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
+// status, or with install run-by.mjs ensure, and changes no config row or approval. claim (k on a Queue's
+// check after merge) is needs-you.mjs claim; set and machine set (e on What's new starts one) are
+// desk-env row set and machine set, each keeping the file's previous copy and printing what it read back. The other writes are a repo's <state>/eta.jsonl,
 // which gains a ticket's first ship estimate the first time a live batch's forecast dates it,
 // delta's own record of what each caller last saw (<state>/delta/), and desk-q-start.mjs's record of
 // each view's last frame and the commands it asked (~/.desk-autopilot/machine/desk-q-start.json).
@@ -81,9 +93,13 @@
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
 import { describeCrash } from './batch-state.mjs';
-import { behaviourOf } from './behaviours.mjs';
+import {
+  BEHAVIOURS,
+  behaviourOf,
+} from './behaviours.mjs';
 import {
   askedKeys,
+  freshFiles,
   holdReads,
   newBuild,
   oneBuild,
@@ -91,6 +107,7 @@ import {
   readsLanded,
   readsOut,
   releaseReads,
+  settleRead,
   staleReads,
   unheld,
 } from './build-memo.mjs';
@@ -107,6 +124,10 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
+  KEY_W,
+  helpLines,
+} from './desk-q-actions.mjs';
+import {
   ADD_KINDS,
   BAND,
   BOLD,
@@ -116,12 +137,14 @@ import {
   FAINT,
   GREY,
   LABEL,
+  LOCAL_KINDS,
   NEEDS_YOU_MJS,
   OPT_BOLD,
   OPT_GOOD,
   OPT_GREY,
   OPT_ON,
-  R_RUNS,
+  QUEUE_MJS,
+  R_ROLE,
   SELECT_BG,
   STATE_SGR,
   SUPPLIER_BILL,
@@ -140,9 +163,11 @@ import {
   benchCommand,
   checkFlags,
   checkKey,
+  checkoutOf,
   costCheck,
   costNameOf,
   costsParts,
+  couldNotOpen,
   countOf,
   cut,
   cutSegs,
@@ -161,6 +186,7 @@ import {
   isCommand,
   isWrite,
   itemFor,
+  keysBroken,
   leversDue,
   loadOrRefuse,
   logPath,
@@ -179,6 +205,7 @@ import {
   prToOpen,
   printable,
   probesDue,
+  queueEnv,
   readHidden,
   recordArgs,
   recordSaid,
@@ -196,10 +223,12 @@ import {
   shownState,
   staleReleaseLines,
   stateStamp,
+  stateStampAsync,
   stillNumbered,
   supervisorState,
   supplierPageParts,
   supplierParts,
+  systemCopier,
   systemOpener,
   takesText,
   target,
@@ -222,12 +251,25 @@ import {
 import {
   ENTER_SCREEN,
   LEAVE_SCREEN,
+  READING,
   leaveScreen,
   saveFrame,
   saveReads,
   savedReads,
   viewKey,
 } from './desk-q-start.mjs';
+import {
+  INTAKE_MJS,
+  TICKET_FIELDS,
+  TICKET_KEYS,
+  admitArgs,
+  admitEnv,
+  fieldBack,
+  moveTargetsOf,
+  readBack,
+  resumeArgs,
+  setPair,
+} from './desk-q-ticket-acts.mjs';
 import {
   checkGoKey,
   goSubscriptions,
@@ -236,7 +278,10 @@ import {
   currentRelease,
   readInstalled,
 } from './installed.mjs';
-import { pageState } from './levers-refresh.mjs';
+import {
+  pageState,
+  serveLevers,
+} from './levers-refresh.mjs';
 import {
   CODES_ON,
   GO,
@@ -266,19 +311,16 @@ import {
   probe,
 } from './usage-probe.mjs';
 import {
-  alreadyOn,
   detailText,
   markOpened,
   newRows,
-  optInArgs,
-  optInResult,
   readSeen,
+  switchArgs,
+  switchResult,
+  switchTo,
   withValues,
 } from './whats-new.mjs';
-import {
-  execFileSync,
-  spawn,
-} from 'node:child_process';
+import { spawn } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -304,13 +346,27 @@ export const REFRESH_MS = 2000;
 export const REREAD_MS = 30 * 1000;
 // Held reads landing within this long of each other bring one reread and draw.
 const LANDED_MS = 50;
+// How often an open screen keeps the frame it opened on for the next start, besides as it closes.
+const FRAME_SAVE_MS = 60 * 1000;
+// The most screens an open desk-q keeps for a move back to them, and the views of a place built
+// before they are asked for.
+const SCREENS_KEPT = 64;
+const WARM_VIEWS = new Set(['queue', 'timeline', 'days', 'epics']);
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
+// The keys that move between views, places and rows (with no shift, which reorders).
+const MOVE_NAMES = new Set(['tab', 'left', 'right', 'up', 'down', 'return', 'enter', 'escape']);
+// Off Usage, the keys that change only what a view shows: the Timeline, help, parked dates, the scale,
+// details, every repo, and a ticket's folds.
+const SHOW_KEYS = new Set(['w', '?', 'c', 'z', 'd', 'a', 'y', 'f']);
 const RESOLVE_KEY = 'n resolve';
+// The most of an admit's progress lines the message shows at once.
+const ADMIT_LINES = 6;
 // A row under Needs you on a Queue, a ticket or an item that is not one. Enter resolves it.
 const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
-export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
+const confirmLine = (q) => segLine([[`${q}  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
+export const askLine = (name) => confirmLine(`Turn off the supervisor for ${name}? Running workers finish.`);
 const ESC = '\x1b[';
 // OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", printable text only.
 export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${printable(String(repo))}` : ''}\x07`;
@@ -333,15 +389,6 @@ function jiraUrlFor(slug, key) {
   return `https://${site.replace(/^https?:\/\//, '').replace(/\/+$/, '')}/browse/${key}`;
 }
 
-// Text onto the clipboard: pbcopy on macOS, else wl-copy or xclip, else the terminal's own clipboard
-// through an OSC 52 sequence written to `out` when it is a terminal. Throws when none can.
-function systemCopier(text, out = null) {
-  const tries = process.platform === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
-  for (const [bin, args] of tries) { try { execFileSync(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
-  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
-  throw new Error(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
-}
-
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each
 // login's CLI, or a rule change that checks first, never holds the screen. done({ code, out, err }).
 const DESK_ENV_MJS = join(dirname(fileURLToPath(import.meta.url)), 'desk-env-cli.mjs');
@@ -357,13 +404,20 @@ const deskEnvRun = (args, done) => nodeRun(DESK_ENV_MJS, args, done);
 // needs-you.mjs list or record in the background, so reading an item's options or recording its
 // answer never holds the screen; the answer is the person's (needsYouEnv).
 const needsYouRun = (args, done) => nodeRun(NEEDS_YOU_MJS, args, done, needsYouEnv());
-function nodeRun(script, args, done, env = process.env) {
-  const p = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env });
-  let out = '', err = '';
+// queue.mjs on batch `r` in the background, in `at`, the repo's checkout (checkoutOf), so a ticket action
+// never holds the screen.
+const queueRunBg = (r, args, at, done) => nodeRun(QUEUE_MJS, args, done, queueEnv(r, at), at.cwd);
+// intake.mjs admit in the background in `at` (its checkout and admitEnv's environment), each line it
+// prints passed to onLine as it comes.
+const admitRun = (args, at, onLine, done) => nodeRun(INTAKE_MJS, args, done, at.env, at.cwd, onLine);
+function nodeRun(script, args, done, env = process.env, cwd = undefined, onLine = null) {
+  const p = spawn(process.execPath, [script, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env, cwd });
+  let out = '', err = '', part = '';
+  if (onLine) p.stdout.on('data', (d) => { const ls = (part + d).split('\n'); part = ls.pop(); for (const l of ls) if (l.trim()) onLine(l); });
   p.stdout.on('data', (d) => { out += d; });
   p.stderr.on('data', (d) => { err += d; });
   p.on('error', (e) => done({ code: 1, out, err: e.message }));
-  p.on('close', (code) => done({ code, out, err }));
+  p.on('close', (code) => { if (onLine && part.trim()) onLine(part); done({ code, out, err }); });
 }
 // The Levers page's refresh (levers-refresh.mjs) in the background, so the screen keeps drawing while it
 // builds. done() once it has ended, whatever it did: the page and build.json say.
@@ -460,6 +514,13 @@ function keyLines(s, w) {
   });
 }
 
+// The ? screen: every action desk-q takes (desk-q-actions.mjs), grouped by what it acts on, each key bold.
+function helpScreen(w) {
+  const foot = helpLines(w).map((l) => (l.blank ? '' : l.heading ? segLine([[l.heading, BOLD]])
+    : segLine([['  ', null], [l.key.padEnd(KEY_W), BOLD], ['  ', null], [l.does, null]])));
+  return { badge: '', head: [dim('Every action desk-q takes, by what it acts on.'), ''], rows: [], foot, keys: '↑↓ scroll · ? or esc close · q quit' };
+}
+
 // Labels joined by `sep`, each with the columns it covers (from, up to end), so a click's column
 // finds its label.
 function spans(parts, sep) {
@@ -490,19 +551,37 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
-  restart = restartInstalled, goKeyWith = checkGoKey, holdsReads = false, entered = false, frameKey = null,
+  queueWith = queueRunBg, admitWith = admitRun,
+  restart = restartInstalled, goKeyWith = checkGoKey, keysCheck = keysBroken,
+  leversServe = opener === systemOpener && process.env.TERM_PROGRAM === 'vscode' ? serveLevers : null,
+  holdsReads = false, entered = false, frameKey = null,
 } = {}) {
   // `holdsReads`: no draw starts a process; each slow read answers from what it last read and is read
   // again in the background (build-memo.mjs), and the screen is read and drawn again as one lands.
   // `entered`: desk-q-launch.mjs entered the screen already. `frameKey`: the view the screen opened on,
   // whose last frame is kept for the next start (desk-q-start.mjs), with the commands it asked.
   if (holdsReads) holdReads({ landed: () => landedSoon() });
+  // What a process this screen starts writes (subscriptions.md, a config row, the machine profile, a
+  // usage reading, the Levers page) reaches nothing a build holds: build-memo.mjs drops a file from its
+  // index only on a write this process makes, and a reread made while the process ran read the file from
+  // before its write. So the callback of every such process is wrapped, here and nowhere else, to read
+  // everything again as the process ends (`ended`, rereadAll), before it says what the process did and
+  // draws: that draw, and every key after it, builds from the disk as the process left it. desk-env's
+  // logins and subscription commands, its machine and repo settings (deskEnvWith), the Levers refresh
+  // and the usage probe go through it. needs-you's list writes nothing, and its record rereads for
+  // itself (recordAnswer).
+  const ended = (cb) => (...a) => { rereadAll(); return cb(...a); };
+  const endsReread = (run) => (args, cb) => run(args, ended(cb));
+  loginsWith = endsReread(loginsWith);
+  subscriptionWith = endsReread(subscriptionWith);
+  const deskEnvWith = endsReread(deskEnvRun);
   // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
   let newer = null;
   // Started on a repo (`desk-q <repo>`, scopeWord), the screen loads only that repo, as run() does,
   // while it shows that repo's own queue, timeline, days, epics or tickets. Anywhere else, and a workers
-  // change, read every repo, so the first move there loads every repo, and so does every reread after.
+  // change, read every repo, so the first move there loads every repo (with reads held, on the turn after
+  // that move's frame: widen), and so does every reread after.
   // Once loaded, the scope is the repo's slug, which names its standing batch (always listed) whichever
   // named batches come and go. A scoped reread that still fails reads every repo, which says what is gone.
   let scope = word;
@@ -514,18 +593,51 @@ export function interactive({
   // did. The stamp is taken first, so a write made during the reread brings the next. `avail`, Home's
   // free memory, is sampled with each reread: on macOS a sample runs vm_stat, which an idle tick must not.
   let lastRead = null, avail;
+  // `screens`: the screen last built for each place and view (draw), as { screen, crumbs, built };
+  // `built` counts the rereads, ticks and changes, so a kept screen built before the last is built again.
+  // `reread` from a reload until the next key, so a draw after a change that reread already refreshes nothing.
+  // `widening` from a scoped screen's first draw outside its repo's own views, with reads held, until
+  // every repo is read (draw, widen).
+  const screens = new Map();
+  let built = 0, reread = false, widening = false;
   const reload = (stamp = stateStamp()) => {
+    built += 1;
+    reread = true;
     lastRead = null;
     const out = load();
     avail = availableGiB();
     lastRead = { stamp, at: clock() };
+    if (scope == null) widening = false;
     return out;
   };
   let repos = reload();
   if (scope != null) scope = repos[0].slug;
+  // With reads held, every held answer marked stale and every held file and the queues read again, now:
+  // after a write this process did not make (`ended`). A reread that fails leaves `lastRead` null, so
+  // the next tick rereads and says why.
+  function rereadAll() {
+    if (!holdsReads || done) return;
+    staleReads();
+    try { repos = newBuild(reload); } catch { /* the next tick's reread says why */ }
+  }
+  // Checked once as it starts: each outside program a key runs that cannot run here, shown in red on Home.
+  const broken = opener === systemOpener ? keysCheck() : null;
+  // In VS Code, the Levers pages' http origin once serveLevers listens, for the link and v (null till then:
+  // no link); elsewhere undefined, and both use the file.
+  let leversAt = leversServe ? null : undefined, leversServer = null;
+  leversServe?.().then(({ server, origin }) => {
+    if (done) { server?.close(); return; }
+    leversServer = server;
+    leversAt = origin;
+    draw();
+  }, () => {});
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
+  // Every repo read now, where the screen holds only its own (scope). With reads held, a draw outside
+  // the repo's own views reads them on the turn after its frame instead (draw, `widening` until they are
+  // read); until then only a change that needs every repo (`always`: a workers change, a command for
+  // another repo) reads them here.
   function widen(always = false) {
-    if (scope == null || (!always && inScope())) return;
+    if (widening ? !always : (scope == null || (!always && inScope()))) return;
     scope = null;
     repos = reload();
   }
@@ -542,10 +654,14 @@ export function interactive({
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
   let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
+  // `help`: the ? screen, every action desk-q takes, is shown over the place until ? or esc closes it;
+  // `helpWas`, the selection and scroll under it, put back when it closes.
+  let help = false, helpWas = null;
   // `landTimer`: a reread and draw due once held reads land (landedSoon). `home0`, `tab0`: the place and
   // view the screen opened on; `startFrame` the last frame drawn of them; `readsKept` once the reads of
   // a first draw with none out are kept.
-  let landTimer = null, home0 = null, tab0 = null, startFrame = null, readsKept = false;
+  // `frameSavedAt`: when `startFrame` was last kept.
+  let landTimer = null, home0 = null, tab0 = null, startFrame = null, readsKept = false, frameSavedAt = 0;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back; `refused`
@@ -558,6 +674,8 @@ export function interactive({
   let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
+  // What a role menu says until the account check has answered: it offers no login it has not seen signed in.
+  const CHECKING = 'Checking which subscriptions are signed in…';
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
   // while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
@@ -565,6 +683,11 @@ export function interactive({
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
   let resolving = null;
+  // A ticket action under way: { kind, slug, key, phase, ... }. `kind` is park, set, move or admit while
+  // its strip or line is open, then the queue.mjs subcommand running; `phase` pick (a numbered strip of `options`), text (a line to type `text` in, `label` before
+  // it) or running (its queue.mjs command). `admitting` ({ head, lines }) while an admit runs, which
+  // leaves every other key free.
+  let acting = null, admitting = null;
   // While the Levers page rebuilds before it opens.
   let leversBusy = false;
   // What's new's rows, fixed the first time it is shown: `since`, the day it was opened before, and the
@@ -616,11 +739,12 @@ export function interactive({
     const w = width();
     const r = view.slug ? repoOf(view.slug) : null;
     const esc = view.kind === 'overview' ? '' : 'esc back · ';
-    const cmdKeys = `: command · ${esc}q quit`;
+    const cmdKeys = `: command · ? help · ${esc}q quit`;
+    if (help) return helpScreen(w);
     if (view.slug && !r) return { head: ['That repo is no longer set up here.'], rows: [], foot: [], keys: cmdKeys };
     keepTab();
     if (tab === 'usage' && hasTabs()) {
-      if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkLogins();
+      if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkSoon();
       const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
@@ -630,7 +754,7 @@ export function interactive({
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
-      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : '';
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
@@ -641,8 +765,8 @@ export function interactive({
         news = { since: s.opened, names: newRows(s).map((r) => r.name) };
         try { markOpened(); } catch (e) { msg = `Could not record that What's new was opened: ${describeCrash(e)}`; }
       }
-      const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since });
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o opt in · enter details · ' : ''}${cmdKeys}` };
+      const s = whatsNewParts(withValues(news.names.map((n) => behaviourOf(n)).filter(Boolean)), { width: w, since: news.since, all: withValues(BEHAVIOURS) });
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.some(pickable) ? 'o switch on or off · e set a value · enter details · ' : ''}${cmdKeys}` };
     }
     // The Claude usage line is pinned above the keys, not in the header: every repo shown on home,
     // one repo's own, or none for a repo with no batch.
@@ -666,7 +790,7 @@ export function interactive({
     }
     if (view.kind === 'overview') {
       // Home's parked note goes in its notes, not on the tab line, where a 100-column terminal cuts it.
-      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details }), ...claude(shownRepos(repos, view.all)),
+      return { badge: '', ...overviewParts(repos, { all: view.all, now, avail, interactive: true, checkin, width: w, badge: badge(repos), pinUsage: true, hidden: readHidden(now), details, broken, leversAt }), ...claude(shownRepos(repos, view.all)),
         keys: `↑↓ select · enter open · ${VIEW_KEYS} · a ${view.all ? 'hide repos with no batch' : 'all repos'} · c parked dates · s supervisor · v levers · h hide warnings for a day · H show all warnings · d details · ${cmdKeys}` };
     }
     if (view.kind === 'repo') {
@@ -694,20 +818,99 @@ export function interactive({
     return { badge: badge([r]), ...s, keys };
   }
 
-  // Rebuilds the screen from disk, then writes it.
-  // One build, joined by the refresh's reread where it made one (build-memo.mjs).
-  function draw() {
+  // Builds the screen from the files and reads held since the last refresh, then writes it.
+  // One build, joined by the refresh's reread where it made one (build-memo.mjs). A build reads no file
+  // a refresh read: each refresh (reload) reads the batches' per-ticket files once and holds them for
+  // every build until the next. `fresh`, after anything that may have changed a file and with no
+  // refresh since the key, also refreshes on the next turn (refreshSoon), off the key's path, and draws
+  // again. `moved`, with reads held, a move to a place and view already built, draws the screen last
+  // built there without building, then builds it again once the input is handled where anything was
+  // reread since (`built`).
+  function draw(fresh = true, moved = false) {
+    if (fresh) { built += 1; if (holdsReads && !reread) refreshSoon(); }
+    const key = moved && holdsReads ? screenKey() : null;
+    const hit = key != null ? screens.get(key) : null;
+    if (hit) {
+      ({ screen, crumbs } = hit);
+      show();
+      if (hit.built !== built) setImmediate(() => { if (!done && screenKey() === key) draw(false); });
+      return;
+    }
+    // A screen started on one repo holds only that repo, and this place is outside it (home, Costs,
+    // Usage, What's new): nothing held can draw it. With reads held it builds nothing on the key's path:
+    // it draws the place's breadcrumb and tabs and that it is reading, as a start with no saved frame
+    // does, and every repo is read, and the place built, on the next turn (refreshSoon). The selection
+    // the key set is kept for that build. The ? screen needs no repo, so it draws as ever.
+    if (holdsReads && !help && (widening || scope != null) && !inScope()) {
+      if (!widening) { widening = true; scope = null; refreshSoon(); }
+      const was = { sel, selId, scroll };
+      screen = readingScreen();
+      crumbs = crumbParts();
+      show();
+      ({ sel, selId, scroll } = was);
+      return;
+    }
     oneBuild(() => {
       if (done) return;
       try { widen(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
       screen = withRelease(screen);
       crumbs = crumbParts();
-      const t = titleSeq(view.slug ? repoOf(view.slug)?.name ?? view.slug : null);
-      if (t !== title) output.write(title = t);
-      frame();
+      keep(screenKey(), screen, crumbs);
+      show();
+    });
+    warm();
+  }
+  // A refresh on the next turn: every held file read again by the reread (reload), and the screen
+  // drawn from it. One at a time.
+  let refreshing = false;
+  function refreshSoon() {
+    if (refreshing) return;
+    refreshing = true;
+    setImmediate(() => {
+      refreshing = false;
+      if (done) return;
+      oneBuild(() => {
+        freshFiles();
+        try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
+        draw(false);
+      });
     });
   }
+  // What `widening` draws of a place: that it is reading (desk-q-start.mjs READING), and the keys that
+  // need no row.
+  const readingScreen = () => ({ badge: '', head: [dim(READING)], rows: [], foot: [],
+    keys: `${hasTabs() ? `${VIEW_KEYS} · ` : ''}: command · ? help · ${view.kind === 'overview' ? '' : 'esc back · '}q quit` });
+  const keep = (k, s, c) => { if (k == null || !holdsReads) return; if (screens.size >= SCREENS_KEPT) screens.clear(); screens.set(k, { screen: s, crumbs: c, built }); };
+  // With reads held, the place's other views of WARM_VIEWS, each built once while the screen waits on
+  // nothing, one a turn so a key pressed meanwhile is read between them, and kept, so a change of view
+  // draws at once.
+  let warming = false;
+  function warm() {
+    if (!holdsReads || warming || widening || done || !hasTabs() || screenKey() == null) return;
+    const id = VIEWS.map(([v]) => v).find((v) => WARM_VIEWS.has(v) && v !== tab && tabOk(v) && !screens.has(screenKey(v)));
+    if (!id) return;
+    warming = true;
+    setImmediate(() => {
+      warming = false;
+      if (done || widening || !hasTabs() || screenKey() == null || !tabOk(id) || screens.has(screenKey(id))) return;
+      const was = tab;
+      tab = id;
+      try { oneBuild(() => keep(screenKey(), withRelease(build()), crumbParts())); } catch { /* built when it is shown */ } finally { tab = was; }
+      warm();
+    });
+  }
+  function show() {
+    const t = titleSeq(view.slug ? repoOf(view.slug)?.name ?? view.slug : null);
+    if (t !== title) output.write(title = t);
+    frame();
+  }
+  // What a screen's build reads besides the files, as a key to the screens kept in `screens`; null
+  // where a build does more than draw (Usage asks for its account check, What's new records it was
+  // opened) or something is open over the screen. A ticket's keys name its selected blocker's PR.
+  const screenKey = (t = tab) => (help || cmd != null || ask || picking || adding || drop || menu || resolving || (hasTabs() && ['usage', 'whatsnew'].includes(t)) ? null
+    : JSON.stringify([view, t, checkin, zoom, details, [...unfold], width(), view.kind === 'ticket' ? selId : null]));
+  const redraw = () => draw(false);
 
   // While desk is installed at another release than this desk-q's, or has waited on macOS behind main past
   // MACOS_WAIT_NOTICE_MS, every screen says so under its summary lines: before the head's first blank
@@ -761,7 +964,7 @@ export function interactive({
     // usage lines stay put above it and the keys, a blank line above them.
     // A message's lines are split at `\n`, each wrapped under its own indent.
     const said = String(msg ?? '').split('\n').flatMap((p) => { const lead = /^ */.exec(p)[0]; return wrap(p, w - lead.length).map((l) => lead + l); });
-    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.needsKeys && resolvable(rows[sel]) ? screen.needsKeys : screen.keys, w))].filter(Boolean).map(fit)];
+    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? actLine(w) ?? keyLines(screen.needsKeys && resolvable(rows[sel]) ? screen.needsKeys : screen.keys, w))].filter(Boolean).map(fit)];
     const room = Math.max(1, h - status.length - pinned.length);
     const first = 1 + head.length;
     let top = 0;
@@ -795,8 +998,14 @@ export function interactive({
     }
     const text = `${ESC}H${[...pinned, ...out, ...status].map((l) => (tinted(l) ? l : `${l}${ESC}K`)).join('\r\n')}${ESC}J`;
     if (reading) held = text; else output.write(text);
-    if (frameKey && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
+    // The ? screen leaves view and tab as they were, and is never the frame a start opens on.
+    if (frameKey && !help && view === home0 && tab === tab0) startFrame = { text, cols: w, rows: h };
     if (frameKey && holdsReads && !readsKept && !readsOut()) { readsKept = true; saveReads(frameKey, askedKeys()); }
+    // Kept while the screen is open too, so a start after one that was killed still opens on it.
+    if (startFrame && (readsKept || !holdsReads) && Date.now() - frameSavedAt >= FRAME_SAVE_MS) {
+      frameSavedAt = Date.now();
+      saveFrame(frameKey, startFrame.cols, startFrame.rows, startFrame.text);
+    }
   }
 
   // Held reads have landed: the screen is read and drawn again, once for every landing in LANDED_MS.
@@ -807,7 +1016,7 @@ export function interactive({
       if (done) return;
       oneBuild(() => {
         try { repos = reload(); } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-        draw();
+        draw(false);
       });
     }, LANDED_MS);
   }
@@ -855,6 +1064,12 @@ export function interactive({
 
   // ---- Usage's keys ----
   const usageTab = () => hasTabs() && tab === 'usage';
+  // The account check a Usage build found due, started on the turn after that build, never inside it: a
+  // build starts no process. `checking` from now, so no build or timer before then asks for another.
+  function checkSoon() {
+    checking = true;
+    setImmediate(() => { if (done) checking = false; else checkLogins(); });
+  }
   // A check that overlapped a save read the subscriptions file from before it, so its result is dropped
   // and a fresh check runs once the save is done: now, or when it ends (saveEnded).
   function checkLogins() {
@@ -870,6 +1085,7 @@ export function interactive({
       }
       checkedAt = clock();
       try { checked = new Map(JSON.parse(r.out).logins.map((l) => [checkKey(l.tool, l.configDir), l])); } catch { checked = null; }
+      if (checked && msg === CHECKING) msg = '';
       if (!done && adding && adding.tool !== GO) addChecked();
       if (!done) settleAccounts();
       if (!done && usageTab()) draw();
@@ -1100,34 +1316,36 @@ export function interactive({
       if (!done) draw();
     });
   }
-  // enter on a repo row, or a click on its RUNS ON cell: its subscription dropdown opens under it.
-  function openDrop(x) {
+  // enter, c or r on a repo row, or a click on its CODES ON or REVIEWED BY cell: that role's menu opens under it.
+  function openDrop(x, role = 'coding') {
     if (saving) { msg = 'Still saving the last change.'; return; }
-    drop = { slug: x.repo.slug, at: null };
-    msg = '';
+    drop = { slug: x.repo.slug, role, at: null, pick: null };
+    msg = checked ? '' : CHECKING;
   }
-  // An option picked from the open dropdown (`d`, the screen's): the repo's Subscription row written,
-  // u putting back what it was. The option already ✓ closes the dropdown and writes nothing.
+  // An option picked from the open role menu (`d`, the screen's): the repo's coding or reviews pin written
+  // by subscription number, u putting back what it was. The option already ✓ closes the menu and writes
+  // nothing; "Add a subscription…" starts adding one instead.
   function pickOption(d, i) {
     const o = d.options[i];
     if (!o) return;
     drop = null;
     msg = '';
+    if (o.add) return addKey();
     if (o.current) return;
-    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number. One no row
-    // numbers, one of a kind desk-env sets no coding pin to (a Codex pin written by hand: CODES_ON), or
-    // an email no login here is signed in to, can't be set again, so it can't be undone.
-    const pin = d.pin;
-    const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
-    const unsettable = pin && !CODES_ON.includes(pin.tool);
-    const lost = pin ? pin.n == null || unsettable : d.sub?.source === 'unknown email';
-    const undoes = !lost ? 'u undoes.' : unsettable ? `No undo: desk can't pin coding to ${was} again.` : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
-    const said = o.value === 'default'
-      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
-      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
-    const back = lost ? null : pin ? { args: ['set', d.slug, 'coding', String(pin.n)], run: subscriptionWith, said: `${d.name} is pinned to ${was} again.` } : { args: ['set', d.slug, was], run: subscriptionWith,
-      said: was === 'default' ? `${d.name} follows the default again.` : `${d.name} is pinned to ${was} again.` };
-    saveLogin(['set', d.slug, o.value], said, back, subscriptionWith);
+    const coding = d.role === 'coding';
+    // A number another terminal has since given to another subscription is not written to.
+    if (o.sub && !stillNumbered(o.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${o.label.replace(/^Pin to /, '')} was not chosen. Look again, then choose it.`; return; }
+    // A pin no number names, or desk-env would refuse now, can't be written again, so it can't be undone.
+    const lost = d.pin == null;
+    const undoes = lost ? `No undo: ${d.was ?? 'its old pin'} ${d.why}.` : 'u undoes.';
+    const then = coding ? 'New workers start there from its next pass; its running workers stay where they are.'
+      : 'New reviews start there from its next pass; reviews already running stay where they are.';
+    const who = `${d.name}${coding ? '' : "'s reviewer"}`;
+    const to = o.value === 'default' ? `follows the default${d.def ? `, ${d.def}` : ''}` : `is pinned to ${o.label.replace(/^Pin to /, '')}`;
+    const said = `✓ ${who} ${to}. ${undoes}\n  ${then}`;
+    const back = lost ? null : { args: ['set', d.slug, d.role, d.pin], run: subscriptionWith, check: d.wasSub ? () => stillNumbered(d.wasSub) : null,
+      said: `${who} ${d.pin === 'default' ? 'follows the default again' : `is pinned to ${d.was ?? `#${d.pin}`} again`}.` };
+    saveLogin(['set', d.slug, d.role, o.value], said, back, subscriptionWith);
   }
   // The keys while a dropdown is open: 1-N pick, ↑↓ move, enter saves, esc closes, q quits, and a change
   // of view closes it. -> true when the key was the dropdown's.
@@ -1136,7 +1354,7 @@ export function interactive({
     if (!d) { drop = null; return false; }
     if (/^[1-9]$/.test(str ?? '')) { if (Number(str) <= d.options.length) pickOption(d, Number(str) - 1); return true; }
     // enter before any move keeps the ✓ choice, as picking it does.
-    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at }; },
+    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at, pick: d.options[at]?.value ?? null }; },
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
@@ -1259,7 +1477,7 @@ export function interactive({
       if (on.length) { msg = `${label} runs ${andList(on)}. Move ${andList(on)} to another subscription first.`; return; }
     }
     msg = '';
-    ask = { line: segLine([[`Remove ${name} from this computer's subscriptions?  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]), run: () => removeNow(x) };
+    ask = { line: confirmLine(`Remove ${name} from this computer's subscriptions?`), run: () => removeNow(x) };
   }
   function removeNow(x) {
     if (saving) { msg = 'Still saving the last change.'; return; }
@@ -1307,21 +1525,38 @@ export function interactive({
 
   // ---- What's new's keys ----
   const newsTab = () => hasTabs() && tab === 'whatsnew';
-  // o: the selected setting turned on in the machine profile by desk-env machine set, which keeps the
-  // previous copy, then read back from the file and marked seen (whats-new.mjs optInResult).
-  function optInKey(x) {
+  // o: the selected setting switched on or off, on its own row in the machine profile by desk-env machine
+  // set, on a repo's row under it in that repo's config by desk-env repo set, each keeping the previous
+  // copy; then read back from the file and marked seen (whats-new.mjs switchResult).
+  function switchKey(x) {
     const r = x?.setting;
     if (!r) return;
     if (saving) { msg = 'Still saving the last change.'; return; }
-    try { const on = alreadyOn(r.name); if (on) { msg = on; return; } } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; return; }
+    const slug = x.repo?.slug ?? null;
+    const want = switchTo(r, x.repo);
     saveStarted();
     msg = 'Saving…';
-    deskEnvRun(optInArgs(r.name), (res) => {
-      try { msg = optInResult(r.name, res).said; } catch (e) { msg = `Not turned on: ${describeCrash(e)}`; }
+    deskEnvWith(switchArgs(r.name, want, slug), (res) => {
+      try { msg = switchResult(r.name, want, res, { slug }).said; } catch (e) { msg = `Not turned ${want}: ${describeCrash(e)}`; }
       saveEnded();
       if (!done) draw();
     });
   }
+  // e: the command that sets the selected setting, typed after : for the person to finish with its value:
+  // on a repo's row under the setting, or on a repo's screen, a repo setting's row in that repo's config,
+  // else this computer's machine profile.
+  function editLine(x) {
+    const r = x?.setting;
+    if (!r) return null;
+    const name = !r.configRow ? null : x.repo ? repoOf(x.repo.slug)?.repo ?? x.repo.repo : view.kind === 'repo' ? repoOf(view.slug)?.repo : null;
+    return name ? `${name} set ${r.name} ` : `machine set ${r.name}=`;
+  }
+  // k on a check after merge: the claim command, typed after : for the person to add the session or person.
+  function claimLine(x) {
+    if (!x?.item?.startsWith('follow:')) { msg = 'Select a check after merge first: k claims it for a session or a person.'; return null; }
+    return `${x.word} claim ${x.item} `;
+  }
+  const startCmd = (line) => { cmd = line; msg = ''; return frame(); };
 
   // ---- resolving a needs-you item ----
   // n reads the selected item's options from needs-you.mjs list --json, then opens the options strip,
@@ -1413,7 +1648,9 @@ export function interactive({
     const s = resolving;
     if (s?.phase === 'pick') {
       const opts = s.item.actions.flatMap((a, i) => [...(i ? [[' · ', null]] : []), [String(i + 1), BOLD], [` ${a.action}${a.recommended ? ' (recommended)' : ''}`, null]]);
-      return [segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
+      // Each option on a line of its own above the strip, saying what it does.
+      const says = s.item.actions.filter((a) => a.why ?? a.note).map((a) => segLine([[`  ${s.item.actions.indexOf(a) + 1} ${a.action}: `, BOLD], [a.why ?? a.note, null]]));
+      return [...says, segLine([[`${s.item.key}: `, BOLD], ...opts, [`  ${s.question ? 'tab answer · ' : ''}esc cancel`, DIM]])];
     }
     if (s?.phase !== 'text') return null;
     const label = `${s.question ? 'answer' : verbOf(s.action)}: `, hint = `  enter record · ${s.question ? 'tab options · ' : ''}esc cancel`;
@@ -1422,11 +1659,151 @@ export function interactive({
     return [segLine([[label, BOLD], [`${typed}_`, null], [hint, DIM]])];
   }
 
+  // ---- acting on a ticket ----
+  // r requeues, p parks (with the question typed), u resumes (a capacity hold released, a park requeued),
+  // x drops and m moves to another batch of the repo (each confirmed first), e sets a field; i on a repo's
+  // Queue admits tickets. Each runs desk's own command, then the queues are reread and the ticket read back.
+  const actOpen = () => ['pick', 'text'].includes(acting?.phase);
+  const actsHere = () => resolvesHere() || view.kind === 'ticket';
+  // The selected ticket, as a move takes it: on a Queue the ticket row selected, on a ticket's screen that
+  // ticket. -> { r, key, t }, or null with the message saying why.
+  function selectedTicket(rows) {
+    const r = repoOf(view.kind === 'ticket' ? view.slug : rows[sel]?.open?.slug ?? view.slug);
+    const key = view.kind === 'ticket' ? view.key : rows[sel]?.item ? null : rows[sel]?.id;
+    const t = key ? r?.q?.tickets?.[key] : null;
+    if (!t) { msg = 'Select a ticket row first.'; return null; }
+    return { r, key, t };
+  }
+  function ticketKey(str, rows) {
+    if (acting) { msg = `Still running ${acting.kind} on ${acting.key}.`; return; }
+    const s = selectedTicket(rows);
+    if (!s) return;
+    const { r, key, t } = s;
+    msg = '';
+    if (str === 'r') runTicket(r, ['requeue', key], key);
+    else if (str === 'u') { try { runTicket(r, resumeArgs(t), key); } catch (e) { msg = e.message; } }
+    else if (str === 'p') acting = { kind: 'park', slug: r.id, key, phase: 'text', label: `${key}'s question: `, text: '' };
+    else if (str === 'e') acting = { kind: 'set', slug: r.id, key, phase: 'pick', options: TICKET_FIELDS.map((f) => ({ label: f, value: f })) };
+    else if (str === 'x') ask = { line: confirmLine(`Drop ${key} from ${r.name}?`), run: () => runTicket(r, ['drop', key], key) };
+    else if (str === 'm') {
+      const ts = moveTargetsOf(repos, r);
+      if (!ts.length) msg = `No other batch is running in ${r.repo}, so ${key} has nowhere to move.`;
+      else acting = { kind: 'move', slug: r.id, key, phase: 'pick', options: ts.map((x) => ({ label: x.label, value: x })) };
+    }
+  }
+  // queue.mjs `args` on batch `r` for ticket `key`, in the background, in the repo's checkout as
+  // needs-you runs it. Once it ends the queues are reread and the message says what it printed, then
+  // `after(said)`: by default the ticket read back in `slug`.
+  function runTicket(r, args, key, { slug = r.id, after = (said) => readBack(repos, slug, key, said) } = {}) {
+    let at;
+    try { at = checkoutOf(r, `${args[0]} ${key}`); } catch (e) { acting = null; msg = e instanceof Usage ? e.message : describeCrash(e); return; }
+    acting = { kind: args[0], key, phase: 'running' };
+    msg = `${args[0]} ${key}…`;
+    queueWith(r, args, at, (res) => {
+      acting = null;
+      if (done) return;
+      const said = [res.out, res.err].map((x) => String(x ?? '').trim().replace(/^queue: /, '')).filter(Boolean).join('\n');
+      staleReads();
+      try { repos = newBuild(reload); } catch (e) { msg = `${said}\nCould not reread the queues: ${describeCrash(e)}`; return draw(); }
+      msg = res.code === 0 ? after(said) : said || `queue.mjs ${args[0]} exited ${res.code} and said nothing.`;
+      draw();
+    });
+    frame();
+  }
+  // A move, once confirmed: queue.mjs transfer. On the ticket's own screen, that screen follows the
+  // ticket to its new batch.
+  function moveTo(r, key, dest) {
+    runTicket(r, ['transfer', key, dest.to], key, { slug: dest.id, after: (said) => {
+      if (view.kind === 'ticket' && view.key === key && repoOf(dest.id)?.q?.tickets?.[key]) view = { ...view, slug: dest.id };
+      return readBack(repos, dest.id, key, said);
+    } });
+  }
+  function startAdmit() {
+    if (admitting) { msg = `Still admitting into ${admitting.name}.`; return; }
+    if (acting) { msg = `Still running ${acting.kind} on ${acting.key}.`; return; }
+    const r = repoOf(view.slug);
+    if (!r) return;
+    acting = { kind: 'admit', slug: r.id, key: r.name, phase: 'text', label: 'admit: ', text: '', front: false };
+    msg = '';
+  }
+  // intake.mjs admit in the background: each line it prints shows as it comes, the last ADMIT_LINES of
+  // them, and once it ends the queues are reread.
+  function runAdmit(r, args) {
+    const checkout = checkoutOf(r, 'admit tickets');
+    const at = { ...checkout, env: admitEnv(r, checkout) };
+    acting = null;
+    const head = `Admitting ${args.slice(1).filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--into').join(' ')} into ${r.name}${args.includes('--front') ? ', to the front' : ''}…`;
+    admitting = { name: r.name, head, lines: [] };
+    msg = head;
+    admitWith(args, at, (line) => {
+      if (done || !admitting) return;
+      admitting.lines.push(printable(line));
+      msg = [head, ...admitting.lines.slice(-ADMIT_LINES)].join('\n');
+      draw();
+    }, (res) => {
+      const lines = admitting?.lines ?? [];
+      admitting = null;
+      if (done) return;
+      staleReads();
+      try { repos = newBuild(reload); } catch { /* the next tick rereads */ }
+      const err = String(res.err ?? '').trim();
+      msg = [`${res.code === 0 ? 'Admitted' : `intake.mjs admit exited ${res.code}`}: ${r.name}`, ...lines.slice(-ADMIT_LINES), ...(err ? [printable(err)] : [])].join('\n');
+      draw();
+    });
+  }
+  // The keys while a strip or line is open: digits pick, enter runs, esc cancels; on admit's line tab
+  // turns "to the front" on and off.
+  function actInput(str, key) {
+    const a = acting;
+    if (key.name === 'escape') { acting = null; msg = ''; return; }
+    if (a.phase === 'pick') {
+      const o = /^[1-9]$/.test(str ?? '') ? a.options[Number(str) - 1] : null;
+      if (!o) return;
+      if (a.kind === 'set') { acting = { ...a, phase: 'text', label: 'set ', text: `${o.value}=` }; return; }
+      acting = null;
+      const r = repoOf(a.slug);
+      if (r) ask = { line: confirmLine(`Move ${a.key} from ${r.name} to ${o.value.label}?`), run: () => moveTo(r, a.key, o.value) };
+      return;
+    }
+    if (a.kind === 'admit' && key.name === 'tab') { acting = { ...a, front: !a.front }; return; }
+    if (key.name === 'return' || key.name === 'enter') return submitAct(a);
+    if (key.name === 'backspace') acting = { ...a, text: a.text.slice(0, -1) };
+    else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') acting = { ...a, text: a.text + str };
+  }
+  // Enter on a line: a refusal leaves the line open to fix.
+  function submitAct(a) {
+    const r = repoOf(a.slug);
+    if (!r) { acting = null; msg = 'That batch is no longer listed here.'; return; }
+    try {
+      if (a.kind === 'park') {
+        if (!a.text.trim()) { msg = `Type the question ${a.key} waits on first, or esc to cancel.`; return; }
+        runTicket(r, ['park', a.key, a.text.trim()], a.key);
+      } else if (a.kind === 'set') {
+        const pair = setPair(a.text);
+        runTicket(r, ['set', a.key, pair], a.key, { after: (said) => [said, fieldBack(repos, a.slug, a.key, pair.slice(0, pair.indexOf('=')))].filter(Boolean).join('\n') });
+      } else if (a.kind === 'admit') runAdmit(r, admitArgs(a.text, r, a.front));
+    } catch (e) { msg = e instanceof Usage ? e.message : describeCrash(e); }
+  }
+  // The strip or the line, in place of the keys, or null while neither is open.
+  function actLine(w) {
+    const a = acting;
+    if (a?.phase === 'pick') {
+      const opts = a.options.flatMap((o, i) => [...(i ? [[' · ', null]] : []), [String(i + 1), BOLD], [` ${o.label}`, null]]);
+      return [segLine([[`${a.key}: ${a.kind === 'set' ? 'set which field? ' : 'move to '}`, BOLD], ...opts, ['  esc cancel', DIM]])];
+    }
+    if (a?.phase !== 'text') return null;
+    const hint = `  enter ${a.kind === 'admit' ? 'admit' : a.kind} · ${a.kind === 'admit' ? `tab to the front: ${a.front ? 'on' : 'off'} · ` : ''}esc cancel`;
+    const room = Math.max(10, w - a.label.length - hint.length - 1);
+    const typed = a.text.length >= room ? `…${a.text.slice(-(room - 1))}` : a.text;
+    return [segLine([[a.label, BOLD], [`${typed}_`, null], [hint, DIM]])];
+  }
+
   // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers
   // line opens the Levers page as v does, on a row selects and opens it. The wheel moves the selection as the arrows do.
   function onMouse(b, x, y) {
-    if (done || !layout || cmd != null || picking || ask || resolveOpen()) return;
+    if (done || !layout || cmd != null || picking || ask || resolveOpen() || actOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
+    if (help) return;
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
     const hit = (parts) => parts.find((p) => col >= p.from && col < p.end);
@@ -1455,9 +1832,9 @@ export function interactive({
       const o = screen.rows[i]?.open;
       if (resolvesHere() && resolvable(screen.rows[i])) resolveKey(screen.rows, o);
       else if (o) go(o);
-      else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + R_RUNS) openDrop(screen.rows[i]);
+      else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + 2 * R_ROLE) openDrop(screen.rows[i], col < DROP_IN + R_ROLE ? 'coding' : 'reviews');
     }
-    draw();
+    draw(false, true);
   }
 
   // Mouse reports are taken out of the input before readline reads it for keys, which would
@@ -1506,12 +1883,13 @@ export function interactive({
     clearInterval(probeTimer);
     clearInterval(addTimer);
     clearTimeout(flush);
+    leversServer?.close();
     clearTimeout(landTimer);
     if (startFrame) saveFrame(frameKey, startFrame.cols, startFrame.rows, startFrame.text);
     if (holdsReads) releaseReads();
     input.removeListener('data', onData);
     keys.removeListener('keypress', onKey);
-    output.removeListener?.('resize', draw);
+    output.removeListener?.('resize', redraw);
     if (input.isTTY) input.setRawMode(false);
     input.pause?.();
     output.write(LEAVE_SCREEN);
@@ -1522,16 +1900,16 @@ export function interactive({
   // message says what happened. desk-q stays open.
   function openLevers() {
     const p = pageState({ now: clock() });
-    if (!leversDue(p)) { msg = openLeversPage(p, opener); return; }
+    if (!leversDue(p)) { msg = openLeversPage(p, opener, undefined, leversAt); return; }
     if (leversBusy) { msg = 'Still updating Levers…'; return; }
     leversBusy = true;
     msg = 'Updating Levers…';
-    leversWith(() => {
+    leversWith(ended(() => {
       leversBusy = false;
       if (done) return;
-      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt);
+      msg = openLeversPage(pageState({ now: clock() }), opener, p.builtAt, leversAt);
       draw();
-    });
+    }));
   }
 
   // A change, then the queues reread so the screen shows it; the message stays until the next view.
@@ -1548,9 +1926,9 @@ export function interactive({
       // A command for another repo, or for every repo, reads every repo.
       const w = scopeWord(words);
       const here = () => { try { return resolveRepo(repos, w) != null; } catch { return false; } };
-      if (scope != null && (w == null || !here())) widen(true);
+      if ((scope != null || widening) && (w == null || !here())) widen(true);
       const v = target(repos, words);
-      if (v.kind === 'supervisor') act(v);
+      if (v.kind === 'supervisor' || LOCAL_KINDS.includes(v.kind)) act(v);
       else if (v.kind === 'levers') openLevers();
       else if (v.kind === 'parks') msg = `Parks by cause prints as text: run desk-q ${words.join(' ')} in a shell.`;
       else if (v.kind === 'resolve') startResolve(v);
@@ -1565,6 +1943,7 @@ export function interactive({
 
   function onKey(str, key = {}) {
     if (done) return;
+    reread = false;
     if (key.ctrl && key.name === 'c') return finish(130);
     const rows = screen?.rows ?? [];
     if (cmd != null) {
@@ -1574,9 +1953,18 @@ export function interactive({
       else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') cmd += str;
       return frame();
     }
+    // The ? screen takes only its own keys: ↑↓ scroll it, ? or esc close it, q quits.
+    if (help) {
+      if (str === '?' || key.name === 'escape') { help = false; ({ sel, selId, scroll } = helpWas); msg = ''; }
+      else if (str === 'q') return finish(0);
+      else if (key.name === 'up' || key.name === 'down') { scroll = (scroll ?? 0) + (key.name === 'up' ? -1 : 1); return frame(); }
+      else return;
+      return draw(false, true);
+    }
     if (picking && usageTab()) return pickKey(str, key);
     if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
+    if (actOpen()) { actInput(str, key); return frame(); }
     if (ask) {
       if (str === 'y') { const a = ask; ask = null; if (a.run) a.run(); else act(a.v); }
       else if (str === 'n' || key.name === 'escape') { ask = null; msg = ''; }
@@ -1591,6 +1979,9 @@ export function interactive({
     const batchSlug = view.kind === 'repo' ? rows[sel]?.open?.slug ?? view.slug : view.slug;
     const moveVerb = key.shift && key.name === 'up' ? 'up' : key.shift && key.name === 'down' ? 'down' : str === 't' ? 'top' : str === 'b' ? 'bottom' : null;
     const viewNo = VIEWS.findIndex((_, i) => str === String(i + 1));
+    // A move between views, places and rows, or a key that only changes what the view shows, changes
+    // no file, so its screen builds from the held files, or is the one last built there.
+    const moves = !moveVerb && (MOVE_NAMES.has(key.name) || viewNo >= 0 || (!usageTab() && SHOW_KEYS.has(str)));
     if (hasTabs() && key.name === 'tab') {
       const ok = VIEWS.filter(([id]) => tabOk(id));
       const i = ok.findIndex(([id]) => id === tab);
@@ -1619,23 +2010,30 @@ export function interactive({
       else if (key.name === 'down' && step(rows, sel, 1) == null) scroll = (scroll ?? 0) + 1;
       else { sel = step(rows, sel, key.name === 'up' ? -1 : 1) ?? sel; selId = rows[sel]?.id ?? null; }
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
-      // sign-in command to copy, so a new selection there is a new screen.
-      return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
+      // sign-in command to copy, so a new selection there is a new screen: on a ticket one kept by its
+      // selected blocker (screenKey), so a blocker seen before draws at once.
+      return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw(false, view.kind === 'ticket') : frame();
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
-    else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
-    else if (newsTab() && str === 'o') optInKey(rows[sel]);
+    else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || str === 'r') && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
+    else if (newsTab() && str === 'o') switchKey(rows[sel]);
+    else if (newsTab() && str === 'e') { const c = editLine(rows[sel]); if (c) return startCmd(c); }
+    else if (str === 'k' && resolvesHere()) { const c = claimLine(rows[sel]); if (c) return startCmd(c); }
+    else if (str === 's' && view.kind === 'repo' && tab === 'queue') act({ kind: 'supervisor', slug: repoOf(view.slug)?.slug ?? view.slug, op: 'install' });
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
     else if (str === 'n' && (resolvesHere() || view.kind === 'ticket')) resolveKey(rows);
+    else if (actsHere() && TICKET_KEYS.has(str)) ticketKey(str, rows);
+    else if (str === 'i' && view.kind === 'repo' && tab === 'queue') startAdmit();
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
     // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
     else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
+    else if (str === '?') { helpWas = { sel, selId, scroll }; help = true; scroll = 0; msg = ''; }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
     else if (str === 's' && view.kind === 'overview' && tab === 'queue') {
@@ -1678,22 +2076,22 @@ export function interactive({
     } else if (str === 'o' && (bySupplier() || (view.kind === 'overview' && tab === 'costs'))) {
       const x = rows[sel];
       if (!x?.bill) msg = x ? `No billing page to open for ${x.id.replace(/^(cost|supplier) /, '')}.` : 'No row to open the bill of.';
-      else { try { opener(x.bill); msg = `Opened ${x.bill}`; } catch (e) { msg = `Could not open ${x.bill}: ${describeCrash(e)}`; } }
+      else { try { opener(x.bill); msg = `Opened ${x.bill}`; } catch (e) { msg = couldNotOpen(x.bill, e); } }
     } else if (str === 'o' && view.kind === 'supplier') {
       const url = screen?.bill;
       if (!url) msg = `No ${SUPPLIER_BILL[view.supplier]} page to open for ${view.name}.`;
-      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = `Could not open ${url}: ${describeCrash(e)}`; } }
+      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = couldNotOpen(url, e); } }
     } else if (str === 'o' && view.kind === 'ticket') {
       const url = jiraUrlFor(repoOf(view.slug)?.slug ?? view.slug, view.key);
       if (!url) msg = `No Jira site in ${repoOf(view.slug)?.name ?? view.slug}'s config, so there is nothing to open.`;
-      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = `Could not open ${url}: ${describeCrash(e)}`; } }
+      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = couldNotOpen(url, e); } }
     } else if (str === 'g' && view.kind === 'ticket') {
       const r = repoOf(view.slug);
       const pr = r ? prToOpen(r, view.key, selId) : null;
       if (!pr) msg = `${view.key} has no PR in CI to open.`;
-      else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = `Could not open ${pr.url}: ${describeCrash(e)}`; } }
+      else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = couldNotOpen(pr.url, e); } }
     } else return;
-    draw();
+    draw(!moves, moves);
   }
 
   goPlace(start);
@@ -1705,25 +2103,33 @@ export function interactive({
   keys.on('keypress', onKey);
   input.on('data', onData);
   input.resume?.();
-  output.on?.('resize', draw);
+  output.on?.('resize', redraw);
   if (!entered) output.write(ENTER_SCREEN);
   // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, or
   // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves. A reread marks
-  // the held reads stale, so each is read again in the background as the build asks it.
-  timer = setInterval(() => oneBuild(() => {
+  // the held reads stale, so each is read again in the background as the build asks it. The stamp is
+  // taken without blocking, one at a time, so keys pressed while it is read are drawn at once.
+  let stamping = false;
+  const tick = (stamp) => oneBuild(() => {
+    built += 1;
     try {
-      const stamp = stateStamp();
+      if (stamp instanceof Error) throw stamp;
       if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) { staleReads(); repos = reload(stamp); }
     } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-    draw();
-  }), refreshMs);
+    draw(false);
+  });
+  timer = setInterval(() => {
+    if (stamping) return;
+    stamping = true;
+    stateStampAsync().catch((e) => e).then((stamp) => { stamping = false; if (!done) tick(stamp); });
+  }, refreshMs);
   // Only while this screen is open: the usage probe, for each login no worker keeps fresh (probesDue),
   // and the cost cache's reading, workers or not.
   probeTimer = setInterval(() => {
     const now = clock();
     // One at a time: the probe's start lock refuses a second caller in the same moment.
     const due = probesDue(repos, { now });
-    (async () => { for (const p of due) await probeWith({ now, ...p, done: () => { if (!done) draw(); } }).catch(() => {}); })();
+    (async () => { for (const p of due) await probeWith({ now, ...p, done: ended(() => { if (!done) draw(); }) }).catch(() => {}); })();
     costCheck(costWith, now);
     goUsageCheck();
   }, probeMs);
@@ -1737,6 +2143,8 @@ export function interactive({
 // with its last frame already drawn; with none drawn, the wait ends FIRST_FRAME_MS after the process
 // started, leaving the first build time to draw within 300 ms of the start.
 const FIRST_READS_MS = 1500, FIRST_FRAME_MS = 200;
+// How long after an open screen's first draw it looks for a stopped repo to push.
+const STALLS_AFTER_MS = 3000;
 
 // `desk-q --profile <view>`: the view built as from a shell, under the CPU profiler, and its slowest
 // functions in place of the view. `home` names home; any other words are the view's as typed.
@@ -1749,8 +2157,9 @@ async function profileCommand(argv) {
 }
 
 // desk-q's command line. `early`, once desk-q-launch.mjs has entered the screen and drawn the frame
-// this view last showed, hands the screen over from the launcher (desk-q-start.mjs enterEarly).
-export async function main(argv = process.argv.slice(2), { early = null } = {}) {
+// this view last showed (`saved`) or that it is reading, hands the screen over from the launcher
+// (desk-q-start.mjs enterEarly).
+export async function main(argv = process.argv.slice(2), { early = null, saved = early != null } = {}) {
   // Run under node, a terminal that names its tabs by process would say "node".
   process.title = 'desk-q';
   const cmd = argv[0];
@@ -1809,26 +2218,35 @@ export async function main(argv = process.argv.slice(2), { early = null } = {}) 
   try {
     if (argv.includes('--profile')) { console.log(await profileCommand(argv)); return; }
     // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
-    // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
-    if (!argv.includes('--help')) {
+    // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first,
+    // so an open screen pushes it once its first screen is drawn. There its reads are held, so it waits
+    // for its own to land, and pushes nothing while one is unanswered: a supervisor not yet asked would
+    // read as not loaded, and drop a stall already pushed from the record.
+    const stalls = async () => {
+      if (argv.includes('--help')) return;
       try {
-        pushStalls(findStalls(), (fresh) => {
+        const { value: found, complete } = await settleRead(() => findStalls());
+        if (!complete) return;
+        pushStalls(found, (fresh) => {
           const n = notify('desk: work has stopped', fresh.map((f) => f.need).join(' · '));
           return n.via && !n.error ? fresh.map((f) => f.key) : [];
         });
       } catch { /* the stall shows on needs-you all the same */ }
-    }
+    };
     // A terminal on both ends gets the screen; anything piped, --plain and a change typed in the
     // shell get the plain output.
     const word = scopeWord(argv);
-    if (process.stdin.isTTY && process.stdout.isTTY && !['--plain', '--help', '--json'].some((f) => argv.includes(f))) {
+    const screenWanted = process.stdin.isTTY && process.stdout.isTTY && !['--plain', '--help', '--json'].some((f) => argv.includes(f));
+    if (!screenWanted) await stalls();
+    if (screenWanted) {
       checkFlags(argv);
       // The screen holds its slow reads (build-memo.mjs): the commands its view asked last time start
-      // now, and its first build waits a moment for them, so it opens on them rather than half read.
+      // now, and with its last frame drawn its first build waits a moment for them, so it opens on them
+      // rather than half read.
       const key = viewKey(argv);
       holdReads();
       prefetch(savedReads(key));
-      const waitMs = entered ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
+      const waitMs = entered && saved ? FIRST_READS_MS : Math.max(0, FIRST_FRAME_MS - process.uptime() * 1000);
       await Promise.race([readsLanded(), new Promise((res) => { setTimeout(res, waitMs).unref(); })]);
       // From here the screen reads its own keys and signals.
       handOver();
@@ -1842,8 +2260,10 @@ export async function main(argv = process.argv.slice(2), { early = null } = {}) 
     if (ui) {
       process.on('SIGTERM', () => ui.finish(143));
       process.on('SIGHUP', () => ui.finish(129));
+      setTimeout(stalls, STALLS_AFTER_MS).unref();
     } else {
       leave();
+      if (screenWanted) await stalls();
       // Plain text says the same first, while this desk-q's release is not the installed one.
       const notes = !['--json', '--help'].some((f) => argv.includes(f));
       const newer = notes ? newerRelease(startedRelease()) : null;

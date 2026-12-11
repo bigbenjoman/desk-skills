@@ -7,12 +7,25 @@
 // answer from the last answer that landed (`PENDING` before the first), and start the read in the
 // background when it has none or it was marked stale (staleReads). Each landing calls `landed`, which
 // desk-q uses to draw again; `settle` builds a shell view again until nothing it asked is still out.
+//
+// While reads are held, every synchronous file read made inside a build (readFileSync, existsSync,
+// statSync, lstatSync, readdirSync of a path) is also answered from the refresh's index of what it read:
+// the first build after a refresh reads each path once, and every build after it reads none until the
+// next staleReads or freshFiles. A write to a path through fs drops that path and its folder from the index.
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { dirname, resolve } from 'node:path';
 
 let memo = null;
 // While reads are held: `answers` by key ({ value, gen }), `out` the reads running by key, `gen`
-// bumped by staleReads, `asked` every runOnce key a build asked for (askedKeys).
+// bumped by staleReads, `asked` every runOnce key a build asked for (askedKeys), `files` heldFile's,
+// `disk` the index of sync file reads by call ({ value } or { error }), `paths` its calls by path.
 let held = null;
+// While above 0, file reads go to the disk whatever is held (freshRead).
+let bypass = 0;
+// The keys the build settleRead is running asks for, while it runs.
+let asking = null;
 
 // fn() run inside a build: the one already open, else one of its own.
 export const oneBuild = (fn) => (memo ? fn() : newBuild(fn));
@@ -40,12 +53,82 @@ export const PENDING = Object.freeze({ pending: true, status: null, signal: null
 // Holds reads from now on, until releaseReads. `landed(key)` is called as each read lands; called
 // again while holding, it keeps what is held and only changes `landed`.
 export function holdReads({ landed = () => {} } = {}) {
+  indexFiles();
   if (held) held.landed = landed;
-  else held = { answers: new Map(), out: new Map(), gen: 0, asked: new Set(), landed };
+  else held = { answers: new Map(), out: new Map(), gen: 0, asked: new Set(), files: new Map(), disk: new Map(), paths: new Map(), landed };
 }
 export const releaseReads = () => { held = null; };
-// Every held answer is stale: the next build that asks one gets it while it is read again.
-export const staleReads = () => { if (held) held.gen += 1; };
+const forgetAll = (h) => { h.files.clear(); h.disk.clear(); h.paths.clear(); };
+// Every held answer is stale: the next build that asks one gets it while it is read again, and reads
+// each held file afresh.
+export const staleReads = () => { if (held) { held.gen += 1; forgetAll(held); } };
+// Every held file is read afresh by the next build that asks it: after a change desk-q made itself.
+export const freshFiles = () => { if (held) forgetAll(held); };
+// fn() with every file read it makes going to the disk, never the index: for a check of whether
+// anything changed (desk-q's state stamp).
+export function freshRead(fn) {
+  bypass += 1;
+  try { return fn(); } finally { bypass -= 1; }
+}
+
+// The index of sync file reads (see the top of this file), wrapped round fs once, on the first holdReads.
+// A read outside a build, with nothing held, of a file descriptor, or under freshRead goes to the disk.
+const INDEXED = ['readFileSync', 'existsSync', 'statSync', 'lstatSync', 'readdirSync'];
+// Each write and the arguments that name the paths it changes.
+const WRITES = { writeFileSync: 1, appendFileSync: 1, renameSync: 2, copyFileSync: 2, unlinkSync: 1, rmSync: 1, rmdirSync: 1, mkdirSync: 1, utimesSync: 1, symlinkSync: 2 };
+let indexed = false;
+function indexFiles() {
+  if (indexed) return;
+  indexed = true;
+  for (const name of INDEXED) {
+    const real = fs[name];
+    fs[name] = function (p, ...rest) {
+      if (!held || !memo || bypass || typeof p !== 'string') return real.call(this, p, ...rest);
+      const path = resolve(p);
+      const k = JSON.stringify([name, path, rest]);
+      let a = held.disk.get(k);
+      if (!a) {
+        try { a = { value: real.call(this, p, ...rest) }; } catch (error) { a = { error }; }
+        held.disk.set(k, a);
+        if (!held.paths.has(path)) held.paths.set(path, new Set());
+        held.paths.get(path).add(k);
+      }
+      if (a.error) throw a.error;
+      return Array.isArray(a.value) ? a.value.slice() : a.value;
+    };
+  }
+  for (const [name, n] of Object.entries(WRITES)) {
+    const real = fs[name];
+    if (typeof real !== 'function') continue;
+    fs[name] = function (...args) {
+      try { return real.apply(this, args); } finally { if (held) for (const p of args.slice(0, n)) forgetPath(p); }
+    };
+  }
+  // A file opened for anything but reading may be written through its descriptor.
+  const open = fs.openSync;
+  fs.openSync = function (p, flags = 'r', ...rest) {
+    try { return open.call(this, p, flags, ...rest); } finally { if (held && flags !== 'r' && flags !== 'rs' && flags !== 0) forgetPath(p); }
+  };
+  syncBuiltinESMExports();
+}
+// Path `p` and its folder out of the index, as a write to it changed both.
+function forgetPath(p) {
+  if (typeof p !== 'string') return;
+  const path = resolve(p);
+  for (const q of [path, dirname(path)]) {
+    for (const k of held.paths.get(q) ?? []) held.disk.delete(k);
+    held.paths.delete(q);
+  }
+}
+// File read `key` (any JSON value naming it): while reads are held, read() once and kept for every
+// build until staleReads or freshFiles, so a build on a key press reads no file a build since the
+// last reread read. Outside held reads read() runs every time.
+export function heldFile(key, read) {
+  if (!held) return read();
+  const k = JSON.stringify(key);
+  if (!held.files.has(k)) held.files.set(k, read());
+  return held.files.get(k);
+}
 // fn() with nothing held, in a build of its own: for a change about to be made, which must act on
 // what is so now, never on a held answer.
 export function unheld(fn) {
@@ -63,21 +146,24 @@ export async function readsLanded() {
 export const askedKeys = () => (held ? [...held.asked].map((k) => JSON.parse(k)) : []);
 
 // Slow read `key`: outside held reads, run() as remember runs it; inside, the held answer (`pending`
-// before the first), with start() (a promise of the answer) begun when none is out and the answer is
-// missing or stale. A start that throws lands as `pending`.
+// before the first), with start() (a promise of the answer) begun on the next turn when none is out and
+// the answer is missing or stale. A start that throws lands as `pending`.
 export function heldRead(key, run, start, pending = PENDING) {
   if (!held) return remember(key, run);
   const k = JSON.stringify(key);
   held.asked.add(k);
+  asking?.add(k);
   return remember(key, () => {
     const a = held.answers.get(k);
     if ((!a || a.gen < held.gen) && !held.out.has(k)) begin(k, start, pending);
     return a ? a.value : pending;
   });
 }
+// start() runs on the turn after the build that asked, never inside it: a build starts no process, and a
+// frame it draws is written before any read it asked for begins.
 function begin(k, start, pending) {
   const h = held, gen = h.gen;
-  const p = Promise.resolve().then(start).catch(() => pending).then((value) => {
+  const p = new Promise((res) => { setImmediate(res); }).then(start).catch(() => pending).then((value) => {
     if (held !== h) return;
     h.answers.set(k, { value, gen });
     h.out.delete(k);
@@ -147,6 +233,24 @@ export async function settle(build, { rounds = 4 } = {}) {
     const out = newBuild(build);
     if (!readsOut() || i >= rounds) return out;
     await readsLanded();
+  }
+}
+
+// build(), while reads are held, built again once the reads it asked for have landed, until each has an
+// answer or `rounds` builds have run, waiting only on its own reads: -> { value, complete }, complete
+// false where one was still unanswered, so the value rests on a read not made. Outside held reads,
+// build() once, complete.
+export async function settleRead(build, { rounds = 4 } = {}) {
+  for (let i = 1; ; i++) {
+    const h = held, mine = new Set();
+    asking = mine;
+    let value;
+    try { value = newBuild(build); } finally { asking = null; }
+    if (!h) return { value, complete: true };
+    if (held !== h) return { value, complete: false };
+    if ([...mine].every((k) => h.answers.has(k))) return { value, complete: true };
+    if (i >= rounds) return { value, complete: false };
+    await Promise.allSettled([...mine].map((k) => h.out.get(k)).filter(Boolean));
   }
 }
 

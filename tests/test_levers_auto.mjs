@@ -74,7 +74,8 @@ const AUTO_PIN_STATES = rowStates('auto preflight');
 // named), and the valued ones it lets draw, each checked on its own below.
 const TRIAL = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'low-risk' && REGISTRY[n].trialled && !REGISTRY[n].values && preconditions(n).eligible);
 const VALUED = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'low-risk' && REGISTRY[n].trialled && REGISTRY[n].values && preconditions(n).eligible);
-const QUALITY = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'quality-risk');
+// The exclusive ones: text-model, drawn apart from them, is checked on its own (DS-1551), and AUTO does not enrol it.
+const QUALITY = Object.keys(REGISTRY).filter((n) => REGISTRY[n].layer === 'quality-risk' && n !== 'text-model');
 const NOW = new Date('2026-11-16T10:00:00Z');
 const daysAgo = (d) => new Date(NOW.getTime() - d * 86_400_000).toISOString();
 const admitMany = (slug, n, { size = 'S', seed = 7, frozen = null, prefix = 'K' } = {}) => {
@@ -612,11 +613,21 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
 
   // DS-1454 AC8: a lever held for harm rolls back the tickets in flight on its arm at their next start
   // (spawn-worker.sh runs `levers-auto.mjs rollback` before it reads the pin); AC9: any other hold does not.
-  const onLever = TRIAL.find((l) => queue().tickets['Q-1'].levers.arms[l] === 'on');
-  const offLever = TRIAL.find((l) => queue().tickets['Q-1'].levers.arms[l] === 'off');
+  // admit draws from the system's random source, so with three trial levers one draw in eight has none
+  // on (and one in eight none off): Q-1 is set on its first trial lever and off its second, so the cases
+  // below are always met.
+  const [onLever, offLever] = TRIAL;
+  {
+    const q1 = queue();
+    const lv = q1.tickets['Q-1'].levers;
+    lv.arms = { ...lv.arms, [onLever]: 'on', [offLever]: 'off' };
+    lv.set = [...new Set([...(lv.set ?? []).filter((l) => l !== offLever), onLever])];
+    writeFileSync(QUEUE, JSON.stringify(q1));
+  }
+  const drawn = queue().tickets['Q-1'].levers;
   append('acme__widgets', { kind: 'needs_you', lever: onLever, actor: 'levers-evaluate', reason_code: 'trip_held', reason: 'held for your call', state_id: null, at: NOW.toISOString() });
   r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);
-  t('DS-1454 AC9 a trip held for Ben\'s call leaves the pin unchanged', [r.status, JSON.stringify(queue().tickets['Q-1'].levers) === JSON.stringify(pin), r.stdout], [0, true, '']);
+  t('DS-1454 AC9 a trip held for Ben\'s call leaves the pin unchanged', [r.status, JSON.stringify(queue().tickets['Q-1'].levers) === JSON.stringify(drawn), r.stdout], [0, true, '']);
   append('acme__widgets', { kind: 'needs_you', lever: onLever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
   append('acme__widgets', { kind: 'needs_you', lever: offLever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
   r = node([join(BIN, 'levers-auto.mjs'), 'rollback', 'Q-1']);
@@ -908,6 +919,111 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   byHand('r11', 'wrappers', 'reverted', daysAgo(0));
   const after = assignPin('RA-1', { slug: 'r11', size: 'S', random: seededRandom(5), now: NOW, inFlight: IDLE, values: LOCAL }).pin;
   t('AC11 a trial it drew under has ended since: it is drawn again', [after.arms.wrappers ?? null, read('r11', { kinds: ['assign'] }).events.filter((e) => e.ticket === 'RA-1').length], [null, 2]);
+}
+
+// ---- DS-1550: a valued lever's trial drawn on the arms its row names ---------------------------------
+{
+  const { trialArms } = await import('../desk/bin/lever-registry.mjs');
+  const FM = 'finder-model';
+  const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
+  const LOCAL = { 'worker-location': 'local' };
+  const STATES = rowStates('auto');
+  const row = (r) => leverRow([r]);
+  const admitArms = (slug, n, arms, { values = LOCAL, prefix = 'S', trial = [FM], runs = null, seed = 46 } = {}) => {
+    const random = seededRandom(seed);
+    return Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size: 'S', random, now: NOW, inFlight: IDLE, values, states: STATES, trial, arms, runs }));
+  };
+  t('the row keeps trial:<lever>=<arms> whole, beside other names split on commas', [leverRow(['progress-budget', 'auto', 'trial:finder-model=sonnet']).arms, row('auto,trial:finder-model=sonnet,haiku,memory').arms, row('auto,trial:finder-model=sonnet,haiku,memory').on, row('auto trial:finder-model=sonnet').trial, row('auto,trial:finder-model=sonnet,haiku,memory').unknown],
+    [{ [FM]: ['sonnet'] }, { [FM]: ['sonnet', 'haiku'] }, ['memory'], [FM], []]);
+  t('without auto a row\'s trial arms are nothing', row('trial:finder-model=sonnet').arms, {});
+
+  // AC1: trial:finder-model=sonnet draws config or sonnet, never haiku, under its own trial id.
+  const sub = admitArms('fm-sub', 200, { [FM]: ['sonnet'] });
+  const drew = [...new Set(sub.map((r) => r.pin.arms[FM]))].sort();
+  t('AC1 a subset trial draws config or sonnet only, and both', drew, ['config', 'sonnet']);
+  t('AC1 its trial id names the arms it draws', [...new Set(sub.map((r) => r.pin.trial_ids[FM]))], ['fm-sub/finder-model/initial=sonnet']);
+  t('AC1 the pin runs on the value drawn', sub.every((r) => r.pin.values[FM] === r.pin.arms[FM]), true);
+  const { trialId, trialIdArms } = await import('../desk/bin/levers-auto.mjs');
+  t('AC4 a trial id gives back the arms it names, an endpoint model\'s slash and all, or null for none',
+    [trialIdArms(trialId('a__b', 'worker-model', { id: 'e1' }, ['opencode-go/kimi-k3.1-pro'])), trialIdArms(trialId('a__b', FM, { id: 'e1' }, ['sonnet', 'haiku'])), trialIdArms(trialId('a__b', FM, { id: 'e1' }))],
+    [['opencode-go/kimi-k3.1-pro'], ['sonnet', 'haiku'], null]);
+  // AC2: naming every value draws as today.
+  const all = admitArms('fm-all', 200, { [FM]: ['sonnet', 'haiku'] });
+  t('AC2 trial:finder-model=sonnet,haiku draws as today, under the trial id it always had', [[...new Set(all.map((r) => r.pin.arms[FM]))].sort(), [...new Set(all.map((r) => r.pin.trial_ids[FM]))]], [['config', 'haiku', 'sonnet'], ['fm-all/finder-model/initial']]);
+  // AC3: a value the lever does not have is refused, naming the lever and its values, and it reads off.
+  const opus = trialArms({ states: STATES, trial: [FM], arms: { [FM]: ['opus'] } });
+  t('AC3 trial:finder-model=opus is refused naming the lever and its values', /^trial:finder-model=opus names opus, not one of finder-model's values \(sonnet, haiku, beside its baseline config\); finder-model reads as off$/.test(opus.refused[FM] ?? ''), true);
+  t('AC3 and the lever reads as off, enrolled in no trial', [opus.states[FM], opus.trial, opus.arms], ['off', [], {}]);
+  const refused = admitArms('fm-opus', 20, { [FM]: ['opus'] });
+  t('AC3 no ticket draws an arm of it, and the admission warns', [refused.some((r) => r.pin.arms[FM] != null || r.pin.values?.[FM] != null), /finder-model's values/.test(refused[0].warning ?? '')], [false, true]);
+  t('AC3 arms named for an on/off lever are refused too', /codex has none, only on and off/.test(trialArms({ arms: { codex: ['on'] } }).refused.codex ?? ''), true);
+  t('AC3 naming only the baseline is refused', /no value of finder-model's but its baseline/.test(trialArms({ arms: { [FM]: ['config'] } }).refused[FM] ?? ''), true);
+  // AC6: the same form for every valued trialled lever.
+  const subsets = { 'worker-model': ['sonnet'], 'rereview-seats': ['narrow'], 'question-handling': ['mixed'], preflight: ['fingerprint'], 'handoff-threshold': ['20'], 'start-text': ['diet'] };
+  const each = trialArms({ arms: subsets });
+  t('AC6 the form works for every valued trialled lever (start-text has one value beside its baseline, so it draws as today)', [each.refused, each.arms], [{}, { ...subsets, 'start-text': undefined }].map((x) => JSON.parse(JSON.stringify(x))));
+  // A low-risk valued lever draws its baseline and the arms named, each equally often in a block.
+  const ht = admitArms('ht-sub', 8, { 'handoff-threshold': ['20'] }, { values: { 'worker-location': 'local', ledger: 'off' }, trial: [] });
+  t('AC6 trial:handoff-threshold=20 draws config and 20 alone, four each in two blocks', ['config', '20', '30', '45'].map((v) => ht.filter((r) => r.pin.arms['handoff-threshold'] === v).length), [4, 4, 0, 0]);
+  t('AC6 under a trial id naming its arm', [...new Set(ht.map((r) => r.pin.trial_ids['handoff-threshold']))], ['ht-sub/handoff-threshold/initial=20']);
+  // A changed arm set is a new trial: a key admitted again draws again.
+  const first = admitArms('fm-re', 1, { [FM]: ['sonnet'] }, { prefix: 'RE' })[0].pin;
+  const again = admitArms('fm-re', 1, {}, { prefix: 'RE', seed: 3 })[0].pin;
+  t('a ticket admitted again after its trial\'s arm set changed draws again under the new trial id', [first.trial_ids[FM], again.trial_ids[FM], read('fm-re', { kinds: ['assign'] }).events.length], ['fm-re/finder-model/initial=sonnet', 'fm-re/finder-model/initial', 2]);
+
+  // AC7: a ticket whose review runs in the cloud draws no finder-model arm, and its pin says why.
+  const share = { 'worker-location': 'cloud', 'local-share': 25 };
+  const away = admitArms('fm-cloud', 1, {}, { values: share, runs: 'cloud', prefix: 'CL' })[0].pin;
+  t('AC7 a ticket in the cloud share draws no finder-model arm, its pin saying its review runs in the cloud', [away.arms[FM] ?? null, away.values?.[FM] ?? null, away.drew_none?.[FM]], [null, null, 'review runs in the cloud']);
+  const awayWhy = read('fm-cloud', { kinds: ['assign'] }).events.at(-1);
+  t('AC7 its assign event keeps the same', awayWhy.drew_none?.[FM], 'review runs in the cloud');
+  const cloud = admitArms('fm-allcloud', 1, {}, { values: { 'worker-location': 'cloud' }, prefix: 'AC' })[0].pin;
+  t('AC7 so does one in a repo whose workers all run in the cloud', [cloud.arms[FM] ?? null, cloud.drew_none?.[FM]], [null, 'review runs in the cloud']);
+  const here = admitArms('fm-cloud', 40, {}, { values: share, runs: 'local', prefix: 'LO' });
+  t('AC7 one that runs here draws it, and says nothing of the cloud', [here.some((r) => armOn(REGISTRY[FM], r.pin.arms[FM])), here.some((r) => r.pin.drew_none)], [true, false]);
+}
+
+// ---- DS-1551: text-model, a model lever of one start, drawn apart from the exclusive levers --------------
+{
+  const TM = 'text-model';
+  const WM = 'worker-model';
+  const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
+  const STATES = rowStates('auto');
+  const admitTm = (slug, n, { trial = [TM], inFlight = IDLE, values = { 'worker-location': 'local' }, runs = null, registry = REGISTRY, prefix = 'T', seed = 46 } = {}) => {
+    const random = seededRandom(seed);
+    return Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size: 'S', random, now: NOW, inFlight, values, states: STATES, trial, runs, registry }).pin);
+  };
+  const on = (p, l) => armOn(REGISTRY[l], p.arms[l]);
+
+  const a = admitTm('tm-1', 200);
+  t('AC1 a row enrolling it draws config or sonnet, and both', [...new Set(a.map((p) => p.arms[TM]))].sort(), ['config', 'sonnet']);
+  t('AC1 the pin runs on the value drawn, and carries it on sonnet alone', a.every((p) => p.values[TM] === p.arms[TM] && p.set.includes(TM) === (p.arms[TM] === 'sonnet')), true);
+  t('AC4 auto alone draws no arm of it', admitTm('tm-2', 100, { trial: [] }).some((p) => p.arms[TM] != null), false);
+
+  const b = admitTm('tm-3', 600, { trial: [TM, WM, 'review-reuse'] });
+  t('AC4 a ticket may draw it on beside worker-model, and beside another lever', [WM, 'review-reuse'].map((l) => b.some((p) => on(p, TM) && on(p, l) && p.set.includes(TM) && p.set.includes(l))), [true, true]);
+  t('AC4 every ticket draws an arm of it, whichever other lever it carries', b.every((p) => p.arms[TM] != null), true);
+  t('AC4 the others stay exclusive of each other', b.some((p) => on(p, WM) && on(p, 'review-reuse')), false);
+  // Enrolling it leaves what the other levers draw first as it was.
+  t('AC4 a ticket\'s other arms are drawn before it', admitTm('tm-3b', 1, { trial: [TM, WM, 'review-reuse'] })[0].arms[WM], admitTm('tm-3c', 1, { trial: [WM, 'review-reuse'] })[0].arms[WM]);
+
+  const other = loadRegistry({ ...ENTRIES, codex: { ...ENTRIES[TM] } });
+  const c = admitTm('tm-4', 600, { trial: [TM, 'codex'], registry: other });
+  t('AC4 two model levers on the same start never share a ticket', [c.some((p) => armOn(other[TM], p.arms[TM]) && armOn(other.codex, p.arms.codex)), c.some((p) => armOn(other.codex, p.arms.codex)), c.some((p) => armOn(other[TM], p.arms[TM]))], [false, true, true]);
+
+  const full = Array.from({ length: 10 }, (_, i) => ({ set: [], arms: i < 3 ? { [TM]: 'sonnet' } : {} }));
+  t('it counts under the quality-risk cap, as any other', admitTm('tm-5', 100, { trial: [TM, WM], inFlight: full }).some((p) => on(p, TM) || on(p, WM)), false);
+
+  // Kept beside another kept lever, both are carried, and neither makes a pair trial.
+  for (const l of [TM, 'codex']) append('tm-6', { kind: 'override', lever: l, to: 'settled', ...(l === TM ? { value: 'sonnet' } : {}), actor: 'ben', reason_code: 'ben_override', reason: 'kept', at: daysAgo(40) });
+  const k = admitTm('tm-6', 20, { trial: [] });
+  t('AC4 kept beside another kept lever, every ticket carries both, with no pair trial', k.every((p) => p.set.includes(TM) && p.set.includes('codex') && p.values[TM] === 'sonnet' && !Object.keys(p.arms).some((x) => x.includes('+'))), true);
+
+  const share = { 'worker-location': 'cloud', 'local-share': 25 };
+  const away = admitTm('tm-7', 1, { values: share, runs: 'cloud' })[0];
+  t('AC6 a ticket in the cloud draws no arm of it, its pin saying its Stage 7 runs there', [away.arms[TM] ?? null, away.values?.[TM] ?? null, away.drew_none?.[TM]], [null, null, 'Stage 7 runs in the cloud']);
+  t('AC6 so does one in a repo whose workers all run there', admitTm('tm-8', 1, { values: { 'worker-location': 'cloud' } })[0].drew_none?.[TM], 'Stage 7 runs in the cloud');
+  t('AC6 one that runs here draws it', admitTm('tm-9', 40, { values: share, runs: 'local' }).some((p) => on(p, TM)), true);
 }
 
 rmSync(T, { recursive: true, force: true });

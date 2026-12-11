@@ -256,18 +256,23 @@ function workerLocationOf(raw) {
   throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
-// Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
-// provides, `<name>` or `<name>: <provides>`, each provided thing `db`, `browser` or
-// `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none` or unset is no
-// environment: placement keeps every ticket that needs any of them local.
-//   -> { name, db, browser, services: [name] } | null, or throws DeskConfigError
+// Config §3b "Cloud environment": the claude.ai/code environment this repo's cloud sessions run in and
+// what it provides, `<name> (<id>): <provides>`, the id and the provides each optional: `<id>` is the
+// environment's `env_…` id, which `claude --cloud --environment` takes, and each provided thing is `db`,
+// `browser` or `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none`
+// or unset is no environment: placement keeps every ticket that needs any of them local, and with no
+// id every ticket (cloud-worker.mjs placement), so no session runs in an environment another repo shares.
+//   -> { name, id, db, browser, services: [name] } | null (id null where the row names none), or throws DeskConfigError
+export const CLOUD_ENV_ID = /^env_[A-Za-z0-9_-]+$/;
 export function parseCloudEnv(raw) {
   const v = String(raw ?? '').trim();
   if (!v || isNone(v) || /^todo$/i.test(v)) return null;
-  const m = /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name>: db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name> (<env_… id>): db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const withId = /^([^:()]+?)\s*\(([^()]*)\)(?::\s+(.*))?$/.exec(v);
+  if (withId && !CLOUD_ENV_ID.test(withId[2].trim())) throw bad(`\`(${withId[2]})\` is not an environment id`);
+  const m = withId ? [null, withId[1], withId[3]] : /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
   if (!m) throw bad('it names no environment');
-  const env = { name: m[1].trim(), db: false, browser: false, services: [] };
+  const env = { name: m[1].trim(), id: withId ? withId[2].trim() : null, db: false, browser: false, services: [] };
   for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
     const s = /^services:(.+)$/i.exec(word);
     if (/^db$/i.test(word)) env.db = true;
@@ -284,9 +289,9 @@ export function parseCloudEnv(raw) {
 // an unset row and no config at all read as `none`: off is the side that changes nothing. `none` beside
 // any other name is invalid, and reads as `none`. A name desk does not know is kept in `unknown`, for
 // the caller to name, and is never on.
-//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], invalid: message | null }
+//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -296,21 +301,36 @@ export const MODEL_BASELINE = 'config';
 export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
-export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
+export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/\s+/).flatMap(spanWords)).filter(Boolean))];
 // `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
 // `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
 export const LEVER_TRIAL_PREFIX = 'trial:';
+// `trial:<lever>=<arm>[,<arm>]` names the arms a valued lever's trial draws beside its baseline, kept
+// whole as one word with the comma-separated words after it that are no lever, `auto`, `none` or
+// `trial:`; lever-registry.mjs trialArms checks them against the lever's values.
+const TRIAL_ARMS = /^trial:[^=,\s]+=/;
+const armWord = (w) => !LEVERS.includes(w) && w !== LEVERS_AUTO && !isNone(w) && !w.startsWith(LEVER_TRIAL_PREFIX);
+const spanWords = (w) => w.split(',').reduce((out, p) => {
+  if (out.length && TRIAL_ARMS.test(out.at(-1)) && armWord(p)) out[out.length - 1] += `,${p}`;
+  else out.push(p);
+  return out;
+}, []);
 export function leverRow(items) {
   const words = leverWords(items);
   const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
-  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length));
+  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length).split('=')[0]);
   const names = named.filter((x) => !x.startsWith(LEVER_TRIAL_PREFIX));
   const unknown = [...names, ...trialWords].filter((n) => !LEVERS.includes(n));
   if (words.some((x) => isNone(x)) && words.length > 1) {
-    return { on: [], unknown, auto: false, trial: [], invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
+    return { on: [], unknown, auto: false, trial: [], arms: {}, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
   }
   const auto = words.includes(LEVERS_AUTO);
-  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? trialWords.filter((n) => LEVERS.includes(n)) : [], invalid: null };
+  const arms = {};
+  for (const w of named.filter((x) => TRIAL_ARMS.test(x))) {
+    const [name, list] = w.slice(LEVER_TRIAL_PREFIX.length).split(/=(.*)/s);
+    if (auto && LEVERS.includes(name)) arms[name] = list.split(',').filter(Boolean);
+  }
+  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? [...new Set(trialWords.filter((n) => LEVERS.includes(n)))] : [], arms, invalid: null };
 }
 export function parseLevers(items) {
   const { on, unknown } = leverRow(items);
@@ -343,10 +363,11 @@ export function parseWorkerEffort(items) {
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
 // the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
 // is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+// A model of `default` is null: codex is passed no model and runs at its login's own default.
 //   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
-export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
+export const CODEX_DEFAULTS = Object.freeze({ finder: { model: null, effort: 'medium' }, refuter: { model: null, effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
@@ -371,7 +392,7 @@ export function parseCodexReview(items) {
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
-    out[key] = { model, effort };
+    out[key] = { model: model === 'default' ? null : model, effort };
   }
   out.risky ??= out.finder.effort;
   return out;
@@ -603,6 +624,20 @@ export function parseFixChecks(items) {
   return { checks, errors };
 }
 
+// The §4 command rows whose fixes a base merge into a ticket's branch must run, and commit, before its
+// push (DS-1503 AC2): §4 Format where it names a command, and §4 Codegen where it names one and §4
+// "Checks a format or codegen run fixes" maps a check to `codegen`. `read(id)` gives a row's items (any
+// of null, `none` or a list). Where this is non-empty desk never brings the base in with gh pr
+// update-branch, which merges on GitHub with no fix run before it. -> ['format-cmd'?, 'codegen-cmd'?]
+const setItems = (v) => [].concat(v ?? []).map((x) => String(x ?? '').trim()).filter((x) => x && !/^none\b/i.test(x));
+export function mergeFixRows(read) {
+  const get = (id) => { try { return setItems(read(id)); } catch { return []; } };
+  const rows = [];
+  if (get('format-cmd').length) rows.push('format-cmd');
+  if (get('codegen-cmd').length && parseFixChecks(get('fix-checks')).checks.some((c) => c.fix === 'codegen')) rows.push('codegen-cmd');
+  return rows;
+}
+
 // §4 Live reads items: `<name>: <command>`, as parseOperatorChecks reads them, where the name is a file
 // name too, so it holds no path. A paid call carries both its £ caps after the name, as
 // `<name> [£0.10/call, £2/day]: <command>`; a bracket without both, or a name given twice in any case,
@@ -699,6 +734,7 @@ export const TYPES = Object.freeze({
   tracker: oneOf('jira', 'none'),
   'merge-method': oneOf('squash', 'merge', 'rebase'),
   'suite-weight': oneOf('heavy', 'light'),
+  'related-large-runs': oneOf('local', 'ci'),
   'status-table': oneOf('full', 'quiet'),
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
@@ -748,6 +784,9 @@ export const TYPES = Object.freeze({
 // Whether a row's reader is configValues, the list reader, which refuses `none` beside other items: a
 // list row, a cell type's, and a value row marked listRead.
 export const readsAsList = (entry) => entry.kind === 'list' || !!entry.listRead || !!TYPES[entry.type]?.cell;
+// A §3 row whose value form is its own cell parser (opencode-go's model spans), not yes/ask/no: its
+// value is every span as that parser reads them, and it is written and checked by that parser alone.
+export const ownCellPerm = (entry) => entry?.kind === 'perm' && readsAsList(entry);
 
 // A row's items checked by its entry's type: -> { value, errors: [{ item, error, fatal }] }, value null
 // unless errors is empty; never throws. A cell type parses every item together, as its reader reads
@@ -889,7 +928,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
-  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-design-fetch', '3b', 'Cloud sessions fetch design refs', 'yes-no-unknown', 'unknown', dflt('unknown')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
@@ -916,7 +955,7 @@ export const ROWS = Object.freeze([
   v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
-  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=default:medium refuter=default:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),
@@ -1016,6 +1055,7 @@ export const ROWS = Object.freeze([
   l('incidental-paths', '4', 'Incidental paths', 'text', ['pnpm-lock.yaml', 'docs/**']),
   l('append-only-paths', '4', 'Append-only paths', 'text', ['messages/*.json'], dflt(['none'])),
   l('stale-check-paths', '4', 'Stale-check paths', 'text', ['pnpm-lock.yaml', 'prisma/schema.prisma']),
+  v('recheck-base', '4', 'Re-check on a newer base', 'text', 'node tests/scope_sections.mjs --json', dflt('any')),
   v('merge-method', '4', 'Merge method', 'merge-method', 'squash'),
   v('repo-merge-settings', '4', 'Repo merge settings', 'text', 'auto-merge allowed; delete_branch_on_merge on'),
   v('gh-token-scopes', '4', 'gh token scopes', 'text', 'repo, workflow', unread),
@@ -1040,6 +1080,7 @@ export const ROWS = Object.freeze([
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
   v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
+  v('related-large-runs', '4', 'Large related runs', 'related-large-runs', 'ci', dflt('local')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),

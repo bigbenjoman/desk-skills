@@ -54,7 +54,7 @@ Pick the day from what the user said, and pass the same value to every collector
 `today`, `yesterday`, a weekday name (`friday` means the most recent Friday) or `YYYY-MM-DD`.
 If they name no day, use `auto`: that's today, except before 10:00, when it's yesterday,
 because a check-out written first thing is for the day before. Say which day you covered in
-one line. Evidence from outside the day is context, not content.
+one line. Evidence outside the day is context, not content.
 
 **A check-out starts where the last one ended: find that one before any collector runs.**
 Read the destination's last check-out, then give each collector `--since <the time it
@@ -83,7 +83,8 @@ python3 $S/jira_activity.py --day $D $W; python3 $S/github_activity.py --day $D 
 peer sessions as `references/peer-sessions.md` says (§3 `ask-peer-sessions`).
 
 `claude_activity.py` cuts each session off where it loads this skill, so neither the drafting
-session nor one that drafted an earlier check-out that day reports itself.
+session nor one that drafted an earlier check-out that day reports itself; each cut is named
+(`references/sources.md`, a cut session).
 
 | Source | How | Permission (per repo) | What it's good for |
 |---|---|---|---|
@@ -162,7 +163,8 @@ For each item, settle:
   `read-own-work` `yes`, or `ask` and the user agreed). Never read a PR in any other repo: its
   state stays as its source gave it.
   **Read each ticket again as you write its bullet, with every PR naming its key, and give a
-  release claim the collector's first release**: `references/current-state.md` says how.
+  release claim the collector's first release**: `references/current-state.md` says how, a
+  session's figures too.
   **A setting, config row or other change that is not a PR is read from its source too**, before
   its line says when it was made, starts or takes effect: the config file (`desk-env get <id>`,
   and its git log for when it changed), the settings file, or the tracker. A session's narration of
@@ -274,4 +276,4 @@ Then stop. The user edits and posts it. If they ask for changes, or say they wer
 asked about (that meeting then gets its line), redraft the whole post and put it where the first
 one went, so the copy they will post stays current. A saved Slack draft cannot be replaced while it
 waits: copy the redraft to the clipboard and say the saved draft is the earlier
-version. Never send it, and never schedule it.
+version. Never send or schedule it.

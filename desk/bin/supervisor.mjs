@@ -94,6 +94,8 @@
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
+// After intake, a tick not pinned to one batch runs the hourly promises check (promiseCheck): a needs-you
+// item and a serious desk finding for each promised flow whose evidence stopped, cleared once it is back.
 // Before its batches, each tick checks the WSL page-cache reclaim's gap and runs one when it is due
 // (reclaimCheck), so the reclaim runs whether or not a session holds `desk-env mem watch`.
 // Once a local day per computer, the first tick of any configured repo runs graduation.mjs daily: on an
@@ -135,7 +137,7 @@ import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, superv
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
-import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers } from './intake.mjs';
+import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers, coveredDrops } from './intake.mjs';
 import { handedBySentry } from './sentry-watch.mjs';
 import { admitCandidatesOn, slotCandidatesOn, slotOwn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
@@ -158,6 +160,7 @@ import {
 } from './promotion.mjs';
 import { revertFirstDue, revertFirstMode } from './revert-first.mjs';
 import { followDueSince } from './follow-steps.mjs';
+import { readWatch, WATCH_EVERY_MS } from './promises.mjs';
 import { outAt, pushClaim } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
@@ -281,7 +284,8 @@ function install(interval, reload = false) {
   const exits = exitsDir();
   // launchd and systemd both watch a folder that is not there yet; it only means no worker exit wakes a tick.
   try { mkdirSync(exits, { recursive: true }); } catch { /* the interval still runs every tick */ }
-  const env ={ PATH: process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin', DESK_REPO_DIR: root };
+  // A release folder on PATH (its gh-shim) is named through ~/.claude/desk/bin, which outlives it.
+  const env = { PATH: E.stablePath(process.env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin'), DESK_REPO_DIR: root };
   for (const k of PASS_ON) if (process.env[k]) env[k] = process.env[k];
   // The desk version the agent was loaded at, so a tick can tell its plist or service predates the install.
   const version = readInstalled()?.commit;
@@ -689,6 +693,7 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  if (!named) promiseCheck(batches[0].state);
   reclaimCheck(batches[0].state);
   graduationDaily(batches[0].state);
   prStatusTick(batches);
@@ -899,6 +904,20 @@ function templateCheck(standing) {
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} template check failed: ${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n')[0]}`]); } catch { /* nowhere to say it */ }
 }
 
+// The hourly check of every flow desk promises happens on its own (desk-env promises --watch,
+// promises.mjs watchTick), in the standing batch's state folder: it raises one needs-you item and one
+// serious desk finding for each flow that stopped, and clears the item and comments the finding once its
+// evidence is back. A tick within the hour prints nothing. What it did, and a failure, are logged.
+const PROMISE_CHECK_MS = 5 * 60 * 1000;
+function promiseCheck(standing) {
+  if (Date.now() - (Date.parse(readWatch(standing).checked_at ?? '') || 0) < WATCH_EVERY_MS) return;
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'promises', '--watch'], { encoding: 'utf8', env: process.env, timeout: PROMISE_CHECK_MS, killSignal: 'SIGKILL' });
+  const lines = r.status === 0 ? String(r.stdout ?? '').trim().split('\n').filter(Boolean)
+    : [`promises: the hourly check failed and the next tick tries again: ${String(r.stderr || r.error?.message || `exit ${r.status ?? r.signal}`).trim().split('\n')[0]}`];
+  if (!lines.length) return;
+  try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} promises check:`, ...lines]); } catch { /* nowhere to say it */ }
+}
+
 // The daily spend drift check (spend-check.mjs run): it reads each provider at most once a UTC day, so a
 // tick after the day's checks have run reads nothing. What it recorded, and a failure, are logged.
 const SPEND_CHECK_MS = 3 * 60 * 1000;
@@ -1012,10 +1031,13 @@ function batchInterval(intake) {
   // minutes of the run finishing, and so is a hold left with no blocker (bareHold), which only a pass
   // releases and whose held_by the fingerprint does not read. A PR no ticket owns (ticketless_prs) is
   // rechecked on the same timer as a park: only a pass sees it merged or closed and drops the needs-you item.
+  // So is a base sync stuck on needs-you (base_sync_stuck), with no ticket left or none to spawn: only a
+  // pass's sync reads the base worktree again and clears the item once it matches origin.
   const all = Object.values(q.tickets ?? {});
   const since = Date.now() - idleAt;
   const recheck = ((all.some(waitingOnRun) || all.some(bareHold)) && since >= RUN_RECHECK_MS)
-    || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)) && since >= IDLE_RECHECK_MS);
+    || ((all.some((t) => (t.state === 'parked' && !isHeld(t)) || t.state === 'failed' || heldOutside(t)) || ticketlessHeld(q) || trackerDoneOwed(q)
+      || q.base_sync_stuck?.base) && since >= IDLE_RECHECK_MS);
   // And a post-merge scan falling due while a merged PR is still watched, or a follow step that waits a
   // set time after its merge falling due: only a pass runs either.
   // And a merge revert-first is still judging, on the run-recheck timer.
@@ -1204,9 +1226,10 @@ function intakeLines(sub, failed) {
 }
 
 // A ticket refused as already covered whose question the person answered build or narrow is admitted
-// again (intake.mjs readmit), with no /desk-admit: the child runs only while such an answer waits.
+// again (intake.mjs readmit), with no /desk-admit, and one answered drop is acted on in Jira: the child
+// runs only while such an answer waits.
 function runReadmit() {
-  try { if (!coveredAnswers(E.stateDir()).length) return []; } catch { return []; }
+  try { if (!coveredAnswers(E.stateDir()).length && !coveredDrops(E.stateDir()).length) return []; } catch { return []; }
   return intakeLines('readmit', 'readmit failed');
 }
 

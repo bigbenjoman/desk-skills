@@ -30,7 +30,12 @@
 // An arm runs on claude unless it carries a `runner` (a caller's arm, such as bench-arm3.mjs's Codex
 // sides): runner(task, arm, wt, settingsFile, opts, dir) -> { ok, why, cost, tokens, attempts, ranAt,
 // extra, stopArm }, `extra` being more fields for result.json and `stopArm`, when set, why this arm
-// starts no further run in this invocation.
+// starts no further run in this invocation. An arm's `refuse(env)`, where it has one, is asked before
+// any of its runs, the quota guard's reading included: a reason it returns stops that arm alone. A
+// runner gives the command it runs every arm field runKey hashes (the prompt, model, effort and any
+// `system` text), and keeps an arm's `system` as the run's system.md (keepSystem). A stored result for
+// an arm with `system` whose folder has no system.md ran without it: it is marked void (status `void`,
+// counted in no figure) and the run is made again.
 //
 // Each weekly allowance is guarded too (bench-quota.mjs): before a run, the account it spends is read,
 // and the bench stops, naming the account, at the per-computer cap of points it may use in one weekly
@@ -60,7 +65,7 @@ import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
 import { HOME, goModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
-import { loadPlans, SCORED } from './bench-report.mjs';
+import { loadPlans, notComparable, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
@@ -282,10 +287,16 @@ export function writeSettings(repo, task, wt, file, secrets) {
 // appended to the system prompt, so it is in context from the first turn; it goes by file, since one
 // argument that long is past Linux's per-argument limit.
 export const SYSTEM_FILE = 'system.md';
+// Keeps an arm's `system` text as the run's system.md. -> its path, or null for an arm with none.
+export function keepSystem(arm, dir) {
+  if (!arm.system) return null;
+  writeFileSync(join(dir, SYSTEM_FILE), arm.system);
+  return join(dir, SYSTEM_FILE);
+}
 export function runClaude(task, arm, wt, settings, opts, dir, { command = ['claude'], killSignal = 'SIGKILL', env = armEnv(), extraArgs = [] } = {}) {
   const file = join(dir, 'transcript.jsonl');
-  if (arm.system) writeFileSync(join(dir, SYSTEM_FILE), arm.system);
-  const system = arm.system ? ['--append-system-prompt-file', join(dir, SYSTEM_FILE)] : [];
+  const kept = keepSystem(arm, dir);
+  const system = kept ? ['--append-system-prompt-file', kept] : [];
   const fd = openSync(file, 'w');
   const err = openSync(join(dir, 'stderr.log'), 'w');
   const args = claudeArgs({ prompt: promptFor(task, arm), arm: 'base', budget: opts.budget, model: arm.model, effort: arm.effort, format: 'stream-json', extra: ['--verbose', '--settings', settings, ...system, ...extraArgs] });
@@ -385,7 +396,18 @@ export function runInWorkspace({ dir, result, setup, run, score: scoreRun, charg
 }
 
 function stored(file) {
-  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) ? r : null; } catch { return null; }
+  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) && !notComparable(r) ? r : null; } catch { return null; }
+}
+
+export const VOID = 'void';
+// A stored result for an arm with `system` text whose run folder holds no system.md: its runner never
+// gave the session that text, so it ran under conditions its key does not name. Rewrites its
+// result.json as void, keeping what it had been. -> the void result, or null where it stands.
+export function voidStored(arm, dir, prior) {
+  if (!prior || !arm.system || existsSync(join(dir, SYSTEM_FILE))) return null;
+  const r = { ...prior, status: VOID, void_status: prior.status, why: `void: the arm has system text, and this run's folder has no ${SYSTEM_FILE}, so its runner never gave it to the session` };
+  writeFileSync(join(dir, 'result.json'), `${JSON.stringify(r, null, 2)}\n`);
+  return r;
 }
 
 // What stands around every paid run: the USD cap, the weekly quota and the ledger. `begin` either says
@@ -453,11 +475,14 @@ export function runBench(opts, log = () => {}) {
     const secrets = [repo.root, resolve(opts.tasks), task.hidden_tests.dir, out, ...[...(opts.secrets ?? []), ...keys].filter(existsSync)].flatMap(both);
     const runs = order.map((arm) => {
       const dir = join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);
-      const prior = stored(join(dir, 'result.json'));
+      let prior = stored(join(dir, 'result.json'));
+      if (voidStored(arm, dir, prior)) { log(`void ${task.id} (${arm.name}): stored ${prior.status} ran without the arm's ${SYSTEM_FILE}, so it runs again`); prior = null; }
       if (prior) { log(`reuse ${task.id} (${arm.name}): ${prior.status}`); return { arm: arm.name, status: prior.status, reused: true, dir }; }
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
+      const refused = arm.refuse?.(env) ?? null;
+      if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
       const paid = guard.begin({ vendor: Q.armVendor(arm), env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };
       log(`run ${task.id} (${arm.name})`);

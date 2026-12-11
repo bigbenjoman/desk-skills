@@ -110,6 +110,15 @@ slot. The re-sort lays them first too, and desk-q marks them
 hours while its fix try waits to start, or to carry on after its worker stopped, is named on desk-q's
 home tab with that wait.
 
+**The sync try of the PR next to merge goes ahead of all of those.** With §4 Format set the merge driver
+asks the pass for a worker to bring the base into a PR (the ticket's `base_sync`, whose `next` is
+whether the PR is next in merge order), and nothing merges until that worker runs. Such a try starts
+ahead of every other ticket but a red base's repair, in the next free slot: it waits for no count of
+passes held at the front, no priority hold, no file at its per-file budget and no shadow review short of
+its hold limit, and takes a pending resume's slot under the person-use floor. desk-q marks it `next to
+merge`. One that has waited 15 minutes to start is the pass's merge-stall line, naming the try and what
+holds it: the workers in the slots, or a hold on every spawn. The mark goes when its PR loses the turn.
+
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
 first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited
