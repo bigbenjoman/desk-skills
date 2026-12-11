@@ -65,13 +65,22 @@ export function sectionsOf(rows) {
 }
 
 // The hold a ready row's wait words (desk-q startWait) name, as pass-metrics.mjs heldBy's reasons:
-// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold.
+// collision, memory, lock, usage, slots, archive or other, `none` for a row with no hold. A hold on every
+// spawn is read by the cause it names first, never by its detail's words: the machine budget's names the
+// memory ceiling, yet the pass records it as slots, as it does the repo's shared cap. A worker count of 0
+// is slots too: the batch has no slot to start in, which is how the pass records a ticket it leaves
+// unspawned under that count, and a ready row the pass left out of its eligible tickets (one in a blocker
+// cycle, one whose worker printed DONE) shows those words with nothing recorded. A fix try held on shared
+// files that also waits on an archive names the files first, and reads as the collision the pass records.
 export function shownHold(wait) {
   if (wait == null) return 'none';
   if (/^waits for you to archive cloud session /.test(wait)) return 'archive';
   if (/\(collides on |\(shared files\)/.test(wait)) return 'collision';
+  if (/^workers set to 0$/.test(wait)) return 'slots';
+  const every = /^held with every spawn by (.*)/s.exec(wait);
+  if (every) return /^memory\b/.test(every[1]) ? 'memory' : /^(the machine budget|the repo's shared cap)\b/.test(every[1]) ? 'slots' : 'other';
   if (/\bmemory\b/.test(wait)) return 'memory';
-  if (/\btest (lock|suite)\b/.test(wait)) return 'lock';
+  if (/\b(test (lock|suite)|borrow lock)\b/.test(wait)) return 'lock';
   if (/\busage\b/.test(wait)) return 'usage';
   if (/^waits for (a worker|a machine slot|a cloud session) /.test(wait)) return 'slots';
   return 'other';
@@ -205,10 +214,11 @@ const checks = {
     if (!x.heldBy) return [];
     const shown = shownHold(x.wait), last = x.heldBy[x.key] ?? 'none';
     // The pass and the screen count slots apart (the pass its batch's own, the screen the machine's too,
-    // and a slot frees between them), so slots and no hold match either way, and the pass's slots match
-    // a screen's other slot words ("workers set to 0"). Anything else must name the same hold: a
-    // collision, memory, lock or usage on one side only breaks, so does another spawn hold the pass kept
-    // that the screen shows as no hold, and a hold the screen names that the pass held nothing on.
+    // and a slot frees between them), so slots and no hold match either way. A screen's worker count of
+    // 0 ("workers set to 0", read as slots) so matches the pass's slots, or nothing recorded on a ready
+    // row the pass left out of its eligible tickets. Anything else must name the same hold: a collision,
+    // memory, lock or usage on one side only breaks, so does another spawn hold the pass kept that the
+    // screen shows as no hold, and a hold the screen names that the pass held nothing on.
     const named = (h) => h === 'collision' || NAMED_HOLDS.includes(h);
     const breaks = ((named(last) || named(shown)) && last !== shown) || (last === 'other' && shown === 'none') || (last === 'none' && shown === 'other');
     return breaks ? [`${x.key} shows ${x.wait == null ? 'no hold' : `"${x.wait}"`}, but the last pass held it on ${last}`] : [];
