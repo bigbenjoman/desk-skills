@@ -34,7 +34,7 @@ done
 # test_c.sh also uses an export desk-env.mjs does not have yet.
 printf '# and calls newThing from desk-env.mjs\n' >> "$R/tests/test_c.sh"
 printf 'export const one = 1;\n\nexport function two() {\n  return 2;\n}\n' > "$R/desk/bin/desk-env.mjs"
-printf '# covers: lib/a.sh\necho "ok suite lint"\n' >"$R/tests/test_lint.sh"
+printf '# covers: lib/a.sh\necho "ok suite lint"\n' > "$R/tests/test_lint.sh"
 # Recorded seconds: test_a.sh, test_b.sh and test_lint.sh total 300, a small run; test_e2e.sh (added
 # later) takes them to 301; test_c.sh has no record.
 printf '{ "seconds": { "test_a.sh": 100, "test_b.sh": 100, "test_lint.sh": 100, "test_e2e.sh": 1 } }\n' > "$R/tests/suite_durations.json"
@@ -237,7 +237,7 @@ printf 'process.exit(1);\n' > "$R/tests/scope_sections.mjs"
 plan_of
 check "DS-1588 --plan with no scope decided exits 1 and prints no plan" '[ $rc -eq 1 ] && [[ "$out" != *reach=* ]] && ! ran a'
 related
-check "AC3scope_sections.mjs failing runs every suite"      '[ $rc -eq 0 ] && ran a && ran b && ran lint'
+check "AC3 scope_sections.mjs failing runs every suite"      '[ $rc -eq 0 ] && ran a && ran b && ran lint'
 check "AC3 and says why"                                     '[[ "$out" == *"related: scope_sections.mjs failed against origin/main, so every suite runs"* ]]'
 check "DS-1539 AC7 at ci an undecided scope still runs every suite" '[ "$(rec scope)" = full ] && ran c && ran e2e && [[ "$out" != *"this run is large"* ]]'
 cp "$T/scope_sections.mjs" "$R/tests/scope_sections.mjs"
