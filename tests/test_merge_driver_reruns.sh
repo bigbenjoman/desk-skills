@@ -525,6 +525,7 @@ fmloop(){ out=$(DESK_CONFIG="$T/config-format.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_
 : > "$T/gh.log"; fmloop
 check "DS-1503 AC2: with §4 Format set, a ticket's BEHIND PR is not updated on GitHub: its base_sync asks the pass for a sync try" \
   '[ "$(ups 1940)" = 0 ] && [ "$(qf T-940 .base_sync | jq -c "[.head, .why]")" = "[\"$SHA940\",\"BEHIND\"]" ] && echo "$out" | grep -qF "#1940 BEHIND -> sync try asked of the pass at f94000000: a base merge has fixes to run"'
+check "DS-1555 AC1: the ask says its PR is next in order" '[ "$(qf T-940 .base_sync.next)" = true ]'
 check "DS-1503: the ask counts toward the day's cap, and the PR keeps its turn while it waits" \
   '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && [ "$(qf T-941 .base_sync)" = null ] && echo "$out" | grep -qF "#1941 BEHIND at f94100000, but not next in order (#1940 is first) — not updated this loop"'
 check "DS-1503: the ask is an update in flight at its head, as gh's is (try_pr keeps the turn on a re-check too), and is recorded as its re-check" \
@@ -532,10 +533,14 @@ check "DS-1503: the ask is an update in flight at its head, as gh's is (try_pr k
 fmloop
 check "DS-1503: a loop later at the same head no second ask is made, and the log says it waits" \
   '[ "$(cut -d" " -f2 "$SD/update-count-1940")" = 1 ] && echo "$out" | grep -qF "#1940 BEHIND; update already requested at f94000000 — waiting for it"'
+q set T-940 base_sync.next=null; fmloop
+check "DS-1555 AC1: an ask recorded before its PR was next in order is marked so at the same head" '[ "$(qf T-940 .base_sync.next)" = true ] && [ "$(qf T-940 .base_sync.head)" = "$SHA940" ]'
 echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-1940"; setsha 1940 f940b; fmloop
 check "DS-1503: at the day's cap no sync try is asked at a new head, and the log names the cap in the route's own words" \
   '[ "$(qf T-940 .base_sync.head)" = "$SHA940" ] && echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (a sync try was already asked of the pass for it 3 times today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
 check "DS-1503: and the next PR in order takes the turn it gave up" '[ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(ups 1941)" = 0 ]'
+check "DS-1555 AC1: the ask of the PR that lost the turn is no longer next, and the one that took it is" \
+  '[ "$(qf T-940 .base_sync.next)" = false ] && [ "$(qf T-941 .base_sync.next)" = true ]'
 # A sync try that did not move its head (formatSyncFix: the ticket stuck there) brings no new head, so its
 # ask, an update in flight, would otherwise hold the turn for good: the PR gives it to the next in order.
 SHA940B=f940b00000000000000000000000000000000000
@@ -543,6 +548,19 @@ rm -f "$SD/update-count-1940"; touch "$SD/format-sync-1940-$SHA940B" "$SD/update
 q set T-940 "stuck={\"why\":\"still behind main after a try at f940b0000 that did not move it\",\"pr\":1940,\"head\":\"$SHA940B\"}"; fmloop
 check "DS-1503: a PR whose sync try is stuck at its head gives up its turn, and the next PR in order takes it" \
   'echo "$out" | grep -qF "#1940 BEHIND at f940b0000, but not next in order (the sync try asked at its head will not move it" && echo "$out" | grep -qF "#1941 BEHIND; update already requested at f94100000"'
+# A base's light loop reads the standing batch's queue, whose PRs merge into another base.
+SHA943=f943000000000000000000000000000000000000
+jq --arg a "$SHA943" '. + { "1943": { head: "fix/stray-943", base: "feat/z", sha: $a, state: "open", draft: false, mergeState: "BEHIND", checks: [["test", "SUCCESS", 9090]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mkdir -p "$T/state/merge-driver.lock.d"; echo $$ > "$T/state/merge-driver.lock.d/pid"
+: > "$T/gh.log"; out=$(DESK_CONFIG="$T/config-format.md" MERGE_DRIVER_SWEEP=$$ MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --base feat/z 2>&1)
+rm -rf "$T/state/merge-driver.lock.d"
+check "DS-1555: a PR that takes the turn in another base's light loop leaves the batch's own sync try next" \
+  '[ "$(ups 1943)" = 1 ] && echo "$out" | grep -qF "#1943 BEHIND -> gh pr update-branch" && [ "$(qf T-941 .base_sync.next)" = true ]'
+# A BEHIND PR no required check reported on takes the turn unreviewed and gives it back, and T-940
+# is still stuck, so no PR ends the loop with the turn.
+jq '."1941".checks = [["lint", "SUCCESS", 9950]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; fmloop
+check "DS-1555: the ask of a PR that gave the turn back is not next, though no other PR took it" \
+  'echo "$out" | grep -qF "#1941 BEHIND; update already requested at f94100000" && [ "$(qf T-941 .base_sync.head)" = "$SHA941" ] && [ "$(qf T-941 .base_sync.next)" = false ]'
 
 # DS-1503 AC2, fix try 5: §4 Format unset, but §4 Codegen set and a check mapped to codegen under §4
 # "Checks a format or codegen run fixes": the base merge has a fix to run, so the sync try route too.
