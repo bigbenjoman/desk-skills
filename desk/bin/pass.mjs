@@ -7971,7 +7971,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.
   if (!t.spawned_at) q('set', t.key, `spawned_at=${spawnedAt}`);
   // Only once spawn-worker.sh started it: a refused spawn ran no worker, so its try is still unrun.
-  if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
+  // Written now, as recordRunning wrote `running`: a worker that ends before the pass's next write would
+  // otherwise read as finishing with its try still queued (desk-q audit's finishing check).
+  if (fixStarted(t).length) { q('set', t.key, ...fixStarted(t)); flushQueue(); }
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
