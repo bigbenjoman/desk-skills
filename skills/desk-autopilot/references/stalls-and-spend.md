@@ -341,7 +341,7 @@ and Seed after it), the services and the dev server. **Every cloud session runs 
 release**: its brief, a fix try's included, first rebuilds the desk plugin from that commit, and the
 session stops with "desk release not built" where it cannot. The pass records the commit as
 `cloud.desk`, and a fix try sent to a session started on another release moves it to the installed one
-first. With no full commit installed (an unversioned install), or one on no branch of origin, no cloud
+first. With no full commit installed (an unversioned install), or one not on origin/main, no cloud
 session starts and its tickets run here, and the pass says why. A session that renders pushes its screenshots to
 `desk-shots/<branch>/<its start time>` and leaves
 `_drag <file>_` cells in its PR. Before recording it done, the pass copies them into the ticket's

@@ -965,11 +965,13 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     const from = scratch('desk-target');
     const g = (...a) => execFileSync('git', ['-C', from, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     g('init', '-q'); g('commit', '-q', '--allow-empty', '-m', 'one');
+    g('update-ref', 'refs/remotes/origin/main', 'HEAD'); g('commit', '-q', '--allow-empty', '-m', 'two');
+    g('update-ref', 'refs/remotes/origin/local-only', 'HEAD');
     const commit = g('rev-parse', 'HEAD');
     const unpushed = deskTarget({ commit, from });
-    t('DS-1586 AC3 an installed commit on no branch of origin gives why instead', `${unpushed.commit} ${unpushed.why?.includes('is on no branch of origin')}`, 'null true');
+    t('DS-1586 AC3 an installed commit not on origin/main gives why instead, on another origin ref or none', `${unpushed.commit} ${unpushed.why?.includes('is not on origin/main')}`, 'null true');
     g('update-ref', 'refs/remotes/origin/main', commit);
-    t('DS-1586 AC2 one origin holds is the release, and so is one whose checkout is gone', [from, join(from, 'gone')].map((f) => deskTarget({ commit, from: f }).commit).join(), `${commit},${commit}`);
+    t('DS-1586 AC2 one on origin/main is the release, and so is one whose checkout is gone', [from, join(from, 'gone')].map((f) => deskTarget({ commit, from: f }).commit).join(), `${commit},${commit}`);
   }
   t('DS-1419 rebuilt or not, desk-review runs from that build alone: its root, its bin first on PATH, its agents, and a templated temp dir',
     [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`', 'Rebuilt or not,', 'mktemp -d "${TMPDIR:-/tmp}/desk-src.XXXXXX"'].every((x) => step.includes(x)), true);

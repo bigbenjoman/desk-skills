@@ -205,16 +205,16 @@ export const deskCommitStep = () => `Before you open it, read which desk you run
 export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
 const FULL_SHA = /^[0-9a-f]{40}$/;
 // The release a cloud session is brought to: `installed` (installed.mjs readInstalled)'s commit, or why
-// none can be: it is no full commit (no install recorded, an unversioned one, a `release-<name>`), or the
-// checkout it came from has it on no branch of origin, so a session could not fetch it. A checkout git
-// cannot read says nothing either way.
+// none can be: it is no full commit (no install recorded, an unversioned one, a `release-<name>`), or it
+// is not on origin/main in the checkout it came from, so GitHub may not hold it for a session to fetch
+// (the install's clone lists unpushed local branches as origin's). A checkout git cannot read says nothing.
 //   -> { commit, why }, one of them null
 export function deskTarget(installed) {
   const commit = installed?.commit ?? null;
   if (FULL_SHA.test(String(commit ?? ''))) {
-    const held = installed.from ? gitRun(installed.from)(['for-each-ref', '--count=1', '--contains', commit, 'refs/remotes/origin']) : null;
-    if (held?.status !== 0 || held.stdout.trim()) return { commit, why: null };
-    return { commit: null, why: `the installed desk release ${commit.slice(0, 12)} is on no branch of origin in ${installed.from}, so no cloud session can fetch it (push it, or install desk from its main branch)` };
+    const onMain = installed.from ? gitRun(installed.from)(['merge-base', '--is-ancestor', commit, 'refs/remotes/origin/main']) : null;
+    if (onMain?.status !== 1) return { commit, why: null };
+    return { commit: null, why: `the installed desk release ${commit.slice(0, 12)} is not on origin/main, so no cloud session can be counted on to fetch it (install desk from its main branch)` };
   }
   return { commit: null, why: `the installed desk release ${commit ? `(${commit}) is no full commit` : 'is not recorded'}, so no cloud session can be brought to it (install desk from a git checkout)` };
 }
