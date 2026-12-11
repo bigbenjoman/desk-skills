@@ -1,10 +1,14 @@
 // What the merge driver's sweep reaches in a repo, as needs-you reads it: which batches it runs a loop
 // for, which PRs those record, and which bases its light loop merges.
+import { readQueue } from './batch-state.mjs';
+import {
+  lightLooped,
+  listBatches,
+  sweepSkip,
+} from './batches.mjs';
+import * as E from './desk-env.mjs';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { readQueue } from './batch-state.mjs';
-import { lightLooped, listBatches, sweepSkip } from './batches.mjs';
-import * as E from './desk-env.mjs';
 
 // Why the driver's sweep runs no loop for batch `name` of repo `slug` (null: the standing batch), or null
 // where it runs one, as merge-driver-repo.sh judges every batch it lists. A grant that cannot be read is none.
