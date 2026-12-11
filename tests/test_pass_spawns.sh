@@ -148,13 +148,49 @@ check "DS-1441 AC3 a preflight that fails after its checks fell back from haiku 
 check "DS-1441 AC1 a preflight whose checks ran on haiku and whose start check passed records no fallback" \
   '[ "$(field HF-2 state)" = "\"running\"" ] && [ "$(field HF-2 preflight_fallback)" = null ] && ! echo "$out" | grep -q "HF-2 .*fell back from haiku"'
 
+# ---- DS-1551: the text-model lever's draw reaches a ticket's Stage 7 start alone, at high effort, and
+# one the CLI cannot start on it falls back to the row's model.
+export DESK_QUEUE="$T/queue-tm.json" DESK_AUTOPILOT_STATE="$T/state-tm"
+mkdir -p "$T/state-tm/logs" "$T/state-tm/handoffs"
+q init tm; q set-batch concurrency=4
+tm_pin(){ printf '{"set":[%s],"arms":{"text-model":"%s"},"trial_ids":{},"values":{"text-model":"%s"},"at":"2026-01-01T00:00:00.000Z"}' "$([ "$1" = config ] || printf '"text-model"')" "$1" "$1"; }
+for k in TM-1:sonnet TM-2:config TM-3:sonnet; do
+  n=${k%:*}; git -C "$T/repo" worktree add -q -b "fix/$n" "$T/wt/$n" 2>/dev/null
+  q add "$n"; q set "$n" state=triaged lane=A "branch=fix/$n" "worktree=$T/wt/$n" handoff=pending handoff_stage=7 "levers=$(tm_pin "${k#*:}")"
+  hfile "$n" 7 "typecheck: pass"
+done
+cat > "$T/desk/bin/spawn-worker.sh" <<SPAWN
+if [ "\$3" != preflight ]; then echo "\$1 model=\${AUTOPILOT_MODEL:-} effort=\${AUTOPILOT_EFFORT:-} fallback=\${AUTOPILOT_MODEL_FALLBACK:-}" >> "$T/tm-starts"; echo "[spawn] ticket=\$1"; exit 0; fi
+echo "[preflight] \$1"
+if [ "\$1" = TM-3 ] && [ "\${AUTOPILOT_MODEL:-}" = sonnet ]; then echo "  MODEL  FAIL    sonnet: no such model"; echo "[preflight] FAILED — refusing to spawn \$1" >&2; exit 1; fi
+echo "  MODEL  \${AUTOPILOT_MODEL:-default}     ok"
+echo "[preflight] pass"
+SPAWN
+out=$(node "$B/pass.mjs" 2>&1)
+# The §3b cap here is 3, so the fresh start has a pass of its own.
+tm3=$(field TM-3 model_fallback)
+for n in TM-1 TM-2 TM-3; do q set "$n" state=done; done
+q add TM-4; q set TM-4 state=triaged branch=fix/TM-4 "levers=$(tm_pin sonnet)"
+# A pin of a repo on `auto` that never enrolled text-model: its baseline is there, with no arm.
+git -C "$T/repo" worktree add -q -b fix/TM-5 "$T/wt/TM-5" 2>/dev/null
+q add TM-5; q set TM-5 state=triaged lane=A branch=fix/TM-5 "worktree=$T/wt/TM-5" handoff=pending handoff_stage=7 'levers={"set":["worker-model"],"arms":{"worker-model":"sonnet"},"trial_ids":{},"values":{"text-model":"config","worker-model":"sonnet"},"at":"2026-01-01T00:00:00.000Z"}'
+hfile TM-5 7 "typecheck: pass"
+out=$(node "$B/pass.mjs" 2>&1)
+cp "$T/spawn-worker.saved" "$T/desk/bin/spawn-worker.sh"
+check "DS-1551 AC1 a ticket on the sonnet arm starts Stage 7 on sonnet at high effort" 'grep -qE "^TM-1 .*model=sonnet effort=high fallback=$" "$T/tm-starts"'
+check "DS-1551 AC1 one on the config arm starts Stage 7 as before" 'grep -q "^TM-2 " "$T/tm-starts" && ! grep -qE "^TM-2 .*model=sonnet" "$T/tm-starts" && ! grep -qE "^TM-2 .*effort=high" "$T/tm-starts"'
+check "DS-1551 AC1 a ticket on the sonnet arm starts from Stage 0 as before" 'grep -q "^TM-4 " "$T/tm-starts" && ! grep -qE "^TM-4 .*(model=sonnet|effort=high)" "$T/tm-starts"'
+check "DS-1551 AC4 a ticket that drew no text-model arm starts Stage 7 on the model worker-model drew, its effort the row's" 'grep -qE "^TM-5 .*model=sonnet effort= fallback=$" "$T/tm-starts"'
+check "DS-1551 AC2 where the CLI cannot start on sonnet, Stage 7 runs on the row's model and records the fallback" \
+  'grep -qE "^TM-3 .*fallback=sonnet$" "$T/tm-starts" && ! grep -qE "^TM-3 .*(model=sonnet|effort=high)" "$T/tm-starts" && [ "$tm3" = "\"sonnet\"" ]'
+
 # ---- DS-1512: a red base's repair is the next pass's first spawn. With every slot of a full batch busy,
 # at the §3b cap (3 here), it starts in one slot of its own above it; with one slot free it takes it
 # ahead of a ticket queued before it.
 export DESK_QUEUE="$T/queue-rr.json" DESK_AUTOPILOT_STATE="$T/state-rr"
 mkdir -p "$T/state-rr/logs"
 q init rr; q set-batch concurrency=3
-for k in RR-1 RR-2 RR-3; do q add "$k"; q set "$k" state=running "branch=fix/$k" "session_id=live-$k"; done
+for k in RR-1 RR-2 RR-3; do q add "$k"; q set "$k" state=running "branch=fix/$k" "session_id=live-$k" "running_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; done
 q add RR-4; q set RR-4 state=triaged branch=fix/RR-4
 q add RR-9; q set RR-9 state=triaged branch=fix/RR-9 admitted_by=base-red
 out=$(node "$B/pass.mjs" 2>&1)

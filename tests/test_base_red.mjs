@@ -486,7 +486,7 @@ const URL78 = 'https://github.com/acme/widgets/actions/runs/78/job/5';
 const never = () => { throw new Error('not read'); };
 
 test('the setup steps are installs, cache restores, checkouts and the runner set-up, and not a build or test', () => {
-  for (const n of ['Install dependencies', 'Install browsers', 'npm ci', 'Set up job', 'Run actions/setup-node@v4', 'Run actions/checkout@v4', 'Restore cache', 'Run actions/cache@v4', 'pnpm install']) assert.ok(SETUP_STEP.test(n), n);
+  for (const n of ['Install dependencies', 'Install browsers', "Install desk's Playwright", 'npm ci', 'Set up job', 'Run actions/setup-node@v4', 'Run actions/checkout@v4', 'Restore cache', 'Run actions/cache@v4', 'pnpm install']) assert.ok(SETUP_STEP.test(n), n);
   for (const n of ['Run tests', 'Build', 'Lint', 'Typecheck', 'Run playwright tests']) assert.ok(!SETUP_STEP.test(n), n);
 });
 
@@ -501,6 +501,15 @@ test('a red base failed only at an install step is re-run once, and no repair is
   const d = baseRerun(rr(URL78), { reran: [], view: () => installFailed, status: never, perm: 'yes' });
   assert.deepEqual(d.rerun, ['78']);
   assert.match(d.why, /failed at a setup step \("Install browsers"\)/);
+});
+
+test('DS-1554 AC2 a setup failure whose run is still going waits for it to end, as GitHub re-runs no run in progress', () => {
+  const going = { jobs: [...installFailed.jobs, { name: 'record main', status: 'in_progress', conclusion: '', steps: [] }] };
+  const d = baseRerun(rr(URL78), { reran: [], view: () => going, status: never, perm: 'yes' });
+  assert.equal(d.rerun, undefined);
+  assert.match(d.wait, /failed at a setup step \("Install browsers"\).* is still going, so it is re-run once it ends/);
+  const ended = { jobs: going.jobs.map((j) => ({ ...j, status: 'completed' })) };
+  assert.deepEqual(baseRerun(rr(URL78), { reran: [], view: () => ended, status: never, perm: 'yes' }).rerun, ['78']);
 });
 
 test('a red base failed in a test or build step admits the repair as before', () => {
@@ -1442,6 +1451,17 @@ else process.exit(1);
     assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
     const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
     assert.equal(going.state, 'unknown');
+  });
+  test('DS-1554 AC2 a tip read by git names no parent, and a red below it, the tip still going, is still red', () => {
+    const tip = { sha: sha('b') };
+    const read = { ...reader({ [sha('b')]: { parent: sha('a'), runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] }, [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/1')] } }), tip: () => tip };
+    const at1554 = (r) => readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: r });
+    assert.equal(at1554(read).state, 'red');
+    assert.equal(redNow(kept, at1554(read)), kept);
+    // a tip whose parent cannot be read is unread, which clears nothing
+    assert.equal(at1554({ ...read, commit: () => null }).state, 'unread');
+    // and one with no parent at all ends the walk as before
+    assert.equal(at1554({ ...read, commit: (s) => ({ sha: s, parent: null }) }).state, 'unknown');
   });
 }
 

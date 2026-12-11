@@ -1,5 +1,7 @@
 desk/bin/decisions.mjs
 desk/bin/digest.mjs
+desk/bin/hand-edits.mjs
+desk/bin/jira-search.mjs
 desk/bin/lever-changes.mjs
 desk/bin/lever-fp-history.mjs
 desk/bin/lever-log.mjs

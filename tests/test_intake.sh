@@ -1986,6 +1986,38 @@ echo '{"issues":[{"key":"CV-4","fields":{"status":{"name":"To Do","statusCategor
 check "issue-1771 AC2: standing intake refuses a mostly covered ticket and puts the same one question" '[ "$(qget tickets.CV-4)" = undefined ] && jq -e "[.asks[] | select(.text | startswith(\"CV-4 is already covered\")) | .options] == [[\"build\",\"narrow\",\"drop\"]]" "$T/state/asks.json" > /dev/null'
 tracker
 
+# ---- DS-1542: a covered ticket answered drop is acted on, and neither triaged nor asked about again -----
+asksfor(){ jq --arg p "$1 is already covered" '[.asks[] | select(.text | startswith($p))] | length' "$T/state/asks.json"; }
+rec CV-5 A "$(cover 14 20)"
+out=$(admit CV-5 --by pass --assign no); rc=$?
+check "DS-1542 AC4: a covered ticket the pass admits is refused with the one question" '[ $rc -eq 11 ] && [ "$(asksfor CV-5)" = 1 ]'
+id=$(jq -r '.asks[] | select(.text | startswith("CV-5 is already covered")) | .id' "$T/state/asks.json")
+node -e 'import(process.argv[1]).then((m) => m.answerAsk(process.argv[2], Number(process.argv[3]), { chose: "drop" }))' "$T/bin/asks.mjs" "$T/state" "$id"
+# Its Jira ticket, last updated before the answer: the drop still holds.
+mkdir -p "$T/get"; printf '{"key":"CV-5","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}},"updated":"2020-01-01T00:00:00.000+0000"}}\n' > "$T/get/CV-5.json"
+mv "$T/prs.json" "$T/prs.json.was" 2>/dev/null
+out=$(cd "$T/repo" && node "$T/bin/intake.mjs" readmit 2>&1)
+mv "$T/prs.json.was" "$T/prs.json" 2>/dev/null; rm -f "$T/get/CV-5.json"
+check "DS-1542 AC2: the drop is acted on at the next readmit, and recorded" 'grep -q "^intake: CV-5 answered drop on its already-covered question: " <<< "$out" && jq -e "[.done[] | select(.key == \"CV-5\" and .chose == \"drop\")] | length == 1" "$T/state/covered-readmit.json" > /dev/null'
+n=$(count "$T/triage.calls")
+out=$(admit CV-5 --by pass --assign no); rc=$?
+out2=$(admit CV-5 --by pass --assign no)
+check "DS-1542 AC4: admitted twice after the drop, it is refused naming the drop, with no triage and no second question" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted CV-5: dropped as already covered by apps/vera/e2e: 14 of 20 routes already scanned by its journeys on " <<< "$out" && grep -q "^not admitted CV-5: dropped as" <<< "$out2" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(asksfor CV-5)" = 0 ]'
+tracker '`project = ACME`'; rm -f "$T/state/intake.json"
+echo '{"issues":[{"key":"CV-5","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}}}}]}' > "$T/search.json"
+out=$(intake); out2=$(intake)
+check "DS-1542 AC1: standing intake leaves it out, naming the drop once, with no triage and no question" \
+  'grep -q "^intake: CV-5 not triaged: dropped as already covered" <<< "$out" && ! grep -q "CV-5" <<< "$out2" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(asksfor CV-5)" = 0 ]'
+tracker
+out=$(cd "$T/repo" && DESK_PLATFORM=none DESK_SUPERVISOR_MJS="$T/fakes/supervisor.mjs" node "$T/bin/intake.mjs" push CV-5 2>&1)
+check "DS-1542 AC1: a producer's push of it is not triaged either, naming the drop" \
+  'grep -q "^intake: CV-5 is not triaged: dropped as already covered" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ] && [ "$(asksfor CV-5)" = 0 ]'
+mkdir -p "$T/get"; printf '{"key":"CV-5","fields":{"status":{"name":"To Do","statusCategory":{"key":"new"}},"updated":"2099-01-01T00:00:00.000+0000"}}\n' > "$T/get/CV-5.json"
+out=$(admit CV-5 --by pass --assign no); rc=$?
+check "DS-1542 AC3: edited after the drop, it is triaged again and asked about again" '[ "$(count "$T/triage.calls")" = $((n + 1)) ] && [ "$(asksfor CV-5)" = 1 ]'
+rm -f "$T/get/CV-5.json"
+
 # ---- DS-506: a bounded triage pool, each ticket admitted as soon as it can be ---------------------
 # most: the most triages in flight at once, from $T/triage.events. started <KEY>: how many tickets the
 # queue held as admitted when that ticket's triage started.

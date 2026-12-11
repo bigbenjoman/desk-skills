@@ -352,8 +352,8 @@ a PR under a §4 Merge holds glob (logging `HELD` and the reason), disarming any
 either, merges with §4 Merge method and `--match-head-commit <sha>` when the head is green, updates
 a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes` (only when it is
 next in order: the first PR the loop reaches, BEHIND, running checks or past every hold before its merge,
-that is not red, wants no approving review, has no merge_after or merge_order hold and is under the
-day's cap; a red one is updated where it is red only where the base was, takes its turn where it is
+that is not red, wants no approving review, has no merge_after or merge_order hold, is under the
+day's cap and has a clean review at its head where one is wanted, unless a required check never reported there; a red one is updated where it is red only where the base was, takes its turn where it is
 red only on checks the written waiver covers, and is otherwise rerun), updates a green PR the
 same way where the base changed a §4 Stale-check paths glob since its merge base (GitHub reports no
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
@@ -476,6 +476,9 @@ forever) and **no preview build starts without its team's preview-build lease** 
   spent, or when its red check is one §4 Checks workers can't fix names. With the `failure-class`
   lever on and §3 `ci-rerun` `yes`, a draft whose checks a worker would take all have error lines
   classed runner or resource is re-run once first; red again, its fix try says one rerun was tried.
+  With the lever on or off, so is one whose runs failed only while setting up the runner (a dependency
+  or browser install, a checkout, a cache restore), before any test ran. A ready PR's is the driver's
+  rerun, which the pass names, or the pass's own where no driver runs.
   With the lever on or off, so is one whose checks' failed logs name no file the PR changes (a flaky
   test elsewhere, or a job that crashed with no failed test): every path in the failed log is read,
   not only its first error lines, and matched against the PR's added, renamed and edited files by

@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads, slotOwn, ownWaitLines, ownWaitText, OWN_WAIT_MS, OWN_GAP_MS, OWN_WAIT_PREFIX } from '../desk/bin/candidates.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
+import { repositoryOf } from '../desk/bin/desk-q-eta.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -113,6 +114,40 @@ t('AC1 a value written with its option id is searched and ranked by its name', p
   const got = list(readsOf({ issues: tickets, desc: { 'ACME-46': CLEAN, 'ACME-47': CLEAN } }));
   t('VERIFY a policy-question Task is listed under left out, not offered', [got.offered.map((c) => c.key), renderLines(got, { project: 'ACME' }).find((l) => l.startsWith('left out'))],
     [['ACME-46'], 'left out: ACME-47 (a decision or work outside the repo ("Should we" in its summary))']);
+}
+
+// DS-1545: an OUTSIDE word in the summary leaves out only a ticket naming no repo file and no Repository
+// field naming this repo.
+{
+  const titled = (k, s, assignee = null) => ({ ...issue(k, 'Task', 'P2'), fields: { ...issue(k, 'Task', 'P2').fields, summary: s, assignee: assignee ? { accountId: assignee } : null } });
+  const tickets = [titled('SV-5570', '[Legal] Take ModSquad out of the privacy policy', ME), titled('SV-5571', 'Decide whether to adopt X', ME),
+    titled('SV-5572', 'Remove the support team\'s access banner'), titled('SV-5573', 'Update the keys policy page'), titled('SV-5574', 'Rotate the policy keys')];
+  const desc = {
+    'SV-5570': `${CLEAN}\nh2. Files\n* packages/studia-web/src/content/legal/privacy-policy.tsx`,
+    'SV-5571': CLEAN,
+    'SV-5572': `${CLEAN}\nThe banner is in src/support/AccessBanner.tsx.`,
+    'SV-5573': CLEAN,
+    'SV-5574': `${CLEAN}\nSee docs/keys/rotation.md.`,
+  };
+  const fields = { 'SV-5570': 'studia-web', 'SV-5573': 'acme/studia-web', 'SV-5574': 'acme/other' };
+  const base = readsOf({ issues: tickets, desc });
+  const reads = { ...base, description: (k) => ({ ...base.description(k), repository: fields[k] ?? null }),
+    repoFiles: () => ['packages/studia-web/src/content/legal/privacy-policy.tsx', 'src/support/AccessBanner.tsx'], ownRepo: (r) => /^(acme\/)?studia-web$/.test(r) };
+  const got = list(reads);
+  t('DS-1545 AC3 SV-5570\'s shape (a privacy policy summary, repo files, a Repository field) is listed', got.offered.find((c) => c.key === 'SV-5570')?.own, true);
+  t('DS-1545 AC3 "Decide whether to adopt X" with no repo files is still left out, marked for routing', got.left.find((l) => l.key === 'SV-5571'),
+    { key: 'SV-5571', why: 'a decision or work outside the repo ("Decide" in its summary)', own: true, summary: 'Decide whether to adopt X' });
+  t('DS-1545 AC1 a description naming a repo file is enough, a Repository field naming this repo alone too', ['SV-5572', 'SV-5573'].map((k) => got.offered.some((c) => c.key === k)), [true, true]);
+  t('DS-1545 AC1 a file not in the repo and a Repository field naming another repo leave it out', got.left.find((l) => l.key === 'SV-5574')?.why, 'a decision or work outside the repo ("Rotate" in its summary)');
+  const unread = list({ ...reads, repoFiles: () => null });
+  t('DS-1545 with the repo\'s files unread, any file the description names counts', unread.left.map((l) => l.key), ['SV-5571']);
+  const once = [];
+  list({ ...reads, description: (k) => { once.push(k); return reads.description(k); } });
+  t('DS-1545 a description read for the word is not read again for the offer', once.filter((k) => k === 'SV-5570').length, 1);
+  const named = (v) => ({ names: { customfield_1: 'Repository ' }, fields: { customfield_1: v } });
+  t('DS-1545 the Repository field is read by its name, a select or a multi-select as text, empty or absent as null',
+    [repositoryOf(named({ value: 'studia-web' })), repositoryOf(named([{ value: 'a' }, { name: 'b' }])), repositoryOf(named([])), repositoryOf({ names: {}, fields: {} })],
+    ['studia-web', 'a, b', null, null]);
 }
 t('AC1 a row naming no field ranks Jira\'s own priority by its own names', rankOf({ fields: { priority: { name: 'High' } } }, priorityOf(['none'])), 1);
 t('AC1 the field is read from the row', priorityOf(PRIORITY), { field: 'customfield_10300', names: ['P0', 'P1', 'P2'], order: ['p0', 'p1', 'p2'] });

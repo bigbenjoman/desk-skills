@@ -52,7 +52,7 @@ import { priorityOf } from './candidates.mjs';
 import { lintTicket, designRoot, SIZE_LINE } from './ticket-lint.mjs';
 import { issueBody } from './ticket-fill.mjs';
 import { baseRef, designFact } from './desk-design.mjs';
-import { SIZES, sizeFieldOf, epicFact, blockersFact, splitOwnEpic, queueEpic } from './desk-q-eta.mjs';
+import { SIZES, sizeFieldOf, asText, repositoryOf, epicFact, blockersFact, splitOwnEpic, queueEpic } from './desk-q-eta.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
 
 const lastLine = (e) => String(e.stderr ?? e.message ?? e).trim().split('\n').pop();
@@ -122,11 +122,6 @@ function epicOf(issue, kids = new Map()) {
   return out;
 }
 
-// A text, select or multi-select field's value as one string, or null when it is empty.
-const asText = (v) => {
-  const s = Array.isArray(v) ? v.map(asText).filter(Boolean).join(', ') : String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
-  return s || null;
-};
 const priorityField = () => { try { return priorityOf(configValues('jira-priority')).field; } catch { return 'priority'; } };
 
 // `keys`' issues with `fields` beside desk-jira's own, in one search per KEY_CHUNK keys (keySearch).
@@ -217,7 +212,6 @@ const issueLabels = (n, repo) => {
     return Array.isArray(names) ? names.map(String) : [];
   } catch { return []; }
 };
-const fieldNamed = (issue, re) => Object.entries(issue.names ?? {}).find(([, n]) => re.test(String(n).trim()))?.[0];
 
 if (kind.kind !== 'tracker') {
   rec.links = 'n/a';
@@ -248,8 +242,7 @@ if (kind.kind !== 'tracker') {
     const firstLine = String(issue.fields?.description ?? '').split('\n').find((l) => l.trim()) ?? '';
     rec.size = (sizeField && asSize(issue.fields?.[sizeField]))
       ?? asSize(SIZE_LINE.exec(firstLine)?.[1]);
-    const repoField = fieldNamed(issue, /^repository$/i);
-    rec.repository = repoField ? asText(issue.fields?.[repoField]) : null;
+    rec.repository = repositoryOf(issue);
     rec.labels = Array.isArray(issue.fields?.labels) ? issue.fields.labels.map(String) : [];
     // Its Jira components' names: the pass starts one naming desk's release, merge driver or health first
     // (spawn-order.mjs unblocksDesk).

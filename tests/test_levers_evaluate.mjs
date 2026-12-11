@@ -95,7 +95,7 @@ t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status)
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
 t('AC16 it is a transition event with its reason code', [a1t[0].kind, a1t[0].reason_code, a1t[0].actor], ['transition', 'adopt_all_conditions', 'levers-auto']);
-t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, cost_incomplete: 2, fp_reset: 0 }]);
+t('AC8 the pin mismatch and incomplete costs are left out and counted', [a1t[0].n.on, a1t[0].n.off, a1t[0].n.excluded], [30, 30, { pin_mismatch: 1, 'cloud usage missing': 0, 'ran in the cloud': 0, cost_incomplete: 2, fp_reset: 0 }]);
 const e = a1t[0];
 t('AC11 the line holds n per arm, both estimates with 90% intervals, each guardrail, the commit range, the fingerprint and the reason',
   [e.n.on != null && e.n.off != null, ['est', 'lo90', 'hi90'].every((k) => Number.isFinite(e.mechanism[k])), ['ratio', 'lo90', 'hi90'].every((k) => Number.isFinite(e.cost[k])),
@@ -106,8 +106,8 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
-t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
+t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
 t('AC13 the row is in the view\'s schema', ['v', 'eval_id', 'at', 'repo', 'lever', 'layer', 'state', 'arm_share_7d', 'n', 'min_n', 'max_n', 'mechanism', 'cost', 'guardrails', 'decision', 'reason_code', 'next', 'evidence_file', 'evidence_sha256', 'lever_fp', 'claude_versions', 'inputs_age_s'].filter((k) => !(k in a1)), []);
@@ -513,7 +513,7 @@ t('AC15 the pooled estimates are written once that day, across the four repos', 
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
 const unenrolledQ = evalsOf('acme__one').filter((x) => x.layer === 'quality-risk');
 t('DS-1454 AC10 the daily run reads each row\'s trial: items: `auto` alone weighs no quality-risk lever', [unenrolledQ.length > 0, unenrolledQ.every((x) => x.reason_code === 'not_evaluated' && x.reason.includes('its levers row does not name trial:'))], [true, true]);
-t('AC15 its line names what it did', /^levers evaluate: 52 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 56 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -1169,7 +1169,20 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1036 AC4 its line carries a report per value: tickets and dollars per ticket', [Object.keys(rep).sort(), rep.config?.tickets, rep.config?.usd_per_ticket, rep.haiku?.usd_per_ticket], [['config', 'haiku', 'sonnet'], 12, 10.25, 4.25]);
   t('DS-1036 AC4 and each model\'s own decision against config, as its row weighed it', ['sonnet', 'haiku'].map((v) => !!rep[v]?.decision && rep[v].decision === line.values[v].decision && rep[v].reason === line.values[v].reason), [true, true]);
   t('DS-1036 the baseline carries no decision of its own', 'decision' in (rep.config ?? {}), false);
-  t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', WM]);
+  t('DS-1036 only the model levers\' lines carry one', evalsOf(S).filter((e) => e.value_report).map((e) => e.lever).sort(), ['finder-model', 'text-model', WM]);
+
+  // DS-1550 AC4: a trial whose row names sonnet alone is weighed on its own trial id, sonnet against
+  // config, never on the tickets the full trial drew before.
+  const SS = 'acme__wm-subset';
+  const sid = `${SS}/${WM}/initial=sonnet`;
+  const srow = (v, cost, tid) => row(SS, 'off', null, { cost, pin: { set: v === 'config' ? [] : [WM], arms: { [WM]: v }, trial_ids: { [WM]: tid }, fp: null } });
+  const subset = [['config', 10], ['sonnet', 6]].flatMap(([v, c]) => Array.from({ length: 12 }, (_, i) => srow(v, c + (i % 2) * 0.5, sid)));
+  const before = [['config', 30], ['haiku', 1]].flatMap(([v, c]) => Array.from({ length: 12 }, () => srow(v, c, `${SS}/${WM}/initial`)));
+  evaluate({ repos: [{ ...repo(SS, [...subset, ...before]), arms: { [WM]: ['sonnet'] } }], now: NOW, tz: 'UTC', root: join(T, `pooled-wm-${++seq}`), frozen: false, fingerprints: FP, registry: QV });
+  const sline = evalsOf(SS).filter((e) => e.lever === WM).at(-1);
+  t('DS-1550 AC4 a subset trial weighs only the arms it drew', [Object.keys(sline?.values ?? {}), sline?.p_required], [['sonnet'], DECISION_RULE.probability]);
+  t('DS-1550 AC4 on its own tickets: none the full trial drew is counted', [sline?.values?.sonnet?.n?.on, sline?.values?.sonnet?.n?.off], [12, 12]);
+  t('DS-1550 AC4 and its report, which the Levers page lists, names only those arms', Object.keys(sline?.value_report ?? {}).sort(), ['config', 'sonnet']);
 }
 
 // ---- a guardrail with no estimate reads too early and never reverts a lever ----------------------------------
@@ -1396,7 +1409,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1195 AC1 one recount_review ask naming the lever and its counts before and after', [ask.length, ask[0]?.lever, ask[0]?.reason_code, ask[0]?.before, ask[0]?.after],
     [1, 'wrappers', 'recount_review', { on: 35, off: 35 }, { on: 5, off: 5 }]);
   t('DS-1195 AC1 its question words the counts and both choices', ask[0]?.reason,
-    'wrappers is on trial in trialloss on 35 on and 35 off tickets; counted again on the code each ran on, it has 5 on and 5 off, as desk/bin/wrap.mjs changed since they ran. '
+    'The wrappers trial in trialloss has 35 on and 35 off tickets; counted again on the code each ran on, it has 5 on and 5 off, as desk/bin/wrap.mjs changed since they ran. '
     + 'The fingerprint map keeps wrappers\'s entries as they were until you decide. Count it on today\'s code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide trialloss wrappers off)');
   t('DS-1195 AC2 the ask names the code files that changed', ask[0]?.changed_files, ['desk/bin/wrap.mjs']);
   t('DS-1195 AC3 the map keeps the trial\'s entries as they were', [readFpMap(tlRoot).wrappers, tlRun.held], [OLD.wrappers, ['wrappers']]);
@@ -1526,6 +1539,87 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('AC12 a factorial arm no ticket varies on is left out, so the fit stands', Math.abs(costRatio(doubled.map((r) => ({ ...r, factorial: { memory: 1 } }))) - 2) < 0.05, true);
 }
 
+// ---- DS-1551: text-model, weighed on its tickets' Stage 7 dollars and redos ----------------------------
+{
+  const { GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
+  const TM = 'text-model';
+  const tmRow = (slug, arm, o = {}) => row(slug, 'off', null, { stage7_starts: 1, stage7_cost: arm === 'sonnet' ? 1 : 2, stage7_models: [arm === 'sonnet' ? 'sonnet' : 'opus'], text_redos: 0, stage7_redos: 0,
+    pin: { set: arm === 'sonnet' ? [TM] : [], arms: { [TM]: arm }, trial_ids: { [TM]: `${slug}/${TM}/initial` }, fp: null }, ...o });
+  const both = (slug, n, sonnet = {}, config = {}) => ['sonnet', 'config'].flatMap((a) => Array.from({ length: n }, () => tmRow(slug, a, a === 'sonnet' ? sonnet : config)));
+  const lineOf = (slug) => evalsOf(slug).filter((x) => x.lever === TM).at(-1);
+
+  const S = 'acme__text';
+  run([repo(S, [...both(S, 12),
+    tmRow(S, 'sonnet', { stage7_models: ['sonnet', 'opus'] }), tmRow(S, 'sonnet', { stage7_models: [null] }), tmRow(S, 'config', { stage7_models: ['sonnet'] }),
+    tmRow(S, 'sonnet', { pin_mismatch: true }), tmRow(S, 'sonnet', { location: 'cloud', tokens: { input: 1 } }), tmRow(S, 'sonnet', { stage7_cost: null }), tmRow(S, 'config', { stage7_starts: 0, stage7_cost: null, stage7_models: [] })])]);
+  const line = lineOf(S);
+  t('AC3 its cost is Stage 7 dollars per ticket, not the ticket\'s whole cost', [line.value_report.sonnet.usd_per_ticket, line.value_report.config.usd_per_ticket, line.cost.usd_per_admitted, Math.round(line.mechanism.est * 100)], [1, 2, { on: 1, off: 2 }, -50]);
+  t('AC6 no ticket is weighed under an arm its Stage 7 did not run on, or that ran no Stage 7', [line.n.on, line.n.off, line.n.excluded['Stage 7 ran on another model'], line.n.excluded.pin_mismatch, line.n.excluded['ran in the cloud'], line.n.excluded.cost_incomplete], [12, 12, 3, 1, 1, 1]);
+  t('AC3 with the arms redone alike the redo guardrail holds nothing', [line.reason_code, line.guardrails.find((g) => g.name === 'redo')?.sprt?.crossed ?? false], ['below_min_sample', false]);
+
+  const R = 'acme__text-redo';
+  run([repo(R, both(R, 30, { text_redos: 2, stage7_redos: 0 }, { text_redos: 0, stage7_redos: 9 }))]);
+  const redo = lineOf(R);
+  t('AC3 an arm whose text is written again more often is held for harm by the sequential test', [redo.decision, redo.reason_code, redo.guardrails.find((g) => g.name === 'redo')?.sprt.crossed], ['hold', 'held_for_harm', true]);
+  t('AC3 and asks for the person\'s call, naming the lever and the guardrail', eventsOf(R, 'needs_you').map((x) => [x.lever, x.reason_code, x.guardrail]), [[TM, 'held_for_harm', 'redo']]);
+  t('AC5 the report carries each arm\'s redos per ticket', [redo.value_report.sonnet.redos_per_ticket, redo.value_report.config.redos_per_ticket], [2, 0]);
+  t('AC3 another Stage 7 lever\'s redos are still its Stage 7 re-runs', GUARDS.redo.value({ stage7_redos: 3, text_redos: 1 }), 3);
+  t('AC5 no other model lever\'s report carries redos', evalsOf(R).filter((x) => x.lever !== TM && x.value_report).some((x) => Object.values(x.value_report).some((v) => 'redos_per_ticket' in v)), false);
+
+  // A person's own rewrite of the text: what GitHub and Jira hold beyond the workers' own edits.
+  const { handRewritten } = await import('../desk/bin/hand-edits.mjs');
+  const user = { __typename: 'User' };
+  const body = (text, shot) => `<!-- desk-pr: body -->\n${text}\n| Before | After |\n| ${shot} | x |\n<!-- desk-pr: end -->\npreview: ${shot}`;
+  const edits = (...bodies) => ({ nodes: bodies.map(([diff, editor = user], i) => ({ editedAt: at(-5 + i), diff, editor })).reverse() });
+  const none = { nodes: [] };
+  const PRS = {
+    p1: { userContentEdits: edits([body('A', '_drag a.png_')], [body('A', 'img')]), timelineItems: none },
+    p2: { userContentEdits: edits([body('A', 'x')], [body('B', 'x')]), timelineItems: none },
+    p3: { userContentEdits: edits([body('A', 'x')], [body('B', 'x')]), timelineItems: none },
+    p4: { userContentEdits: none, timelineItems: { nodes: [{ actor: user }] } },
+    p5: { userContentEdits: edits([body('A', 'x')], [body('B', 'x'), { __typename: 'Bot' }]), timelineItems: none },
+    p6: null, p7: { userContentEdits: none, timelineItems: none }, p8: { userContentEdits: none, timelineItems: none },
+    p9: { userContentEdits: edits([body('- [ ] read it', 'x')], [body('- [x] read it', 'x')]), timelineItems: none },
+  };
+  const ghHand = () => ({ status: 1, stdout: JSON.stringify({ data: { repository: PRS } }) });
+  // Jira holds the marker's key as a link, so the marker's two halves are apart in the comment's body.
+  const desk = (key) => [{ type: 'text', text: '(' }, { type: 'inlineCard', attrs: { url: `https://x.test/browse/${key}#icft=${key}` } }, { type: 'text', text: '/desk-ticket)' }];
+  const comment = (edited, content) => ({ created: at(-3), updated: edited ? at(-2) : at(-3), body: { type: 'doc', content: [{ type: 'paragraph', content }] } });
+  const issues = [
+    { key: 'H-7', fields: { comment: { comments: [comment(true, desk('H-7'))] } } },
+    { key: 'H-8', fields: { comment: { comments: [comment(true, [{ type: 'text', text: 'my own note' }]), comment(false, desk('H-8'))] } } },
+  ];
+  const searched = [];
+  const search = (target, jql, max, fields) => { searched.push([target.cwd, jql, fields]); return { ok: true, issues }; };
+  const asked = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ key: `H-${n}`, pr: n, edits: { pr: n === 2 ? 1 : 0, comment: 0 } })), { key: 'issue-4', pr: null, edits: null }];
+  t('AC3 a rewrite by the person is one the workers did not make: an image filled in, a ticked task, a worker\'s or a bot\'s edit, an unreadable PR and the person\'s own comment are none',
+    [...handRewritten(asked, { repo: 'o/n', target: { cwd: T }, gh: ghHand, search })], ['H-3', 'H-4', 'H-7']);
+  t('AC3 Jira is asked about its own keys alone, for their comments', searched, [[T, `key in (${[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `H-${n}`).join(', ')})`, ['comment']]]);
+  t('AC3 with no Jira to ask, or a search that failed, no comment counts', [{ why: 'its §4 Tracker is none' }, { cwd: T }].map((target) => [...handRewritten(asked, { repo: 'o/n', target, gh: ghHand, search: () => ({ ok: false, why: 'down' }) })]), [['H-3', 'H-4'], ['H-3', 'H-4']]);
+
+  // repoRows counts it as one more redo, on the tickets that drew an arm of the lever alone.
+  const { repoRows } = await import('../desk/bin/levers-evaluate.mjs');
+  const dir = join(T, 'hand-batch');
+  mkdirSync(join(dir, 'state', 'logs'), { recursive: true });
+  const added = new Date(NOW - 3 * DAY).toISOString();
+  const pinned = (arms) => ({ set: [], arms, trial_ids: {}, fp: {}, block: null, at: added });
+  writeFileSync(join(dir, 'queue.json'), JSON.stringify({ tickets: Object.fromEntries([['H-3', 3, { [TM]: 'sonnet' }], ['H-4', 4, { wrappers: 'on' }], ['H-7', 7, { [TM]: 'sonnet' }]].map(([key, pr, arms]) => [key, { key, state: 'done', added_at: added, merged_at: at(-1), result: { pr }, branch: `feat/${key}`, levers: pinned(arms) }])) }));
+  for (const key of ['H-3', 'H-4', 'H-7']) {
+    writeFileSync(join(dir, 'state', 'logs', `${key}.log`), [{ type: 'desk_spawn', session: key, stage: '7', model: 'sonnet', at: at(-2) }, { type: 'system', subtype: 'init', session_id: key }, { type: 'result', total_cost_usd: 1 }].map((x) => `${JSON.stringify(x)}\n`).join(''));
+  }
+  const gh = (args) => (args[0] === 'api' ? ghHand() : { status: 0, stdout: '[]' });
+  // Jira answers only in the repo's own checkout, which its config names under ~, and without the
+  // calling repo's overrides.
+  const checkout = join(T, 'home', 'hand');
+  for (const d of [checkout, join(T, 'config', 'repos', 'acme__hand')]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(T, 'config', 'repos', 'acme__hand', 'config.md'), '## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `~/hand` |\n\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n');
+  const jira = ({ cwd, env }) => (cwd === checkout && env && !('DESK_REPO_DIR' in env) ? { ok: true, issues } : { ok: false, why: 'another repo' });
+  process.env.DESK_REPO_DIR = T;
+  const got = repoRows({ slug: 'acme__hand', ghRepo: 'o/n', now: NOW, batches: [{ name: 'h', queue: join(dir, 'queue.json'), state: join(dir, 'state') }], gh, search: jira });
+  delete process.env.DESK_REPO_DIR;
+  t('AC3 a hand rewrite of the PR or the ticket comment is one more text redo, on a ticket of the lever alone', got.rows.map((r) => [r.key, r.stage7_starts, r.text_redos, r.ci_reds]), [['H-3', 1, 1, 0], ['H-4', 1, 0, 0], ['H-7', 1, 1, 0]]);
+}
+
 // DS-1445 AC7: a cloud ticket whose session ended with no captured usage is left out of every lever's arms.
 {
   const { excludedWhy: why, CLOUD_USAGE_MISSING } = await import('../desk/bin/levers-evaluate.mjs');
@@ -1538,6 +1632,9 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   t('DS-1445 a pin mismatch still comes first', why({ ...cloud, pin_mismatch: true }, null, null), 'pin_mismatch');
   t('DS-1445 a cloud ticket whose usage was captured is not "cloud usage missing"', why({ ...cloud, tokens: read }, null, null), 'cost_incomplete');
   t('DS-1445 a local ticket is never "cloud usage missing"', [why({ location: 'local', cost: 1, cost_complete: true, tokens: unread }, null, null), why({ location: 'local', cost: 1, cost_complete: false, tokens: unread }, null, null)], [null, 'cost_incomplete']);
+  const ran = { location: 'cloud', cost: 1, cost_complete: true, tokens: read };
+  t('DS-1550 AC7 a ticket that ran in the cloud is weighed under no finder-model arm, its pin drawn before or not', [why(ran, 'finder-model', null), why({ ...ran, location: 'local' }, 'finder-model', null)], ['ran in the cloud', null]);
+  t('DS-1550 AC7 a lever not needing local workers still weighs it, as does the ticket-wide reading', [why(ran, 'codex', null), why(ran, null, null)], [null, null]);
 }
 // DS-1437: the start-text lever is weighed on desk text bytes per start (the system prompt, first message,
 // --agents file and desk skill files read before the first edit), over the starts that recorded all four,

@@ -280,18 +280,21 @@ const edge = (l, r) => `${IN}${l}${'─'.repeat(68)}${r}`;
 const opt = (n, name, rest) => `${IN}│ ${cellPad(n, 2)}${cellPad(name, 45)}${cellPad(rest, 19)} │`;
 const sub = (h5, d7) => `5h ${h5} · 7d ${d7}`;
 const ri = f.indexOf(rowOf(f, 'pr-ninja'));
-t('DS-1282 AC2 enter opens its CODES ON menu under the row, its arrow ▴', f.slice(ri, ri + 10).join('\n'), [
+// Codex subscriptions are offered for coding too, since desk codes on Codex (DS-1304 AC6).
+t('DS-1282 AC2 enter opens its CODES ON menu under the row, its arrow ▴', f.slice(ri, ri + 12).join('\n'), [
   repoLine(1, 'pr-ninja', 'default · #1 Claude Ultra ▴', 'default · #3 Codex ▾', '2', '8'),
   edge('┌', '┐'),
   `${IN}│ ${cellPad('CODES ON for pr-ninja', 66)} │`,
   opt('1', "This computer's default: #1 Claude Ultra ✓", ''),
   opt('2', 'Pin to #1 Claude Ultra', sub('31%', '61%')),
   opt('3', 'Pin to #2 Claude Max 5x', sub('58%', '72%')),
-  opt('4', 'Pin to #5 Claude Pro', sub('0%', '18%')),
-  opt('5', 'Add a subscription…', ''),
+  opt('4', 'Pin to #3 Codex', sub('16%', '27%')),
+  opt('5', 'Pin to #4 Codex', sub('0%', '9%')),
+  opt('6', 'Pin to #5 Claude Pro', sub('0%', '18%')),
+  opt('7', 'Add a subscription…', ''),
   edge('└', '┘'),
-  `${IN} ✓ now · 1-5 or ↑↓ enter choose · esc close`].join('\n'));
-t('DS-625 AC2 the keys while it is open', f.at(-1), '↑↓ choose · ←→ view · 1-5 pick · enter save · esc close · q quit');
+  `${IN} ✓ now · 1-7 or ↑↓ enter choose · esc close`].join('\n'));
+t('DS-625 AC2 the keys while it is open', f.at(-1), '↑↓ choose · ←→ view · 1-7 pick · enter save · esc close · q quit');
 t('DS-625 AC15 the hint gives way to the open dropdown', f.includes(HINT), false);
 // A lone esc reaches the keys once readline's escape timeout has passed.
 await S.press('\x1b');
@@ -307,7 +310,7 @@ S = await usage(undefined, 60);
 await S.pick('pr-ninja');
 await S.press('\r');
 f = S.frame();
-t('DS-625 AC2 the act line, where the keys wrap', f.at(-1), 'act   1-5 pick · enter save · esc close · q quit');
+t('DS-625 AC2 the act line, where the keys wrap', f.at(-1), 'act   1-7 pick · enter save · esc close · q quit');
 t('DS-625 AC2 and the move line above it', f.at(-2), 'move  ↑↓ choose · ←→ view');
 S.done();
 // AC3: with work the default, every repo on the default runs on work.
@@ -379,8 +382,15 @@ t('u with nothing to undo says so', S.frame().includes('Nothing to undo.'), true
 await S.pick('alt');
 before = subsText();
 await S.press('c');
+f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
+t('DS-1304 AC6 c on a Codex subscription makes it the coding default, in the Coding table, the Claude default kept',
+  `${subsText().includes('| Coding default |\n|---|\n| `codex alt` |')} ${ruleIn('claude', 'personal')} ${said(f).includes('✓ Coding now uses #5 Codex (alt).')}`, 'true default true');
+await S.press('u');
+f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
+t('DS-1304 AC6 u: the Claude default codes again, the Coding table gone', `${subsText().includes('## Coding')} ${said(f).includes('Coding uses #1 Claude Ultra (me@example.test) again.')}`, 'false true');
+subscriptions(PINNED);
 await sleep(200);
-t('DS-1280 c on a Codex subscription is refused, the file unchanged', `${subsText() === before} ${said(S.frame()).includes("#5 Codex (alt) can't be chosen for coding: desk can't code on Codex yet.")}`, 'true true');
+before = subsText();
 await S.press('r');
 f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
 t('DS-1280 AC7 r on codex alt makes it the reviews default, the coding default unchanged',

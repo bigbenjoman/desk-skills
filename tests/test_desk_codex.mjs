@@ -79,6 +79,7 @@ case "$(cat "${T}/mode")" in
     printf 'FINAL ANSWER\\n' > "$out" ;;
   notfound) echo "ERROR: unexpected status 404 Not Found: model not found: $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1)" >&2; exit 1 ;;
   catalog) echo "error: The model is not in catalog for this account" >&2; exit 1 ;;
+  notaccessible) echo "ERROR: The model $(printf '%s\n' "$@" | grep -A1 -x -- -m | tail -1) is not accessible" >&2; exit 1 ;;
   findnotfound) if printf '%s\n' "$@" | grep -qx m-find; then echo "Error: model_not_found" >&2; exit 1; fi; echo CODEX_OK > "$out" ;;
 esac
 `);
@@ -270,6 +271,16 @@ t('DS-1474 AC3 a role whose model has changed since is not shown', codex(['setti
 mode('catalog');
 r = codex(['probe']);
 t('DS-1474 AC1 AC6 a probe answered not in catalog is the same fault', [r.status, r.out, fault('refuter', 'm-ref').test(r.err)], [78, '', true]);
+mode('notaccessible');
+rmSync(record, { force: true });
+r = codex(['probe']);
+t('DS-1535 AC1 a probe answered model not accessible is the same fault, for each role', [r.status, r.out, fault('finder', 'm-find').test(r.err), fault('refuter', 'm-ref').test(r.err)], [78, '', true, true]);
+t('DS-1535 AC1 and the model is recorded as refused', JSON.parse(readFileSync(record, 'utf8')).refused, [{ role: 'finder', model: 'm-find' }, { role: 'refuter', model: 'm-ref' }]);
+const { modelRefusal } = await import('../desk/bin/codex-catalog.mjs');
+const REFUSALS = ['ERROR: unexpected status 404 Not Found: model not found: gpt-x', 'Error: model_not_found', 'error: The model is not in catalog for this account', 'The model gpt-x is not accessible', 'error code: model-not-accessible', '{"code":"model_not_accessible"}'];
+t('DS-1535 AC2 every refusal form, old and new, is a refusal', REFUSALS.map(modelRefusal), REFUSALS.map(() => true));
+t('DS-1535 AC2 a "not accessible" naming no model is no refusal', [modelRefusal('gh: Resource not accessible by integration (HTTP 403)'), modelRefusal('The workspace is not accessible'), modelRefusal(undefined)], [false, false, false]);
+mode('catalog');
 const SAME = config('same', '`codex`', '| Codex review | `none` | `finder=m-one:medium refuter=m-one:low timeout=2` |');
 r = codex(['probe'], { cfg: SAME });
 t('DS-1474 AC2 one model for both roles: one call, both roles named', [r.status, r.calls, fault('finder', 'm-one').test(r.err), fault('refuter', 'm-one').test(r.err)], [78, 1, true, true]);

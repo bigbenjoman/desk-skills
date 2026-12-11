@@ -20,6 +20,10 @@
 # constants runs the suites reaching those names, and the scope line names them (--by-name); CI does not
 # narrow it. run.sh's record of the run carries the scope it chose (full or changed), why, and how
 # many suites it left for CI.
+# With config §4 Large related runs at `ci` (desk-env get related-large-runs; `local` when unset), a large
+# run, every suite included, takes only what fits LARGE_S recorded seconds, the suites nearest the change
+# first (tests/related_pick.mjs), and names the rest as left for CI. A scope that could not be decided
+# still runs every suite.
 set -u
 T="$(cd "$(dirname "$0")" && pwd)"
 SH="${BASH:-bash}"
@@ -44,7 +48,7 @@ base="origin/$(desk-env get default-branch 2>/dev/null || echo main)"
 export DESK_RUN_SCOPE=full DESK_RUN_REASON='' DESK_RUN_LEFT_FOR_CI=0
 # The scope is decided before any slot is taken, so the slot is asked for knowing the run's size.
 # suites stays empty for a full scope: run.sh with no names runs every suite.
-suites=""
+suites=""; picked=""; changed=""; direct=""
 every(){ echo "related: $1, so every suite runs" >&2; DESK_RUN_REASON=$1; }
 OUT="$(mktemp "${TMPDIR:-/tmp}/desk-related.XXXXXX")" || exit 1
 trap 'rm -f "$OUT"' EXIT
@@ -58,6 +62,8 @@ else
   ci=$(grep -m 1 '^ci=' "$OUT"); ci=${ci#ci=}
   narrowed=$(grep -m 1 '^narrowed=' "$OUT"); narrowed=${narrowed#narrowed=}
   unclaimed=$(grep -m 1 '^unclaimed=' "$OUT"); unclaimed=${unclaimed#unclaimed=}
+  changed=$(grep -m 1 '^changed=' "$OUT"); changed=${changed#changed=}
+  direct=$(grep -m 1 '^direct=' "$OUT"); direct=${direct#direct=}
   DESK_RUN_REASON=${reason:-no reason given}
   # A changed file no suite claims: only the always-run checks cover it, so it wants a suite of its own.
   [ -z "$unclaimed" ] || echo "related: no suite claims $unclaimed, so only the always-run checks cover it"
@@ -91,6 +97,28 @@ if [ -n "$suites" ]; then
   [ -n "$size" ] || size="large its suites could not be sized"
   [ "${size%% *}" = small ] && small=1
   echo "related: a ${size%% *} run (${size#* }, small at ${SMALL_S}s or less)"
+fi
+LARGE_S=600
+if [ -z "$small" ] && [ -n "$picked" ] && [ "$(desk-env get related-large-runs 2>/dev/null | tr '[:upper:]' '[:lower:]')" = ci ]; then
+  # Every suite means those on disk, as run.sh finds them: git's list lacks a new untracked one and still
+  # has one deleted but not staged.
+  if [ -z "$suites" ]; then
+    picked=""
+    for f in "$T"/test_*.sh "$T"/test_*.mjs; do [ ! -f "$f" ] || picked="$picked ${f##*/}"; done
+  fi
+  # shellcheck disable=SC2086
+  if fit=$(node "$T/related_pick.mjs" "$T/suite_durations.json" "$LARGE_S" --suites $picked --changed $changed --direct $direct); then
+    left=${fit#*left=}; fit=${fit%%$'\n'*}; fit=${fit#run=}
+    if [ -n "$fit" ] && [ -n "$left" ]; then
+      # shellcheck disable=SC2086
+      set -- $left
+      DESK_RUN_SCOPE=changed suites=$fit; DESK_RUN_LEFT_FOR_CI=$((DESK_RUN_LEFT_FOR_CI + $#))
+      DESK_RUN_REASON="$DESK_RUN_REASON; $# left for CI as the run is large"
+      echo "related: running $suites"
+      echo "related: left for CI, as this run is large and stops at ${LARGE_S}s of recorded suite time: $left"
+    fi
+  else echo "related: related_pick.mjs failed, so nothing more is left for CI" >&2
+  fi
 fi
 # Suite names never hold spaces, so the word split is the list.
 # shellcheck disable=SC2206

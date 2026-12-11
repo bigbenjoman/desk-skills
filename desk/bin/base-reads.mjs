@@ -5,13 +5,15 @@
 // base (latestOnBase says how many). Each commit's check runs are read once per reader (`cache`), every
 // job's answered from that one read; one gh cannot read is unknown.
 //
-// makeBaseReads({ gh, repo, branch, cached, disk }): gh(args) -> { ok, out[, code] } runs `gh` with args;
+// makeBaseReads({ gh, repo, branch, cached, disk, workflows }): gh(args) -> { ok, out[, code] } runs `gh` with args;
 // cached(key, read) memoises a read for the reader's lifetime (the pass gives its own, which its other
 // reads share; unset, memo() over a new Map). `disk` (read-cache.mjs openCache, in the repo's state
 // folder, saved by the caller) keeps across readers what does not change: a commit's completed check
 // runs, the ETag of one still running, a job log GitHub failed, and the checks the base never runs; and
 // the ETag of where a head stands, the base's commits since a merge base up to the tip it was read at,
-// and a finished job's failing tests.
+// and a finished job's failing tests. workflows() -> [{ file, text }] the base's workflow files (gate.mjs
+// readWorkflows, workflow-yaml.mjs localWorkflows), read once and only for a check named `<caller> / <job>`,
+// which is read as the base's <job> only where they show <caller> calling it (calledJob); unset, none is.
 import {
   FAILED,
   allCompleted,
@@ -29,6 +31,7 @@ import {
   unlessFailed,
   unreadFailure,
 } from './read-cache.mjs';
+import { checkIsJob, workflowCallers } from './desk-ci.mjs';
 
 // The repo's disk of base reads, in its state folder (desk-env.mjs repoStateOf), one file every reader
 // shares: the pass, the merge driver (stale-base.mjs) and needs-you. No folder: nothing kept.
@@ -64,6 +67,30 @@ const pickRuns = (j, now = Date.now()) => {
   return { runs, final: allCompleted(runs) && !redOrCancelled(runs) && settled };
 };
 
+// The job a check runs where another workflow calls the workflow it is in: GitHub names a called
+// workflow's job `<caller job> / <job>` (base-tests.yml's `base tests / tests` and `base tests / plan` are
+// tests.yml's `tests` and `plan`), and the base runs that job under its own name. Only for a caller the
+// repo's workflow files show calling a workflow with that job (`callers`, desk-ci.mjs workflowCallers),
+// a matrix leg or `${{ }}` name matched as checkIsJob does (`base tests / shard 2/4` is tests.yml's
+// `shard ${{ matrix.shard }}/${{ matrix.of }}`): any other check named with a ` / `, such as
+// `security / tests` from a job that calls nothing of the base's, is the PR's own, never the base's
+// `tests`. Null for any other check.
+export const calledJob = (name, callers) => {
+  const s = String(name ?? ''), i = s.indexOf(' / ');
+  if (i <= 0) return null;
+  const job = s.slice(i + 3), jobs = callers?.get?.(s.slice(0, i));
+  return Array.isArray(jobs) && jobs.some((n) => checkIsJob(job, n)) ? job : null;
+};
+// A read by a job's name that, where the name reads nothing, reads the job it calls (calledJob, over
+// callers()). Nothing is null or an empty list: a commit's runs read in one call give [] for a name with
+// no run there (checkRunsAt), and `base tests / tests` is never run on the base by that name. Where the
+// called job reads nothing too, the name's own read is kept.
+const orCalled = (read, callers) => (name, ...rest) => {
+  const v = read(name, ...rest), none = v == null || (Array.isArray(v) && v.length === 0);
+  const job = none ? calledJob(name, callers()) : null;
+  return job ? (read(job, ...rest) ?? v) : v;
+};
+
 // A read memoised in `cache`, its value or the error it threw, each kept and given back as it was.
 export const memo = (cache = new Map()) => (key, read) => {
   if (!cache.has(key)) { try { cache.set(key, { v: read() }); } catch (e) { cache.set(key, { e }); } }
@@ -72,7 +99,10 @@ export const memo = (cache = new Map()) => (key, read) => {
   return c.v;
 };
 
-export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }) {
+export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null, workflows = () => [] }) {
+  // The callers of the base's own workflows (desk-ci.mjs workflowCallers), read once per reader.
+  const callers = () => cached(`workflow-callers:${branch}`, () => { try { return workflowCallers(workflows()); } catch { return new Map(); } });
+  const called = (read) => orCalled(read, callers);
   // A commit's latest check runs, [{ name, status, conclusion, details_url }], or null unread. With
   // `disk`, one kept final (pickRuns) is answered from it with no request, and any other is read with the
   // ETag of its last answer (condGet), so an unchanged one is a 304 GitHub does not count; more than one
@@ -261,17 +291,21 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
     }
     return [...out];
   };
-  // failure-class.mjs baseSplit's reads for one head.
+  // failure-class.mjs baseSplit's reads for one head. Each job is read by its own name, else, where that
+  // reads nothing, as the job a caller of the base's workflows runs (calledJob): base-tests.yml's
+  // `base tests / tests` is tests.yml's `tests`, which the base runs under that name, so a PR red on it
+  // while the base is red is read against the base's own run of `tests`. A ` / ` check from any other
+  // job reads nothing on the base, so it is the PR's own.
   const forHead = (head) => ({
     mergeBase: () => mergeBaseOf(head),
-    atMergeBase: (name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; },
-    latestOnBase: (name, o) => latestOnBaseOf(head, name, o?.held === true),
-    repairedOnBase: (name) => repairOf(head, name),
+    atMergeBase: called((name) => { const sha = mergeBaseOf(head); return sha ? runsState(checkRunsAt(sha, name)) : null; }),
+    latestOnBase: called((name, o) => latestOnBaseOf(head, name, o?.held === true)),
+    repairedOnBase: called((name) => repairOf(head, name)),
     failingTests: (f) => prTests(f),
-    baseTests: (name, where) => {
+    baseTests: called((name, where) => {
       const sha = where === 'latest' ? latestRunOf(head, name)?.sha : mergeBaseOf(head);
       return sha ? testsAt(sha, name) : null;
-    },
+    }),
   });
-  return { checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf, forHead };
+  return { checkRunsAt, baseAtOf, mergeBaseOf, baseCommitsSince, latestOnBaseOf: (head, name, held) => called((n) => latestOnBaseOf(head, n, held))(name), forHead };
 }
