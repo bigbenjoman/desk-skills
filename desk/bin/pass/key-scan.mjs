@@ -427,3 +427,16 @@ export function scanSession({ stateDir, key, session, log, ask, repo = null, now
   writeJsonAtomic(keyScanPath(stateDir), seen);
   return text ? { prefixes, sources, text } : null;
 }
+
+// scanSession for worker `key`'s session, its log under batch state `stateDir`, that never throws: what a
+// pass says of it goes to `say(text)`, the key it asked about or the scan that did not finish. -> scanSession's.
+export function scanWorker({ stateDir, key, session, repo = null, ask, say }) {
+  try {
+    const found = scanSession({ stateDir, key, session, repo, log: join(stateDir, 'logs', `${key}.log`), ask });
+    if (found) say(`${key}: ${found.text}; on needs-you`);
+    return found;
+  } catch (e) {
+    say(`${key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`);
+    return null;
+  }
+}

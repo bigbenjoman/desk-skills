@@ -813,7 +813,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
-import { scanSession } from './pass/key-scan.mjs';
+import { scanWorker } from './pass/key-scan.mjs';
 import {
   exitCodeOf,
   handedOff,
@@ -2426,9 +2426,8 @@ function clearsWhenOf(t, log, question) {
 
 // A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
 // with the one it had, after logging the relabel as a decision the digest lists with undo. Null for a
-// hold, a park that names none, or one whose relabel the person undid before. The decision has no
-// run, so an undo holds for that step whichever session parks on it next; the park itself, at `parkedAt`
-// (ms), is a line of its own, which the Phase 2 gate counts (phase2-metrics.mjs).
+// hold, a park that names none, or one whose relabel the person undid before. The decision has no run, so an
+// undo holds for that step whichever session parks on it next; a host park, at `parkedAt` (ms), is logged for phase2-metrics.mjs.
 function stepLabelOf(t, question, parkedAt) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
@@ -2436,10 +2435,7 @@ function stepLabelOf(t, question, parkedAt) {
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
-  if (!DRY) {
-    appendDecisions([entry], STATE);
-    if (label.kind === 'host') logHostPark(STATE, { at: parkedAt, ticket: t.key, session: t.session_id, id: entry.id });
-  }
+  if (!DRY) { appendDecisions([entry], STATE); if (label.kind === 'host') logHostPark(STATE, { at: parkedAt, ticket: t.key, session: t.session_id, id: entry.id }); }
   report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step. The digest lists it; reply undo there to put it back`);
   return { ...label, was, id: entry.id };
 }
@@ -7431,21 +7427,9 @@ function heldAnyway(git, wt, branch, tip, lost) {
   return null;
 }
 
-// A key in the transcript of worker `key`'s session (its log under batch state `state`) is a security ask
-// naming the session and the key's prefix (pass/key-scan.mjs). Scanned before its worktree is removed:
-// whether a key it printed is the repo's own is judged from the commit checked out there and the pushed ones.
-function scanTranscript(state, key, session) {
-  try {
-    const found = scanSession({ stateDir: state, key, session, repo: MAIN, log: join(state, 'logs', `${key}.log`), ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }) });
-    if (found) sayWait('step', `${key}: ${found.text}; on needs-you`);
-  } catch (e) { sayWait('step', `${key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
-}
-// A blind audit or shadow review that ended: its transcript scanned, then its worktree removed.
-function endReview(item) {
-  scanTranscript(item.state_dir ?? STATE, item.key, item.session);
-  if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]);
-}
-
+// A key in a worker's transcript is a security ask (key-scan.mjs), scanned before its worktree is removed (endReview, for a review).
+function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }), say: (text) => sayWait('step', text) }); }
+function endReview(item) { scanTranscript(item.state_dir ?? STATE, item.key, item.session); if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); }
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;

@@ -9,7 +9,7 @@ import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } fr
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
 
 // Every commit here is from before the sessions scanned (BEGAN), unless a case says otherwise.
@@ -65,6 +65,22 @@ let threw = false;
 try { scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask: () => { throw new Error('asks.json locked'); } }); } catch { threw = true; }
 const retried = scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask });
 t('an ask that throws leaves the log to be read again, so the next pass still asks', [threw, retried?.prefixes, asks.length], [true, ['sk-'], 3]);
+{
+  // scanWorker, as the pass calls it: the worker's log under its batch state, and a scan that throws only said.
+  const own = scratch('key-scan-worker-');
+  mkdirSync(join(own, 'logs'));
+  writeFileSync(join(own, 'logs', 'AA-58.log'), assistant(`Bearer ${GATEWAY}`));
+  const said = [];
+  const say = (text) => said.push(text);
+  const failed = scanWorker({ stateDir: own, key: 'AA-58', session: 'w1', ask: () => { throw new Error('asks.json locked'); }, say });
+  t('scanWorker: an ask that throws is said, not thrown, and the log is left to be read again',
+    [failed, said.length, said[0]?.startsWith('AA-58: its transcript\'s key scan did not finish (asks.json locked)')], [null, 1, true]);
+  const workerAsks = [];
+  const hit = scanWorker({ stateDir: own, key: 'AA-58', session: 'w1', ask: (text) => workerAsks.push(text), say });
+  t('scanWorker: it reads <state>/logs/<key>.log, asks once and says the ask is on needs-you',
+    [hit?.prefixes, workerAsks.length, said[1]?.startsWith('AA-58: ') && said[1]?.endsWith('; on needs-you')], [['sk-'], 1, true]);
+  t('scanWorker: a worker with no log there says nothing', [scanWorker({ stateDir: own, key: 'AA-57', session: 'w2', ask, say }), said.length], [null, 2]);
+}
 {
   const rows = readFileSync(exposureLog(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
   t('each ask is one exposure line with its time, ticket, session and prefixes, kept after a later read of the session',
