@@ -258,6 +258,10 @@ const shapes = [
   ['Read line numbers', bodyLines.map((l, i) => `     ${i + 2}→${l}`).join('\n')],
   ['quoted source lines', bodyLines.map((l) => `  "${l}\\n" +`).join('\n')],
   ['a double-escaped \\n', bodyLines.join('\\\\n')],
+  ['gh run view --log', bodyLines.map((l, i) => `build\tRun step\t2026-12-11T10:00:${String(i).padStart(2, '0')}.1234567Z ${l}`).join('\n')],
+  ['docker logs -t', bodyLines.map((l) => `2026-12-11T10:00:00.123456789Z ${l}`).join('\n')],
+  ['a // comment', bodyLines.map((l) => `// ${l}`).join('\n')],
+  ['a line number and a space', bodyLines.map((l, i) => `${String(i + 2).padStart(6)} ${l}`).join('\n')],
 ];
 for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} gives private key`, keyPrefixesIn(pem(b)), ['private key']);
 t('DS-1431 AC1 a placeholder body printed as grep -n or quoted still gives nothing',

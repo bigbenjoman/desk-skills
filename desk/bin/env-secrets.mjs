@@ -152,10 +152,15 @@ const holdsKey = (text) => SECRET_ANYWHERE.test(text)
 // grep prefix (`ci.yml:472:`, `ci.yml-473-`) or a diff's `-`, all up to the last `:` or `-`, which base64
 // never holds; a Read or `cat -n` line number; the quotes and `+` of a quoted source line (`"MIIE…\n" +`);
 // and a diff's `+`, which is base64's too, so it goes only where the first line has one, as no key does.
+// `lastRun` keeps only each line's last base64 run, for a prefix that holds base64 characters itself: a
+// log's timestamp (`…10:00:00.1234567Z MIIE…`), a `// ` comment, a line number and a space.
 const LINE_NUMBER = /^\s*\d+(?:→|\t|\s*[|│])/;
-function pemBytes(lines) {
-  const body = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1).replace(LINE_NUMBER, '')
-    .replace(/^\s*(?:\+?\s*["'`])?/, '').replace(/["'`].*$/, '').replace(/[^A-Za-z0-9+/=]/g, '')).filter((l) => l && l !== '+');
+function pemBytes(lines, lastRun = false) {
+  const body = lines.map((l) => {
+    const s = l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1).replace(LINE_NUMBER, '')
+      .replace(/^\s*(?:\+?\s*["'`])?/, '').replace(/["'`].*$/, '');
+    return lastRun ? (s.match(/[A-Za-z0-9+/]+=*/g) ?? ['']).at(-1) : s.replace(/[^A-Za-z0-9+/=]/g, '');
+  }).filter((l) => l && l !== '+');
   const added = body[0]?.startsWith('+');
   return Buffer.from(body.map((l) => (added ? l.replace(/^\+/, '') : l)).join(''), 'base64');
 }
@@ -207,10 +212,9 @@ function privateKeysIn(text) {
     const lines = text.slice(from, end).replace(/\\+[nr]/g, '\n').replace(/\\+\//g, '/').split(/[\r\n]+/).filter((l) => l.trim());
     const proc = lines.findIndex((l) => PROC_TYPE.test(l));
     const headers = (proc === 0 || proc === 1) && DEK_INFO.test(lines[proc + 1] ?? '');
-    const b = pemBytes(headers ? lines.slice(proc + 2) : lines);
-    const der = derSequence(b);
-    const key = headers ? b.length >= CIPHERTEXT_MIN : der ? derKey(label, der) : opensshKey(b);
-    return key ? [{ start: m.index, end }] : [];
+    if (headers) return pemBytes(lines.slice(proc + 2)).length >= CIPHERTEXT_MIN ? [{ start: m.index, end }] : [];
+    const keyIn = (b) => { const der = derSequence(b); return der ? derKey(label, der) : opensshKey(b); };
+    return keyIn(pemBytes(lines)) || keyIn(pemBytes(lines, true)) ? [{ start: m.index, end }] : [];
   });
 }
 // Whether one of `keys` (privateKeysIn) is the private_key value of a service account: its type is in the
