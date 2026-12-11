@@ -35,6 +35,9 @@ function person(kind) {
   return m ? { id: m[1] } : { why: `the person's Jira account id could not be read (§1 Jira account id is unset, and desk-jira whoami: ${lastLine(w)})` };
 }
 
+// The person's Jira account id: {id} or {why}.
+export const jiraPerson = () => person('tracker');
+
 const mine = (kind, a, id) => (kind === 'issue' ? String(a.id).toLowerCase() === String(id).toLowerCase() : a.id === id);
 
 // Ticket `key`'s assignee as its tracker has it now: {kind, assignee: {id, name} | null} (for a GitHub
