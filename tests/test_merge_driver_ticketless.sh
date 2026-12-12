@@ -117,11 +117,11 @@ check "DS-1503: with §4 Format set, a BEHIND PR no ticket owns is still updated
 check "DS-1503: no sync try is asked for it, and nothing is noted on a ticket" '! ls "$SD"/format-sync-301-* >/dev/null 2>&1 && [ "$(qf T-1 .base_sync)" = null ] && ! echo "$out" | grep -q "sync try"'
 check "DS-1503: its update counts toward the day's cap, and it holds the turn only for this loop" \
   '[ "$(cut -d" " -f2 "$SD/update-count-301")" = 1 ] && echo "$out" | grep -qF "#302 BEHIND at e30222222, but not next in order (#301 is first) — not updated this loop"'
-echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-301"; rm -f "$SD/updated-301-$SHA301"; : > "$T/gh.log"
+echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-301"; date -u +%Y-%m-%d > "$SD/update-lift-301"; rm -f "$SD/updated-301-$SHA301"; : > "$T/gh.log"
 rvloop
-check "DS-1503: at the day's cap it gives its turn to the next PR, which is updated" \
-  '! grep -q "^pr update-branch 301 " "$T/gh.log" && grep -q "^pr update-branch 302 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#301 BEHIND at e30111111, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3) — not updated this loop"'
-rm -f "$SD"/updated-30* "$SD"/update-count-30*
+check "DS-1503: at the day's cap (its one lift spent) it gives its turn to the next PR, which is updated" \
+  '! grep -q "^pr update-branch 301 " "$T/gh.log" && grep -q "^pr update-branch 302 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#301 BEHIND at e30111111, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
+rm -f "$SD"/updated-30* "$SD"/update-count-30* "$SD"/update-lift-30*
 RV_CONFIG=""
 
 finish ticketless
