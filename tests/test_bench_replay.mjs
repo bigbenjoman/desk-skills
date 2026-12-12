@@ -287,17 +287,17 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   const bash = (command, extra = {}) => call('Bash', { command, ...extra });
   const read = (file_path, extra = {}) => call('Read', { file_path, ...extra });
   // One worker log: each turn is its calls, each with the result it got. claude writes a block per event,
-  // the message's usage on each. A command's stderr is in its stdout, and a thinking block has no text,
-  // only the size events before it.
+  // the message's usage on each. A command's stderr is in its stdout, and a thinking block has no text or
+  // a summary, with size events before it.
   const logOf = (turns, { thread = null, cost = null, run = '' } = {}) => {
     const lines = [{ type: 'system', subtype: 'init', session_id: 's' }];
     const ids = `${run}${thread}`;
     turns.forEach((calls, i) => {
       const say = (content) => lines.push({ type: 'assistant', parent_tool_use_id: thread, message: { id: `${ids}m${i}`, model: 'claude-opus-5-5', usage: usage(3), content: [content] } });
       if (typeof calls === 'string') { say({ type: 'text', text: calls }); return; }
-      for (const { think } of calls.filter((c) => c.think)) {
+      for (const { think, summary = '' } of calls.filter((c) => c.think)) {
         for (const [total, delta] of [[50, 50], [think, think - 50]]) lines.push({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: total, estimated_tokens_delta: delta });
-        say({ type: 'thinking', thinking: '', signature: 'c2ln' });
+        say({ type: 'thinking', thinking: summary, signature: 'c2ln' });
       }
       calls.forEach((c, j) => say({ type: 'tool_use', id: `${ids}t${i}-${j}`, name: c.name, input: c.input }));
       calls.forEach((c, j) => lines.push({ type: 'user', parent_tool_use_id: thread, message: { content: [{ type: 'tool_result', tool_use_id: `${ids}t${i}-${j}`, is_error: !!c.failed, content: c.out ?? '' }] },
@@ -329,7 +329,9 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   t('DS-1600 AC1 the exact next command in the result is eligible', second(out('Next, run: git show abc123 -- src/a.mjs\n'), [bash('git show abc123 -- src/a.mjs', { description: 'Show it' })]), 'exact');
   t('DS-1600 AC1 a read-only chain in the result is eligible', second(out('run `git log --oneline -5 | head -n 3` now'), [bash('git log --oneline -5 | head -n 3')]), 'exact');
   t('DS-1600 AC1 a command that is only part of a longer word is not in the result', second(out('run git statusline'), [bash('git status')]), 'open');
-  t('DS-1600 AC1 the start of a longer command is not the command', [second(out('run git status --short'), [bash('git status')]), second(out('run git log | head'), [bash('git log')]), second(out('cd /w && git status'), [bash('git status')])], ['open', 'open', 'open']);
+  t('DS-1600 AC1 the start of a longer command is not the command', [second(out('run git status --short'), [bash('git status')]), second(out('run git log | head'), [bash('git log')]), second(out('cd /w && git status'), [bash('git status')]),
+    second(out('cd /w &&\tgit status'), [bash('git status')]), second(out('cd /w && \\\n  git status'), [bash('git status')]), second(out('cat notes"-backup"'), [bash('cat notes')])], ['open', 'open', 'open', 'open', 'open', 'loose']);
+  t('DS-1600 AC1 a command in quotes of its own is', second(out('{"run": "git status"}'), [bash('git status')]), 'exact');
   t('DS-1600 AC1 a command at the end of a sentence is', second(out('Run git status. Then commit.'), [bash('git status')]), 'exact');
   t('DS-1600 AC1 a path with a space is not the path without it', second(out('{"file_path": "/w/a b"}'), [read('/w/ab')]), 'open');
   t('DS-1600 AC1 another tool\'s whole input as JSON is eligible', second(out('{"next": {"file_path": "/w/a.mjs", "limit": 20}}'), [read('/w/a.mjs', { limit: 20 })]), 'exact');
@@ -356,7 +358,7 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   t('DS-1600 AC2 a subagent\'s turn after a search, which has no stderr, still counts', inSub({ ...call('Grep', { pattern: 'x' }), out: '/w/a.mjs' }), { first: 1, loose: 1 });
 
   // AC3: the next call writes. Each is in the result word for word, so only its being a write rules it out.
-  for (const c of ['git commit -m x', 'git push origin b', 'git fetch origin', 'git branch new', 'git tag v1', 'git diff --output=f', 'gh pr view 1', 'curl https://x.test', 'cat a > b', 'cat a >> b', 'cat a 2> err',
+  for (const c of ['git commit -m x', 'git push origin b', 'git fetch origin', 'git branch new', 'git tag v1', 'git diff --output=f', 'gh pr view 1', 'curl https://x.test', 'cat a > b', 'cat a >> b', 'cat a 2> err', 'cat a >  /dev/null', 'cat a >/dev/null.txt',
     'cat a; rm b', 'cat a | tee b', 'echo $(rm b)', 'echo "`rm b`"', 'cat a & rm b', 'sed -i s/a/b/ f', "sed -n '1w out' f", 'find . -delete', 'sort -o f f', 'uniq a b', 'uniq -- a -out', 'script/test', 'git remote -v update', 'rg --pre ./x y', 'X=1 cat a', 'node x.mjs', 'desk-env row set a b', 'cat <<E\nrm\nE']) {
     t(`DS-1600 AC3 not eligible: ${c}`, second(out(`run ${c}`), [bash(c)]), 'writes');
   }
@@ -377,6 +379,8 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   const [note, status] = [{ ...read('/w/notes.md'), out: given }, bash('git status')];
   const thinker = costOf(logOf([[note], [{ ...status, think: 1000 }]], { cost: 0.5 }));
   t('DS-1600 AC1 a turn\'s thinking, which the log gives only as a size, is in its cost', near(thinker.classes.exact.usd, 0.028 + (0.02 * (lenOf(status) + 4000)) / (lenOf(note) + lenOf(status) + 4000)), true);
+  const summed = costOf(logOf([[{ ...note, think: 500, summary: 'Reading the notes first.' }], [{ ...status, think: 1000 }]], { cost: 0.5 }));
+  t('DS-1600 AC1 a turn whose thinking is logged as a summary keeps its own size', near(summed.classes.exact.usd, 0.028 + (0.02 * (lenOf(status) + 4000)) / (lenOf(note) + 2000 + lenOf(status) + 4000)), true);
   const ended = logOf([[note], [status]], { cost: 0.5 });
   const [alone, resumed] = [costOf(ended), costOf(ended + logOf([[note], [status]], { run: 'again' }))];
   t('DS-1600 AC1 turns after a log\'s last result take no share of it', [resumed.all.turns, near(resumed.recorded.priced, alone.recorded.priced), near(resumed.all.usd, alone.all.usd + 2 * 0.028 + ((lenOf(note) + Math.max(lenOf(status), 12)) / 4) * 20e-6)], [4, true, true]);

@@ -148,7 +148,7 @@ export function shellCommands(src, { strict = false } = {}) {
       if (src[i] !== '\n') word = (word ?? '') + (src[i] ?? '');
     } else if (strict && '`()'.includes(c)) return null;
     else if (strict && (c === '>' || (c === '&' && src[i + 1] === '>'))) {
-      const to = /&?>{1,2}\s*(?:\/dev\/null(?![\w/.-])|&\d)/y;
+      const to = /&?>{1,2}[ \t]*(?:\/dev\/null|&\d)(?![^ \t\n;&|()<>])/y;
       to.lastIndex = i;
       if (!to.test(src)) return null;
       if (/^\d$/.test(word ?? '')) word = null;
@@ -163,7 +163,7 @@ export function shellCommands(src, { strict = false } = {}) {
       i += 1;
     } else if (strict && c === '#' && word == null) i = (src.indexOf('\n', i) + 1 || src.length + 1) - 2;
     else if ('\n;&|()'.includes(c)) endCommand();
-    else if (/\s/.test(c)) endWord();
+    else if (c === ' ' || c === '\t') endWord();
     else word = (word ?? '') + c;
   }
   endCommand();

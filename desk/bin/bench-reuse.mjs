@@ -107,15 +107,19 @@ function* placesOf(text, value) {
 const joined = (c) => c != null && /[\w-]/.test(c);
 const holds = (text, value) => placesOf(text, value).some((i) =>
   !(joined(text[i - 1]) && joined(value[0])) && !(joined(text[i + value.length]) && joined(value.at(-1))));
-// Whether `text` gives `command` whole: the line, the quote or the sentence ends with it, and nothing
-// before it on the line pipes or chains into it. `git status --short` does not give `git status`.
-const COMMAND_END = /["'`)]|[.,:]?[ \t]*(?:\r?\n|$)|[.,]\s/y;
+// Whether `text` gives `command` whole: in quotes or brackets of its own, or with the line or the sentence
+// ending with it and nothing before it piping, chaining or continuing into it. `git status --short` does
+// not give `git status`.
+const CLOSES = { '"': '"', "'": "'", '`': '`', ')': '(' };
+const COMMAND_END = /[.,:]?[ \t]*(?:\r?\n|$)|[.,]\s/y;
 function gives(text, command) {
   return placesOf(text, command).some((i) => {
+    const end = i + command.length;
+    if (text[end] in CLOSES) return text[i - 1] === CLOSES[text[end]];
     let before = i - 1;
-    while (text[before] === ' ') before -= 1;
-    COMMAND_END.lastIndex = i + command.length;
-    return !(joined(text[i - 1]) && joined(command[0])) && !['|', '&', ';'].includes(text[before]) && COMMAND_END.test(text);
+    while (/\s/.test(text[before] ?? '')) before -= 1;
+    COMMAND_END.lastIndex = end;
+    return !(joined(text[i - 1]) && joined(command[0])) && !['|', '&', ';', '\\'].includes(text[before]) && COMMAND_END.test(text);
   });
 }
 // JSON without the whitespace between its tokens; a string's own is kept.
@@ -166,8 +170,8 @@ const written = (c) => (c?.type === 'tool_use' ? JSON.stringify(c.input ?? {}) :
 // usage, whose output count is only an early snapshot. The run's output by model is exact in its last
 // result event, a running total, so each turn before that event takes a share of it by how much it wrote.
 // A turn after it, or in a log with none, is put at one token per CHARS_PER_TOKEN characters. A thinking
-// block is logged with its text left out: its size is claude's own running estimate, in the
-// thinking_tokens events before it.
+// block is logged with its text left out or only summed up: its size is claude's own running estimate, in
+// the thinking_tokens events between the message and the worker's one before it.
 //   -> { turns: [{ class, tool, sub, usd, write, covered }], recorded }
 function turnsIn(text) {
   const turns = new Map();
@@ -207,9 +211,11 @@ function turnsIn(text) {
       last.set(thread, turn);
     }
     turn.req.output = Math.max(turn.req.output, req.output);
+    const size = thread ? 0 : thought;
+    if (!thread) thought = 0;
+    turn.wrote += size * CHARS_PER_TOKEN;
     for (const c of Array.isArray(d.message.content) ? d.message.content : []) {
-      turn.wrote += written(c);
-      if (c?.type === 'thinking' && !c.thinking && !thread) { turn.wrote += thought * CHARS_PER_TOKEN; thought = 0; }
+      if (!(size && c?.type === 'thinking')) turn.wrote += written(c);
       if (c?.type !== 'tool_use' || calls.has(c.id)) continue;
       const call = { name: c.name, input: c.input, result: null };
       turn.calls.push(call);
