@@ -220,21 +220,20 @@ function* settleClear(t, s) {
     if (other?.error) { yield say(t.key, 'clears', `${t.key}: "${what}" holds, but whether #${c.pr} is its own could not be read (${other.error}): left parked`); return; }
     if (other?.why) { yield* doneByOther(t, c.pr, other, what, s); return; }
   }
-  yield* requeueCleared(t, what, `${t.key}: "${what}" holds`, s, r.held === true);
+  yield* requeueCleared(t, what, `${t.key}: "${what}" holds`, s);
 }
 // Ticket t requeued off its park, the report line led by `lead`. `what` is the condition that held,
 // recorded for the next worker's briefing (writeBrief), so it acts on the result; null for a park the
-// person answered, whose answer the briefing already carries. `held` is whether a lock slot is held for
-// the resume (lock-requests.mjs lockFree).
-function* requeueCleared(t, what, lead, s, held = false) {
+// person answered, whose answer the briefing already carries.
+function* requeueCleared(t, what, lead, s) {
   const wasPutOff = s.putOff.has(t.key);
   const rq = yield { type: 'requeue', key: t.key };
   if (rq.ok && what) yield set(t.key, `cleared=${JSON.stringify({ what })}`);
   // A park on its lock (lock-exit-resume) that cleared: requeued at the front like any cleared park, its
   // resume starts as the same run, keeping its handoff counters (pass.mjs recordRunning's spawn reads
-  // lock_resume), so the exit counts as no handoff. `held` says a slot waits for it.
+  // lock_resume), so the exit counts as no handoff.
   const lock = what && t.park?.clears_when?.kind === LOCK_PARK_KIND ? t.park.clears_when : null;
-  if (rq.ok && lock) yield set(t.key, `lock_resume=${JSON.stringify({ pool: lock.pool, at: s.passAt, held })}`);
+  if (rq.ok && lock) yield set(t.key, `lock_resume=${JSON.stringify({ pool: lock.pool, at: s.passAt })}`);
   // A park put off with not-now that clears is no longer put off: the same question parked again is
   // asked, and desk-needs-you no longer lists it under Put off.
   let lifted = '';

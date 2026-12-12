@@ -543,17 +543,25 @@ function settleOrder(store, log, p, w, order, t) {
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
 // a passed one is offered again once a slot frees after a grant (`refilled`), or after its second miss
-// goes to the back; after a miss there it is idle, counted by nobody and offered nothing. `order` is
-// lockOrder's, the order the pool is served in.
-function advanceWants(store, log, p, held, t, limit, order) {
+// goes to the back; after a miss there it is idle, counted by nobody and offered nothing. An offer whose
+// room has gone (the pool shrank) is withdrawn with no miss, and the want waits for room again. `order`
+// is lockOrder's, the order the pool is served in; `own` the units headroom admission added to the pool
+// for the run now asking, which are offered to nobody else, as they go when that run does.
+function advanceWants(store, log, p, held, t, limit, order, own = 0) {
   const walk = () => {
     const counted = [];
     let ahead = 0, moved = false;
     for (const w of poolOrder(store, p, order, t).live) {
       const count = () => { counted.push(w); ahead += w.units; };
       if (w.away == null) { count(); continue; }
-      const room = held + ahead + w.units <= p.capacity;
+      const room = held + ahead + w.units + own <= p.capacity;
       if (w.offered != null) {
+        if (held + ahead + w.units > p.capacity) {
+          log({ event: 'withdraw', ...wantBrief(w), offered: w.offered, why: 'the pool has no room left for the slot offered to it, so it waits for the next one' });
+          delete w.offered;
+          count();
+          continue;
+        }
         if (t - Date.parse(w.offered) <= limit) { count(); continue; }
         w.misses = (w.misses ?? 0) + 1;
         log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
@@ -775,7 +783,8 @@ function settleClaim(store, log, req, p, t, granted) {
   if (!store.claims.length) delete store.claims;
 }
 
-// One try at a lease. req: { kind, key, units, ttl, label, pid (null: no owner), final, waited, front? };
+// One try at a lease. req: { kind, key, units, ttl, label, pid (null: no owner), final, waited, front?,
+// admitted? }, `admitted` true where headroom admission grew the pool for this run (slot-lease.mjs);
 // a refused try is logged only when `final` (a refuse with no wait, else gave-up). An ownerless
 // request whose label a live ownerless lease of the pool holds renews that lease instead. With the kind
 // on, a request with an owner that names its `queue` waits its turn in it (joinQueue); `lane()`, where
@@ -817,11 +826,14 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const w = joinQueue(store, log, req, p, owner, t, durable);
     const order = lockOrder(env);
     const { held } = heldIn(store, p, off);
-    const counted = advanceWants(store, log, p, held, t, handoffMs(env), order);
+    const counted = advanceWants(store, log, p, held, t, handoffMs(env), order, req.admitted ? req.units : 0);
     const { live, inOrder } = poolOrder(store, p, order, t);
     const i = live.indexOf(w);
-    const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
-    const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity, ...(i > 0 && !live.slice(0, i).some(servable) ? { next: true } : {}) };
+    const next = i > 0 && !live.slice(0, i).some(servable);
+    // A run headroom admission let in takes the slot added for it past requests that are away: it adds
+    // the unit it holds, so the next floor slot to free is still theirs.
+    const ahead = req.admitted && next ? 0 : counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
+    const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity, ...(next ? { next } : {}) };
     // The express lane serves its small waiters oldest first, whatever lock-order says.
     if (held + ahead + req.units > p.capacity && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);
@@ -838,7 +850,7 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
 // Takes a lease, waiting up to `wait` seconds for it (Infinity: until it is granted), trying every
 // `poll` ms and calling `onWait(why, at)` at the first refusal it waits past (`at` its place in the
 // queue, tryAcquire's), and `beforeTry(at)` before each try after that, `at` the last refusal's place
-// (null where it had none). With the kind off, takes nothing.
+// (null where it had none), true from it being tryAcquire's `admitted`. With the kind off, takes nothing.
 // `caps` is capacities(), or a function giving them afresh for each try, read under the store lock (a
 // pool headroom admission grows while the run waits). `note`, `lane` and `outside` are tryAcquire's. ->
 // { code, lease?, lane?, why?, at? }, `why` beside a lease saying what shadow let through, `at` beside a give-up.
@@ -855,8 +867,8 @@ export function acquire(req, { env, dir = leaseDir(), caps = capacities(env), no
   let waiting = false, lastAt = null;
   for (;;) {
     const final = now() >= until;
-    if (waiting) beforeTry?.(lastAt);
-    const r = tryAcquire({ ...req, final, waited: wait }, { env, dir, caps: capsNow, now, mode, note, lane, outside });
+    const admitted = waiting && beforeTry?.(lastAt) === true;
+    const r = tryAcquire({ ...req, final, waited: wait, admitted }, { env, dir, caps: capsNow, now, mode, note, lane, outside });
     if (r.lane) return { code: EXIT_OK, lane: true };
     // A renewed unit says so (`renewed …` on stderr), so a caller whose push fails keeps a build's unit.
     if (r.lease) return { code: EXIT_OK, lease: r.lease, ...(r.shadow ? { why: `shadow: granted, but on would refuse: ${r.shadow}` } : r.renewed ? { why: `renewed ${r.lease.kind} ${r.lease.key} (lease ${r.lease.id}), which the label ${r.lease.label} already held` } : {}) };

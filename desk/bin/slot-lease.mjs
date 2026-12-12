@@ -167,8 +167,8 @@ function note(rest, release, report) {
 // in above its pool's floor, which grows the pool capacities() reports by one while it runs. It prints
 // the waiting line grant gives it as grant says. In the broker's queue (`at`, the run's last place in
 // it) only its oldest live waiter asks (`at.next`: the requests ahead of it are away, with nobody to
-// ask), so the room goes to the front of the queue: the waiter, or an away request offered the slot for
-// its resume. -> look(at), which returns grant's key, or null with admission off.
+// ask), so the run admission lets in is the run the slot goes to. -> look(at), which returns grant's key,
+// or null with admission off.
 function headroom(cls, pid, say) {
   const every = /^[1-9]\d*$/.test(process.env.DESK_ADMIT_RECHECK_S ?? '') ? Number(process.env.DESK_ADMIT_RECHECK_S) : 10;
   const judged = ['test', 'tsc', 'light'].includes(cls);
@@ -234,7 +234,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, mode = nul
     // Shadow grants every try, so it never waits, whatever `wait` says. While a run waits, each try
     // reads the pools afresh under the store lock, after its look at headroom.
     const r = acquire({ kind: 'slot', key, units: 1, ttl: ttl(), label, pid, wait: timeout ?? Infinity, queue }, {
-      env: E, caps: () => capacities(E), poll: POLL_MS, beforeTry: look, mode,
+      env: E, caps: () => capacities(E), poll: POLL_MS, beforeTry: (at) => /^admit:/.test(look(at) ?? ''), mode,
       lane: express ? () => takeLane(express, pid) : null, outside,
       onWait: (why, at) => {
         enqueue(key, pid);

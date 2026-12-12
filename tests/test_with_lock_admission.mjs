@@ -236,18 +236,21 @@ try {
     const c = caseOf({ rows, sample: reading({ load: 50 }) });
     const h = await hold(c.env, ['light']);
     const away = wl(worker(c, 'DS-1'), ['light', '--', 'true']);
+    const offers = () => log(c).filter((e) => e.event === 'offer').length;
+    // Room admission adds for one run is that run's: offered to the away request, it would go as the run exits.
+    c.readings(reading());
+    const second = wl(worker(c, 'DS-2'), ['light', '--', 'true']);
+    t('DS-1149 with no room it exits 76; with room again, another worker\'s run behind its request is admitted and runs, and no slot is offered to the request',
+      [away.status, second.status, offers()], [76, 0, 0]);
+    c.readings(reading({ load: 50 }));
     const b = await hold(c.env, ['light'], { ms: 0 });
     for (let i = 0; i < 200 && !admitLines(c).some((e) => e.pid === b.c.pid); i++) await sleep(50);
-    t('DS-1149 with no room it exits 76, and a live run behind its away request still asks admission',
-      [away.status, admitLines(c).filter((e) => e.pid === b.c.pid).map((e) => e.event)], [76, ['deny']]);
-    // The room goes to the front of the queue: the away request is offered it, and its resume runs.
+    t('DS-1149 a live run behind the away request asks admission', admitLines(c).filter((e) => e.pid === b.c.pid).map((e) => e.event), ['deny']);
     c.readings(reading());
-    for (let i = 0; i < 200 && !log(c).some((e) => e.event === 'offer'); i++) await sleep(50);
-    t('DS-1149 once there is room the slot is offered to the older request, whose resume takes it',
-      [log(c).filter((e) => e.event === 'offer').length, b.started(), wl(worker(c, 'DS-1'), ['light', '--', 'true']).status], [1, false, 0]);
-    h.release(); await h.done;
     for (let i = 0; i < 200 && !b.started(); i++) await sleep(50);
-    t('DS-1149 and the run behind it runs next', b.started(), true);
+    t('DS-1149 and runs once there is room, taking nothing from the request', [b.started(), offers()], [true, 0]);
+    h.release(); await h.done;
+    t('DS-1149 the next floor slot to free is still the request\'s, whose resume takes it', wl(worker(c, 'DS-1'), ['light', '--', 'true']).status, 0);
     b.release(); await b.done;
   }
 } finally {

@@ -826,6 +826,7 @@ import {
 import {
   decideLockRequests,
   lockFree,
+  whenOff,
 } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
@@ -3517,15 +3518,21 @@ const lockRequestRows = (() => {
   };
 })();
 // Whether lock-exit-resume acts (leases.mjs lockExitActs, which the worker's exitMode reads too). Once it
-// does not, a resume would not take its request back and would queue behind the slot held for it, so a
-// lock park clears with the ticket's requests dropped (a dry run drops none).
-const lockExitOn = () => {
-  try { return lockExitActs(E); } catch { return false; }
-};
+// does not, a resume would not take its request back and would queue behind the slot held for it, so
+// this repo's away requests are dropped here, before any resume starts, a parked ticket's and one
+// already requeued's alike, and a lock park clears (a dry run drops none). `lockDropFailed` is why they
+// could not be, which leaves the lock parks as they are.
+const lockExitOn = (() => { try { return lockExitActs(E); } catch { return false; } })();
+let lockDropFailed = null;
+if (!lockExitOn && !DRY) {
+  try {
+    const drops = whenOff(resumableRequests(), E.repoSlug());
+    if (drops.length) dropRequests(drops);
+  } catch (e) { lockDropFailed = String(e?.message ?? e).split('\n')[0]; }
+}
 const lockParkFree = (ticket, pool) => {
-  const repo = E.repoSlug();
-  if (lockExitOn()) return lockFree(lockRequestRows(), { repo, ticket, pool });
-  if (!DRY) dropRequests([{ repo, ticket, why: 'lock-exit-resume no longer acts, so its resume queues afresh' }]);
+  if (lockExitOn) return lockFree(lockRequestRows(), { repo: E.repoSlug(), ticket, pool });
+  if (lockDropFailed) throw new Error(`its lock requests could not be dropped: ${lockDropFailed}`);
   return { holds: true, note: `lock-exit-resume no longer acts, so its lock requests were ${DRY ? 'not dropped (dry run)' : 'dropped'} and its resume queues afresh` };
 };
 const CLEARS_HANDLERS = {
@@ -5804,10 +5811,14 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
-// A resume whose lock park cleared with a slot held for it (lock_resume.held, pass/parks.mjs
-// requeueCleared) is never held: that slot waits for it alone, so it joins no queue.
+// A resume whose lock park cleared (lock_resume, pass/parks.mjs requeueCleared) is never held while a
+// slot is offered to its request, read as it is about to start: that slot waits for it alone, so it
+// joins no queue.
+const slotOffered = (r) => {
+  try { return lockFree(resumableRequests(), { repo: E.repoSlug(), ticket: r.key, pool: r.lock_resume.pool }).offered === true; } catch { return false; }
+};
 const lockQueueHolds = (r) => {
-  if (r.lock_resume?.held) return false;
+  if (r.lock_resume && slotOffered(r)) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -10298,7 +10309,7 @@ runPhase({
         for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
       } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
     }
-    return { requests, tickets, repo: REPO_SLUG, acts: lockExitOn(), dry: DRY };
+    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
   },
   decide: decideLockRequests,
   handlers: {

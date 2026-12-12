@@ -89,12 +89,10 @@ const BASE_CONTAINS = 'base-contains';
 {
   const LOCK = { kind: 'lock', pool: 'test' };
   const s = clearsSnap(byKey(parked('A', LOCK, { park: { question: 'waiting for a test lock slot', clears_when: LOCK } })), { passAt: '2026-11-18T12:00:00.000Z' });
-  const as = clears(s, { check: { holds: true, held: true, note: 'a slot was offered to its request' } });
+  const as = clears(s, { check: { holds: true, note: 'a slot was offered to its request' } });
   t('DS-1149 AC2 a lock park whose slot is offered is requeued and marked lock_resume',
     j([types(settles(as)), sets(as).filter((f) => f.startsWith('lock_resume='))]),
-    j([['requeue', 'set', 'set'], ['lock_resume={"pool":"test","at":"2026-11-18T12:00:00.000Z","held":true}']]));
-  t('DS-1149 one cleared with no slot held for it (its request gone, passed or idle) says so on lock_resume',
-    j(sets(clears(s, { check: { holds: true } })).filter((f) => f.startsWith('lock_resume='))), j(['lock_resume={"pool":"test","at":"2026-11-18T12:00:00.000Z","held":false}']));
+    j([['requeue', 'set', 'set'], ['lock_resume={"pool":"test","at":"2026-11-18T12:00:00.000Z"}']]));
   const waiting = clears(s, { check: { holds: false, note: 'its request waits in the queue' } });
   t('DS-1149 one whose request still waits is left parked', j(settles(waiting)), '[]');
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'queue busy' } });

@@ -1190,6 +1190,14 @@ try {
         x.h.kill(); await exited(x.h);
         t('DS-1178 advanceRequests offers a lapsed slot to the away request', advanceRequests({ env: denv(), dir: d }).map((q) => [q.ticket, q.away != null, q.offered != null]), [['DS-3', true, true]]);
       }
+      // DS-1149: an offer whose room goes (the pool grew for a run headroom admission let in, which exited).
+      {
+        const d = fresh(); holdD(d); const r = owner();
+        askD(d, r, { resume: 'DS-12' }); r.kill(); await exited(r);
+        const offered = (light) => advanceRequests({ env: denv(), dir: d, caps: { ...caps1, light } }).map((q) => [q.offered != null, q.misses]);
+        t('DS-1149 a slot offered to an away request is withdrawn once the pool has no room for it, with no miss, and offered again when it has',
+          [offered(2), offered(1), events(d, 'withdraw').length, offered(2)], [[[true, 0]], [[false, 0]], 1, [[true, 0]]]);
+      }
       // AC4: the pass drops the away request of an ended ticket; one whose run is live stays.
       {
         const d = fresh(); holdD(d); const r = owner(); const l = owner();

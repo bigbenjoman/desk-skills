@@ -1,10 +1,8 @@
 // The "lock requests" step of a pass, as a decision: the resumable lock requests this repo's tickets
 // left in the machine's lease queue (leases.mjs, lock-durable-requests) whose ticket has ended. A request
 // keeps its place for its ticket's resume, so one whose ticket is done, failed, dropped from every batch,
-// or parked on something other than the lock would hold that place for a resume that never comes. So
-// would every ticket's once lock-exit-resume no longer acts: no run takes a request back then, and a
-// resume already requeued would queue behind the slot held for it. Pure: it reads only the snapshot it
-// is given.
+// or parked on something other than the lock would hold that place for a resume that never comes. Pure:
+// it reads only the snapshot it is given.
 //
 // The snapshot:
 //   requests  leases.mjs resumableRequests' rows ({ want, pool, repo, ticket, away, ... }), or null when
@@ -12,7 +10,6 @@
 //   tickets   Map key -> ticket of every ticket in every one of the repo's batches, or null when any
 //             batch could not be read
 //   repo      this repo's slug
-//   acts      whether lock-exit-resume acts (leases.mjs lockExitActs)
 //   dry       a dry run
 
 import { LOCK_KIND } from '../clears-when.mjs';
@@ -27,20 +24,24 @@ export const LOCK_PARK_KIND = LOCK_KIND;
 // request in that class's pool is offered a slot, so its resume takes it; or it is passed or idle,
 // offered a slot again only after another run's grant there (leases.mjs advanceWants), which a quiet
 // pool never gives, so only a resume that asks again can; or it is gone (dropped, or the lever turned
-// off), so the resume queues afresh. It does not hold while the request waits away for room. `held` is
-// true where a slot waits for the resume. Throws where the queue could not be read, so the check is
-// said to have failed rather than to hold.
+// off), so the resume queues afresh. It does not hold while the request waits away for room. Throws
+// where the queue could not be read, so the check is said to have failed rather than to hold.
 export function lockFree(rows, { repo, ticket, pool }) {
   if (!Array.isArray(rows)) throw new Error('the lease store could not be read');
   const slot = `slot:${SLOTS[pool] ?? pool}`;
   const r = rows.find((x) => x.repo === repo && x.ticket === ticket && x.pool === slot);
   if (!r) return { holds: true, note: 'its request is no longer in the queue, so its resume asks again' };
-  if (r.offered != null) return { holds: true, held: true, note: `a slot was offered to its request at ${r.offered}` };
+  if (r.offered != null) return { holds: true, offered: true, note: `a slot was offered to its request at ${r.offered}` };
   if (r.idle != null) return { holds: true, note: 'its request missed its handoffs and is offered no more slots, so its resume asks again' };
   if (r.passed != null) return { holds: true, note: 'its request missed its handoff and waits for another grant, so its resume asks again' };
   if (r.away == null) return { holds: false, note: 'its request is held by a live run' };
   return { holds: false, note: 'its request waits in the queue' };
 }
+
+// The drops (leases.mjs dropRequests) once lock-exit-resume no longer acts: every request of `repo`
+// left away in `rows`, as no run takes one back then.
+export const whenOff = (rows, repo) => rows.filter((r) => r.repo === repo && r.away != null)
+  .map((r) => ({ repo, ticket: r.ticket, why: 'lock-exit-resume no longer acts, so its resume queues afresh' }));
 
 // Why ticket `t` will not resume its lock request, or null while it may.
 export function endedWhy(key, t) {
@@ -65,7 +66,7 @@ export function decideLockRequests(s) {
     const drops = [];
     for (const r of s.requests) {
       if (r.repo !== s.repo || r.away == null || drops.some((d) => d.ticket === r.ticket)) continue;
-      const why = s.acts ? endedWhy(r.ticket, s.tickets.get(r.ticket)) : 'lock-exit-resume no longer acts';
+      const why = endedWhy(r.ticket, s.tickets.get(r.ticket));
       if (why) drops.push({ repo: r.repo, ticket: r.ticket, why: `${why}, so its lock request is dropped` });
     }
     if (drops.length && !s.dry) out.push({ type: 'drop-requests', drops });
