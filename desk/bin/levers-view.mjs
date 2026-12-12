@@ -473,12 +473,13 @@ function evalEvidence(e, layerMin) {
 // What an evidence_incomplete event's `missing` (the outcome files levers-evaluate named, as absolute
 // paths) says was not recorded, by ticket or file name: a ticket's runs file is there because one of its
 // review rounds' findings were never recorded, a findings file because the ticket has none at all, and
-// post-merge.jsonl because the watch has no scan or its latest did not finish.
+// post-merge.jsonl because the watch has no scan, or its latest did not finish or ran before the merge.
 // -> [{ what, tickets } | { what, files }], in that order, each present only when it has any.
 const MISSING = Object.freeze([
   { re: /\/workers\/([^/]+)\.runs\.jsonl$/, what: 'a review round’s findings weren’t recorded' },
   { re: /\/workers\/([^/]+)\.findings\.jsonl$/, what: 'no review findings were recorded' },
   { re: /\/post-merge\.jsonl \(its latest scan is incomplete\)$/, what: 'the post-merge watch’s latest scan didn’t finish', file: true },
+  { re: /\/post-merge\.jsonl \(its latest scan was before the merge\)$/, what: 'the post-merge watch hasn’t scanned since the merge', file: true },
   { re: /\/post-merge\.jsonl$/, what: 'the post-merge watch has no record', file: true },
 ]);
 export function missingView(paths) {
