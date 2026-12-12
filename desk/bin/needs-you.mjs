@@ -196,7 +196,7 @@ import {
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
-  calledJob,
+  driverHolds,
   makeBaseReads,
   openBaseDisk,
 } from './base-reads.mjs';
@@ -594,6 +594,7 @@ import {
   onDisk,
 } from './wait-graph.mjs';
 import { localWorkflows } from './workflow-yaml.mjs';
+import { findDisplay } from './x-display.mjs';
 import {
   execFileSync,
   spawnSync,
@@ -2074,19 +2075,8 @@ function standingGo(i, say) {
 const BASE_RED = 'base-red:';
 const baseOf = (r) => r.q.base ?? defaultOf(r);
 function baseRedItems(r, baseState = null) {
-  // While the driver holds the base red, a PR's check that runs a job of the base's own workflow from
-  // another (base-reads.mjs calledJob: `base tests / tests`, `base tests / plan`, by the callers the
-  // repo's workflow files name) tests the base itself, so it is red in the driver's spell and is the
-  // driver's too, but only where the job it runs is one the driver holds: with only `tests` held,
-  // `base tests / plan` is the PR's. Any other ` / ` check, such as `security / tests`, is the PR's own.
-  const driverNames = new Set((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name));
-  let callers = null;
-  const driver = { has: (name) => {
-    if (driverNames.has(name)) return true;
-    if (!driverNames.size) return false;
-    const job = calledJob(name, callers ??= workflowCallers(repoWorkflows(r)));
-    return job != null && driverNames.has(job);
-  } };
+  // A PR's check the driver holds the base on, by its own name or as a called job (`base tests / tests`).
+  const driver = driverHolds((r.stateDir ? liveBaseRed(r.stateDir)?.checks ?? [] : []).map((c) => c.name), () => workflowCallers(repoWorkflows(r)));
   const tickets = Object.values(r.q?.tickets ?? {});
   // Held now: the last call held it, and its PR is open at the head the hold read, one of those checks
   // still red there. A record a PR left on going green, closing or taking a fix try is not a hold.
@@ -2095,7 +2085,7 @@ function baseRedItems(r, baseState = null) {
     const b = t.base_red, st = prStatusOf(t);
     if (!b?.held || !b.checks?.length || st?.state !== 'OPEN' || st.head !== b.head) return [];
     // The status's checks are already the latest per workflow and name (readPrStatus), so read as they are.
-    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver.has(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
+    return [...new Set((st.checks ?? []).filter((c) => b.checks.includes(c.name) && !driver(c.name) && FAILED.has(c.conclusion)).map((c) => c.name))];
   };
   let read = null;
   const states = new Map();
@@ -2456,9 +2446,10 @@ function signinItems(batches, only = null) {
     const r = live.find((b) => s.state && resolve(b.stateDir) === resolve(s.state)) ?? live.find(mine) ?? live[0];
     if (!r) return [];
     if (!jobs) { try { jobs = readUploadQueue().jobs; } catch { jobs = []; /* named as none waiting */ } }
+    const display = findDisplay({ background: true });
     const prs = waitingPrs(jobs.filter((j) => !s.file || !j.profile || sessionFile(j.profile) === s.file));
     return [{ r, dir: r.stateDir, t: { key: `${SIGNIN}:${s.id}` }, item: { kind: SIGNIN, repoLevel: true,
-      need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}`,
+      need: `the browser profile's saved GitHub login is not signed in (${one(s.why)}), so no repo's screenshot upload with it runs; workers still start. ${display.ok ? `Sign it in, in a terminal on this machine's screen: ${SIGNIN_CMD}` : `The sign-in window has no X display (${display.why}), so first ${display.fix}`}`,
       note: prs.length ? `Waiting in the upload queue: ${andList(prs)}.` : 'No upload waits on it yet.',
       actions: [['done', 'once it is signed in, the next pass finds the login passing, drops this item and uploads what waits'], ['not-now']],
       since: timeOf(s.at) } }];

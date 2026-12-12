@@ -53,7 +53,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realp
 import { basename, isAbsolute, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, trialArms, trialValues } from './lever-registry.mjs';
+import { REGISTRY, DECISION_RULE, GUARDRAILS, OFF_STATES, TESTING_STATES, NON_CONVERGENCE, REDO_GUARDRAIL, SHADOW_MISSES, leverFingerprints, isValued, armOn, evalsFile, notDrawing, trialArms, trialValues } from './lever-registry.mjs';
 import { bandTest, binomialTest, boundaryOf, breakEven, sequentialTest } from './lever-sprt.mjs';
 import { appendWith, isStateChange, read, spendsNeedsYou, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, tripHeldFor, trialId, trialIdArms, holdbackEnd, pairAsked, pairTrial, ACTOR } from './levers-auto.mjs';
@@ -67,6 +67,8 @@ import { postMergePath, readPostMerge } from './post-merge.mjs';
 import { parkedHours, liveOf, batchIdentity } from './stuck-time.mjs';
 import { perTicket, allBatches, failedRuns, ticketHours, timeMissing } from './phase0-report.mjs';
 import { everyTicket } from './queue-store.mjs';
+import { handRewritten } from './hand-edits.mjs';
+import { jiraTarget } from './digest.mjs';
 import { readQueue } from './batch-state.mjs';
 import { readAsks } from './ask-ledger.mjs';
 import { fold, ASK_TOKEN_STEPS } from './ticket-ledger.mjs';
@@ -122,6 +124,8 @@ export const MECHANISMS = Object.freeze({
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
   'handoff-threshold': { num: (r) => r.cost, den: () => 1, merged: true },
   'worker-model': { num: (r) => r.cost, den: () => 1, merged: true },
+  // `cost` on its rows is the ticket's Stage 7 dollars (stage7Row).
+  'text-model': { num: (r) => r.cost, den: () => 1, merged: true },
   'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
   'rereview-seats': { num: (r) => r.cost, den: () => 1, merged: true },
 });
@@ -130,6 +134,7 @@ export const MECHANISMS = Object.freeze({
 const ASKING = 'tickets that raised an ask';
 const ROW_FILTERS = Object.freeze({
   [ASKING]: (r) => r.asks > 0,
+  'tickets that ran Stage 7': (r) => r.stage7_starts > 0,
 });
 const rowFilter = (reg) => (reg?.rows ? ROW_FILTERS[reg.rows] ?? (() => false) : () => true);
 // Of those, the tickets its decision counts toward the sample and weighs: an asking ticket only once
@@ -400,8 +405,9 @@ export function startTextReport(rows, value, baseline) {
 }
 // The same per value of a model lever (lever-registry.mjs `model`): the tickets and dollars per ticket,
 // and for each value but the baseline its own decision against the baseline (`decided`, by value).
-export function valueReport(rows, value, baseline, decided = {}) {
-  const out = costByArm(rows, value, baseline);
+// A text-model lever's (`text`) is the Stage 7 dollars and redos per ticket.
+export function valueReport(rows, value, baseline, decided = {}, text = false) {
+  const out = costByArm(rows, value, baseline, (rs) => (text ? { redos_per_ticket: per(rs, (r) => fin(r.stage7_redos)) } : {}));
   for (const [v, d] of Object.entries(decided)) if (out[v]) out[v] = { ...out[v], decision: d.decision, reason: d.reason };
   return out;
 }
@@ -529,6 +535,19 @@ export const cloudUsageMissing = (r) => r.location === 'cloud' && r.tokens?.inpu
 // A ticket that ran in the cloud, on a lever needing local workers (its worker-location precondition):
 // the arm its pin drew never reached it, so it is weighed under none.
 export const RAN_IN_CLOUD = 'ran in the cloud';
+// A ticket on the text-model lever whose Stage 7 starts did not all run on the model of the arm it drew:
+// a start rolled back to the row's model, one whose model its log does not name, or a baseline ticket's
+// on a model the lever tries.
+export const OTHER_STAGE7_MODEL = 'Stage 7 ran on another model';
+const otherStage7Model = (r, l) => {
+  const arm = r.pin?.arms?.[l.name];
+  const tried = l.values.filter((v) => v !== l.baseline);
+  const ran = (m) => (tried.includes(arm) ? m === arm : tried.includes(m) === (arm === 'adopted'));
+  return (r.stage7_models ?? []).some((m) => m == null || !ran(m));
+};
+// A text-model lever's row: its cost is the ticket's Stage 7 starts' alone, and its redos the starts that
+// wrote the ticket's text again.
+const stage7Row = (r) => ({ ...r, cost: r.stage7_cost, stage7_redos: r.text_redos });
 const needsLocal = (l) => !!l?.preconditions?.some((p) => p.id === 'worker-location' && p.want === 'local');
 
 // Why a row is left out of a lever's evidence, or null. `map` is the recount's fingerprint map.
@@ -536,6 +555,7 @@ export function excludedWhy(r, lever, fp, map = null, registry = REGISTRY) {
   if (r.pin_mismatch) return 'pin_mismatch';
   if (cloudUsageMissing(r)) return CLOUD_USAGE_MISSING;
   if (lever && r.location === 'cloud' && needsLocal(registry[lever])) return RAN_IN_CLOUD;
+  if (registry[lever]?.model === 'text' && otherStage7Model(r, registry[lever])) return OTHER_STAGE7_MODEL;
   if (r.cost_complete !== true || !Number.isFinite(r.cost)) return 'cost_incomplete';
   if (fp && rowFps(r, lever, map).some((x) => x !== fp)) return 'fp_reset';
   return null;
@@ -551,7 +571,7 @@ export function leverRows(rows, slug, lever, s, fp, registry = REGISTRY, map = n
   const valued = isValued(registry[lever]) && s.state !== 'adopted';
   const off = offArm(registry[lever], s.state);
   const keep = rowFilter(registry[lever]);
-  const drew = rows.filter((r) => arms.includes(r.pin?.arms?.[lever]) && keep(r));
+  const drew = rows.filter((r) => arms.includes(r.pin?.arms?.[lever]) && keep(r)).map(registry[lever]?.model === 'text' ? stage7Row : (r) => r);
   let id;
   if (s.state === 'reverted') {
     // The trial it was reverted from: the latest trial id its tickets drew under.
@@ -844,13 +864,13 @@ const shortName = (state, p) => {
 };
 const excludedCounts = (rows) => {
   const out = { pin_mismatch: 0, [CLOUD_USAGE_MISSING]: 0, [RAN_IN_CLOUD]: 0, cost_incomplete: 0, fp_reset: 0 };
-  for (const r of rows) if (r.excluded) out[r.excluded] += 1;
+  for (const r of rows) if (r.excluded) out[r.excluded] = (out[r.excluded] ?? 0) + 1;
   return out;
 };
 
 // Whether a quality-risk lever on trial in repo `r` is outside its trials: its levers row (`r.trial`,
 // desk-env rowTrial) does not enrol it with `trial:<lever>`. A repo given no `trial` enrols every one.
-const unenrolled = (r, lever, s, registry) => Array.isArray(r.trial) && registry[lever]?.layer === 'quality-risk' && s.state === 'trial' && !r.trial.includes(lever);
+const unenrolled = (r, lever, s, registry) => notDrawing(registry[lever], s.state, r.trial);
 // A worker lever's trial open in repo `r`: on trial there, enrolled, with a ticket drawn under it.
 //   -> { lever, id } | null
 function openWorkerTrial(r, registry) {
@@ -1084,7 +1104,7 @@ export function evaluate({
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
         ...(lever === 'start-text' ? { start_text_report: startTextReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
-        ...(reg.model ? { value_report: valueReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
+        ...(reg.model ? { value_report: valueReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d])), reg.model === 'text') } : {}),
         ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, time: x.time, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
         ...evidence, desk_commit_range: range, claude_versions: versions, inputs_age_s: inputsAge(r, now),
       });
@@ -1210,32 +1230,46 @@ function sweepEvidence(state, now) {
 }
 
 // ---- the daily run -----------------------------------------------------------------------------------------
-// gh for the evaluation's one read of failed runs, ended after GH_TIMEOUT_MS so a hung call cannot
-// hold the pass.
+// gh for the evaluation's reads, ended after GH_TIMEOUT_MS so a hung call cannot hold the pass.
 const GH_TIMEOUT_MS = 60_000;
-const ghBounded = (args) => spawnSync('gh', args, { encoding: 'utf8', timeout: GH_TIMEOUT_MS });
+const ghBounded = (args) => spawnSync('gh', args, { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
+
+const jiraOf = (slug) => { try { return jiraTarget({ slug }); } catch (e) { return { why: e.message }; } };
+
+// The rows with one more text redo on each ticket on a text-model arm whose text a person rewrote by
+// hand (hand-edits.mjs). `ticketOf` gives a row's queue entry.
+function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, search }) {
+  const drew = rows.filter((r) => r.stage7_starts > 0 && Object.keys(r.pin?.arms ?? {}).some((l) => REGISTRY[l]?.model === 'text'));
+  if (!drew.length) return rows;
+  const by = handRewritten(drew.map((r) => ({ key: r.key, pr: Number(ticketOf(r)?.result?.pr) || null, edits: r.text_edits })), { repo: ghRepo, target: jiraOf(slug), gh, search });
+  return rows.map((r) => (drew.includes(r) && by.has(r.key) ? { ...r, text_redos: r.text_redos + 1 } : r));
+}
 
 // The per-ticket rows the evaluation reads for one repo: every row admitted in the evidence window,
 // with red CI counted from one list of the repo's failed runs since the earliest admission among the
-// tickets on an evaluated arm.
-export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded }) {
+// tickets on an evaluated arm, and the text-model lever's tickets' hand edits.
+export function repoRows({ slug, ghRepo, now, batches = allBatches(slug), gh = ghBounded, search }) {
   const since = now - EVIDENCE_KEEP_DAYS * DAY_MS;
   const all = perTicket({ slug, batches, since, until: now, ci: false, repo: ghRepo });
   const armed = all.rows.filter((r) => r.pin?.arms && Object.keys(r.pin.arms).length);
   if (!armed.length) return { rows: all.rows, batches };
+  // The rows name no branch or PR, so each is matched through its batch's queue.
+  const tickets = new Map();
+  for (const b of batches) {
+    try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) tickets.set(`${b.name ?? ''}|${t.key}`, t); } catch { /* no queue */ }
+  }
+  const ticketOf = (r) => tickets.get(`${r.batch ?? ''}|${r.key}`);
+  const rows = withHandEdits(all.rows, ticketOf, { slug, ghRepo, gh, search });
   const from = Math.min(...armed.map((r) => Date.parse(r.admitted_at)));
   const ci = failedRuns({ repo: ghRepo, since: from, gh, jobs: false });
-  if (ci.unreadable) return { rows: all.rows, batches };
-  // The rows name no branch, so red CI is matched through each batch's queue.
-  const branchOf = new Map();
-  for (const b of batches) {
-    try { for (const t of Object.values(everyTicket(readQueue(b.queue)))) if (t.branch) branchOf.set(`${b.name ?? ''}|${t.key}`, t.branch); } catch { /* no queue */ }
-  }
-  const rows = all.rows.map((r) => {
-    const branch = branchOf.get(`${r.batch ?? ''}|${r.key}`);
-    return { ...r, ci_reds: branch ? ci.runs.filter((x) => x.branch === branch).length : 0 };
-  });
-  return { rows, batches };
+  if (ci.unreadable) return { rows, batches };
+  return {
+    rows: rows.map((r) => {
+      const branch = ticketOf(r)?.branch;
+      return { ...r, ci_reds: branch ? ci.runs.filter((x) => x.branch === branch).length : 0 };
+    }),
+    batches,
+  };
 }
 
 // The evaluation as a pass runs it: at most once a day across every repo on this computer, by whichever
@@ -1415,7 +1449,7 @@ export function changedText(changed) {
 // The needs-you item for `lever` on trial in repo `name`, whose recount leaves under half its tickets.
 export function trialRecountText(lever, name, c, registry = REGISTRY) {
   const keep = isValued(registry[lever]) ? registry[lever].baseline : 'off';
-  return `${lever} is on trial in ${name} on ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
+  return `The ${lever} trial in ${name} has ${c.before.on} on and ${c.before.off} off tickets; counted again on the code each ran on, it has ${c.after.on} on and ${c.after.off} off${poolText(c)}, as ${changedText(c.changed)}. `
     + `The fingerprint map keeps ${lever}'s entries as they were until you decide. Count it on today's code from now (node ~/.claude/desk/bin/levers-evaluate.mjs --recount --accept-reset) or turn it off (levers decide ${name} ${lever} ${keep})`;
 }
 

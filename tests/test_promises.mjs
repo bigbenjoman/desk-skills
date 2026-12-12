@@ -5,7 +5,7 @@
 // GitHub reader, and reports ok, late, never, n/a and unread; findingsFor() adds one finding per broken
 // flow no open ticket covers, with an id stable across runs. watchTick() (DS-1465) checks them hourly:
 // one needs-you item and one serious finding per flow that stopped, cleared and commented once it is back.
-import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FLOWS, check, filedAs, findingsFor, lineTime, parseSpan, readWatch, recoveryComment, reportLines, rowErrors, sourceParts, spanWords, watchTick } from '../desk/bin/promises.mjs';
@@ -198,6 +198,13 @@ t('a triggered flow\'s finding says what called for it', findingsFor([tby['t-lat
 t('AC1 the install reload, old-code driver, rerun, epic close-out, handoff spawn, loop re-arm, record job and release trip flows have rows',
   ['install-reload', 'driver-old-code', 'ci-rerun', 'epic-close-out', 'handoff-spawn', 'loop-rearm', 'ci-record', 'release-trip'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
 const flow = (id) => FLOWS.find((f) => f.id === id);
+// A ready line in a batch's log calls for no archive by itself; the mark batch.mjs leaves does.
+const archiveFlow = [{ ...flow('batch-archive'), when: undefined }];
+t('a batch logged ready but not marked is not owed an archive', check(archiveFlow, ctx)[0].state, 'n/a');
+const READY = join(dirs.state, 'batches', 'EP-1', 'archive-ready.json');
+writeFileSync(READY, '{}'); utimesSync(READY, ...at('2026-12-07T10:00:00Z'));
+t('a batch marked ready 2 days ago and not archived is broken', check(archiveFlow, ctx)[0].state, 'never');
+rmSync(READY);
 const matches = (id, line, part = 'evidence') => new RegExp(flow(id)[part].pattern).test(line);
 // Each pattern matches the line its code writes (the files named), and not a line that is not it.
 t('the old-code restart reads installed.mjs restartDriver\'s line', matches('driver-old-code', 'merge driver for o__r batch EP-1: restarted on the new code (pid 1 -> 2) for DS-1'), true);
@@ -258,7 +265,8 @@ t('the resume is called for by a kill and met by the resumed spawn (advance.mjs,
   matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
   matches('worker-resume', 'spawned: DS-1 resumed after the usage limit lifted — x; session s')], [true, true, false]);
 t('the capture try is met by its spawn', [matches('capture-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
-  matches('capture-try', 'undraft: PR #12 (DS-1) stays draft: after.png: a capture worker takes it at the next pass', 'trigger')], [true, true]);
+  matches('capture-try', 'spawned: DS-1: capture try on PR #12 sent to its cloud session https://x'),
+  matches('capture-try', 'capture try: DS-1 requeued for PR #12 — 1 screenshot(s) not taken: after.png', 'trigger')], [true, true, true]);
 t('an upload crash promising a retry calls for it and is not itself the retry (liveness.mjs)', [
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
   matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
@@ -316,6 +324,51 @@ const qctx = { ...ctx, dirs: { ...dirs, queue: Q } };
 t('a ledger left ahead of queue.json past the window is broken', check(ledgerFlow, qctx)[0].state, 'late');
 utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T10:00:01Z'));
 t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].state, 'ok');
+
+// A try requeued for a PR that merged or closed before it spawned is settled, not a flow that stopped.
+for (const [id, label] of [['fix-try', 'fix try 1 of 2'], ['capture-try', 'capture try']]) {
+  const O = join(S, `overtaken-${id}`);
+  mkdirSync(O, { recursive: true });
+  const oflows = [{ ...flow(id), when: undefined }];
+  const header = (time) => `== 2026-12-09T${time}Z pass: exit 0\n`;
+  const call = (pr, key = 'DS-1') => `${label}: ${key} requeued for PR #${pr} — conflicts with main\n`;
+  const spawn = (pr) => `spawned: DS-1 port=3101 db=none model=default (${label} on PR #${pr}); ok\n`;
+  const log = (s) => writeFileSync(join(O, 'supervisor.log'), s);
+  const asked = [];
+  const on = (states) => check(oflows, { ...ctx, dirs: { ...dirs, state: O }, gh: (args) => { asked.push(args.join(' ')); const s = states[args[2]]; return s ? { state: s } : null; } })[0];
+  const settled = 'the PR of each try it was called for merged or closed before the try started';
+
+  log(`${header('07:00:00')}${call(4367)}${header('09:00:00')}${call(4418)}`);
+  t(`AC1 ${id}: calls whose PRs merged or closed are settled`, [on({ 4367: 'CLOSED', 4418: 'MERGED' })].map((r) => [r.state, r.why])[0], ['n/a', settled]);
+  t(`AC1 ${id}: the PRs are read in this repo`, asked, ['pr view 4418 --repo o/r --json state', 'pr view 4367 --repo o/r --json state']);
+  t(`AC2 ${id}: a call whose PR is still open is owed, timed by that call and not the settled one after it`, [on({ 4367: 'OPEN', 4418: 'MERGED' })].map((r) => [r.state, /^called for 5h ago/.test(r.why)])[0], ['never', true]);
+  t(`AC2 ${id}: GitHub not answering is unread, not settled or stopped`, [on({})].map((r) => [r.state, r.why])[0], ['unread', 'GitHub did not answer for PR #4418 in o/r']);
+
+  // The last try spawned; a call for another PR since was overtaken. Two calls on one line are both read.
+  log(`${header('07:00:00')}${call(12)}${spawn(12)}${header('09:00:00')}${call(4367).trimEnd()} | ${call(4418, 'DS-2')}`);
+  t(`AC1 ${id}: a settled call after a spawned try is not owed, the spawned one's PR not asked about`, on({ 4367: 'MERGED', 4418: 'MERGED' }).state, 'n/a');
+  t(`AC2 ${id}: either call on a joined line is owed while its PR is open`, [on({ 4367: 'OPEN', 4418: 'MERGED' }).state, on({ 4367: 'MERGED', 4418: 'OPEN' }).state], ['late', 'late']);
+
+  // A call above a log's first timed line is dated by the log's mtime, and its PR is still asked about.
+  log(call(4367));
+  utimesSync(join(O, 'supervisor.log'), ...at('2026-12-09T07:00:00Z'));
+  t(`AC1 ${id}: a call no line dates is settled only by its PR`, [on({ 4367: 'OPEN' }).state, on({ 4367: 'MERGED' }).state], ['never', 'n/a']);
+
+  log(`${header('07:00:00')}${call(12)}${spawn(12)}${header('09:00:00')}${call(4367).trimEnd()} | ${call(4418, 'DS-2')}`);
+  // AC3: the hourly watch raises the open call, and nothing once its PR merges.
+  const W = join(O, 'watch'), raised = [], cleared = [], found = [];
+  mkdirSync(W);
+  let states = { 4367: 'MERGED', 4418: 'MERGED' };
+  const deps = { flows: oflows, rows: () => [on(states)], addFindings: (es) => found.push(...es), ask: (x) => raised.push(x), unask: (x) => cleared.push(x), filedAs: () => null, comment: async () => ({ ok: true }) };
+  const T = Date.parse('2026-12-09T12:00:00Z');
+  await watchTick(W, deps, { now: T });
+  t(`AC3 ${id}: a requeued try whose PR merges raises no stopped ask or finding`, [raised.length, found.length], [0, 0]);
+  states = { 4367: 'MERGED', 4418: 'OPEN' };
+  await watchTick(W, deps, { now: T + 3600_000 });
+  states = { 4367: 'MERGED', 4418: 'MERGED' };
+  await watchTick(W, deps, { now: T + 2 * 3600_000 });
+  t(`AC3 ${id}: an ask raised while its PR was open clears once it merges`, [raised.length, cleared, Object.keys(readWatch(W).open)], [1, [1], []]);
+}
 
 // DS-1465: the hourly watch, over rows set by hand and fake needs-you, findings and comment deps.
 {
@@ -451,6 +504,139 @@ t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].st
   await watchTick(W5, await liveOn(A2), { now: T0 + 1000 });
   const kept = readWatch(W5).open['d-flow'].ask;
   t('DS-1552 AC3 a raise after a failed removal keeps an item of its own', [kept !== stale, readAsks(A2).map((a) => a.id).join() === String(kept)], [true, true]);
+}
+
+// DS-1569: a check that raises each stopped flow once, whatever slept, was killed, went idle or ran in another repo.
+{
+  const { addAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const { COMMENT_START_MS, liveWatchDeps, machineWide, watchPath } = await import('../desk/bin/promises.mjs');
+  const T0 = Date.parse('2026-12-10T10:00:00Z'), H = 3600_000, MINUTE = 60_000;
+  const late = (id, o = {}) => ({ id, what: id, window: '1h', ticket: null, state: 'late', last: '2026-12-10T07:00:00.000Z', age: 3 * H, why: null, ...o });
+  const good = (id, last) => late(id, { state: 'ok', last, age: 0 });
+  const folder = (n) => { const d = join(S, `1569-${n}`); mkdirSync(d, { recursive: true }); return d; };
+  const findingIds = (d) => { try { return readFileSync(join(d, 'findings.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).id); } catch { return []; } };
+  // The live needs-you and findings deps over state folder `d`; only the rows and GitHub are fake.
+  const live = async (d, flows, rows, o = {}) => ({ ...(await liveWatchDeps({ repoStateOf: (x) => x }, d)), machineDir: null, flows, rows: () => rows, comment: async () => ({ ok: true }), ...o });
+  const fl = (id) => row(id, { kind: 'file', path: `<state>/${id}.json` }, '1h');
+
+  // AC2: ages are taken when the round of passes began, so a 20-minute pass that wrote a 15m flow's evidence at its start leaves it good.
+  const beat = [row('beat', { kind: 'file', path: '<state>/round.json' }, '15m')];
+  writeFileSync(join(dirs.state, 'round.json'), '{}'); utimesSync(join(dirs.state, 'round.json'), ...at('2026-12-10T10:00:30Z'));
+  t('DS-1569 AC2 evidence a long round wrote at its start is late by the clock and good as of the round\'s start',
+    [T0 + 20 * MINUTE, T0].map((x) => check(beat, { dirs }, x)[0].state), ['late', 'ok']);
+  const given = [];
+  await watchTick(folder('asof'), await live(folder('asof'), beat, [], { rows: (x) => { given.push(x); return []; } }), { now: T0 + 20 * MINUTE, asOf: T0 });
+  t('DS-1569 AC2 the check takes ages as of the time it is given', given, [T0]);
+
+  // AC3: a check killed the moment it has added its item and finding, before any later step of its own.
+  const K = folder('kill'), kflows = [fl('k-flow')];
+  // What the record held at that moment ('{}' for none yet) is what the kill leaves.
+  let left = '{}';
+  const kdeps = await live(K, kflows, [late('k-flow')]);
+  await watchTick(K, { ...kdeps, ask: (...a) => { const id = kdeps.ask(...a); try { left = readFileSync(watchPath(K), 'utf8'); } catch { /* none yet */ } return id; } }, { now: T0 });
+  writeFileSync(watchPath(K), left);
+  t('DS-1569 AC3 the killed check had added its item and finding', [readAsks(K).length, findingIds(K).length], [1, 1]);
+  t('DS-1569 AC3 the watch already names the flow as raised', Object.keys(readWatch(K).open), ['k-flow']);
+  t('DS-1569 AC4 the tick after a killed check does not run it again', (await watchTick(K, await live(K, kflows, [late('k-flow')]), { now: T0 + 3 * MINUTE })).ran, false);
+  await watchTick(K, await live(K, kflows, [late('k-flow')]), { now: T0 + H });
+  t('DS-1569 AC3 the next check adds no second item or finding, and keeps the first item', [readAsks(K).map((a) => a.id), findingIds(K).length, readWatch(K).open['k-flow'].ask], [[1], 1, 1]);
+  await watchTick(K, await live(K, kflows, [good('k-flow', '2026-12-10T11:30:00.000Z')]), { now: T0 + 2 * H });
+  t('DS-1569 AC3 and the item clears by itself', [readAsks(K), readWatch(K).open], [[], {}]);
+  // Killed the same way, and recovered before the next check.
+  const K2 = folder('kill-2');
+  const orphan = addAsk(K2, 'stopped', T0, { settles: 'promise', flow: 'k-flow' }).id;
+  writeFileSync(watchPath(K2), JSON.stringify({ checked_at: new Date(T0).toISOString(), open: { 'k-flow': { since: new Date(T0).toISOString(), finding: null, ask: null } } }));
+  await watchTick(K2, await live(K2, kflows, [good('k-flow', '2026-12-10T10:30:00.000Z')]), { now: T0 + H });
+  t('DS-1569 AC3 an item a killed check never recorded clears once the flow is back', [orphan, readAsks(K2)], [1, []]);
+
+  // AC4: recovery comments that hang leave the check inside its time, are kept for the next, and are not posted twice.
+  const C = folder('comments');
+  const rec = (n) => ({ flow: `r${n}`, finding: `f${n}`, state: 'ok', why: null, at: new Date(T0).toISOString(), recovered_at: new Date(T0).toISOString() });
+  writeFileSync(watchPath(C), JSON.stringify({ checked_at: null, open: {}, recovered: [1, 2, 3, 4, 5, 6].map(rec), unclear: [] }));
+  let wall = 0, tried = [];
+  const slow = { clock: () => wall, filedAs: (id) => ({ tracker: 'jira', key: id }), comment: async (ref) => { tried.push(ref.key); wall += MINUTE; return { ok: false, err: 'timed out' }; } };
+  await watchTick(C, await live(C, [], [], slow), { now: T0 + H });
+  t('DS-1569 AC4 comments that hang a minute each end the check inside the supervisor\'s 5 minutes', [tried, wall <= COMMENT_START_MS + MINUTE, wall < 5 * MINUTE], [['f1', 'f2', 'f3'], true, true]);
+  t('DS-1569 AC4 the rest are kept, the untried first', readWatch(C).recovered.map((x) => x.finding), ['f4', 'f5', 'f6', 'f1', 'f2', 'f3']);
+  wall = 0; tried = [];
+  await watchTick(C, await live(C, [], [], slow), { now: T0 + 15 * 24 * H });
+  t('DS-1569 AC4 a filed one that still fails two weeks on is given up, so hung comments end', [tried, readWatch(C).recovered.map((x) => x.finding)], [['f4', 'f5', 'f6'], ['f1', 'f2', 'f3']]);
+  const C2 = folder('comments-2');
+  writeFileSync(watchPath(C2), JSON.stringify({ checked_at: null, open: {}, recovered: [rec(1)], unclear: [] }));
+  let recorded = null, posts = 0;
+  const cdeps = await live(C2, [], [], { filedAs: () => ({ tracker: 'jira', key: 'DS-9' }), comment: async () => { posts += 1; recorded = readFileSync(watchPath(C2), 'utf8'); return { ok: true }; } });
+  await watchTick(C2, cdeps, { now: T0 + H });
+  // The record as it stood mid-post is what a check killed there leaves.
+  writeFileSync(watchPath(C2), recorded);
+  await watchTick(C2, cdeps, { now: T0 + 2 * H });
+  t('DS-1569 AC4 a check killed posting a comment does not post it again', [posts, readWatch(C2).recovered], [1, []]);
+
+  // AC5: an n/a that comes and goes with the work keeps a stopped flow's item; any other clears it.
+  const idleFlow = [{ ...fl('i-flow'), when: { rows: [['runs', 'yes']], last: [['<state>/idle-1569.json', 'idle', null]] } }];
+  const I = folder('idle');
+  let runs = 'yes';
+  const idle = (x) => writeFileSync(join(dirs.state, 'idle-1569.json'), JSON.stringify({ idle: x }));
+  const evidence = (iso) => { writeFileSync(join(dirs.state, 'i-flow.json'), '{}'); utimesSync(join(dirs.state, 'i-flow.json'), ...at(iso)); };
+  const ideps = await live(I, idleFlow, null, { rows: (x) => check(idleFlow, { dirs, row: () => runs }, x) });
+  const items = () => readAsks(I).map((a) => a.id);
+  evidence('2026-12-10T07:00:00Z'); idle(null);
+  await watchTick(I, ideps, { now: T0 });
+  idle('fp');
+  await watchTick(I, ideps, { now: T0 + H });
+  t('DS-1569 AC5 a stopped flow whose batch goes idle keeps its item', [items(), Object.keys(readWatch(I).open)], [[1], ['i-flow']]);
+  idle(null);
+  await watchTick(I, ideps, { now: T0 + 2 * H });
+  t('DS-1569 AC5 and is not raised again when the batch is busy', [items(), findingIds(I).length], [[1], 1]);
+  idle('fp'); evidence('2026-12-10T12:30:00Z');
+  await watchTick(I, ideps, { now: T0 + 3 * H });
+  t('DS-1569 AC5 one that ran after it was raised clears, its batch idle or not', [items(), readWatch(I).recovered.map((x) => [x.state, x.recovered_at])], [[], [['ok', '2026-12-10T12:30:00.000Z']]]);
+  idle(null);
+  await watchTick(I, ideps, { now: T0 + 5 * H });
+  const raised = items();
+  runs = 'no';
+  await watchTick(I, ideps, { now: T0 + 6 * H });
+  t('DS-1569 AC5 a config change that no longer owes it clears it', [raised, items()], [[2], []]);
+
+  // AC6: a machine-wide flow is raised once, by the first repo to see it.
+  t('DS-1569 AC6 the machine\'s and the home repo\'s flows are the shared ones', ['checkin-digest', 'update-check', 'ci-main-red', 'ci-overflow', 'ci-record', 'release-check', 'release-trip', 'install-reload'].filter((id) => !machineWide(FLOWS.find((f) => f.id === id))), []);
+  t('DS-1569 AC6 a repo\'s own flows are not', ['supervisor-tick', 'supervisor-pass', 'handoff-file', 'driver-old-code', 'ledger-restore', 'base-sync'].filter((id) => machineWide(FLOWS.find((f) => f.id === id))), []);
+  const mflow = [row('m-flow', { kind: 'file', path: '<autopilot>/m.json' }), fl('own-flow')];
+  const trio = async (n) => { const [A, B, M] = ['a', 'b', 'm'].map((x) => folder(`${n}-${x}`)); return { A, B, M, on: (d, rows, o = {}) => live(d, mflow, rows, { machineDir: M, ...o }) }; };
+  const bothLate = [late('m-flow'), late('own-flow')];
+  const one = await trio('wide');
+  await watchTick(one.A, await one.on(one.A, bothLate), { now: T0 });
+  await watchTick(one.B, await one.on(one.B, bothLate), { now: T0 + MINUTE });
+  const flowsOf = (d) => readAsks(d).map((a) => a.flow).sort();
+  t('DS-1569 AC6 one stopped shared flow is one item and one finding for two repos, each raising its own besides', [flowsOf(one.A), flowsOf(one.B), findingIds(one.A).length, findingIds(one.B).length], [['m-flow', 'own-flow'], ['own-flow'], 2, 1]);
+  await watchTick(one.B, await one.on(one.B, [{ ...late('m-flow'), state: 'n/a', why: 'only where batches-run-by is supervisor' }, late('own-flow')]), { now: T0 + H + MINUTE });
+  t('DS-1569 AC6 a repo it is not owed in leaves the other\'s item', flowsOf(one.A), ['m-flow', 'own-flow']);
+  const commented = [];
+  await watchTick(one.B, await one.on(one.B, [good('m-flow', '2026-12-10T12:00:00.000Z'), late('own-flow')], { filedAs: (id, d) => { commented.push([id.includes('m-flow'), d === one.A]); return null; } }), { now: T0 + 2 * H + MINUTE });
+  t('DS-1569 AC6 any repo that sees its evidence back clears it, and looks for its finding where it was logged', [flowsOf(one.A), readWatch(one.M).open, commented], [['own-flow'], {}, [[true, true]]]);
+  // Repo B's long round began before A raised the flow, and as of then the same evidence was still in its window.
+  const lap = await trio('overlap');
+  await watchTick(lap.A, await lap.on(lap.A, [late('m-flow')]), { now: T0 });
+  const lapB = (last, o) => lap.on(lap.B, [good('m-flow', last)]).then((d) => watchTick(lap.B, d, o));
+  await lapB('2026-12-10T07:00:00.000Z', { now: T0 + 5 * MINUTE, asOf: T0 - 15 * MINUTE });
+  t('DS-1569 AC6 a check as of before the raise does not clear it on the evidence that was late', [flowsOf(lap.A), Object.keys(readWatch(lap.M).open)], [['m-flow'], ['m-flow']]);
+  await lapB('2026-12-10T10:30:00.000Z', { now: T0 + H + 5 * MINUTE, asOf: T0 - MINUTE });
+  t('DS-1569 AC6 and does on evidence since', [flowsOf(lap.A), readWatch(lap.M).open], [[], {}]);
+  // A repo that kept a shared flow open before there was a machine's record.
+  const old = await trio('move');
+  const seed = async (d, i) => {
+    const ask = addAsk(d, 'm-flow stopped', T0, { settles: 'promise', flow: 'm-flow' }).id;
+    writeFileSync(watchPath(d), JSON.stringify({ checked_at: null, open: { 'm-flow': { since: new Date(T0).toISOString(), finding: `f-${i}`, ask } }, recovered: [], unclear: [] }));
+  };
+  await seed(old.A, 'a'); await seed(old.B, 'b');
+  await watchTick(old.A, await old.on(old.A, [late('m-flow')]), { now: T0 + H });
+  await watchTick(old.B, await old.on(old.B, [late('m-flow')]), { now: T0 + H });
+  t('DS-1569 AC6 items raised per repo before become the first repo\'s one, with no finding added', [flowsOf(old.A), flowsOf(old.B), findingIds(old.A).length + findingIds(old.B).length, readWatch(old.M).open['m-flow'].finding, readWatch(old.A).open], [['m-flow'], [], 0, 'f-a', {}]);
+  // With another repo's check holding the machine's record, this one leaves the shared flows as they are.
+  const held = await trio('held');
+  mkdirSync(`${watchPath(held.M)}.lock`); writeFileSync(join(`${watchPath(held.M)}.lock`, 'pid'), `${process.ppid}\n`);
+  await seed(held.A, 'a');
+  await watchTick(held.A, await held.on(held.A, [good('m-flow', '2026-12-10T12:00:00.000Z'), late('own-flow')]), { now: T0 + H });
+  t('DS-1569 AC6 a held machine record leaves its flows to its holder', [flowsOf(held.A), Object.keys(readWatch(held.A).open).sort()], [['m-flow', 'own-flow'], ['m-flow', 'own-flow']]);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

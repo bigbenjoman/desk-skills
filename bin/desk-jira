@@ -1007,7 +1007,7 @@ fact_lines() {  # description text -> one "<line number>:<line>" per status, pri
   while IFS= read -r hit; do
     n="${hit%%:*}"; text="${hit#*:}"
     if [[ "$n" == "$first" && -z "$RULES_SIZE" ]] \
-      && printf '%s' "$text" | grep -qiE "${FACT_LEAD}"'size[*_]*[[:space:]]*[:=]'; then continue; fi
+      && grep -qiE "${FACT_LEAD}"'size[*_]*[[:space:]]*[:=]' <<< "$text"; then continue; fi
     printf '%s:%s\n' "$n" "$text"
   done <<<"$hits"
 }

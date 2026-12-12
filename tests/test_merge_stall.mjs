@@ -53,6 +53,31 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   const confirming = mergeStalls({ tickets: [ready('DS-1', 2363)], said: { 2363: { at: NOW - 60_000, lines: ['#2363 green at aaaaaaaaa — confirming'] } }, seen, now: NOW, green });
   t('AC3 a PR the driver looks at and neither merges nor holds is a stall', confirming.stalls.length, 1);
 }
+// ---- DS-1575: a green PR waiting its turn, or on its own sync try, is held, not left out --------------
+{
+  const seen = { 2363: { head: HEAD, since: NOW - 4 * STALL_MS } };
+  const stalls = (line, fields = {}) => mergeStalls({ tickets: [{ ...ready('DS-1', 2363), ...fields }], said: { 2363: { at: NOW - 60_000, lines: [line] } }, seen, now: NOW, green }).stalls.length;
+  const moved = '#2363 green at aaaaaaaaa, but main changed a.mjs since its checks ran at bbbbbbbbb';
+  t('DS-1575 AC1 one held behind the PR first in order is no stall', stalls(`${moved}, and it is not next in order (#2360 is first) — HELD, not updated this loop`), 0);
+  t('DS-1575 AC1 nor one the driver reads as not green yet while a check runs', j(['queued', 'in_progress'].map((s) => stalls(`#2363 not green yet (pending): merge extra check "mac" is ${s}`))), j([0, 0]));
+  t('DS-1575 AC1 one waiting on a merge extra check that never reported, or was skipped, is a stall', j(['has not reported', 'is skipped on this head, waiting for its run'].map((s) => stalls(`#2363 not green yet (pending): merge extra check "mac" ${s}`))), j([1, 1]));
+  t('DS-1575 AC1 one parked for a person to update is none', stalls('#2363 re-check and §3 pr-update-branch is no — parked for a person to update'), 0);
+  t('DS-1575 AC1 nor one at the day\'s update cap', j(['not updated again until tomorrow', 'no sync try asked again until tomorrow'].map((s) => stalls(`#2363 its checks are stale, but the cap MERGE_DRIVER_UPDATE_MAX=3 — ${s}`))), j([0, 0]));
+  const loop = (line) => mergeStalls({ tickets: [ready('DS-1', 2363)], said: {}, seen, log: [`${hhmm(NOW - 60_000)} ${line}`], now: NOW, green }).stalls.length;
+  t('DS-1575 AC1 nor any while the git stop or the GitHub budget holds every merge', j(['held: git is stopped', 'GitHub reads are held for the budget (a refusal, or an empty bucket): listing again in 60s'].map(loop)), j([0, 0]));
+  const wait = `${moved}; update already requested at aaaaaaaaa — waiting for it`;
+  t('DS-1575 AC1 one whose update was asked for, with no sync try of its own, is a stall', stalls(wait), 1);
+  const asked = (ms, head = HEAD) => ({ base_sync: { head, next: true, at: new Date(NOW - ms).toISOString() } });
+  t('DS-1575 AC1 one whose sync try was just asked for is none', stalls(wait, asked(60_000)), 0);
+  t('DS-1575 AC1 one asked for 15 minutes ago and not running is', stalls(wait, asked(STALL_MS)), 1);
+  t('DS-1575 AC1 nor is one asked at an earlier head any cover', stalls(wait, asked(60_000, 'b'.repeat(40))), 1);
+  // While its sync try runs, the ticket is no longer done, so its PR comes from the driver's open list.
+  const running = (fix) => mergeStalls({ tickets: [{ key: 'DS-1', state: 'running', result: { pr: 2363 }, ...asked(4 * STALL_MS), fix: { kind: 'sync', format: true, pr: 2363, head: HEAD, ...fix } }],
+    prs: [{ number: 2363, title: 'x', headRefName: 'x', baseRefName: 'main', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    said: { 2363: { at: NOW - 60_000, lines: [wait] } }, seen, now: NOW, green }).stalls.length;
+  t('DS-1575 AC1 one whose sync try is running is none, however long ago it was asked', running({}), 0);
+  t('DS-1575 AC1 one whose sync try finished and left its head is a stall again', running({ finished: '2026-12-09T11:50:00Z' }), 1);
+}
 // ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------
 {
   const view = (number, fields = {}) => ({ number, title: 'a change', headRefName: 'claude/x', baseRefName: 'main', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...fields });

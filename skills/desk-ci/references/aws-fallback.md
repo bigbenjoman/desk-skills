@@ -24,6 +24,10 @@ the AWS runner labels the repo's `.github/desk-ci.yml` declares (*A repo's AWS r
 | its fallback already on | leaves it on and opens no second issue; it opens one only when none was opened since the fallback went on (the first failed to open, or someone turned it on by hand) |
 | declares no AWS runner labels | changes nothing |
 | its `.github/desk-ci.yml` cannot be read (no file, or an API error) | changes nothing, names the repo and the error in the run's log, and fails the run once every repo is checked |
+| a run's jobs cannot be read because GitHub answered a 5xx or cut the reply short, three tries running | changes nothing, logs the repo `unchecked` naming the run, and does not fail the run on that account |
+
+Every read of a watched repo that GitHub answers with a 5xx, or with a reply that is not JSON, is
+tried twice more, 2 and then 4 seconds later, before it counts as failed.
 
 It reads each watched repo with an installation token of the read-only `desk-mirror-reader` GitHub
 App (desk-skills secrets `DESK_GH_APP_ID` and `DESK_GH_APP_PRIVATE_KEY`), which the workflow mints in

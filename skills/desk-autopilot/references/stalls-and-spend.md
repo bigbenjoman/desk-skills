@@ -179,6 +179,17 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
+The `text-model` lever trials the Stage 7 model: a ticket drawn on for it runs its Stage 7 start on its
+model (`sonnet`) at `high` effort, in place of `text=` (or of the ticket's tier with none set), and
+every other start as it would have. `trial:text-model` in the Phase 0 levers row enrols a repo. Since it
+moves that one start, a ticket may carry it beside any other lever, `worker-model` included, whose
+model never reaches that ticket's Stage 7 start. A model the CLI cannot start on falls back as
+`worker-model`'s does. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
+counts each later start that wrote the PR's title or body or a ticket comment again, and one more where
+the person rewrote any of them by hand. A ticket whose
+Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on
+another model than its arm's is weighed under neither.
+
 **Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
 (`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
 and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
@@ -270,7 +281,7 @@ its `runs:` line saying "in the local share (config §3b Worker location)" and t
 many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
 to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
 own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
-`handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
+`text-model`, `handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
 draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
 cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
@@ -299,8 +310,8 @@ other than desk's hold over the baseline rows: the cap is the workers still fitt
 under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
 after your CPU use, counted against every local worker on the computer. It never goes under
 `person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
-`cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
-`desk-env machine set person-use-floor=<n>`. The cap and the floor are the computer's, counted against
+`cpu-cores` row the floor alone holds. Change it with `desk-env machine set person-use-floor=<n>`;
+desk-q's cap leaves it out, showing the one the last pass recorded. The cap and the floor are the computer's, counted against
 every local worker on it where the machine profile sets a worker cap, so several batches' floors never
 add up past it. Each batch still keeps one
 local worker of its own (none with a floor of 0), counted against only that batch's own local
@@ -326,7 +337,12 @@ names the mode, since when, and `desk-env machine set person-use=off`, and its L
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
-and Seed after it), the services and the dev server. A session that renders pushes its screenshots to
+and Seed after it), the services and the dev server. **Every cloud session runs the installed desk
+release**: its brief, a fix try's included, first rebuilds the desk plugin from that commit, and the
+session stops with "desk release not built" where it cannot. The pass records the commit as
+`cloud.desk`, and a fix try sent to a session started on another release moves it to the installed one
+first. With no full commit installed (an unversioned install), or one not on origin/main, no cloud
+session starts and its tickets run here, and the pass says why. A session that renders pushes its screenshots to
 `desk-shots/<branch>/<its start time>` and leaves
 `_drag <file>_` cells in its PR. Before recording it done, the pass copies them into the ticket's
 screenshot directory, where the undraft step uploads them as a local worker's, and deletes that ref

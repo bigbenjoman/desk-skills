@@ -295,7 +295,7 @@ export const agoText = (at, now) => {
 const heldText = (n) => (n === 1 ? '1 ticket held behind it' : `${n} tickets held behind it`);
 
 // A key `key in (...)` can take: anything else a queue holds (a work id, an issue slug) is not asked about.
-const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+export const JIRA_KEY =/^[A-Z][A-Z0-9_]*-\d+$/;
 
 // Where to run a repo's own desk-jira, so its search uses that repo's config and credentials:
 // {cwd, env}, or {why} when its Jira status cannot be checked. The calling repo runs it as this process
