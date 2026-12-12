@@ -37,11 +37,13 @@ const eventsOf = (slug, kind) => read(slug).events.filter((e) => !kind || e.kind
 // One ticket's per-ticket row (phase0-report perTicket) on `arm` of the wrappers trial `tid`.
 let seq = 0;
 const jitter = seededRandom(7);
+// `usd` give or take 2%.
+const around = (usd) => usd * (1 + 0.04 * (jitter() - 0.5));
 function row(slug, arm, tid, o = {}) {
   seq += 1;
   return {
     slug, batch: null, key: `T-${seq}`, type: 'Story', size: seq % 2 ? 'S' : 'M', admitted_at: at(-20), merged_at: at(-10), state: 'done',
-    cost: 10 * (1 + 0.04 * (jitter() - 0.5)), cost_complete: true, preflight_cost: 0.1, starts: 1, fix_tries: 0, parks: 0, parks_by_class: {},
+    cost: around(10), cost_complete: true, preflight_cost: 0.1, starts: 1, fix_tries: 0, parks: 0, parks_by_class: {},
     denials: 1, ci_reds: 0, start_records: [{ at: at(-19), desk_commit: `${seq % 2 ? 'a' : 'b'}`.repeat(40), claude_version: '2.4.1', lever_fp: null, system_bytes: 1000, prompt_bytes: 100 }],
     pin: { set: arm === 'on' || arm === 'adopted' ? ['wrappers'] : [], arms: { wrappers: arm }, trial_ids: { wrappers: tid }, fp: null }, pin_mismatch: false, ...o,
   };
@@ -51,8 +53,8 @@ const arms = (slug, tid, n, on = () => ({}), off = () => ({}), names = ['on', 'o
   ...Array.from({ length: n }, (_, i) => row(slug, names[0], tid, on(i))),
   ...Array.from({ length: n }, (_, i) => row(slug, names[1], tid, off(i))),
 ];
-// Denials per start down 60% on the lever's arm, everything else equal.
-const better = { on: (i) => ({ denials: i % 5 < 2 ? 1 : 0 }), off: () => ({ denials: 1 }) };
+// Denials per start down 60% and cost down 10% on the lever's arm, everything else equal.
+const better = { on: (i) => ({ denials: i % 5 < 2 ? 1 : 0, cost: around(9) }), off: () => ({ denials: 1 }) };
 
 // A repo's state folder with a findings file for every merged row (bar `noFindings`) and a scanned
 // post-merge.jsonl, as evaluate() is handed it.
@@ -90,7 +92,7 @@ run([repo(A1, a1rows)]);
 const a1 = wrappersRow(A1);
 t('AC1 wrappers is adopted', [a1.decision, a1.state, a1.reason_code], ['adopt', 'adopted', 'adopt_all_conditions']);
 t('AC1 the mechanism is down about 60% with its interval clear of 25%', [Math.round(a1.mechanism.est * 100), a1.mechanism.hi90 < -0.25, a1.mechanism.p_benefit >= 0.9], [-60, true, true]);
-t('AC1 the cost ratio\'s upper bound is under 1.05', a1.cost.hi90 < 1.05, true);
+t('AC1 the cost ratio\'s upper bound is under 1.00', a1.cost.hi90 < 1, true);
 t('AC1 every guardrail is within its margin', a1.guardrails.map((g) => g.status), ['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
 const a1t = transitionOf(A1);
 t('AC1 one transition line, trial to adopted, with a 10% holdback', a1t.map((e) => [e.from, e.to, e.holdback?.share]), [['trial', 'adopted', 0.1]]);
@@ -278,7 +280,7 @@ run([repo(A4m, [
 ])]);
 const a4m = wrappersRow(A4m);
 t('the sample counts merged tickets per arm, with every outcome beside it', [a4m.n.on, a4m.n.off, a4m.n.outcomes], [30, 30, { on: 60, off: 30 }]);
-t('tickets parked before starting do not read as a saving', [Math.abs(a4m.cost.ratio - 1) < 0.05, Math.abs(a4m.cost.usd_per_admitted.on - 10) < 0.5], [true, true]);
+t('tickets parked before starting do not read as a saving', [Math.abs(a4m.cost.ratio - 0.9) < 0.05, Math.abs(a4m.cost.usd_per_admitted.on - 9) < 0.5], [true, true]);
 const A4h = 'acme__fewmerged';
 run([repo(A4h, [...arms(A4h, initial(A4h), 29, better.on, better.off), ...Array.from({ length: 20 }, (_, i) => row(A4h, i % 2 ? 'on' : 'off', initial(A4h), unstarted))])]);
 t('an arm with fewer merged tickets than the minimum holds, however many parked', [wrappersRow(A4h).decision, wrappersRow(A4h).reason_code, wrappersRow(A4h).reason, reasonWording(wrappersRow(A4h).reason_code)],
@@ -771,7 +773,7 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
 // ---- the rule itself ------------------------------------------------------------------------------------------------------------------------------
 t('the rule: no cost interval (a singular fit) does not adopt', decide({ ...{ state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4 }, mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, p_benefit: 1 }, cost: { ratio: null, lo90: null, hi90: null }, guardrails: [{ status: 'ok' }] }).reason_code, 'adopt_conditions_unmet');
 const ok = { status: 'ok' };
-const good = { mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, lo90: -0.7, hi90: -0.5, p_benefit: 1 }, cost: { ratio: 1, lo90: 0.95, hi90: 1.02 }, time: { ratio: 0.97, lo90: 0.9, hi90: 1.03, hours: { on: 5.8, off: 6 }, n: { on: 40, off: 40 } }, guardrails: [ok, ok] };
+const good = { mechanism: { metric: 'm', min_benefit: -0.25, est: -0.6, lo90: -0.7, hi90: -0.5, p_benefit: 1 }, cost: { ratio: 0.95, lo90: 0.9, hi90: 0.99 }, time: { ratio: 0.97, lo90: 0.9, hi90: 1.03, hours: { on: 5.8, off: 6 }, n: { on: 40, off: 40 } }, guardrails: [ok, ok] };
 const base = { state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now: NOW, holdbackWeeks: 4 };
 // DS-1070 AC7: kept only if cheaper and no slower.
 {
@@ -792,9 +794,16 @@ const base = { state: 'trial', n: { on: 40, off: 40 }, minN: 30, maxN: 150, now:
   t('DS-1070 AC5 each side\'s median hours, from first start to merge', te.hours, { on: 6, off: 10 });
   t('DS-1070 AC5 the ratio of the medians', te.ratio, 0.6);
   t('DS-1070 AC5 a ticket with no start, no merge or reworked is left out and counted', te.n, { on: 3, off: 3, excluded: { no_start: 1, reworked: 1, not_merged: 1 } });
-  t('DS-1070 AC7 the margin mirrors the cost one', [te.margin, DECISION_RULE.time_ratio_max], [1.05, DECISION_RULE.cost_ratio_max]);
+  t('DS-1070 AC7 the row carries the time margin', [te.margin, DECISION_RULE.time_ratio_max], [1.05, 1.05]);
 }
-t('the rule: a cost interval reaching 1.05 does not adopt', decide({ ...base, ...good, cost: { ratio: 1, lo90: 0.9, hi90: 1.05 } }).reason_code, 'adopt_conditions_unmet');
+// DS-1621: a lever adopts on cost only with its ratio's upper bound below 1.00.
+{
+  const costing = (hi90) => decide({ ...base, ...good, cost: { ratio: 0.95, lo90: 0.9, hi90 } });
+  t('DS-1621 AC1 an upper bound of 0.99 adopts', costing(0.99).decision, 'adopt');
+  const even = costing(1);
+  t('DS-1621 AC2 an upper bound of exactly 1.00 does not adopt, and its line says why', [even.decision, even.reason_code, even.reason], ['hold', 'adopt_conditions_unmet', 'cost ratio 0.95× (90%: 0.90× to 1.00×) does not rule out 1.00×']);
+  t('DS-1621 AC3 an upper bound of 1.02 does not adopt', [costing(1.02).decision, costing(1.02).reason_code], ['hold', 'adopt_conditions_unmet']);
+}
 t('the rule: a guardrail only watching does not adopt', decide({ ...base, ...good, guardrails: [ok, { status: 'watching' }] }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a lever with no registered minimum never adopts', decide({ ...base, ...good, mechanism: { ...good.mechanism, min_benefit: null, p_benefit: null } }).reason_code, 'adopt_conditions_unmet');
 t('the rule: a breach below the revert floor holds', decide({ ...base, ...good, n: { on: DECISION_RULE.revert_min_per_arm - 1, off: 20 }, guardrails: [{ name: 'acceptance', status: 'breached', p_worse: 1 }] }).reason_code, 'below_min_sample');
@@ -822,7 +831,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const QR = loadRegistry({ ...ENTRIES, 'review-reuse': { ...ENTRIES['review-reuse'], mechanism: { ...ENTRIES['review-reuse'].mechanism, minimum: 0.3, minimum_set: true } } });
   const byHand = (slug, lever, to, when) => append(slug, { kind: 'override', lever, to, actor: 'ben', reason_code: 'ben_override', reason: `${lever} ${to} by hand`, at: when });
   // review-reuse acts at Stage 7, so its rows carry the Stage 7 redos phase0-report counts on every ticket.
-  const qrow = (slug, key, arm, tid, o = {}) => row(slug, arm, tid, { review_rounds: arm === 'on' ? 1 : 3, stage7_redos: 0, pin: { set: arm === 'on' ? key.split('+') : [], arms: { [key]: arm }, trial_ids: { [key]: tid }, fp: null }, ...o });
+  const qrow = (slug, key, arm, tid, o = {}) => row(slug, arm, tid, { cost: around(arm === 'on' ? 9 : 10), review_rounds: arm === 'on' ? 1 : 3, stage7_redos: 0, pin: { set: arm === 'on' ? key.split('+') : [], arms: { [key]: arm }, trial_ids: { [key]: tid }, fp: null }, ...o });
   const qarms = (slug, key, tid, n) => [...Array.from({ length: n }, () => qrow(slug, key, 'on', tid)), ...Array.from({ length: n }, () => qrow(slug, key, 'off', tid))];
   const evalQ = (repos) => evaluate({ repos, now: NOW, tz: 'UTC', root: join(T, `pooled-q-${++seq}`), frozen: false, fingerprints: FP, registry: QR });
   const rowOf = (slug, lever) => evalsOf(slug).filter((x) => x.lever === lever).at(-1);
@@ -836,7 +845,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   evalQ([repo(Q6, qarms(Q6, 'review-reuse', tid6, 40))]);
   const q6 = rowOf(Q6, 'review-reuse');
   t('AC6 no audit recorded in the repo: it stays on trial', [q6.decision, q6.state, q6.reason_code, transitionOf(Q6, 'review-reuse').length], ['hold', 'trial', 'audit_missing', 0]);
-  t('AC6 the mechanism, cost and guardrails alone would adopt it', [q6.mechanism.p_benefit >= 0.9, q6.cost.hi90 < 1.05, q6.guardrails.every((g) => g.status === 'ok')], [true, true, true]);
+  t('AC6 the mechanism, cost and guardrails alone would adopt it', [q6.mechanism.p_benefit >= 0.9, q6.cost.hi90 < 1, q6.guardrails.every((g) => g.status === 'ok')], [true, true, true]);
   t('AC6 the row carries the audit counts and says what it needs', [q6.audits, /no blind audit/.test(q6.reason)], [{ recorded: 0, pending: 0 }, true]);
   const Q6b = 'acme__q6b';
   const tr6b = byHand(Q6b, 'review-reuse', 'trial', at(-30));
@@ -1067,7 +1076,7 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const QH = 'question-handling';
   const VALUES = ['batched', 'one-at-a-time', 'mixed'];
   const SINCE = at(-15);
-  const qrow = (slug, arm, o = {}) => row(slug, arm, null, { pin: { set: arm === 'batched' ? [] : [QH], arms: { [QH]: arm }, trial_ids: { [QH]: `${slug}/${QH}/initial` }, fp: null }, ...o });
+  const qrow = (slug, arm, o = {}) => row(slug, arm, null, { cost: around(arm === 'one-at-a-time' ? 9 : 10), pin: { set: arm === 'batched' ? [] : [QH], arms: { [QH]: arm }, trial_ids: { [QH]: `${slug}/${QH}/initial` }, fp: null }, ...o });
   // One repo: `n` asking tickets per value, each asking `count` times (once by default), plus two that
   // asked nothing; `ask[value](i)` gives each ask's figures: { raise, act } dollars, `push` and `digest`
   // presentations (a digest listing carrying `share` of its push, as digest.mjs writes it: 1 unless given,
