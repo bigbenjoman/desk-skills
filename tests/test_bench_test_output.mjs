@@ -139,6 +139,9 @@ const flags = ['--tasks', set, '--out', out, '--max-budget-usd', '1', '--total-b
 let r = run(flags, { STUB_CRASH: '1' });
 t('a bench whose runs fail still reports', r.status, 0);
 t('AC4 with no task accepted there is no cost per accepted task', /API-equivalent cost per accepted task \| no task accepted/.test(r.stdout), true);
+// A failing run treated before one of those attempts crashed, two of its lines lost.
+const runFolder = (start) => join(out, 'runs', readdirSync(join(out, 'runs')).find((d) => d.startsWith(start)));
+writeFileSync(join(runFolder('nofix.compact.'), 'test-logs', 'runs.jsonl'), `${JSON.stringify({ exit: 1, lost: 2, checked: true, fallback: null })}\n`);
 r = run(flags, { STUB_NO_COST: '' });
 if (r.status !== 0) console.log(r.stderr);
 t('AC4 the comparison runs', r.status, 0);
@@ -155,13 +158,14 @@ t('AC4 failed attempts count, though made again', `${b.failed} ${c.failed}`, '2 
 t('AC4 a failed attempt with no cost is missing, not free', JSON.stringify(c.cost), '{"sum":1,"missing":2,"of":4}');
 t('AC4 retries: the suite run again with nothing edited', `${b.reruns} ${c.reruns}`, '3 1');
 t('AC4 fallback reads of the full log', `${b.logReads} ${c.logReads}`, '0 2');
-t('the hook treated each plain suite run', `${c.treated} ${c.failing}`, '4 3');
-t('and lost no failure line', c.lost, 0);
-t('a piped run is left alone, with why', JSON.stringify([...c.leftAlone]), '[["the command is piped, not a test or build run by itself",2]]');
-t('AC4 elapsed time is recorded', b.minutes > 0 && c.minutes > 0, true);
+t('the hook treated each plain suite run, a failed attempt\'s included', `${c.treated} ${c.failing}`, '5 4');
+t('and lost no line but the two that attempt lost', `${c.lost} ${c.unchecked}`, '2 0');
+t('a piped run is left alone, with why', JSON.stringify([...c.leftAlone]), '[["the command is piped, or redirected to or from a file",2]]');
+t('AC4 elapsed time is each session\'s own, on both sides', `${b.minutes} ${c.minutes}`, '1 1');
+t('AC4 the model and effort are those the session\'s log names', [...b.madeAt.values(), ...c.madeAt.values()].join(), Array(4).fill('opus at medium').join());
 t('AC4 rtk missing stops its arm alone, with why', stops.get('rtk'), 'unavailable: rtk is not on PATH');
 
-const runDir = join(out, 'runs', readdirSync(join(out, 'runs')).find((d) => d.startsWith('nofix.compact.')));
+const runDir = runFolder('nofix.compact.');
 t('AC2 a treated run keeps its full logs', readdirSync(join(runDir, 'test-logs')).filter((f) => f.endsWith('.log')).length, 2);
 t('AC2 the model saw the failure and the exit status', /Exit code 1[^"]*FAIL the source is new: old \(want new\)[^"]*exit 1 · shortened/.test(readFileSync(join(runDir, 'transcript.jsonl'), 'utf8')), true);
 
@@ -170,9 +174,9 @@ t('AC4 too few pairs is insufficient evidence', /compact: insufficient evidence:
 t('AC4 rtk reads unavailable', r.stdout.includes('rtk: stopped: unavailable: rtk is not on PATH'), true);
 t('the report says these are not Stage 4b sessions', r.stdout.includes('not Stage 4b sessions'), true);
 const again = run(['report', '--tasks', set, '--out', out]);
-t('report prints it again and runs nothing', `${r.stdout.endsWith(again.stdout)} ${calls().length}`, 'true 0');
-run(flags);
-t('a scored run is reused, not paid for again', calls().length, 0);
+t('report prints it again and runs nothing', `${again.status} ${again.stdout.startsWith('TEST-OUTPUT TREATMENTS')} ${r.stdout.endsWith(again.stdout)} ${calls().length}`, '0 true true 0');
+const reused = run(flags);
+t('a scored run is reused, not paid for again', `${reused.status} ${reused.stdout.endsWith(again.stdout)} ${calls().length}`, '0 true 0');
 
 // ---- rtk there, with no filter for this repo's suite ----
 writeFileSync(join(bin, 'rtk'), '#!/bin/sh\n[ "$1" = --version ] && echo "rtk 1.3.0" || cat\n');
@@ -182,12 +186,16 @@ t('AC4 rtk with nothing it supports spends nothing and names the commands', rtkR
 t('one command it supports is enough', rtkWhy({ version: '1.3.0' }, ['bash tests/run.sh', 'npx vitest run']), null);
 
 // ---- the bar ----
-const arm = (over = {}, n = 12, input = 100) => ({ status: new Map(Array.from({ length: n }, (_, i) => [`t${i}`, 'accepted'])), input: new Map(Array.from({ length: n }, (_, i) => [`t${i}`, input])), lost: 0, failing: 3, treated: 9, ...over });
+const each = (n, v) => new Map(Array.from({ length: n }, (_, i) => [`t${i}`, v]));
+const arm = (over = {}, n = 12, input = 100) => ({ status: each(n, 'accepted'), input: each(n, input), madeAt: each(n, 'm at medium'), lost: 0, unchecked: 0, failing: 3, treated: 9, ...over });
 const was = arm();
 const verdict = (over, n, input) => judge(was, arm(over, n, input)).verdict;
 t('20% less over 12 pairs, nothing lost, is met', verdict({}, 12, 80), 'met');
 t('less than 20% is not met', verdict({}, 12, 81), 'not met');
-t('a lost failure line is not met', verdict({ lost: 1 }, 12, 50), 'not met');
+t('AC4 a pair made on another model is insufficient evidence', verdict({ madeAt: new Map([...was.madeAt, ['t0', 'n at medium']]) }, 12, 50), 'insufficient evidence');
+t('AC4 so is one whose log names no model', verdict({ madeAt: new Map([...was.madeAt, ['t0', null]]) }, 12, 50), 'insufficient evidence');
+t('and a failure whose lost lines cannot be counted', verdict({ unchecked: 1 }, 12, 50), 'insufficient evidence');
+t('a lost diagnostic line is not met', verdict({ lost: 1 }, 12, 50), 'not met');
 t('a task fewer accepted is not met', verdict({ status: new Map([...was.status, ['t0', 'rejected']]) }, 12, 50), 'not met');
 t('nor is one that failed instead', verdict({ status: new Map([...was.status, ['t0', 'failed']]) }, 12, 50), 'not met');
 t('11 pairs is insufficient evidence', verdict({}, 11, 50), 'insufficient evidence');
@@ -195,8 +203,13 @@ t('so is a treatment that never ran', verdict({ treated: 0, failing: 0 }, 12, 50
 t('and one that met no failing command', verdict({ failing: 0 }, 12, 50), 'insufficient evidence');
 
 const say = (id, name, input) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
-const use = transcriptUse([say('1', 'Bash', { command: 'npm test' }), say('2', 'Edit', { file_path: 'a' }), say('3', 'Bash', { command: 'npm test' }), say('4', 'Bash', { command: 'npm test' }), say('4', 'Bash', { command: 'npm test' })].join('\n'));
-t('a run after an edit is not a retry', `${use.runs} ${use.reruns}`, '3 1');
+const gave = (id, content = 'ok', failed = false) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: failed }] } });
+const NPM = { command: 'npm test' }, LOG = { file_path: '/tmp/x/test-logs/1.log' };
+const used = (...lines) => { const u = transcriptUse(lines.join('\n')); return `${u.runs} ${u.reruns} ${u.logReads}`; };
+t('a run after an edit is not a retry', used(say('1', 'Bash', NPM), gave('1'), say('2', 'Edit', { file_path: 'a' }), gave('2'), say('3', 'Bash', NPM), gave('3'), say('4', 'Bash', NPM), say('4', 'Bash', NPM), gave('4', 'Exit code 1\nno', true)), '3 1 0');
+const DENY = 'Permission to use Bash has been denied because';
+t('AC4 a refused command is no run or retry, nor one the wrapper refused, nor one with no result', used(say('1', 'Bash', NPM), gave('1'), say('2', 'Bash', NPM), gave('2', DENY, true), say('3', 'Bash', NPM), gave('3', 'Exit code 126\n[test-output] not run: x', true), say('4', 'Bash', NPM)), '1 0 0');
+t('AC4 a read of the full log that failed is no fallback read', used(say('1', 'Read', LOG), gave('1'), say('2', 'Read', LOG), gave('2', 'File does not exist.', true)), '0 0 1');
 
 // ---- the arguments ----
 const o = parseArgs(['--tasks', set, '--max-budget-usd', '2']);
