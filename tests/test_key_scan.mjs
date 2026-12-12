@@ -348,6 +348,11 @@ const printings = [
   ['a merge\'s combined diff', (l) => (l[0] === ' ' ? ` ${l}` : `${l[0]}${l}`)],
   ['git blame', (l, i) => `1a2b3c4d (Ben Lee 2026-12-11 10:00:00 +0000 ${i + 1}) ${l}`],
   ['a // comment with no space', (l) => `//${l}`],
+  // A run as wide as the key's own lines on every line.
+  ['grep -r on a path whose first 64 characters are letters and slashes', (l) => `${'home/ci/'.repeat(8)}.patch:${l}`],
+  ['a 64-digit hash before each line', (l, i) => `${String(i).padStart(64, '0a1b2c3d')} ${l}`],
+  ['a 64-digit hash after each line', (l, i) => `${l} ${String(i).padStart(64, '0a1b2c3d')}`],
+  ['a 64-digit hash before and after each line', (l, i) => `${String(i).padStart(64, '0a1b2c3d')} ${l} ${String(i).padStart(64, '4e5f6a7b')}`],
 ];
 const swapKey = pemOf(rsaKey(), 'pkcs1');
 for (const [name, f] of printings) {
@@ -393,6 +398,12 @@ t('DS-1528 a diff swapping a passphrase-encrypted PKCS1 or SEC1 key in for a mul
   const long = `${swapKey.split('\n').slice(0, 5).join('\n')}\n${Array.from({ length: 20000 }, (_, i) => `${'0123456789abcdef'.repeat(4)}  src/MIIE/MAP_${i}.mjs`).join('\n')}`;
   const began = Date.now();
   t('DS-1528 a cut-short key over a long log is not named, in under 10 seconds', [keyPrefixesIn(long), Date.now() - began < 10000], [[], true]);
+}
+// Passphrase headers over and over after one BEGIN line, with no ciphertext, are read in good time.
+{
+  const headers = pem(`Proc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,${'0123456789ABCDEF'.repeat(2)}\n`.repeat(400));
+  const began = Date.now();
+  t('DS-1528 passphrase headers repeated 400 times with no ciphertext give nothing, in under 2 seconds', [keyPrefixesIn(headers), Date.now() - began < 2000], [[], true]);
 }
 t('DS-1528 a diff swapping one placeholder for another gives nothing',
   keyPrefixesIn(pem(['-OLD_PLACEHOLDER', '+NEW_PLACEHOLDER'].join('\n'))), []);

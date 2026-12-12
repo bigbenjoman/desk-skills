@@ -231,7 +231,16 @@ function derKey(label, der) {
 }
 // A PKCS#1 or SEC1 key under a passphrase: its two headers, then a whole line of ciphertext, which every
 // such key has more than one of. Ciphertext states no length, so one cut short past that is still named.
-const LEGACY_LOCKED = /Proc-Type:\s*4,\s*ENCRYPTED[\s\S]*?DEK-Info:\s*[A-Z0-9-]+,[0-9A-Fa-f]{16,}[\s\S]*?[A-Za-z0-9+/]{64}/;
+// Each part is looked for after the last one's first match, so headers over and over cost no more than one.
+const LEGACY_LOCKED = [/Proc-Type:\s*4,\s*ENCRYPTED/, /DEK-Info:\s*[A-Z0-9-]+,[0-9A-Fa-f]{16}/, /[A-Za-z0-9+/]{64}/];
+function legacyLocked(text) {
+  let rest = text;
+  return LEGACY_LOCKED.every((part) => {
+    const m = part.exec(rest);
+    if (m) rest = rest.slice(m.index + m[0].length);
+    return m;
+  });
+}
 // Each PEM private key free text holds whole, as where its BEGIN line starts and its body ends: a body
 // that holds a key (wholeKey), however each of its lines was printed, up to its END line, the next PEM
 // line or the text's end. A placeholder, a stub, source text after a quoted BEGIN line and a
@@ -249,7 +258,10 @@ function isKey(label, b) {
 // its own: one starts as a key does (startsKey), which gives the key's size and its lines' width, so the rest
 // are runs of that width and a last one of exactly what is left. A run may have before it what the first had
 // joined to it (`//`) or a diff's `+`s, both base64 themselves. Runs of that width that are not the key's (an
-// old body a diff removes after a first line both share) are skipped from the front. TRIES bounds the work.
+// old body a diff removes after a first line both share) are skipped from the front. Where each line has
+// another run of that width too (a hash, a path's 64 letters), one run per line is tried: every line's first,
+// then every line's second (COLUMNS). TRIES bounds the work.
+const COLUMNS = 4;
 const BASE64 = /[A-Za-z0-9+/]+/g;
 const KEY_START = /M(?=[A-P])|b3BlbnNzaC1rZXktdjE/g;
 const KEY_MIN = 48;
@@ -260,8 +272,8 @@ const decoded = (s) => Buffer.from(s, 'base64');
 const startsKey = (label, b) => opensshStart(b)
   || (derSize(b) >= KEY_MIN && b[derHeader(b)] === (label === LOCKED ? 0x30 : 0x02));
 function keyAmong(label, lines) {
-  const runs = lines.flatMap((l) => l.match(BASE64) ?? []);
-  return runs.some((run, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
+  const runs = lines.flatMap((l, line) => (l.match(BASE64) ?? []).map((run) => ({ run, line })));
+  return runs.some(({ run }, i) => [...run.matchAll(KEY_START)].some(({ index }) => {
     if (!startsKey(label, decoded(run.slice(index, index + 24)))) return false;
     const first = run.slice(index);
     const joined = run.slice(0, index);
@@ -270,25 +282,33 @@ function keyAmong(label, lines) {
       const before = r.slice(0, Math.max(0, r.length - size));
       return r.length >= size && (before === joined || /^\+*$/.test(before)) ? r.slice(before.length) : null;
     };
-    const full = later.flatMap((r, at) => { const text = cut(r, first.length); return text ? [{ at, text }] : []; });
-    for (let skip = 0; skip <= Math.min(full.length, TRIES); skip++) {
-      const rest = full.slice(skip);
-      const start = decoded(first + rest.slice(0, TRIES).map((f) => f.text).join(''));
-      const need = Math.ceil(((derSize(start) || opensshSize(start)) * 4) / 3);
-      if (!need || need === Infinity) continue;
-      const count = Math.max(0, Math.floor(need / first.length) - 1);
-      const left = need - first.length * (count + 1);
-      if (rest.length < count) continue;
-      const body = first + rest.slice(0, count).map((f) => f.text).join('');
-      const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map((r) => cut(r, left)).filter(Boolean).slice(0, TRIES) : [''];
-      if (lasts.some((last) => isKey(label, decoded(body + last)))) return true;
-    }
-    return false;
+    // Each run of the key's width, with its line and which of that line's runs of that width it is.
+    const full = [];
+    later.forEach(({ run: r, line }, at) => {
+      const text = cut(r, first.length);
+      if (text) full.push({ at, text, line, column: full.at(-1)?.line === line ? full.at(-1).column + 1 : 0 });
+    });
+    const columns = Array.from({ length: COLUMNS }, (_, n) => full.filter((f) => f.line !== runs[i].line && f.column === n));
+    return [full, ...columns.filter((c) => c.length && c.length < full.length)].some((wide) => {
+      for (let skip = 0; skip <= Math.min(wide.length, TRIES); skip++) {
+        const rest = wide.slice(skip);
+        const start = decoded(first + rest.slice(0, TRIES).map((f) => f.text).join(''));
+        const need = Math.ceil(((derSize(start) || opensshSize(start)) * 4) / 3);
+        if (!need || need === Infinity) continue;
+        const count = Math.max(0, Math.floor(need / first.length) - 1);
+        const left = need - first.length * (count + 1);
+        if (rest.length < count) continue;
+        const body = first + rest.slice(0, count).map((f) => f.text).join('');
+        const lasts = left > 0 ? later.slice(count ? rest[count - 1].at + 1 : 0).map(({ run: r }) => cut(r, left)).filter(Boolean).slice(0, TRIES) : [''];
+        if (lasts.some((last) => isKey(label, decoded(body + last)))) return true;
+      }
+      return false;
+    });
   }));
 }
 // Whether body lines `ls` hold a whole key `label` names: a PKCS#1 or SEC1 key's ciphertext under its two
 // passphrase headers, or a key among the lines (keyAmong), or one wrapped unevenly, as they print it (pemBytes).
-const wholeKey = (label, ls) => LEGACY_LOCKED.test(ls.join('\n')) || keyAmong(label, ls)
+const wholeKey = (label, ls) => legacyLocked(ls.join('\n')) || keyAmong(label, ls)
   || isKey(label, pemBytes(ls)) || isKey(label, pemBytes(ls, true));
 // What colour and word-diff put inside a line, next to its base64: escape codes, and `[-old-]{+new+}`.
 const COLOUR = /(?:\x1b|\\+(?:u001b|x1b|e|033))\[[0-9;]*[A-Za-z]/gi;
