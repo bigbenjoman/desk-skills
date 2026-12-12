@@ -10,6 +10,7 @@
 //   codexReviews(text) -> [{ seat, vendor, login, n }], each Codex review call, desk-codex's or codex-exec.mjs review's
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
 //   deskReads(text)    -> [{ session, bytes }], per start, the desk skill file bytes Read before its first edit
+//   shellCommands(cmd) -> [[word, …]], one shell command's simple commands
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
 export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('\n') : '');
@@ -116,6 +117,57 @@ export function deskReads(text) {
     }
   }
   return out.map(({ session, bytes }) => ({ session, bytes }));
+}
+
+// A shell command as its simple commands, each a list of words with the quotes taken off, cut at each
+// unquoted ;, &, |, parenthesis and newline. Enough to find a call in one; not a shell: a redirection, a
+// substitution and a comment stay among the words. `strict` follows or refuses them instead, for a caller
+// that must know everything the command does: it leaves out comments and redirections to /dev/null or
+// another descriptor, keeps the file after a `<` as a word, and answers null for a substitution, a
+// subshell, a heredoc, a background job, an unclosed quote or any other redirection.
+export function shellCommands(src, { strict = false } = {}) {
+  const commands = [];
+  let words = [];
+  let word = null;
+  const endWord = () => { if (word != null) words.push(word); word = null; };
+  const endCommand = () => { endWord(); if (words.length) commands.push(words); words = []; };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'" || c === '"') {
+      word ??= '';
+      for (i += 1; i < src.length && src[i] !== c; i++) {
+        if (c === '"') {
+          if (strict && (src[i] === '`' || (src[i] === '$' && src[i + 1] === '('))) return null;
+          if (src[i] === '\\' && /["\\$`]/.test(src[i + 1] ?? '')) i += 1;
+        }
+        word += src[i];
+      }
+      if (strict && i >= src.length) return null;
+    } else if (c === '\\') {
+      i += 1;
+      if (src[i] !== '\n') word = (word ?? '') + (src[i] ?? '');
+    } else if (strict && '`()'.includes(c)) return null;
+    else if (strict && (c === '>' || (c === '&' && src[i + 1] === '>'))) {
+      const to = /&?>{1,2}\s*(?:\/dev\/null(?![\w/.-])|&\d)/y;
+      to.lastIndex = i;
+      if (!to.test(src)) return null;
+      if (/^\d$/.test(word ?? '')) word = null;
+      endWord();
+      i = to.lastIndex - 1;
+    } else if (strict && c === '<') {
+      if (src[i + 1] === '<' || src[i + 1] === '(') return null;
+      endWord();
+    } else if (strict && c === '&') {
+      if (src[i + 1] !== '&') return null;
+      endCommand();
+      i += 1;
+    } else if (strict && c === '#' && word == null) i = (src.indexOf('\n', i) + 1 || src.length + 1) - 2;
+    else if ('\n;&|()'.includes(c)) endCommand();
+    else if (/\s/.test(c)) endWord();
+    else word = (word ?? '') + c;
+  }
+  endCommand();
+  return commands;
 }
 
 // The calls a worker spends waiting on its own suite or the test lock, so a report can count them per
