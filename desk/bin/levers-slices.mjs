@@ -71,7 +71,7 @@ function markersOf(changes, keys, range, tz) {
   }
   const all = [...groups.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, cs]) => {
     const items = [...cs].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-    return { [key]: k, count: items.length, at: items[0].at, kinds: [...new Set(items.map((i) => i.kind))].sort(), items: items.slice(0, MAX_MARKERS) };
+    return { [key]: k, count: items.length, at: items[0].at, kinds: [...new Set(items.map((i) => i.kind))].sort(), items: items.slice(0, MAX_MARKERS) }; // cut-ok: a list
   });
   return { markers: all.slice(-MAX_MARKERS), left_out: Math.max(0, all.length - MAX_MARKERS) };
 }

@@ -9,16 +9,40 @@
 // The classifier is conservative: a step is runnable only when it names one of those sources and
 // nothing else a checker could not read (a page, staging, a script, a write). Anything it cannot tell
 // is the person's, as is a step naming a §3 row, a production gate or a person-step label.
-import { join, dirname } from 'node:path';
-import { readdirSync, readFileSync, existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
-import { claudeTools, followGrants } from './follow-tools.mjs';
-import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
+import { clipText } from './cut-text.mjs';
+import {
+  readMarked,
+  startHeadless,
+} from './decider.mjs';
+import {
+  addFindings,
+  findingEntry,
+} from './findings-log.mjs';
+import {
+  READ_COMMANDS,
+  ROOTS_ENV,
+} from './follow-read.mjs';
+import {
+  claudeTools,
+  followGrants,
+  toolFindingId,
+} from './follow-tools.mjs';
 import { logDir as ghLogDir } from './gh-calls.mjs';
-import { findingEntry, addFindings } from './findings-log.mjs';
-import { sameStep, followOnPending } from './harvest.mjs';
+import {
+  followOnPending,
+  sameStep,
+} from './harvest.mjs';
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const FOLLOW_RESULT_MARK = 'FOLLOW_RESULT:';
 const FOLLOW_EFFORT = 'low';
@@ -268,22 +292,30 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
 // Starts a checker for `steps` of ticket `t`, detached (decider.mjs startHeadless), its JSON result
 // written under <state>/follow/. -> the run to keep on the ticket (follow_run): { id, pid, started, out,
 // steps, login, findings? }, or { wait }, starting nothing, when no login can take it now. First it asks
-// the running claude which tools it has (follow-tools.mjs claudeTools): a name it lacks is not granted,
-// its Bash equivalent stands in, and each is a desk finding: in `findings` and in desk's findings log
-// (desk-findings.mjs addFindings, once per ticket, tool and version). The checker's environment carries
+// the running claude which tools it has (follow-tools.mjs claudeTools; KNOWN_TOOLS when it cannot say):
+// a name it lacks is not granted, its Bash equivalent stands in, and each, like a probe that got no list,
+// is a desk finding in desk's findings log (desk-findings.mjs addFindings, once per tool and version),
+// and in `findings` on the run that logged it first. The checker's environment carries
 // its roots for follow-read.mjs (DESK_FOLLOW_ROOTS) and no RIPGREP_CONFIG_PATH. The machine's GitHub call
 // log (gh-calls.mjs logDir) is read beside `dirs`, by Read and by follow-read.mjs alike.
 export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = null, cwd, env = process.env, claude = process.env.DESK_FOLLOW_CLAUDE || 'claude', now = new Date(), tools = claudeTools }) {
   const login = callLogin({ env, now: now.getTime() });
   if (login.wait) return { wait: login.wait };
-  const { version, tools: have } = tools({ state, claude, env: login.env });
+  const { version, tools: have, fallback } = tools({ state, claude, env: login.env });
   const { grant, missing } = followGrants(have);
-  const findings = missing.map((m) => `the follow-step checker was not granted ${m.tool}: ${have ? `Claude Code ${version ?? '(version unknown)'} has no tool by that name` : 'the running claude did not say which tools it has'}; ${m.instead ? `${m.instead} stand in for it` : 'nothing stands in for it'}`);
-  if (findings.length) {
+  const cc = `Claude Code ${version ?? '(version unknown)'}`;
+  const notes = [
+    ...(fallback ? [{ key: 'probe', what: `the follow-step checker's tool probe got no tool list from ${cc}; it was granted ${grant.join(' and ')}, the tools every build has`,
+      fix: 'find why `follow-tools.mjs probe` reads no init line with a tool list from this claude' }] : []),
+    ...missing.map((m) => ({ key: m.tool, what: `the follow-step checker was not granted ${m.tool}: ${cc} has no tool by that name; ${m.instead ? `${m.instead} stand in for it` : 'nothing stands in for it'}`,
+      fix: `grant the follow-step checker ${m.tool} only once the running Claude Code has it, or give it a Bash stand-in in follow-read.mjs` })),
+  ];
+  let findings = notes.map((n) => n.what);
+  if (notes.length) {
     try {
-      addFindings(missing.map((m, i) => findingEntry({ source: 'follow', ticket: t.key, at: now.toISOString(),
-        finding: { what: findings[i], evidence: [`claude --version: ${version ?? 'unknown'}`, `tools: ${have ? have.join(', ') : 'none reported'}`, 'desk/bin/follow-tools.mjs'],
-          fix: `grant the follow-step checker ${m.tool} only once the running Claude Code has it, or give it a Bash stand-in in follow-read.mjs` } })), state);
+      // Once per claude version and tool, not per ticket: only what this run logged first is reported.
+      findings = addFindings(notes.map((n) => findingEntry({ source: 'follow', ticket: t.key, at: now.toISOString(), id: toolFindingId(n.key, version),
+        finding: { what: n.what, evidence: [`claude --version: ${version ?? 'unknown'}`, `tools: ${fallback ? 'none reported' : have.join(', ')}`, 'desk/bin/follow-tools.mjs'], fix: n.fix } })), state).map((e) => e.what);
     } catch { /* still in the run record and the pass report */ }
   }
   const read = [...new Set([...dirs, ghLogDir(env)])];
@@ -298,7 +330,7 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
 // `tried` lists each command the checker ran, in full (the prompt asks for that), so it gets more room
 // than a one-line finding: three commands on long state paths run past 300 characters.
 const TRIED_MAX = 2000;
-const line = (s, n = 300) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+const line = (s, n = 300) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const RESULTS = ['pass', 'fail', 'pending', 'broken', 'unchecked'];
 
 // A step naming a line its run's log does not print (a per-check line, where CI logs only each suite's

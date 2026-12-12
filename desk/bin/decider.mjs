@@ -43,6 +43,7 @@ import { compareLine } from './stop-review.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
+import { clipText, cutText } from './cut-text.mjs';
 import { callLogin } from './call-login.mjs';
 import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -231,7 +232,7 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
   const waits = [];
   const drop = [];
   const take = [];
-  const short = (s) => (s.length > 160 ? `${s.slice(0, 159)}…` : s);
+  const short = (s) => clipText(s, 160);
   for (const item of items) {
     const row = /config §3 `?([\w-]+)`? is "([^"]*)"/.exec(item.text);
     const prevAt = item.prev?.since ?? item.prev?.requeued_at;
@@ -794,7 +795,7 @@ export function headlessCall({ state, kind, id, settings, prompt, addDirs, effor
 export function markedResult(text, mark) {
   let d = null;
   for (const line of String(text ?? '').split('\n').reverse()) { try { const x = JSON.parse(line); if (x?.type === 'result') { d = x; break; } } catch { /* not JSON */ } }
-  if (!d) return { cost: null, error: `no result (${String(text ?? '').trim().split('\n').slice(-1)[0]?.slice(0, 120) || 'empty output'})` };
+  if (!d) return { cost: null, error: `no result (${cutText(String(text ?? '').trim().split('\n').at(-1), 120) || 'empty output'})` };
   const cost = Number(d.total_cost_usd) || 0;
   const line = String(d.result ?? '').split('\n').reverse().find((l) => l.trimStart().startsWith(mark));
   if (!line) return { cost, error: `no ${mark} line` };

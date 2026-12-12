@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import { armEnv, keepSystem, parseArgs as benchArgs, printBench, promptFor, runBench, runClaude } from './bench.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
 import { accountFor } from './bench-quota.mjs';
+import { cutText } from './cut-text.mjs';
 import { usageDir } from './usage-probe.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
@@ -148,7 +149,7 @@ export function sandboxRefusals(text) {
     const key = p.call_id ?? `${out.length}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ call: (calls.get(p.call_id) ?? strings(p.command).join(' ')) || null, output: line.trim().slice(0, 300) });
+    out.push({ call: (calls.get(p.call_id) ?? strings(p.command).join(' ')) || null, output: cutText(line.trim(), 300) });
   }
   return out;
 }

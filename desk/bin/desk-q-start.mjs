@@ -55,7 +55,7 @@ const readStart = (file = startFile()) => {
 function keep(list, key, entry, file) {
   const s = readStart(file);
   const was = s[list] && typeof s[list] === 'object' ? s[list] : {};
-  const next = Object.fromEntries([[key, entry], ...Object.entries(was).filter(([k]) => k !== key)].slice(0, VIEWS_KEPT));
+  const next = Object.fromEntries([[key, entry], ...Object.entries(was).filter(([k]) => k !== key)].slice(0, VIEWS_KEPT)); // cut-ok: a list
   try { writeJsonAtomic(file, { ...s, [list]: next }); } catch { /* the next start reads afresh */ }
 }
 
@@ -100,6 +100,6 @@ export const saveFrame = (key, cols, rows, text, file = startFile()) => keep('fr
 // The commands view `key`'s last build asked, as build-memo.mjs's runOnce keys.
 export const savedReads = (key, file = startFile()) => ((r) => (Array.isArray(r) ? r : []))(readStart(file).reads?.[key]);
 export function saveReads(key, keys, file = startFile()) {
-  const list = keys.slice(0, READS_KEPT);
+  const list = keys.slice(0, READS_KEPT); // cut-ok: a list
   if (JSON.stringify(list) !== JSON.stringify(savedReads(key, file))) keep('reads', key, list, file);
 }

@@ -276,7 +276,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'command-chaining', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'meter', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -523,7 +523,7 @@ export function parseFlaky(items) {
     if (!x || /^none$/i.test(x.trim())) continue;
     const gt = x.indexOf(' > ');
     if (gt >= 0) {
-      const head = x.slice(0, gt);
+      const head = x.slice(0, gt); // cut-ok: to a position
       const j = head.lastIndexOf(': ');
       const name = j < 0 ? '' : head.slice(0, j).trim();
       const file = j < 0 ? '' : head.slice(j + 2).trim();
@@ -682,10 +682,10 @@ export function parseHolds(items, registry = REGISTRY) {
     const chk = why.indexOf(CHECK_MARK);
     if (cmd >= 0) {
       refused = `\`${x.trim()}\` carries command text, which desk does not run: name a merge hold check desk ships, as ${HOLD_FORM} (/desk-update proposes the rewrite)`;
-      why = why.slice(0, cmd).trim() || NO_REASON;
+      why = why.slice(0, cmd).trim() || NO_REASON; // cut-ok: to a mark's position
     } else if (chk >= 0) {
       const id = why.slice(chk + CHECK_MARK.length).trim();
-      why = why.slice(0, chk).trim() || NO_REASON;
+      why = why.slice(0, chk).trim() || NO_REASON; // cut-ok: to a mark's position
       const ids = holdCheckIds(registry);
       if (registry.get(id)?.hold) handler = id;
       else refused = `\`${x.trim()}\` names \`${id}\`, which is no merge hold check desk ships${ids.length ? ` (it ships ${ids.join(', ')})` : ' (it ships none yet)'}`;

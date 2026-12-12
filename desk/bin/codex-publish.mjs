@@ -24,6 +24,7 @@ import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, 
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
 import { SANDBOX_WRITE } from './codex-exec.mjs';
+import { cutText } from './cut-text.mjs';
 import { envFileRels } from './desk-lines.mjs';
 import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
 import { criteria } from './ticket-refresh.mjs';
@@ -232,7 +233,7 @@ export function ticketShown(wt, key, rec, opts) {
   const plain = `feat: ${key} Codex build`;
   const criteria = rec.criteria ?? [];
   const [title, asked] = keysWithheld(wt, [rec.title || plain, criteria.join('\n')], null, opts);
-  return { title: (title ?? plain).slice(0, 200), criteria: asked === null ? ["(withheld: the ticket's criteria hold what looks like a key)"] : criteria };
+  return { title: cutText(title ?? plain, 200), criteria: asked === null ? ["(withheld: the ticket's criteria hold what looks like a key)"] : criteria };
 }
 
 // checkPatch's denied paths as a park or a report may show them: a path, or a reason (a link's target),
@@ -287,7 +288,7 @@ export function prePushFailure(out) {
 }
 
 const NOT_REACHED = 'Not reached: the commit, push, PR, review and Jira steps';
-const firstLines = (text, max = 600) => { const s = String(text ?? '').trim().replace(/\s+/g, ' '); return s.length > max ? `${s.slice(0, max)}…` : s; };
+const firstLines = (text, max = 600) => { const s = String(text ?? '').trim().replace(/\s+/g, ' '); return s.length > max ? `${cutText(s, max)}…` : s; };
 
 // The park questions the check and the publish end in.
 // `withheld`: secretsIn found a key in the final message, so the park does not quote it.

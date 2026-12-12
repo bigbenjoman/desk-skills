@@ -81,7 +81,7 @@
 //   add --json for the decision as JSON (with `always`, the ALWAYS suites), or --github-output to append scope=, suites=, shells=, bash32=
 //   and unclaimed= to $GITHUB_OUTPUT. --l3-direct (tests/related.sh) runs an L3 suite only for a change it claims
 //   directly, and leaves one it reaches only through imports for CI: `ci` in the JSON, a ci= line, and
-//   "left for CI" lines; it also writes changed= and direct=, the suites nearest() the change. --by-name (tests/related.sh) narrows a change to a desk/bin/ .mjs module
+//   "left for CI" lines; it also writes changed= and direct=, the suites nearest() the change, and covers=, coveredBy()'s. --by-name (tests/related.sh) narrows a change to a desk/bin/ .mjs module
 //   by the names it changes: `narrowed` in the JSON and a narrowed= line. --claims <path> lists the suites claiming a path; --unclaimed lists tracked files no
 //   suite claims; --layers [<file>...] names each suite (every one, or these files) whose layer line is
 //   missing, doubled or unknown, and exits 1 when there is one.
@@ -1125,6 +1125,14 @@ export function nearest(changes, map, before = null) {
   return { changed, direct: all.filter((s) => direct.has(s)) };
 }
 
+// The suites whose covers: or covers-file: line names a changed file, old name or new: by its path, or, for
+// a document or a suite, by a glob too. A glob names no other script, as in buildMap().
+export function coveredBy(changes, map) {
+  const paths = changes.flatMap((c) => [c.path, c.from]).filter(Boolean);
+  const names = (g, p) => (g.includes('*') ? (isSuite(p) || !CODE_EXT.test(p)) && globRe(g).test(p) : g === p);
+  return map.suites.filter((s) => s.covers.some((g) => paths.some((p) => names(g.replace(/,$/, ''), p)))).map((s) => s.file);
+}
+
 // What a script loads into its own process (ES imports, static or `import()`, and shell `source` / `.`
 // lines) and what it launches as a command by a path built from a directory: `join(BIN, 'x.mjs')`
 // (and `resolve(...)`, `new URL('./x', import.meta.url)`, Python's `os.path.join`) in JavaScript or
@@ -1300,6 +1308,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const out = process.env.GITHUB_OUTPUT;
     const near = l3Direct ? nearest(changes ?? [], map, before) : null;
     if (!out || !existsSync(dirname(out))) { console.error('GITHUB_OUTPUT is not set'); process.exit(2); }
-    appendFileSync(out, `scope=${d.scope}\nreason=${d.reason}\nsuites=${d.suites.join(' ')}\nshells=${d.shells.join(' ')}\nbash32=${d.bash32.join(' ')}\nunclaimed=${(d.unclaimed ?? []).join(' ')}\n${l3Direct ? `ci=${(d.ci ?? []).join(' ')}\nchanged=${near.changed.join(' ')}\ndirect=${near.direct.join(' ')}\n` : ''}${byName ? `narrowed=${(d.narrowed ?? []).join('; ')}\n` : ''}`);
+    appendFileSync(out, `scope=${d.scope}\nreason=${d.reason}\nsuites=${d.suites.join(' ')}\nshells=${d.shells.join(' ')}\nbash32=${d.bash32.join(' ')}\nunclaimed=${(d.unclaimed ?? []).join(' ')}\n${l3Direct ? `ci=${(d.ci ?? []).join(' ')}\nchanged=${near.changed.join(' ')}\ndirect=${near.direct.join(' ')}\ncovers=${coveredBy(changes ?? [], map).join(' ')}\n` : ''}${byName ? `narrowed=${(d.narrowed ?? []).join('; ')}\n` : ''}`);
   }
 }

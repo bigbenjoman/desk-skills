@@ -167,6 +167,7 @@ function repo(name, port, { workers = 2, tickets, sizes = {}, epics = {}, histor
     mkdirSync(join(state, 'orchestrators'), { recursive: true });
     writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: qp, batch: batch ?? name, pid: 1, at: new Date(pass).toISOString(),
       ...(next == null ? {} : { next: new Date(next).toISOString() }) }));
+    writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: new Date(pass).toISOString(), cap: { config: 3, effective: 3, why: null } })}\n`);
   }
   writeFileSync(join(state, 'eta-history.jsonl'), history.map(([size, hours], i) => {
     const merged = at - (i + 1) * HOUR;
@@ -497,12 +498,11 @@ writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n| person
 {
   const s = Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 });
   t('DS-1504 AC5 the mode line shows the floor the pass applies now, not the one recorded', modeOf(s), 'you\'re using this computer: local cap 2 · since 09:05');
-  // AC3: the lowered cap names the ready tickets it holds back (P-3, which the cap of 3 would start) and
-  // the setting that changes it.
-  t('DS-1504 AC3 AC5 the repo row\'s cap shows that floor, the ready tickets waiting on it and the setting',
-    s.includes('cap 2 (set 3; you\'re using this computer, 1 ready wait on it; desk-env machine set person-use-floor=<n> sets the least)'), true);
-  const home = JSON.stringify(Q.homeJson(Q.loadRepos(FIXED), { all: true, now: FIXED }));
-  t('DS-1504 AC3 so does its home row', home.includes('"cap_now":2,"cap_why":"you\'re using this computer, 1 ready wait on it; desk-env machine set person-use-floor=<n> sets the least"'), true);
+  // The floor is not in the cap shown, which is the last pass's alone.
+  t('DS-1580 AC1 the Queue shows the last pass\'s cap, not that floor', / · cap 3 [·│]/.test(s), true);
+  const home = Q.homeJson(Q.loadRepos(FIXED), { all: true, now: FIXED });
+  t('DS-1580 AC1 so does its home row', (({ workers: w }) => [w.cap_now, w.cap_why])(home.repos.find((x) => x.name === 'inuselocal')), [3, null]);
+  t('DS-1580 the forecast still starts workers up to the floor', Q.capNow(repoAt('inuselocal')), 2);
 }
 writeFileSync(zenv.DESK_MACHINE, PERSON_ON);
 {

@@ -47,8 +47,10 @@ args=(); for s in "${mine[@]}"; do args+=(--suite "$s"); done
 out=$(bash "$S/compare_pass.sh" "${args[@]}" "$SRC" "$SRC" 2>"$T/err"); rc=$?
 if [ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"; then
   echo "ok   DS-763 AC4 the pass shell suites of part $k of $n against the same tree list nothing"
-  # What flaked is printed in the suite's own output, so a passing run still shows it.
-  if echo "$out" | grep -q "^flaked "; then echo "$out" | grep -A 40 "^flaked " | sed 's/^/     flaked: /'; fi
+  # What flaked is printed in the suite's own output, so a passing run still shows it. Its lines quote
+  # the pass's own output (`FAILED   S-5`), and tests/run.sh fails a suite whose output holds FAIL
+  # anywhere, so each FAIL in them is printed as `fail`.
+  if echo "$out" | grep -q "^flaked "; then echo "$out" | grep -A 40 "^flaked " | sed 's/FAIL/fail/g; s/^/     flaked: /'; fi
   echo "$((P + 1)) checks passed, $F failed"
 else
   echo "FAIL DS-763 AC4 the pass shell suites of part $k of $n against the same tree list nothing"

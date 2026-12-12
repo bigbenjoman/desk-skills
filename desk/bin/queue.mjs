@@ -16,6 +16,7 @@ import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeH
 import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
+import { cutText, wellFormed } from './cut-text.mjs';
 import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
 import { sessionProcs, startNeverCame } from './never-started.mjs';
@@ -424,7 +425,7 @@ function finish(q, key, n, pr) {
   if (t.branch && pr.headRefName !== t.branch) throw new Error(`PR #${n} is from ${pr.headRefName}, not ${key}'s branch ${t.branch}: nothing recorded`);
   const base = baseOf(q);
   if (pr.baseRefName !== base) throw new Error(`PR #${n} is into ${pr.baseRefName}, not this batch's base ${base}: nothing recorded`);
-  const was = String(t.park?.question ?? '').split('\n')[0].slice(0, 120);
+  const was = cutText(String(t.park?.question ?? '').split('\n')[0], 120);
   applySet(t, [...doneOnPr(n, { draft: pr.isDraft, summary: `PR #${n}: its last step finished by the orchestrator, after the worker parked${was ? ` (${was})` : ''}` }),
     ...(t.branch ? [] : [`branch=${pr.headRefName}`])]);
   save(q);
@@ -671,6 +672,8 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // A fresh session, so a killed worker waiting to resume no longer does.
   Object.assign(t, keepRequeuedPr(t), { prev_park: prevPark, ...(byOther ? { merged_at: null } : {}), state: pending.length ? 'parked' : 'triaged', open_questions: 0, park: pending.length ? heldPark(pending) : null, held_by: pending.join('|') || null, ...(t.held_outside ? { held_outside: outside.join('|') || null } : {}), session_id: null, pid: null, running_at: null, idle_passes: 0, log_bytes: 0, resume: null, resume_why: null, usage_paused: null, login_move: null, failed: null,
     handoff: fromStage ? 'pending' : null,
+    // Sent to start over (--fresh): the pass then records it on no open PR of its own (pass/stuck-prs.mjs).
+    requeued_fresh: fresh || null,
     // Done by another's PR no longer, once sent back for work of its own.
     spine_check: null, spec_check: null, approved: null, approved_at: null, done_by: null,
     // Its priority holds (pass.mjs, spawn-order.mjs timedPriorityHold) start over, released ones too.
@@ -1855,7 +1858,7 @@ switch (cmd) {
     for (const u of unless) {
       const eq = u.indexOf('=');
       if (eq < 1) throw new Error(`set --unless wants <field>=<value>, not "${u}"`);
-      const field = u.slice(0, eq), value = u.slice(eq + 1);
+      const field = u.slice(0, eq), value = u.slice(eq + 1); // cut-ok: to an '=''s position
       if (String(t[field] ?? '') === value) throw new Error(`${key}'s ${field} is ${value} now, so it is not written (--unless ${u}): ${pairs.join(' ')}`);
     }
     const held = unmergedBlockers(q, t, blockersOf(t));
@@ -2314,7 +2317,7 @@ switch (cmd) {
 
   case 'get': {
     const t = found(q, args[0]);
-    console.log(JSON.stringify(t.state === 'running' && t.location !== 'cloud' ? { ...t, live: liveOf(t) } : t, null, 2));
+    console.log(JSON.stringify(t.state === 'running' && t.location !== 'cloud' ? { ...t, live: liveOf(t) } : t, wellFormed, 2));
     break;
   }
 
@@ -2332,7 +2335,7 @@ switch (cmd) {
   }
 
   case 'list':
-    console.log(JSON.stringify(q, null, 2));
+    console.log(JSON.stringify(q, wellFormed, 2));
     break;
 
   case 'render':

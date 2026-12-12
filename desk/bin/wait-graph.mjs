@@ -217,7 +217,7 @@ const CLAIM_MS = 30 * 60 * 1000;
 // -> { lines, delivered() }
 export function reportCycles(graph, { dir = cyclesDir(), complete = true, dry = false, now = Date.now() } = {}) {
   const cycles = graph.cycles;
-  const file = (c) => join(dir, `${createHash('sha256').update(c.sig).digest('hex').slice(0, 24)}.json`);
+  const file = (c) => join(dir, `${createHash('sha256').update(c.sig).digest('hex').slice(0, 24)}.json`); // cut-ok: a hash
   // This pass's own claims carry its token, so it never marks delivered a marker another pass has since
   // dropped (its cycle gone) or taken over.
   const token = `${process.pid}-${randomBytes(6).toString('hex')}`;

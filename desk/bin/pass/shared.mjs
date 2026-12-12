@@ -1,6 +1,7 @@
 // The pure helpers more than one phase of a pass uses, and the snapshot every phase starts from. Each
 // takes what it reads as arguments: none starts a process, calls git, gh or Jira, or writes the queue.
 // A helper that does any of those stays in pass.mjs as an action handler.
+import { cutText } from '../cut-text.mjs';
 import { isNone, CONFIG_ROWS } from '../desk-env.mjs';
 import { resetText, limitName } from '../usage-limit.mjs';
 import { HANDOFF_STAGES, requeueStage } from '../handoff.mjs';
@@ -188,7 +189,7 @@ export const deskStep = (s) => [LINK_STEP, UPLOAD_STEP].some((p) => String(s?.st
 export const deskSteps = (steps, pr = null) => (Array.isArray(steps) ? steps : []).filter((s) => deskStep(s) && !staleUpload(s, pr));
 // A park's own words, kept as the one follow-on step a merge-only park leaves for after its merge, after
 // any steps desk made in an earlier round (`had`, the ticket's follow_on).
-export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: park.trim().slice(0, FOLLOW_ON_MAX), row: null }])}`;
+export const parkFollowOn = (park, had) => `follow_on=${JSON.stringify([...deskSteps(had), { step: cutText(park.trim(), FOLLOW_ON_MAX), row: null }])}`;
 // What green means here, from config §4 Required and Advisory checks' values: unset or `none` is none.
 export function gateListsOf({ required, advisory }) {
   const list = (v) => (v && !isNone(v) ? v : []);
@@ -295,6 +296,9 @@ export const liveReadsUnparsed = (readRow) => (readRow.errors.length
 
 // A review try (kind rereview) reviews its PR's head and changes no file.
 export const reviewOnlyTry = (t) => Boolean(t?.fix && !t.fix.finished && t.fix.kind === 'rereview');
+// Set on the spawn that starts a ticket's unfinished fix try, so fixTryStale tells a try whose worker ran
+// from one still waiting for its first: the queue fields to set, none when it has started or finished.
+export const fixStartSets = (t, at) => (t.fix && !t.fix.finished && !t.fix.started ? [`fix.started=${at}`] : []);
 // A cloud ticket runs in the cloud until its PR is read (advanceCloud records result.pr and
 // cloud.pr_at), and its branch is then on origin. A fix try of a kind the session can work from what
 // the PR shows (cloudTakes) goes back to that session (cloudFixRoute), or to a new cloud session
@@ -390,8 +394,9 @@ export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } =
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
-// resume or handoff (which run here), or with the effort lever on (`effort`), which no cloud session
-// can be given. A conflict try on a live session is sent to it whatever else holds (issue-1743 AC1):
+// resume or handoff (which run here), an escalation try (fix-tries.mjs escalationStep), whose model, effort
+// and Codex diagnosis are set at a local start, or with the effort lever on (`effort`), which no cloud
+// session can be given. Any other conflict try on a live session is sent to it (issue-1743 AC1):
 // one the merged-tree check holds, a resume or handoff, or with the effort lever on. Otherwise it would
 // wait on the archive and its session be abandoned with nothing sent; sent, it is given up on only once
 // its window passes or the send fails (`abandoned_after_send`), and then runs here as before.
@@ -401,7 +406,7 @@ export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } =
 // test: its review, checks and feedback tries stay a local worker's, as on any locally built PR.
 export function cloudFixRoute(t, { effort = false, unpushed = () => null } = {}) {
   const f = t?.fix;
-  if (!f || f.finished) return null;
+  if (!f || f.finished || f.escalate) return null;
   if (!cloudPrHere(t)) return !effort && localConflictCloud(t, unpushed) ? 'new' : null;
   if (t.cloud?.local_pr && !(conflictOnly(t) && unpushed() === 0)) return null;
   if (f.kind === 'conflict' && cloudSessionLive(t)) return 'send';
@@ -763,4 +768,4 @@ export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t)
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>
-  `failed=${JSON.stringify({ why: String(why).replace(/\s+/g, ' ').trim().slice(0, 600), at, ...(subtype ? { subtype } : {}) })}`;
+  `failed=${JSON.stringify({ why: cutText(String(why).replace(/\s+/g, ' ').trim(), 600), at, ...(subtype ? { subtype } : {}) })}`;

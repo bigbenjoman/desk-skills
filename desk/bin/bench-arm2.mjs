@@ -232,6 +232,14 @@ export function reviewParts(dir = join(skillsDir(), 'desk-review')) {
   return { format: format.trim(), argue: argue.split('\n').map((l) => l.replace(/^> ?/, '')).join(' ').replace(/\s+/g, ' ').trim(), defaultBar: join(dir, 'references', 'review-bar.md') };
 }
 
+// Phase 3's *Tracing a server-set value* paragraph, word for word, its <TIP> read as `tip`.
+export function tracingRule(dir, tip) {
+  const file = join(dir, 'references', 'phase-3-find.md');
+  const quote = /\*\*Tracing a server-set value\.\*\*[\s\S]*?((?:^ *> ?.*\n)+)/m.exec(readFileSync(file, 'utf8'))?.[1];
+  if (!quote) throw new Error(`no server-set value paragraph in ${file}`);
+  return quote.trim().split('\n').map((l) => l.replace(/^ *> ?/, '')).join('\n').replaceAll('<TIP>', tip);
+}
+
 // The Lena finder's prompt, without its frontmatter: as installed, else as shipped beside this script.
 export function lenaPrompt() {
   const file = [join(homedir(), '.claude', 'agents', 'lena-code-reviewer.md'), join(HERE, '..', '..', 'agents', 'lena-code-reviewer.md')].find(existsSync);
@@ -252,20 +260,23 @@ export function reviewBar(repo, wt, parts) {
   return readFileSync(file, 'utf8').trim();
 }
 
-// The one brief both seats read.
-export function seatBrief({ bar, asks, files, instructions, intent, parts }) {
+// The one brief every seat reads, here and in finder-eval.mjs. `task` null leaves out *Your task*;
+// `rules` are more paragraphs after the evidence rule.
+export function seatBrief({ bar, asks, learned = '', files, instructions, intent, parts, diff = DIFF_COMMAND, task = parts.argue, rules = [] }) {
   return [
     'Read-only. No Edit, no Write, no git state changes, no `gh pr review`, no `gh run rerun`; fixes described in prose only.',
     '## The review bar', bar,
     ...(asks ? ['## What review here consistently asks for', asks] : []),
+    ...(learned ? ['## Learned checks', learned] : []),
     'The bar\'s definitions win, and the FINDING block below is the output format. Never use P3.',
-    '## The diff', `Run \`${DIFF_COMMAND}\` to read the change. Never paste it or ask for it elsewhere.`,
+    '## The diff', `Run \`${diff}\` to read the change. Never paste it or ask for it elsewhere.`,
     '## Changed files', files.join('\n'),
     '## Repo instructions', instructions || 'None named.',
     '## Intent', intent.trim(),
     '## Round', 'Round 1.',
-    '## Your task', parts.argue,
+    ...(task ? ['## Your task', task] : []),
     'Every behavioural claim needs a file:line in real code. An inference from a name is not evidence. NO FINDINGS is the expected result for most changes and is not a failure.',
+    ...rules,
     '## Format', 'Answer with one block per finding, or NO FINDINGS:', parts.format,
     'End your answer, after the blocks or NO FINDINGS, with one line `FILES READ: <path>, <path>, …`: every repo-relative file you opened, the diff\'s included.',
   ].join('\n\n') + '\n';

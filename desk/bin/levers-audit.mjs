@@ -28,6 +28,7 @@
 //
 //   import { runAudits, sampleAudits, auditTask, auditBrief } from './levers-audit.mjs'
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { batchPaths, expandHome, workerModels } from './desk-env.mjs';
 import { REGISTRY, AUDIT_P0, armOn, armOff, trialArms } from './lever-registry.mjs';
@@ -478,7 +479,7 @@ export async function runAudits({
       if (!i) return;
       paid(i, s);
       i.tries = (i.tries ?? 0) + 1;
-      i.error = String(why).slice(0, 300);
+      i.error = cutText(String(why), 300);
       i.state = i.tries >= SPAWN_TRIES ? 'failed' : 'queued';
       out.failed.push(`${item.ticket} audit not started (try ${i.tries} of ${SPAWN_TRIES}): ${i.error}`);
     });

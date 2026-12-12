@@ -27,6 +27,7 @@
 // batch is not idle while a record is left, and is not archived (batch.mjs archiveCheck), so its pass
 // keeps running until each is deleted or handed to the person.
 import { spawnSync, execFileSync } from 'node:child_process';
+import { clipText, cutText } from './cut-text.mjs';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { basename, extname, join } from 'node:path';
@@ -69,7 +70,7 @@ export function dbName(branch) {
   if (!slug) return null;
   if (slug.length <= DB_NAME_MAX) return slug;
   const hash = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `${slug.slice(0, DB_NAME_MAX - hash.length - 1).replace(/-+$/, '')}-${hash}`;
+  return `${slug.slice(0, DB_NAME_MAX - hash.length - 1).replace(/-+$/, '')}-${hash}`; // cut-ok: an ASCII slug
 }
 
 // A value as one shell word: bare where it holds nothing the shell reads, else single-quoted.
@@ -108,7 +109,7 @@ const ERRORISH = /\b(?:error|errors|fatal|failed|failure|denied|forbidden|unauth
 export function stepError(out) {
   const lines = String(out ?? '').split(/\r?\n/).map((l) => l.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '').trim()).filter(Boolean);
   const named = lines.filter((l) => ERRORISH.test(l));
-  return (named.length ? named.slice(0, 3) : lines.slice(-3)).map((l) => (l.length > 300 ? `${l.slice(0, 299)}…` : l)).join(' / ') || 'no output';
+  return (named.length ? named.slice(0, 3) : lines.slice(-3)).map((l) => clipText(l, 300)).join(' / ') || 'no output'; // cut-ok: a list
 }
 
 // Runs one command in `cwd` through sh. -> { ok, code, out }.
@@ -296,7 +297,7 @@ export function errorPageLine(text) {
   const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   for (let i = 0; i < lines.length; i++) {
     for (const line of [lines[i], i + 1 < lines.length ? `${lines[i]} | ${lines[i + 1]}` : null]) {
-      if (line && ERROR_PAGES.some((re) => re.test(line))) return line.slice(0, 200);
+      if (line && ERROR_PAGES.some((re) => re.test(line))) return cutText(line, 200);
     }
   }
   return null;

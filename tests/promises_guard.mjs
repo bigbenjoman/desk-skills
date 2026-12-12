@@ -4,7 +4,8 @@
 //
 //   added    a pull request that adds a sentence to docs/guide/*.md or skills/*/SKILL.md saying a flow
 //            runs on its own (PROMISE: a timer, a tick or pass step, a daily or weekly job, an install,
-//            a retry) fails unless a row's phrase, or a NO_ROW entry's quote, is in that sentence
+//            a retry) fails unless a row's phrase, or a NO_ROW entry's quote, is in that sentence; a
+//            phrase registers the clauses it is in, so a promise added in another clause still fails
 //   removed  a row whose phrase is no longer in its doc fails: the promise went, so its row goes with
 //            it (or, where the promise was reworded or moved, the row's source follows it)
 //
@@ -56,7 +57,7 @@ export const PROMISE = new RegExp([
 ].join('|'), 'i');
 
 // Promises deliberately left without a row, because what calls for them leaves no evidence the registry
-// can tell apart (docs/guide/autopilot.md, Promised flows): { quote, why }. A sentence holding one of
+// can tell apart (docs/guide/autopilot.md, Promised flows): { quote, why }. A clause holding one of
 // these quotes is not a new promise.
 export const NO_ROW = Object.freeze([
   { quote: 'resume it: a capacity hold is released, a park requeued',
@@ -91,14 +92,68 @@ export function sentences(text) {
   return units.flatMap((u) => norm(u).split(/(?<=[.!?])\s+(?=[A-Z`*_(\[§"'])/)).map(norm).filter(Boolean);
 }
 
-// The sentences of `head` ({ path: text }) that say a flow runs on its own, that no sentence of `base`
-// says in the same words, and that hold none of `quotes` (the rows' phrases and NO_ROW's quotes):
-// [{ file, sentence }].
+const JOINER = '(?:and|or|then|but|so|plus|while|which|as well as)';
+const SUBORDINATE = '(?:that|when|whenever|where|if|unless|before|after|until|because|once(?! (?:a|per|each|every|at) ))';
+const BREAK = new RegExp(`[,;:—]\\s+|\\s+(?=\\()|(?<=\\))\\s+|\\s+(?=(?:${JOINER}|${SUBORDINATE})\\s)`, 'gi');
+const WHEN = '(?:every (?:\\d+ )?\\w+|(?:once|twice) (?:a|per|each) \\w+|daily|weekly|nightly|hourly|automatically|at (?:login|logon|session start))';
+// A clause that only says when: part of the promise beside it, not one of its own.
+const SCHEDULE = new RegExp(`^(${JOINER} )?${WHEN}[.!?]?$`, 'i');
+const SCHEDULED = new RegExp(`\\b${WHEN}`, 'i');
+const SUBJECT = new RegExp(`\\b(?:the|a|an|each|every|its) ${ACTOR}`, 'i');
+const VERB_FIRST = new RegExp(`^((${JOINER}|${SUBORDINATE}) )?((then|also|\\w+ly) )*${DOES}\\b`, 'i');
+// An item of a list ("deleting stale worktrees"), a promise where the list's one schedule covers a registered item.
+const LIST_ITEM = new RegExp(`^(${JOINER} )?((such as|including) )?(\\w+ly )*\\w+ing\\b`, 'i');
+
+// A sentence's clauses, as [start, end) offsets.
+function clauses(s) {
+  const out = [];
+  let from = 0;
+  for (const m of [...s.matchAll(BREAK), { index: s.length, 0: '' }]) {
+    if (m.index > from) out.push({ start: from, end: m.index });
+    from = m.index + m[0].length;
+  }
+  const when = (c) => SCHEDULE.test(s.slice(c.start, c.end));
+  return out.reduce((all, c) => {
+    const last = all.at(-1);
+    if (last && (when(c) || when(last))) last.end = c.end; else all.push({ ...c });
+    return all;
+  }, []);
+}
+const clauseKey = (text) => text.replace(new RegExp(`^[(\\s]*(${JOINER}\\s+)?`, 'i'), '').replace(/[).!?\s]+$/, '').toLowerCase();
+
+// Each run of neighbouring clauses in `s` that reads as a promise, where no clause of it holds any of a
+// quote in `held` or is in `known` (clauseKey's of the base).
+function unheldPromises(s, held, known) {
+  const spans = [];
+  for (const q of held) for (let i = s.indexOf(q); i >= 0; i = s.indexOf(q, i + 1)) spans.push([i, i + q.length]);
+  const cs = clauses(s).map((c) => ({ ...c, text: s.slice(c.start, c.end), held: spans.some(([a, b]) => a < c.end && c.start < b) }));
+  const list = SCHEDULED.test(s) && cs.some((c) => c.held && LIST_ITEM.test(c.text));
+  const runs = [];
+  let run = null;
+  for (const c of cs) {
+    const { text } = c;
+    if (c.held || known.has(clauseKey(text))) { run = null; continue; }
+    if (!run) runs.push(run = { start: c.start, end: c.end, carried: false });
+    run.end = c.end;
+    run.carried ||= (VERB_FIRST.test(text) && SUBJECT.test(s.slice(0, c.start))) || (list && LIST_ITEM.test(text));
+  }
+  return runs.map((r) => ({ text: s.slice(r.start, r.end), carried: r.carried })).filter((r) => r.carried || PROMISE.test(r.text)).map((r) => r.text);
+}
+
+// The sentences of `head` ({ path: text }) that say a flow runs on its own and that no sentence of
+// `base` says in the same words: whole where one holds none of `quotes` (the rows' phrases and NO_ROW's
+// quotes), else its clauses that no quote reaches: [{ file, sentence }].
 export function addedPromises(base, head, quotes) {
-  const seen = new Set(Object.values(base).flatMap(sentences));
+  const before = Object.values(base).flatMap(sentences);
+  const seen = new Set(before);
+  const known = new Set(before.flatMap((s) => clauses(s).map((c) => clauseKey(s.slice(c.start, c.end)))));
   const qs = quotes.map(norm).filter(Boolean);
   return Object.entries(head).flatMap(([file, text]) => sentences(text)
-    .filter((s) => !seen.has(s) && PROMISE.test(s) && !qs.some((q) => s.includes(q) || q.includes(s)))
+    .filter((s) => !seen.has(s) && PROMISE.test(s) && !qs.some((q) => q.includes(s)))
+    .flatMap((s) => {
+      const held = qs.filter((q) => s.includes(q));
+      return held.length ? unheldPromises(s, held, known) : [s];
+    })
     .map((sentence) => ({ file, sentence })));
 }
 
@@ -145,7 +200,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const lost = lostRows(FLOWS, (p) => { try { return readFileSync(join(root, p), 'utf8'); } catch { return null; } });
   for (const a of added) console.log(addedReport(a));
   for (const f of lost) console.log(lostReport(f));
-  if (added.length) console.log('Add a row to FLOWS in desk/bin/promises.mjs for each new promise, its `source` quoting a phrase of the sentence; or, where what calls for it leaves no evidence the registry can tell apart, add the sentence\'s words to NO_ROW in tests/promises_guard.mjs with why.');
+  if (added.length) console.log('Add a row to FLOWS in desk/bin/promises.mjs for each new promise, its `source` quoting a phrase of the words shown; or, where what calls for it leaves no evidence the registry can tell apart, add the sentence\'s words to NO_ROW in tests/promises_guard.mjs with why.');
   if (lost.length) console.log('Remove the row of each promise the docs no longer make; where the promise was reworded or moved, point the row\'s source at its new words.');
   if (!added.length && !lost.length) console.log(`every promise has its flow registry row (${FLOWS.length} rows)`);
   process.exit(added.length || lost.length ? 1 : 0);

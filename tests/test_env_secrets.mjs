@@ -5,7 +5,7 @@
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
-import { mkdirSync, readdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, unlinkSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -77,7 +77,7 @@ t('DS-1144 AC1 a cloud profile in an env file is left out of a worktree copy', s
   const body = ['A', 'b3', 'C4', 'd5', 'E6', 'f7', 'G8', 'h9', 'J0', 'k1', 'L2', 'm3'].join('');
   t('DS-1144 AC6 keyPrefixesIn names each key prefix once, a private key and a service account by kind',
     // A private key with key material in it (DS-1431: a BEGIN line alone, as a placeholder has, is none).
-    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n-----BEGIN RSA PRIVATE KEY-----\n${body.repeat(4)}\n-----END RSA PRIVATE KEY-----\n{"type": "service_account"}`), ['private key', 'service account', 'sk-', 'ghp_']);
+    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n{"type": "service_account", "private_key": "-----BEGIN PRIVATE KEY-----\n${body.repeat(4)}\n-----END PRIVATE KEY-----"}`), ['private key', 'service account', 'sk-', 'ghp_']);
   t('DS-1144 AC6 prose naming a prefix, a short setting or sk-learn holds none', keyPrefixesIn('use sk- keys, sk_test_1, hf_transfer, sk-learn-inference'), []);
 }
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
@@ -271,7 +271,8 @@ symlinkSync(join(T, 'outside'), join(wt, 'linked'));
 const rdir = spawnSync('node', [join(BIN, 'env-secrets.mjs'), 'strip', 'linked/.env', 'linked/.env'], { cwd: wt, encoding: 'utf8' });
 t('strip refuses (exit 4) a destination whose directory resolves outside, and leaves it alone',
   [rdir.status, readFileSync(join(T, 'outside/.env'), 'utf8')], [4, 'OLD_API_KEY=sk-old\n']);
-rmSync(join(wt, 'linked'));
+unlinkSync(join(wt, 'linked'));
+t('the cleanup deletes the link to a directory and leaves the directory alone', [existsSync(join(wt, 'linked')), existsSync(join(T, 'outside/.env'))], [false, true]);
 const cfgOf = (row) => { const p = join(T, `config-${row ? 'none' : 'unset'}.md`); writeFileSync(p, readFileSync(cfg, 'utf8').replace(/\| Env files \|.*\n/, row ? `| Env files | ${row} |\n` : '')); return p; };
 for (const [label, config] of [['none', cfgOf('`none`')], ['unset', cfgOf('')]]) {
   mkdirSync(join(wt, 'apps/api'), { recursive: true });

@@ -40,8 +40,9 @@
 //   undraft-error {line}               a gh pr ready that failed, for the pass record
 //   evidence-failures {items}          settle the drafts whose evidence run failed, together
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding (pass/shared.mjs judgeDisputes)
+import { cutText } from '../cut-text.mjs';
 import { undraftCall, undraftComment, personHold, redraftAsk, redraftAnswered, repairSaid, verdictReadAt, verdictAtHead } from '../undraft.mjs';
-import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, prInConflict, treeConflicting } from '../fix-tries.mjs';
+import { reviewFix, instructionFix, conflictFix, syncFix, renamesFix, reviewTry, draftChecksFix, draftGateTry, captureTry, outsideRerunWait, personState, prInConflict, treeConflicting } from '../fix-tries.mjs';
 import { latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { dragCells, dragFiles } from '../evidence.mjs';
 import { FOLLOW_ON_MAX } from '../harvest.mjs';
@@ -234,9 +235,10 @@ export function* decideUndraft(snap) {
     let rec = hold ? { call: 'held', why: hold.why, action: hold.action, sha: head ?? null, carried_from: null, pr: n }
       : asked ? { call: 'wait', why: `it was put back to draft${asked.by ? ` by ${asked.by}` : ''} with a reason, which a fix try carries out`, action: null, sha: head ?? null, carried_from: null, pr: n }
       : { call: c.call, why: outsideRerunWait(t, c, n, head ?? null) ?? c.why ?? null, action: c.action ?? null, sha: head ?? null, carried_from: c.carried ?? null, pr: n, ...(c.unknown_since ? { unknown_since: c.unknown_since } : {}), ...(c.unknown_repair ? { unknown_repair: c.unknown_repair } : {}),
-        // The gate's code-red checks at a `checks` call, by name: desk-q-model.mjs draftNeed reads a draft held
-        // as BASE RED as waiting on the base only while every one of them is a check the hold names.
-        ...(c.call === 'checks' && Array.isArray(c.failing) ? { failing: [...new Set(c.failing.map((f) => f.name))].map((name) => ({ name })) } : {}) };
+        // The gate's code-red checks at a `checks` call, and the §4 State checks red beside them that a person
+        // clears (personState), by name: desk-q-model.mjs draftNeed reads a draft held as BASE RED as waiting
+        // on the base only while every one of them is a check the hold names.
+        ...(c.call === 'checks' && Array.isArray(c.failing) ? { failing: [...new Set([...c.failing, ...personState(c.state, cfg.stateChecks, s.checks)].map((f) => f.name))].map((name) => ({ name })) } : {}) };
     // Red only on a verdict state check while the reviewer check fails: no review or checks fix worker,
     // as out of draft. A review at the head with findings is not held: the hold is for a review that is
     // missing or stale, and those findings are the fix worker's whatever the reviewer check says.
@@ -391,7 +393,7 @@ function* queuedPast(t, n, past, leaving) {
 // merges. `left` is whether desk undrafted it (else the person is asked to). Kept once: a draft the
 // person has not undrafted yet comes back every pass.
 function* crashedPast(t, n, past, left) {
-  const step = { step: `${UPLOAD_STEP}${n}'s body: ${past.action}`.slice(0, FOLLOW_ON_MAX), row: 'pr-edit' };
+  const step = { step: cutText(`${UPLOAD_STEP}${n}'s body: ${past.action}`, FOLLOW_ON_MAX), row: 'pr-edit' };
   const all = Array.isArray(t.follow_on) ? t.follow_on : [];
   if (all.some((h) => h?.step === step.step)) return;
   // Steps a settled list (follow_on_done) holds were run: only the new one is left to do, as pr-status keeps it.

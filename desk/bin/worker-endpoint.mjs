@@ -193,7 +193,7 @@ function parseRun(argv) {
   const cut = argv.indexOf('--');
   if (cut < 0 || cut === argv.length - 1) throw new Error('run needs -- <command> [args...]');
   const o = { resume: false };
-  const flags = argv.slice(0, cut);
+  const flags = argv.slice(0, cut); // cut-ok: a list of arguments
   for (let i = 0; i < flags.length; i++) {
     const f = flags[i];
     if (f === '--resume') { o.resume = true; continue; }

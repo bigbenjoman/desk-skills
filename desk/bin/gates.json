@@ -58,6 +58,27 @@
       "next_gate": "DS-1191",
       "decision_blocked": { "DS-1155": "D10", "DS-1162": "D7" },
       "on_fail": "Keep Phase 2 unadmitted and re-plan Phase 1 from the re-plan report, aimed at the criteria it names as failed or too few to judge. Once the re-plan's tickets are filed, give them a gate row of their own in desk/bin/gates.json."
+    },
+    {
+      "id": "2-3",
+      "repo": "bigbenjoman/desk-skills",
+      "ticket": "DS-1191",
+      "metrics": "phase2-exit",
+      "criteria": [
+        "key exposures in worker sessions equal 0",
+        "promotion PRs with no owner equal 0",
+        "standing lock wait p90 not worse than the baseline",
+        "paid calls with no ledger row equal 0",
+        "host-class parks at most 3 per 2 weeks",
+        "hand merges under 10%"
+      ],
+      "measured": ["DS-1149"],
+      "window_days": 14,
+      "baseline": { "from": "2026-11-24", "to": "2026-11-28" },
+      "admit": ["DS-1164", "DS-1165", "DS-1166", "DS-1167", "DS-1168", "DS-1169", "DS-1170"],
+      "next_gate": null,
+      "decision_blocked": { "DS-1164": "D5", "DS-1166": "D3", "DS-1168": "D2" },
+      "on_fail": "Keep Phase 3 unadmitted and re-plan Phase 2 from the re-plan report, aimed at the criteria it names as failed or too few to judge; a key exposure is rotated and traced first. Once the re-plan's tickets are filed, give them a gate row of their own in desk/bin/gates.json."
     }
   ]
 }

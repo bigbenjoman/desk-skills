@@ -65,7 +65,7 @@ rm -rf "$T/cfg/repos"
 out=$(cd "$T" && node "$B/reboot-check.mjs" 2>&1); rc=$?
 check "no configured repos: still reports, exits 0" '[ $rc -eq 0 ] && grep -q "^worktrees: 0 configured repos, 0 worktrees" <<< "$out"'
 
-mkdir -p "$T/bin"; cp "$B/reboot-check.mjs" "$B/desk-env.mjs" "$B/desk-env-cli.mjs" "$B/machine.mjs" "$B/vmmem-reclaim.mjs" "$B/test-scope.mjs" "$B/workflow-yaml.mjs" "$B/config-schema.mjs" "$B/standing.mjs" "$B/host-actions.mjs" "$B/desk-spend.mjs" "$B/behaviours.mjs" "$B/build-memo.mjs" "$B/ps-rows.mjs" "$B/log-tool-calls.mjs" "$B/dir-lock.mjs" "$B/untracked.mjs" "$B/run-bounds.mjs" "$B/wsl-tools.mjs" "$B/jest-cap-reach.mjs" "$B/quantile.mjs" "$B/closing-keywords.mjs" "$B/usage-files.mjs" "$T/bin/"
+mkdir -p "$T/bin"; cp "$B/reboot-check.mjs" "$B/desk-env.mjs" "$B/desk-env-cli.mjs" "$B/machine.mjs" "$B/vmmem-reclaim.mjs" "$B/test-scope.mjs" "$B/workflow-yaml.mjs" "$B/config-schema.mjs" "$B/standing.mjs" "$B/host-actions.mjs" "$B/desk-spend.mjs" "$B/behaviours.mjs" "$B/build-memo.mjs" "$B/ps-rows.mjs" "$B/log-tool-calls.mjs" "$B/cut-text.mjs" "$B/dir-lock.mjs" "$B/untracked.mjs" "$B/run-bounds.mjs" "$B/wsl-tools.mjs" "$B/jest-cap-reach.mjs" "$B/quantile.mjs" "$B/closing-keywords.mjs" "$B/usage-files.mjs" "$T/bin/"
 
 # FileVault: on, off, and anything that cannot be read as either counts as unknown.
 fv on; out=$(cd "$T" && node "$T/bin/reboot-check.mjs" 2>&1)

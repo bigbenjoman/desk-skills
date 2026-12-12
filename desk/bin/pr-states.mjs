@@ -61,7 +61,7 @@ export function readStates(repo, numbers, { run = ghRun } = {}) {
         || (r.error?.code === 'ETIMEDOUT' ? 'gh timed out' : `gh exited ${r.status}`);
       if (!data && split && nums.length > 1 && SPLITS.test(line)) {
         const h = Math.ceil(nums.length / 2);
-        ask(nums.slice(0, h), false); ask(nums.slice(h), false);
+        ask(nums.slice(0, h), false); ask(nums.slice(h), false); // cut-ok: a list
         return;
       }
       err = line;

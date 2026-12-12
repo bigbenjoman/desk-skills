@@ -13,6 +13,7 @@
 // desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
 // is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
 import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -273,7 +274,7 @@ function probeAnswer(out, r, claude) {
     : limit ? 'rejected at the usage limit'
     : r == null ? 'its output holds no answer'
     : r.error ? r.error.message
-    : `${claude} exited ${r.status ?? r.signal} with no answer${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n')[0].trim().slice(0, 200)}` : ''}`;
+    : `${claude} exited ${r.status ?? r.signal} with no answer${(r.stderr ?? '').trim() ? `: ${cutText(r.stderr.trim().split('\n')[0].trim(), 200)}` : ''}`;
   return { ok: false, limit, refused, why };
 }
 

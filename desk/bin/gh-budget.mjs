@@ -192,7 +192,7 @@ export function addReading(readings, r, now = Date.now()) {
   }
   list.sort((a, b) => seen(b) - seen(a));
   const refused = list.filter((x) => x.refused);
-  const rest = list.filter((x) => !x.refused).slice(0, Math.max(0, KEEP - refused.length));
+  const rest = list.filter((x) => !x.refused).slice(0, Math.max(0, KEEP - refused.length)); // cut-ok: a list
   return list.filter((x) => x.refused || rest.includes(x));
 }
 
@@ -565,7 +565,7 @@ export function refusalsIn(root, from, to) {
     for (const l of text.split('\n')) {
       const sp = l.indexOf(' '), mark = l.indexOf(PROBE_MARK);
       if (sp < 0 || mark < sp) continue;
-      const at = Date.parse(l.slice(0, sp));
+      const at = Date.parse(l.slice(0, sp)); // cut-ok: to a space's position
       if (!(at >= from.getTime() && at < to.getTime())) continue;
       try { out.push({ at, identity: l.slice(sp + 1, mark), ...JSON.parse(l.slice(mark + PROBE_MARK.length)) }); } catch { /* not a line this wrote */ }
     }

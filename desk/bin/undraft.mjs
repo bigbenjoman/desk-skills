@@ -376,7 +376,7 @@ function baseMove({ from, head, base, git }) {
   // NUL-separated, as git would otherwise quote a non-ASCII path and it would match no recorded file.
   const moved = git(['diff', '-z', '--no-renames', '--name-only', was.out, now.out]);
   if (!moved.ok) return null;
-  return { tip: tip.out, now: now.out, range: `${was.out.slice(0, 12)}..${now.out.slice(0, 12)}`, moved: moved.out.split('\0').filter(Boolean) };
+  return { tip: tip.out, now: now.out, range: `${was.out.slice(0, 12)}..${now.out.slice(0, 12)}`, moved: moved.out.split('\0').filter(Boolean) }; // cut-ok: a sha
 }
 
 // Whether a review posted on `from` still holds at `head`, after a rebase or any merge of the base:

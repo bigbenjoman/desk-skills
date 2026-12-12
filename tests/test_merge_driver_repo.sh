@@ -344,6 +344,18 @@ cp "$T/prs.json" "$T/prs.303"; jq '.["303"].checks = [["test", "PENDING"]]' "$T/
 rvsweep
 check "DS-1228: a PR an empty standing batch's queue records on its feature base is its own loop's, never the light loop's too" 'echo "$out" | grep -q "merge driver up: .*base=feat/s .*light loop" && [ "$(echo "$out" | grep -c "#303 red at [0-9a-f]*: ")" = 1 ]'
 mv "$SQ.kept" "$SQ"; cp "$T/prs.json" "$T/prs.303"; jq '.["303"].state = "closed"' "$T/prs.303" > "$T/prs.json"
+# DS-1564: a named batch with no tickets keeps no base, so its own feature base gets a light loop, as
+# batches.mjs lightLooped, which needs-you reads, says; with a ticket it keeps its base.
+EQ="$T/desk/repos/$SLUG/batches/E-1/queue.json"
+SHA304=f304444444444444444444444444444444444444
+addpr 304 fix/stray-304 feat/e "$SHA304" "$FENCE"
+looped(){ node --input-type=module -e "const { lightLooped, listBatches } = await import('$B/batches.mjs'); console.log(lightLooped('feat/e', listBatches('$SLUG'), 'main'))"; }
+bq "$EQ" E-1 T-5 feat/e
+check "DS-1564: lightLooped says a named batch with a ticket keeps its feature base" '[ "$(looped)" = false ]'
+jq '.tickets = {}' "$EQ" > "$EQ.new" && mv "$EQ.new" "$EQ"; rvsweep
+check "DS-1564: with no tickets its feature base gets a light loop, and lightLooped says so" 'echo "$out" | grep -q "merge driver up: .*base=feat/e .*light loop" && [ "$(looped)" = true ]'
+rm -rf "$(dirname "$EQ")" "$SS/batches/E-1"
+cp "$T/prs.json" "$T/prs.304"; jq '.["304"].state = "closed"' "$T/prs.304" > "$T/prs.json"
 
 # ---- a repo of many open PRs: the one list reads no checks; only the author's are read for theirs -
 # The fake gh times out a list asking every PR's checks past 30 PRs, as GitHub's GraphQL did on

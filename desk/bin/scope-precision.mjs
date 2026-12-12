@@ -83,7 +83,7 @@ export function measure(tickets, top = TOP) {
     changed += t.changed.length;
     covered += t.changed.filter((f) => t.named.some((e) => covers(e, f))).length;
   }
-  const files = [...per.values()].sort((a, b) => b.named - a.named || (a.file < b.file ? -1 : 1)).slice(0, top)
+  const files = [...per.values()].sort((a, b) => b.named - a.named || (a.file < b.file ? -1 : 1)).slice(0, top) // cut-ok: a list
     .map((r) => ({ ...r, changed: tickets.filter((t) => t.changed.some((f) => covers(r.file, f))).length }));
   return { tickets: tickets.length, named, hits, changed, covered, files };
 }

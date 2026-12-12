@@ -24,7 +24,7 @@ export function parseArgs(args) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
-    const flag = eq > 0 ? a.slice(0, eq) : a;
+    const flag = eq > 0 ? a.slice(0, eq) : a; // cut-ok: to an '=''s position
     if (VERDICTS.has(flag)) return { refused: `${flag}: only a comment review is allowed` };
     if (flag === '--comment' || flag === '-c') continue;
     if (flag in VALUED) {

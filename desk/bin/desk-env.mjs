@@ -24,6 +24,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
+import { clipText, cutText } from './cut-text.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
@@ -103,9 +104,9 @@ export function currentRepo() {
 }
 
 // An environment for a child run in another repo's checkout: every override that would pin it to
-// this repo (its dir, config, Jira or git directory) removed, so the checkout decides.
+// this repo (its dir, slug, config, Jira or git directory) removed, so the checkout decides.
 export const otherRepoEnv = (env = process.env) => Object.fromEntries(Object.entries(env)
-  .filter(([k]) => !/^(DESK_REPO|DESK_CONFIG(_FILE)?$|JIRA_|GIT_DIR$|GIT_WORK_TREE$|GIT_CONFIG_(COUNT$|KEY_|VALUE_))/.test(k)));
+  .filter(([k]) => !/^(DESK_REPO|DESK_SLUG$|DESK_CONFIG(_FILE)?$|JIRA_|GIT_DIR$|GIT_WORK_TREE$|GIT_CONFIG_(COUNT$|KEY_|VALUE_))/.test(k)));
 
 export const repoConfigDir = (slug = currentRepo().slug) => (slug ? join(deskConfigRoot(), 'repos', slug) : null);
 export const credsDir = () => repoConfigDir();
@@ -587,7 +588,7 @@ export function admitInRepo(p, key, { by }) {
   if (!p.root || !existsSync(p.root)) return { ok: false, why: `${p.ghRepo}'s checkout (its config §2 Primary repo root) is ${p.root ? `not at ${p.root}` : 'unset'}`, cmd };
   const env = otherRepoEnv();
   for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
-  Object.assign(env, { DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
+  Object.assign(env, { DESK_SLUG: p.slug ?? slugOf(p.ghRepo), DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
   const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
   return r.ok ? r : { ...r, cmd };
@@ -1675,7 +1676,7 @@ export const baseRedKey = (branch, since = null, n = 1) => {
   const k = `base-red-${slug}-${spell}${rep}`;
   if (k.length <= 100) return k;
   const h = createHash('sha1').update(String(branch)).digest('hex').slice(0, 8);
-  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`;
+  return `base-red-${slug.slice(0, 100 - 'base-red-'.length - h.length - spell.length - rep.length - 2)}-${h}-${spell}${rep}`; // cut-ok: a branch name's slug
 };
 // Whether `k` is a repair key baseRedKey gives for `branch`, any spell's, any repeat's.
 export const isBaseRedKey = (k, branch) => {
@@ -1984,7 +1985,7 @@ export function branchProblem(name) {
 const BRANCH_PREFIX = { bug: 'fix', chore: 'chore' };
 export function branchFor({ key, type, summary, from }) {
   const prefix = /^([a-z]+)\//.exec(String(from ?? ''))?.[1] ?? BRANCH_PREFIX[String(type ?? '').toLowerCase()] ?? 'feat';
-  const words = String(summary ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 6);
+  const words = String(summary ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 6); // cut-ok: a list of words
   return [`${prefix}/${key}`, ...words].join('-');
 }
 
@@ -2139,7 +2140,7 @@ export function heavyFromPs(procs, selfPid) {
     if (['claude', 'bash', 'sh', 'zsh', 'grep', 'ps', 'awk'].includes(exe)) continue;
     // argv[2] only for `python -m <module>`, so a Python suite or server counts the same as a JS one.
     const hay = `${exe} ${basename(a1)}${/^python/.test(exe) && a1 === '-m' ? ` ${a2}` : ''}`;
-    if (/jest|vitest|tsc|next-server|next dev|\bplaywright\b(?!-)|storybook|pytest|uvicorn|gunicorn/.test(hay)) rows.push({ pid, args: args.slice(0, 160) });
+    if (/jest|vitest|tsc|next-server|next dev|\bplaywright\b(?!-)|storybook|pytest|uvicorn|gunicorn/.test(hay)) rows.push({ pid, args: cutText(args, 160) });
   }
   return rows;
 }
@@ -2278,7 +2279,7 @@ export function workerMemSignals(text) {
   ];
 }
 // A kernel line quoted as evidence, cut to a length a hold line can carry.
-const clip = (s, n = 200) => { const t = String(s).trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
+const clip = (s, n = 200) => clipText(String(s).trim(), n);
 
 // The worker stops queue.mjs stop records, $DESK_STATE/worker-stops.json: { <key>: { at, pids } }, `at`
 // the time (ms) it began ending the worker and `pids` every process of the worker it signalled. Each

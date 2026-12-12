@@ -13,7 +13,9 @@
 // labels, or whose file cannot be read, is never changed. Each watched repo is read with its owner's
 // GitHub App installation token, APP_TOKEN_<OWNER> (appTokenVar), and a repo whose owner has none is
 // left unchecked; FALLBACK_TOKEN only writes (the variable, cancels and re-runs); GH_TOKEN opens the
-// issue in GITHUB_REPOSITORY. Exit 1 when a repo could not be read or fully handled.
+// issue in GITHUB_REPOSITORY. A read GitHub answers with a 5xx or a reply that is not JSON is tried
+// again, up to READ_RETRIES times; a run's jobs still unreadable after that leave the repo unchecked
+// and unchanged, without failing the run. Exit 1 when a repo could not be read or fully handled.
 //   node aws-fallback.mjs off --repo owner/name
 // Deletes the repo's DESK_AWS_FALLBACK and reads it back, so its next runs queue for its AWS runners.
 //   node aws-fallback.mjs status [--repo owner/name]
@@ -48,8 +50,27 @@ const CANCEL_POLLS = 20;
 const POLL_MS = 3000;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
 
+export const READ_RETRIES = 2;
+export const RETRY_MS = 2000;
+
 const msg = (e) => String(e?.message ?? e).trim().split('\n')[0];
 const ghApi = (token) => (path, opts = {}) => ghCall(path, { ...opts, token });
+
+// A reply GitHub broke rather than refused: a 5xx, or one cut short so that gh (Go's "unexpected end
+// of JSON input", "invalid character …") or ghCall's JSON.parse could not read it. Each phrase holds a
+// space, so the request path in ghCall's message (`acme/json`) never matches one.
+const UNPARSED = /end of JSON input|JSON at position|is not valid JSON|invalid character/i;
+export const badReply = (e) => e?.status >= 500 || (!e?.status && UNPARSED.test(String(e?.message ?? '')));
+
+// `read`, tried again up to READ_RETRIES times on a bad reply, RETRY_MS longer before each try.
+export const retrying = (read, sleep) => (path, opts) => {
+  for (let i = 0; ; i++) {
+    try { return read(path, opts); } catch (e) {
+      if (i >= READ_RETRIES || !badReply(e)) throw e;
+      sleep(RETRY_MS * (i + 1));
+    }
+  }
+};
 
 // The environment variable holding an owner's App installation token: APP_TOKEN_SOPHOS_EDUCATION for Sophos-Education.
 export const appTokenVar = (owner) => `APP_TOKEN_${owner.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
@@ -102,10 +123,16 @@ function setVar(api, repo, name, cur, value) {
 }
 const turnOn = (api, repo, cur) => setVar(api, repo, FALLBACK_VAR, cur, 'on');
 
-// The repo's queued and in-progress runs, each with its jobs. -> [{ run, jobs }]
+// The repo's queued and in-progress runs, each with its jobs. -> [{ run, jobs }]. A jobs read that
+// throws carries the run's id as the error's `run`.
 function liveRuns(read, repo) {
   const live = ['queued', 'in_progress'].flatMap((s) => read(`repos/${repo}/actions/runs?status=${s}&per_page=100`)?.workflow_runs ?? []);
-  return live.map((run) => ({ run, jobs: read(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`)?.jobs ?? [] }));
+  return live.map((run) => {
+    try { return { run, jobs: read(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`)?.jobs ?? [] }; } catch (e) {
+      e.run = run.id;
+      throw e;
+    }
+  });
 }
 
 // Cancels a run and, once it has finished, re-runs its cancelled jobs (and only those, so a job that
@@ -195,6 +222,10 @@ function watchRepo({ read, write, issueApi, home, repo, now, sleep, log }) {
     if (!oldest) { log(`${repo}: unchanged, no job queued on ${aws.join(', ')} for over ${STUCK_MS / 60e3} minutes`); return true; }
     turnOn(write, repo, cur);
   } catch (e) {
+    if (e.run != null && badReply(e)) {
+      log(`${repo}: unchecked, run ${e.run}'s jobs unreadable after ${READ_RETRIES + 1} tries, fallback unchanged: ${msg(e)}`);
+      return true;
+    }
     log(`${repo}: unchanged, ${msg(e)}`);
     return false;
   }
@@ -225,7 +256,7 @@ export function watch({ env, apiFor, issueApi, now, sleep, log }) {
       code = 1;
       continue;
     }
-    if (!watchRepo({ read: apiFor(token), write, issueApi, home: env.GITHUB_REPOSITORY, repo, now, sleep, log })) code = 1;
+    if (!watchRepo({ read: retrying(apiFor(token), sleep), write, issueApi, home: env.GITHUB_REPOSITORY, repo, now, sleep, log })) code = 1;
   }
   return code;
 }

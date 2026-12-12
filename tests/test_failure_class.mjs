@@ -2,7 +2,8 @@
 // layer: L1
 import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames, failingSuites } from '../desk/bin/failure-class.mjs';
 import { setupOnly } from '../desk/bin/base-red.mjs';
-import { makeBaseReads } from '../desk/bin/base-reads.mjs';
+import { driverHolds, makeBaseReads } from '../desk/bin/base-reads.mjs';
+import { workflowCallers } from '../desk/bin/desk-ci.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
 import { join } from 'node:path';
 import { rmSync } from 'node:fs';
@@ -534,6 +535,25 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   // checkRunsAt itself keeps [] for a name with no run in the commit's one read, for a caller that needs a list.
   const lister = makeBaseReads({ gh: (args) => (args[1] === `repos/${R}/commits/${TIP}/check-runs?filter=latest&per_page=100` ? { ok: true, out: JSON.stringify({ name: 'tests', status: 'completed', conclusion: 'failure', details_url: null }) } : { ok: false, out: '' }), repo: R, branch: 'main', workflows: () => WORKFLOWS });
   t('DS-1514 checkRunsAt gives [] for a name the commit\'s one read has no run of', JSON.stringify(lister.checkRunsAt(TIP, 'base tests / tests')), '[]');
+  // Which of a PR's checks the driver's red covers, one rule for needs-you and the pass.
+  let callersRead = 0;
+  const holds = driverHolds(['tests', 'shard 2/4', 'ci / lint'], () => { callersRead += 1; return workflowCallers(WORKFLOWS); });
+  t('DS-1567 the callers are not read for a check with no caller in its name, or one the driver holds by name', `${holds('tests')} ${holds('lint')} ${holds('ci / lint')} ${callersRead}`, 'true false true 0');
+  t('DS-1567 AC3 AC4 a called job is the driver\'s only where the driver holds the job it runs', ['base tests / tests', 'base tests / shard 2/4', 'base tests / plan', 'base tests / shard 1/4', 'security / tests', 'ci / build'].map(holds).join(' '), 'true true false false false false');
+  t('DS-1567 and the callers are read once', callersRead, 1);
+  t('DS-1567 a driver holding nothing covers nothing', driverHolds([], () => workflowCallers(WORKFLOWS))('base tests / tests'), false);
+  // A hold beside a red check a person clears names it, and says it is theirs.
+  const stateChecks = [{ name: 'PR title' }, { name: 'approval', kind: 'approval' }, { name: 'verdict', kind: 'verdict' }, { name: 'bot', kind: 'external', login: 'b' }];
+  const beside = (more, o = {}) => draftChecksFix({ key: 'T-1' }, { pr: 701, head: HEAD, failing: [red('base tests / tests'), ...more.map((n) => red(n))] }, up({ baseRead: redBase, operator: [{ name: 'Flows image', command: 'rebuild it' }], stateChecks, ...o }));
+  const theirs = beside(['Flows image', 'PR title', 'approval', 'verdict', 'bot']);
+  t('DS-1567 AC6 a draft held on the base names the checks beside it that a person clears, not one a review does', `${theirs?.call} ${JSON.stringify(theirs?.theirs)}`, 'held ["Flows image","PR title","approval"]');
+  t('DS-1567 AC6 and its reason gives the person\'s step', /yours to clear now: Flows image · rebuild it; PR title · /.test(theirs?.why ?? ''), true);
+  t('DS-1567 AC6 the hold itself names only the base\'s check', JSON.stringify(theirs?.base_red?.checks), '["base tests / tests"]');
+  t('DS-1567 AC6 held on the base alone, or beside a review\'s check, it names none', `${beside([])?.theirs} ${beside(['verdict', 'bot'])?.theirs}`, 'undefined undefined');
+  const ready = fixCall({ key: 'T-1' }, pr([ok('tests'), ...['base tests / tests', 'PR title', 'approval', 'verdict', 'bot'].map((n) => red(n))]), up({ baseRead: redBase, stateChecks }));
+  t('DS-1567 AC6 a ready PR names the state checks a person clears too, not one a review does', `${ready?.call} ${JSON.stringify(ready?.theirs)}`, 'held ["PR title","approval"]');
+  t('DS-1567 AC6 and gives their step', /yours to clear now: PR title · a §4 State check/.test(ready?.why ?? ''), true);
+  t('DS-1567 AC6 a ready PR beside an operator\'s check the same', JSON.stringify(fixCall({ key: 'T-1' }, pr([ok('tests'), red('base tests / tests'), red('Flows image')]), up({ baseRead: redBase, operator: [{ name: 'Flows image', command: 'rebuild it' }] }))?.theirs), '["Flows image"]');
 }
 
 // issue-1605: base red is judged by the failing tests inside a check, not by its name alone.

@@ -368,7 +368,7 @@ export function* decideBaseSync(s) {
     }
     // Merged into the default branch and then deleted on origin (delete-branch-on-merge): put back at the
     // default branch's head, which holds everything the base had.
-    const sha = (x) => String(x).slice(0, 12);
+    const sha = (x) => String(x).slice(0, 12); // cut-ok: a sha
     const mergedGone = (r) => `${BASE} is missing on origin, and its last known head ${sha(r.last)} is in ${SOURCE} (merged, then deleted)`;
     if (sync.recreated) yield baseLine(`base sync: ${mergedGone(sync.recreated)}, so it was recreated at ${SOURCE}'s head ${sha(sync.recreated.at)} and pushed`);
     // Commits only a merged promotion PR carries (base-sync.mjs promotedWork): kept on a ref, never pushed.
@@ -481,7 +481,7 @@ export function* decideBaseSync(s) {
   // slot) starts no new ticket until it syncs; one whose sync is blocked holds as above.
   if (mainFirst !== 'off') {
     for (const r of s.repeats ?? []) {
-      yield waitOn('step', `main first: syncing ${SOURCE} into ${BASE} conflicted on ${r.file} at ${r.heads} base heads within ${REPEAT_WINDOW_MS / 86400000} days, the last ${String(r.last).slice(0, 10)}: land this batch's change to ${r.file} on ${SOURCE} first, so the next sync stops meeting it (config §3b "${MAIN_FIRST_ROW}" ${mainFirst})`);
+      yield waitOn('step', `main first: syncing ${SOURCE} into ${BASE} conflicted on ${r.file} at ${r.heads} base heads within ${REPEAT_WINDOW_MS / 86400000} days, the last ${String(r.last).slice(0, 10)}: land this batch's change to ${r.file} on ${SOURCE} first, so the next sync stops meeting it (config §3b "${MAIN_FIRST_ROW}" ${mainFirst})`); // cut-ok: a date
     }
     if (!baseHold && !synced && behindBy !== null && behindBy > s.behindMax) {
       const past = `${lag}, more than the ${s.behindMax} it may lag, and not synced this pass`;
@@ -533,7 +533,7 @@ export function* decideBaseline(s) {
     yield waitOn('rerun', `baseline: not recorded for ${BASE} at ${head.slice(0, 12) || '?'}: ${why} — workers run the full Typecheck and Lint`);
   }
   if (!head) { yield* drop(`could not read the base worktree's HEAD in ${path}`); return; }
-  if (head !== origin) { yield* drop(`the base worktree ${path} is not at origin's ${BASE} (${origin.slice(0, 12) || 'unreadable'}), which workers start from`); return; }
+  if (head !== origin) { yield* drop(`the base worktree ${path} is not at origin's ${BASE} (${origin.slice(0, 12) || 'unreadable'}), which workers start from`); return; } // cut-ok: a sha
   if (yield { type: 'dirty' }) { yield* drop(`the base worktree ${path} has uncommitted changes`); return; }
   if (!s.checks) { yield* drop(s.checksError); return; }
   // The base worktree is a plain checkout, so it gets the dependencies the checks need.

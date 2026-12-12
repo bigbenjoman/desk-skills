@@ -34,7 +34,7 @@ done
 # test_c.sh also uses an export desk-env.mjs does not have yet.
 printf '# and calls newThing from desk-env.mjs\n' >> "$R/tests/test_c.sh"
 printf 'export const one = 1;\n\nexport function two() {\n  return 2;\n}\n' > "$R/desk/bin/desk-env.mjs"
-printf 'echo "ok suite lint"\n' > "$R/tests/test_lint.sh"
+printf '# covers: lib/a.sh\necho "ok suite lint"\n' > "$R/tests/test_lint.sh"
 # Recorded seconds: test_a.sh, test_b.sh and test_lint.sh total 300, a small run; test_e2e.sh (added
 # later) takes them to 301; test_c.sh has no record.
 printf '{ "seconds": { "test_a.sh": 100, "test_b.sh": 100, "test_lint.sh": 100, "test_e2e.sh": 1 } }\n' > "$R/tests/suite_durations.json"
@@ -216,8 +216,26 @@ git -C "$R" update-index --no-assume-unchanged tests/suite_durations.json; git -
 (cd "$R" && GITHUB_OUTPUT="$T/gh_near" node tests/scope_sections.mjs --base origin/main --head HEAD --github-output >/dev/null)
 check "DS-1539 AC8 CI's plan carries no changed or direct line" '! grep -qE "^(changed|direct)=" "$T/gh_near"'
 
+# --plan: how far the change reaches, and the suites named by a covers: line or changed on the branch,
+# running nothing. The branch changes lib/a.sh, which test_lint.sh's covers: line names, and lib/b.sh.
+plan_of(){ out=$(cd "$R" && bash tests/related.sh --plan 2>/dev/null); rc=$?; }
+printf 'echo new\n' > "$R/tests/test_new.sh"
+plan_of
+check "DS-1588 AC1 --plan names the changed suite and the one whose covers: line names a changed file, and runs none" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"local=test_new.sh test_lint.sh" ]] && ! ran a && ! ran lint'
+rm "$R/tests/test_new.sh"
+plan_of
+check "DS-1588 AC1 --plan counts the suites reached, one left for CI included, of every suite" \
+  '[ $rc -eq 0 ] && [[ "$out" == *$'"'"'reach=4\ntotal=5\n'"'"'* ]] && [[ "$out" == *"local=test_lint.sh" ]]'
+printf 'x\n' > "$R/.gitignore"
+plan_of
+check "DS-1588 AC1 --plan on a scope of every suite reaches them all" '[ $rc -eq 0 ] && [[ "$out" == *$'"'"'reach=5\ntotal=5\nreason=.gitignore is a root file\nlocal=test_lint.sh'"'"' ]]'
+git -C "$R" clean -q -f .gitignore
+
 cp "$R/tests/scope_sections.mjs" "$T/scope_sections.mjs"
 printf 'process.exit(1);\n' > "$R/tests/scope_sections.mjs"
+plan_of
+check "DS-1588 --plan with no scope decided exits 1 and prints no plan" '[ $rc -eq 1 ] && [[ "$out" != *reach=* ]] && ! ran a'
 related
 check "AC3 scope_sections.mjs failing runs every suite"      '[ $rc -eq 0 ] && ran a && ran b && ran lint'
 check "AC3 and says why"                                     '[[ "$out" == *"related: scope_sections.mjs failed against origin/main, so every suite runs"* ]]'

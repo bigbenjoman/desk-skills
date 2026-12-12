@@ -7,6 +7,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { cutText } from './cut-text.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 // A finding's fields, clamped as it is read, so one finding cannot fill a run's prompt.
@@ -28,7 +29,7 @@ export const append = (path, entries) => {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, entries.map((e) => `${JSON.stringify(e)}\n`).join(''));
 };
-export const clean = (s, max = Infinity) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+export const clean = (s, max = Infinity) => cutText(String(s ?? '').replace(/\s+/g, ' ').trim(), max);
 
 // One `DESK_FINDING:` payload: {ok, finding: {what, evidence: [..], fix}} or {ok: false, why}.
 export function parseFinding(raw) {
@@ -36,7 +37,7 @@ export function parseFinding(raw) {
   try { d = JSON.parse(String(raw ?? '').trim()); } catch { return { ok: false, why: 'not JSON' }; }
   if (!d || typeof d !== 'object' || Array.isArray(d)) return { ok: false, why: 'not a JSON object' };
   const what = clean(d.what, MAX_TEXT), fix = clean(d.fix, MAX_TEXT);
-  const evidence = [].concat(d.evidence ?? []).map((e) => clean(e, MAX_EVIDENCE_TEXT)).filter(Boolean).slice(0, MAX_EVIDENCE);
+  const evidence = [].concat(d.evidence ?? []).map((e) => clean(e, MAX_EVIDENCE_TEXT)).filter(Boolean).slice(0, MAX_EVIDENCE); // cut-ok: a list
   if (!what) return { ok: false, why: 'no what' };
   if (!evidence.length) return { ok: false, why: 'no evidence' };
   if (!fix) return { ok: false, why: 'no fix' };

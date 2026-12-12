@@ -15,6 +15,8 @@
 //            dead-code baseline holds, and the baseline holds no entry that matches none (tests/dead_code.mjs)
 //   dates    no suite that reads the real clock holds a timestamp still to come, less than five years
 //            ahead, with no reason on its line (tests/fixture_dates.mjs, DS-1519)
+//   cuts     no text in desk/bin is shortened with a bare slice, which can end in half an emoji
+//            (tests/text_cuts.mjs)
 //
 //   node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]
 //
@@ -38,6 +40,7 @@ import {
 } from './skill_size.mjs';
 import { SPLITS } from './split_cases.mjs';
 import { checkSplit } from './split_check.mjs';
+import { cutsCheck } from './text_cuts.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -125,6 +128,7 @@ const CHECKS = {
   prose: { run: proseCheck, fix: 'Fix the reference, or keep it with "<!-- prose-ok: <reason> -->" (prose) or "# prose-ok: <reason>" (shell); delete a baseline entry that no longer matches: the baseline only shrinks.' },
   causes: { run: causesCheck, fix: 'Say a waiting line through report.say (sayWait) with a cause on desk/bin/pass/causes.mjs\'s list, which picks the list it goes on (DS-1192).' },
   dates: { run: (root) => datesCheck(root), fix: 'Date the block\'s fixture from its own clock, or have it read the file\'s fixed NOW so the file reads no real clock; or keep the timestamp with "fixture-date-ok: <reason>" on its line, saying why no block reads it on the real clock (the daily fixture-expiry issue names it 30 days before it comes).' },
+  cuts: { run: cutsCheck, fix: 'Shorten text with cutText or clipText of desk/bin/cut-text.mjs; where the line cuts a list, or text no record holds, say so with "cut-ok: <reason>" in a comment on it.' },
   dead: { run: deadCheck, fix: 'Delete the module or export, or give it a consumer outside the suites; delete a baseline entry that no longer matches: the baseline only shrinks.' },
 };
 

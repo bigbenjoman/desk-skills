@@ -114,5 +114,24 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('a ticket with no triage record has no title', triageTitle(ctx, 'K-9'), null);
 }
 
+// A PR held on the base's red, under the red base's own check names or a called job's, is one
+// of the PRs the batch's red base line names, as needs-you leaves it off; held on anything else, or red beside it
+// on a check a person clears, it is said on its own line.
+{
+  const held = (checks, more = {}) => {
+    const { ctx, log } = fakeCtx();
+    Object.assign(ctx, { BASE_RED: { branch: 'main', checks: [{ name: 'tests' }] }, baseReader: { callers: () => new Map([['base tests', ['tests', 'plan']]]) } });
+    applyFix(ctx, ticket(), 702, HEAD, { call: 'held', class: 'base red', why: 'base red: it', base_red: { class: 'base red', head: HEAD, checks, cleared: [] }, ...more });
+    return j([ctx.baseRedHeld, ctx.stuckWaits.map((x) => x.cause), log.waits.map(([c, l]) => [c, l])]);
+  };
+  const folded = j([['#702 (K-2)'], ['base red'], []]);
+  const own = j([[], [], [['step', 'K-2: BASE RED — PR #702: base red: it']]]);
+  t('DS-1567 AC1 AC2 held on the called job of a check the driver holds, it is in the one red base line', held(['base tests / tests']), folded);
+  t('held on the check by name too, the same', held(['tests', 'base tests / tests']), folded);
+  t('DS-1567 AC2 held on a called job the driver does not hold, it keeps its own line', held(['base tests / plan']), own);
+  t('DS-1567 AC2 and on a check of another caller, the same', held(['tests', 'security / tests']), own);
+  t('DS-1567 AC6 red beside it on a check a person clears, it keeps its own line', held(['base tests / tests'], { theirs: ['Flows image'] }), own);
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

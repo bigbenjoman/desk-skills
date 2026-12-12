@@ -4,6 +4,7 @@
 // context (pass/ctx.mjs) first and reads the pass's state from it at the call, by its pass.mjs name
 // (MAIN, STATE and DRY as its main, state and dry).
 import { agentSettles } from '../accept-gaps.mjs';
+import { driverHolds } from '../base-reads.mjs';
 import { readTriage } from '../batch-state.mjs';
 import { listBatches } from '../batches.mjs';
 import { buildRecord } from '../check-build.mjs';
@@ -109,7 +110,7 @@ export function fixReads(ctx, t, s, dirty, dirtyFiles) {
     rerunPerm: E.classPerm('ci-rerun'),
     waived: (names) => ctx.waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(ctx, t.branch)),
-    baseAt: () => ctx.baseAtOf(s.head),
+    baseAt: () => ctx.baseReader.baseAtOf(s.head),
     ...ctx.baseReads(s.head),
   };
   return {
@@ -226,10 +227,11 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
     if (!ctx.dry) q('set', t.key, `base_red=${JSON.stringify(rec)}`);
     t.base_red = rec;
   }
-  // Held only on checks the red base names, it is one of the PRs the batch's red base line names; held on
-  // another too, it keeps its own line, as needs-you keeps its item.
+  // Held only on checks the red base names, by their own names or as called jobs (driverHolds, as needs-you
+  // reads them), it is one of the PRs the batch's red base line names; held on another too, or red beside
+  // them on a check only a person clears (`theirs`), it keeps its own line.
   const heldOn = c.base_red?.checks ?? [];
-  if (c.call === 'held' && !c.label && ctx.BASE_RED && heldOn.length && heldOn.every((x) => ctx.BASE_RED.checks.some((b) => b.name === x))) {
+  if (c.call === 'held' && !c.label && !c.theirs?.length && ctx.BASE_RED && heldOn.length && heldOn.every(driverHolds(ctx.BASE_RED.checks.map((b) => b.name), ctx.baseReader.callers))) {
     ctx.baseRedHeld.push(`#${n} (${t.key})`);
     ctx.stuckWaits.push({ key: t.key, cause: 'base red' });
     return;

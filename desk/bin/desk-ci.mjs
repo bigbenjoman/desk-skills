@@ -957,7 +957,7 @@ export function measure({ runs: listed, jobs = new Map(), prs = [], since, until
   }
   for (const p of prs) {
     const d = p.merged_at?.slice(0, 10);
-    if (d && d >= coveredSince && d <= until) month(d.slice(0, 7)).merged++;
+    if (d && d >= coveredSince && d <= until) month(d.slice(0, 7)).merged++; // cut-ok: a date
   }
 
   const prAttempts = new Map();
@@ -1398,7 +1398,7 @@ export function fullReasons(job, wf) {
 export function checkIsJob(check, name) {
   const expr = name.indexOf('${{');
   return [check, check.replace(/^.+? \/ /, '')].some((c) => (expr > 0
-    ? c.startsWith(name.slice(0, expr))
+    ? c.startsWith(name.slice(0, expr)) // cut-ok: to an expression's position
     : c === name || c.startsWith(`${name} (`) || c.startsWith(`${name} / `)));
 }
 

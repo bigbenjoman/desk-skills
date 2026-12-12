@@ -115,7 +115,7 @@ export const SECURITY_KEY = /^(?:credential\..+|extensions\..+|core\.(?:sshcomma
 // trace2.eventTarget or trace2.envVars no check here caught still writes nothing of the pass's.
 const TRACE_OFF = { GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' };
 const isInclude = (k) => /^(?:include\.path|includeif\..+\.path)$/i.test(k);
-const keyOf = (entry) => { const nl = entry.indexOf('\n'); return nl < 0 ? entry : entry.slice(0, nl); };
+const keyOf = (entry) => { const nl = entry.indexOf('\n'); return nl < 0 ? entry : entry.slice(0, nl); }; // cut-ok: to a newline's position
 
 // The SECURITY_KEY entries of `git config --list --show-origin -z` output (`listZ`, read in `path`), by
 // where each is read from: a config file's absolute path, or the origin as git gives it for one that is

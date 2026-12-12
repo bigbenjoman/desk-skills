@@ -27,7 +27,10 @@ A run whose suites' seconds in `tests/suite_durations.json` total 300 or less as
 suite with no record, or every suite, makes it large. With config §4 Large related runs at `ci`
 (`local` when unset), a large run takes the always-run and changed suites, then those claiming a
 changed file directly, then the rest, shortest first in each group, up to 600 recorded seconds (a
-suite with no record counts as 30), and names the others as left for CI. Where the machine profile's `light-express-lane`
+suite with no record counts as 30), and names the others as left for CI. At `ci`,
+`desk-env test-scope` asks `related.sh --plan`, which runs nothing, how far the change reaches: past
+half the suites it says `scope=full-ci`, leaves them to CI, and names as the ones to run here the
+suites whose `covers:` line names a changed file, with any suite the branch changed. Where the machine profile's `light-express-lane`
 row is `on` (`desk-env machine set light-express-lane=on`; off when unset), a small run that finds
 every light slot it may take held starts at once in the light lock's express lane, one slot of its own
 outside `light-lock-max` (`desk-light.lock.express`), whatever the slot lease kind; its lease log grant
@@ -60,7 +63,8 @@ runs the base's `tests/test_pass*.sh` against both trees (a ref or a directory e
 output line and suite check that differs, with times, elapsed times, ids, ports and scratch paths
 left out, text the pass cut short compared up to the cut, and queue stamps (`updated_at`,
 `spawned_at`, `last_start`, `cloud.started`) compared only as set or unset. It exits 0
-when nothing differs, 1 when something does, and 2 when a run was not compared. With
+when nothing differs, 1 when something does, and 2 when a run was not compared, or when a suite
+reached for a real Windows program on WSL (it is not started, as under `run.sh`). With
 `PASS_CMP_KEEP=1` set, a run that exits 1 or 2 leaves its recordings and both trees in its scratch
 directory and prints that directory and the `compare_pass.mjs diff` command that lists them again,
 in seconds and without replaying a suite. Both trees and every suite run side by side, as each pass
@@ -68,7 +72,7 @@ suite gives its stand-in workers session ids of its own (`SID_SUFFIX` in `tests/
 `PASS_CMP_SERIAL=1`, or a base whose suites predate those ids, runs them one after the other. A base given as a
 commit is replayed once: its recording is cached under `${XDG_CACHE_HOME:-~/.cache}/desk-skills/compare-pass`
 (the 5 most recently used), keyed by the commit, the node, git and bash versions, the suites and
-`compare_pass.sh`, `compare_pass.mjs`, `suite_env.sh` and the usage probe the recorder holds probe stamps
+`compare_pass.sh`, `compare_pass.mjs`, `suite_env.sh`, `lib/automount_path.sh` and the usage probe the recorder holds probe stamps
 by, and a later comparison against it replays
 only the head. A base suite that failed a check or exited non-zero (for want of a tool, or on a busy
 machine) is left out of the entry and replayed on the base next time, and the comparison names the

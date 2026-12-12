@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
+import { auditViews, auditOutcome, headerCounts, homeNeedsOf, sectionsOf, shownHold, liveWorkers, parseBreaks, passWorkers, ranAtPass, logBreaks, INVARIANTS } from '../desk/bin/desk-q-audit.mjs';
 import { heldBy, effectiveCap, capExceeded, latestLine } from '../desk/bin/pass-metrics.mjs';
 import { batchConcurrency } from '../desk/bin/batch-state.mjs';
 import { decideSlots } from '../desk/bin/pass/eligibility.mjs';
@@ -328,6 +328,59 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
     '1 pass-running: shop shows 1 local worker running, but its last pass counted 0 running');
 }
 
+// ---- the audit holds the count shown to the workers running as the last pass ended, which its
+// line names (`workers`), and desk-q judges a worker live by the read the pass does
+{
+  const out = (r) => `${r.code} ${r.out.trim()}`;
+  const clean = '0 desk-q audit: shop clean';
+  const SECOND = { ...RUNNING, session_id: 'sid-2' }, BOTH = [...LIVE, { sessionId: 'sid-2', pid: 4243 }];
+  // One ticket against a line written 55 seconds ago, naming it or not.
+  const ran = (ticket, named, row = {}) => ranAtPass({ key: 'SH-2', ...ticket }, { at: minsAgo(1), duration_ms: 5000, workers: named ? ['SH-2'] : [] }, row);
+  const up = { running: true }, gone = { finishing: true };
+  t('DS-1581 AC3 a worker started since the pass is left out', ran({ ...SECOND, running_at: minsAgo(0.5) }, null, up), false);
+  t('DS-1581 AC4 one started before it that it did not count stays in', ran({ ...SECOND, running_at: minsAgo(20) }, null, up), true);
+  t('DS-1581 AC4 so does one with no start recorded', ran(SECOND, null, up), true);
+  t('DS-1581 AC3 a counted worker resumed since still counts', ran({ ...SECOND, running_at: minsAgo(0.5) }, true, up), true);
+  t('DS-1581 AC3 one started and finished since is left out', ran({ ...SECOND, running_at: minsAgo(0.5) }, null, { ...gone, done: true }), false);
+  const halted = { state: 'parked', updated_at: minsAgo(0.2), park: { since: minsAgo(0.2), kind: 'stopped' } };
+  t('DS-1581 AC3 so is one started and stopped since', ran({ ...halted, running_at: minsAgo(0.5) }, null), false);
+  t('DS-1581 AC4 one started before it, not counted and stopped since stays in', ran({ ...halted, running_at: minsAgo(20) }, null), true);
+  t('DS-1581 AC3 one the pass saw live that has gone since counts', ran(SECOND, true, gone), true);
+  t('DS-1581 AC2 one that had finished by then, which neither counts, does not', ran({ ...SECOND, running_at: minsAgo(20) }, false, { ...gone, done: true }), false);
+  t('DS-1581 AC3 one whose ticket moved on since counts', ran({ ...READY, updated_at: minsAgo(0.5) }, true), true);
+  t('DS-1581 AC4 one that had moved on before it does not', ran({ ...READY, updated_at: minsAgo(20) }, true), false);
+  // The audit itself: SH-2 started since, SH-3 moved on since, SH-4 left the queue, and the base conflict
+  // fix runs, which the line names too.
+  const line = (...workers) => ({ held_by: {}, cap: CAP, duration_ms: 5000, running: 9, workers });
+  const A = world({ tickets: { 'SH-1': RUNNING, 'SH-2': { ...SECOND, running_at: minsAgo(0.5) }, 'SH-3': { ...READY, updated_at: minsAgo(0.5) } },
+    line: line('SH-1', 'SH-3', 'SH-4', 'base-base'), agents: [...BOTH, { sessionId: 'bf', pid: 4244 }] });
+  const aq = join(A.env.DESK_HOME, 'repos', 'acme__shop', 'queue.json');
+  writeFileSync(aq, JSON.stringify({ ...JSON.parse(readFileSync(aq, 'utf8')), base_fix: { running: 'bf', tries: [{ try: 1, at: minsAgo(20) }] } }));
+  t('DS-1581 AC3 workers started and ended since the last pass are no break', out(A.run('audit', 'shop')), clean);
+  const B = world({ tickets: { 'SH-1': RUNNING, 'SH-2': { ...SECOND, running_at: minsAgo(20) } }, line: line('SH-1'), agents: BOTH });
+  t('DS-1581 AC4 a worker running at the pass that it did not count still breaks', out(B.run('audit', 'shop')),
+    '1 pass-running: shop shows 2 local workers running, but its last pass counted 1 running');
+  // A live, B gone, C in the cloud, D not started, E live but done.
+  const logsDir = join(B.state, 'logs');
+  mkdirSync(logsDir, { recursive: true });
+  writeFileSync(join(logsDir, 'E.log'), `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'AUTOPILOT_STAGE: 9/9 done' }] } })}\n`);
+  const named = (sids) => JSON.stringify(passWorkers({ base: 'epic/x', base_fix: { running: 'bf' }, tickets: { A: { key: 'A', ...RUNNING }, B: { key: 'B', ...SECOND },
+    C: { key: 'C', state: 'running', location: 'cloud', cloud: { session: 's' } }, D: { key: 'D', ...READY }, E: { key: 'E', ...RUNNING } } }, B.state, () => sids));
+  t('DS-1581 AC2 a pass names the workers desk-q shows running: not one gone or done, and the base conflict fix', named(new Set(['sid-1', 'bf'])), '["A","base-epic-x"]');
+  t('DS-1581 AC2 nor a base conflict fix that has gone', named(new Set(['sid-1'])), '["A"]');
+  t('DS-1581 AC2 with the registry unread, none is gone', named(null), '["A","B","base-epic-x"]');
+  // A Codex worker is in no Claude registry: the pass and desk-q both find it in the process table.
+  const sid = `cx-${process.pid}-ds1581`;
+  const W = world({ tickets: { 'SH-1': { ...RUNNING, session_id: sid } }, line: { held_by: {}, cap: CAP, running: 1, workers: ['SH-1'] }, agents: [] });
+  const fake = join(W.T, 'codex-worker.mjs');
+  writeFileSync(fake, 'setTimeout(() => {}, 120000);\n');
+  const cx = spawn('node', [fake, 'run', '--ticket', 'SH-1', '--session-id', sid], { stdio: 'ignore' });
+  try {
+    t('DS-1581 AC2 desk-q counts a quiet Codex worker running, as the pass does', JSON.parse(W.run('--json', 'repo', 'shop').out).repo?.running, 1);
+    t('DS-1581 AC2 and the audit is clean', out(W.run('audit', 'shop')), clean);
+  } finally { cx.kill(); }
+}
+
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
 {
   const S = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'slots' }, cap: CAP }, agents: LIVE });
@@ -462,9 +515,26 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('AC1 (issue-1747) a pass under a lowered cap the screens show, with why, audits clean', `${r.code} ${r.out.trim()}`, '0 desk-q audit: shop clean');
   const home = W.run('--plain');
   t('AC3 (issue-1747) home shows the lowered cap and why', /cap 1 \(set 3; machine cap\)/.test(home.out), true);
-  // A pass line from before a config change says nothing of the cap now.
-  const S = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 2, effective: 1, why: 'machine cap' } }, agents: LIVE });
-  t('AC1 a pass line under another config leaves the cap to config', S.run('audit', 'shop').code, 0);
+  // A config cap changed since the pass shows beside the cap that pass ran under.
+  const caps = (w) => [w.run('acme__shop', '--plain'), w.run('--plain')].map((x) => /\bcap (?:\d+|unknown)(?: \([^)]*\))?/g.exec(x.out.split('\n').find((l) => /workers .* · cap |^ {2}shop /.test(l)) ?? '')?.[0]).join(' | ');
+  const S = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: { config: 7, effective: 7, why: null } }, agents: LIVE });
+  t('DS-1580 AC1 AC2 both views show the cap a pass ran under, config\'s new one beside it', caps(S), 'cap 7 (set 3) | cap 7 (set 3)');
+  t('DS-1580 and that audits clean', S.run('audit', 'shop').out.trim(), 'desk-q audit: shop clean');
+  const U = world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {} }, agents: LIVE });
+  t('DS-1580 AC3 with no cap recorded both views say it is unknown', caps(U), 'cap unknown (set 3) | cap unknown (set 3)');
+  t('DS-1580 AC3 and that audits clean', U.run('audit', 'shop').out.trim(), 'desk-q audit: shop clean');
+  // A named batch with no pass yet leads the Queue's merge, and home leaves it out.
+  const M = world({ tickets: {}, line: { held_by: {}, cap: { config: 3, effective: 2, why: 'machine cap' } } });
+  const mq = join(M.env.DESK_HOME, 'repos', 'acme__shop', 'batches', 'feat', 'queue.json');
+  mkdirSync(dirname(mq), { recursive: true });
+  writeFileSync(mq, JSON.stringify({ version: 1, batch: 'feat', base: 'feat/x', concurrency: 2, tickets: { 'FA-1': { key: 'FA-1', ...READY } } }));
+  t('DS-1580 AC2 a repo\'s two views show one cap whichever batch leads', caps(M), 'cap 2 (set 3; machine cap) | cap 2 (set 3; machine cap)');
+  t('DS-1580 AC4 and the audit finds no cap break', M.run('audit', 'shop').out.split('\n').filter((l) => l.startsWith('cap: ')).join(), '');
+  // That batch's own pass, later and under another cap, is then the repo's last.
+  const ms = join(M.state, 'batches', 'feat');
+  mkdirSync(ms, { recursive: true });
+  writeFileSync(join(ms, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(0), batch: 'feat', held_by: {}, cap: CAP })}\n`);
+  t('DS-1580 AC1 the later of two batches\' passes gives the cap', caps(M), 'cap 3 | cap 3');
 }
 
 // ---- AC3: one fixture per invariant, fed to the pure checks
@@ -518,8 +588,8 @@ for (const [inv, breakIt] of Object.entries(broken)) {
   c.capLines = [{ view: 'queue', line: 'workers 1 of 2 · cap 2 (machine cap; config 3)' }, { view: 'home', line: '  shop  1/2 cap 3' }];
   t('AC1 a lowered cap shown with why passes, home\'s row is checked too', auditViews(c).map((b) => b.text).join(), 'home shows cap 3, but the last pass ran under 2');
   const s = base();
-  s.passCap = { config: 2, effective: 1, why: 'machine cap' };
-  t('AC1 a pass cap under another config is not wanted', auditViews(s).length, 0);
+  s.passCap = null;
+  t('DS-1580 AC3 a cap shown with none recorded breaks cap', auditViews(s)[0]?.text, 'queue shows cap 3, but no pass recorded one');
   const n = base();
   n.capLines = [{ view: 'home', line: '  shop  1m ago' }];
   t('AC1 a cap left off a line breaks cap', auditViews(n)[0]?.text, "the cap is not on home's line:   shop  1m ago");
@@ -621,24 +691,18 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   // the person-use floor and a hold on every spawn are desk-q's to show, not part of it.
   t('DS-1324 AC2 the recorded cap carries running and started', JSON.stringify(effectiveCap({ config: 7, running: 1, started: 2 })),
     '{"config":7,"effective":7,"why":null,"running":1,"started":2}');
-  // The finding: the Queue shows cap 1 (the person using this computer) while the last pass ran under 7.
-  const base = () => ({ capLines: [{ view: 'queue', line: "workers 1 of 7 · cap 1 (set 7; you're using this computer)" }],
+  const base = () => ({ capLines: [{ view: 'queue', line: 'workers 1 of 7 · cap 7' }],
     passCap: { config: 7, effective: 7, why: null, running: 1, started: 0 }, configCap: 7 });
-  t('DS-1324 a screen cap lowered since the pass, with why, is no break', auditViews(base()).length, 0);
-  const bare = base(); bare.capLines = [{ view: 'queue', line: 'workers 1 of 7 · cap 1' }];
-  t('DS-1324 a screen cap below the pass\'s without why still breaks', auditViews(bare)[0]?.text, 'queue shows cap 1, but the last pass ran under 7');
+  const low = base(); low.capLines = [{ view: 'queue', line: "workers 1 of 7 · cap 1 (set 7; you're using this computer)" }];
+  t('DS-1580 a screen cap below the pass\'s breaks, even with why', auditViews(low)[0]?.text, 'queue shows cap 1, but the last pass ran under 7');
   const high = base(); high.passCap = { config: 7, effective: 1, why: 'machine cap', running: 1, started: 0 };
   high.capLines = [{ view: 'queue', line: 'workers 1 of 7 · cap 7' }];
   t('DS-1324 a screen cap above the pass\'s still breaks', auditViews(high)[0]?.text, 'queue shows cap 7, but the last pass ran under 1');
 
   // A resume or handoff goes past the person-use floor by design: under a floor of 1 with 1 running, the
-  // pass that resumed one ran within its cap of 7, and the screen showing the floor, with why, is clean.
+  // pass that resumed one ran within its cap of 7, and the screen showing that 7 is clean.
   const resumed = base(); resumed.passCap = { config: 7, effective: 7, why: null, running: 1, started: 1 };
   t('DS-1324 a resume past the person-use floor is no break', auditViews(resumed).length, 0);
-  // A stopped batch shows the plain cap (capNow is null): a pass that ran under the person-use floor or a
-  // hold on every spawn recorded the cap it honoured, 7, so the plain 7 is clean.
-  const stopped = base(); stopped.capLines = [{ view: 'queue', line: 'workers 0 of 7 · cap 7' }];
-  t('DS-1324 a stopped batch showing its plain cap is clean', auditViews(stopped).length, 0);
   // AC3/AC5: a queue cap of 1 (§3b `1 / 1`) with the queue's own number at 7: the runner clamps to 1.
   t('DS-1324 AC5 the queue\'s 7 is clamped to the §3b cap of 1', batchConcurrency({ concurrency: 7 }, { def: 1, cap: 1 }).n, 1);
   const slotsAt = (running, borrowOn = false) => decideSlots({
@@ -655,10 +719,12 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
     'the last pass started 1 worker(s) beside 1 running, past the cap of 1 it ran under');
   t('DS-1324 AC5 workers left running over a cap lowered since, nothing started, is no break', capExceeded({ config: 1, effective: 1, running: 3, started: 0 }), false);
   t('DS-1324 a line from before running and started were recorded says nothing', capExceeded({ config: 1, effective: 1 }), false);
-  // AC4: a pass that ran under 7, then the cap changed to 1: the screens are held to config's 1, no break.
-  t('DS-1324 AC4 a cap changed since the pass breaks nothing', run({ config: 7, effective: 7, why: null, running: 3, started: 3 }), '');
-  t('DS-1324 AC4 and a screen still showing the old 7 breaks', auditViews({ capLines: [{ view: 'queue', line: 'workers 1 of 1 · cap 7' }],
-    passCap: { config: 7, effective: 7, why: null, running: 3, started: 3 }, configCap: 1 })[0]?.text, 'queue shows cap 7, but the last pass ran under 1');
+  // AC4: a pass that ran under 7, then the cap changed to 1: the screens are held to that
+  // pass's 7, with config's 1 beside it.
+  const since = (line) => auditViews({ capLines: [{ view: 'queue', line }], passCap: { config: 7, effective: 7, why: null, running: 3, started: 3 }, configCap: 1 }).map((b) => b.text).join(' | ');
+  t('DS-1324 AC4 a cap changed since the pass breaks nothing', since('workers 1 of 1 · cap 7 (set 1)'), '');
+  t('DS-1324 AC4 and a screen showing the new 1 breaks', since('workers 1 of 1 · cap 1'), 'queue shows cap 1, but the last pass ran under 7');
+  t('DS-1324 AC4 and so does the 7 without config\'s 1', since('workers 1 of 1 · cap 7'), 'queue shows cap 7 without why it differs from config\'s 1');
 }
 {
   const S = scratch('desk-q-audit-lines-');
@@ -686,9 +752,9 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   t('DS-1492 AC4 a page opener that cannot run is logged as a serious desk finding', `${tools?.what} | ${tools?.label}`, "desk-q audit found acme__shop's tools invariant broken | serious");
 }
 
-// ---- DS-1549: a branch queue whose pass ran under cap 2 with 1 running, shown with cap 0 and no
-// worker running: its one worker said "9/9 done" without the DONE the pass harvests on, and a memory
-// hold on every spawn lowers the cap shown to the workers running, with a reason too long for the line
+// ---- DS-1549: a branch queue whose pass ran under cap 2 with 1 running, shown with no worker running:
+// its one worker said "9/9 done" without the DONE the pass harvests on. A memory hold on every spawn
+// leaves the cap shown at that pass's 2
 {
   const N = world({ tickets: {}, line: { held_by: {}, cap: CAP, running: 0 }, agents: [{ sessionId: 'sid-9', pid: 4249 }] });
   const nq = join(N.env.DESK_HOME, 'repos', 'acme__shop', 'batches', 'feat', 'queue.json');
@@ -706,11 +772,11 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   writeFileSync(join(ns, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(1), repo: 'acme__shop', batch: 'feat', held_by: {},
     cap: { config: 3, effective: 2, why: 'machine cap', running: 1, started: 0 }, running: 1, duration_ms: 5000 })}\n`);
   const view = N.run('acme__shop:feat', '--plain').out;
-  t('DS-1549 AC4 the view shows cap 0, lowered by the hold, and the worker finishing', `${/· cap 0 \(set 3; memory: vmmem/.test(view)} ${/FA-1\s+◑ finishing/.test(view)}`, 'true true');
+  t('DS-1549 AC4, DS-1580 AC4 the view shows the pass\'s cap 2, not the hold\'s 0, and the worker finishing', `${view.includes('· cap 2 (set 3; machine cap)')} ${/FA-1\s+◑ finishing/.test(view)}`, 'true true');
   t('DS-1549 AC4 and no worker running', JSON.parse(N.run('--json', 'repo', 'acme__shop:feat').out).repo?.workers?.running, 0);
   t('DS-1549 AC3 the pass\'s own audit of that queue is clean', ((r) => `${r.code} ${r.out.trim()}`)(N.run('audit', 'acme__shop:feat', '--own-batch')), '0 desk-q audit: shop:feat clean');
   // AC1: the reason cut at the audit's width still closes, so the lowered cap reads with its why.
-  const line = auditViews({ capLines: [{ view: 'queue', line: 'workers 0 of 2 · cap 0 (set 3; memory: vmmem 17…)' }], passCap: { config: 3, effective: 2, why: 'machine cap' }, configCap: 3 });
+  const line = auditViews({ capLines: [{ view: 'queue', line: 'workers 0 of 2 · cap 2 (set 3; machine…)' }], passCap: { config: 3, effective: 2, why: 'machine cap' }, configCap: 3 });
   t('DS-1549 AC1 a cut reason that keeps its bracket is no cap break', line.length, 0);
   // AC2: the same worker gone from the registry, its log stale, is one the pass should have harvested.
   writeFileSync(log, `${JSON.stringify({ type: 'desk_spawn', session: 'sid-9', stage: '8', at: minsAgo(20) })}\n`);

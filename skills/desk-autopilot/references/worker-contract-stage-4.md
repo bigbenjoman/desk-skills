@@ -11,8 +11,7 @@ This rule is in `batch-notes.md` too, which gets reset. Where the two disagree, 
 
 **Cap it and lock it every time. Never the bare §4 Unit tests command.** Each item of
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
-under the lock **in its directory with `--cwd`**, never as `cd <dir> && …` (a compound command is
-refused and would run unlocked). The cap is config §3b "Test worker cap under the test lock"
+under the lock **in its directory with `--cwd`**, never as `cd <dir> && …`. The cap is config §3b "Test worker cap under the test lock"
 (`desk-env get test-cap`), appended as `--maxWorkers=<cap>` **only when the command is Jest or Vitest**, in the form §4 Unit
 tests gives for passing arguments. Never append it to pytest or any other runner: pytest rejects it
 and the run fails at once.
@@ -65,35 +64,38 @@ every worker, worktree, database and port with it. Never kill a server you did n
 
 **Before you push, run the pre-push checks and the tests related to your change, not the full
 suites.** CI runs the full suites on every push regardless. Pre-push checks are `desk-pr`'s
-"Before every push": `bash scripts/desk/pre-push.sh --head`, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed. Which
-tests to run, `desk-env test-scope` decides from your branch's changes against the merge base with
+"Before every push": `~/.claude/desk/bin/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head`
+where `desk-env cmds pre-push-checks` prints items, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed.
+**Where it prints nothing**, run `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <typecheck CMD>` per
+`desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <lint CMD>`
+per `lint-cmd` item. `desk-env test-scope` picks the tests from your branch's changes since the merge base with
 `origin/<default>`, untracked files included:
 
 ```bash
-desk-env test-scope   # scope=related|full|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
+desk-env test-scope   # scope=related|full|full-ci|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
 ```
 
-Run each suite line it prints under the lock exactly as above, with its FILES (if any) after the cap:
-`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD>` alone
-for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`) through the import graph, plus in full the
-§4 Unit tests of any directory holding a changed file that has fewer Related tests items than Unit
+Run each suite line it prints under the lock as above, with its FILES after the cap:
+`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD> <FILES>`
+for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`), plus in full the
+§4 Unit tests of any directory holding a changed file with fewer Related tests items than Unit
 tests items; `scope=full` runs
-§4 Unit tests, because the change touches a lockfile, a root or test config, a shared workspace
-package, or deletes or renames a file (the `reason=` line says which), or §4 Related tests is `none`.
-Never narrow a `full` to the files you think matter, and say the scope and reason in the PR's Testing.
+§4 Unit tests: the change touches a lockfile, root or test config, a shared workspace
+package, or deletes or renames a file (`reason=` says which), or §4 Related tests is `none`;
+`full-ci` reaches most suites: run only the FILES it prints, CI the rest.
+Never narrow a `full`, and say the scope and reason in the PR's Testing.
 
 **Where your briefing has a `Baseline checks` section**, the batch base already has typecheck or
 lint errors, recorded by the orchestrator. Run `desk-env baseline typecheck` and `desk-env baseline
 lint` from your worktree in place of §4 Typecheck and Lint (`desk-env cmds typecheck-cmd`, `desk-env cmds lint-cmd`): each runs the same items under the same
 locks and fails only on errors your branch adds, in any file, naming each (`FAIL`, then
-`file:line  rule  message`). Errors are counted per file, rule and message, so a second copy of a
-recorded error is new. A `FULL` line means the output could not be read and that check ran in full:
+`file:line  rule  message`). A `FULL` line means the output could not be read and that check ran in full:
 say so in the PR's Testing. Never fix a recorded error your ticket does not need, and never edit a
 file outside your ticket to clear one. With no such section, check as above.
 
 `desk-ticket` Stage 4's typecheck + lint + unit tests is **not necessarily** the whole gate. Read
 §4 Required checks (and Advisory checks; `desk-env list required-checks`, `desk-env list advisory-checks`) for what CI runs; where it runs suites that the local
-commands do not (an integration suite, a separate test project, structural or registry tests), those
+commands do not, those
 are yours to run too, capped and locked:
 
 - **Structural tests a new or changed entry point trips.** Many repos keep a test that every new
@@ -114,8 +116,7 @@ are yours to run too, capped and locked:
   test and why.
 - **Your database variables.** Every §4 Database URL variable (`desk-env list db-url-var`) in your
   worktree's env files points at your own per-ticket database when one was made (your briefing names
-  it), and is **blank** otherwise (§4 Local database, `desk-env get local-db`, `none`, or §3 `db-per-ticket` not `yes`). Blank is deliberate: it is
-  what stands between you and a shared, staging or production database. Never fill it in, never
+  it), and is **blank** otherwise (§4 Local database, `desk-env get local-db`, `none`, or §3 `db-per-ticket` not `yes`). Never fill it in, never
   copy a URL from another env file or the primary checkout, and never run §4 Database migrate
   (`desk-env cmds db-migrate-cmd`) without a per-ticket database (it is denied). With your own database, database-backed suites are
   safe to run against it; two integration runs in different worktrees still collide on their

@@ -1200,7 +1200,7 @@ has('jira: a repo with a different destination is named, not queried', jo, '- no
   has('issue-1538 AC1 a window across midnight puts the day on the time', since, 'status: To Do → In Progress, by Me Person (you) at Mon 09:45');
 }
 const calls = readFileSync(join(FAKE, 'calls.log'), 'utf8').split('\n').filter((l) => l.startsWith('desk-jira '));
-t('jira: every request went through desk-jira as acme__app', calls.every((l) => l.startsWith('desk-jira acme__app api ')), true);
+t('jira: every request went through desk-jira api in the current repo, pinned to no slug', calls.every((l) => l.startsWith('desk-jira - api ')), true);
 t('jira: the search is limited to the project', calls.some((l) => decodeURIComponent(l.replace(/\+/g, ' ')).includes('project = APP AND (')), true);
 
 // DS-1506 AC4 and AC6: a repo whose config holds only default rows (§3 read-own-work no, §4 Tracker
@@ -1367,8 +1367,8 @@ has('#1647 style: a ticketless setting is its own item', style, 'Branch protecti
 const current = readFileSync(join(REPO, 'skills/desk-checkout/references/current-state.md'), 'utf8');
 has('#1471 each ticket is read again as its bullet is written', current, '**Read each ticket again as you write its bullet, with every PR naming its key.**');
 has('#1471 its status is read from its tracker', current, '`desk-jira get <KEY>` for that ticket\'s repo');
-has('#1471 another repo\'s ticket is read from that repo\'s checkout', current, '`DESK_REPO_DIR=<its main checkout> desk-jira get <KEY>`');
-lacks('#1471 never DESK_SLUG for desk-jira, which ignores it', current, '`DESK_SLUG=<slug>`');
+has('#1471 another repo\'s ticket is read from that repo\'s checkout', current, '`DESK_REPO_DIR=<its main checkout> DESK_SLUG=<its slug> desk-jira get <KEY>`');
+lacks('#1471 never DESK_SLUG alone for desk-jira, which picks no repo by it', current, '`DESK_SLUG=<slug>`');
 has('#1471 with every PR naming its key, any author, open or merged', current, 'gh pr list --repo <owner/name> --state all --search "<KEY>" --json number,title,author,state,isDraft,mergedAt');
 has('#1471 the bullet states what those reads show', current, 'The bullet states what those reads show.');
 has('#1471 a teammate\'s fix is named or the ticket left out', current, 'is said as that, naming who and which PR\n("Sam fixed it in #1540 (merged), now in Review"), or left out.');

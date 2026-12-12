@@ -358,7 +358,9 @@ red only on checks the written waiver covers, and is otherwise rerun), updates a
 same way where the base changed a §4 Stale-check paths glob since its merge base (GitHub reports no
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
 it merges once green at the new head), runs `gh pr update-branch` at most `MERGE_DRIVER_UPDATE_MAX`
-(default 3) times per PR per UTC day across every path that updates a branch, skips a `DIRTY` PR,
+(default 3) times per PR per UTC day across every path that updates a branch (once more that day for
+a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; a
+capped PR whose checks run, or that is green, keeps its turn, so no PR after it merges past it), skips a `DIRTY` PR,
 holds a green one that fails §4 Merged-tree check once merged into the base's head (run last before
 the merge, in a throwaway checkout; recorded on the ticket as `tree_check`, which the pass sends to a
 conflict fix worker under the same §3 conflict rows as a `DIRTY` PR, not to the person; an epic PR's

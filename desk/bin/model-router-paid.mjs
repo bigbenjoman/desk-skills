@@ -443,7 +443,7 @@ export function runPaid({ out }, { adapters = PAID_ADAPTERS, meter = () => null,
   // an earlier run's export there, on outcomes since superseded, is kept beside it under this run's id.
   if (ranNow && report.some((t) => t.runs.some((r) => r.dir))) {
     const blind = join(trialDir(out), 'blind');
-    if (existsSync(blind)) renameSync(blind, join(trialDir(out), `blind-before-${run.slice(0, 8)}`));
+    if (existsSync(blind)) renameSync(blind, join(trialDir(out), `blind-before-${run.slice(0, 8)}`)); // cut-ok: a run id
     exportBlind({ tasks: join(out, 'tasks.json'), out: trialDir(out), dest: blind });
   }
   return { records, refusals, stopped, path: resultsFile(out) };

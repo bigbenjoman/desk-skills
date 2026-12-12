@@ -20,6 +20,7 @@
 // log with the ticket (the worker's DESK_EXIT_KEY) and the step (test, tsc or lint) it ran. A test
 // run also logs the most Jest workers its process tree held at one sample, with the test cap.
 import { spawn } from 'node:child_process';
+import { cutText } from './cut-text.mjs';
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { bound } from './run-bounds.mjs';
@@ -148,7 +149,7 @@ async function runMeasured(lock, ws, peak) {
   try { if (lock === 'tsc' && (await import('./slot-lease.mjs')).isLint(ws)) step = 'lint'; } catch { /* a typecheck, as far as it reads */ }
   const { logEvent } = await import('./leases.mjs');
   logEvent({ event: 'release', kind: 'slot', key: step, class: lock, step, ticket: process.env.DESK_EXIT_KEY || null,
-    worktree: process.cwd(), cmd: ws.join(' ').slice(0, 160), secs: Math.round((Date.now() - t0) / 1000), code,
+    worktree: process.cwd(), cmd: cutText(ws.join(' '), 160), secs: Math.round((Date.now() - t0) / 1000), code,
     start_gb: round1(start), peak_rss_gb: round1(top), ...jest });
   return code;
 }

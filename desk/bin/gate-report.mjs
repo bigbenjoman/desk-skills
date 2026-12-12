@@ -205,6 +205,19 @@ export function falseStalls(flags, { from, to }) {
 }
 
 // ---- the gate ----------------------------------------------------------------------------------
+// What the phase gates' metrics share (phase1-metrics.mjs, phase2-metrics.mjs): whether `at` (ms) is in
+// window { from, to }, `to` exclusive; a share as a whole percent; a figure to two places; and the verdict
+// of its checks, where one fail outranks too few.
+export const inside = (at, { from, to }) => at >= from && at < to;
+export const pct = (x) => `${Math.floor(x * 100)}%`;
+export const fixed = (x) => (x == null ? '-' : Number(x).toFixed(2));
+export const verdictOf = (checks) => (checks.some((c) => c.verdict === 'fail') ? 'fail' : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass');
+// The standing-class lock wait `now` against the baseline's `was`, as a check and as a metric row.
+export const standingCheck = (now, was) => ({ name: 'standing lock wait', ...(now.tooFew || was.tooFew
+  ? { verdict: 'too few', text: `standing lock wait: ${now.n} waits now, ${was.n} in the baseline, too few to judge` }
+  : { verdict: now.p90 <= was.p90 ? 'pass' : 'fail', text: `standing lock wait p90 ${secs(now.p90)} against ${secs(was.p90)} in the baseline${now.p90 <= was.p90 ? '' : ', worse'}` }) });
+export const standingMetric = (now, was) => ({ value: now.p90, waits: now.n, threshold: was.p90, baseline_waits: was.n, rule: 'not worse than the baseline' });
+
 // The gate's verdict from the baseline's and the current window's figures and one cycle's seconds:
 // { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }] }.
 export function gate({ baseline, current, cycleS }) {
@@ -216,9 +229,7 @@ export function gate({ baseline, current, cycleS }) {
     repair.tooFew
       ? { name: 'repair', verdict: 'too few', text: `repair lock wait: ${repair.n} waits, too few to judge` }
       : { name: 'repair', verdict: repair.p90 < cycleS ? 'pass' : 'fail', text: `repair lock wait p90 ${fmt(repair.p90)} ${repair.p90 < cycleS ? 'is under' : 'is not under'} one cycle (${fmt(cycleS)})` },
-    standing.tooFew || was.tooFew
-      ? { name: 'standing', verdict: 'too few', text: `standing lock wait: ${standing.n} waits now, ${was.n} in the baseline, too few to judge` }
-      : { name: 'standing', verdict: standing.p90 <= was.p90 ? 'pass' : 'fail', text: `standing lock wait p90 ${fmt(standing.p90)} against ${fmt(was.p90)} in the baseline${standing.p90 <= was.p90 ? '' : ', worse'}` },
+    standingCheck(standing, was),
     !wasStall.false
       ? { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' }
       : (() => {
@@ -232,8 +243,7 @@ export function gate({ baseline, current, cycleS }) {
             + (verdict === 'too few' ? `, but ${open} flag${open === 1 ? '' : 's'} not yet decided could still take it under` : '') };
       })(),
   ];
-  const verdict = checks.some((c) => c.verdict === 'fail') ? 'fail' : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass';
-  return { verdict, checks };
+  return { verdict: verdictOf(checks), checks };
 }
 
 // ---- reading the records -----------------------------------------------------------------------

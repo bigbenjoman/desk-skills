@@ -5,6 +5,7 @@
 // and what it quotes. The first rule that matches wins; a park no rule matches is unclassified, with
 // the text it was read from kept as its evidence.
 import { HELD_PREFIX, SPINE_APPROVAL_PREFIX, SPINE_SPECS_PREFIX, FEATURE_PLAN_PREFIX } from './batch-state.mjs';
+import { cutText } from './cut-text.mjs';
 import { CHILD_SPECS_PREFIX } from './spine-check.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { normaliseLine } from './evidence.mjs';
@@ -224,7 +225,7 @@ const LOG_PREFIX = /^[^\t]*\t[^\t]*\t(?=\d{4}-\d\d-\d\dT)/;
 export function failingSuites(log) {
   const lines = [], suites = new Set();
   if (typeof log !== 'string') return { lines, suites: [] };
-  const keep = (l) => { if (lines.length < FAIL_LINES_MAX && !lines.includes(l)) lines.push(l.slice(0, FAIL_LINE_CHARS)); };
+  const keep = (l) => { if (lines.length < FAIL_LINES_MAX && !lines.includes(l)) lines.push(cutText(l, FAIL_LINE_CHARS)); };
   let heading = null, firstRun = false;
   for (const raw of log.replace(ANSI, '').split('\n')) {
     const line = raw.replace(LOG_PREFIX, '').replace(STAMP, '').trimEnd();

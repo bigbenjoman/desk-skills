@@ -14,7 +14,9 @@ each step; this is the order:
 1. **Write the setup script.** In the repo, run `node ~/.claude/desk/bin/cloud-env.mjs script --write`.
    It writes `~/.config/desk/repos/<owner>__<name>/cloud-setup.sh`, which pins the toolchain,
    installs dependencies, generates ORM clients, installs Playwright and pulls the compose images.
-   It ends with a block that builds the desk plugin, so cloud sessions can review their own PRs.
+   It ends with a block that builds the desk plugin, so cloud sessions can review their own PRs. Each
+   session rebuilds that plugin from the desk release you have installed before it starts work, so a
+   new release needs nothing pasted again.
 2. **Create the repo's own environment on claude.ai/code.** Open the environment picker, choose *New
    environment*, paste the script into **Setup script**, set **Network access**, and add the
    **environment variables** the dev server and tests need. `cloud-env.mjs hosts` lists the hosts to

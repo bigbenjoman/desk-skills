@@ -19,6 +19,7 @@ import { markedResult, answers } from './decider.mjs';
 import { NOT_NOW } from './not-now.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { callLogin } from './call-login.mjs';
+import { clipText as cut } from './cut-text.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { priorityOf } from './candidates.mjs';
 
@@ -33,7 +34,6 @@ const TEXT_MAX = 8000;
 
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
 const lastLine = (r) => `${r.stderr ?? ''}${r.stdout ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `exited ${r.status ?? r.signal}`;
-const cut = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 export const elapsed = (ms) => { const s = Math.round(ms / 1000); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m${String(s % 60).padStart(2, '0')}s`; };
 // The progress line for a triage of `key` that left record `rec`, or none, and took `ms`.
 export const triageDone = (key, rec, ms) => `triage: done ${key} ${rec ? `lane ${rec.lane ?? '?'}` : 'no record'} (${elapsed(ms)})`;

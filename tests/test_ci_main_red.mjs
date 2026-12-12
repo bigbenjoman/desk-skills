@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { testsLane, macosLane, withTrigger, ranSuite, shardStarted, decide, nightlyDue, nightlyTarget, testedOf, TESTS_JOB, PLAN_JOB, shardFindings, suiteIssue, fixtureIssue, stampKey, FIXTURE_ISSUE } from './ci_main_red.mjs';
+import { MACOS_SHARD } from '../desk/bin/maintenance.mjs';
 import { scratch } from './scratch.mjs';
 import { parseWorkflow, mapping, keyOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 
@@ -134,7 +135,13 @@ const triggers = mapping(WF.on.block);
   const names = jobSteps(job('plan')).map((st) => unquote(st.name?.value ?? st.uses?.value ?? ''));
   t('DS-1494 AC2 the plan exports the pick', unquote(mapping(job('plan').keys.outputs.block).sha?.value ?? ''), '${{ steps.target.outputs.sha }}');
   t('DS-1494 AC2 the plan plans the pick\'s tree', [refs('plan').at(-1), names.indexOf('Pick the commit') < names.lastIndexOf('actions/checkout@v4'), names.lastIndexOf('actions/checkout@v4') < names.indexOf('Plan the shards')].join(), '${{ steps.target.outputs.sha }},true,true');
-  t('DS-1494 AC2 each shard checks out the pick and names it', `${refs('shard').join()} | ${unquote(job('shard').keys.name.value)}`, '${{ needs.plan.outputs.sha }} | macOS shard ${{ matrix.shard }}/${{ matrix.of }} on ${{ needs.plan.outputs.sha }}');
+  const shardName = unquote(job('shard').keys.name.value);
+  t('DS-1494 AC2 each shard checks out the pick and names it', [refs('shard').join(), shardName.endsWith(' ${{ matrix.shard }}/${{ matrix.of }} on ${{ needs.plan.outputs.sha }}')].join(), '${{ needs.plan.outputs.sha }},true');
+  // A desk from before the pick reads jobs whose names start with `macOS shard` as tests of the run's head.
+  const [, headName, pickName] = /^\$\{\{ needs\.plan\.outputs\.sha == github\.sha && '([^']+)' \|\| '([^']+)' \}\} /.exec(shardName) ?? [];
+  t('DS-1565 AC2 AC3 only a run testing its own head names shards as a desk from before the pick reads them', [headName?.startsWith('macOS shard'), pickName?.startsWith('macOS shard')].join(), 'true,false');
+  t('DS-1565 AC2 desk reads both names', [headName, pickName].map((n) => new RegExp(MACOS_SHARD).test(n ?? '')).join(), 'true,true');
+  t('DS-1565 AC1 so does the red-main alarm', [headName, pickName].map((n) => testedOf({ headSha: HEAD }, [{ name: PLAN_JOB }, { name: `${n} 1/4 on ${P1}` }])).join(), `${P1},${P1}`);
 }
 const crons = (triggers.schedule?.block ?? []).map(keyOf).filter((kv) => kv?.key === 'cron').map((kv) => unquote(kv.value).split(/\s+/));
 const hoursOf = (f) => (f.startsWith('*/') ? Array.from({ length: Math.ceil(24 / Number(f.slice(2))) }, (_, i) => i * Number(f.slice(2))) : f.split(',').map(Number));
@@ -231,6 +238,22 @@ exit 0
   t('alarm: and assigns it to the owner', a.gh.includes('issue edit 42 --add-assignee owner1'), true);
   t('alarm: and says what it did', /^macOS: latest schedule run cancelled at ccccccc u4, commits since the last green run: ddddddd\.\.ccccccc https:\/\/github\.com\/acme\/x\/compare\/ddddddd\.\.\.ccccccc; stale: the latest run that finished started 49 h ago/m.test(a.out), true);
   t('DS-1308 AC4 alarm: the new issue names the commits since the last green run', /^issue create --label ci-main-red [^]*?commits since the last green run: ddddddd\.\.ccccccc/m.test(a.gh.join('\n')), true);
+
+  // A red scheduled run on head 9999999 tested the older pick, as did the green run before it.
+  const PICK = 'b'.repeat(40), WAS = 'a'.repeat(40);
+  const shardJobs = (conclusion, sha, kind = 'macOS picked shard') => ({ jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: `${kind} 1/4 on ${sha}`, conclusion, steps: [{ name: 'Set up job' }] }] });
+  put('runs-nightly-macos.yml.json', [
+    { databaseId: 52, conclusion: 'failure', event: 'schedule', url: 'u52', headSha: '9999999', createdAt: live(1) },
+    { databaseId: 51, conclusion: 'success', event: 'schedule', url: 'u51', headSha: '8888888', createdAt: live(7) },
+  ]);
+  put('jobs-52.json', shardJobs('failure', PICK)); put('jobs-51.json', shardJobs('success', WAS));
+  const pickTrig = { RUN_ID: '52', RUN_NAME: 'macOS', RUN_EVENT: 'schedule', RUN_URL: 'u52', RUN_SHA: '9999999', RUN_CONCLUSION: 'failure', RUN_CREATED: live(1) };
+  const pickIssue = cli(['alarm'], pickTrig).gh.join('\n');
+  t('DS-1565 AC1 alarm: a red macOS run is named by the commit it tested', [/\*\*macOS\*\* finished \*\*failure\*\* on main at bbbbbbb: u52/.test(pickIssue), pickIssue.includes('latest schedule run failure at bbbbbbb u52')].join(), 'true,true');
+  t('DS-1565 AC1 alarm: and so is the range since the last green run', pickIssue.includes(`commits since the last green run: aaaaaaa..bbbbbbb https://github.com/acme/x/compare/${WAS}...${PICK}`), true);
+  t('DS-1565 AC1 alarm: no head the lane did not test is named', /9999999|8888888/.test(pickIssue), false);
+  put('jobs-51.json', shardJobs('success', PICK, 'macOS shard'));
+  t('DS-1565 AC1 alarm: a red rerun of the pick the last green run tested says so', cli(['alarm'], pickTrig).gh.join('\n').includes('the last green run tested the same commit (success at bbbbbbb u51)'), true);
 
   // The triggering push run, not listed yet, ran the suite and passed.
   put('issues.json', [{ number: 9 }]);

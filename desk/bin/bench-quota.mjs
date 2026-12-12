@@ -26,6 +26,7 @@ import { benchGoKeyFile, machineValue } from './desk-env.mjs';
 import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError as settingError } from './machine.mjs';
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
+import { cutText } from './cut-text.mjs';
 import { defaultLogin, loginAccount, login as makeLogin } from './logins.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
@@ -67,7 +68,7 @@ export const GO = 'opencode-go';
 export function armVendor(arm) {
   const model = arm?.model ?? '';
   const slash = model.indexOf('/');
-  if (slash > 0) return model.slice(0, slash).toLowerCase();
+  if (slash > 0) return model.slice(0, slash).toLowerCase(); // cut-ok: to a slash's position
   return /^(gpt-|codex)/i.test(model) ? 'codex' : 'claude';
 }
 // Claude and Codex publish a meter the guard reads; GO has the bench's own allowance ledger instead.
@@ -354,7 +355,7 @@ export function allowanceOf(values) {
     const which = `response ${i + 1} of ${list.length}`;
     if (v == null) { missing++; continue; }
     if (isError(v)) { errors++; continue; }
-    if (typeof v !== 'number') return { why: `${which}'s opencode.allowance is ${JSON.stringify(v).slice(0, 80)}, a shape the bench cannot read` };
+    if (typeof v !== 'number') return { why: `${which}'s opencode.allowance is ${cutText(JSON.stringify(v), 80)}, a shape the bench cannot read` };
     if (!Number.isFinite(v) || v < 0) return { why: `${which}'s opencode.allowance is ${v}, not a finite non-negative number of dollars` };
     usd += v;
   }

@@ -109,19 +109,11 @@ export TMPDIR="$OUT/tmp"
 # first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
 mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac # bare-mktemp: probe, a template would pick the directory and hide the answer
 rm -rf "$mt"
-# DS-1497: no suite starts a real Windows program on WSL (Docker Desktop's window kept coming forward
-# as the health suite's fake failing docker made desk start the real one). Every suite runs as off WSL
-# (DESK_WSL=0), with DESK_WSL_CONF naming an automount root of the run's own, and with no PATH entry
-# under the real automount root (/etc/wsl.conf's, or TEST_REAL_WSL_CONF's in test_run_env.sh). A
-# Windows tool desk still finds under the real root (wsl-tools.mjs windowsPath) is not started, and the
-# suite fails: it is named in the suite's DESK_WINDOWS_GUARD file (job, below), never retried.
-real_root=''   # set by drop_automount_path (lint runs shellcheck without following the source)
+# DS-1497: no suite starts a real Windows program on WSL (isolate_windows). A Windows tool desk still
+# finds under the real automount root is not started, and the suite fails: it is named in the suite's
+# DESK_WINDOWS_GUARD file (job, below), never retried.
 # shellcheck source=lib/automount_path.sh
-. "$T/lib/automount_path.sh"; drop_automount_path "$T/../desk/bin/wsl-tools.mjs" "${TEST_REAL_WSL_CONF:-}"
-unset TEST_REAL_WSL_CONF
-mkdir -p "$OUT/automount" || exit 1
-printf '[automount]\nroot = %s/automount/\n' "$OUT" >"$OUT/wsl.conf"
-export DESK_WSL=0 DESK_WSL_CONF="$OUT/wsl.conf" DESK_WINDOWS_GUARD_ROOT="$real_root"
+. "$T/lib/automount_path.sh"; isolate_windows "$OUT" "$T/../desk/bin/wsl-tools.mjs" || exit 1
 # Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
 # (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
 # and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its
@@ -196,10 +188,7 @@ strays() { local left p
   stop_drivers "$OUT/tmp.$1" "$OUTR/s.$1"; return 1; }
 # The DS-1497 guard after each run of suite $1: a Windows tool desk found under the real automount root
 # (named in its DESK_WINDOWS_GUARD file) fails the suite, one FAIL line each, with no retry.
-windows() { [ -s "$OUT/$1.windows" ] || return 0
-  sort -u "$OUT/$1.windows" | while IFS= read -r f; do
-    echo "FAIL the suite reached a real Windows program under the automount root $real_root: $f (desk did not start it). Point DESK_WSL_CONF at an automount root of the suite's own (DS-1497)"
-  done >>"$OUT/$1.out"; return 1; }
+windows() { windows_reached "$OUT/$1.windows" "the suite" >>"$OUT/$1.out"; }
 # Runs suite $1 into its own output file, then writes "<exit> <seconds> <CPU ms> <runs> <first exit>
 # <last run's CPU ms>" to its done file, last, so a done file means the output is complete. A suite that
 # fails runs once more, its first output kept as $1.out1, so one flake costs a suite's time rather than a

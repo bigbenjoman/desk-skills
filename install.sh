@@ -561,7 +561,7 @@ if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/i
   # A gh older than --active (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: read every
   # account there, as before the flag. desk/bin/health.mjs falls back the same way.
   gh_rc=0; status="$(gh auth status -h github.com --active 2>&1)" || gh_rc=$?
-  if [ "$gh_rc" != 0 ] && printf '%s\n' "$status" | grep -q -- 'unknown flag: --active'; then
+  if [ "$gh_rc" != 0 ] && grep -q -- 'unknown flag: --active' <<< "$status"; then
     gh_rc=0; status="$(gh auth status -h github.com 2>&1)" || gh_rc=$?
   fi
   if [ "$gh_rc" = 0 ]; then
@@ -583,7 +583,7 @@ if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/i
   elif [ "$gh_rc" = 75 ]; then
     warn "gh's sign-in was not checked: desk's gh wrapper is holding GitHub reads for the API budget. The install goes on."
   # The same rule as desk/bin/health.mjs's ghLimited: change both together.
-  elif printf '%s\n' "$status" | grep -qi 'rate limit exceeded' && ! printf '%s\n' "$status" | grep -qiE 'HTTP 401|bad credentials'; then
+  elif grep -qi 'rate limit exceeded' <<< "$status" && ! grep -qiE 'HTTP 401|bad credentials' <<< "$status"; then
     # A spent API budget fails auth status on a valid token; the rate_limit endpoint is not counted against it.
     # Both reads may fail (set -e is on): an unreadable reset falls back to "its hourly reset".
     reset="$(gh api rate_limit --hostname github.com --jq .resources.core.reset 2>/dev/null || true)"
@@ -608,7 +608,7 @@ if need codex 0 "brew install --cask codex, or npm i -g @openai/codex" \
   elif PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
       "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
     if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
-        && printf '%s' "$out" | grep -q CODEX_OK; then
+        && grep -q CODEX_OK <<< "$out"; then
       ok "codex answered"
     else
       warn "codex did not answer: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"

@@ -32,6 +32,7 @@ import { USD } from './skill-eval.mjs';
 import { logTokens, WORKER_LOG } from './worker-cost.mjs';
 import { readLogFile } from './harvest.mjs';
 import { armOrder, armEnv, spendGuard } from './bench.mjs';
+import { clipText } from './cut-text.mjs';
 import { quantile } from './desk-ci.mjs';
 import { repoSlug } from './desk-env.mjs';
 import { allBatches } from './phase0-report.mjs';
@@ -320,7 +321,7 @@ export function collect({ states, since }) {
 }
 
 // A seeded sample of `n` calls of one type: the same seed and calls give the same sample.
-export const sampleOf = (calls, n, seed, type) => armOrder([...calls].sort((a, b) => a.id.localeCompare(b.id)), seed, type).slice(0, n);
+export const sampleOf = (calls, n, seed, type) => armOrder([...calls].sort((a, b) => a.id.localeCompare(b.id)), seed, type).slice(0, n); // cut-ok: a list
 
 // Each answer a side gave against Opus's.  -> [{ key, opus, got, match, needs }]
 export function compare(opus, side) {
@@ -383,7 +384,7 @@ const share = (rows) => {
   return asked.length ? `${hit} of ${asked.length} (${Math.round((100 * hit) / asked.length)}%)` : 'none answered';
 };
 const tokenCell = (list, pick) => { const t = list.filter(Boolean); return t.length ? `${num(median(t.map(pick)))}${t.length < list.length ? ` (over ${t.length} of ${list.length})` : ''}` : 'not recorded'; };
-const short = (s, n = 140) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+const short = (s, n = 140) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const LEFT = ['unreadable', 'unanswered', 'not Opus'];
 
 // The markdown report of one run. Opus's quota points per call were never recorded, so its column says so.

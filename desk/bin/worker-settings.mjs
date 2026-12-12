@@ -69,19 +69,35 @@
 //   - Bash rules match the command string as written. A binary allowed by name AND by absolute
 //     path must be DENIED by both too, or `/usr/bin/git push` walks past a `git push` deny. So every
 //     rule for a binary, allow or deny, is built by `bash()` below; never write one by hand.
-import { writeFileSync, readFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
-import { platform } from 'node:os';
-import * as E from './desk-env.mjs';
-import { grantPush } from './batch-state.mjs';
-import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
-import { envFileRels, wrappersFile } from './desk-lines.mjs';
-import { parseEvidenceRow } from './evidence.mjs';
-import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
-import { parseRecipe } from './preview-db.mjs';
+import { grantPush } from './batch-state.mjs';
 import { mergeFixRows } from './config-schema.mjs';
+import * as E from './desk-env.mjs';
+import {
+  envFileRels,
+  wrappersFile,
+} from './desk-lines.mjs';
+import {
+  hasRegex,
+  parseWorkflowItem,
+} from './dispatch.mjs';
+import { ENV_FILE_NAMES } from './env-secrets.mjs';
+import { parseEvidenceRow } from './evidence.mjs';
+import { parseRecipe } from './preview-db.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { platform } from 'node:os';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 const [mode, ...rest] = process.argv.slice(2);
 const opt = {};
@@ -567,7 +583,9 @@ if (mode === 'triage') {
   // `<bin> --version`, exactly, is the preflight's proof that each toolchain binary executes.
   for (const b of probeBins) allow.push(...withPrefix(`${b} --version`).map((c) => `Bash(${c})`));
   // desk-pr's run of the committed pre-push script on HEAD, exactly: the checks it runs are §4 rows.
-  if (cfgList('pre-push-checks').length) allow.push('Bash(bash scripts/desk/pre-push.sh --head)');
+  // The Stage 4 contract runs it under the tsc lock, which the script's own locked items then share.
+  const prePush = 'bash scripts/desk/pre-push.sh --head';
+  if (cfgList('pre-push-checks').length) allow.push(`Bash(${prePush})`, ...lockForms('tsc', '.', prePush).map((c) => `Bash(${c})`));
 
   // §4 Worker measuring commands: each item exactly as written, no arguments of the worker's, so a
   // different script stays refused. A `*` would turn the rule into a glob, so that item is skipped.
@@ -947,6 +965,15 @@ if (opt.wrappers && existsSync(HINTS_HOOK)) {
   settings.hooks = { ...hooks, PreToolUse: [...(hooks.PreToolUse || []), { matcher: 'Bash', hooks: [{ type: 'command', command: `python3 "${HINTS_HOOK}" ${sq(resolve(opt.out))} ${sq(resolve(wrappersFile(opt.out)))}`, timeout: 10 }] }] };
 }
 // lever-part: wrappers end
+// lever-part: meter start
+// With the meter lever on, the same hook file reports after every tool call what the worker's session
+// has used so far (turns, context, cost, time). On its own lever, whether or not wrappers is on.
+const METER_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-worker-hints.py');
+if (mode === 'worker' && E.leverOn('meter') && existsSync(METER_HOOK)) {
+  const hooks = settings.hooks || {};
+  settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), { hooks: [{ type: 'command', command: `python3 "${METER_HOOK}" --meter "${join(E.binDir(), 'meter-cost.mjs')}"`, timeout: 10 }] }] };
+}
+// lever-part: meter end
 
 // Validate before writing: a silently-ignored settings file is full permissions.
 const p = JSON.parse(JSON.stringify(settings)).permissions;

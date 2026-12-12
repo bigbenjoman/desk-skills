@@ -21,6 +21,8 @@
 //   mergeLog  the merge log's events, each with its line (merge-log.mjs readLogLines), or null unreadable
 //   folded    the last merge-log line the ticket ledger folded (-1 for none), by the key of each ticket
 //             the ledger has in this batch, or null when the ledger was unread or has not named the batch
+//   gate      §4 Required and Advisory checks, which a PR read is judged red by (stuck-prs.mjs)
+//   base      the batch's base; openPrs() the pass's open-PR list, or null unread (stuck-prs.mjs adoptOwnPr)
 //
 // Actions ("->" is what the handler returns):
 //   fix-finished {key, at, fixTries}   the ticket's fix try is over: fix.finished=at, and, for a
@@ -53,6 +55,11 @@
 //   fetch-origin {}                    git fetch origin in the repo root
 //   prune-builds {open}                remove the check-build checkouts of every PR not in `open`
 //   park {key, question}               park the ticket: its PR is not its own (shared.mjs notOwnPr)
+//   adopt {key, pr, fields, record, ask}   record the ticket done on its own PR #pr (stuck-prs.mjs
+//                                      adoptOwnPr): `fields` through queue.mjs set, `record` on the ticket
+//                                      the steps after this one read, and `ask` on needs-you unless null
+//   stuck-pr {key, status}             keep `status` (or null) on the ticket as stuck_pr: its own open PR,
+//                                      read while the pass records nothing on it (stuck-prs.mjs adoptOwnPr)
 //   free-previews {done}               -> { freed: [pr] }, { unreadable: why } or { failed: why }:
 //                                      release the preview-build unit of each { pr, at, reason } in
 //                                      done, unless taken or renewed after `at`, when its preview finished
@@ -61,6 +68,7 @@
 //                                      PR's state by number, the merge lines, the PRs whose read failed
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
+import { cutText } from '../cut-text.mjs';
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
@@ -68,6 +76,7 @@ import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK, latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
+import { adoptOwnPr, keptStatus, withRedSince } from './stuck-prs.mjs';
 
 // PR #n's status from its `gh pr view --json state,url,…,mergeCommit` view `v`, a live read or the
 // tick's batched one (pr-status-batch.mjs viewOf), or null where it has no state. `handle` is desk's
@@ -78,7 +87,7 @@ export function statusOfView(v, n, { handle = null, now = new Date() } = {}) {
   if (!v?.state) return null;
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
-  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: cutText(c.description, 300) } : {}) }));
   const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
   // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
   const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
@@ -201,7 +210,7 @@ export function* decidePrStatus(s) {
     const r = held ? null : yield { type: 'read-pr', key: t.key, pr: n, was: t.pr_status };
     if (r?.held) held = r.held;
     if (held) { if (!heldPrs.includes(n)) heldPrs.push(n); return null; }
-    return r;
+    return withRedSince(r, keptStatus(t, n), s.gate);
   }
   // The tickets whose post-merge read was written this pass, as owner or not: the loop reaches an owner
   // another ticket on its PR already wrote for with its snapshot from before that write.
@@ -215,7 +224,7 @@ export function* decidePrStatus(s) {
     // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it:
     // it is added beside them, and a step already worded the same under the same gate takes its type, criterion and PR.
     const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
-    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
+    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
     const later = fresh.filter((x) => !have.some((h) => same(h, x)));
     const kept = have.map((h) => {
       const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));
@@ -242,6 +251,8 @@ export function* decidePrStatus(s) {
         : null;
       yield { type: 'fix-finished', key: t.key, at: s.passAt, fixTries };
     }
+    // Its own open PR in conflict or red, never recorded or left behind a triaged or parked ticket, is recorded first.
+    yield* adoptOwnPr(t, s, readPr);
     const n = t.state === 'done' ? t.result?.pr : null;
     if (n == null) continue;
     let st = null;

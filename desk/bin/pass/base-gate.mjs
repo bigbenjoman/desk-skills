@@ -37,6 +37,7 @@
 //   flush                  -> the queue flush's result: { ok, conflicts }
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
+import { cutText } from '../cut-text.mjs';
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
 import { repairWaitLine } from '../queue-states.mjs';
 import { evaluateGate, latestPerCheck } from '../gate.mjs';
@@ -112,7 +113,7 @@ function* gate(s) {
   // unmerged, can never merge: the person decides, and nothing waits on it. One whose PR is still open
   // is waited for.
   const stopped = tickets.filter((t) => ['parked', 'failed'].includes(t.state));
-  const stoppedList = stopped.map((t) => `${t.key} (${t.state === 'failed' ? 'failed' : `parked: ${String(t.park?.question ?? '').slice(0, 80)}`})`).join(', ');
+  const stoppedList = stopped.map((t) => `${t.key} (${t.state === 'failed' ? 'failed' : `parked: ${cutText(String(t.park?.question ?? ''), 80)}`})`).join(', ');
   let complete = false;
   let waits = false;
   // The lines on the last slice, said only where the gate does not start. Each is built as it is said,

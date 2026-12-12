@@ -82,7 +82,9 @@ jobs:
         run: node tests/plan_shards.mjs --shards 5 --jobs 2 --macos --github-output
 
   shard:
-    name: macOS shard ${{ matrix.shard }}/${{ matrix.of }} on ${{ needs.plan.outputs.sha }}
+    # `macOS picked shard` where the pick is not this run's head: a desk installed before the lane picked
+    # its commit reads a passed run of `macOS shard` jobs as its head's pass, whatever their `on <sha>`.
+    name: ${{ needs.plan.outputs.sha == github.sha && 'macOS shard' || 'macOS picked shard' }} ${{ matrix.shard }}/${{ matrix.of }} on ${{ needs.plan.outputs.sha }}
     needs: plan
     if: needs.plan.outputs.due == 'true'
     runs-on: macos-latest

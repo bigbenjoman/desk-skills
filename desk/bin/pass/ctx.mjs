@@ -5,6 +5,7 @@ import {
   LEDGER_BY_ENV,
   MISSED_PREFIX,
 } from '../queue-ledger.mjs';
+import { cutText } from '../cut-text.mjs';
 import { causedReport } from './causes.mjs';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { join } from 'node:path';
 // The report line of a queue write that was refused.
 export function refusedLine(args, refused, why) {
   const change = args.slice(args[0] === 'set-batch' ? 1 : 2).join(' ');
-  return `${args[0] === 'set-batch' ? 'batch' : args[1]}: queue write refused, ${refused} — ${args[0]} ${change.length > 200 ? `${change.slice(0, 200)}…` : change} — ${String(why).split('\n').pop()}`;
+  return `${args[0] === 'set-batch' ? 'batch' : args[1]}: queue write refused, ${refused} — ${args[0]} ${change.length > 200 ? `${cutText(change, 200)}…` : change} — ${String(why).split('\n').pop()}`;
 }
 
 // One queue.mjs command from release `bin` as its own process, the ticket ledger naming the pass as its

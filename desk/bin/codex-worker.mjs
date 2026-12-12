@@ -32,12 +32,15 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnAsync } from './build-memo.mjs';
+import { readRegistry, readRegistryAsync } from './claude-logins.mjs';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { codexReading } from './codex-usage.mjs';
 import { notListed, readCatalog } from './codex-catalog.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
 import { WORKER_ENV_KEEP, criteriaFrom, setupFiles, titleFrom } from './codex-publish.mjs';
+import { psArgs, psRows } from './ps-rows.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
@@ -195,6 +198,15 @@ export function withCodexSessions(registry, rows = processRows) {
     if (sid && !have.has(sid)) { have.add(sid); add.push({ sessionId: sid, pid: r.pid, runner: 'codex' }); }
   }
   return add.length ? { ...registry, live: [...registry.live, ...add] } : registry;
+}
+
+// Every worker session live now, Claude's and Codex's: the one read the pass and desk-q both judge a
+// running worker by. readWorkersAsync gives readWorkers' answer without blocking.
+export const readWorkers = () => withCodexSessions(readRegistry());
+export async function readWorkersAsync() {
+  const columns = 'pid=,args=';
+  const [registry, ps] = await Promise.all([readRegistryAsync(), spawnAsync('ps', psArgs(columns))]);
+  return withCodexSessions(registry, () => psRows(columns, {}, () => ps));
 }
 
 export function workerPrompt({ key, wt, branch, base, ticket, brief, fixPr = null }) {

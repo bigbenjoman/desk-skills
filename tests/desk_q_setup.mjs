@@ -5,11 +5,14 @@
 // exits; each world() makes its own the same way. Nothing touches your real ~/.claude, ~/.config/desk or state.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 export const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-q.mjs');
+// The local clock reads 12:MM whenever a suite starts, here and in every desk-q a world runs, so
+// "today" never ends between a fixture's time and the check that reads it.
+process.env.TZ = execFileSync('bash', ['-c', '. "$1" && tz_at 12', 'bash', join(dirname(fileURLToPath(import.meta.url)), 'tz_at.sh')], { encoding: 'utf8' }).trim();
 export const NOW = Date.now();
 export const minsAgo = (m) => new Date(NOW - m * 60000).toISOString();
 // The same, from the clock now: for a fixture read by something that takes no `now` (a desk-q run, or a
@@ -44,7 +47,7 @@ export function world(overrides = {}) {
     '',
   ].join('\n'), { mode: 0o755 });
   const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
-    DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), NODE_COMPILE_CACHE: COMPILE_CACHE, PATH: `${join(T, 'bin')}:${process.env.PATH}` };
+    TZ: process.env.TZ, DESK_PLATFORM: 'darwin', DESK_SKILLS_DIR: join(T, 'skills'), NODE_COMPILE_CACHE: COMPILE_CACHE, PATH: `${join(T, 'bin')}:${process.env.PATH}` };
   writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
   const held = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')} — starts once their PRs merge` } });
   const repos = {
@@ -98,6 +101,9 @@ export function put(T, env, name, r) {
     if (r.beat != null) {
       mkdirSync(join(state, 'orchestrators'), { recursive: true });
       writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: r.queue.batch, pid: 1, at: minsAgo(r.beat) }));
+      // The cap that pass ran under: config's, nothing lowering it.
+      const cap = Number(r.conc.split('/').at(-1));
+      writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: minsAgo(r.beat), cap: { config: cap, effective: cap, why: null } })}\n`);
     }
     if (r.otherQueueBeat != null) {
       mkdirSync(join(state, 'orchestrators'), { recursive: true });

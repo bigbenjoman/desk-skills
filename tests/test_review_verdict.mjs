@@ -692,6 +692,14 @@ t('DS-1217 whole falls back to the merge base', rangeRule.includes('`since` is t
   const entry = answerEntry({ text: 'AC3: 212', who: 'ben', today: '2026-11-28' })
   t('issue-1694 AC2 an answer naming a criterion is a Decisions entry desk-review reads as settling it', JSON.stringify([entry, settlingEntry(entry, 'AC3')?.criterion]), JSON.stringify(['* 2026-11-28 ben (answer.mjs): AC3: 212', 'AC3']))
   t('issue-1694 AC2 an answer naming no criterion is no entry', answerEntry({ text: 'the short copy', who: 'ben', today: '2026-11-28' }), null)
+  for (const [what, e, who] of [
+    ['a time in parentheses in the who part is kept in it', '2026-11-26 ben (on the call, 14:32 UTC): AC3 measured at 212 lines', 'ben (on the call, 14:32 UTC)'],
+    ['a colon before the time in the parentheses is kept in it', '2026-11-26 ben (Slack: 14:32 UTC): AC3 measured at 212 lines', 'ben (Slack: 14:32 UTC)'],
+    ['a plain entry prints its name and decision', '2026-11-26 ben: AC3 measured at 212 lines', 'ben'],
+    ['a colon in the decision is kept in it', '2026-11-26 ben: AC3 measured: 212 lines at (14:32), ratio 3:1', 'ben'],
+  ]) t(`DS-1584 ${what}`, settledSection(base({ settled: [{ gap: 'AC3', entry: e }] })).split('\n').at(-1), `- AC3: decided by ${who} on 2026-11-26: "${e}"`)
+  // The criterion is read from the decision, so a label only the decider's part holds settles nothing.
+  t('DS-1584 a time in the who part does not move its words into the decision', settlingEntry('2026-11-26 ben (14:32, AC3 call): the badge is blue', 'AC3'), null)
 }
 
 // ---- issue-1694 AC3: a measurement no worker can run is asked once, naming the command

@@ -7,6 +7,7 @@
 // is one recorded from a real worker, and usage-limit-allowed.json the traffic under the limit), and the `result` that ends the session with HTTP 429.
 // A rate_limit_event that matches neither the traffic under the limit nor a rejection is reported as
 // unrecognised and never parsed by guesswork, so the pass falls back to the stall check.
+import { cutText } from './cut-text.mjs';
 
 const TYPE = 'rate_limit_event';
 // Traffic under the limit: one of these follows most API calls and says nothing about a pause.
@@ -60,7 +61,7 @@ export function usageLimit(text) {
     if (info?.status === 'rejected') reached(info.rateLimitType, info.resetsAt);
     else {
       last = { kind: 'unrecognised' };
-      unrecognised.push(line.length > 200 ? `${line.slice(0, 200)}…` : line);
+      unrecognised.push(line.length > 200 ? `${cutText(line, 200)}…` : line);
     }
   }
   return { limits, unrecognised, last };
@@ -79,7 +80,7 @@ export function apiRefusal(text) {
     try { ev = JSON.parse(line); } catch { continue; }
     if (ev?.type !== 'result' || !REFUSED.has(ev.api_error_status)) continue;
     const msg = String(ev.result ?? '').replace(/\s+/g, ' ').trim();
-    found = { status: ev.api_error_status, why: `the Claude API refused the call with HTTP ${ev.api_error_status}${msg ? ` (${msg.slice(0, 160)})` : ''}` };
+    found = { status: ev.api_error_status, why: `the Claude API refused the call with HTTP ${ev.api_error_status}${msg ? ` (${cutText(msg, 160)})` : ''}` };
   }
   return found;
 }

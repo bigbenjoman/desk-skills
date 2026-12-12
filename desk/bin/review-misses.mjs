@@ -26,6 +26,7 @@ import { reviewFindings } from './fix-tries.mjs';
 import { parseVerdict } from './undraft.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { callLogin } from './call-login.mjs';
+import { cutText } from './cut-text.mjs';
 import { readLog } from './merge-log.mjs';
 
 // Each kind, and the check its learned line adds.
@@ -87,7 +88,7 @@ export function missesOf(payload, { desk, external, clean }) {
   }
   return { pr: p.number, findings };
 }
-const oneLine = (s) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+const oneLine = (s) => cutText(String(s ?? '').replace(/\s+/g, ' ').trim(), 500);
 
 // The prompt that asks a model for each finding's kind.
 export function classifyPrompt(findings) {

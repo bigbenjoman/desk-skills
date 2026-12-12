@@ -45,6 +45,7 @@
 //   node levers-trips.mjs record-skip --state <dir> --ticket <KEY> --worktree <dir> [--probe <cmd>]... [--jira 1] [--codex 1]
 //   node levers-trips.mjs record-step --state <dir> --ticket <KEY> --lever <name> --step <step> --exit <n> [--session <id>] [--error <text>]
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
@@ -257,7 +258,7 @@ export const DETECTORS = Object.freeze({
     const re = stepPattern(trip.step);
     const called = re ? logOutcomes(state, t.key, t.levers?.at, cache).filter((o) => o.tool === 'Bash' && !o.denied && counts(o.exit) && runsStep(re, o.input?.command))
       .map((o) => {
-        const error = `${trip.step} exited ${o.exit}${o.text ? `: ${o.text.slice(0, 200)}` : ''}`;
+        const error = `${trip.step} exited ${o.exit}${o.text ? `: ${cutText(o.text, 200)}` : ''}`;
         return { file: o.file, line: o.line, error, why: error };
       }) : [];
     return [...recorded, ...called];
@@ -275,7 +276,7 @@ export const DETECTORS = Object.freeze({
     return logOutcomes(state, t.key, t.levers?.at, cache).flatMap((o) => {
       const skip = skipped.find((s) => s.session === o.session);
       if (!skip || !preflightChecks(o, skip.rec)) return [];
-      const what = o.tool === 'Bash' ? `\`${bare(o.input?.command).slice(0, 120)}\`` : o.tool;
+      const what = o.tool === 'Bash' ? `\`${cutText(bare(o.input?.command), 120)}\`` : o.tool;
       return [{ file: o.file, line: o.line, why: `its start skipped the preflight and ${o.denied ? 'was refused' : 'could not find the binary of'} ${what}, which the preflight checks` }];
     });
   },

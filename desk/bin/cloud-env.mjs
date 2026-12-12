@@ -257,7 +257,7 @@ export function reviewBlock(commit = null) {
     : `  git clone --quiet --depth 1 ${url} "$src/desk-skills" || { echo "desk setup: FAILED: could not clone ${DESK_SOURCE_REPO}, so no desk-review" >&2; return 0; }`;
   return [
     guardOpen(REVIEW_GUARD),
-    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review${pinned ? `, from the installed desk release ${commit.slice(0, 12)}: after installing another release, paste this block again` : ''}.`,
+    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review${pinned ? `, from the installed desk release ${commit.slice(0, 12)}: each session desk starts rebuilds it from the release installed then, so this block need not be pasted again` : ''}.`,
     'desk_review_plugin() {',
     '  local src; src="$(mktemp -d)" || return 0',
     get,

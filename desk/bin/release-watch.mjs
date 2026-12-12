@@ -136,7 +136,7 @@ const repoOf = (r) => r.slug ?? '?';
 // one begun on the one and finished on the other is neither's sample.
 export const ticketsOn = (rows, commit, { only = false } = {}) => rows
   .filter((r) => outcomeIn(r) && startCommit(r) === commit && (!only || commitStarts(r).every((x) => x.desk_commit === commit)))
-  .sort((a, b) => finishedAt(a) - finishedAt(b)).slice(0, WINDOW_TICKETS);
+  .sort((a, b) => finishedAt(a) - finishedAt(b)).slice(0, WINDOW_TICKETS); // cut-ok: a list
 // `rows` by repo, as [slug, rows], in slug order.
 const byRepo = (rows) => [...new Set(rows.map(repoOf))].sort().map((slug) => [slug, rows.filter((r) => repoOf(r) === slug)]);
 
