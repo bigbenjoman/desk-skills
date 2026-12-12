@@ -2206,6 +2206,10 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   if [ -z "$g" ]; then
     g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; seen "$n" unread; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
     keep_verdict "$n" "$pst" "$g"
+    # A verdict read afresh is the read a held mark (held_wait) waits for, so the mark goes: a hold still
+    # standing marks it again below, and one left from before (a hold since lifted, as a §4 row changed
+    # back) does not make the next loop's reuse of this fresh verdict defer the merge again.
+    rm -f "$SD/held-$n"
   fi
   seen "$n" "${pst:-$(printf '%s' "$g" | jq -c '[.sha, .mergeState, .reviewDecision, .gate.state, .gate.reasons, .unevaluated]' 2>/dev/null)}"
   # GitHub's auto-merge waits only for required checks, so one armed while §4 Merge extra checks names a
