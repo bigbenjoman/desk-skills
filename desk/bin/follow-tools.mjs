@@ -26,16 +26,17 @@ export const toolFindingId = (key, version) => createHash('sha256').update(JSON.
 
 // ---- which tools the running claude has ---------------------------------------------------------
 // -> { version, tools, fallback }: the tool names `claude` starts with, cached per version under
-// <state>/follow/tools.json. When it could not say, KNOWN_TOOLS with `fallback` true, not cached, so the
-// next checker asks again.
+// <state>/follow/tools.json. When it could not say, or named none, KNOWN_TOOLS with `fallback` true, not
+// cached, so the next checker asks again.
 export function claudeTools({ state, claude = 'claude', env = process.env, probe = runProbe }) {
   const v = spawnSync(claude, ['--version'], { env, encoding: 'utf8', timeout: 30_000 });
   const version = v.status === 0 ? String(v.stdout).trim() : null;
   const file = join(state, 'follow', 'tools.json');
   if (version) {
-    try { const c = JSON.parse(readFileSync(file, 'utf8')); if (c.version === version && Array.isArray(c.tools)) return { version, tools: c.tools }; } catch { /* none cached */ }
+    try { const c = JSON.parse(readFileSync(file, 'utf8')); if (c.version === version && Array.isArray(c.tools) && c.tools.length) return { version, tools: c.tools, fallback: false }; } catch { /* none cached */ }
   }
-  const tools = probe({ claude, env });
+  const probed = probe({ claude, env });
+  const tools = probed?.length ? probed : null;
   if (version && tools) {
     try { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, `${JSON.stringify({ version, tools })}\n`); } catch { /* asked again next time */ }
   }

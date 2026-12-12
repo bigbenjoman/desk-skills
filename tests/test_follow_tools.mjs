@@ -174,12 +174,17 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
     j([ns.includes(`Read(/${ST}/**)`), ns.includes(`Bash(node ${W}:*)`), n.ran[0]?.decision, n.read?.result]), j([true, true, 'allow', 'pass']));
   t('DS-1609 AC1 no tool is reported withheld, only the probe that got no list',
     j(n.rec.findings), j(["the follow-step checker's tool probe got no tool list from Claude Code 9.9.9 (Claude Code); it was granted Read and Bash, the tools every build has"]));
+  t('DS-1609 AC1 the logged probe finding says no tools were reported, not the fallback list',
+    JSON.parse(readFileSync(join(n.state, 'findings.jsonl'), 'utf8')).evidence?.includes('tools: none reported'), true);
   t('DS-1609 AC1 a fallback list is not cached, so the next checker asks again', existsSync(join(n.state, 'follow', 'tools.json')), false);
   const n2 = run('notools', [`node ${W} wc -l ${ST}/passes.jsonl`], null, 'DS-3');
   t('DS-1609 AC3 the failed probe is reported once per claude version, not for the next ticket',
     j([n2.log[0]?.probe, n2.rec.findings ?? null, readFileSync(join(n.state, 'findings.jsonl'), 'utf8').trim().split('\n').length]), j([true, null, 1]));
   t('DS-1609 AC1 claudeTools falls back to the known tools when the probe says nothing',
     j(claudeTools({ state: join(T, 'state-unit'), claude: FAKE, env: process.env, probe: () => null })), j({ version: '9.9.9 (Claude Code)', tools: ['Bash', 'Read'], fallback: true }));
+  t('DS-1609 AC1 an empty tool list falls back too, and is not cached',
+    j([claudeTools({ state: join(T, 'state-unit'), claude: FAKE, env: process.env, probe: () => [] }), existsSync(join(T, 'state-unit', 'follow', 'tools.json'))]),
+    j([{ version: '9.9.9 (Claude Code)', tools: ['Bash', 'Read'], fallback: true }, false]));
 
   // DS-1377: the machine's GitHub call log is a root, read by follow-read.mjs and by Read; the
   // credentials directory, outside every root, still is not.

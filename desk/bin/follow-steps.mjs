@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
 import { clipText } from './cut-text.mjs';
-import { claudeTools, followGrants, KNOWN_TOOLS, toolFindingId } from './follow-tools.mjs';
+import { claudeTools, followGrants, toolFindingId } from './follow-tools.mjs';
 import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
 import { logDir as ghLogDir } from './gh-calls.mjs';
 import { findingEntry, addFindings } from './findings-log.mjs';
@@ -278,8 +278,8 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
 export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = null, cwd, env = process.env, claude = process.env.DESK_FOLLOW_CLAUDE || 'claude', now = new Date(), tools = claudeTools }) {
   const login = callLogin({ env, now: now.getTime() });
   if (login.wait) return { wait: login.wait };
-  const { version, tools: have, fallback = !have } = tools({ state, claude, env: login.env });
-  const { grant, missing } = followGrants(have ?? KNOWN_TOOLS);
+  const { version, tools: have, fallback } = tools({ state, claude, env: login.env });
+  const { grant, missing } = followGrants(have);
   const cc = `Claude Code ${version ?? '(version unknown)'}`;
   const notes = [
     ...(fallback ? [{ key: 'probe', what: `the follow-step checker's tool probe got no tool list from ${cc}; it was granted ${grant.join(' and ')}, the tools every build has`,
@@ -292,7 +292,7 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
     try {
       // Once per claude version and tool, not per ticket: only what this run logged first is reported.
       findings = addFindings(notes.map((n) => findingEntry({ source: 'follow', ticket: t.key, at: now.toISOString(), id: toolFindingId(n.key, version),
-        finding: { what: n.what, evidence: [`claude --version: ${version ?? 'unknown'}`, `tools: ${have ? have.join(', ') : 'none reported'}`, 'desk/bin/follow-tools.mjs'], fix: n.fix } })), state).map((e) => e.what);
+        finding: { what: n.what, evidence: [`claude --version: ${version ?? 'unknown'}`, `tools: ${fallback ? 'none reported' : have.join(', ')}`, 'desk/bin/follow-tools.mjs'], fix: n.fix } })), state).map((e) => e.what);
     } catch { /* still in the run record and the pass report */ }
   }
   const read = [...new Set([...dirs, ghLogDir(env)])];
