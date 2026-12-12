@@ -22,11 +22,12 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { machineValue } from './desk-env.mjs';
+import { benchGoKeyFile, machineValue } from './desk-env.mjs';
 import { BENCH_CAP_KEY, BENCH_RESERVE_KEY, benchRunLimitKey, benchSettingError as settingError } from './machine.mjs';
 import { loginProbeLog, probeNow, readLoginUsage, usageDir } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { defaultLogin, login as makeLogin } from './logins.mjs';
+import { cutText } from './cut-text.mjs';
+import { defaultLogin, loginAccount, login as makeLogin } from './logins.mjs';
 import { readCodexUsage } from './codex-usage.mjs';
 import { planFor } from './bench-report.mjs';
 import { alive } from './dir-lock.mjs';
@@ -38,7 +39,7 @@ export const RESERVE_KEY = BENCH_RESERVE_KEY;
 // A reading older than this says too little about the allowance now.
 export const FRESH_MS = 30 * 60 * 1000;
 // Two readings whose weekly resets are this close are the same window.
-const SAME_WINDOW_S = 60 * 60;
+export const SAME_WINDOW_S = 60 * 60;
 const round1 = (x) => Math.round(x * 10) / 10;
 
 // The cap and reserve, each from the machine profile or its default. A value that is not a number (or
@@ -67,7 +68,7 @@ export const GO = 'opencode-go';
 export function armVendor(arm) {
   const model = arm?.model ?? '';
   const slash = model.indexOf('/');
-  if (slash > 0) return model.slice(0, slash).toLowerCase();
+  if (slash > 0) return model.slice(0, slash).toLowerCase(); // cut-ok: to a slash's position
   return /^(gpt-|codex)/i.test(model) ? 'codex' : 'claude';
 }
 // Claude and Codex publish a meter the guard reads; GO has the bench's own allowance ledger instead.
@@ -75,7 +76,10 @@ export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
 
 // The account a run spends: the Claude login its environment points at, the signed-in Codex login, one
 // OpenCode Go model's allowance (Go limits each model on its own), or another provider as a whole.
-//   -> { vendor, label, login, key, name } (an OpenCode Go account: { vendor, label, model, key, name })
+// `account` is the account a Claude or Codex reading belongs to (logins.mjs loginAccount): the lower-cased
+// email the login is signed in to, or the login marked account unknown; two logins on one account share
+// it, and a run's quota record carries it as `onAccount`. `key` stays the login, as the ledger records it.
+//   -> { vendor, label, login, key, account, name } (an OpenCode Go account: { vendor, label, model, key, name })
 export function accountFor(vendor, env = process.env, arm = null) {
   if (vendor === GO) return { vendor, label: 'OpenCode Go', model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `OpenCode Go model ${arm?.model}` };
   if (!metered(vendor)) return { vendor, label: vendor, key: vendor, name: `provider ${vendor}` };
@@ -83,7 +87,7 @@ export function accountFor(vendor, env = process.env, arm = null) {
     ? (env.CODEX_HOME ? makeLogin({ tool: 'codex', name: basename(resolve(env.CODEX_HOME)), folder: env.CODEX_HOME, rule: null, source: 'env' }) : defaultLogin('codex'))
     : loginOf(env.CLAUDE_CONFIG_DIR || null);
   const label = vendor === 'codex' ? 'Codex' : 'Claude';
-  return { vendor, label, login: l, key: `${vendor}:${l.dir}`, name: `${label} login ${l.name}` };
+  return { vendor, label, login: l, key: `${vendor}:${l.dir}`, account: loginAccount(l).label, name: `${label} login ${l.name}` };
 }
 
 // The refusal for an arm on a provider other than Claude or Codex that carries no runner of its own:
@@ -93,7 +97,8 @@ export const noRunner = (account) => `${account.name} has no runner that sends i
 // The stop for a reading that cannot be trusted, before a run or (`when`) after one.
 export const unreadable = (account, why, when = '') => `the ${account.label} quota is unreadable for ${account.name}${when}: ${why}`;
 
-const staleWhy = (age) => `its newest weekly reading is ${Math.round(age / 60000)} minutes old, past the ${FRESH_MS / 60000}-minute freshness window`;
+const STALE = 'freshness window';
+const staleWhy = (age) => `its newest weekly reading is ${Math.round(age / 60000)} minutes old, past the ${FRESH_MS / 60000}-minute ${STALE}`;
 
 // A reading's weekly window as { used (percent), resetsAt (s), at (ms) }, or { why } naming what makes it
 // unreadable. A missing reading is never zero.
@@ -108,11 +113,15 @@ export function weekly({ used, resetsAt, at, why }, now = Date.now()) {
 
 // A reading in the { seven_day, at, none } shape both vendors' readers return (usage-probe.mjs
 // readLoginUsage, codex-usage.mjs) as its weekly window; `pct` gives the window's use in percent.
+// `windows` is every window the reading holds, by its key, in percent, so the ledger logs each.
 function weeklyOf(r, pct, now) {
   if (!r || r.at == null) return weekly({ at: null }, now);
   if (r.none?.includes('seven_day')) return { why: 'its plan logs no weekly window' };
   if (!r.seven_day) return { why: 'its weekly reading could not be parsed or is from a window that has since reset' };
-  return weekly({ used: pct(r.seven_day), resetsAt: r.seven_day.resetsAt, at: r.at }, now);
+  const w = weekly({ used: pct(r.seven_day), resetsAt: r.seven_day.resetsAt, at: r.at }, now);
+  if (w.why) return w;
+  const all = { five_hour: r.five_hour, seven_day: r.seven_day, monthly: r.monthly, ...r.others };
+  return { ...w, windows: Object.fromEntries(Object.entries(all).filter(([, x]) => x).map(([k, x]) => [k, round1(pct(x))])) };
 }
 export const claudeWeekly = (r, now = Date.now()) => weeklyOf(r, (w) => w.utilization * 100, now);
 export const codexWeekly = (r, now = Date.now()) => weeklyOf(r, (w) => w.used, now);
@@ -222,19 +231,31 @@ export function benchUsed(entries, account, now, at = Date.now()) {
   return round1(used);
 }
 
+// The rise in a window's `key` percent from `before` to `after`, or all of `after` where the window reset
+// between them.  -> { rise, reset }
+function windowRise(before, after, key) {
+  const reset = after.resetsAt - before.resetsAt > SAME_WINDOW_S;
+  return { rise: reset ? after[key] : Math.max(0, after[key] - before[key]), reset };
+}
+
 // One run's points: the whole rise in weekly use from before to after, or, where the window reset
 // during the run, all of the new window's use.  -> { points, resetsAt }
 export function runPoints(before, after) {
-  if (after.resetsAt - before.resetsAt > SAME_WINDOW_S) return { points: round1(after.used), resetsAt: after.resetsAt };
-  return { points: round1(Math.max(0, after.used - before.used)), resetsAt: before.resetsAt };
+  const w = windowRise(before, after, 'used');
+  return { points: round1(w.rise), resetsAt: w.reset ? after.resetsAt : before.resetsAt };
 }
 
-// Whether a run may start.  -> null | why it may not
-export function gate({ account, reading, used, settings }) {
-  if (reading.why) return unreadable(account, reading.why);
-  if (used >= settings.cap) return `the bench has used ${used} of its ${settings.cap}-point cap of ${account.name}'s weekly allowance this week`;
+// Whether a run may start, and which guard stops it: `freshness` (the reading is older than FRESH_MS),
+// `reading` (it is missing or cannot be trusted otherwise), `cap` or `reserve`. `next` is the points the
+// run is expected to take: a run that would pass the cap or go under the reserve stops before it starts.
+//   -> null | { guard, why }
+export function gateGuard({ account, reading, used, settings, next = 0 }) {
+  if (reading.why) return { guard: reading.why.includes(STALE) ? 'freshness' : 'reading', why: unreadable(account, reading.why) };
+  if (used >= settings.cap) return { guard: 'cap', why: `the bench has used ${used} of its ${settings.cap}-point cap of ${account.name}'s weekly allowance this week` };
+  if (next > 0 && used + next > settings.cap) return { guard: 'cap', why: `the bench has used ${used} of its ${settings.cap}-point cap of ${account.name}'s weekly allowance this week, and the next run would take about ${round1(next)} more` };
   const left = round1(100 - reading.used);
-  if (left < settings.reserve) return `${account.name} has ${left}% of its weekly allowance left, under the ${settings.reserve}% interactive reserve`;
+  if (left < settings.reserve) return { guard: 'reserve', why: `${account.name} has ${left}% of its weekly allowance left, under the ${settings.reserve}% interactive reserve` };
+  if (next > 0 && left - next < settings.reserve) return { guard: 'reserve', why: `${account.name} has ${left}% of its weekly allowance left, and the next run would take about ${round1(next)} of it, under the ${settings.reserve}% interactive reserve` };
   return null;
 }
 
@@ -244,28 +265,30 @@ export const pointsLine = (account, used, settings, reading) =>
 
 // Before one run: reads the account, and either says why the run may not start or records its ledger
 // line. `fields` sit in that line after the account's name. An OpenCode Go run needs the plan table
-// (`plans`, as bench-report.mjs's loadPlans returns it) and its `arm`.
-//   -> { line, why } | { line, before, entry }
-export function startRun({ account, settings, ledger = ledgerPath(), env = process.env, id, fields = {}, plans, arm, now = Date.now() }) {
+// (`plans`, as bench-report.mjs's loadPlans returns it) and its `arm`. `next` is the points a metered
+// run is expected to take (gateGuard); a stop on a metered account names its `guard`.
+//   -> { line, why, guard? } | { line, before, entry }
+export function startRun({ account, settings, ledger = ledgerPath(), env = process.env, id, fields = {}, plans, arm, now = Date.now(), next = 0, meter = readGoMeter }) {
   if (!metered(account.vendor) && typeof arm?.runner !== 'function') return { line: `quota: ${account.name}: no runner`, why: noRunner(account) };
-  if (account.vendor === GO) return goStart({ account, settings, ledger, id, fields, plans, arm, now });
+  if (account.vendor === GO) return goStart({ account, settings, ledger, id, fields, plans, arm, now, meter });
   if (!metered(account.vendor)) return limitStart({ account, ledger, id, fields, now });
   const closes = goneOpen(readLedger(ledger), account, now);
   const before = readWeekly(account, { env });
   const used = benchUsed(readLedger(ledger), account, before);
   const line = pointsLine(account, used, settings, before);
-  const why = gate({ account, reading: before, used, settings });
-  if (why) return { line, why };
-  const entry = { id, account: account.key, name: account.name, ...fields, resetsAt: before.resetsAt, before: before.used, after: null, points: null, at: new Date().toISOString(), pid: process.pid, ...(closes.length ? { closes } : {}) };
+  const stop = gateGuard({ account, reading: before, used, settings, next });
+  if (stop) return { line, why: stop.why, guard: stop.guard };
+  const entry = { id, account: account.key, name: account.name, ...fields, resetsAt: before.resetsAt, before: before.used, after: null, points: null, at: new Date().toISOString(), pid: process.pid, ...(closes.length ? { closes } : {}),
+    ...(before.windows ? { windows_before: before.windows } : {}) };
   record(entry, ledger);
   return { line, before, entry };
 }
 
 // After one run: reads the account again and records the run's points. `label` names the run in the
 // stop an unreadable reading makes. An OpenCode Go run's points come from its `result`'s
-// opencode_allowance instead.  -> { quota, line } | { quota, stop }
-export function endRun({ account, settings, ledger = ledgerPath(), env = process.env, before, entry, label, result, now = Date.now() }) {
-  if (account.vendor === GO) return goEnd({ account, settings, ledger, before, entry, label, result, now });
+// opencode_allowance instead, or from Go's usage meter (`meter`) where those cannot say.  -> { quota, line } | { quota, stop }
+export function endRun({ account, settings, ledger = ledgerPath(), env = process.env, before, entry, label, result, now = Date.now(), meter = readGoMeter }) {
+  if (account.vendor === GO) return goEnd({ account, settings, ledger, before, entry, label, result, now, meter });
   if (!metered(account.vendor)) {
     record({ ...entry, ended: new Date(now).toISOString() }, ledger);
     return { quota: { account: account.name, points: null, unmetered: true }, line: limitLine(account, entry.limit, runsThisWeek(readLedger(ledger), account, now)) };
@@ -273,16 +296,19 @@ export function endRun({ account, settings, ledger = ledgerPath(), env = process
   let after = readWeekly(account, { env });
   // The reading the run started on, read again, says nothing of what the run spent.
   if (!after.why && !(after.at > before.at)) after = { why: 'no weekly reading newer than the one the run started on' };
-  if (after.why) return { quota: { account: account.name, before: before.used, after: null, points: null, why: after.why }, stop: unreadable(account, after.why, ` after ${label}`) };
+  // `onAccount`: the account the reading belongs to, so runs on two logins of one account read as one.
+  const on = { account: account.name, onAccount: account.account };
+  if (after.why) return { quota: { ...on, before: before.used, after: null, points: null, why: after.why }, stop: unreadable(account, after.why, ` after ${label}`) };
   const p = runPoints(before, after);
-  record({ ...entry, resetsAt: p.resetsAt, after: after.used, points: p.points }, ledger);
-  return { quota: { account: account.name, before: before.used, after: after.used, points: p.points }, line: pointsLine(account, benchUsed(readLedger(ledger), account, after), settings, after) };
+  record({ ...entry, resetsAt: p.resetsAt, after: after.used, points: p.points, ...(after.windows ? { windows_after: after.windows } : {}) }, ledger);
+  return { quota: { ...on, before: before.used, after: after.used, points: p.points }, line: pointsLine(account, benchUsed(readLedger(ledger), account, after), settings, after) };
 }
 
 // ---- OpenCode Go: the bench's own allowance ledger ------------------------------------------------
-// Go publishes no meter. Each response reports `opencode.allowance`, the dollars that request counted
-// against the model's monthly limit, and an OpenCode runner records them, one per response in order,
-// as its result's `opencode_allowance`. The guard adds up what the bench's own runs on a model recorded
+// Each response reports `opencode.allowance`, the dollars that request counted against the model's
+// monthly limit, and an OpenCode runner records them, one per response in order, as its result's
+// `opencode_allowance`. Go's usage meter covers a run whose responses cannot say (goSpend), but it
+// counts all use of the plan, so it never stands in for the ledger's per-model windows. The guard adds up what the bench's own runs on a model recorded
 // in each rolling window and measures it against that model's monthly limit in the plan table: the
 // 5-hour window is 20% of it, the week 50%, the month 100%. Use of the subscription outside the bench
 // is invisible to it, so every figure says it counts the bench's own use only.
@@ -298,7 +324,7 @@ export const OWN_USE = "the bench's own use only: Go publishes no meter";
 const usd = (n) => `$${n > 0 && n < 0.01 ? n.toPrecision(2) : n.toFixed(2)}`;
 const lower = (s) => String(s ?? '').toLowerCase();
 // A live worker's open line carries `seen`, when its spend so far was read (worker-endpoint.mjs).
-const endedAt = (e) => Date.parse(e.ended ?? e.seen ?? e.at);
+export const endedAt = (e) => Date.parse(e.ended ?? e.seen ?? e.at);
 
 // The model's monthly limit in USD: the longest window in unit `usd` on the plan table row serving the
 // arm (`plans` as bench-report.mjs's loadPlans returns it).  -> { limit } | { why }
@@ -310,21 +336,72 @@ export function goLimit(plans, arm) {
   if (m.plan.why) return { why: `${row} cannot be read: ${m.plan.why}` };
   const month = (m.served.windows ?? m.plan.windows).filter((w) => lower(w.unit) === 'usd').sort((a, b) => b.hours - a.hours)[0];
   if (!month || month.hours < MONTH_MIN_HOURS) return { why: `${row} gives it no monthly limit in usd` };
-  return { limit: month.size };
+  // The plan's name with it: an OpenCode Go subscription whose row names no plan reads it here (go-usage.mjs goReading).
+  return { limit: month.size, plan: m.plan.plan ?? null };
 }
 
-// One run's allowance from what each response reported.  -> { usd } | { why }
+// One run's allowance from what each response reported: the sum of the numbers, with how many responses
+// carried none (`missing`) and how many the upstream answered with an error (`errors`; the proxy records
+// each as { error: <status> }). An error the client retried past counts nothing. `meter` says why the
+// numbers cannot stand for the run, where they cannot: no response carried one, or the run ended on an
+// error. Its spend is then read from Go's usage meter (goSpend). A value of a shape the bench cannot read
+// still makes the run unknown (`why`).
+//   -> { usd, responses, missing, errors, meter? } | { why }
+const isError = (v) => v && typeof v === 'object' && !Array.isArray(v) && Number.isInteger(v.error);
 export function allowanceOf(values) {
-  if (!Array.isArray(values) || !values.length) return { why: 'the run recorded no response carrying opencode.allowance' };
-  let sum = 0;
-  for (const [i, v] of values.entries()) {
-    const which = `response ${i + 1} of ${values.length}`;
-    if (v == null) return { why: `${which} carries no opencode.allowance` };
-    if (typeof v !== 'number') return { why: `${which}'s opencode.allowance is ${JSON.stringify(v).slice(0, 80)}, a shape the bench cannot read` };
+  const list = Array.isArray(values) ? values : [];
+  let usd = 0, missing = 0, errors = 0;
+  for (const [i, v] of list.entries()) {
+    const which = `response ${i + 1} of ${list.length}`;
+    if (v == null) { missing++; continue; }
+    if (isError(v)) { errors++; continue; }
+    if (typeof v !== 'number') return { why: `${which}'s opencode.allowance is ${cutText(JSON.stringify(v), 80)}, a shape the bench cannot read` };
     if (!Number.isFinite(v) || v < 0) return { why: `${which}'s opencode.allowance is ${v}, not a finite non-negative number of dollars` };
-    sum += v;
+    usd += v;
   }
-  return { usd: sum };
+  const out = { usd, responses: list.length, missing, errors };
+  const n = list.length;
+  if (!n) return { ...out, meter: 'the run recorded no response carrying opencode.allowance' };
+  if (isError(list[n - 1])) return { ...out, meter: `it ended on an upstream error (${errors} of its ${n} response${n === 1 ? '' : 's'} ${errors === 1 ? 'was one' : 'were'})` };
+  if (missing + errors === n) return { ...out, meter: n === 1 ? 'its one response carries no opencode.allowance' : `none of its ${n} responses carries opencode.allowance` };
+  return out;
+}
+
+// Go's usage meter's monthly window, read with the key in `keyFile` by go-usage.mjs's `meter` command in
+// a child process, so the bench's synchronous run loop can wait on it.  -> { monthly (percent), resetsAt (s) } | { why }
+export function readGoMeter(keyFile, { timeoutS = 30 } = {}) {
+  if (!keyFile) return { why: 'no key file to read it with' };
+  const r = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), 'go-usage.mjs'), 'meter', keyFile], { encoding: 'utf8', timeout: timeoutS * 1000 });
+  try { return JSON.parse(String(r.stdout).trim().split('\n').pop()); } catch { /* below */ }
+  return { why: `the meter read printed no result${r.error ? ` (${r.error.code ?? r.error.message})` : r.status ? ` (exit ${r.status})` : ''}` };
+}
+// A meter reading as a ledger line keeps it.
+export const meterField = (m) => (m?.why ? { why: m.why } : { monthly: m?.monthly ?? null, resetsAt: m?.resetsAt ?? null });
+
+// The dollars a run counted by the meter: the rise in its monthly percent from `before` to `after` times the
+// model's monthly limit (all of the new period's use where the paid period reset during the run), never
+// under the `floor` its responses did report. The meter counts all use of the plan, so this is an upper
+// bound, as settling by hand takes it.  -> { usd } | { why }
+export function meterSpend({ before, after, limit, floor = 0 }) {
+  const ok = (m) => m && !m.why && Number.isFinite(m.monthly) && Number.isFinite(m.resetsAt);
+  if (!ok(before)) return { why: `Go's usage meter was not read before the run (${before?.why ?? 'no reading'})` };
+  if (!ok(after)) return { why: `Go's usage meter cannot be read after it (${after?.why ?? 'no reading'})` };
+  return { usd: Math.max(floor, (windowRise(before, after, 'monthly').rise / 100) * limit) };
+}
+
+// What a finished Go run counted, from its responses' `values` (allowanceOf) or, where those cannot say,
+// from the meter: `before` is the reading the run started on (meterField) and `read` reads it now. With
+// neither, the run is unknown and holds its model, naming how to settle it.
+//   -> { allowance, fields } | { why }
+export function goSpend(values, { limit, before, read, id }) {
+  const a = allowanceOf(values);
+  if (a.why) return { why: a.why };
+  const fields = { method: 'responses', responses: a.responses, missing: a.missing, ...(a.errors ? { errors: a.errors } : {}) };
+  if (!a.meter) return { allowance: a.usd, fields };
+  const after = read();
+  const m = meterSpend({ before, after, limit, floor: a.usd });
+  if (m.why) return { why: `${a.meter}, and ${m.why}: settle it with node bench-quota.mjs settle ${id} <usd>` };
+  return { allowance: m.usd, fields: { ...fields, method: 'meter', meter_why: a.meter, meter_before: before, meter_after: meterField(after) } };
 }
 
 // The bench's own use of one model's allowance in each rolling window ending at `at`, a run counted
@@ -342,7 +419,16 @@ export function goUse(entries, account, limit, at = Date.now()) {
   return { windows, unknown };
 }
 
-const unknownWhy = (e) => `run ${e.id}${e.task ? ` (task ${e.task}, arm ${e.arm})` : ''} has no allowance recorded: ${e.why ?? 'it never finished'}`;
+// The ledger lines the bench key's allowance guard counts: every line but those a worker on a repo's own
+// OpenCode Go subscription wrote (worker-endpoint.mjs marks them `subscription`) on a key file that is
+// not the bench's (bench-providers.json's opencode-go key_file). That spend is its subscription's
+// (go-usage.mjs subscriptionLines), never the bench key's allowance.
+export function benchLines(entries, benchKey = benchGoKeyFile()) {
+  const bench = benchKey ? resolve(benchKey) : null;
+  return entries.filter((e) => !e.subscription || !e.keyFile || resolve(e.keyFile) === bench);
+}
+
+export const unknownWhy = (e) => `run ${e.id}${e.task ? ` (task ${e.task}, arm ${e.arm})` : ''} has no allowance recorded: ${e.why ?? 'it never finished'}`;
 
 // Whether a run on this model may start: each window under the cap and over the reserve.  -> null | why
 export function goGate({ account, use, settings }) {
@@ -357,33 +443,36 @@ export function goGate({ account, use, settings }) {
 export const goLine = (account, use) =>
   `quota: ${account.name}: ${use.windows.map((w) => `${w.name} ${usd(w.used)} of ${usd(w.size)} (${w.pct}%)`).join(', ')}; ${OWN_USE}`;
 
-function goStart({ account, settings, ledger, id, fields, plans, arm, now }) {
+// The meter is read as the run starts, so a run whose responses cannot say what it spent is read by its rise.
+function goStart({ account, settings, ledger, id, fields, plans, arm, now, meter }) {
   const l = goLimit(plans, arm);
   if (l.why) return { line: `quota: ${account.name}: no monthly limit`, why: unreadable(account, l.why) };
-  const use = goUse(readLedger(ledger), account, l.limit, now);
+  const use = goUse(benchLines(readLedger(ledger)), account, l.limit, now);
   const line = goLine(account, use);
   const why = goGate({ account, use, settings });
   if (why) return { line, why };
-  const entry = { id, account: account.key, name: account.name, model: account.model, ...fields, limit: l.limit, at: new Date(now).toISOString(), allowance: null, points: null, pid: process.pid };
+  const keyFile = arm?.endpoint?.keyFile ?? null;
+  const entry = { id, account: account.key, name: account.name, model: account.model, ...fields, limit: l.limit, at: new Date(now).toISOString(), allowance: null, points: null, pid: process.pid,
+    meter_before: meterField(meter(keyFile)) };
   record(entry, ledger);
-  return { line, before: { limit: l.limit }, entry };
+  return { line, before: { limit: l.limit, keyFile }, entry };
 }
 
 // Dollars as a share of each window of a model's monthly limit.  -> { '5-hour', weekly, monthly }
 const goShare = (dollars, limit) => Object.fromEntries(GO_WINDOWS.map((w) => [w.name, round1((dollars / (limit * w.share)) * 100)]));
 
-// A finished Go run's line: its dollars, and their share of each window, weekly as its points.
-function goEnd({ account, ledger, before, entry, label, result, now }) {
+// A finished Go run's line: its dollars, how they were counted, and their share of each window, weekly as its points.
+function goEnd({ account, ledger, before, entry, label, result, now, meter }) {
   const ended = new Date(now).toISOString();
-  const a = allowanceOf(result?.opencode_allowance);
-  if (a.why) {
-    record({ ...entry, ended, why: a.why }, ledger);
-    return { quota: { account: account.name, model: account.model, allowance: null, points: null, why: a.why }, stop: unreadable(account, a.why, ` after ${label}`) };
+  const s = goSpend(result?.opencode_allowance, { limit: before.limit, before: entry.meter_before, read: () => meter(before.keyFile), id: entry.id });
+  if (s.why) {
+    record({ ...entry, ended, why: s.why }, ledger);
+    return { quota: { account: account.name, model: account.model, allowance: null, points: null, why: s.why }, stop: unreadable(account, s.why, ` after ${label}`) };
   }
-  const share = goShare(a.usd, before.limit);
-  record({ ...entry, ended, allowance: a.usd, points: share }, ledger);
-  const quota = { account: account.name, model: account.model, allowance: a.usd, points: share.weekly, windows: share };
-  return { quota, line: goLine(account, goUse(readLedger(ledger), account, before.limit, now)) };
+  const share = goShare(s.allowance, before.limit);
+  record({ ...entry, ended, ...s.fields, allowance: s.allowance, points: share }, ledger);
+  const quota = { account: account.name, model: account.model, allowance: s.allowance, points: share.weekly, windows: share, ...(s.fields.method === 'meter' ? { method: 'meter' } : {}) };
+  return { quota, line: goLine(account, goUse(benchLines(readLedger(ledger)), account, before.limit, now)) };
 }
 
 // A Go run whose allowance was never recorded holds its model's runs for 30 days, since what it spent

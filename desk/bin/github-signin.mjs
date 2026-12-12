@@ -18,11 +18,12 @@
 // to sign out.
 //
 // Exit codes: 0 signed in and saved (or --help) · 1 no sign-in within the wait · 2 an unknown argument ·
-// 6 setup or config
+// 6 setup or config, or no X display to open the window on
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { browserProfile, DeskConfigError } from './desk-env.mjs';
 import { findPlaywright, importPlaywright, githubCookies, saveSession } from './find-playwright.mjs';
+import { displayLine, ensureDisplay, noDisplay } from './x-display.mjs';
 
 // -h/--help prints the header above, its usage and exit codes; any other argument is refused. Either
 // way no browser opens, so reading the usage never waits on a sign-in.
@@ -53,9 +54,19 @@ if (!playwright.entry) {
     '(or /desk-update), which installs desk\'s own, or point DESK_PLAYWRIGHT at an installed playwright/index.mjs.');
   process.exit(6);
 }
+const noWindow = (d) => { console.error(`[signin] ${displayLine(d)}`); process.exit(6); };
+const display = ensureDisplay();
+// A DISPLAY with no socket file may still answer over TCP, as a Windows X server does.
+if (!display.ok && !process.env.DISPLAY) noWindow(display);
 const { chromium } = await importPlaywright(playwright);
 
-const ctx = await chromium.launchPersistentContext(PROFILE, { headless: false, viewport: null });
+let ctx;
+try {
+  ctx = await chromium.launchPersistentContext(PROFILE, { headless: false, viewport: null });
+} catch (e) {
+  if (!noDisplay(e)) throw e;
+  noWindow(!display.ok ? display : { why: `nothing answers on ${process.env.DISPLAY ? `DISPLAY ${process.env.DISPLAY}` : 'this terminal'}`, fix: "start this computer's X server (on WSL, WSLg), then run the sign-in in a terminal on its own screen" });
+}
 const page = ctx.pages()[0] ?? await ctx.newPage();
 await page.goto('https://github.com/login');
 console.log(`[signin] sign in to GitHub in the window that opened (profile ${PROFILE}).`);

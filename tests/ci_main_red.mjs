@@ -11,7 +11,7 @@
 //           run (the schedule, skipping the suite because main's head was already tested) counts as no
 //           result, nor does a run cancelled before any shard started (a waiting run a newer one replaced);
 //           a skip on the commit that latest run tested keeps the lane fresh. A red run's line names
-//           the commits since the last green run.
+//           the commits since the last green run, each run by the commit its shards tested.
 // While one is red, one issue labelled ci-main-red is open and assigned to OWNER; it is commented when
 // a run goes red, and commented and closed once every lane is green and fresh.
 //
@@ -20,21 +20,34 @@
 //     opens, updates or closes the issue. The run that triggered it, if any, comes from RUN_ID,
 //     RUN_NAME, RUN_EVENT, RUN_URL, RUN_SHA, RUN_CONCLUSION and RUN_CREATED; OWNER is who it is
 //     assigned to.
+//   node tests/ci_main_red.mjs nightly-target --head <sha> [--github-output]
+//     prints sha=<the newest main commit whose tests check passed>, or <sha>, main's head, where
+//     none of the latest 20 push runs passed it: the commit a scheduled macOS run tests, so both lanes land on
+//     one commit the auto-release can install.
 //   node tests/ci_main_red.mjs nightly-due [--head <sha>] [--github-output]
-//     prints due=true unless <sha>, main's head, is the commit the macOS lane last tested, green or
-//     red; --github-output appends it to $GITHUB_OUTPUT.
+//     prints due=true unless <sha>, the commit nightly-target picked, is the commit the macOS lane last
+//     tested, green or red (a shard job's name ends `on <sha>`, else its run's head); --github-output
+//     appends it to $GITHUB_OUTPUT.
 //   node tests/ci_main_red.mjs suites <dir>
 //     reads a tests push run's shard result files (<dir>/shard-<n>.txt, and
 //     the bash 3.2 shards' <dir>/bash32-<n>.txt) and opens or comments one
 //     issue labelled ci-slow naming each suite over its CPU budget, and one labelled ci-flaky naming
 //     each that failed then passed its retry, each assigned to OWNER as the red-main issue is. Neither
 //     turns main red, so neither is ever ci-main-red's. RUN_URL and RUN_SHA name the run.
+//   node tests/ci_main_red.mjs fixture-dates
+//     opens one issue labelled fixture-expiry, assigned to OWNER, naming each fixed timestamp the static
+//     stage's dates check allows that goes off within 30 days (tests/fixture_dates.mjs expiring), or
+//     extends the open one with a comment naming those it does not name yet (DS-1519). The tree read is
+//     FIXTURE_DATES_ROOT, else this checkout; FIXTURE_DATES_NOW (ISO) stands in for the clock.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sleepSync } from '../desk/bin/dir-lock.mjs';
+import { expiring, futureStamps } from './fixture_dates.mjs';
 
-const STALE_MS = 36 * 3600e3;
+// The lane runs every 6 hours, so two missed runs read stale.
+const STALE_MS = 12 * 3600e3;
 // The macOS runs the alarm reads, a page at a time: 500 is about 125 days of skips on a quiet main.
 const MACOS_PAGES = [50, 500];
 const LABEL = 'ci-main-red';
@@ -45,7 +58,9 @@ const FIELDS = 'databaseId,conclusion,event,url,headSha,createdAt';
 
 const at = (r) => Date.parse(r.createdAt);
 const hours = (ms) => `${Math.floor(ms / 3600e3)} h`;
-const sha7 = (r) => String(r.headSha ?? '').slice(0, 7);
+// The commit a run tested: a macOS run's `tested` (testedOf) where it was read, else its head.
+const testedSha = (r) => r.tested ?? r.headSha;
+const sha7 = (r) => String(testedSha(r) ?? '').slice(0, 7);
 const short = (r) => `${r.conclusion} at ${sha7(r)} ${r.url}`;
 const isRed = (r) => FAILED.has(r.conclusion) || r.conclusion === 'cancelled';
 
@@ -75,8 +90,8 @@ export function testsLane(runs) {
 function sinceGreen(ran, last, repo) {
   const green = ran.find((r) => r !== last && r.conclusion === 'success');
   if (!green) return 'no green run among the runs read';
-  if (green.headSha === last.headSha) return `the last green run tested the same commit (${short(green)})`;
-  const compare = repo ? ` https://github.com/${repo}/compare/${green.headSha}...${last.headSha}` : '';
+  if (testedSha(green) === testedSha(last)) return `the last green run tested the same commit (${short(green)})`;
+  const compare = repo ? ` https://github.com/${repo}/compare/${testedSha(green)}...${testedSha(last)}` : '';
   return `commits since the last green run: ${sha7(green)}..${sha7(last)}${compare}`;
 }
 
@@ -104,22 +119,39 @@ export function macosLane(runs, now, running = false, repo = '') {
 // nothing), though the body still names it: only the scheduled check has no trigger.
 export function decide({ lanes, issue, trigger, replaced = false }) {
   const red = lanes.filter((l) => l.red).map((l) => `- ${l.line}`);
-  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${String(trigger.headSha).slice(0, 7)}: ${trigger.url}` : 'The daily check of main';
+  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${sha7(trigger)}: ${trigger.url}` : 'The daily check of main';
   if (red.length) {
     const body = `${what}\n\nRed now:\n${red.join('\n')}\n`;
     if (issue == null) return { action: 'create', body: `${body}\nThis issue closes itself when the latest run of each lane is green and fresh again (.github/workflows/ci-main-red.yml).` };
     return { action: trigger && !replaced && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
   }
   if (issue == null) return { action: 'none', body: 'main is green and no issue is open' };
-  return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${String(trigger.headSha).slice(0, 7)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
+  return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${sha7(trigger)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
 }
 
 // The commit the lane last tested, green or red, from its completed runs on main, newest first: a passed
 // run tested its head or skipped it as already tested; any other tested it only if a shard started
 // (`skipped` false, which the caller sets from its jobs). -> its run, or undefined
-const lastTested = (runs) => runs.find((r) => r.conclusion === 'success' || (isRed(r) && r.skipped === false));
-// -> due unless `head`, main's head, is the commit the lane last tested.
-export const nightlyDue = (runs, head) => !head || lastTested(runs)?.headSha !== head;
+// A passed run marked `skipped` tested nothing new. `tested` is the commit its shards ran on (testedOf).
+const lastTested = (runs) => runs.find((r) => (r.conclusion === 'success' && r.skipped !== true) || (isRed(r) && r.skipped === false));
+// -> due unless `head`, the commit picked, is the commit the lane last tested.
+export const nightlyDue = (runs, head) => { const r = lastTested(runs); return !head || (r?.tested ?? r?.headSha) !== head; };
+// The commit a run's shards tested: the ` on <sha>` its shard job names, and no other job's, end with,
+// else its head (a run from before the lane picked its commit).
+export const testedOf = (r, jobs) => jobs.map((j) => / on ([0-9a-f]{7,40})$/.exec(j.name)?.[1]).find(Boolean) ?? r.headSha;
+// The job that writes the `tests` check the auto-release reads (tests.yml).
+export const TESTS_JOB = 'tests';
+// The newest commit whose `tests` check passed, from main's completed tests push runs newest first: a
+// run that passed, or one that failed only after its `tests` job passed (its `record` job, say), read
+// through `jobsOf`. Where none of them passed, main's head, which the lane then tests as it always did:
+// the newest pass is out of reach, and the lane must not stop. -> the commit
+export function nightlyTarget(runs, head, jobsOf = () => []) {
+  for (const r of runs) {
+    if (r.conclusion === 'success') return r.headSha;
+    if (r.conclusion === 'failure' && jobsOf(r).some((j) => j.name === TESTS_JOB && j.conclusion === 'success')) return r.headSha;
+  }
+  return head;
+}
 
 // The issue for each kind of finding a shard result file carries (its `slow=` and `flaked=` lines).
 export const SUITE_ISSUES = {
@@ -151,16 +183,62 @@ export function suiteIssue(kind, items, issue, run) {
   return { action: issue == null ? 'create' : 'comment', body };
 }
 
-const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+// The fixture-expiry issue: what the dates check allows that goes off within 30 days (DS-1519).
+export const FIXTURE_ISSUE = { label: 'fixture-expiry', color: 'C5DEF5', description: 'a suite\'s fixed timestamp goes off within 30 days', title: 'fixture timestamps going off within 30 days' };
+export const stampKey = (s) => `${s.file}:${s.line} ${s.ts}`;
+// What the open issue (null when none), whose body and comments are `seen`, gets for `items`
+// (fixture_dates.mjs expiring): null when the issue already names each.
+// -> { action: 'create' | 'comment', body } | null
+export function fixtureIssue(items, issue, seen = '') {
+  const fresh = items.filter((s) => !seen.includes(stampKey(s)));
+  if (!fresh.length) return null;
+  const body = `Fixed timestamps in suites that read the real clock, going off within 30 days (tests/fixture_dates.mjs):\n${fresh.map((s) => `- \`${stampKey(s)}\` ${s.what}`).join('\n')}\n\nMove each before then: date the block's fixture from its own clock, or have it read the file's fixed NOW.\n`;
+  return { action: issue == null ? 'create' : 'comment', body };
+}
+
+// A read that GitHub answers with a 5xx (a 502 is a blip) is tried again, 4 attempts in all with the wait
+// doubling from 2 s (2, 4, 8 s); RETRY_WAIT_MS sets the first wait (the tests set it to 0). A 4xx, or any
+// other failure, is not retried. Only reads are: a write that failed with a 5xx may have landed, and
+// repeating it would comment twice.
+const ATTEMPTS = 4;
+const retryable = (args) => args[0] === 'run' || (args[0] === 'api' && !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a)));
+function gh(args) {
+  const first = Number(process.env.RETRY_WAIT_MS ?? 2000);
+  for (let n = 1; ; n++) {
+    try {
+      return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      const err = String(e.stderr ?? e.message).trim();
+      const again = retryable(args) && /HTTP 5\d\d/.test(err) && n < ATTEMPTS;
+      if (err) console.error(err);
+      if (!again) {
+        if (n > 1) throw new Error(`gh ${args.join(' ')} failed after ${n} attempts: ${err.split('\n')[0]}`, { cause: e });
+        throw e;
+      }
+      console.error(`gh ${args.join(' ')}: attempt ${n} of ${ATTEMPTS} failed, trying again`);
+      if (first > 0) sleepSync(first * 2 ** (n - 1));
+    }
+  }
+}
 const assignTo = (n, owner) => { try { gh(['issue', 'edit', String(n), '--add-assignee', owner]); } catch { console.log(`could not assign issue #${n} to ${owner}`); } };
-// Makes the label where it is missing. -> the number of its open issue (the oldest, where several are),
+// Makes the label where it is missing. -> its open issue's row (the oldest, where several are),
 // or null when none is open. Read through REST, not `gh issue list`: that answers from search, which
 // lags writes, so it can miss an issue opened seconds earlier.
-const openIssue = (label, color, description) => {
+const openIssueRow = (label, color, description) => {
   try { gh(['label', 'create', label, '--color', color, '--description', description]); } catch { /* it exists */ }
   const open = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=open&sort=created&direction=asc&per_page=100`]));
-  return open.find((i) => !i.pull_request)?.number ?? null;
+  return open.find((i) => !i.pull_request) ?? null;
 };
+const openIssue = (...a) => openIssueRow(...a)?.number ?? null;
+
+// The failed tests push runs on main (`runs`, newest first) the open issue never recorded, oldest first: those
+// newer than the newest run whose URL the issue's body or comments name (the issue's own opening when it names
+// none), and whose URL is in none of them. An alarm run that died on a 5xx left such a run behind.
+function unrecorded(runs, text, since, skip) {
+  const named = runs.filter((r) => r.url && text.includes(r.url));
+  const cutoff = named.length ? Math.max(...named.map(at)) : Date.parse(since) || 0;
+  return runs.filter((r) => FAILED.has(r.conclusion) && r.databaseId !== skip && !text.includes(r.url) && at(r) > cutoff).reverse();
+}
 // -> the new issue's number, read from the URL gh prints.
 const createIssue = (label, title, body) => gh(['issue', 'create', '--label', label, '--title', title, '--body', body]).trim().replace(/^.*\//, '');
 
@@ -186,6 +264,22 @@ function suites(dir, env) {
     }
   }
 }
+function fixtureDates(env, now) {
+  const { label, color, description, title } = FIXTURE_ISSUE;
+  const root = env.FIXTURE_DATES_ROOT || join(dirname(fileURLToPath(import.meta.url)), '..');
+  const items = expiring(futureStamps(root, now), now);
+  console.log(`${label}: ${items.map(stampKey).join(', ') || 'none'}`);
+  if (!items.length) return;
+  const row = openIssueRow(label, color, description);
+  const issue = row?.number ?? null;
+  const seen = issue == null ? '' : `${row.body ?? ''}\n${gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`, '--paginate', '--jq', '.[].body'])}`;
+  const d = fixtureIssue(items, issue, seen);
+  if (!d) { console.log(`${label}: #${issue} names each already`); return; }
+  const n = d.action === 'create' ? createIssue(label, title, d.body) : (gh(['issue', 'comment', String(issue), '--body', d.body]), issue);
+  if (env.OWNER) assignTo(n, env.OWNER);
+  console.log(`${label}: ${d.action} #${n}`);
+}
+const recordedLate = (r) => `**tests** finished **${r.conclusion}** on main at ${sha7(r)}: ${r.url}\n\nRecorded late: the alarm run for it could not read GitHub, so a later one adds it here.\n`;
 const runList = (wf, more = []) => JSON.parse(gh(['run', 'list', '--workflow', wf, '--branch', 'main', '--status', 'completed', ...more, '--json', FIELDS]));
 const jobsOf = (r) => JSON.parse(gh(['run', 'view', String(r.databaseId), '--json', 'jobs'])).jobs ?? [];
 
@@ -204,13 +298,17 @@ function alarm(env, now) {
   const jobs = new Map();
   const jobsOnce = (r) => { if (!jobs.has(r.databaseId)) jobs.set(r.databaseId, jobsOf(r)); return jobs.get(r.databaseId); };
   const passedOver = (r) => { r.skipped = !shardStarted(jobsOnce(r)); };
+  const readTested = (r) => { r.tested ??= testedOf(r, jobsOnce(r)); };
   const settled = (runs) => {
-    let latest = null;
+    let latest = null, done = null;
     for (const r of runs) {
       if (r.conclusion === 'success') r.skipped = !ranSuite(jobsOnce(r));
       else if (r.conclusion === 'cancelled') passedOver(r);
       if (r.skipped || r.conclusion === 'skipped') continue;
       latest ??= r;
+      if (r.conclusion !== 'cancelled') done ??= r;
+      // The runs macosLane names: the latest, the latest not cancelled and the last green one.
+      if (r === latest || r === done || r.conclusion === 'success') readTested(r);
       if (r.conclusion === 'success' || (!SILENT.has(r.conclusion) && !isRed(latest))) return true;
     }
     return false;
@@ -221,15 +319,27 @@ function alarm(env, now) {
     macos = withTrigger(listed, mine('macOS', () => true));
     if (settled(macos) || listed.length < limit) break;
   }
-  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it.
-  const mac = trigger?.name === 'macOS' && trigger.conclusion === 'cancelled' ? trigger : null;
-  if (mac && mac.skipped === undefined) passedOver(mac);
-  const replaced = mac?.skipped === true;
+  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it. Pushes
+  // to main share a concurrency group in both workflows, so either lane's waiting run can be replaced.
+  const cut = (trigger?.name === 'macOS' || trigger?.name === 'tests') && trigger.conclusion === 'cancelled' ? trigger : null;
+  if (cut && cut.skipped === undefined) passedOver(cut);
+  const replaced = cut?.skipped === true;
+  if (trigger?.name === 'macOS') readTested(trigger);
   const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];
   for (const l of lanes) console.log(l.line);
-  const issue = openIssue(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
+  const row = openIssueRow(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
+  const issue = row?.number ?? null;
+  if (issue != null && tests.some((r) => FAILED.has(r.conclusion) && r.databaseId !== trigger?.databaseId)) {
+    const seen = gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`, '--paginate', '--jq', '.[].body']);
+    for (const r of unrecorded(tests, `${row.body ?? ''}\n${seen}`, row.created_at, trigger?.databaseId)) {
+      // A comment that fails to post fails the alarm before the trigger's own comment: that comment would name a
+      // newer run and move the cutoff past this one, so the next alarm run records both.
+      gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
+      console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
+    }
+  }
   const d = decide({ lanes, issue, trigger, replaced });
   const assign = (n) => assignTo(n, env.OWNER);
   if (d.action === 'create') {
@@ -250,16 +360,25 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const now = Date.now();
   if (cmd === 'alarm') alarm(process.env, now);
   else if (cmd === 'suites' && args[0]) suites(args[0], process.env);
+  else if (cmd === 'fixture-dates') fixtureDates(process.env, process.env.FIXTURE_DATES_NOW ? Date.parse(process.env.FIXTURE_DATES_NOW) : now);
   else if (cmd === 'nightly-due') {
     const runs = runList('nightly-macos.yml', ['--limit', '50']);
     // Newest first until the run that tested a commit: a red one only if its shards started.
+    // A passed run that skipped the suite found its pick already tested, so the look goes on past it.
     for (const r of runs) {
-      if (r.conclusion === 'success') break;
-      if (isRed(r)) { r.skipped = !shardStarted(jobsOf(r)); if (!r.skipped) break; }
+      if (r.conclusion !== 'success' && !isRed(r)) continue;
+      const jobs = jobsOf(r);
+      r.skipped = r.conclusion === 'success' ? !ranSuite(jobs) : !shardStarted(jobs);
+      if (!r.skipped) { r.tested = testedOf(r, jobs); break; }
     }
     const head = args.includes('--head') ? args[args.indexOf('--head') + 1] : '';
     const due = nightlyDue(runs, head);
     console.log(`due=${due}`);
     if (args.includes('--github-output')) appendFileSync(process.env.GITHUB_OUTPUT, `due=${due}\n`);
-  } else { console.error('usage: ci_main_red.mjs alarm | nightly-due [--head <sha>] [--github-output] | suites <dir>'); process.exit(2); }
+  } else if (cmd === 'nightly-target') {
+    const head = args.includes('--head') ? args[args.indexOf('--head') + 1] : '';
+    const sha = nightlyTarget(runList('tests.yml', ['--event', 'push', '--limit', '20']), head, jobsOf);
+    console.log(`sha=${sha}`);
+    if (args.includes('--github-output')) appendFileSync(process.env.GITHUB_OUTPUT, `sha=${sha}\n`);
+  } else { console.error('usage: ci_main_red.mjs alarm | nightly-target --head <sha> [--github-output] | nightly-due [--head <sha>] [--github-output] | suites <dir> | fixture-dates'); process.exit(2); }
 }

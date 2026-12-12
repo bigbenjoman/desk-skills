@@ -1,7 +1,7 @@
 // suite: pass phase: fix tries (the decision, run through the generator runner)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
+import { decideConflictReads, decideFixTries, decideOutage, decideRefunds, decideResumeConflicts, tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import { reviewerGated, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { adoptedCall, parseOperatorChecks, confirmMergeable, outageRerunsMax, hostFull, frozenLine, hostSpells, baseSpells, withFinish, heldSpell, captureTry, reviewTry, renamesFix, feedbackFix, diffHunks, addressedThreads, answerable, answeredOpen, ANSWER_LEAD } from '../desk/bin/fix-tries.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -30,7 +30,8 @@ const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () 
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what a quiet pass reads.
-const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null };
+const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null,
+  'pr-body': null, 'sweep-redo': null };
 const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait', 'judge'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -63,6 +64,76 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('and says what the person does', lines(asked, 'report')[0], 'T-1: CONFLICT — PR #704 is out of draft and conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it: resolve it on the PR\'s branch and push');
   const seen = drive(snap([[tk(), dirtyPr()]], { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'x' } } }), { 'human-seen': true });
   t('a PR a person has seen reads the reviewed row', applied(seen).length, 1);
+}
+
+// DS-1197: a ready sweep PR in conflict is rebuilt by the command its body records, before any fix worker.
+{
+  const MARK = '<!-- desk-pr:sweep v=1 command="npm run sort-imports" check="npm test" -->';
+  const sweep = (o = {}) => tk({ sweep: true, worktree: '/wt/T-1', ...o });
+  const conflicted = () => dirtyPr({ branch: 'task/T-1' });
+  const on = { sweepRedo: 'on', push: 'yes', at: '2026-12-07T12:00:00.000Z' };
+  const PUSHED = 'd'.repeat(40);
+  const run = (tt, fields, answers) => drive(snap([[tt, conflicted()]], { ...on, ...fields }), { 'pr-body': MARK, ...answers });
+  const sets = (as) => as.filter((a) => a.type === 'set').map((a) => a.fields).flat();
+
+  const pushed = run(sweep(), {}, { 'sweep-redo': { ok: true, pushed: PUSHED, changed: ['src/a.ts'] } });
+  const redo = pushed.find((a) => a.type === 'sweep-redo');
+  t('DS-1197 AC1 a sweep PR recording its command is rebuilt, by that command, in its worktree at its head',
+    j([redo?.command, redo?.check, redo?.worktree, redo?.branch, redo?.head === HEAD]), j(['npm run sort-imports', 'npm test', '/wt/T-1', 'task/T-1', true]));
+  t('DS-1197 AC1 and no fix worker is sent', applied(pushed).length, 0);
+  t('DS-1197 AC1 the push is said with how to undo it', lines(pushed, 'report')[0],
+    `settle-sweep-redo: PR #704 (T-1) was in conflict with main: rebuilt on it by its sweep command, checked, and pushed at ddddddddd (undo: git push --force-with-lease=task/T-1:${PUSHED} origin ${HEAD}:refs/heads/task/T-1)`);
+  t('DS-1197 AC1 and recorded against the head it rebuilt', sets(pushed)[0], `sweep_redo=${j({ head: HEAD, outcome: 'pushed', at: on.at, pushed: PUSHED })}`);
+
+  const failed = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'check', item: 'npm test', output: 'x\n1 failing' } });
+  t('DS-1197 AC2 a failing check pushes nothing and sends no fix worker', applied(failed).length, 0);
+  t('DS-1197 AC2 it is one item for the person', j(failed.filter((a) => a.type === 'report').map((a) => [a.list, a.line])),
+    j([['waiting', "T-1: PR #704 is a sweep in conflict with main, and its check `npm test` failed on the rebuilt branch: 1 failing. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
+  const refused = JSON.parse(sets(failed)[0].slice('sweep_redo='.length));
+  const again = run(sweep({ sweep_redo: refused }), {}, { 'sweep-redo': () => { throw new Error('rebuilt twice'); } });
+  t('DS-1197 AC2 the item stands at the same head, with no second rebuild or fix worker', j([types(again).includes('sweep-redo'), applied(again).length, lines(again, 'report').length]), j([false, 0, 1]));
+  const moved = drive(snap([[sweep({ sweep_redo: refused }), dirtyPr({ branch: 'task/T-1', head: 'f'.repeat(40) })]], on), { 'pr-body': MARK, 'sweep-redo': { ok: false, reason: 'error', why: 'x' } });
+  t('DS-1197 a new head is tried again', types(moved).includes('sweep-redo'), true);
+
+  const scope = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'scope', files: ['lib/b.ts', 'lib/c.ts'] } });
+  t('DS-1197 AC3 a file outside the scope pushes nothing, and one item names the files', j([applied(scope).length, lines(scope, 'report')]),
+    j([0, ["T-1: PR #704 is a sweep in conflict with main, and running `npm run sort-imports` again there changed files outside the sweep's scope: lib/b.ts, lib/c.ts. Nothing was pushed: widen the sweep's scope, or resolve the conflict on the PR's branch and push"]]));
+
+  const none = run(sweep(), {}, { 'pr-body': 'no marker here' });
+  t('DS-1197 AC4 a sweep PR recording no command goes to the conflict fix worker as today', j([types(none).includes('sweep-redo'), applied(none)[0]?.call?.fix?.kind]), j([false, 'conflict']));
+  t('DS-1197 AC4 and says nothing about a rebuild', lines(none).length, 0);
+  const notSweep = drive(snap([[tk(), conflicted()]], on), { 'pr-body': MARK });
+  t('DS-1197 a PR that is no sweep is not read for a command', j([types(notSweep).includes('pr-body'), applied(notSweep).length]), j([false, 1]));
+  const off = run(sweep(), { sweepRedo: 'off' });
+  t('DS-1197 with its row off nothing is read and the fix worker goes as today', j([types(off).includes('pr-body'), applied(off).length]), j([false, 1]));
+  const shadow = run(sweep(), { sweepRedo: 'shadow' });
+  t('DS-1197 at shadow it says what it would do, rebuilds nothing, and the fix worker goes as today', j([types(shadow).includes('sweep-redo'), applied(shadow).length, /would merge main into it taking main's side, run `npm run sort-imports` again/.test(lines(shadow)[0])]), j([false, 1, true]));
+  const err = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'error', why: 'its worktree has changes of its own' } });
+  t('DS-1197 a rebuild that could not be tried goes to the fix worker, and says why', j([applied(err).length, lines(err)[0]]),
+    j([1, 'fix tries: settle-sweep-redo: PR #704 (T-1) could not be rebuilt by its sweep command: its worktree has changes of its own']));
+  const running = run(sweep({ state: 'running' }));
+  t('DS-1197 a running worker is never rebuilt under, and the reason is said', j([types(running).includes('sweep-redo'), lines(running)[0]]), j([false, 'fix tries: settle-sweep-redo: PR #704 (T-1) is not rebuilt by its sweep command: a worker is running on T-1']));
+  const stale = run(sweep({ sweep_redo: { head: 'b'.repeat(40), outcome: 'pushed', pushed: HEAD } }), {}, { 'sweep-redo': { ok: true, pushed: null, changed: [] } });
+  t('DS-1197 a pushed head GitHub still reads as in conflict waits one pass, with no fix worker', applied(stale).length, 0);
+  const asked = run(sweep(), { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'no', key: 'x' } } });
+  t('DS-1197 a conflict §3 keeps from workers is not rebuilt either', types(asked).includes('pr-body'), false);
+  const noPush = run(sweep(), { push: 'ask' }, { 'sweep-redo': () => { throw new Error('rebuilt without git-push'); } });
+  t('DS-1197 without config §3 git-push nothing is rebuilt, the fix worker goes as today, and the row is named',
+    j([types(noPush).includes('sweep-redo'), applied(noPush)[0]?.call?.fix?.kind, lines(noPush)[0]]),
+    j([false, 'conflict', 'fix tries: settle-sweep-redo: PR #704 (T-1) is not rebuilt by its sweep command: config §3 git-push is "ask"']));
+  const late = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'later', why: 'this pass is past its soft deadline', cut: null } });
+  t('DS-1197 a rebuild with too little of the pass left waits for the next pass: no record, no fix worker',
+    j([sets(late).length, applied(late).length, lines(late)[0]]),
+    j([0, 0, 'fix tries: settle-sweep-redo: PR #704 (T-1) is a sweep in conflict with main, rebuilt by its sweep command next pass: this pass is past its soft deadline']));
+  const CUT = { ok: false, reason: 'later', why: 'too little of this pass is left to run the sweep command', cut: { reason: 'command', item: 'npm run sort-imports' } };
+  const cut1 = run(sweep(), {}, { 'sweep-redo': CUT });
+  const cutRec = JSON.parse(sets(cut1)[0].slice('sweep_redo='.length));
+  t('DS-1197 a run the deadline stopped waits for the next pass, recorded against its head, with no fix worker',
+    j([cutRec.head === HEAD, cutRec.outcome, applied(cut1).length]), j([true, 'cut', 0]));
+  const cut2 = run(sweep({ sweep_redo: cutRec }), {}, { 'sweep-redo': CUT });
+  t('DS-1197 stopped twice at one head, it is tried again and then refused as a command that does not finish: one item, no endless retry',
+    j([types(cut2).includes('sweep-redo'), applied(cut2).length, JSON.parse(sets(cut2)[0].slice('sweep_redo='.length)).outcome, lines(cut2, 'report')]),
+    j([true, 0, 'refused', ["T-1: PR #704 is a sweep in conflict with main, and its sweep command `npm run sort-imports` failed on the rebuilt branch: it did not finish in the time a pass leaves it, twice. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
 }
 
 // DS-1318 AC1: a ready PR whose only missing required check is the review gate, with no desk-review verdict
@@ -194,6 +265,12 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('a ready PR\'s widening round past triage\'s files is the person\'s scope question, not a fix try', j([wide?.call, /^review gaps only you can settle: PERSON'S CALL: AC2 reads wider than the title \("Show the avatar on the people list"\)/.test(wide?.why ?? '')]), j(['stuck', true]));
   const inside = applied(drive(snap([[wideTk, green]]), { feedback: wideFb, reads: wideReads([]) }))[0]?.call;
   t('inside triage\'s files it is not: the gap at its new file:line gets its try', j([inside?.call, (inside?.why ?? '').startsWith('review gaps only you can settle')]), j(['requeue', false]));
+  // DS-1554: a red that only failed runner setup waits on the driver's rerun, which it makes beside no open feedback.
+  const setupRed = [[tk({ stuck: { why: 'x' } }), pr([ok('tests'), red('Lint', '902')])]];
+  const setupReads = () => reads({ ctx: { rerunPerm: 'yes', reruns: () => 0, rerunsOk: () => 0, setup: () => ['Install browsers'] } });
+  t('DS-1554 a setup red beside open feedback gets its feedback try', applied(drive(snap(setupRed), { feedback: { ...fb, review: null, left: [{ id: 'TH1', text: 'a thread' }] }, reads: setupReads }))[0]?.call.fix?.kind, 'feedback');
+  const setupAlone = drive(snap(setupRed), { feedback: { ...fb, review: null }, reads: setupReads });
+  t('DS-1554 a setup red with none waits, said, and drops a stuck record', j([applied(setupAlone).length, setupAlone.find((a) => a.type === 'set')?.fields, /failed setting up its runner/.test(lines(setupAlone).at(-1))]), j([0, ['stuck=null'], true]));
   const moved = drive(snap([[tk(), green]]), { feedback: { ...fb, head: 'd'.repeat(40) } });
   t('threads read at another head make no try', applied(moved).length, 0);
   const worked = { head: HEAD, left: [{ id: 'TH1', text: 'a thread' }], decision: null, review: null, payload: {} };
@@ -495,7 +572,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const rSnap = (resumes, fields = {}) => ({ resumes: resumes.map(([tt, s, o = {}]) => ({ t: tt, s, parked: false, notes: [], ...o })), base: 'main', dry: false,
     conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': yes }, ...fields });
   const ask = { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'Resolve an unreviewed PR\'s conflict' } };
-  const RREADS = { 'human-seen': false, 'conflict-files': ['src/a.ts'], requeue: { ok: true, out: 'T-1 requeued' }, apply: true };
+  const RREADS = { 'human-seen': false, 'conflict-files': ['src/a.ts'], 'base-at': null, requeue: { ok: true, out: 'T-1 requeued' }, apply: true };
   const rDrive = (s, answers = {}) => {
     const handlers = Object.fromEntries([...Object.keys(RREADS), 'set', 'report', 'park'].map((type) => [type, (a) => {
       const v = Object.hasOwn(answers, type) ? answers[type] : RREADS[type];
@@ -508,7 +585,7 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   };
   const tried = rDrive(rSnap([[seven, conflicting]]));
   const a = applied(tried)[0];
-  t('issue-1669 AC1 a Stage 7 resume on a CONFLICTING PR goes to its conflict fix try, the row read first, its files after', j(types(tried)), j(['human-seen', 'conflict-files', 'apply']));
+  t('issue-1669 AC1 a Stage 7 resume on a CONFLICTING PR goes to its conflict fix try, where its head stands read, then the row, its files after', j(types(tried)), j(['base-at', 'human-seen', 'conflict-files', 'apply']));
   t('issue-1669 AC1 the try is try 1 of 2 of a conflict fix at the head, with the files git named, not requeued as the ticket spawns as it is', j([a?.call?.call, a?.call?.fix?.kind, a?.call?.fix?.try, a?.call?.fix?.pr, a?.call?.fix?.head === HEAD, a?.call?.fix?.files, a?.parked]), j(['requeue', 'conflict', 1, 1655, true, ['src/a.ts'], false]));
   t('issue-1669 AC1 it is neither parked nor reported apart from the try', j(types(tried).filter((x) => x === 'park' || x === 'report')), '[]');
   const parkedTry = rDrive(rSnap([[parkedT, conflicting, { parked: true }]]));
@@ -522,25 +599,25 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   // A §3 row that is not yes: parked, not resumed and not sent; its files are never read.
   const rowPark = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }));
   const pk = rowPark.find((x) => x.type === 'park');
-  t('issue-1669 under a conflict row that is not yes it is parked, no try sent and no files read', j([types(rowPark), pk?.question]), j([['human-seen', 'park', 'report'], 'CONFLICT — PR #1655 conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it and it is not resumed at Stage 7: resolve it on the PR\'s branch and push']));
+  t('issue-1669 under a conflict row that is not yes it is parked, no try sent and no files read', j([types(rowPark), pk?.question]), j([['base-at', 'human-seen', 'park', 'report'], 'CONFLICT — PR #1655 conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it and it is not resumed at Stage 7: resolve it on the PR\'s branch and push']));
   t('issue-1669 and the report says it is parked', lines(rowPark, 'report')[0], `T-1: ${pk?.question}`);
   t('issue-1669 a PR a person has seen reads the reviewed row', applied(rDrive(rSnap([[seven, conflicting]], { conflictRows: ask }), { 'human-seen': true })).length, 1);
   const parkedRow = rDrive(rSnap([[parkedT, conflicting, { parked: true }]], { conflictRows: ask }));
-  t('issue-1669 one already parked stays parked: said as waiting, not parked again', j([types(parkedRow), parkedRow.find((x) => x.type === 'report')?.list]), j([['human-seen', 'report'], 'waiting']));
+  t('issue-1669 one already parked stays parked: said as waiting, not parked again', j([types(parkedRow), parkedRow.find((x) => x.type === 'report')?.list]), j([['base-at', 'human-seen', 'report'], 'waiting']));
   const dryRow = rDrive(rSnap([[seven, conflicting]], { conflictRows: ask, dry: true }));
   t('issue-1669 a dry run parks nothing and says it would', j([types(dryRow).includes('park'), /^T-1 \(dry run\): would park instead of resuming at Stage 7: CONFLICT — /.test(lines(dryRow, 'report')[0])]), '[false,true]');
   // A requeue note naming the conflict is the instruction to resolve it, whatever the row says.
   const noted = rDrive(rSnap([[seven, mergeable, { notes: ['Merge main in and resolve the conflict with #1656.'] }]], { conflictRows: ask }));
-  t('issue-1669 AC1 a requeue note naming a conflict sends the try without reading the row', j(types(noted)), j(['conflict-files', 'apply']));
+  t('issue-1669 AC1 a requeue note naming a conflict sends the try without reading the row', j(types(noted)), j(['base-at', 'conflict-files', 'apply']));
   // Its conflict tries spent at this head: parked, naming the conflict.
   const spentT = { ...seven, fix_tries: [{ kind: 'conflict', head: HEAD, try: 1 }] };
   const spent = rDrive(rSnap([[spentT, conflicting]]));
-  t('issue-1669 with its conflict tries spent at this head it is parked naming the conflict', j([types(spent), /^CONFLICT — PR #1655 conflicts with main, and it is still in conflict with main after .*: not resumed at Stage 7/.test(spent.find((x) => x.type === 'park')?.question)]), j([['park', 'report'], true]));
-  t('issue-1669 one already parked so is only said as waiting', j(types(rDrive(rSnap([[{ ...parkedT, fix_tries: spentT.fix_tries }, conflicting, { parked: true }]])))), j(['report']));
+  t('issue-1669 with its conflict tries spent at this head it is parked naming the conflict', j([types(spent), /^CONFLICT — PR #1655 conflicts with main, and it is still in conflict with main after .*: not resumed at Stage 7/.test(spent.find((x) => x.type === 'park')?.question)]), j([['base-at', 'park', 'report'], true]));
+  t('issue-1669 one already parked so is only said as waiting', j(types(rDrive(rSnap([[{ ...parkedT, fix_tries: spentT.fix_tries }, conflicting, { parked: true }]])))), j(['base-at', 'report']));
   // A try the pass did not write (its class waits) on a ticket about to resume: parked, not resumed.
   const unwritten = rDrive(rSnap([[seven, conflicting]]), { apply: false });
-  t('issue-1669 a try the pass did not write parks a ticket about to resume rather than leave it to Stage 7', j([types(unwritten), /^CONFLICT — PR #1655 conflicts with main, and no conflict fix try was sent for it this pass/.test(unwritten.find((x) => x.type === 'park')?.question)]), j([['human-seen', 'conflict-files', 'apply', 'park', 'report'], true]));
-  t('issue-1669 one already parked is left parked', j(types(rDrive(rSnap([[parkedT, conflicting, { parked: true }]]), { apply: false }))), j(['human-seen', 'conflict-files', 'apply']));
+  t('issue-1669 a try the pass did not write parks a ticket about to resume rather than leave it to Stage 7', j([types(unwritten), /^CONFLICT — PR #1655 conflicts with main, and no conflict fix try was sent for it this pass/.test(unwritten.find((x) => x.type === 'park')?.question)]), j([['base-at', 'human-seen', 'conflict-files', 'apply', 'park', 'report'], true]));
+  t('issue-1669 one already parked is left parked', j(types(rDrive(rSnap([[parkedT, conflicting, { parked: true }]]), { apply: false }))), j(['base-at', 'human-seen', 'conflict-files', 'apply']));
   // Not in conflict: a resume goes ahead untouched; a ticket the advance step parked is requeued to finish Stage 7.
   t('issue-1669 a resume whose PR is not in conflict goes ahead, nothing read or written', j(types(rDrive(rSnap([[seven, mergeable]])))), '[]');
   const back = rDrive(rSnap([[parkedT, mergeable, { parked: true }]]));
@@ -548,6 +625,43 @@ t('tryLabel: the capture try', tryLabel({ kind: 'capture' }), 'capture try');
   const refused = rDrive(rSnap([[parkedT, mergeable, { parked: true }]]), { requeue: { ok: false, out: 'queue.mjs: busy\nT-1 is held behind T-0' } });
   t('issue-1669 a refused requeue is said as waiting, with the refusal\'s last line', j([lines(refused, 'report')[0], refused.find((x) => x.type === 'report')?.list]), j(['T-1: PR #1655 no longer conflicts with main: its requeue was refused (T-1 is held behind T-0)', 'waiting']));
   t('issue-1669 a dry run requeues nothing', j(types(rDrive(rSnap([[parkedT, mergeable, { parked: true }]], { dry: true })))), '[]');
+  // DS-1354 AC1: where the head stands is read and judges the earlier tries, as fixCall's ctx.baseAt does.
+  const sha = (c) => c.repeat(40);
+  const workedT = { ...seven, fix_tries: [{ try: 1, head: sha('b'), kind: 'conflict', base_sha: sha('1'), merge_base: sha('0') }, { try: 2, head: sha('c'), kind: 'conflict', base_sha: sha('2'), merge_base: sha('1') }] };
+  const readAt = rDrive(rSnap([[workedT, conflicting]]), { 'base-at': { base_sha: sha('3'), merge_base: sha('2') } });
+  const ra = applied(readAt)[0]?.call;
+  t('DS-1354 AC1 a Stage 7 resume whose conflict tries worked is a requeue at try 1, its try carrying where its head stands', j([ra?.call, ra?.fix?.try, ra?.fix?.base_sha === sha('3'), ra?.fix?.merge_base === sha('2'), readAt.find((x) => x.type === 'base-at')?.head === HEAD]), j(['requeue', 1, true, true, true]));
+  t('DS-1354 AC1 unread, its last try is not judged as worked and still counts', applied(rDrive(rSnap([[workedT, conflicting]])))[0]?.call?.fix?.try, 2);
+}
+
+// DS-1354 AC2: a conflict try saved without its base reads has them filled, by its own head and the time it was made.
+{
+  const sha = (c) => c.repeat(40);
+  const AT = '2026-12-03T12:26:21.901Z';
+  const unread = { try: 2, head: sha('6'), kind: 'conflict', what: 'conflicts with main', at: AT, finished: '2026-12-03T18:23:51.479Z' };
+  const read = { try: 1, head: sha('5'), kind: 'conflict', base_sha: sha('1'), merge_base: sha('0'), at: '2026-12-03T10:00:00.000Z' };
+  const T = tk({ key: 'DS-1228', fix_tries: [read, unread] });
+  const fDrive = (s, answers = {}) => {
+    const R = { 'merge-base': sha('4'), 'base-tip': sha('7') };
+    const handlers = Object.fromEntries([...Object.keys(R), 'fill', 'set', 'report'].map((type) => [type, (a) => {
+      const v = Object.hasOwn(answers, type) ? answers[type] : R[type];
+      return typeof v === 'function' ? v(a) : v;
+    }]));
+    const report = { failed: [] };
+    const actions = runSteps({ name: 'conflict try reads', snapshot: () => s, decide: decideConflictReads, handlers, report });
+    if (report.failed.length) { fails++; console.log(`FAIL a handler was missing: ${j(report.failed)}`); }
+    return actions;
+  };
+  const filled = fDrive({ tickets: [T], dry: false });
+  const fill = filled.find((x) => x.type === 'fill');
+  t('DS-1354 AC2 the try with no reads is read by its own head and the time it was made, the one with reads left alone', j(filled.filter((x) => x.type === 'merge-base' || x.type === 'base-tip').map((x) => x.head ?? x.at)), j([sha('6'), AT]));
+  t('DS-1354 AC2 its reads are filled, the rest of it kept', j(fill?.tries), j([read, { ...unread, base_sha: sha('7'), merge_base: sha('4') }]));
+  t('DS-1354 AC2 and the report says so', lines(filled, 'report')[0], 'DS-1228: conflict try 2, saved without its base reads: filled');
+  const failed = fDrive({ tickets: [T], dry: false }, { 'merge-base': null });
+  t('DS-1354 AC2 a read that fails writes nothing, so the next pass tries again', j(types(failed)), j(['merge-base']));
+  t('DS-1354 AC2 so does a base tip that does not read', j(types(fDrive({ tickets: [T], dry: false }, { 'base-tip': '' }))), j(['merge-base', 'base-tip']));
+  t('DS-1354 AC2 a dry run writes nothing and says it would', j([types(fDrive({ tickets: [T], dry: true })).includes('fill'), /would fill them \(dry run\)$/.test(lines(fDrive({ tickets: [T], dry: true }), 'report')[0])]), '[false,true]');
+  t('DS-1354 AC2 a ticket whose tries all have reads reads nothing', j(types(fDrive({ tickets: [tk({ fix_tries: [read] }), tk()], dry: false }))), '[]');
 }
 
 // A ready PR whose head merges from main alone moved since its last clean verdict gets a

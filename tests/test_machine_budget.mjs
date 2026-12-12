@@ -96,7 +96,7 @@ let W = world({ ceiling: 32 });
 let r = pass(W, 'acme__a', { ceiling: '56', ready: 0 });
 t('AC1 the pass budgets against the machine ceiling of 32G and names it as the limit', line(r.out, 'memory ceiling'),
   'memory ceiling 32G, the machine profile\'s limit (this repo\'s config §3b "Memory ceiling for parallel work (GB)" says 56G, and a repo may not raise the machine\'s)');
-const get = spawnSync('node', [join(BIN, 'desk-env.mjs'), 'get', 'memory-ceiling'], {
+const get = spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'get', 'memory-ceiling'], {
   encoding: 'utf8', env: { ...process.env, HOME: join(W, 'home'), DESK_CONFIG: configPath(W, 'acme__a'), DESK_MACHINE: join(W, 'machine.md') },
 }).stdout.trim();
 t('AC1 desk-env get reads the repo row of 56 as the machine\'s 32', get, '32');

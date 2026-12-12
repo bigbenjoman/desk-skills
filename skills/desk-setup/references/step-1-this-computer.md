@@ -13,7 +13,10 @@ The machine profile, `~/.config/desk/machine.md`, records both and is shared by 
   whose third column is the arithmetic behind each size. Say in one line what the rules are (memory
   less 8 GB for the OS is the ceiling; autopilot workers at ~3 GB each from it; test workers capped
   at the performance cores plus half the efficiency cores, shared by the test lock slots; headroom
-  admission for the locks proposed `off`). A `warning:` line after the sizes names rows whose lock
+  admission for the locks proposed `off`; every lease kind proposed `on` in `lease-kinds`, so a
+  second taker of a port, lock slot, preview build, merge or memory waits rather than sharing it,
+  and `desk-env machine set lease-kinds=<kind>=shadow` (or `off`) turns one back, which a re-write
+  keeps). A `warning:` line after the sizes names rows whose lock
   ceilings would run more test workers than twice the counted cores: show it as it prints. **Write
   nothing until the user confirms**; then `desk-env machine write`. Any size they want different is
   an override, set afterwards with `desk-env machine set <key>=<value> --reason "<why>"`, which
@@ -53,7 +56,7 @@ The machine profile, `~/.config/desk/machine.md`, records both and is shared by 
     wslconfig set`, which keeps the old file as `.wslconfig.bak`. Already `dropCache`: say so and ask
     nothing. Exit 3 means the Windows user folder could not be found: say so and move on.
   - **desk's reclaim watcher**, the profile's `vmmem-reclaim` row, off unless `on`. With it on,
-    `desk-env mem watch` drops the caches and compacts memory (as root, through `wsl.exe -u root`)
+    each supervisor tick, each pass and `desk-env mem watch` drop the caches and compact memory (as root, through `wsl.exe -u root`)
     whenever vmmem is `vmmem-reclaim-gap-gb` (3 when unset) or more over Linux RSS, at most once per
     `vmmem-reclaim-interval-min` (5 when unset), and the pass runs one before `VMMEM-HIGH` holds
     spawns. It works now, with no restart, and running workers are not affected. On a yes,
@@ -151,7 +154,7 @@ rounds. A subscription is a Claude login the check above found signed in, and no
 ### Cloud trust
 
 Once §3b Worker location is `cloud` (and in the Cloud environment step, where there is one), run
-`node ~/.claude/desk/bin/desk-env.mjs subscription cloud-trust` in the repo. It reads, and never
+`node ~/.claude/desk/bin/desk-env-cli.mjs subscription cloud-trust` in the repo. It reads, and never
 writes, the `.claude.json` of each login that may start this repo's cloud sessions (its
 Subscription's login, and the default's fallback), and prints one line per login. Say each line that
 names a prompt word for word: the person runs its command once in a terminal, from the checkout. A

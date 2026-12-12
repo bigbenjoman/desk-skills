@@ -16,7 +16,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-review-rows-');
 const read = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/\s+/g, ' ');
 const COUNTS = 'p0=0 p1=0 gaps=0';

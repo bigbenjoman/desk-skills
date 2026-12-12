@@ -88,12 +88,17 @@ here. Where there are none to read:
   work when 16 were. Everyone's figure goes in only with words saying it includes others ("35 in
   all, 16 mine"). Write "more" only when the previous post's count had the same author scope; where
   it counted everyone's, or it is unclear whose, give the count without "more".
+- Don't count or estimate tickets raised from a listing. **A count of tickets raised is the
+  collectors' number**: the Jira collector's `Raised in the window: N (M already Done)` per project,
+  or with §4 Tracker `none` the GitHub collector's count of issues opened (say they are issues).
+  Where no collector printed one (a §3 row not `yes`, Tracker unset), the post gives no figure. Under
+  **Check before posting**, name the query it printed and the window.
 - Don't take when a setting changed from a plan. Read it: one already applied is "now", not
   "from tomorrow".
 - Don't describe a ticket as the user last left it. Read its status and every PR naming its key
   as you write it: a teammate's fix since then makes an ask in it moot.
-- Don't write "from the next deploy" without reading the latest production deploy. A merge it
-  already contains is live.
+- Don't credit a change to the latest deploy. Name the first release the collector gave for it,
+  and on `no release data` make no release claim.
 - Don't list every ticket key raised in bulk triage.
 - Don't use em-dashes as connectors; use a spaced hyphen ` - `, a colon or a full stop.
 - Don't use reflexive hedges like "I think" or "possibly". State real uncertainty once, with what

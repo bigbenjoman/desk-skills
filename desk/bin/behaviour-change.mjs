@@ -6,11 +6,14 @@
 //
 // The registry and CHANGELOG.md at <ref> are held against the working tree's, run from the repo root.
 // A registry missing at <ref> has no rows. A head registry that does not load, or whose rows do not
-// read (registryProblems), fails as well. Exit 1 on a failure, 2 on a usage error, 0 otherwise.
+// read (registryProblems), fails as well, and so does a row that ships off but is neither new nor
+// carries a dated opt-in reason on the line above it (optInProblems): a new row ships `isNew: true`.
+// Exit 1 on a failure, 2 on a usage error, 0 otherwise.
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { registryProblems } from './behaviours.mjs';
+import { isRealDay } from './machine.mjs';
 
 export const LABEL = 'behaviour-change';
 export const REGISTRY_PATH = 'desk/bin/behaviours.mjs';
@@ -22,6 +25,27 @@ export async function rowsOf(text) {
   if (!String(text ?? '').trim()) return [];
   const mod = await import(`data:text/javascript;base64,${Buffer.from(text).toString('base64')}`);
   return [...(mod.BEHAVIOURS ?? [])];
+}
+
+// The opt-in reason on the line just above each row of a registry's text, by row name:
+// `// opt-in: YYYY-MM-DD <who>: <why>`, its day a real one. -> Map(name -> { day, who, why })
+const OPT_IN = /^\s*\/\/ opt-in: (\d{4}-\d{2}-\d{2}) ([^:\n]*\S)\s*: *(\S[^\n]*)$/;
+export function optInReasons(text) {
+  const lines = String(text ?? '').split('\n');
+  const out = new Map();
+  lines.forEach((l, i) => {
+    const name = /^\s*\{ name: '([^']+)',/.exec(l)?.[1];
+    const m = name && i > 0 ? OPT_IN.exec(lines[i - 1]) : null;
+    if (m && isRealDay(m[1])) out.set(name, { day: m[1], who: m[2], why: m[3].trim() });
+  });
+  return out;
+}
+// Each row that ships off yet is not new, with no opt-in reason above it: it would sit off on every
+// computer and never graduate. A new row ships off with isNew true; a fix ships on. -> [problem]
+export function optInProblems(rows, text) {
+  const reasons = optInReasons(text);
+  return rows.filter((r) => r?.default === 'off' && r?.isNew === false && !reasons.has(r.name))
+    .map((r) => `behaviour \`${r.name}\`: ships off and is not new, so no computer trials it and it never graduates: mark it \`isNew: true\`, ship it on as a fix, or put \`// opt-in: YYYY-MM-DD <who>: <why>\` on the line above it`);
 }
 
 // The rows added, changed or removed between two registries, matched by name: -> [{ name, how }].
@@ -90,13 +114,14 @@ if (isMain) {
   }
   if (!base) usage();
   let after;
-  try { after = await rowsOf(read(REGISTRY_PATH)); } catch (e) {
+  const text = read(REGISTRY_PATH);
+  try { after = await rowsOf(text); } catch (e) {
     console.log(`${REGISTRY_PATH} does not load: ${e.message}`);
     process.exit(1);
   }
   const r = behaviourCheck({
     before: await rowsOf(fileAtRef(base, REGISTRY_PATH)).catch(() => []), after, labels,
-    entries: addedEntries(fileAtRef(base, CHANGELOG_PATH), read(CHANGELOG_PATH)), problems: registryProblems(after),
+    entries: addedEntries(fileAtRef(base, CHANGELOG_PATH), read(CHANGELOG_PATH)), problems: [...registryProblems(after), ...optInProblems(after, text)],
   });
   for (const l of r.lines) console.log(l);
   process.exit(r.ok ? 0 : 1);

@@ -6,7 +6,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-queue-watch.XXXXXX")"
 W=
 trap '[ -n "$W" ] && kill "$W" 2>/dev/null; rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"

@@ -10,7 +10,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/triage" "$T/desk/bin"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-cross-repo.XXXXXX")"; mkdir -p "$T/home" "$T/state/triage" "$T/desk/bin"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
@@ -65,13 +65,15 @@ done
 cat > "$T/desk/bin/intake.mjs" <<EOF
 import { appendFileSync, readFileSync } from 'node:fs';
 const e = process.env;
-appendFileSync('$T/intake.log', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), dir: e.DESK_REPO_DIR ?? null, state: e.DESK_AUTOPILOT_STATE ?? null, queue: e.DESK_QUEUE ?? null, write: e.AUTOPILOT_WRITE_QUEUE ?? null }) + '\n');
+appendFileSync('$T/intake.log', JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), dir: e.DESK_REPO_DIR ?? null, slug: e.DESK_SLUG ?? null, state: e.DESK_AUTOPILOT_STATE ?? null, queue: e.DESK_QUEUE ?? null, write: e.AUTOPILOT_WRITE_QUEUE ?? null }) + '\n');
 const key = process.argv[3];
 const mode = readFileSync('$T/intake.mode', 'utf8').trim();
 if (mode === 'ok') {
   console.log(JSON.stringify({ ran: true, lines: [\`admitted \${key} by plan-batch into batch the standing batch (lane A, size S)\`], admitted: [key], refused: [] }));
 } else if (mode === 'already') {
   console.log(JSON.stringify({ ran: true, lines: [\`\${key} is already in batch web-1 (triaged)\`], admitted: [], refused: [] }));
+} else if (mode === 'epic') {
+  console.log(JSON.stringify({ ran: true, lines: [\`started \${key}'s feature batch\`], admitted: [], refused: [], epics: [key] }));
 } else {
   console.log(JSON.stringify({ ran: true, lines: [\`not admitted \${key}: the queue is locked\`], admitted: [], refused: [key] }));
   process.exitCode = 11;
@@ -107,6 +109,7 @@ seed SV-3994 SV-3995
 check "AC2: seeding leaves it out of this queue" '[ "$(qg SV-3994 "")" = null ] && [ "$(qg SV-3995 .state)" = parked ]'
 check "AC2: intake.mjs admit runs once, in the other repo's checkout, with none of this batch's state or queue" \
   '[ "$(wc -l < "$T/intake.log" | tr -d " ")" = 1 ] && [[ "$(ilog .cwd)" == */studia-web ]] && [ "$(ilog .dir)" = "$T/studia-web" ] && [ "$(ilog ".args | join(\" \")")" = "admit SV-3994 --by plan-batch --json --assign no" ] && [ "$(ilog "[.state, .queue, .write] | map(tostring) | join(\",\")")" = null,null,null ]'
+check "DS-1556 AC3: the admit names the repo it is for, so its desk-jira calls cannot answer from another" '[ "$(ilog .slug)" = acme__studia-web ]'
 check "AC2: the plan says where it went" \
   'printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: admitted SV-3994 by plan-batch into batch the standing batch (lane A, size S)"'
 
@@ -125,6 +128,12 @@ echo already > "$T/intake.mode"
 seed SV-3994 SV-3995
 check "AC2: a child the other repo already holds is said to be there, with no question" \
   '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: SV-3994 is already in batch web-1 (triaged)" && ! printf "%s\n" "$out" | grep -q "NOT ADMITTED"'
+# An epic the other repo starts as its own feature batch is listed there under `epics`: admitted, not refused.
+echo epic > "$T/intake.mode"
+seed SV-3994 SV-3995
+check "DS-1136: an epic the other repo starts as a feature batch is said to be there, not refused" \
+  '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: started epic SV-3994'"'"'s feature batch" && ! printf "%s\n" "$out" | grep -q "NOT ADMITTED"'
+echo already > "$T/intake.mode"
 # Queued in that repo's own queue on the same Jira site, it is still handed there, not refused; a ticket
 # that runs here but is queued there is refused, naming that repo's batch.
 WEBQ="$T/desk/repos/acme__studia-web/queue.json"; mkdir -p "${WEBQ%/*}"

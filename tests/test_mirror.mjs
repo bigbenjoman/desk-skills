@@ -28,20 +28,32 @@ const C = await import('../desk/bin/mirror/client.mjs');
 // ---- the stub GitHub ----------------------------------------------------------------------------
 // One repo's open PRs as GraphQL nodes; the list's ETag changes whenever they do. Each answer carries
 // its bucket's rate-limit headers, as GitHub's do.
+// Review thread i of PR n, as THREADS_QUERY asks for it: opened by review R<n>, answered since.
+const threadNode = (n, i, resolved) => ({ id: `T${n}-${i}`, isResolved: resolved, path: `f${i}.js`, line: i + 1, originalLine: i + 2,
+  comments: { nodes: [{ author: { login: 'rev' }, body: `finding ${i}`, pullRequestReview: { id: `R${n}`, commit: { oid: `c${n}` } } }] },
+  latest: { nodes: [{ author: { login: 'octo' }, body: `fixed ${i}`, createdAt: '2026-12-03T00:00:00Z' }] } });
 const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCCESS', state = 'OPEN' } = {}) => ({
   number: n, title: `PR ${n}`, state, isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
   updatedAt: '2026-12-03T00:00:00Z', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: null, autoMergeRequest: null,
-  latestReviews: { nodes: [] },
+  reviews: { nodes: [] },
   reviewThreads: { totalCount: threads, pageInfo: { hasNextPage: threads > 20, endCursor: threads > 20 ? `t${n}` : null },
-    nodes: Array.from({ length: Math.min(threads, 20) }, (_, i) => ({ isResolved: i % 2 === 0 })) },
+    nodes: Array.from({ length: Math.min(threads, 20) }, (_, i) => threadNode(n, i, i % 2 === 0)) },
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
+// A PR node as the light snapshot asks for it: its own fields and its head's check rollup state.
+const lightNode = ({ reviews, reviewThreads, commits, ...own }) => {
+  const c = commits.nodes[0].commit;
+  return { ...own, commits: { nodes: [{ commit: { oid: c.oid, committedDate: c.committedDate, statusCheckRollup: { state: c.statusCheckRollup.state } } }] } };
+};
 // `closed` are PRs outside the open set, read only by number. A number in neither answers as GitHub
 // does: HTTP 200, the alias null, a NOT_FOUND error. `refused(token)` answers 401 for a read made with
 // that GH_TOKEN; `tokens` keeps each read's GH_TOKEN and DESK_GH_IDENTITY (null for the gh login).
-function github(prs, { threadsFail = false, closed = [], refused = () => false } = {}) {
-  const w = { prs, closed, version: 1, calls: [], tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail };
+// `slowAbove` answers a snapshot page of more PRs than it with `slowStatus` (502), as GitHub does a query
+// too slow to resolve. `snapshotFails(size)`, where set, decides instead (see below); `pages` keeps the
+// size of every snapshot page asked for.
+function github(prs, { threadsFail = false, closed = [], refused = () => false, slowAbove = Infinity, slowStatus = 502 } = {}) {
+  const w = { prs, closed, version: 1, calls: [], pages: [], snapshotFails: null, tokens: [], buckets: { core: { limit: 5000, remaining: 4000, reset: 2000000000 }, graphql: { limit: 5000, remaining: 4000, reset: 2000000000 } }, threadsFail, slowAbove };
   const answer = (status, resource, body, extra = []) => {
     const b = w.buckets[resource];
     b.remaining = Math.max(0, b.remaining - (status === 304 ? 0 : 1));
@@ -79,14 +91,29 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false }
       w.calls.push({ kind: 'threads', n, after });
       if (w.threadsFail) return answer(502, 'graphql', { message: 'Bad gateway' });
       const p = w.prs.find((x) => x.number === n);
-      const rest = Array.from({ length: p.reviewThreads.totalCount - 20 }, () => ({ isResolved: false }));
+      const rest = Array.from({ length: p.reviewThreads.totalCount - 20 }, (_, i) => threadNode(n, 20 + i, false));
       return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: rest } } } } });
     }
     const from = after ? Number(after.slice(1)) : 0;
-    w.calls.push({ kind: 'snapshot', after });
-    const page = w.prs.slice(from, from + 100);
-    const more = from + 100 < w.prs.length;
-    return answer(200, 'graphql', { data: { rateLimit: { cost: 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + 100}` : null }, nodes: page } } } });
+    const size = Number(/pullRequests\([^)]*first: (\d+)/.exec(query)[1]);
+    w.pages.push(size);
+    // `snapshotFails(size)` gives the status GitHub answers a snapshot page of that size, null for 200,
+    // or 'unanswered' for a call that got no HTTP answer at all.
+    const fails = w.snapshotFails ? w.snapshotFails(size) : size > w.slowAbove ? slowStatus : null;
+    if (fails) {
+      w.calls.push({ kind: 'snapshot', after, size, status: fails });
+      if (fails === 'unanswered') return { status: 1, stdout: '', stderr: 'error connecting to api.github.com' };
+      // GitHub's refusal of a query costing more than the bucket has left: HTTP 200, a RATE_LIMITED error,
+      // and headers that still name points left.
+      if (fails === 'rate_limited') return answer(200, 'graphql', { errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded for installation ID 1.' }] });
+      return answer(fails, 'graphql', { message: 'Bad gateway' });
+    }
+    // A light snapshot (no review threads asked for) answers each PR without its checks, reviews or threads.
+    const light = !query.includes('reviewThreads');
+    w.calls.push({ kind: 'snapshot', after, ...(size !== 100 ? { size } : {}), ...(light ? { light } : {}) });
+    const page = w.prs.slice(from, from + size).map((p) => (light ? lightNode(p) : p));
+    const more = from + size < w.prs.length;
+    return answer(200, 'graphql', { data: { rateLimit: { cost: light ? 1 : 3 }, repository: { pullRequests: { pageInfo: { hasNextPage: more, endCursor: more ? `c${from + size}` : null }, nodes: page } } } });
   };
   return w;
 }
@@ -113,7 +140,7 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   const prs = S.readPrs('acme__widgets', root).prs;
   t('AC1 the mirror holds every open PR, past the first 100', [Object.keys(prs).length, !!prs['130'], !!prs['101']], [130, true, true]);
   t('AC1 the list read went first, answered 304', w.calls[0], { kind: 'list', status: 304 });
-  t('AC1 the snapshot cost is kept for measuring', S.readRepo('acme__widgets', root).snapshot_cost, 6);
+  t('AC1 the snapshot cost is kept for measuring: two light pages and the running PR read in full', S.readRepo('acme__widgets', root).snapshot_cost, 3);
 }
 
 // ---- AC2 and AC9: no change and nothing running ------------------------------------------------------
@@ -163,15 +190,76 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   const w = github([node(1, { threads: 45 }), node(2, { threads: 4 })]);
   cycleAt(root, w, 0);
   const th = S.readPrs('acme__widgets', root).prs['1'].value.threads;
+  const summary = ({ total, unresolved, complete }) => ({ total, unresolved, complete });
   t('AC10 the remaining threads are read in the same cycle, after the snapshot\'s', w.calls.filter((c) => c.kind === 'threads'), [{ kind: 'threads', n: 1, after: 't1' }]);
-  t('AC10 the summary then counts every thread', th, { total: 45, unresolved: 10 + 25, complete: true });
-  t('AC10 a PR within 20 threads needs no second read', S.readPrs('acme__widgets', root).prs['2'].value.threads, { total: 4, unresolved: 2, complete: true });
+  t('AC10 the summary then counts every thread', summary(th), { total: 45, unresolved: 10 + 25, complete: true });
+  t('AC10 a PR within 20 threads needs no second read', summary(S.readPrs('acme__widgets', root).prs['2'].value.threads), { total: 4, unresolved: 2, complete: true });
+  // DS-1391 AC5: the threads past the first page carry every field the first page's do.
+  t('DS-1391 AC5 every thread is stored, in order, past the snapshot\'s first page too', [th.list.length, th.list.map((x) => x.id).join() === Array.from({ length: 45 }, (_, i) => `T1-${i}`).join()], [45, true]);
+  t('DS-1391 AC5 a thread from the second read carries the AC4 fields', th.list[44], { id: 'T1-44', resolved: false, path: 'f44.js', line: 45, original_line: 46,
+    first: { author: 'rev', body: 'finding 44', review: { id: 'R1', commit: 'c1' } }, latest: { author: 'octo', body: 'fixed 44', at: '2026-12-03T00:00:00Z' } });
   const root2 = join(T, 'ac10b');
   const w2 = github([node(1, { threads: 45 })], { threadsFail: true });
   logs = [];
   cycleAt(root2, w2, 0);
-  t('AC10 a summary whose rest could not be read stays marked incomplete', S.readPrs('acme__widgets', root2).prs['1'].value.threads, { total: 45, unresolved: 10, complete: false });
+  t('AC10 a summary whose rest could not be read stays marked incomplete', summary(S.readPrs('acme__widgets', root2).prs['1'].value.threads), { total: 45, unresolved: 10, complete: false });
   t('AC10 and says so', logs.some((l) => /acme\/widgets#1: the rest of its review threads could not be read/.test(l)), true);
+}
+
+// ---- DS-1391: the stored PR carries what the gate, the merge driver and the pass read ---------------------
+{
+  const run = (name, workflow) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-03T00:00:00Z', completedAt: '2026-12-03T00:05:00Z',
+    detailsUrl: 'https://github.com/acme/widgets/actions/runs/9/job/1', checkSuite: { workflowRun: { workflow: { name: workflow } } } });
+  const review = (id, head, at) => ({ id, author: { login: 'rev' }, body: `review ${id}`, state: 'COMMENTED', submittedAt: at, commit: { oid: head } });
+  const n = {
+    ...node(5, { threads: 1 }), url: 'https://github.com/acme/widgets/pull/5', body: 'Closes DS-1', createdAt: '2026-12-01T00:00:00Z', baseRefOid: 'base5', mergeCommit: null,
+    reviews: { nodes: [review('A', 'h1', '2026-12-02T01:00:00Z'), review('B', 'h1', '2026-12-02T02:00:00Z'), review('C', 'sha5', '2026-12-02T03:00:00Z')] },
+  };
+  n.reviewThreads.nodes[0].isResolved = false;
+  n.commits.nodes[0].commit.committedDate = '2026-12-02T00:30:00Z';
+  n.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [run('build', 'ci'), run('build', 'nightly'),
+    { __typename: 'StatusContext', context: 'deploy', state: 'FAILURE', description: 'Deployment has failed', targetUrl: 'https://deploy.example/1', createdAt: '2026-12-03T00:00:00Z' }];
+  const p = M.prOf(n);
+  t('DS-1391 AC1 two checks of one name: each stored with the workflow that reported it', p.checks.contexts.filter((c) => c.kind === 'check').map((c) => [c.name, c.workflow]), [['build', 'ci'], ['build', 'nightly']]);
+  t('DS-1391 AC2 a status context keeps its description', p.checks.contexts.find((c) => c.kind === 'status').description, 'Deployment has failed');
+  t('DS-1391 AC3 every review, in GitHub\'s order, with its id, author, state, body, time and commit', p.reviews, [
+    { id: 'A', author: 'rev', state: 'COMMENTED', body: 'review A', submitted_at: '2026-12-02T01:00:00Z', commit: 'h1' },
+    { id: 'B', author: 'rev', state: 'COMMENTED', body: 'review B', submitted_at: '2026-12-02T02:00:00Z', commit: 'h1' },
+    { id: 'C', author: 'rev', state: 'COMMENTED', body: 'review C', submitted_at: '2026-12-02T03:00:00Z', commit: 'sha5' }]);
+  t('DS-1391 AC4 an unresolved thread opened by a review carries its id, place, opener and latest comment', p.threads.list, [{ id: 'T5-0', resolved: false, path: 'f0.js', line: 1, original_line: 2,
+    first: { author: 'rev', body: 'finding 0', review: { id: 'R5', commit: 'c5' } }, latest: { author: 'octo', body: 'fixed 0', at: '2026-12-03T00:00:00Z' } }]);
+  t('DS-1391 AC6 an open PR: its URL, body, creation time, base commit, no merge commit and its head\'s commit time',
+    [p.url, p.body, p.created_at, p.base_sha, p.merge_commit, p.head_at], ['https://github.com/acme/widgets/pull/5', 'Closes DS-1', '2026-12-01T00:00:00Z', 'base5', null, '2026-12-02T00:30:00Z']);
+  t('DS-1391 AC6 a merged PR: its merge commit', M.prOf({ ...n, state: 'MERGED', mergeCommit: { oid: 'm5' } }).merge_commit, 'm5');
+  // AC7, AC8: the fingerprint moves with a second review in the same state by the same author, and only then.
+  const again = { ...p, reviews: [...p.reviews, { ...p.reviews[2], id: 'D', submitted_at: '2026-12-02T04:00:00Z' }] };
+  t('DS-1391 AC7 a second review by the same author, same state, same head: the fingerprint changes', S.fingerprint(again) !== S.fingerprint(p), true);
+  t('DS-1391 AC8 the same fields read again: the same fingerprint', S.fingerprint(M.prOf(JSON.parse(JSON.stringify(n)))), S.fingerprint(p));
+  // The queries ask GitHub for each of these.
+  const q = M.snapshotQuery('acme', 'widgets');
+  t('DS-1391 the snapshot query asks for every widened field',
+    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } body state submittedAt commit { oid } } }',
+      'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved isOutdated path line originalLine'].filter((s) => !q.includes(s)), []);
+  // The live threads read asks for the same review and thread fields, so both sides of the shadow compare carry them.
+  const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
+  t('DS-1391 review-threads.mjs THREADS_QUERY asks for the reviews and threads as the mirror does',
+    [`reviews(last:100){nodes{${S.REVIEW_NODE}}}`, `reviewThreads(first:100){nodes{${S.THREAD_NODE}}}`].filter((s) => !THREADS_QUERY.includes(s)), []);
+  t('DS-1391 AC5 so do the queries for the rest of a PR\'s threads and for named PRs',
+    [M.threadsQuery('acme', 'widgets', 5).includes('pullRequestReview { id commit { oid } }'), M.prsQuery('acme', 'widgets', [5]).includes('checkSuite { workflowRun')], [true, true]);
+
+  // AC10: a snapshot of 100 open PRs, the widened query asked at a smaller page where GitHub refuses it,
+  // and its reported cost what the call log reads (gh-calls.mjs graphqlCost).
+  const { graphqlCost } = await import('../desk/bin/gh-calls.mjs');
+  const root = join(T, 'widened-100');
+  const w = github(Array.from({ length: 100 }, (_, i) => ({ ...JSON.parse(JSON.stringify(n)), number: i + 1 })), { slowAbove: 50 });
+  const costs = [];
+  const run0 = w.run;
+  w.run = (args, env) => { const r = run0(args, env); if (args.includes('graphql')) costs.push(graphqlCost(r.stdout)); return r; };
+  logs = [];
+  cycleAt(root, w, 0);
+  t('DS-1391 AC10 a page GitHub refuses as too heavy is asked again at half the size', w.pages, [100, 50, 50]);
+  t('DS-1391 AC10 every open PR is stored, widened', [Object.keys(S.readPrs('acme__widgets', root).prs).length, S.readPrs('acme__widgets', root).prs['100'].value.reviews.length], [100, 3]);
+  t('DS-1391 AC10 each answered page\'s reported cost is what the call log reads, and the snapshot keeps their sum', [costs.filter((c) => c != null), S.readRepo('acme__widgets', root).snapshot_cost], [[3, 3], 6]);
 }
 
 // ---- AC5: an empty bucket ----------------------------------------------------------------------------
@@ -194,6 +282,23 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   t('AC5 reads again once the wait is over', w.calls.map((c) => c.kind), ['list', 'snapshot']);
   t('AC5 the jitter is 0 to 120 seconds', [M.JITTER_MS, (() => { const ctx = { buckets: { graphql: { remaining: 0, reset: 100 } }, rand: () => 0.999999, log() {}, now: 0 }; M.bucketOpen(ctx, 'graphql'); return Date.parse(ctx.buckets.graphql.resume_at) - 100000; })()], [120000, 120000]);
   t('AC5 each bucket\'s figures come from the answer headers', S.readBuckets(root).graphql.remaining, w.buckets.graphql.remaining);
+}
+
+// ---- DS-1487 AC5: a refusal with points left in its headers ------------------------------------------
+{
+  const root = join(T, 'ds1487-ac5');
+  const w = github([node(1, { running: true })]);
+  cycleAt(root, w, 0);
+  w.buckets.graphql.remaining = 33;
+  w.snapshotFails = () => 'rate_limited';
+  w.calls.length = 0; logs = [];
+  cycleAt(root, w, 1);
+  const b = S.readBuckets(root).graphql;
+  t('DS-1487 AC5 a RATE_LIMITED answer whose headers name points left reads its bucket empty until the reset', [b.remaining, b.reset], [0, w.buckets.graphql.reset]);
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  cycleAt(root, w, 7);
+  t('DS-1487 AC5 and the mirror sends no GraphQL read into it again before then', w.calls.filter((c) => c.kind !== 'list'), []);
 }
 
 // ---- AC5: a bucket that empties part way through a snapshot ------------------------------------------
@@ -400,6 +505,8 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
     [list.path, mint.method, mint.path, mint.valid, mint.claims.iss, mint.claims.exp - mint.claims.iat], ['/app/installations?per_page=100', 'POST', '/app/installations/11/access_tokens', true, '6024934', 540]);
   t('DS-1255 AC1 the installation\'s rate-limit bucket is kept apart from the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
   t('DS-1255 AC1 app.json records the repo as read by the App', S.readApp(root).repos, { 'acme/widgets': { via: 'app', installation: 11 } });
+  t('DS-1245 the App\'s answers go to the machine\'s budget under the installation\'s identity, not the gh login\'s',
+    Object.keys(JSON.parse(readFileSync(join(root, 'budget.json'), 'utf8'))), ['app installation 11 (acme)']);
   t('DS-1255 AC6 the token never reaches the daemon\'s own environment, which writes would inherit', [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null], envBefore);
 
   // AC7: the token file is this user's alone, and holds no key.
@@ -696,7 +803,7 @@ const SLUG = 'acme__widgets';
   const up = S.status({ root, now: at(3) + 5000 });
   t('status up: heartbeat, mode, and each repo\'s last sync and sequence number',
     [up.running, up.mode, up.heartbeat_at, up.repos],
-    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0 }]]);
+    [true, 'on', iso(at(3)), [{ slug: SLUG, repo: 'acme/widgets', synced_at: iso(at(3)), snapshot_at: iso(at(0)), list_at: iso(at(3)), seq: 1, requests: 0, snapshot_failing: null, cadence: 'idle', cadence_ms: S.SNAPSHOT_IDLE_MS, over_budget: null }]]);
   daemonAt(root, T0, false, at(3));
   t('status up but off on this computer', S.status({ root, now: at(3) }).mode, 'off');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
@@ -788,6 +895,326 @@ const SLUG = 'acme__widgets';
   await M.daemon({ root, run: w.run, auth, log, rand: () => 0.5, clock: () => at(1), on: () => true, repos: () => [REPO], commit: () => (calls++ < 2 ? 'c1' : 'c2'),
     sleep: async (ms) => { naps.push(ms); } });
   t('DS-1255 with a request waiting on an empty installation bucket, the daemon wakes when it reopens', naps, [20000]);
+}
+
+// ---- DS-1348: a failing snapshot backs off, asks for smaller pages, and is told once it lasts -------------
+{
+  const root = join(T, 'backoff');
+  const w = github([node(1), node(2), node(3)]);
+  w.snapshotFails = () => 502;
+  const tried = [], calls = {};
+  logs = [];
+  for (let m = 0; m < 5; m++) {
+    const r = cycleAt(root, w, m);
+    if (r.snapshots.length) { tried.push(m); calls[m] = r.snapshots[0].calls; }
+  }
+  t('DS-1348 AC1 five cycles a minute apart try the snapshot once, then again only after its back-off', tried, [0, 2]);
+  t('DS-1348 AC2 a failing page is asked again smaller, down to 10', w.pages.slice(0, 5), [100, 50, 25, 12, 10]);
+  t('DS-1348 AC4 the cycle records every call the failed snapshot made', calls[0], 5);
+  const r1 = S.readRepo(SLUG, root);
+  t('DS-1348 AC1 repo.json holds the failure count, last error and next try',
+    [r1.snapshot_failures, r1.snapshot_failed_since, /^HTTP 502/.test(r1.snapshot_error), r1.backoff_until], [2, iso(at(0)), true, iso(at(6))]);
+  t('DS-1348 AC1 the failure is logged with when it is tried again', logs.some((l) => l.includes(`no snapshot until ${iso(at(2))}`)), true);
+  t('DS-1348 AC2 the next try starts at the size the last one failed at', [w.pages.slice(5), S.readRepo(SLUG, root).page], [[10], 10]);
+  let firstHour = null;
+  for (let m = 5; m < 120; m++) {
+    if (m === 60) firstHour = w.calls.slice();
+    const r = cycleAt(root, w, m);
+    if (r.snapshots.length) tried.push(m);
+  }
+  t('DS-1348 AC1 the back-off doubles from 2 minutes up to 30', tried, [0, 2, 6, 14, 30, 60, 90]);
+  // Counted calls: a list read that answers 200 and every snapshot page; a 304 is not counted.
+  const counted = (calls) => calls.filter((c) => c.kind !== 'list' || c.status !== 304).length;
+  t('DS-1348 AC6 the first hour of failing spends about 10 counted calls: one list read of 200, then 304s, and 9 snapshot pages',
+    [counted(firstHour), firstHour.filter((c) => c.kind === 'snapshot').length], [10, 9]);
+  t('DS-1348 AC6 and each hour after it 2', counted(w.calls.slice(firstHour.length)), 2);
+
+  daemonAt(root, T0, true, at(20));
+  t('DS-1348 AC5 under 30 minutes of failing, neither status nor health names it',
+    [S.snapshotFailing(S.readRepo(SLUG, root), at(20)), H.mirrorSnapshotItem(SLUG, { root, now: at(20) })], [null, null]);
+  daemonAt(root, T0, true, at(119));
+  const st = S.status({ root, now: at(119) }).repos[0].snapshot_failing;
+  t('DS-1348 AC5 after 30 minutes, mirror.mjs status names the repo\'s last error, failure count and next try',
+    [/^HTTP 502/.test(st.error), st.failures, st.since, st.next_try_at], [true, 7, iso(at(0)), iso(at(120))]);
+  const item = H.mirrorSnapshotItem(SLUG, { root, now: at(119) });
+  t('DS-1348 AC5 and a health item names the repo, last error, count and next try',
+    [item.push.key, ['acme/widgets', 'HTTP 502', '7 times', iso(at(120))].every((s) => item.push.text.includes(s)), item.stall.startsWith('health: ')], [`health:${SLUG}:mirror-snapshot`, true, true]);
+  const read = S.repoStale(SLUG, { root, now: at(119) });
+  t('DS-1348 a read of a repo never snapshotted says its snapshot is failing', /has not reconciled this repo since it started: its snapshot is failing \(HTTP 502/.test(read), true);
+
+  w.snapshotFails = null;
+  cycleAt(root, w, 120);
+  const ok = S.readRepo(SLUG, root);
+  daemonAt(root, T0, true, at(120));
+  t('DS-1348 AC1 the first snapshot that answers resets the back-off',
+    [ok.snapshot_failures, ok.backoff_until, ok.backoff_ms, ok.snapshot_error, ok.snapshot_failed_since, Object.keys(S.readPrs(SLUG, root).prs).length], [undefined, undefined, undefined, undefined, undefined, 3]);
+  w.pages.length = 0;
+  cycleAt(root, w, 125);
+  t('DS-1348 AC2 after a run of failures, the next snapshot starts at the size that answered (DS-1350 AC2)', [w.pages, S.readRepo(SLUG, root).page], [[10], 10]);
+  t('DS-1348 AC5 and clears the status entry and the health item',
+    [S.status({ root, now: at(120) }).repos[0].snapshot_failing, H.mirrorSnapshotItem(SLUG, { root, now: at(120) })], [null, null]);
+}
+
+{
+  // A page of 100 that GitHub fails, answered at 50: every PR is stored, every call counted, and the
+  // next snapshot starts at the size that answered.
+  const root = join(T, 'pages');
+  const w = github(Array.from({ length: 83 }, (_, i) => node(i + 1)));
+  w.snapshotFails = (size) => (size > 50 ? 502 : null);
+  const r = cycleAt(root, w, 0);
+  t('DS-1348 AC2 a page failing at 100 and answering at 50 stores every open PR', [w.pages, Object.keys(S.readPrs(SLUG, root).prs).length], [[100, 50, 50], 83]);
+  t('DS-1348 AC4 the cycle records every call, the failed page included', [r.snapshots[0].calls, r.snapshots[0].error], [3, null]);
+  t('DS-1348 AC2 no failure is kept once the snapshot answered', S.readRepo(SLUG, root).snapshot_failures, undefined);
+  w.pages.length = 0;
+  cycleAt(root, w, 5);
+  t('DS-1348 AC2 the next snapshot asks for the size that answered', w.pages, [50, 50]);
+}
+
+{
+  // A list that changed while the snapshot fails: its ETag is kept, so the next read is a 304, which
+  // neither makes the snapshot due inside the back-off nor counts the stored PRs as fetched.
+  const root = join(T, 'etag');
+  const w = github([node(1), node(2)]);
+  daemonAt(root, T0, true, at(0));
+  cycleAt(root, w, 0);
+  w.snapshotFails = () => 502;
+  w.change((prs) => prs.push(node(3)));
+  cycleAt(root, w, 1);
+  w.calls.length = 0;
+  cycleAt(root, w, 2);
+  t('DS-1348 AC3 in back-off, the second list read sends the ETag kept from the first and costs a 304, with no snapshot', w.calls, [{ kind: 'list', status: 304 }]);
+  daemonAt(root, T0, true, at(2));
+  const p = S.readPr(SLUG, 1, { root, now: at(4) });
+  t('DS-1348 AC3 the 304 does not count the stored PRs as fetched while a changed list waits for a snapshot', [p.fetched_at, p.source], [iso(at(0)), 'snapshot']);
+  t('DS-1348 a stale read says the repo\'s snapshot is failing', /over 180s: its snapshot is failing \(HTTP 502.*1 try since/.test(p.why), true);
+  w.snapshotFails = null;
+  w.calls.length = 0;
+  cycleAt(root, w, 3);
+  t('DS-1348 AC3 once the back-off ends the snapshot runs, though the list read was a 304, and reads the new PR in full', [w.calls.map((c) => c.kind + (c.status ? `:${c.status}` : '')), !!S.readPrs(SLUG, root).prs['3'], S.readRepo(SLUG, root).list_pending], [['list:304', 'snapshot', 'prs'], true, undefined]);
+}
+
+{
+  // A snapshot that got no HTTP answer (the network, not GitHub) is tried again the next cycle and
+  // starts no back-off.
+  const root = join(T, 'unanswered');
+  const w = github([node(1)]);
+  w.snapshotFails = () => 'unanswered';
+  const tried = [0, 1, 2].filter((m) => cycleAt(root, w, m).snapshots.length);
+  const r = S.readRepo(SLUG, root);
+  t('DS-1348 AC1 a snapshot with no HTTP answer is tried again next cycle, with no back-off', [tried, r.snapshot_failures, r.backoff_until], [[0, 1, 2], undefined, undefined]);
+}
+
+// ---- DS-1350: a snapshot GitHub answers 502 or 504 retries with a smaller page and backs off ------------
+{
+  const root = join(T, 'ds1350');
+  const w = github(Array.from({ length: 60 }, (_, i) => node(i + 1)), { slowAbove: 25 });
+  logs = [];
+  cycleAt(root, w, 0);
+  const sizes = (c) => c.filter((x) => x.kind === 'snapshot').map((x) => [x.size ?? 100, x.after, x.status ?? 200]);
+  t('DS-1350 AC1 a page answered 502 is asked again at half the size until one succeeds, paging on from there',
+    sizes(w.calls), [[100, null, 502], [50, null, 502], [25, null, 200], [25, 'c25', 200], [25, 'c50', 200]]);
+  t('DS-1350 AC1 the snapshot is recorded once a page size succeeds', [Object.keys(S.readPrs('acme__widgets', root).prs).length, !!S.readRepo('acme__widgets', root).snapshot_at], [60, true]);
+  t('DS-1350 AC1 each halving is logged', logs.filter((l) => /the snapshot at \d+ PRs a page was answered HTTP 502, so it is asked again at/.test(l)).length, 2);
+  w.calls.length = 0;
+  cycleAt(root, w, 6);
+  t('DS-1350 AC2 the next snapshot starts at the size that last worked', sizes(w.calls)[0], [25, null, 200]);
+  t('DS-1350 AC2 and a repo with a working page size is not backing off', S.readRepo('acme__widgets', root).backoff_until, undefined);
+}
+{
+  const root = join(T, 'ds1350b');
+  const w = github([node(1), node(2)], { slowAbove: 5, slowStatus: 504 });
+  logs = [];
+  cycleAt(root, w, 0);
+  const sizes = () => w.calls.filter((x) => x.kind === 'snapshot').map((x) => x.size);
+  t('DS-1350 AC3 a 504 halves the page down to the smallest size, 10', sizes(), [100, 50, 25, 12, 10]);
+  const r0 = S.readRepo('acme__widgets', root);
+  t('DS-1350 AC3 failing at the smallest size backs off two minutes, and the log says until when',
+    [r0.backoff_ms, r0.backoff_until, logs.some((l) => l.includes('acme/widgets: the snapshot fails at 10 PRs a page too, so the repo is backing off: no snapshot until ' + iso(at(2))))], [120000, iso(at(2)), true]);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  t('DS-1350 AC3 no snapshot is asked for while it backs off', sizes(), []);
+  const waits = [];
+  for (let m = 2; m <= 90; m++) {
+    w.calls.length = 0;
+    cycleAt(root, w, m);
+    if (sizes().length) waits.push([m, sizes(), S.readRepo('acme__widgets', root).backoff_ms / 60000]);
+  }
+  t('DS-1350 AC3 each later try starts at the smallest size, and the wait doubles up to 30 minutes',
+    waits, [[2, [10], 4], [6, [10], 8], [14, [10], 16], [30, [10], 30], [60, [10], 30], [90, [10], 30]]);
+  w.slowAbove = Infinity;
+  w.calls.length = 0;
+  cycleAt(root, w, 120);
+  const r1 = S.readRepo('acme__widgets', root);
+  t('DS-1350 AC3 a snapshot that succeeds again ends the backoff and keeps the size',
+    [sizes(), r1.backoff_ms, r1.backoff_until, r1.page, Object.keys(S.readPrs('acme__widgets', root).prs).length], [[10], undefined, undefined, 10, 2]);
+}
+{
+  const root = join(T, 'ds1350c');
+  const w = github(Array.from({ length: 130 }, (_, i) => node(i + 1)));
+  for (const m of [0, 6]) cycleAt(root, w, m);
+  const r = S.readRepo('acme__widgets', root);
+  t('DS-1350 AC4 a repo that never failed reads 100 to a page and keeps no page size or backoff',
+    [w.calls.filter((c) => c.kind === 'snapshot').map((c) => c.size ?? 100), 'page' in r, 'backoff_until' in r, 'backoff_ms' in r], [[100, 100, 100, 100], false, false, false]);
+  const failOnce = (status, dir) => {
+    const w2 = github([node(1)], { slowAbove: 0, slowStatus: status });
+    cycleAt(join(T, dir), w2, 0);
+    const r2 = S.readRepo('acme__widgets', join(T, dir));
+    return [w2.pages, r2.page, r2.backoff_until];
+  };
+  t('DS-1350 AC4 a failure other than a 5xx or a timeout is not retried smaller', failOnce(422, 'ds1350d'), [[100], undefined, iso(at(2))]);
+  t('DS-1348 AC2 a 500 is retried smaller, down to 10', failOnce(500, 'ds1350e'), [[100, 50, 25, 12, 10], 10, iso(at(2))]);
+}
+
+// ---- DS-1379: a reduced snapshot page grows back after a run of successes --------------------------------
+// Every PR has a check running, so a snapshot is due each cycle; each cycle gives the first page size asked.
+const firstSizes = (root, w, mins) => mins.map((m) => { w.pages.length = 0; cycleAt(root, w, m); return w.pages[0] ?? null; });
+{
+  const root = join(T, 'ds1379');
+  const w = github(Array.from({ length: 30 }, (_, i) => node(i + 1, { running: true })));
+  S.writeRepo(SLUG, { repo: 'acme/widgets', page: 12 }, root);
+  logs = [];
+  t('DS-1379 AC1 five snapshots in a row at 12 make the next one ask for 24', firstSizes(root, w, [0, 1, 2, 3, 4, 5]), [12, 12, 12, 12, 12, 24]);
+  t('DS-1379 AC1 the growth is logged', logs.includes('acme/widgets: 5 snapshots in a row answered at 12 PRs a page, so the next asks for 24'), true);
+  t('DS-1379 AC1 the size keeps doubling after each run of five, capped at 100',
+    firstSizes(root, w, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]), [24, 24, 24, 24, 48, 48, 48, 48, 48, 96, 96, 96, 96, 96, 100]);
+  t('DS-1379 AC3 at 100 the snapshots stay at 100, with no page size or count kept',
+    [firstSizes(root, w, [21, 22, 23, 24, 25, 26]), 'page' in S.readRepo(SLUG, root), 'page_successes' in S.readRepo(SLUG, root)], [[100, 100, 100, 100, 100, 100], false, false]);
+  w.slowAbove = 50;
+  firstSizes(root, w, [27]);
+  const r = S.readRepo(SLUG, root);
+  t('DS-1379 AC2 a 502 after growing back halves the page again', [w.pages, r.page, r.page_successes], [[100, 50], 50, undefined]);
+}
+{
+  const root = join(T, 'ds1379b');
+  const w = github(Array.from({ length: 30 }, (_, i) => node(i + 1, { running: true })));
+  S.writeRepo(SLUG, { repo: 'acme/widgets', page: 12 }, root);
+  firstSizes(root, w, [0, 1, 2]);
+  const counted = S.readRepo(SLUG, root).page_successes;
+  w.snapshotFails = () => 422;
+  firstSizes(root, w, [3]);
+  w.snapshotFails = null;
+  const r = S.readRepo(SLUG, root);
+  t('DS-1379 AC4 a failure before five successes clears the count', [counted, r.page, r.page_successes, r.backoff_until], [3, 12, undefined, iso(at(5))]);
+  t('DS-1379 AC4 the count starts again from zero once the back-off ends', firstSizes(root, w, [5, 6, 7, 8, 9, 10]), [12, 12, 12, 12, 12, 24]);
+}
+
+// ---- DS-1487: fewer GraphQL points for the same freshness ---------------------------------------------------
+const snapCalls = (w) => w.calls.filter((c) => c.kind === 'snapshot');
+const fullReads = (w) => w.calls.filter((c) => c.kind === 'prs').flatMap((c) => c.numbers);
+{
+  const q = M.snapshotQuery('acme', 'widgets', 100, true);
+  t('DS-1487 AC2 the light snapshot asks for each PR\'s head, updatedAt and rollup state, and no checks, reviews or threads',
+    [['headRefOid', 'updatedAt', 'statusCheckRollup { state }', 'mergeStateStatus'].every((s) => q.includes(s)), ['contexts', 'reviewThreads', 'reviews('].some((s) => q.includes(s))], [true, false]);
+}
+{
+  const root = join(T, 'ds1487-reuse');
+  const w = github([node(1, { threads: 3 }), node(2), node(3)]);
+  daemonAt(root, T0);
+  cycleAt(root, w, 0);
+  t('DS-1487 AC2 the daemon\'s first snapshot of a repo reads every PR in full', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[false], []]);
+  w.calls.length = 0;
+  w.change((prs) => { prs[1] = node(2, { head: 'sha2b' }); prs[2] = { ...node(3), updatedAt: '2026-12-03T00:01:00Z' }; });
+  w.prs[0].mergeStateStatus = 'BEHIND';
+  cycleAt(root, w, 1);
+  const prs = S.readPrs(SLUG, root).prs;
+  t('DS-1487 AC2 the next snapshot is light, and reads in full only the PRs whose head or updatedAt moved', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[true], [2, 3]]);
+  t('DS-1487 AC2 an unchanged PR keeps its checks, reviews and threads, and takes its own fields from the light read',
+    [prs['1'].value.threads.total, prs['1'].value.checks.contexts.length, prs['1'].value.merge_state, prs['1'].full_at, prs['1'].fetched_at], [3, 1, 'BEHIND', iso(at(0)), iso(at(1))]);
+  t('DS-1487 AC2 a changed PR is stored as read in full now', [prs['2'].value.head_sha, prs['2'].full_at, prs['3'].value.updated_at], ['sha2b', iso(at(1)), '2026-12-03T00:01:00Z']);
+  t('DS-1487 AC2 the snapshot records how many PRs it kept', cycleAt(root, w, 6).snapshots[0].reused, 3);
+  w.calls.length = 0;
+  w.prs[0].commits.nodes[0].commit.statusCheckRollup.state = 'PENDING';
+  w.change(() => {});
+  cycleAt(root, w, 7);
+  t('DS-1487 AC2 a PR whose check rollup moved with the same head and updatedAt (a re-run) is read in full', fullReads(w), [1]);
+}
+{
+  const root = join(T, 'ds1487-asked');
+  const w = github([node(1), node(2)]);
+  cycleAt(root, w, 0);
+  S.writeRequest(SLUG, 2, { at: iso(at(0.5)), why: 'resolved a thread' }, root);
+  w.calls.length = 0;
+  w.change(() => {});
+  cycleAt(root, w, 1);
+  t('DS-1487 AC2 a PR a process asked for again after a write (a resolve need not move updatedAt) is read in full', fullReads(w), [2]);
+  t('DS-1487 AC2 and that read answers the request', S.readRequest(SLUG, 2, root), null);
+  w.calls.length = 0;
+  w.change(() => {});
+  cycleAt(root, w, M.FULL_EVERY_MS / 60000 + 0.5);
+  t('DS-1487 AC2 a PR kept for FULL_EVERY_MS is read in full again however unchanged', fullReads(w), [1]);
+}
+{
+  const root = join(T, 'ds1487-running');
+  const w = github([node(1, { running: true }), node(2, { running: true })]);
+  cycleAt(root, w, 0);
+  w.calls.length = 0;
+  cycleAt(root, w, 1);
+  t('DS-1487 AC2 with every PR\'s check running, nothing can be kept: one full snapshot, no light read', [snapCalls(w).map((c) => !!c.light), fullReads(w)], [[false], []]);
+}
+
+// AC1: a repo with no open PRs and no change is snapshotted every SNAPSHOT_EMPTY_MS, one with open PRs every
+// SNAPSHOT_IDLE_MS, and repo.json and status say which.
+{
+  const root = join(T, 'ds1487-cadence');
+  const empty = github([]), busy = github([node(1)]);
+  const GLOBEX = { slug: 'globex__api', ghRepo: 'globex/api' };
+  const run = (args, env) => (args.join(' ').includes('globex') ? busy : empty).run(args, env);
+  const snapshotsAt = [];
+  for (let m = 0; m <= 40; m++) {
+    const r = M.cycle({ repos: [REPO, GLOBEX], root, now: at(m), run, log, rand: () => 0.5, startedAt: iso(T0) });
+    for (const s of r.snapshots) snapshotsAt.push(`${s.repo}@${m}`);
+  }
+  t('DS-1487 AC1 a repo with no open PRs is snapshotted every 30 minutes; one with an open PR every 5',
+    [snapshotsAt.filter((s) => s.startsWith('acme/')), snapshotsAt.filter((s) => s.startsWith('globex/')).length], [['acme/widgets@0', 'acme/widgets@30'], 9]);
+  t('DS-1487 AC1 repo.json gives each repo\'s cadence', [S.readRepo(SLUG, root).cadence, S.readRepo(SLUG, root).cadence_ms, S.readRepo('globex__api', root).cadence], ['no open PRs', S.SNAPSHOT_EMPTY_MS, 'idle']);
+  t('DS-1487 AC1 status shows it', S.status({ root, now: at(40) }).repos.map((r) => [r.slug, r.cadence]), [['acme__widgets', 'no open PRs'], ['globex__api', 'idle']]);
+  empty.change((prs) => prs.push(node(9)));
+  t('DS-1487 AC1 a PR opened in it is snapshotted the next cycle', M.cycle({ repos: [REPO], root, now: at(41), run, log, rand: () => 0.5, startedAt: iso(T0) }).snapshots.map((s) => s.repo), ['acme/widgets']);
+}
+
+// AC4: a repo over its hourly budget is slowed alone, and that is recorded.
+{
+  const root = join(T, 'ds1487-budget');
+  const costly = github([node(1, { running: true })]), cheap = github([node(2, { running: true })]);
+  const GLOBEX = { slug: 'globex__api', ghRepo: 'globex/api' };
+  const run = (args, env) => (args.join(' ').includes('globex') ? cheap : costly).run(args, env);
+  const cycleWith = (m, repoPoints) => M.cycle({ repos: [REPO, GLOBEX], root, now: at(m), run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints });
+  const budgets = { acme: 10, globex: 1000 };
+  logs = [];
+  const snapshotsAt = { acme: [], globex: [] };
+  for (let m = 0; m <= 25; m++) {
+    // Each repo's budget: the row's figure is one for all repos, so each cycle names the one under test.
+    for (const r of [REPO, GLOBEX]) {
+      const key = r.ghRepo.split('/')[0];
+      const got = M.cycle({ repos: [r], root, now: at(m), run, log, rand: () => 0.5, startedAt: iso(T0), repoPoints: budgets[key] });
+      if (got.snapshots.length) snapshotsAt[key].push(m);
+    }
+  }
+  t('DS-1487 AC4 a repo past its hourly points budget is snapshotted every 10 minutes, not every cycle', snapshotsAt.acme, [0, 1, 2, 3, 13, 23]);
+  t('DS-1487 AC4 another repo on the same installation keeps its cadence', snapshotsAt.globex.length, 26);
+  const r = S.readRepo(SLUG, root);
+  t('DS-1487 AC4 repo.json records it: when, the spend and the budget', [r.over_budget, r.cadence, r.cadence_ms], [{ since: iso(at(4)), spent: 12, budget: 10 }, 'over budget', M.OVER_BUDGET_EVERY_MS]);
+  t('DS-1487 AC4 and it is logged once', logs.filter((l) => /acme\/widgets: the mirror spent 12 GraphQL points on it in the last hour, over its budget of 10/.test(l)).length, 1);
+  t('DS-1487 AC4 status names it', S.status({ root, now: at(25) }).repos.find((x) => x.slug === SLUG).over_budget, { since: iso(at(4)), spent: 12, budget: 10 });
+  logs = [];
+  cycleWith(26, 1000);
+  t('DS-1487 AC4 under the budget again: read as usual, logged, and the record gone', [logs.some((l) => /acme\/widgets: the last hour's spend \(\d+ GraphQL points\) is under its budget of 1000 again/.test(l)), 'over_budget' in S.readRepo(SLUG, root)], [true, false]);
+  t('DS-1487 AC4 a fetch on request counts against the repo too', (() => {
+    S.writeRequest(SLUG, 77, { at: iso(at(26.5)), why: 'test' }, root);
+    costly.closed.push({ ...node(77), state: 'MERGED' });
+    const before = M.spentIn(S.readRepo(SLUG, root), at(27));
+    M.serve({ repos: [REPO], root, now: at(27), run, log, rand: () => 0.5, cycleAt: at(26) });
+    return M.spentIn(S.readRepo(SLUG, root), at(27)) - before;
+  })(), 1);
+  t('DS-1487 AC4 only the last hour counts', M.spentIn({ spent: [[iso(at(0)), 5], [iso(at(30)), 7]] }, at(60)), 7);
+}
+{
+  const { benchSettingError } = await import('../desk/bin/machine.mjs');
+  t('DS-1487 AC4 the budget\'s default is a quarter of the hourly limit of the bucket the repo reads from',
+    [M.repoBudget({ buckets: { graphql: { limit: 5000 } } }), M.repoBudget({ as: { app: true, owner: 'acme' }, buckets: { 'graphql@acme': { limit: 5400 } } }), M.repoBudget({ buckets: {} })], [1250, 1350, 1250]);
+  t('DS-1487 AC4 the machine profile row sets it', [M.repoBudget({ buckets: { graphql: { limit: 5400 } }, repoPoints: 600 }), M.repoPointsRow('600'), M.repoPointsRow(null), M.repoPointsRow('0'), M.repoPointsRow('lots'), M.repoPointsRow('1e3')], [600, 600, null, null, null, null]);
+  t('DS-1487 AC4 desk-env machine set takes a whole number of points and refuses anything else',
+    [benchSettingError(M.REPO_POINTS_KEY, '1350'), /want a whole number of GraphQL points an hour/.test(benchSettingError(M.REPO_POINTS_KEY, '0') ?? '')], [null, true]);
 }
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

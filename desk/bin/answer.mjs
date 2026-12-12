@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, permission, SAFE_ID } from './desk-env.mjs';
 import { isHeld, bareHold, bareHoldText, EXIT, crashShowsPerson, readQueue, readTriage, unknownsOf, openUnknowns, refusedStep, neverStep, grantFor, workerRefusedStep, approvesStep } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { NOT_NOW, putOffEntry, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
+import { NOT_NOW, DEFAULT_DAYS, putOffEntry, putOffFor, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
 import { useTicketBatch } from './batches.mjs';
 import { readRegistry } from './claude-logins.mjs';
 import { parseDecision } from './decisions.mjs';
@@ -24,7 +24,9 @@ import { recommendedAnswer } from './recoveries.mjs';
 import { gapsOnOpenPr } from './fix-tries.mjs';
 import { ANSWER_VIA_ENV, gapsRoute } from './accept-gaps.mjs';
 import { saveAnswer } from './briefing.mjs';
+import { cutText } from './cut-text.mjs';
 import { askAnswered, answerLedgerOn, ASK_BY_ENV } from './ask-ledger.mjs';
+import { matchRecorded, markApplied, recordAnswer } from './recorded-answers.mjs';
 
 crashShowsPerson();
 const QUEUE = join(runBin(), 'queue.mjs');
@@ -51,8 +53,33 @@ if (argv[0] === '--replay') {
     console.log(`${key}: an answer given at ${early.at}, after its worker parked and before the pass saw the park, applied to it.`);
     recordDecision(key, stateDir(), { text: String(early.text ?? ''), by: early.by ?? 'person', stamp: early.at, ruling: true });
     await parkEffects(key, stateDir(), { text: String(early.text ?? ''), approve: early.approve === true, by: early.by ?? 'person', session: early.session ?? null, stamp: early.at });
+    if (!NOT_NOW.test(String(early.text ?? ''))) recordAnswer(stateDir(), { ticket: key, park: t.park, text: String(early.text ?? ''), by: early.by ?? 'person', at: early.at });
   }
   execFileSync('node', [QUEUE, 'set', key, 'early_answer=null'], { stdio: 'ignore' });
+  process.exit(0);
+}
+// --apply <TICKET> is the pass answering a park with the person's recorded answer to the same ticket,
+// cause and subject on the same evidence (recorded-answers.mjs matchRecorded, checked again here). It
+// records what an answer does, as a default's, so the applied answer is never itself recorded as theirs.
+if (argv[0] === '--apply') {
+  const key = argv[1] ?? '';
+  if (!SAFE_ID.test(key) || key.includes('..')) {
+    console.error(`'${key}' is not usable as a ticket id`);
+    process.exit(EXIT.SHOW_PERSON);
+  }
+  useTicketBatch(key);
+  const t = existsSync(queueFile()) ? readQueue(queueFile()).tickets?.[key] : null;
+  const m = t?.state === 'parked' && !isHeld(t) ? matchRecorded(stateDir(), t) : null;
+  if (m?.verdict !== 'apply') {
+    console.error(`${key}: no recorded answer applies to its park: ${m?.why ?? 'none is recorded for its ticket, cause and subject'}. Nothing recorded`);
+    process.exit(EXIT.SHOW_PERSON);
+  }
+  const stamp = new Date().toISOString();
+  // Marked first, under the file's lock: a lock that stays busy fails here with nothing saved.
+  markApplied(stateDir(), m.id, m.evidence, stamp);
+  saveAnswer(stateDir(), key, m.entry.answer, stamp);
+  await parkEffects(key, stateDir(), { text: m.entry.answer, approve: false, by: 'default', session: null, stamp });
+  console.log(`${key}: answered with your answer of ${m.entry.at}: ${m.entry.answer}`);
   process.exit(0);
 }
 // --taken, before the ticket, is the decider taking the option a worker's park recommended
@@ -178,15 +205,17 @@ let parkedReason = null;
 let heldNow = false;
 let running = false;
 let answersQuestion = false;
+let parkAnswered = null;
 try {
   const Q0 = JSON.parse(readFileSync(queueFile(), 'utf8'));
   const sid = Q0.tickets?.[ticket]?.session_id;
   sessionId = sid ?? null;
   const park = Q0.tickets?.[ticket]?.park;
-  if (park) parkedReason = (park.question ?? JSON.stringify(park)).slice(0, 300);
+  if (park) parkedReason = cutText(park.question ?? JSON.stringify(park), 300);
   running = Q0.tickets?.[ticket]?.state === 'running';
   heldNow = isHeld(Q0.tickets?.[ticket]);
   answersQuestion = parkedQuestion(Q0.tickets?.[ticket]) || Number(Q0.tickets?.[ticket]?.open_questions) > 0;
+  if (parkedQuestion(Q0.tickets?.[ticket])) parkAnswered = Q0.tickets[ticket].park;
   if (sid) {
     waiting = !!readRegistry().live?.some((a) => a.sessionId === sid);
   }
@@ -233,6 +262,15 @@ const by = taken || process.env[ASK_BY_ENV] === 'decider' ? 'decider' : process.
 const session = by === 'default' ? null : process.env.CLAUDE_CODE_SESSION_ID ?? null;
 
 recordDecision(ticket, STATE, { text, by, stamp, ruling: decisionFlag || answersQuestion });
+
+// The person's answer to a park is kept on its ticket, cause and subject, for the pass to apply to the
+// same park on the same evidence (recorded-answers.mjs). A "not now" answers nothing, and a take or a
+// default is never kept as theirs.
+if (parkAnswered && !putOffAnswer) {
+  try { recordAnswer(STATE, { ticket, park: parkAnswered, text, by, at: stamp }); } catch (e) {
+    console.error(`${ticket}: answer recorded in the briefing, but not kept for the same question asked again: ${e.message}`);
+  }
+}
 
 // A worker parks and exits at once, and the pass records the park later: until then the ticket reads
 // running with no worker live, and nothing here can act on a park the queue does not hold yet. The
@@ -415,8 +453,9 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
     if (putOffAnswer && question) {
       let name = null;
       try { name = configValue('name') ?? null; } catch { /* outside a repo */ }
-      addPutOff(putOffEntry({ question, ticket, inputs: t.park.inputs ?? {}, by: name, at: stamp }), STATE);
-      console.log(`${ticket}: put off in ${notNowPath(STATE)}; it is not asked again until its inputs change or a week passes.`);
+      const { days } = putOffFor(text);
+      addPutOff(putOffEntry({ question, ticket, inputs: t.park.inputs ?? {}, by: name, at: stamp, days }), STATE);
+      console.log(`${ticket}: put off in ${notNowPath(STATE)}; it is not asked again until its inputs change or ${days === DEFAULT_DAYS ? 'a week passes' : `${days} days pass`}.`);
       // With the actions its needs-you item offers, so one it gains brings it back there.
       try { (await import('./needs-you.mjs')).stampActions({ stateDir: STATE, ticket, question }); }
       catch (e) { console.error(`${ticket}: put off, but without its actions, so a new one will not bring it back: ${e.message}`); }

@@ -25,14 +25,15 @@ so a red check, a conflict or a missing review waits for a person. Into §0 Defa
 only where §4 Main deploys production is `no`: at `yes`, or unset, the driver holds it and its
 needs-you item says a person merges it. The supervisor's driver sweeps the standing batch even with
 no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
-skipped. A PR without the fence is only listed. A desk PR into a
+skipped. A PR without the fence, under the same handle, is adopted the same way (DS-1460): the same
+gate, the same grant. One the driver merges by itself is no needs-you item, only a line under "Moves
+without you"; it is an item only where the merge is the person's (no §3 grant, or production). A desk PR into a
 base no live batch owns (a feature base whose batch is archived or has no tickets) is the
 supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
 PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is
 named and §3's own grant stands (a Stage 3 approval does not cover it). No queue records those PRs,
 so it reads each one as the pass's ticketless step does: one a ticket in any batch owns is left to
-that batch, one with desk's fence goes through the same gate, and one without is listed in the merge
-driver's log only. The supervisor starts the driver for those bases after a reboot too. Better still,
+that batch, and any other goes through the same gate, desk's fence or not. The supervisor starts the driver for those bases after a reboot too. Better still,
 adopt it as you open it,
 `queue.mjs adopt <KEY> <PR>`: it is taken in as done on that PR, by its branch, so the driver merges
 it with the rest and the pass and desk-q show it. Its key is an id from §4 Other work id patterns
@@ -47,6 +48,10 @@ Adopted with its ticket (`--filed`, a tracker key or `issue-<n>`), it gets the p
 tries on its own branch for review findings, red checks and conflicts, within the same caps as any
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
 PR itself, and the pass says so, naming what it found.
+
+**Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
+Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
+conflict as one `others-prs` item a repo, each with its age, to be seen only.
 
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
@@ -347,13 +352,15 @@ a PR under a §4 Merge holds glob (logging `HELD` and the reason), disarming any
 either, merges with §4 Merge method and `--match-head-commit <sha>` when the head is green, updates
 a `BEHIND` PR with `gh pr update-branch` where §3 `pr-update-branch` is `yes` (only when it is
 next in order: the first PR the loop reaches, BEHIND, running checks or past every hold before its merge,
-that is not red, wants no approving review, has no merge_after or merge_order hold and is under the
-day's cap; a red one is updated where it is red only where the base was, takes its turn where it is
+that is not red, wants no approving review, has no merge_after or merge_order hold, is under the
+day's cap and has a clean review at its head where one is wanted, unless a required check never reported there; a red one is updated where it is red only where the base was, takes its turn where it is
 red only on checks the written waiver covers, and is otherwise rerun), updates a green PR the
 same way where the base changed a §4 Stale-check paths glob since its merge base (GitHub reports no
 `BEHIND` where the base need not be up to date; the person updates it where §3 does not grant it, and
 it merges once green at the new head), runs `gh pr update-branch` at most `MERGE_DRIVER_UPDATE_MAX`
-(default 3) times per PR per UTC day across every path that updates a branch, skips a `DIRTY` PR,
+(default 3) times per PR per UTC day across every path that updates a branch (once more that day for
+a PR first in order with no ready PR ahead of it, whose races are over: logged as the cap lifted; a
+capped PR whose checks run, or that is green, keeps its turn, so no PR after it merges past it), skips a `DIRTY` PR,
 holds a green one that fails §4 Merged-tree check once merged into the base's head (run last before
 the merge, in a throwaway checkout; recorded on the ticket as `tree_check`, which the pass sends to a
 conflict fix worker under the same §3 conflict rows as a `DIRTY` PR, not to the person; an epic PR's
@@ -362,7 +369,11 @@ and cleared once it passes; a check
 that timed out holds the merge for that loop only; with the row unset or `none` the log says none is
 configured and it merges), and, where `ci-rerun` is `yes`, retriggers `gh run rerun <id> --failed` only once that run has
 reached `completed`. It **never arms auto-merge** (the platform's idea of green is not the
-config's) and never undrafts. Why a ticket's PR is not merging is recorded on the ticket as
+config's) and never undrafts. It disarms an auto-merge armed on the batch's epic PR while that PR is
+held for its children (a child not through, or holds they carried into the base), whatever §3b
+"Promotion owner" says, and on a feature batch's promotion PR while a child has not merged into the
+base, under "Promotion owner" `shadow` or `on` (`off` reads nothing): GitHub would merge either once
+its required checks pass. `gate.mjs may-arm <n>` refuses to arm either on the same answer. Why a ticket's PR is not merging is recorded on the ticket as
 `merge_blocked=` (a hold, behind without `pr-update-branch`, a PR held for unresolved threads on
 two loops, green or red, naming the first, or one waiting on an approval), which `queue.mjs
 render` shows and desk-q and needs-you list as needing the person, apart from held threads with a
@@ -467,6 +478,9 @@ forever) and **no preview build starts without its team's preview-build lease** 
   spent, or when its red check is one §4 Checks workers can't fix names. With the `failure-class`
   lever on and §3 `ci-rerun` `yes`, a draft whose checks a worker would take all have error lines
   classed runner or resource is re-run once first; red again, its fix try says one rerun was tried.
+  With the lever on or off, so is one whose runs failed only while setting up the runner (a dependency
+  or browser install, a checkout, a cache restore), before any test ran. A ready PR's is the driver's
+  rerun, which the pass names, or the pass's own where no driver runs.
   With the lever on or off, so is one whose checks' failed logs name no file the PR changes (a flaky
   test elsewhere, or a job that crashed with no failed test): every path in the failed log is read,
   not only its first error lines, and matched against the PR's added, renamed and edited files by

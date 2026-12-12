@@ -1,12 +1,12 @@
-// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents)
+// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; DS-1439: the 1-hour prompt cache it keeps; DS-1436: the stage sections a task try starts with on each start-text arm; and DS-1599: the chaining section, only with its lever on)
 // layer: L2
-// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md
+// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs skills/desk-autopilot/references/worker-contract-chaining.md desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md skills/desk-autopilot/references/worker-contract-task.md skills/desk-autopilot/references/autopilot-worker-contract.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
 // .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command
 // desk-review's Phase 3 names, run alone, and denies no form of it; desk-review says what to write when
 // that step is refused anyway. The --agents file holds every named agent desk-review dispatches, and
 // desk-review says that is how they arrive. Scratch HOME and repo only.
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync, chmodSync, cpSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync, chmodSync, cpSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,8 @@ if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; ex
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
+printf '%s' "\${DESK_CONTEXT_WINDOW-unset}" > "$STUB_LOG.$n.window"
+printf '%s' "\${FORCE_PROMPT_CACHING_5M-unset}" > "$STUB_LOG.$n.cache"
 mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
 `);
 chmodSync(stub, 0o755);
@@ -117,19 +119,134 @@ t('AC3 and that the review runs the same way', /the review runs exactly as it do
 const contract = flat(readFileSync(join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3.md'), 'utf8'));
 t('AC3 the worker contract does not read an absent .claude/agents as a fault', /come through `--agents`, so no `\.claude\/agents\/` is expected/.test(contract), true);
 
-// ---- issue-1924 AC5: a fix try's own effort (AUTOPILOT_EFFORT, a Fable escalation try's) reaches claude
-// as --effort, over the effort row; a value claude does not take is ignored, and none passes no --effort.
-const launch = (extra, log) => {
+// ---- DS-1437: the start-text lever. A resumed start on the diet arm is pointed at its stage's file and the
+// Stage 3 command forms alone; on the config arm, or with no value, its prompt is today's. The preflight's
+// agent check names exactly the agents the --agents file holds.
+const argsOf = (extra, log) => {
   spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
     { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, log), ...extra }, encoding: 'utf8', timeout: 60000 });
   const p = join(T, `${log}.0`);
   for (let i = 0; i < 50 && !(existsSync(p) && statSync(p).size); i++) spawnSync('sleep', ['0.1']);
-  const args = existsSync(p) ? readFileSync(p, 'utf8').split('\0').slice(0, -1) : [];
+  return existsSync(p) ? readFileSync(p, 'utf8').split('\0').slice(0, -1) : [];
+};
+const pinned = (value) => writeFileSync(join(T, 'queue.json'), JSON.stringify({ tickets: { 'fix-thing': { key: 'fix-thing', state: 'running',
+  levers: { set: value ? ['start-text'] : [], arms: value ? { 'start-text': value } : {}, ...(value ? { values: { 'start-text': value } } : {}) } } } }));
+const promptOf = (a) => a[a.indexOf('-p') + 1] ?? '';
+const CMDS = join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3-commands.md');
+const TODAY = 'read the contract\'s stage file for Stage 4b and its Stage 3 file, whose §6 holds every command form you may run (a dev server\'s included), check git status';
+pinned('diet');
+const diet = promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-diet'));
+t('DS-1437 AC2 a diet start resumed at a stage reads its stage\'s file and the Stage 3 command-forms file', diet.includes(`read the contract's stage file for Stage 4b and its Stage 3 commands file, ${CMDS}, which holds every command form you may run`), true);
+t('DS-1437 AC2 and is pointed at no whole Stage 3 file', [diet.includes('its Stage 3 file'), diet.includes('worker-contract-stage-3.md')], [false, false]);
+pinned('config');
+t('DS-1437 AC3 a config start resumed at a stage gets today\'s prompt', promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-config')).includes(TODAY), true);
+pinned(null);
+t('DS-1437 AC3 and so does a ticket with no value', promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-none')).includes(TODAY), true);
+pinned('diet');
+t('DS-1437 a diet start at Stage 0 gets the same prompt as any', promptOf(argsOf({}, 'st-fresh')).includes('Work the ticket with the desk-ticket skill.'), true);
+// ---- DS-1436: the start-text lever on a task try (AUTOPILOT_TASK). On the diet arm its system prompt holds
+// the core, the task section and the Stage 4 section alone, and the task section says when to read each
+// other stage file; on config, or with no value, every stage section, as before. A stage file the core
+// names that is missing refuses the spawn on either arm.
+const REFS = join(root, 'skills', 'desk-autopilot', 'references');
+const headOf = (f) => readFileSync(join(REFS, f), 'utf8').split('\n')[0];
+const STAGE_FILES = [...new Set(readFileSync(join(REFS, 'autopilot-worker-contract.md'), 'utf8').match(/worker-contract-stage-[0-9]+(-[a-z]+)?\.md/g))];
+const systemOf = (a) => a[a.indexOf('--append-system-prompt') + 1] ?? '';
+const TASK = { AUTOPILOT_TASK: 'Review the PR for $TICKET and fix what the review confirms.' };
+const inlined = (sys) => STAGE_FILES.filter((f) => sys.includes(headOf(f))).sort();
+pinned('diet');
+const dietSys = systemOf(argsOf(TASK, 'task-diet'));
+t('DS-1436 AC1 a diet task try holds the core and the task section', [dietSys.includes('## Stage sections: read each one when you reach it'), dietSys.includes(headOf('worker-contract-task.md'))], [true, true]);
+t('DS-1436 AC1 and of the stage sections only Stage 4\'s', inlined(dietSys), ['worker-contract-stage-4.md']);
+// The task section alone, from its heading to the core's stage-sections heading: the core names every
+// stage file and the stage directory too, so a check on the whole prompt could not fail.
+const taskOf = (sys) => sys.slice(sys.indexOf(headOf('worker-contract-task.md')), sys.indexOf('## Stage sections: read each one when you reach it'));
+const flatDiet = flat(taskOf(dietSys));
+t('DS-1436 AC2 its task section reads the Stage 5 rebase and push rules before any push', /`worker-contract-stage-5\.md` \(§4, the rebase and push rules;[^)]*\) before any push/.test(flatDiet), true);
+t('DS-1436 AC2 and the Stage 3 command forms before a command it has not run yet', /`worker-contract-stage-3-commands\.md` \(the command forms you may run\) before you run a command you have not run yet/.test(flatDiet), true);
+t('DS-1436 AC2 its task section names every stage file it does not inline, and where they are', [flatDiet.length > 0, STAGE_FILES.filter((f) => f !== 'worker-contract-stage-4.md' && !flatDiet.includes(`\`${f}\``)), flatDiet.includes(`\`${REFS}\``)], [true, [], true]);
+t('DS-1436 AC2 and no longer says every stage section follows it', flatDiet.includes('a task worker has nothing to read later'), false);
+pinned('config');
+const configSys = systemOf(argsOf(TASK, 'task-config'));
+t('DS-1436 AC3 a config task try holds every stage section, as before', inlined(configSys), [...STAGE_FILES].sort());
+t('DS-1436 AC3 with its task section unchanged', flat(configSys).includes('Every stage section follows it in this system prompt, so a task worker has nothing to read later.'), true);
+pinned(null);
+t('DS-1436 AC3 and so does a ticket with no value', inlined(systemOf(argsOf(TASK, 'task-none'))), [...STAGE_FILES].sort());
+pinned('diet');
+const lean = join(T, 'skills-lean');
+cpSync(join(root, 'skills'), lean, { recursive: true });
+rmSync(join(lean, 'desk-autopilot', 'references', 'worker-contract-stage-8.md'));
+const refused = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+  { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, 'task-lean'), DESK_SKILLS_DIR: lean, ...TASK }, encoding: 'utf8', timeout: 60000 });
+t('DS-1436 AC4 a diet task try with a stage file the core names missing is refused, naming it',
+  [refused.status !== 0, refused.stderr.includes(`FAIL: worker contract section missing at ${join(lean, 'desk-autopilot', 'references', 'worker-contract-stage-8.md')}`), existsSync(join(T, 'task-lean.0'))], [true, true, false]);
+
+// ---- The command-chaining lever. On, a worker's system prompt ends with the contract's chaining
+// section, on a task try too; off, or with no pin and no levers row, none of that section is in it.
+const CHAIN = readFileSync(join(REFS, 'worker-contract-chaining.md'), 'utf8').trimEnd();
+const chainPin = (on) => writeFileSync(join(T, 'queue.json'), JSON.stringify({ tickets: { 'fix-thing': { key: 'fix-thing', state: 'running',
+  levers: { set: on ? ['command-chaining'] : [], arms: { 'command-chaining': on ? 'on' : 'off' } } } } }));
+// The section's own lines, long enough that one found in the prompt came from it.
+const chainLines = CHAIN.split('\n').filter((l) => l.length > 40);
+const chainIn = (a) => { const text = `${systemOf(a)}\n${promptOf(a)}`; return chainLines.filter((l) => text.includes(l)).length; };
+chainPin(true);
+const chainOn = argsOf({}, 'chain-on');
+t('DS-1599 AC1 with the lever on, the worker\'s contract ends with the whole chaining section', systemOf(chainOn).trimEnd().endsWith(CHAIN), true);
+t('DS-1599 AC1 it has stage, commit and push run as one call joined with &&',
+  /one Bash call, joined with `&&`/.test(flat(CHAIN)) && CHAIN.includes('git add <files> && git commit -m "<message>" && node ~/.claude/desk/bin/push-retry.mjs origin <branch>'), true);
+t('DS-1599 AC2 and never chains a command that depends on reading the last one\'s output',
+  flat(CHAIN).includes('**Never chain a command that depends on reading the last one\'s output.**'), true);
+t('DS-1599 a task try on the lever gets it too', chainIn(argsOf(TASK, 'chain-task')), chainLines.length);
+chainPin(false);
+t('DS-1599 AC4 with the lever off, no line of the section is in the prompt', [chainLines.length > 5, chainIn(argsOf({}, 'chain-off')), chainIn(argsOf(TASK, 'chain-task-off'))], [true, 0, 0]);
+rmSync(join(T, 'queue.json'));
+t('DS-1599 AC4 nor with no pin and no levers row', chainIn(argsOf({}, 'chain-none')), 0);
+chainPin(true);
+rmSync(join(lean, 'desk-autopilot', 'references', 'worker-contract-chaining.md'));
+const noChain = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+  { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, 'chain-lean'), DESK_SKILLS_DIR: lean }, encoding: 'utf8', timeout: 60000 });
+t('DS-1599 with the lever on and the section missing, the spawn is refused, naming it',
+  [noChain.status !== 0, noChain.stderr.includes(`FAIL: worker contract section missing at ${join(lean, 'desk-autopilot', 'references', 'worker-contract-chaining.md')}`), existsSync(join(T, 'chain-lean.0'))], [true, true, false]);
+rmSync(join(T, 'queue.json'));
+const pre = argsOf({ AUTOPILOT_PREFLIGHT: '1' }, 'st-pre');
+const checked = (/^AGENTS=OK or AGENTS=BLOCKED[^\n]*: ([^\n]*)/m.exec(promptOf(pre))?.[1] ?? '').trim().split(/\s+/).filter(Boolean).sort();
+const filed = Object.keys(json(pre[pre.indexOf('--agents') + 1])).sort();
+t('DS-1437 AC4 the preflight\'s agent check lists the same names as the agents file', [checked.length > 0, JSON.stringify(checked)], [true, JSON.stringify(filed)]);
+
+// ---- issue-1924 AC5: a fix try's own effort (AUTOPILOT_EFFORT, a Fable escalation try's) reaches claude
+// as --effort, over the effort row; a value claude does not take is ignored, and none passes no --effort.
+const launch = (extra, log) => {
+  const args = argsOf(extra, log);
   return args.includes('--effort') ? args[args.indexOf('--effort') + 1] : null;
 };
 t('issue-1924 AC5 AUTOPILOT_EFFORT=high launches the worker with --effort high', launch({ AUTOPILOT_EFFORT: 'high' }, 'effort-high'), 'high');
 t('issue-1924 AC5 without it, the effort lever off passes no --effort', val('--effort') ?? null, null);
 t('issue-1924 AC5 a value claude does not take is ignored', launch({ AUTOPILOT_EFFORT: 'turbo' }, 'effort-bad'), null);
+
+// ---- DS-1435: the worker's environment carries the window of the model it launches on
+// (model-windows.mjs contextWindow), since a headless worker's SessionStart names no model for the
+// handoff hook; no model named (the session default) exports none, whatever the parent had set.
+const windowOf = (extra, log) => {
+  spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+    { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, log), ...extra }, encoding: 'utf8', timeout: 60000 });
+  const p = join(T, `${log}.0`);
+  for (let i = 0; i < 50 && !(existsSync(p) && statSync(p).size); i++) spawnSync('sleep', ['0.1']);
+  return existsSync(`${p}.window`) ? readFileSync(`${p}.window`, 'utf8') : null;
+};
+const cacheOf = (log) => (existsSync(join(T, `${log}.0.cache`)) ? readFileSync(join(T, `${log}.0.cache`), 'utf8') : null);
+t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
+  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
+t('DS-1435 AC5 one on a 200k-window model gets 200000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6' }, 'win-200k'), '200000');
+t('DS-1435 a [1m] model gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), '1000000');
+t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
+  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
+t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');
+t('DS-1435 an alias, which names no version, exports none', windowOf({ AUTOPILOT_MODEL: 'opus' }, 'win-alias'), 'unset');
+
+// ---- DS-1439 AC2: a worker keeps the 1-hour prompt cache (stalls-and-spend.md "Prompt cache TTL"): the
+// 5-minute override is unset in the environment it launches with, even under a caller that set it.
+windowOf({ FORCE_PROMPT_CACHING_5M: '1' }, 'cache-5m');
+t('DS-1439 AC2 a worker spawned under FORCE_PROMPT_CACHING_5M=1 launches with it unset', cacheOf('cache-5m'), 'unset');
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

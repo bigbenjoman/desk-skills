@@ -47,7 +47,8 @@ error, one line>)` in their place. Never leave the step out without that line.
 **A seat that dies is partial coverage, never a clean seat.** A finder, Bea, the simplicity finder or
 codex that errors, times out, or answers with neither `FINDING` blocks nor `NO FINDINGS`: re-run it
 once. Still nothing, and it is `"status": "died"` in the results file (Phase 7). verdict.mjs counts
-every dead seat in `partial`, so that run cannot read clean; the header names the seat.
+every dead seat in `partial`, so that run cannot read clean; the header names the seat. A shadow
+seat (Phase 2) that dies is not re-run and is left out of the results file: it attests nothing.
 
 ### The codex cold finder
 
@@ -91,9 +92,9 @@ never call `codex exec` bare for a finder, which nothing ends. `<brief>` is the 
 scratchpad path, or `desk-review-codex-brief-<run>.txt` in a worker, where codex runs at the worktree
 root beside it. Give the call your longest foreground tool timeout (600000 ms), not the probe's
 ~120s: a cold read takes minutes, and a call cut off by a short timeout is a dead seat. On a PR add
-`--cd <the PR's worktree>` after `review`. The prompt stays single-quoted with no flags in its text
-(Phase 4's rules): the git commands live in the brief, never on the command line. Its stdout is
-codex's final message alone. Exit 124 means it ran past the timeout and was ended: do not re-run
+`--cd <the PR's worktree>` after `review`. The prompt stays single-quoted with no flags and no `..`
+in its text (Phase 4's rules): the git commands and ranges live in the brief, never on the command
+line. Its stdout is codex's final message alone. Exit 124 means it ran past the timeout and was ended: do not re-run
 it; the seat is `"status": "died", "reason": "timed out"`. Codex's findings are refuted by Claude
 (Phase 4). If it dies (above), the run is `same-vendor` as well as partial: codex did not read the
 head.
@@ -107,7 +108,18 @@ Its stdout is codex's final message alone. Exit 124 means it ran past
 the timeout in config §3b Codex review (`desk-env get codex-models`) and was ended: do not re-run it; the seat is
 `"status": "died", "reason": "timed out"`. Exit 75 means no Codex login could take the call, and
 nothing ran: do not re-run it either; the seat is `"status": "died"` with the reason it printed, as
-`"reason": "the Codex default, <name>, is not signed in"`.
+`"reason": "the Codex default, <name>, is not signed in"`. Exit 77 means codex's own session log names
+another model than the finder's (`codex ran <x>, not <y>`): whatever stdout holds, the seat failed. Do
+not re-run it or count its findings; the seat is `"status": "died", "reason": "ran <x>, not <y>"`.
+Every call on Codex prints `desk-codex: ran <model> at <effort>` (or that codex reported none): record
+that model as the results file's `codex.ran.finder` (the core's *The verdict*), or `null` where it
+printed `ran a model codex did not report`. `codex.ran` is `{"finder": "<model>", "refuter":
+"<model>"}`, required for a finder seat that ran on Codex and a refuter that refuted a finding there
+(Phase 4): verdict.mjs refuses the file without it, and on a seat that `ran` where it is not the
+finder's model. Each call also prints
+`desk-codex: allowance <reading>`, the login's weekly allowance after it, which desk-codex logs on this
+computer with the call (`codex-review-calls.jsonl` in the state directory): it goes nowhere in the
+review's text.
 
 **Finders read the changed files and their direct callers, with three exceptions**, all for claims
 about code the diff does not contain. All search the **reviewed revision**, `<TIP>`: `HEAD` on a

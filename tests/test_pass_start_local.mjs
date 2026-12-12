@@ -6,7 +6,7 @@ import {
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -129,8 +129,10 @@ const spawnCtx = (state, extra = {}) => {
     handoffPr: () => 31,
     tierFor: () => 'deep',
     startModel: (tk, base) => base,
+    textModel: () => null,
     preflightStart: () => ({ failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }),
     conflictHandle: null,
+    envOutage: () => false,
     ...extra,
   };
   return { ctx, rec };
@@ -146,7 +148,7 @@ const spawnCtx = (state, extra = {}) => {
   await resumeKilled(ctx, tk);
   t('AC3 nothing failed', j(rec.failed), '[]');
   t('AC3 its running row is recorded as at the merge-base', j(rec.running),
-    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'log_bytes=0']]]));
+    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'preflight_fallback=null', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
   t('AC3 no other queue write', j(rec.q), '[]');
   t('AC3 a preflight then the resume, both through the stubbed shOut', j(rec.spawns.map((s) => s.args.slice(1))),
     j([['DS-5', wt, 'preflight'], ['DS-5', wt, 'sid-old']]));
@@ -156,6 +158,42 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+}
+
+// DS-1277 AC4: a worker that started on an OpenCode Go subscription resumes on it, its key file and
+// model from its row, though the repo now codes on the Claude default.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1277');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const EP = 'opencode-go/kimi-k3.1-pro';
+  const keyFile = join(U, 'keys', 'plus.key');
+  writeFileSync(keyFile, 'k-plus\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: { 'opencode-go': { base_url: 'https://opencode.ai/inference/go/anthropic', key_file: 'keys/plus.key' } } }));
+  const plans = join(U, 'plans.json');
+  writeFileSync(plans, j({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+    windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: EP }] }] }));
+  writeFileSync(join(U, 'bench-results.jsonl'), `${j({ at: new Date().toISOString(), report: '/bench/report.md', plans, arms: [{ arm: 'go-kimi', model: EP }] })}\n`);
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`opencode-go\` | \`plus\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`plus\` | \`-\` | \`Go Plus\` | \`${EP}\` |`, ''].join('\n'));
+  // The repo's config §3 opencode-go row names the model (DS-1452), so its content may go to it.
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, '## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| `opencode-go` | models | `no` | `kimi-k3.1-pro eu zero-retention` |\n');
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
+  const loginDir = join(T, 'login-ds1277');
+  mkdirSync(loginDir, { recursive: true });
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+  const go = { n: 1, name: 'plus', key_file: keyFile, model: EP, label: '#1 Go Plus' };
+  await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+    login: { name: 'own', config_dir: loginDir, email: null, go } });
+  t('DS-1277 AC4 nothing waits or fails', j([rec.waits, rec.failed]), '[[],[]]');
+  t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
+    j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
+  t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
 // AC3: a killed worker whose worktree has gone is marked failed and nothing starts.
@@ -179,7 +217,7 @@ const spawnCtx = (state, extra = {}) => {
   await spawnHandoff(ctx, tk, pick);
   t('AC4 nothing failed or parked', `${rec.failed.length} ${ctx.report.parked.length}`, '0 0');
   t('AC4 its running row is recorded as at the merge-base', j(rec.running), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
-    'handoff=null', 'last_round=null', 'cleared=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
+    'handoff=null', 'last_round=null', 'cleared=null', 'spawn_failed=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'preflight_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
     'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null']]]));
   t('AC4 no other queue write', j(rec.q), '[]');
   t('AC4 one spawn, of the new session, with its briefing', j(rec.spawns.map((s) => s.args.slice(1))), j([['DS-7', wt, 'sid-new', join(state, 'briefings', 'DS-7.md')]]));
@@ -193,6 +231,40 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 it counts as running', ctx.runningKeys.has('DS-7'), true);
 }
 
+// DS-1551: a Stage 7 start on the text-model lever runs on its model and effort, against the row's text
+// model as its fallback; every other start, and a ticket with no arm, is as before.
+{
+  const loginDir = join(T, 'login-ds1551');
+  mkdirSync(loginDir, { recursive: true });
+  const asked = [];
+  const extra = {
+    models: { finder: null, text: 'haiku', off: false, deep: 'opus' },
+    textModel: (tk, tierBase) => (tk.arm ? { env: { AUTOPILOT_MODEL: tk.arm, AUTOPILOT_EFFORT: 'high' }, base: 'haiku', text: tk.arm } : null),
+    preflightStart: (tk, wt, env, base, text) => { asked.push([tk.handoff_stage, base, text ?? null]); return { failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }; },
+    loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir },
+  };
+  const start = async (stage, arm) => {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-11.json'), j({ ticket: 'DS-11', criteria: ['AC1: it works'] }));
+    const { ctx, rec } = spawnCtx(state, extra);
+    await spawnHandoff(ctx, { key: 'DS-11', worktree: wt, branch: 'task/DS-11-x', handoff_stage: stage, arm }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    const { env } = rec.spawns.at(-1);
+    return `${env.AUTOPILOT_MODEL} ${env.AUTOPILOT_EFFORT ?? '-'}`;
+  };
+  t('DS-1551 AC1 its Stage 7 start runs on the drawn model at high effort', await start('7', 'sonnet'), 'sonnet high');
+  t('DS-1551 AC1 its Stage 4b start is unchanged', await start('4b', 'sonnet'), 'opus -');
+  t('DS-1551 AC1 a ticket with no arm starts Stage 7 on the row\'s text model', await start('7', null), 'haiku -');
+  t('DS-1551 AC2 the preflight is given the row\'s model to fall back to, and the drawn one', j(asked), j([['7', 'haiku', 'sonnet'], ['4b', 'opus', null], ['7', 'haiku', null]]));
+  const resume = async (o) => {
+    const { state, wt } = dirs();
+    const { ctx, rec } = spawnCtx(state, extra);
+    await resumeKilled(ctx, { key: 'DS-12', worktree: wt, branch: 'task/DS-12-x', session_id: 'sid-old', model: 'sonnet', resume: 'killed', resume_why: 'reboot or crash', resumes: 0, stage: '7/9', arm: 'sonnet', ...o });
+    return rec.spawns.at(-1).env.AUTOPILOT_EFFORT ?? '-';
+  };
+  t('DS-1551 a killed Stage 7 session on the drawn model resumes at its effort, and no other does', [await resume({}), await resume({ stage: '4/9' }), await resume({ model: 'haiku', model_fallback: 'sonnet' }), await resume({ arm: null }), await resume({ fix: { try: 1 } })].join(' '), 'high - - - -');
+}
+
 // AC4: a handoff start pass.mjs refuses (handoffStart) parks with its reason, starting nothing.
 {
   const { state, wt } = dirs();
@@ -202,6 +274,35 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
+}
+
+// DS-1427 AC1/AC3: a preflight that fails on an environment outage (pass.mjs envOutage) leaves the handoff and
+// the resume as they stand, so the pass a probe start succeeds spawns them again; any other failure fails as before.
+{
+  const allFail = { failure: '  W_IN   ?        FAIL (wanted OK)', cost: { usd: null, turns: null, skipped: false }, limit: false, allFailed: true };
+  for (const outage of [true, false]) {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-9.json'), j({ ticket: 'DS-9', criteria: ['AC1: it works'] }));
+    const asked = [];
+    const { ctx, rec } = spawnCtx(state, { preflightStart: () => allFail, envOutage: (key, o) => { asked.push([key, o.stage]); return outage; } });
+    await spawnHandoff(ctx, { key: 'DS-9', worktree: wt, branch: 'task/DS-9-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    const w = outage ? 'DS-1427 AC1 on an outage' : 'DS-1427 AC1 on no outage';
+    t(`${w} the handoff asks whether it is one, at its handoff stage`, j(asked), j([['DS-9', '4b']]));
+    t(`${w} the handoff is ${outage ? 'held, not failed' : 'failed as before'}`, rec.failed.length, outage ? 0 : 1);
+    t(`${w} nothing is written to the queue or started for it`, `${rec.q.length} ${rec.running.length} ${rec.spawns.length}`, '0 0 0');
+  }
+  const loginDir = join(T, 'login-ds1427');
+  mkdirSync(loginDir, { recursive: true });
+  for (const outage of [true, false]) {
+    const { state, wt } = dirs();
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir }, envOutage: () => outage,
+      shOut: (cmd, args) => { rec.spawns.push(args); return { ok: true, out: '[preflight] DS-10\n  W_IN   ?        FAIL (wanted OK)\n  DENY   ?        FAIL (wanted BLOCKED)\n' }; } });
+    await resumeKilled(ctx, { key: 'DS-10', worktree: wt, branch: 'task/DS-10-x', session_id: 'sid-old', model: 'opus', resume: 'killed', resume_why: 'reboot or crash', resumes: 0, stage: '7' });
+    const w = outage ? 'DS-1427 AC1 on an outage' : 'DS-1427 AC1 on no outage';
+    t(`${w} a resume is ${outage ? 'held with its resume kept' : 'failed as before'}`, `${rec.failed.length} ${rec.q.length}`, outage ? '0 0' : '1 0');
+    t(`${w} only its preflight ran`, rec.spawns.length, 1);
+  }
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

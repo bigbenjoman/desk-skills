@@ -1,5 +1,6 @@
 // suite: bench-build (a task set frozen from merged PRs, kept only where the hidden tests fail at base and pass at merge)
 // layer: L2
+// budget: 60 DS-1418 (48 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';

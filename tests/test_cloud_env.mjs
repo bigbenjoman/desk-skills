@@ -1,15 +1,15 @@
 // suite: cloud environment (desk-setup's Cloud environment step: setup script, hosts, smoke)
 // layer: L2
-// covers: desk/bin/cloud-env.mjs desk/bin/cloud-smoke.mjs skills/desk-setup/references/step-1-cloud-env.md
+// covers: desk/bin/cloud-env.mjs desk/bin/cloud-smoke.mjs desk/bin/cloud-worker.mjs skills/desk-setup/references/step-1-cloud-env.md
 // cloud-env.mjs on scratch checkouts: the setup script for a repo with each marker and with none, the
 // script running (a failing step, no checkout found, and a no-op block), the hosts and variable names
 // from env files, the smoke checks from §4 rows, the smoke verdict, and cloud-smoke.mjs running the
 // smoke. Scratch directories only.
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
-import { CLOUD_ENV_VAR, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
+import { CLOUD_ENV_VAR, DOCKER_START, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -32,7 +32,15 @@ const bareScript = setupScript(bare, 'acme/bare');
 t('AC6 its script is a no-op block between its guards', bareScript.includes(`${guardOpen('acme/bare')}\n`) && bareScript.includes(guardClose('acme/bare')) && !bareScript.includes('desk_find_checkout'), true);
 let r = spawnSync('bash', ['-c', bareScript], { encoding: 'utf8' });
 t('AC6 the no-op script runs clean and prints nothing', [r.status, r.stdout, r.stderr], [0, '', '']);
-t('AC2 the script header says every variable reaches every repo sharing the environment', bareScript.split('\n').slice(0, 3).includes(`# ${SHARED_VARS_NOTE}`) && /every desk repo's sessions/.test(SHARED_VARS_NOTE), true);
+// DS-1480 AC4: each repo has an environment of its own, so the script is this repo's alone.
+const head = bareScript.split('\n').slice(0, 3);
+t('DS-1480 AC4 the script header names the repo\'s own environment and says to keep its variables to it',
+  [head.includes(`# ${OWN_VARS_NOTE}`), head[1].includes("acme/bare's own environment"), /use it for no other desk repo/.test(OWN_VARS_NOTE)], [true, true, true]);
+t('DS-1480 AC4 the header no longer says variables reach every desk repo\'s sessions, nor to paste several repos\' blocks', /every desk repo|one after another|serves every/.test(head.join('\n')), false);
+const both = setupScript(bare, 'acme/bare', { review: true });
+t('DS-1480 AC4 the script holds only that repo\'s block (and the desk plugin block)', (both.match(/^# ---- desk: .* ----$/gm) ?? []), [guardOpen('acme/bare'), guardOpen(REVIEW_GUARD)]);
+const withUsage = setupScript(bare, 'acme/bare', { review: true, usage: { installer: 'ab12', pub: 'k' } }).split('\n')[1];
+t('DS-1480 a re-run replaces only the script\'s own guarded blocks, keeping another person\'s usage hook block', [/replace each block between its guard lines/.test(withUsage), /keeping another person's desk usage hook block/.test(withUsage)], [true, true]);
 
 // ---- toolchain pins ------------------------------------------------------------------------------
 t('versionOf reads a range and a v-prefix', [versionOf('>=20.10 <22'), versionOf('v18.19.0\n'), versionOf('lts/iron')], ['20.10', '18.19.0', null]);
@@ -142,6 +150,18 @@ t('issue-1857 AC2 the setup script builds the plugin at that path, from the publ
 t('issue-1857 AC2 the block is added only when asked, after the repo\'s', [setupScript(bare, 'acme/bare').includes(rb), setupScript(bare, 'acme/bare', { review: true }).endsWith(`${guardClose('acme/bare')}\n${rb}\n`)], [false, true]);
 r = spawnSync('bash', ['-c', rb.replace(/git clone [^|]*\|\|/, 'false ||')], { encoding: 'utf8' });
 t('issue-1857 AC2 a clone that fails is said and the script goes on', [r.status, r.stderr.includes('FAILED: could not clone')], [0, true]);
+// DS-1372 AC1: with the installed release's commit, the setup builds the plugin from that commit, not the default branch's tip.
+{
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const pin = reviewBlock(head);
+  t('DS-1372 AC1 a pinned block fetches the installed commit, as valid bash, and clones nothing', [spawnSync('bash', ['-n', '-c', pin]).status, pin.includes(`fetch --quiet --depth 1 'https://github.com/bigbenjoman/desk-skills.git' ${head}`), pin.includes('git clone'), setupScript(bare, 'acme/bare', { review: true, desk: head }).includes(pin)], [0, true, false, true]);
+  t('DS-1372 AC1 a commit that is not a full one keeps the default branch\'s tip', [reviewBlock('release-2026-11'), reviewBlock(head.slice(0, 12))].every((b) => b === rb), true);
+  const out = join(S, 'ds1372-market');
+  const src = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  r = spawnSync('bash', ['-c', pin.replace("'https://github.com/bigbenjoman/desk-skills.git'", `'file://${src}'`).replace("'/opt/desk-skills-marketplace'", `'${out}'`)], { encoding: 'utf8' });
+  let v = null; try { v = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch { /* not built */ }
+  t('DS-1372 AC1 AC4 run, the block builds the plugin at the installed commit with plugin-build.mjs', [r.status, v], [0, `0.0.0-${head.slice(0, 12)}`]);
+}
 
 // ---- hosts and variable names ----------------------------------------------------------------------
 const pk = `pk_test_${Buffer.from('noted-ox-12.clerk.accounts.dev$').toString('base64')}`;
@@ -296,6 +316,80 @@ t('issue-1550 AC5 the names are the env files\' with §4 Database URL variable\'
 t('issue-1550 AC5 no value from an env file is ever proposed', /secret|sk_live/.test(JSON.stringify(proposed)), false);
 t('issue-1550 AC5 without db, the database variables are not added', cloudEnvVars({ names: [], env: parseCloudEnv('w: browser'), dbVars: ['DATABASE_URL'] }), { names: [], set: `${CLOUD_ENV_VAR}=w` });
 t('issue-1550 AC3 with the row unset, hosts lists the env files\' names as before', cloudEnvVars({ names: ['B', 'A', CLOUD_ENV_VAR], env: null, dbVars: ['DATABASE_URL'] }), { names: ['A', 'B'], set: null });
+
+// ---- DS-1444: --model and --effort, and the probe -------------------------------------------------
+{
+  const FIX = join(dirname(new URL(import.meta.url).pathname), 'fixtures', 'cloud');
+  const fake = (name, body) => { const p = join(S, name); writeFileSync(p, `#!/bin/sh\n${body}\n`); chmodSync(p, 0o755); return p; };
+  const asked = [['--model', 'opus'], ['--effort', 'high']];
+  const argvFile = join(S, 'ds1444-argv.txt');
+  const refusing = (flag) => fake(`claude-no${flag}`, `for a in "$@"; do [ "$a" = ${flag} ] && { echo "error: unknown option '${flag}'" >&2; exit 1; }; done\nshift 2\nprintf '%s|' "$@" > "${argvFile}"\ncat "${join(FIX, 'created.txt')}"`);
+  const start = (claude) => { rmSync(argvFile, { force: true }); const got = startCloud('smoke', { claude, name: 'x-desk-cloud-smoke', mode: 'auto', flags: asked, timeout: 30_000 }); let argv = null; try { argv = readFileSync(argvFile, 'utf8'); } catch { /* not started */ } return { got, argv, flags: flagResults(asked, got) }; };
+  const all = start(fake('claude-takes-all', `shift 2\nprintf '%s|' "$@" > "${argvFile}"\ncat "${join(FIX, 'created.txt')}"`));
+  t('DS-1444 AC1 a session that takes both flags starts with them, then the mode', all.argv, '--name|x-desk-cloud-smoke|--model|opus|--effort|high|--permission-mode|auto|');
+  t('DS-1444 AC1 both are recorded as accepted', all.flags.map((f) => [f.flag, f.value, f.accepted, f.message]), [['--model', 'opus', true, null], ['--effort', 'high', true, null]]);
+  const noEffort = start(refusing('--effort'));
+  t('DS-1444 AC2 a refused --effort starts again without it, keeping the model and the mode', [noEffort.got.session, noEffort.argv, noEffort.got.modeRefused], ['session_01Vy49H7Z4T3CSgAhSxsuhqj', '--name|x-desk-cloud-smoke|--model|opus|--permission-mode|auto|', undefined]);
+  t('DS-1444 AC2 --effort is recorded as refused with the CLI\'s message, --model as accepted', noEffort.flags.map((f) => [f.flag, f.accepted, f.accepted || f.message.includes("error: unknown option '--effort'")]), [['--model', true, true], ['--effort', false, true]]);
+  const noModel = start(refusing('--model'));
+  t('DS-1444 AC1 a refused --model is recorded as refused and the session starts with --effort', [noModel.argv, noModel.flags.map((f) => f.accepted)], ['--name|x-desk-cloud-smoke|--effort|high|--permission-mode|auto|', [false, true]]);
+  const vague = start(fake('claude-vague', `for a in "$@"; do [ "$a" = --effort ] && { echo 'Error: bad request' >&2; exit 1; }; done\nshift 2\nprintf '%s|' "$@" > "${argvFile}"\ncat "${join(FIX, 'created.txt')}"`));
+  t('DS-1220 DS-1444 AC2 a refusal naming no flag drops them all but never the mode, and records each', [vague.argv, vague.flags.map((f) => f.accepted), vague.got.modeRefused], ['--name|x-desk-cloud-smoke|--permission-mode|auto|', [false, false], undefined]);
+  t('DS-1444 AC1 a flag not asked is not passed or reported', flagResults([['--model', null], ['--effort', 'low']], {}).map((f) => f.flag), ['--effort']);
+
+  const ref = `${USAGE_REF_PREFIX}smoke-1`;
+  const p = smokePrompt({ repo: 'acme/mono', base: 'main', branch: 'desk/cloud-smoke-1', checks, ref });
+  t('DS-1444 AC3 AC4 the prompt asks for the probe before the checks, names the ref and asks for the model', [p.indexOf('run this probe') < p.indexOf('1. `environment`'), p.includes(`git push origin <that commit>:${ref}`), p.includes('"model": "<model id>"'), p.includes('Never write a variable\'s value'), p.includes(`Push nothing else but the probe's ${ref}`)], [true, true, true, true, true]);
+  t('DS-1444 a prompt with no ref asks for no probe', smokePrompt({ repo: 'a/b', base: 'main', branch: 'b', checks }).includes('probe'), false);
+  const sha = 'a'.repeat(40);
+  const probe = readProbe(JSON.stringify({ model: 'claude-opus-5-5', probe: { env: ['PATH', 'HOME=/root', 'SECRET_TOKEN=sk-live-123', 'bad name', 'PATH'], claude_home: { exists: true, settings: ['settings.json', 'settings.local.json'] }, usage_windows: ['seven_day', 'five_hour'], ref: { sha, pushed: true } }, checks: [] }));
+  t('DS-1444 AC3 the probe keeps variable names only, never a value', [probe.env, JSON.stringify(probe).includes('sk-live') || JSON.stringify(probe).includes('/root')], [['HOME', 'PATH', 'SECRET_TOKEN'], false]);
+  t('DS-1444 AC3 it keeps ~/.claude, its settings files, every usage window key and the model', [probe.claude_home, probe.usage_windows, probe.model, probe.ref], [{ exists: true, settings: ['settings.json', 'settings.local.json'] }, ['five_hour', 'seven_day'], 'claude-opus-5-5', { sha, pushed: true, detail: null }]);
+  t('DS-1444 AC3 results with no probe read as nothing reported', readProbe('nope'), { model: null, env: [], claude_home: { exists: false, settings: [] }, usage_windows: [], usage_detail: null, ref: { sha: null, pushed: false, detail: null } });
+  const lines = probeLines({ flags: noEffort.flags, probe });
+  t('DS-1444 AC1 AC2 AC3 the lines: model accepted with the model run on, effort refused with the message, the probe', [lines[0], lines[1].startsWith("NOTE --effort high: claude --cloud refused it, so the session started without it: error: unknown option '--effort'"), lines.slice(2, 5)],
+    ['ok   --model opus: claude --cloud accepted it; the session reports running on claude-opus-5-5', true, ['PROBE env: 3 variable names: HOME PATH SECRET_TOKEN', 'PROBE ~/.claude: present, settings files: settings.json settings.local.json', 'PROBE usage windows: five_hour seven_day']]);
+
+  // A scratch origin the probe ref is pushed to, and a stub gh: `run list` lists one run for the ref's commit.
+  const origin = join(S, 'ds1444-origin.git');
+  const work = join(S, 'ds1444-work');
+  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.test' } }).trim();
+  mkdirSync(work, { recursive: true });
+  g(S, 'init', '-q', '--bare', origin);
+  g(work, 'init', '-q');
+  g(work, 'remote', 'add', 'origin', origin);
+  g(work, 'commit', '-q', '--allow-empty', '-m', 'base');
+  const commit = g(work, 'commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'desk usage ref probe');
+  const ghBin = join(S, 'ds1444-bin');
+  mkdirSync(ghBin, { recursive: true });
+  const ghLog = join(S, 'ds1444-gh.txt');
+  writeFileSync(join(ghBin, 'gh'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\ncase "$1 $2" in\n  "run list") echo '[{"workflowName":"CI","event":"push","url":"https://github.com/acme/mono/actions/runs/9"}]' ;;\n  *) echo '[]' ;;\nesac\n`);
+  chmodSync(join(ghBin, 'gh'), 0o755);
+  const ghEnv = { ...process.env, PATH: `${ghBin}:${process.env.PATH}` };
+  g(work, 'push', '-q', 'origin', `${commit}:${ref}`);
+  const checked = usageRefCheck({ repo: 'acme/mono', ref, sha: commit, cwd: work, env: ghEnv });
+  t('DS-1444 AC4 a workflow run for the ref\'s commit is recorded as started', [checked.started, checked.runs, checked.deployments], [true, [{ workflow: 'CI', event: 'push', url: 'https://github.com/acme/mono/actions/runs/9' }], []]);
+  t('DS-1444 AC4 the runs are read for the ref\'s commit', readFileSync(ghLog, 'utf8').includes(`run list --repo acme/mono --commit ${commit}`), true);
+  t('DS-1444 AC4 and the ref is deleted from origin', [checked.deleted, g(work, 'ls-remote', 'origin', ref)], [true, '']);
+  t('DS-1444 AC4 its line names the run, and another says the ref was deleted', probeLines({ probe, ref: checked }).slice(-2), [`NOTE ${ref}: it started 1 workflow run(s) and 0 deployment(s): https://github.com/acme/mono/actions/runs/9`, `ok   ${ref} deleted from origin`]);
+  writeFileSync(join(ghBin, 'gh'), '#!/bin/sh\necho \'[]\'\n');
+  g(work, 'push', '-q', 'origin', `${commit}:${ref}`);
+  const quiet = usageRefCheck({ repo: 'acme/mono', ref, sha: commit, cwd: work, env: ghEnv });
+  t('DS-1444 AC4 a ref that started nothing says so', [quiet.started, probeLines({ probe, ref: quiet }).at(-2)], [false, `ok   ${ref}: it started no workflow run or deployment`]);
+  // AC5: an origin that refuses the delete.
+  g(work, 'push', '-q', 'origin', `${commit}:${ref}`);
+  writeFileSync(join(origin, 'hooks', 'pre-receive'), '#!/bin/sh\necho "deletes are not allowed here" >&2\nexit 1\n');
+  chmodSync(join(origin, 'hooks', 'pre-receive'), 0o755);
+  const stuck = usageRefCheck({ repo: 'acme/mono', ref, sha: commit, cwd: work, env: ghEnv });
+  t('DS-1444 AC5 a ref that cannot be deleted is recorded so, naming it and how to delete it', [stuck.deleted, !!stuck.delete_error, stuck.delete_with, g(work, 'ls-remote', 'origin', ref).endsWith(ref)], [false, true, `git push origin --delete ${ref}`, true]);
+  t('DS-1444 AC5 and the smoke\'s line names the ref to delete', probeLines({ probe, ref: stuck }).at(-1).startsWith(`NOTE ${ref} could not be deleted (`) && probeLines({ probe, ref: stuck }).at(-1).endsWith(`delete it with \`git push origin --delete ${ref}\``), true);
+  t('DS-1444 AC4 a session that pushed no ref is said, and nothing is deleted', probeLines({ probe: readProbe(JSON.stringify({ probe: { ref: { pushed: false, detail: 'remote: Permission denied' } } })) }).at(-1), `NOTE ${USAGE_REF_PREFIX}: the session pushed no probe ref (remote: Permission denied)`);
+  // AC5: an origin that cannot be read, as when the smoke times out offline: the ref is still named to delete.
+  g(work, 'remote', 'set-url', 'origin', join(S, 'ds1444-no-such-origin.git'));
+  const unread = usageRefCheck({ repo: 'acme/mono', ref, cwd: work, env: ghEnv });
+  t('DS-1444 AC5 an unreadable origin is shown, not dropped, even where the session said nothing was pushed', [unread.on_origin, unread.deleted, shownRef(unread) === unread, shownRef(quiet), shownRef({ on_origin: false, deleted: null }, false)], [false, false, true, quiet, null]);
+  t('DS-1444 AC5 and its line names the ref to delete', probeLines({ ref: shownRef(unread) }).at(-1), `NOTE ${ref} could not be deleted (could not read origin to see whether the ref is there): delete it with \`git push origin --delete ${ref}\``);
+}
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

@@ -7,7 +7,7 @@
 # shellcheck disable=SC2034  # the variables and helpers here are read by the suite that sources this
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/desk/bin" "$T/stub"
+T="$(mktemp -d "${TMPDIR:-/tmp}/base-sync.XXXXXX")"; mkdir -p "$T/home" "$T/desk/bin" "$T/stub"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -28,7 +28,7 @@ cat > "$T/desk/bin/setup-worktree.sh" <<'EOF'
 mkdir -p "$DESK_WORKTREES_DIR/$2"; echo "[setup-worktree] worktree=$DESK_WORKTREES_DIR/$2"; echo "[setup-worktree] branch=$3"
 EOF
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1 \$2 \${AUTOPILOT_BRANCH:-} \${AUTOPILOT_TASK:-}\${AUTOPILOT_RESUME:+RESUME session=\$3 \$AUTOPILOT_RESUME}" >> "$T/spawns"; echo "[spawn] ticket=\$1"; fi
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1 \$2 \${AUTOPILOT_BRANCH:-} \${AUTOPILOT_TASK:-}\${AUTOPILOT_RESUME:+RESUME session=\$3 \$AUTOPILOT_RESUME}\${AUTOPILOT_GO_KEY:+ GO key=\$AUTOPILOT_GO_KEY model=\$AUTOPILOT_MODEL}" >> "$T/spawns"; echo "[spawn] ticket=\$1"; fi
 EOF
 # The session registry: $T/agents.json when it exists, else empty.
 printf '#!/bin/sh\ncat "%s/agents.json" 2>/dev/null || echo "[]"\n' "$T" > "$T/stub/claude"
@@ -89,9 +89,26 @@ EOF
   [ "$perm" = unset ] && grep -v batch-base-push "$C/config.md" > "$C/c" && command cat "$C/c" > "$C/config.md"
   export DESK_CONFIG="$C/config.md" DESK_AUTOPILOT_STATE="$C/state" DESK_QUEUE="$C/queue.json" DESK_WORKTREES_DIR="$C/wt"
   cd "$C/repo" || exit 1
+  seed_queue "${3:-feat/x}"
+}
+# seed_queue <base, or ->: the queue and state fresh starts from. queue.mjs builds them once per base
+# (init, set-batch, add, set: about a CPU second, every case), and every later case copies that build
+# with the first case's folder renamed to its own in each file.
+seed_queue(){
+  local snap="$T/queue-seed-${1//\//_}" f s from
+  if [ -f "$snap.case" ]; then
+    from=$(command cat "$snap.case")
+    while IFS= read -r f; do
+      mkdir -p "$(dirname "$C/${f#"$snap"/}")"
+      s=$(command cat "$f"; printf x); s=${s%x}
+      printf '%s' "${s//"$from"/$C}" > "$C/${f#"$snap"/}"
+    done < <(find "$snap" -type f)
+    return
+  fi
   node "$B/queue.mjs" init t >/dev/null
-  [ "${3:-feat/x}" = - ] || node "$B/queue.mjs" set-batch "base=${3:-feat/x}" >/dev/null
+  [ "$1" = - ] || node "$B/queue.mjs" set-batch "base=$1" >/dev/null
   node "$B/queue.mjs" add T-1 >/dev/null; node "$B/queue.mjs" set T-1 state=triaged branch=feat/T-1 >/dev/null
+  mkdir -p "$snap" && cp -R "$C/state" "$snap/state" && cp "$C/queue.json" "$snap/queue.json" && printf '%s' "$C" > "$snap.case"
 }
 # feature: plan-batch seeded the batch in feature mode (the queue's epic has a filed spine).
 feature(){ node "$B/queue.mjs" set-batch epic=E-1 feature=true >/dev/null; echo '{"epic":"E-1","spine":"T-0"}' > "$C/state/feature.json"; }

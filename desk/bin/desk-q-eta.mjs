@@ -23,8 +23,17 @@ export const HISTORY_FILE = 'eta-history.jsonl';
 export const WINDOW_DAYS = 30;
 // The ticket size scale, smallest first: triage, planning and the history all read sizes against it.
 export const SIZES = ['XS', 'S', 'M', 'L', 'XL'];
-// The id of a Jira issue's Size field (named Size or T-shirt Size), from `desk-jira get --json`'s names.
-export const sizeFieldOf = (issue) => Object.entries(issue?.names ?? {}).find(([, n]) => /^(t-shirt )?size$/i.test(String(n).trim()))?.[0];
+// The id of the Jira issue's field whose name matches `re`, from `desk-jira get --json`'s names.
+export const fieldNamed = (issue, re) => Object.entries(issue?.names ?? {}).find(([, n]) => re.test(String(n).trim()))?.[0];
+// The id of a Jira issue's Size field (named Size or T-shirt Size).
+export const sizeFieldOf = (issue) => fieldNamed(issue, /^(t-shirt )?size$/i);
+// A text, select or multi-select field's value as one string, or null when it is empty.
+export const asText = (v) => {
+  const s = Array.isArray(v) ? v.map(asText).filter(Boolean).join(', ') : String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
+  return s || null;
+};
+// A Jira issue's Repository field as text, or null when it has none or it is empty.
+export const repositoryOf = (issue) => { const f = fieldNamed(issue, /^repository$/i); return f ? asText(issue.fields?.[f]) : null; };
 const SPAWN_STAMP = /"timestamp":"([^"]+)"/;
 
 export const historyPath = (state) => join(state, HISTORY_FILE);
@@ -99,9 +108,13 @@ const append = (path, lines) => {
   appendFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
 };
 
+// How many of the newest merged PRs desk's background reads list and match locally (gh lists them
+// newest-created first, so a PR opened before them is not seen).
+export const MERGED_WINDOW = 1000;
+
 // GitHub's newest `limit` merged PRs in `repo`, each with the JSON `fields` named. Throws when gh cannot
 // read them. stop-review.mjs's merge backfill reads them through this too.
-export function ghMergedList(repo, { limit = 1000, fields = 'number,mergedAt' } = {}) {
+export function ghMergedList(repo, { limit = MERGED_WINDOW, fields = 'number,mergedAt' } = {}) {
   const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(limit), '--json', fields],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   return JSON.parse(out);
@@ -461,6 +474,12 @@ export const blockersFact = (issue) => (issue?.fields?.issuelinks ?? [])
 // with no resolution read, or none set, is an ordinary Done blocker.
 const LANDS = /^(done|fixed)$/i;
 export const closedUnlanded = (b) => b?.category === 'done' && typeof b.resolution === 'string' && !!b.resolution.trim() && !LANDS.test(b.resolution.trim());
+
+// Whether a blocker record `b` not Done in Jira has landed by git all the same, from blockerTruth `truth`:
+// a PR naming it is on the base and none is left open. An epic never lands so: each slice's promotion
+// names it long before its last child lands, so it lands only through its epic PR. The one rule admit
+// (intake.mjs holdsFor, landedOutside) and the pass (pass/parks.mjs outsideLanded) both read.
+export const openLanded = (b, truth) => !isEpic({ name: b?.type }) && truth?.onBase === true && !truth.open?.length;
 
 // A ticket's blockers split from those that are its own epic: its Jira parent epic (`epicKey`) or the
 // epic its batch runs (`batchEpic`). An epic is Done only once its children are, so a link to it would

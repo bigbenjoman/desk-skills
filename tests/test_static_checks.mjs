@@ -4,12 +4,14 @@
 // Each check the static stage runs, on a made-up tree or source that breaks it and one that does not,
 // then its command line on a broken tree (exit 1 and the CI message), then the CI step that runs it
 // before any shard. The real tree is the stage's to check, not this suite's: a shard never reports it.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CAUSES } from '../desk/bin/pass/causes.mjs';
 import { parseWorkflow, jobSteps } from '../desk/bin/workflow-yaml.mjs';
+import { BASELINE_PATH as DEAD_BASELINE, deadCases, deadCheck } from './dead_code.mjs';
+import { DAY_MS, datesProblems, expiring, futureStamps } from './fixture_dates.mjs';
 import { baselineEntries, check } from './prose_check.mjs';
 import { scratch } from './scratch.mjs';
 import { SPLITS } from './split_cases.mjs';
@@ -22,6 +24,7 @@ import {
   sizeCheck,
   splitCheck,
 } from './static_checks.mjs';
+import { bareCuts, cutsCheck } from './text_cuts.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -150,6 +153,140 @@ t('DS-1192 a line put on either list but through its cause fails, by name, compu
 t('a scan that finds too few causes named fails rather than passing on nothing', causesProblems({ 'pass.mjs': "sayWait('step', 'x');" }, CAUSES),
   [`desk/bin/pass.mjs: the pass names 1 causes where it says its waiting lines, fewer than ${MIN_NAMED}: the scan has stopped reading them`]);
 
+// ---- dead: a module nothing imports or runs, an export only the suites use ---------------------
+const D = scratch('desk-static-dead-');
+put(D, 'desk/bin/lib.mjs', 'export function live() {}\nexport const used = 1;\nexport { helper as alias };\nfunction helper() {}\n[...helper()];\n');
+put(D, 'desk/bin/model.mjs', 'export const shown = 1;\n');
+put(D, 'desk/bin/view.mjs', "export * from './model.mjs';\n");
+put(D, 'desk/bin/cli.mjs', "#!/usr/bin/env node\nimport { live, used } from './lib.mjs';\nimport { shown } from './view.mjs';\nlive(used, shown);\n");
+put(D, 'skills/desk-x/SKILL.md', 'Run `node ~/.claude/desk/bin/cli.mjs`.\n');
+put(D, 'tests/test_lib.mjs', "import { live } from '../desk/bin/lib.mjs';\n");
+t('a tree whose every module is imported or run by its path, and every export used outside the suites, passes', deadCheck(D, { baseline: [] }), []);
+put(D, 'desk/bin/lib.mjs', 'export function live() {}\nexport const used = 1;\nexport { helper as alias };\nfunction helper() {}\n[...helper()];\nexport function onlyTested() {}\n');
+put(D, 'tests/test_lib.mjs', "import { live, onlyTested } from '../desk/bin/lib.mjs';\n");
+t('AC2 an export only its own test uses fails, naming the file, its line and the export', deadCheck(D, { baseline: [] }),
+  ['desk/bin/lib.mjs:6: export onlyTested is used by nothing outside the suites, its own module included']);
+put(D, 'desk/bin/orphan.mjs', 'export function lonely() {}\n');
+t('AC1 a module nothing imports or runs fails, naming the module, and not each of its exports', deadCheck(D, { baseline: [] }).at(-1),
+  'desk/bin/orphan.mjs: no file imports this module, and nothing outside the suites runs it by its path');
+put(D, 'tests/test_orphan.sh', 'node desk/bin/orphan.mjs\n');
+put(D, 'tests/lib/harness.sh', 'node desk/bin/orphan.mjs lonely\n');
+put(D, 'tests/orphan.covers', 'desk/bin/orphan.mjs\n');
+t('a suite, the suites\' harness or a scope list naming it by its path does not make it live', deadCheck(D, { baseline: [] }), [
+  'desk/bin/lib.mjs:6: export onlyTested is used by nothing outside the suites, its own module included',
+  'desk/bin/orphan.mjs: no file imports this module, and nothing outside the suites runs it by its path',
+]);
+put(D, '.github/workflows/x.yml', 'run: node desk/bin/orphan.mjs\n');
+t('a workflow running it does, and its exports only the suites use fail', deadCheck(D, { baseline: [] }).at(-1),
+  'desk/bin/orphan.mjs:1: export lonely is used by nothing outside the suites, its own module included');
+// Two modules with one file name: a directory written before the name picks one, and a bare name either.
+const E = scratch('desk-static-dead-names-');
+put(E, 'desk/bin/gate.mjs', '');
+put(E, 'desk/bin/pass/gate.mjs', '');
+put(E, 'desk/bin/pass.mjs', "import './pass/gate.mjs';\n");
+put(E, 'skills/desk-x/SKILL.md', 'Run `node ~/.claude/desk/bin/pass.mjs`, which reads pass/gate.mjs.\n');
+t('a name written under the other module\'s directory does not name it', deadCheck(E, { baseline: [] }), ['desk/bin/gate.mjs: no file imports this module, and nothing outside the suites runs it by its path']);
+put(E, 'desk/bin/pass.mjs', "import './pass/gate.mjs';\nspawn(process.execPath, [join(BIN, 'gate.mjs')]);\n");
+t('a bare name, as a script starting it by its path writes it, does', deadCheck(E, { baseline: [] }), []);
+const held = deadCases(D).map(({ file, kind, value }) => ({ file, kind, ...(value ? { value } : {}) }));
+t('AC4 each case the baseline holds passes', deadCheck(D, { baseline: held }), []);
+t('a baseline entry that matches no case fails, saying to delete it', deadCheck(D, { baseline: [...held, { file: 'desk/bin/gone.mjs', kind: 'module' }] }),
+  [`${DEAD_BASELINE}: module desk/bin/gone.mjs matches no case: delete this entry`]);
+const dead = stage('--only', 'dead', '--root', D);
+t('AC1 the command exits 1, naming each, with how to fix it', [dead.status, dead.stdout.split('\n').slice(0, 2), /^dead: Delete the module or export/m.test(dead.stdout)],
+  [1, ['dead: desk/bin/lib.mjs:6: export onlyTested is used by nothing outside the suites, its own module included', 'dead: desk/bin/orphan.mjs:1: export lonely is used by nothing outside the suites, its own module included'], true]);
+
+// ---- the dead-code baseline only shrinks: the guard CI runs against a pull request's base --------
+const G = scratch('desk-static-dead-guard-');
+const git = (...a) => execFileSync('git', ['-C', G, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const guard = (ref = 'HEAD') => spawnSync(process.execPath, [join(R, 'tests/dead_code_guard.mjs'), '--base', ref], { cwd: G, encoding: 'utf8' });
+git('init', '-q');
+put(G, 'README', 'x\n');
+git('add', '-A');
+git('commit', '-qm', 'before the baseline');
+put(G, DEAD_BASELINE, JSON.stringify(held));
+const first = guard();
+t('the guard passes the pull request adding the baseline, whose base has none', [first.status, first.stdout.trim()],
+  [0, `no dead-code baseline at HEAD: ${DEAD_BASELINE} is new, so there is nothing for it to grow from`]);
+t('and a base that is no commit is a usage error, not a pass', guard('no-such-ref').status, 2);
+git('add', '-A');
+git('commit', '-qm', 'base');
+put(G, DEAD_BASELINE, JSON.stringify(held.slice(1)));
+t('the guard passes a shrinking baseline', guard().status, 0);
+put(G, DEAD_BASELINE, JSON.stringify([...held, { file: 'desk/bin/new.mjs', kind: 'module' }]));
+const grew = guard();
+t('and fails one that gains an entry, naming it', [grew.status, grew.stdout.split('\n')[0]], [1, `${DEAD_BASELINE} gains an entry: module desk/bin/new.mjs`]);
+const exp = held.find((e) => e.kind === 'export');
+put(G, DEAD_BASELINE, JSON.stringify([...held.filter((e) => e !== exp), { ...exp, file: 'desk/bin/new.mjs' }]));
+const swapped = guard();
+t('or one that swaps an entry for the same export of another file', [swapped.status, swapped.stdout.split('\n')[0]], [1, `${DEAD_BASELINE} gains an entry: export desk/bin/new.mjs ${exp.value}`]);
+
+// ---- dates: fixed future timestamps in suites that read the real clock (DS-1519) ----------------
+// Read at a fixed T0 in 2020, so every timestamp here is long past on the real clock.
+const T0 = Date.parse('2020-01-01T00:00:00Z');
+const F = scratch('desk-static-dates-');
+put(F, 'tests/test_clock.mjs', [
+  'const now = Date.now();',
+  "const EVIDENCE = { expires_at: '2020-01-15T00:00:00.000Z' };",
+  "const SLOT = '2020-01-20T09:30';",
+  "const DONE = '2019-12-31T00:00:00Z';",
+  "const LATER = '2020-01-25T00:00:00Z'; // fixture-date-ok: passed as the clock",
+  "const NEXT = '2020-03-01T00:00:00Z'; // fixture-date-ok: a label",
+  "const FAR = '2025-03-01T00:00:00Z';",
+  "const FARTHER = '2099-01-01T00:00:00Z';",
+  "const DAY = '2020-01-15';",
+].join('\n'));
+put(F, 'tests/test_new_date.sh', "node -e 'console.log(new Date().toISOString())'\nexp='2020-02-01T00:00:00+0100'\n");
+put(F, 'tests/test_fixed.mjs', "const NOW = Date.parse('2019-12-01T00:00:00Z');\nconst at = new Date(NOW);\nconst EXP = '2020-01-15T00:00:00Z';\n");
+put(F, 'tests/helper.mjs', "const now = Date.now();\nconst EXP = '2020-01-15T00:00:00Z';\n");
+const stamps = futureStamps(F, T0);
+t('DS-1519 AC1 each timestamp still to come in a suite that calls Date.now() or new Date(), with its line', stamps.map((x) => `${x.file}:${x.line} ${x.ts} ${x.reasoned}`), [
+  'tests/test_clock.mjs:2 2020-01-15T00:00:00.000Z false', 'tests/test_clock.mjs:3 2020-01-20T09:30 false',
+  'tests/test_clock.mjs:5 2020-01-25T00:00:00Z true', 'tests/test_clock.mjs:6 2020-03-01T00:00:00Z true',
+  'tests/test_clock.mjs:7 2025-03-01T00:00:00Z false', 'tests/test_clock.mjs:8 2099-01-01T00:00:00Z false',
+  'tests/test_new_date.sh:2 2020-02-01T00:00:00+0100 false']);
+t('DS-1519 AC1 a timestamp with no zone is read as UTC, and +hhmm as +hh:mm', [stamps[1].ms, stamps[6].ms], [Date.parse('2020-01-20T09:30:00Z'), Date.parse('2020-01-31T23:00:00Z')]);
+t('DS-1519 AC1 it fails each unreasoned one less than five years ahead, naming the file and line', datesProblems(stamps, T0).map((p) => p.split(' is ')[0]), [
+  'tests/test_clock.mjs:2: 2020-01-15T00:00:00.000Z', 'tests/test_clock.mjs:3: 2020-01-20T09:30', 'tests/test_new_date.sh:2: 2020-02-01T00:00:00+0100']);
+t('DS-1519 AC1 saying how far ahead and why it matters', datesProblems(stamps, T0)[0], 'tests/test_clock.mjs:2: 2020-01-15T00:00:00.000Z is 14 days ahead, and the file reads the real clock (Date.now() or new Date()): the day it passes, a block on that clock that shares it fails on main');
+t('DS-1519 AC1 a suite reading only its fixed clock, and a file that is no suite, are not read', stamps.some((x) => /test_fixed|helper/.test(x.file)), false);
+t('DS-1519 AC2 once it has passed, a timestamp is no problem', datesProblems(futureStamps(F, Date.parse('2020-02-02T00:00:00Z')), Date.parse('2020-02-02T00:00:00Z')), []);
+const soon = expiring(stamps, T0);
+t('DS-1519 AC3 a reasoned timestamp within 30 days is named for the daily issue, one further out is not', soon.map((x) => `${x.line} ${x.at}`), ['5 2020-01-25']);
+// FAR comes inside five years at 18:00 on 2020-02-29 (five years of 365.25 days before it): read on 15 February.
+const nearFive = expiring(futureStamps(F, T0 + 45 * DAY_MS), T0 + 45 * DAY_MS).filter((x) => x.line === 7);
+t('DS-1519 AC3 a far one within 30 days of coming inside five years is named with the day the check starts failing it', nearFive.map((x) => x.what), ['comes within five years on 2020-02-29, and the dates check fails it from then']);
+t('DS-1519 AC3 and not before', expiring(stamps, T0).some((x) => x.line === 7), false);
+// The command line reads the real clock: a timestamp 10 days from now, written out when the suite runs.
+const DC = scratch('desk-static-dates-cli-');
+put(DC, 'tests/test_soon.mjs', `const now = Date.now();\nconst EXP = '${new Date(Date.now() + 10 * DAY_MS).toISOString()}';\n`);
+const dated = stage('--only', 'dates', '--root', DC);
+t('DS-1519 AC1 the command exits 1 naming the file and line, with how to fix it', [dated.status, /^dates: tests\/test_soon\.mjs:2: /m.test(dated.stdout), /^dates: Date the block's fixture from its own clock/m.test(dated.stdout)], [1, true, true]);
+
+// ---- cuts: text shortened with a bare slice (DS-1591) --------------------------------------------
+t('DS-1591 AC3 a text cut to a length, however it is written, is found', bareCuts([
+  'const a = s.slice(0, 200);', 'const b = s.substring(0, 2_000);', 'const c = s.slice(0, LINE_MAX);', 'const d = `${s.slice(0, n - 1)}…`;',
+  "const e = x.split('\\n')[0].slice(0, 120);", 'const f = s?.slice(0, 300);', 'const g = s.slice(0, 40);', 'const h = s.slice(0, cap);',
+  'const i = s.slice(0, opts.max);', 'const j = s.slice(0, lineWidth - 2);', 'const k = text.slice(at, at + 200);',
+  'const l = summary.slice(0, room);', 'const m = s.slice(0, Math.min(max, 300));', 'const o = s.slice(0, keep(f(x)));',
+  'const p = summary.slice(0, 16);', 'const q = String(r.question).slice(0, 3);', 'const r = text.slice(at, at + 5);'].join('\n')),
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+t('DS-1591 AC3 a hash, a date, a position, a list and a line with a reason are not', bareCuts([
+  "sha.slice(0, 12); iso.slice(0, 19); String(r.head ?? '').slice(0, 9); new Date(t).toISOString().slice(0, 10); x.createdAt.slice(0, 16);", 's.slice(0, i);', 'xs.slice(0, SHOWN).map(f);', 'for (const x of xs.slice(0, SHOWN)) f(x);',
+  '[...xs.slice(0, n - 1), y];', 'const ys = xs.slice(0, SHOWN); // cut-ok: a list', '// s.slice(0, 200)', 'cutText(s, 200);',
+  "s.slice(0, s.indexOf(':')); s.slice(0, -1); s.slice(0, -'.json'.length);", 's.slice(0, i + 1); s.slice(0, m.index); s.slice(0, cutAt);'].join('\n')), []);
+const K = scratch('desk-static-cuts-');
+put(K, 'desk/bin/cut-text.mjs', 's.slice(0, 200);\n');
+put(K, 'desk/bin/pass/x.mjs', "import { cutText } from '../cut-text.mjs';\ncutText(s, 200);\n");
+t('DS-1591 AC3 a tree that cuts only through the helper passes', cutsCheck(K), []);
+put(K, 'desk/bin/pass/x.mjs', '\nq(`result.summary=${summary.slice(0, 200)}`);\n');
+const cut = stage('--only', 'cuts', '--root', K);
+t('DS-1591 AC3 a new bare cut fails the command, naming the file and line, with how to fix it', [cut.status, cut.stdout.split('\n')[0], /^cuts: Shorten text with cutText/m.test(cut.stdout)],
+  [1, 'cuts: desk/bin/pass/x.mjs:2: cuts text with a bare slice, which can end in half an emoji', true]);
+put(K, 'desk/bin/pass/x.mjs', 'cutText(s, 200);\n');
+put(K, 'desk/bin/x.sh', "node - <<'END'\nconsole.log(s.slice(0, 200));\nEND\n");
+t('DS-1591 AC3 and so does one in the JavaScript a desk/bin script runs', cutsCheck(K), ['desk/bin/x.sh:2: cuts text with a bare slice, which can end in half an emoji']);
+
 // ---- the command line -------------------------------------------------------------------------
 t('an unknown check is a usage error', stage('--only', 'nope').status, 2);
 
@@ -165,7 +302,11 @@ t('AC1 on every event, and nothing lets it fail quietly', [step.if, Object.keys(
 t('AC1 before the suites are chosen and the shards planned', si >= 0 && si < steps.findIndex((s) => text(s.run).includes('scope_sections.mjs')), true);
 t('AC1 the shards need the plan job, so none starts until the stage passes', /\bplan\b/.test(job('shard').keys.needs?.value ?? ''), true);
 t('AC1 and the required tests job needs it, so its failure fails `tests`', /\bplan\b/.test(job('tests').keys.needs?.value ?? ''), true);
-t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 10, true);
+// 20, not 10, since the plan also builds bash 3.2 for its shards (up to 8 minutes, DS-1362).
+t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 20, true);
+const gs = steps.find((s) => text(s.run).includes('dead_code_guard.mjs')) ?? {};
+t('the plan job runs the dead-code baseline guard against the base on every pull request', [gs.run?.value, gs.if?.value, Object.keys(gs).sort()],
+  ['node tests/dead_code_guard.mjs --base HEAD^1', "github.event_name == 'pull_request'", ['if', 'name', 'run']]);
 
 console.log(fails ? `${fails} FAILED` : 'all ok');
 process.exit(fails ? 1 : 0);

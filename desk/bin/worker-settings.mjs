@@ -23,7 +23,8 @@
 //     `git -C <this worktree> <subcommand>`, by the path given or its real path.
 //     `git config`, `git -c`, `git -C` anywhere else, aliases (any unknown subcommand), `git stash`,
 //     `rebase --exec` and `--upload-pack` are refused.
-//   - gh: named read subcommands, plus `pr create --draft`, `pr edit`, `pr comment`, `pr review`,
+//   - gh: named read subcommands, plus `pr create --draft`, `pr edit` (and pr-body.mjs swap and
+//     write, its redirect-free form), `pr comment`, `pr review`,
 //     `pr update-branch`, `run rerun` each only where its §3 row is `yes`, and `workflow run` only as
 //     the exact §4 Worker workflows commands on the ticket's own branch, or through dispatch.mjs,
 //     which holds an entry's `-f key=~<regex>` inputs to their regex. `gh api` (any method) and
@@ -68,18 +69,35 @@
 //   - Bash rules match the command string as written. A binary allowed by name AND by absolute
 //     path must be DENIED by both too, or `/usr/bin/git push` walks past a `git push` deny. So every
 //     rule for a binary, allow or deny, is built by `bash()` below; never write one by hand.
-import { writeFileSync, readFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
-import { platform } from 'node:os';
-import * as E from './desk-env.mjs';
-import { grantPush } from './batch-state.mjs';
-import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { baseRefspec } from './base-fix.mjs';
-import { envFileRels, wrappersFile } from './desk-lines.mjs';
+import { grantPush } from './batch-state.mjs';
+import { mergeFixRows } from './config-schema.mjs';
+import * as E from './desk-env.mjs';
+import {
+  envFileRels,
+  wrappersFile,
+} from './desk-lines.mjs';
+import {
+  hasRegex,
+  parseWorkflowItem,
+} from './dispatch.mjs';
+import { ENV_FILE_NAMES } from './env-secrets.mjs';
 import { parseEvidenceRow } from './evidence.mjs';
-import { parseWorkflowItem, hasRegex } from './dispatch.mjs';
 import { parseRecipe } from './preview-db.mjs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import { platform } from 'node:os';
+import {
+  dirname,
+  join,
+  resolve,
+} from 'node:path';
 
 const [mode, ...rest] = process.argv.slice(2);
 const opt = {};
@@ -449,9 +467,9 @@ if (mode === 'triage') {
     ...bash('gh', ...GH_READ),
     ...bash('desk-jira', ...JIRA_READ),
     // desk-env is read-only (where, get, list, perm, mem, heavy, port-in-use): the shim on PATH, its
-    // installed path, and the module behind it.
+    // installed path, and the command line behind it (desk-env-cli.mjs).
     'Bash(desk-env:*)', `Bash(${E.HOME}/.local/bin/desk-env:*)`, 'Bash(~/.local/bin/desk-env:*)',
-    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env.mjs:*)`, `Bash(node ${b}/desk-env.mjs:*)`]),
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env-cli.mjs:*)`, `Bash(node ${b}/desk-env-cli.mjs:*)`]),
     // desk-gh read: `gh api` that refuses a mutation, a non-GET method and any flag it does not know.
     'Bash(desk-gh read:*)', `Bash(${E.HOME}/.local/bin/desk-gh read:*)`, 'Bash(~/.local/bin/desk-gh read:*)',
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-gh.mjs read:*)`, `Bash(node ${b}/desk-gh.mjs read:*)`]),
@@ -502,7 +520,7 @@ if (mode === 'triage') {
     // the lever freeze are the user's to confirm. desk-env itself refuses them in a worker too, for the forms these miss.
     ...E.WORKER_DENIED_WRITES.flatMap((w) => [
       `Bash(desk-env ${w}:*)`, `Bash(${E.HOME}/.local/bin/desk-env ${w}:*)`, `Bash(~/.local/bin/desk-env ${w}:*)`,
-      ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env.mjs ${w}:*)`, `Bash(node ${b}/desk-env.mjs ${w}:*)`]),
+      ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env-cli.mjs ${w}:*)`, `Bash(node ${b}/desk-env-cli.mjs ${w}:*)`]),
     ]),
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/merge-driver.sh:*)`, `Bash(bash ${b}/merge-driver.sh:*)`, `Bash(${b}/pass.mjs:*)`, `Bash(node ${b}/pass.mjs:*)`,
       `Bash(${b}/answer.mjs:*)`, `Bash(node ${b}/answer.mjs:*)`, `Bash(${b}/queue.mjs:*)`, `Bash(node ${b}/queue.mjs:*)`,
@@ -565,7 +583,9 @@ if (mode === 'triage') {
   // `<bin> --version`, exactly, is the preflight's proof that each toolchain binary executes.
   for (const b of probeBins) allow.push(...withPrefix(`${b} --version`).map((c) => `Bash(${c})`));
   // desk-pr's run of the committed pre-push script on HEAD, exactly: the checks it runs are §4 rows.
-  if (cfgList('pre-push-checks').length) allow.push('Bash(bash scripts/desk/pre-push.sh --head)');
+  // The Stage 4 contract runs it under the tsc lock, which the script's own locked items then share.
+  const prePush = 'bash scripts/desk/pre-push.sh --head';
+  if (cfgList('pre-push-checks').length) allow.push(`Bash(${prePush})`, ...lockForms('tsc', '.', prePush).map((c) => `Bash(${c})`));
 
   // §4 Worker measuring commands: each item exactly as written, no arguments of the worker's, so a
   // different script stays refused. A `*` would turn the rule into a glob, so that item is skipped.
@@ -603,7 +623,11 @@ if (mode === 'triage') {
     deny.push(`Edit(${abs(path)}/**)`);
     // Listing this repo itself must not cost its workers their own PRs.
     if (REPO && repo.toLowerCase() === REPO.toLowerCase()) warns.push(`§4 Worker read-only repos item "${repo}" is this repo — its workers' gh writes stay allowed`);
-    else deny.push(...bash('gh', ...[' pr create', ' pr edit', ' pr comment', ' pr review', ' pr update-branch', ' run rerun'].flatMap((w) => ghNamesRepo(repo).map((n) => `${w} ${n}`))));
+    else {
+      deny.push(...bash('gh', ...[' pr create', ' pr edit', ' pr comment', ' pr review', ' pr update-branch', ' run rerun'].flatMap((w) => ghNamesRepo(repo).map((n) => `${w} ${n}`))));
+      // pr-body.mjs runs `gh pr edit` itself, where the rule above cannot see it.
+      deny.push(...BIN_FORMS.flatMap((b) => ghNamesRepo(repo).map((n) => `Bash(node ${b}/pr-body.mjs ${n})`)));
+    }
     readRepoLines.push(`CONFIG_READ_REPO: ${repo} at ${path}`);
   }
   // git takes a subcommand after `remote -v`, and `remote -v add` would give a clone a remote to push to.
@@ -651,11 +675,14 @@ if (mode === 'triage') {
   // (shadow-review.mjs) does a cloud PR: no tracker or PR write is granted to either, whatever §3 says.
   const AUDIT = E.ticketKind(T).kind === 'audit';
   const AUDIT_NEVER = new Set(['pr-open', 'pr-edit', 'pr-self-review-comment', 'pr-reply', 'pr-update-branch', 'ci-rerun', 'jira-comment', 'jira-transition', 'jira-create', 'jira-edit']);
+  // A row a standing class decides (standing.mjs) is read through the class: its standing row where set.
+  const CLASS_OF = { 'ci-rerun': 'ci-rerun' };
   const grant = (id, rules, denyRules = rules) => {
     const audited = AUDIT && AUDIT_NEVER.has(id);
-    const p = audited ? 'never' : E.permission(id);
+    const cls = CLASS_OF[id];
+    const p = audited ? 'never' : cls ? E.classPerm(cls) : E.permission(id);
     if (p === 'yes') allow.push(...rules);
-    else { deny.push(...denyRules); denied.push(`${E.permissionKey(id)} (${audited ? 'an audit posts nothing' : setting(id)})`); }
+    else { deny.push(...denyRules); denied.push(`${cls ? E.classKey(cls) : E.permissionKey(id)} (${audited ? 'an audit posts nothing' : cls ? `"${E.standingAnswer(cls).answer}"` : setting(id)})`); }
     return p === 'yes';
   };
 
@@ -692,7 +719,9 @@ if (mode === 'triage') {
 
   const draftForms = [' pr create --draft', ...(REPO ? [` pr create --repo ${REPO} --draft`] : [])];
   grant('pr-open', bash('gh', ...draftForms), bash('gh', ' pr create'));
-  grant('pr-edit', bash('gh', ' pr edit'));
+  // pr-body.mjs edits the body from the live copy with no shell redirection (desk-pr opening.md).
+  const prBody = BIN_FORMS.flatMap((b) => [`Bash(node ${b}/pr-body.mjs swap *)`, `Bash(node ${b}/pr-body.mjs write *)`]);
+  grant('pr-edit', [...bash('gh', ' pr edit'), ...prBody]);
   // The self-review post is a COMMENTED review; --approve / --request-changes stay denied above.
   // review-post.mjs posts as §4 Review account, setting GH_CONFIG_DIR itself; it refuses a verdict flag.
   const reviewPost = BIN_FORMS.flatMap((b) => [`Bash(${b}/review-post.mjs:*)`, `Bash(node ${b}/review-post.mjs:*)`]);
@@ -701,7 +730,12 @@ if (mode === 'triage') {
   deny.push(...['GH_CONFIG_DIR', 'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'].map((v) => `Bash(*${v}=*)`));
   // Replies go in as PR comments: resolving a thread needs `gh api graphql`, which no worker has.
   if (!grant('pr-reply', bash('gh', ' pr comment'), []) && !selfReview) deny.push(...bash('gh', ' pr comment', ' issue comment'));
-  grant('pr-update-branch', bash('gh', ' pr update-branch'));
+  // Where a base merge has fixes to run (config-schema.mjs mergeFixRows: §4 Format, or §4 Codegen for a
+  // check mapped to codegen), gh pr update-branch is denied whatever §3 says: it merges on GitHub with no
+  // fix run before it (DS-1503 AC2). The worker merges the base itself, runs them and commits their fixes
+  // (worker-contract-stage-3-commands.md), so this is no CONFIG_DENIED line: nothing to park on.
+  if (mergeFixRows((id) => E.configValues(id)).length) deny.push(...bash('gh', ' pr update-branch'));
+  else grant('pr-update-branch', bash('gh', ' pr update-branch'));
   grant('ci-rerun', bash('gh', ' run rerun'));
   if (DISPATCH !== 'yes') denied.push(`${E.permissionKey('worker-workflow-dispatch')} (${setting('worker-workflow-dispatch')})`);
   else if (!DISPATCH_SCRIPT_RULES.length && !EVIDENCE_RULES.length) warns.push(`§3 worker-workflow-dispatch is yes, but ${dispatchRef ? '§4 Worker workflows names no usable workflow' : 'this ticket has no branch of its own to run one on'} — no workflow is allowed`);
@@ -792,22 +826,10 @@ if (mode === 'triage') {
   // stays denied above: another session may be using it.
   let ROOT = null;
   try { ROOT = E.repoRoot(); } catch { /* §2 Primary repo root unset */ }
-  // Compose's own lookup order. A `-f` turns off the override file compose merges in by itself, so
-  // that goes in as a second `-f`; a stack chosen by COMPOSE_FILE in the checkout's .env cannot be
-  // reproduced by name, so it gets nothing.
-  const inRoot = (names) => (ROOT ? names.map((f) => `${ROOT}/${f}`).find((f) => existsSync(f)) : undefined);
-  let composeEnv = '';
-  try { composeEnv = ROOT ? readFileSync(`${ROOT}/.env`, 'utf8') : ''; } catch { /* no .env */ }
-  const stackByEnv = /^\s*(export\s+)?COMPOSE_FILE\s*=/m.test(composeEnv);
-  const base = inRoot(['compose.yaml', 'compose.yml', 'docker-compose.yml', 'docker-compose.yaml']);
-  const override = base && inRoot(['compose.override.yml', 'compose.override.yaml', 'docker-compose.override.yml', 'docker-compose.override.yaml']);
-  const composeFile = !stackByEnv && base ? [base, override].filter(Boolean).join(' -f ') : null;
-  const services = [];
-  for (const raw of cfgList('local-services')) {
-    const item = E.parseServicePort(raw);
-    if (!item.error) services.push(item.value.service);
-    else if (E.permission('worker-local-services') === 'yes') warns.push(`§4 Local services item ${item.error} — not allow-listed`);
-  }
+  const { files: stack, byEnv: stackByEnv } = E.composeStack(ROOT);
+  const composeFile = stack ? stack.join(' -f ') : null;
+  const { services, errors: serviceErrors } = E.localServiceNames(cfgList('local-services'));
+  if (E.permission('worker-local-services') === 'yes') for (const error of serviceErrors) warns.push(`§4 Local services item ${error} — not allow-listed`);
   const ups = !composeFile ? [] : services.flatMap((s) => [...exact('docker', ` compose -f ${composeFile} up -d --no-recreate --no-deps ${s}`),
     ...exact('docker-compose', ` -f ${composeFile} up -d --no-recreate --no-deps ${s}`)]);
   if (grant('worker-local-services', ups, [...bash('docker', ' compose up', ' compose -f'), ...bash('docker-compose', ' up', ' -f')])) {
@@ -832,6 +854,7 @@ if (mode === 'triage') {
       ...bash('git', ' push'),
       ...bash('gh', ' pr create', ' pr edit', ' pr review', ' pr comment', ' issue comment', ' pr update-branch', ' run rerun', ' workflow'),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/evidence.mjs dispatch:*)`),
+      ...BIN_FORMS.map((b) => `Bash(node ${b}/pr-body.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/dispatch.mjs:*)`),
       ...BIN_FORMS.map((b) => `Bash(node ${b}/preview-db.mjs up:*)`),
       ...bash('desk-jira', ' edit', ' comment', ' create', ' create-batch', ' attach', ' labels', ...JIRA_NEVER), ...JIRA_TRANSITION_DENY,
@@ -942,6 +965,15 @@ if (opt.wrappers && existsSync(HINTS_HOOK)) {
   settings.hooks = { ...hooks, PreToolUse: [...(hooks.PreToolUse || []), { matcher: 'Bash', hooks: [{ type: 'command', command: `python3 "${HINTS_HOOK}" ${sq(resolve(opt.out))} ${sq(resolve(wrappersFile(opt.out)))}`, timeout: 10 }] }] };
 }
 // lever-part: wrappers end
+// lever-part: meter start
+// With the meter lever on, the same hook file reports after every tool call what the worker's session
+// has used so far (turns, context, cost, time). On its own lever, whether or not wrappers is on.
+const METER_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-worker-hints.py');
+if (mode === 'worker' && E.leverOn('meter') && existsSync(METER_HOOK)) {
+  const hooks = settings.hooks || {};
+  settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), { hooks: [{ type: 'command', command: `python3 "${METER_HOOK}" --meter "${join(E.binDir(), 'meter-cost.mjs')}"`, timeout: 10 }] }] };
+}
+// lever-part: meter end
 
 // Validate before writing: a silently-ignored settings file is full permissions.
 const p = JSON.parse(JSON.stringify(settings)).permissions;

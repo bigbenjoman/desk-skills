@@ -3,7 +3,8 @@
 // questions and the decisions taken since the last digest, and one push notification naming the
 // counts. Every repo's pass calls checkin(); a machine-wide lock and the last digest's slot make the
 // first pass past a slot the only one to build it, and a slot no pass saw is covered by the next one.
-// Only a park reading `PRODUCTION BROKEN: …` is pushed between check-ins (urgentParks), but for an ask
+// Only a park reading `PRODUCTION BROKEN: …` or an expedited ticket's park is pushed between check-ins
+// (urgentParks), and an expedited ticket intake hands on (supervisor.mjs), but for an ask
 // its question-handling arm pushes as it is handed on (question-arms.mjs); the page still lists that
 // one, but it is not fresh, so it sets off no second push.
 //
@@ -53,11 +54,18 @@ import {
   CHECKIN_TIME,
   checkinTimesOf,
 } from './config-schema.mjs';
-import { readHanded } from './decider.mjs';
+import {
+  readDeciderLog,
+  readHanded,
+  settleCounts,
+  settleLines,
+} from './decider.mjs';
 import { readDecisions } from './decisions.mjs';
+import { configEntries } from './desk-changes.mjs';
 import * as E from './desk-env.mjs';
 import {
   STALL_FOR,
+  andList,
   baseFailingText,
   newHoldPrs,
   stalledPrs as stalledOf,
@@ -92,16 +100,21 @@ import {
   pageState as leversPageState,
   refresh as refreshLevers,
 } from './levers-refresh.mjs';
-import { leversDir } from './levers-view.mjs';
+import {
+  leversDir,
+  rowLine,
+} from './levers-view.mjs';
 import { digestNotes } from './maintenance.mjs';
 import {
   followCheckText,
   followChecks,
   parkClaim,
+  putOffItemsByState,
 } from './needs-you.mjs';
 import {
   NOT_NOW,
   clearPutOff,
+  daysSince,
   lookup,
   questionKey as notNowQuestionKey,
   readRegister,
@@ -124,16 +137,20 @@ import {
 import {
   pushedAsks,
   raisedOf,
+  urgentPark,
 } from './question-arms.mjs';
 import {
   attachArchive,
   everyTicket,
 } from './queue-store.mjs';
+import { handedBySentry } from './sentry-watch.mjs';
+import { readTaken } from './standing.mjs';
 import {
   compare as compareStops,
   readStopRows,
   reviewLines,
   weekOf,
+  windowStart,
 } from './stop-review.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -150,6 +167,7 @@ import { userInfo } from 'node:os';
 import {
   dirname,
   join,
+  resolve,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -204,8 +222,8 @@ export function repos({ home = E.deskHome(), root = stateRoot(), self = null } =
     for (const batch of [null, ...new Set([...namedBatches(join(qdir, slug)), ...namedBatches(join(root, slug))])]) {
       const tail = batch ? [E.BATCHES_DIR, batch] : [];
       const r = { slug, batch, state: join(root, slug, ...tail), queue: join(qdir, slug, ...tail, 'queue.json'), ...(self?.slug === slug ? { self: true } : {}) };
-      // A batch whose only news is what standing intake handed on has no queue or decision log yet.
-      if (existsSync(r.queue) || ['decisions.jsonl', 'intake.json'].some((f) => existsSync(join(r.state, f)))) add(r);
+      // A batch whose only news is what standing intake or the Sentry watcher handed on has no queue or decision log yet.
+      if (existsSync(r.queue) || ['decisions.jsonl', 'intake.json', 'sentry.json'].some((f) => existsSync(join(r.state, f)))) add(r);
     }
   }
   return [...found.values()].sort((a, b) => a.slug.localeCompare(b.slug) || (a.batch ?? '').localeCompare(b.batch ?? ''));
@@ -252,8 +270,32 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
     .sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
 }
 
+// Every put-off of a batch, as the page lists them: its parked tickets' put-off questions and
+// plan-first item (putOffQuestions) and needs-you's other put-offs (`items`, needs-you.mjs
+// putOffItems, less a ticket row those questions already list), less tickets in `done`, each with `held`,
+// the held tickets waiting behind it, most held first, then longest put off.
+export function putOffList(r, register = readRegister(r.state), done = new Set(), items = []) {
+  const q = readJson(r.queue, null);
+  const heldBy = (keys) => new Set(keys.flatMap((k) => [...heldBehindOf(q, k)])).size;
+  const asked = putOffQuestions(r, register);
+  const listed = new Set(asked.flatMap((p) => p.tickets));
+  const parks = asked
+    .map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) }))
+    .filter((p) => p.tickets.length).map((p) => ({ ...p, held: heldBy(p.tickets) }));
+  const others = items.filter((i) => !done.has(i.key) && !(i.row && listed.has(i.key))).map((i) => ({ question: i.need, kind: i.kind, at: i.at, by: i.by, tickets: [i.key], held: i.held ?? 0 }));
+  return [...parks, ...others].sort((a, b) => (b.held - a.held) || String(a.at ?? '').localeCompare(String(b.at ?? '')) || a.tickets[0].localeCompare(b.tickets[0]));
+}
+// How many put-offs a batch's section lists, most held first; the rest are counted on one line.
+export const PUT_OFF_SHOWN = 10;
+// How long ago `at` was at `now` (a Date), in whole days.
+export const agoText = (at, now) => {
+  const d = daysSince(at, now.getTime());
+  return !Number.isFinite(d) ? 'when is not recorded' : d < 1 ? 'today' : `${d} day${d === 1 ? '' : 's'} ago`;
+};
+const heldText = (n) => (n === 1 ? '1 ticket held behind it' : `${n} tickets held behind it`);
+
 // A key `key in (...)` can take: anything else a queue holds (a work id, an issue slug) is not asked about.
-const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
+export const JIRA_KEY =/^[A-Z][A-Z0-9_]*-\d+$/;
 
 // Where to run a repo's own desk-jira, so its search uses that repo's config and credentials:
 // {cwd, env}, or {why} when its Jira status cannot be checked. The calling repo runs it as this process
@@ -268,7 +310,7 @@ export function jiraTarget(r, root = E.deskConfigRoot()) {
   if (self) return { cwd: process.cwd(), env: process.env };
   const cwd = E.repoDirs(r.slug, root).root;
   if (!cwd || !existsSync(cwd)) return { why: `its checkout (config §2 Primary repo root) is ${cwd ? `not at ${cwd}` : 'unset'}` };
-  return { cwd, env: E.otherRepoEnv() };
+  return { cwd, env: { ...E.otherRepoEnv(), DESK_SLUG: r.slug } };
 }
 
 // One repo's parked tickets that Jira has moved to a Done status: {done: [keys]}, {unchecked: why}, or
@@ -343,6 +385,11 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
   // What standing intake did not admit: fixed in the tracker, it is tried again once forgotten.
   for (const h of handedByIntake(r.state)) {
     out.push({ ticket: h.ticket, kind: 'intake', text: `not admitted by intake: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state });
+  }
+  // What the Sentry watcher started no investigator for, and what an investigator found that the person
+  // should see: listed until cleared.
+  for (const h of handedBySentry(r.state)) {
+    out.push({ ticket: h.ticket, kind: 'sentry', text: `${h.lead}: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state, id: h.id });
   }
   // Plan-first work a session works, or that has not waited unclaimed past its wait, asks nothing; what
   // is past it is one question, as needs-you lists it, unless the person put that item off there.
@@ -458,6 +505,38 @@ export function leverChanges({ list, since = null, now = new Date(), seen = null
   return { changes, seen: recent };
 }
 
+// Each repo whose Phase 0 levers row has pinned levers by hand with no `auto` for LEVERS_IDLE_MS, said
+// once per row value. `seen` is the last digest's record by slug, { row, since, said }: `since` is when the
+// row last changed, from its config backups (desk-changes.mjs configEntries), else when a digest first
+// read it so. A repo whose row cannot be read, or that is not pinned with no auto, is dropped from it.
+//   -> { lines: [{ slug: null, line, open: false }], seen }
+export const LEVERS_IDLE_MS = 7 * 86_400_000;
+const LEVERS_ROW = '§3b Phase 0 levers';
+export function idleLevers({ list, seen = {}, now = new Date(), configRoot = E.deskConfigRoot(), changes = configEntries }) {
+  const lines = [];
+  const out = {};
+  const configs = new Map(E.configuredRepos(configRoot).map((c) => [c.slug, c]));
+  const names = E.shownNames([...configs.keys()]);
+  const nameOf = new Map([...configs.keys()].map((s, i) => [s, names[i]]));
+  for (const slug of [...new Set(list.map((r) => r.slug))]) {
+    const c = configs.get(slug);
+    if (!c) continue;
+    let row;
+    try { row = E.leverRow(E.repoConfigValues(slug, 'levers', configRoot)); } catch { continue; }
+    if (row.auto || !row.on.length) continue;
+    const key = row.on.join(' ');
+    const was = seen[slug]?.row === key ? seen[slug] : null;
+    const changed = changes({ path: c.config }).filter((e) => e.row === LEVERS_ROW).map((e) => e.at).sort().at(-1);
+    const since = was?.since ?? changed ?? now.toISOString();
+    const due = !was?.said && now.getTime() - Date.parse(since) >= LEVERS_IDLE_MS;
+    out[slug] = { row: key, since, said: !!was?.said || due };
+    if (due) {
+      lines.push({ slug: null, open: false, line: `${nameOf.get(slug) ?? slug} has had ${andList(row.on)} on by hand with no lever trial since ${since.slice(0, 10)}: trials start once its Phase 0 levers row (config §3b) names auto, at ${rowLine(c.config)}` });
+    }
+  }
+  return { lines, seen: out };
+}
+
 // Brings the Levers page the digest links up to date (levers-refresh.mjs), keeping the last good page
 // when a build fails. -> null, or why it could not be: this refresh's failure, else one a recent
 // refresh recorded (a refresh skips a failed build while its inputs are unchanged), else no page.
@@ -476,7 +555,7 @@ const buildLeversPage = () => {
 // Paid test calls are this computer's ledger too (desk-spend.mjs): one line per repo with ledger rows
 // this month, shown on every page that has them and never counted as something to answer.
 const spendSection = (spend) => (spend.length ? ['## Spend on paid test calls', '', ...spend.map((l) => `- ${l}`), ''] : []);
-export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl() }) {
+export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance = [], spend = [], levers = [], leversPage = leversPageUrl(), now = new Date() }) {
   const nq = groups.reduce((n, g) => n + g.questions.length, 0);
   const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
   const nc = groups.reduce((n, g) => n + (g.checks?.length ?? 0), 0);
@@ -501,11 +580,12 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
   const nf = groups.reduce((n, g) => n + (g.follows?.length ?? 0), 0);
   const nb = groups.filter((g) => g.base).length;
   const nst = groups.filter((g) => g.stops).length;
-  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst) {
+  const ntk = groups.reduce((n, g) => n + (g.takenForYou?.length ?? 0), 0);
+  if (!nq && !nd && !nc && !np && !nm && !npr && !nj && !ns && !nh && !nw && !nl && !nses && !nwait && !nmv && !nf && !nb && !nst && !ntk) {
     lines.push(`Nothing to answer, and no decisions taken${since ? ` since ${since}` : ''}.`, '', ...spendSection(spend));
     return footer();
   }
-  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}.`, '');
+  lines.push(`${nq} question(s) to answer${npr ? `, ${npr} promotion question(s)` : ''}${nf ? `, ${nf} check(s) after merge` : ''}, ${nd} decision(s) taken${nc ? `, ${nc} question(s) settled by checking` : ''}${since ? ` since ${since}` : ''}${nlc ? `; ${nlc} lever change(s)` : ''}${np ? `; ${np} put off` : ''}${nm ? `; ${nm} maintenance note(s)` : ''}${ndone ? `; ${ndone} parked ticket(s) already Done in Jira` : ''}${ns ? `; ${ns} merging PR(s) with no change for ${STALL_FOR} or more` : ''}${nh ? `; ${nh} PR(s) that now need your merge` : ''}${nw ? `; ${nw} warning(s)` : ''}${nwait ? `; ${nwait} wait(s) past the last check-in with tickets held behind` : ''}${nmv ? `; ${nmv} placed ticket(s) moved` : ''}${nses ? `; ${nses} being worked in a session` : ''}${nb ? `; ${nb} batch base(s) not syncing` : ''}${nst ? `; the weekly stop review for ${nst} batch(es)` : ''}${ntk ? `; ${ntk} action(s) taken for you` : ''}.`, '');
   if (nm) {
     lines.push('## Maintenance', '');
     for (const m of maintenance) lines.push(`- ${m.at.slice(0, 16).replace('T', ' ')}: ${m.text}`);
@@ -517,7 +597,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
     lines.push('', `open: ${leversPage}`, '');
   }
-  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops)) {
+  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops || x.settles || x.takenForYou?.length)) {
     lines.push(batchHeading(g), '');
     const jl = jiraLine(g.slug, g.jira);
     if (jl) lines.push(jl, '');
@@ -542,6 +622,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
           : q.kind === 'plan-first' ? '  no answer to record: it clears once a session claims them'
           : q.kind === 'archive' ? '  no answer to record: it clears once the PR is merged or closed'
           : q.kind === 'intake' ? `  fix the ticket, or run it in a desk-ticket session; to let intake try it again: \`DESK_AUTOPILOT_STATE=${q.state} node ${join(bin, 'intake.mjs')} forget ${q.ticket}\``
+          : q.kind === 'sentry' ? `  look at it in Sentry, or raise a ticket for it; to take it off this list: \`DESK_AUTOPILOT_STATE=${q.state} node ${join(bin, 'sentry-watch.mjs')} clear ${q.id}\``
             : `  answer: \`node ${cmd} answer ${g.slug} ${q.ticket} "<answer>"\``);
       }
       lines.push('');
@@ -551,12 +632,22 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       for (const s of g.sessions) lines.push(`- \`${s.ticket}\`: being worked in session ${s.session}`);
       lines.push('');
     }
-    if (g.decisions.length) {
-      lines.push('### Decisions taken', '');
-      for (const d of g.decisions) {
-        lines.push(`- [ ] \`${d.ticket}\` ${d.category}: ${d.question} Chose **${d.chose}** (options: ${d.options.join(' · ')})${d.pr ? ` [PR](${d.pr})` : ''} · id \`${d.id}\``);
+    // A reconcile settle (pass/reconcile.mjs) and a recorded answer the pass applied (recorded-answers.mjs)
+    // are listed apart, with the rule that fired.
+    const forYou = (d) => d.source === 'reconcile' || d.source === 'recorded-answer';
+    for (const [heading, listed] of [['Decisions taken', g.decisions.filter((d) => !forYou(d))], ['Taken for you', g.decisions.filter(forYou)]]) {
+      if (!listed.length) continue;
+      lines.push(`### ${heading}`, '');
+      for (const d of listed) {
+        lines.push(`- [ ] \`${d.ticket}\` ${d.rule ? `rule \`${d.rule}\`, ` : ''}${d.category}: ${d.question} Chose **${d.chose}** (options: ${d.options.join(' · ')})${d.pr ? ` [PR](${d.pr})` : ''} · id \`${d.id}\``);
         lines.push(`  override: \`node ${cmd} override ${g.slug} ${d.id} "<choice>"\``);
       }
+      lines.push('');
+    }
+    // What a class's config §3 standing-<class> row at yes let desk do (standing.mjs taken.jsonl).
+    if (g.takenForYou?.length) {
+      lines.push('### Taken for you', '');
+      for (const k of g.takenForYou) lines.push(`- ${k.ticket ? `\`${k.ticket}\` ` : ''}${k.class}: ${k.what} · ${k.at}`);
       lines.push('');
     }
     if (g.checks?.length) {
@@ -595,18 +686,26 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       for (const w of g.waiting) lines.push(`- \`${w.ticket}\`: waiting on ${w.on} since ${String(w.since).slice(0, 16).replace('T', ' ')} · ${w.behind} ticket(s) held behind it`);
       lines.push('');
     }
+    // Every put-off, most held first (putOffList), each with its age and held count; past PUT_OFF_SHOWN,
+    // one line counts the rest. A needs-you item (`kind`) has no ask-again: it is back once its inputs change.
     if (g.putOff?.length) {
       lines.push('### Put off', '');
-      for (const p of g.putOff) {
+      const on = (x) => `${x.at ? `on ${String(x.at).slice(0, 10)}` : ''}${x.by ? ` by ${x.by}` : ''}${x.at ? `, ${agoText(x.at, now)}` : ''}`.trim();
+      for (const p of g.putOff.slice(0, PUT_OFF_SHOWN)) {
         const each = p.each?.length > 1 ? p.each : null;
-        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}: ${p.question}${each ? '' : ` Put off on ${p.at.slice(0, 10)}${p.by ? ` by ${p.by}` : ''};`} asked again when its inputs change.`);
+        lines.push(`- ${p.tickets.map((k) => `\`${k}\``).join(', ')}${p.kind ? ` (${p.kind})` : ''}: ${p.question}${each ? '' : ` Put off ${on(p) || 'with no date recorded'};`} ${heldText(p.held ?? 0)}; asked again when its inputs change.`);
+        if (p.kind) continue;
         if (!each) lines.push(`  ask it now: \`node ${cmd} ask-again ${g.slug} ${p.tickets[0]}\``);
-        else for (const e of each) lines.push(`  \`${e.ticket}\`, put off on ${String(e.at).slice(0, 10)}${e.by ? ` by ${e.by}` : ''}; ask it now: \`node ${cmd} ask-again ${g.slug} ${e.ticket}\``);
+        else for (const e of each) lines.push(`  \`${e.ticket}\`, put off ${on(e)}; ask it now: \`node ${cmd} ask-again ${g.slug} ${e.ticket}\``);
       }
+      const more = g.putOff.length - PUT_OFF_SHOWN;
+      if (more > 0) lines.push(`- +${more} more, each holding no more tickets than those above: desk-q lists every one under Put off`);
       lines.push('');
     }
     // The first page of each week: why worker sessions stopped, this week against the week before.
     if (g.stops) lines.push('### Why work stopped: this week against the week before', '', ...reviewLines(g.stops), '');
+    // And, on the repo's standing batch, what code and the decider settled.
+    if (g.settles) lines.push('### Settles: this week against the week before', '', ...g.settles, '');
   }
   return footer();
 }
@@ -629,14 +728,15 @@ const followOnWarnings = (r) => Object.values(everyTicket(attachArchive(readJson
   .map((t) => ({ at: t.follow_on_unreadable.at, text: `${t.key}: ${unreadableFollowOn(t.follow_on_unreadable.raw)}` }));
 
 // The batch's follow steps listed in needs-you (followChecks): {key, ticket, text, claim}, `text` from
-// its first check on, `claim` the session checking it or null. One that cannot be read lists none.
+// its first check on, `claim` the session (or person) checking it or null. One that cannot be read lists none.
 export function followsOf(r, register = readRegister(r.state), checks = followChecks) {
   let fs;
   try { fs = checks({ slug: r.slug, stateDir: r.state, q: readJson(r.queue, null) }, register); } catch { return []; }
-  return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? null }));
+  return fs.map(({ t, item }) => ({ key: t.key, ticket: item.ticket, text: followCheckText(item).replace(/ Then say done\.$/, ''), claim: item.claim?.session ?? item.claim?.person ?? null }));
 }
 
-export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks } = {}) {
+// `putOffs` reads needs-you's put-off items of every batch, by resolved state folder (putOffItemsByState).
+export async function checkin({ times, now = new Date(), dir = digestDir(), list = repos(), bin = E.binDir(), self = null, pid = process.pid, promote = readPromotion, standingFor = readStanding, checkJira = doneParks, putOffs = putOffItemsByState } = {}) {
   const slot = latestSlot(times, now);
   if (!slot) return { status: 'not_due', push: null };
   mkdirSync(dir, { recursive: true });
@@ -660,6 +760,18 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const stopWeek = weekOf(slot.id);
     const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
     const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
+    // The same page carries each repo's settle counts (decider.mjs settleCounts), on its standing batch,
+    // from every batch of the repo the page lists and the standing batch's archived ones.
+    const settlesOf = (r) => {
+      if (r.batch || last?.stop_week === stopWeek) return null;
+      const states = [...new Set([...stopStates(r), ...list.filter((x) => x.slug === r.slug && x.batch).map((x) => x.state)])];
+      const log = states.flatMap(readDeciderLog);
+      const decisions = states.flatMap((s) => readDecisions(s).taken);
+      const end = slot.at.getTime();
+      const start = windowStart(end);
+      const lines = settleLines({ now: settleCounts(log, decisions, start, end), before: settleCounts(log, decisions, windowStart(end, undefined, 2), start) });
+      return lines.length ? lines : null;
+    };
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
     // Promotion is the repo's, so only its standing batch asks it. A repo with the standing item on has
     // that item in needs-you instead, so the window asks nothing.
@@ -671,6 +783,12 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       if (p.why) return { why: p.why };
       recordOffered(r.state, p.range);
       return promotionQuestion({ slug: r.slug, p, dir, name });
+    };
+    // Read once for the page, only once a batch asks; one that cannot be read lists none.
+    let offs = null;
+    const offsOf = (r) => {
+      if (!offs) { try { offs = putOffs(now.getTime()); } catch { offs = new Map(); } }
+      return offs.get(resolve(r.state)) ?? [];
     };
     const groups = list.map((r) => {
       const { taken, checks, overrides } = readDecisions(r.state);
@@ -689,7 +807,8 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         // A lever's adopt or revert is listed with its evidence under Levers instead.
         decisions: taken.filter((d) => inWindow(d) && !overridden.has(d.id) && !d.lever),
         checks: checks.filter(inWindow),
-        putOff: putOffQuestions(r, register).map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) })).filter((p) => p.tickets.length),
+        takenForYou: readTaken(r.state).filter(inWindow),
+        putOff: putOffList(r, register, done, offsOf(r)),
         promotion: promotionOf(r),
         jira,
         stalled: stalledPrs(r, now),
@@ -699,6 +818,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         warnings: [...readWarnings(r.state), ...followOnWarnings(r)].filter(inWindow),
         moves: readQueueMoves(r.state).filter(inWindow),
         stops: stopsOf(r),
+        settles: settlesOf(r),
       };
     });
     const maintenance = digestNotes().filter(inWindow);
@@ -707,10 +827,12 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
       const why = buildLeversPage();
       if (why) levers.push({ slug: null, line: `the Levers page could not be rebuilt, so it may be out of date: ${why}`, open: false });
     }
+    const idle = idleLevers({ list, seen: last?.levers_idle ?? {}, now });
+    levers.push(...idle.lines);
     const page = join(dir, `${name}.md`);
     let spend;
     try { spend = spendLines(readLedger()); } catch (e) { spend = [`the spend ledger could not be read: ${e.message}`]; }
-    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers }));
+    writeFileSync(page, renderPage({ slot: slot.id, since, groups, bin, maintenance, spend, levers, now }));
     const nq = groups.reduce((n, g) => n + g.questions.length, 0);
     const nd = groups.reduce((n, g) => n + g.decisions.length, 0);
     const nc = groups.reduce((n, g) => n + g.checks.length, 0);
@@ -731,7 +853,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const push = nd || nm || nw || nl || nwait || nmv || fresh.some((k) => !pushed.has(k))
       ? { key: `digest:${slot.id}`, text: `Check-in ${slot.id.slice(11)}: ${nq} question(s)${asks.length ? `, ${asks.length} promotion question(s)` : ''}, ${nd} decision(s)${nc ? `, ${nc} check(s)` : ''}${nl ? `, ${nl} lever change(s)` : ''}${nm ? `, ${nm} maintenance note(s)` : ''}${nw ? `, ${nw} warning(s)` : ''}${nwait ? `, ${nwait} wait(s) holding tickets` : ''}${nmv ? `, ${nmv} placed ticket(s) moved` : ''} across ${repoCount} repo(s). ${page}` }
       : null;
-    writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, stop_week: stopWeek, by: self, push }, null, 2)}\n`);
+    writeFileSync(lastFile(dir), `${JSON.stringify({ slot: slot.id, through: now.toISOString(), page, questions: nq, decisions: nd, listed, lever_seen: leverSeen, levers_idle: idle.seen, stop_week: stopWeek, by: self, push }, null, 2)}\n`);
     const ledger = presentAsks({ list, groups, fresh, pushed, page, push, now });
     return { status: 'sent', slot: slot.id, page, questions: nq, promotions: asks.length, decisions: nd, push, ledger };
   } finally { lock.release(); }
@@ -772,10 +894,11 @@ function presentAsks({ list, groups, fresh, pushed, page, push, now }) {
   });
 }
 
-// Pushed at once, outside the check-in times: each parked ticket whose question reads production broken.
+// Pushed at once, outside the check-in times: each urgent park (question-arms.mjs urgentPark), an
+// expedited one marked so.
 export const urgentParks = (parked, slug) => parked
-  .filter((p) => PRODUCTION_BROKEN.test(p.question ?? ''))
-  .map((p) => ({ key: `urgent:${slug}:${p.key}`, text: `${p.key}: ${p.question}` }));
+  .filter(urgentPark)
+  .map((p) => ({ key: `urgent:${slug}:${p.key}`, text: `${p.key}${p.expedited ? ' (expedited)' : ''}: ${p.question}` }));
 
 // Marks a line of the latest page: the question or decision named by `match`, with `note`, after `trim`
 // takes off what no longer applies.

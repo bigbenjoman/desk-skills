@@ -16,6 +16,13 @@ the next pass logs the re-arm for needs-you. If you cannot re-arm it, say why wi
 `loop-tick.mjs could-not "<why>"`. A pass run by hand in another session, with no `--next`, leaves the
 loop with the session that recorded its next pass.
 
+**The loop paces itself.** Take the next pass's delay from `loop-tick.mjs pace`, its `seconds`: 60
+after a tick that saw the batch change, doubling while nothing changes, never over 270, under the
+5-minute prompt cache. Schedule the next tick at it and record it with `queue.mjs next-pass
++<seconds>`. Between passes, read what changed with `desk-q delta <repo>`, which prints one line per
+change and nothing when nothing changed, rather than rendering the queue. A session for a batch the
+supervisor runs arms no monitor at all (*Handing a batch to the supervisor*).
+
 Spend follows config §3b. Where "Autopilot batch budget (USD)" is `none`, leave `budget_usd` unset so
 `pass.mjs` never stops spawning, and do not surface a running total as a finding. Where a cap is set,
 `pass.mjs` stops spawning at it and says so. The per-worker budget is a runaway guard, not a cap on
@@ -31,11 +38,20 @@ budget and whether its worktree holds uncommitted work.
 
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
-parked (its park kind and failure class) or kept waiting by a hold (usage, memory harm by signal or
-low memory, the lock or the test lock queue, a collision, a red base, a gate reviewer down), and when
-that ended. desk-q's repo screen and the levers report show the week's hours per cause, the tickets
-affected and the top causes, each with the tracking issue `node stuck-time.mjs link <cause> <issue>`
-set; parked hours per ticket is a lever guardrail.
+parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
+limit, a limit on one model, pacing, both logins past the switch share, or an escalation waiting on
+it; memory harm by signal or low memory, the lock or the test lock queue, a collision, a red base, a
+gate reviewer down), and when that ended. desk-q's repo screen and the levers report show the week's
+hours per cause, the tickets affected and the top causes, each with the tracking issue
+`node stuck-time.mjs link <cause> <issue>` set; parked hours per ticket is a lever guardrail. The
+local Levers Trends page adds, for tickets shipped in the last 30 days, each one's hours held by those
+usage causes, your minutes per park and per escape, and the Codex and OpenCode Go allowance per
+shipped ticket (`hold-hours.mjs`). It also shows each shipped ticket's use of each account's 5-hour
+and weekly limits at the quota calibration runner's weights, scaled by a calibration from the usage
+ledger's readings, with headless and interactive use fitted apart. Beside that are the part of each
+day's weekly rise that local use does not explain (the outside or cloud share) and a weekly trend
+standardised to the whole record's mix of ticket sizes (`quota-per-ticket.mjs`). Only the local
+Levers writers render it, so it is never in a page shared beyond this computer.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
@@ -58,6 +74,28 @@ is neither parked nor requeued. Hung again at the same head, it is not restarted
 to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
 against their session logs before setting `on`.
 
+**Waits code can settle are settled by code** (`pass.mjs`, config §3b "Reconcile typed
+waits", unset `off`, and one row per rule). Straight after the clears-when checks, each pass records
+done a waiting ticket that is Done in Jira with its own PR merged, drops a step of the person's marked
+Done and clears its not-now, releases a hold whose blockers are all on the base, types an unreadable
+clears-when naming one other ticket as `ticket <KEY> done` (one naming several is said once and left),
+and retries a failed ticket on a timer or changed evidence, at most twice per ticket, failure class
+and head, putting the third failure to the person. Each settle is in `reconcile.jsonl` and the digest's
+Taken for you; at `shadow` the pass changes nothing and says each would-do once.
+
+**The decider gets judgement items only** (`decider.mjs judgementSort`, config §3b "Decider: judgement
+items only", unset `shadow`). Before a session starts, each item is sorted by its cause. One a code step
+settles once that step's preconditions hold (an unreadable clears-when naming one other ticket, under
+"Reconcile: prose waits on one ticket" at `on`, read through the step's own predicates in
+`reconcile-modes.mjs`) is left to that step at `on`. Only the park itself is, never a line the pass
+prints about its ticket, such as that step's settle refused. Two never reach the decider: a held
+ticket, which the pass's parked list leaves out (`desk/bin/pass/report.mjs` `ownParks`), and a failure on the
+retry rule's timer, which the pass lists as waiting on nobody. One in the judgement list
+(an acceptance-criteria change, a scope conflict, a product question, a failure still unexplained after its
+timed retries) goes to the session, and so does one in neither, logged as `unclassified` in
+`decider.jsonl`. At `shadow` each item still goes, and each it would have left is logged as
+`would-skip`. The session's settings are no wider for it.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
@@ -68,6 +106,23 @@ parked round from its park write to its end (a lower bound), the decider's sessi
 listed or the person's session between its answers (approximate; an answer from a shell costs none),
 and the next round to its first stage marker, cache reads and writes apart. A step that cannot be read
 whole, a killed worker's, is marked incomplete, never 0.
+
+**Worker main chains write to the 1-hour prompt cache; review seats write to the 5-minute one.**
+`spawn-worker.sh` unsets `FORCE_PROMPT_CACHING_5M` for the worker and its preflight. Triage's two
+passes (`triage.sh`), the decider (`decider.mjs`) and the usage probe (`usage-probe.mjs probeEnv`)
+each set it to `1`. Moving either one costs more. A worker often goes more than 5 minutes between
+requests (a test run, a CI wait, a review round). On the 5-minute cache it would write its whole prefix
+again after each such gap, where the 1-hour cache writes it once and then reads it. A review seat ends
+within minutes, so the 1-hour cache would charge its higher write price (Opus list: $8/M against $5/M,
+`worker-cost.mjs MODEL_PRICES`) for writes nothing reads after five minutes. Both weigh the same
+against the usage limits, so cost alone decides. This rests on the cache report
+(`desk/bin/cache-report.mjs`), which splits each caller's cache writes into 1-hour and 5-minute ones
+and prices them. Its before/after mode (`--before <from>..<to> --after <from>..<to>`) compares each
+caller's write dollars per request and per session across a TTL change: read across DS-649, which
+moved the review seats to the 5-minute cache, for DS-650's keep-or-revert check. That closed the
+cache-TTL audit (DS-1439) with no change. `tests/test_spawn_worker_agents.mjs` holds the worker's
+unset override. `tests/test_triage_inputs.sh`, `tests/test_decider.sh` and `tests/test_desk_q_usage.mjs`
+hold the review seats' `1`.
 
 **Every paid test call takes a reservation first** (`desk-spend.mjs reserve <repo> <ticket> <cents>`,
 then `settle <id> <cents>` with its actual cost). One lock on this computer's ledger
@@ -124,6 +179,24 @@ and finder model left as the row sets them. A model the CLI cannot start on fail
 start's `runs.jsonl` line name the model it drew, and the ticket is left out of the lever's evidence.
 A repo whose `standard=` already names its model never draws it, nor does one with cloud workers.
 
+The `text-model` lever trials the Stage 7 model: a ticket drawn on for it runs its Stage 7 start on its
+model (`sonnet`) at `high` effort, in place of `text=` (or of the ticket's tier with none set), and
+every other start as it would have. `trial:text-model` in the Phase 0 levers row enrols a repo. Since it
+moves that one start, a ticket may carry it beside any other lever, `worker-model` included, whose
+model never reaches that ticket's Stage 7 start. A model the CLI cannot start on falls back as
+`worker-model`'s does. It is weighed on the Stage 7 starts' dollars per ticket, and its redo guardrail
+counts each later start that wrote the PR's title or body or a ticket comment again, and one more where
+the person rewrote any of them by hand. A ticket whose
+Stage 7 runs in the cloud draws no arm, its pin's `drew_none` saying why, and one whose Stage 7 ran on
+another model than its arm's is weighed under neither.
+
+The `meter` lever shows a worker its own spend: after each tool call it reads one line, `Meter: turn 12,
+context 84,321 tokens, cost so far $1.23 (API-equivalent), elapsed 14m 05s`. The figures are the
+session's, read from its transcript, its subagents' requests counted in the cost; a worker started fresh
+after a handoff starts again from zero. A cost with any request that cannot be read or priced (an
+endpoint model's) shows as `unknown`. Nothing tells the worker what to do with the line.
+`trial:meter` in the Phase 0 levers row enrols a repo, and it is weighed on dollars per ticket.
+
 **Each start attempt also leaves one launch evidence line** in `<state>/workers/<KEY>.launch.jsonl`
 (`model-router-evidence.mjs`): its attempt id, session, triage revision, kind, the configured, drawn
 and preflight-selected models, outcome, elapsed time, a fallback code and the model router's bounded
@@ -150,6 +223,16 @@ and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --ou
 approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>
 --synthetic <endpoint.json>` is a fixture trial, each arm's attempts in throwaway workspaces with blind
 sheets; and `report --out <dir>` writes both reports there, never to the live bench results ledger.
+`desk/bin/model-router-paid.mjs run --out <dir>` runs the same plan on the provider, started by hand
+and only behind the person's `approval.json` beside the plan. That file binds the plan digest, the
+desk revision, the routes, the fixed provider endpoints and prices, and each charged account's
+declared hard cap, overage and isolation from live workers. Anything it does not cover is refused
+with a typed refusal before any request. So is an attempt with no room left under the trial or
+account limit, or one whose staged input no longer matches the grant. Every reservation, request,
+usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, and an unknown charge
+keeps its reservation. The worker and scorer run only inside containment adapters that pass
+denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
+is refused as `containment_unverified`.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is
@@ -173,6 +256,20 @@ name it a cross-ticket skip and the ticket whose pass it took. Any change runs o
 so does a spawn after a failure or a usage limit, which leave the ticket no record of its own (another
 ticket's pass can still stand for it), or with an input that cannot be read. Delete both records to force one. Off, every preflight runs as it did, with no `--effort`.
 
+**The `preflight` lever has three values.** `config` runs every preflight as the lever off does;
+`fingerprint` is the skip and low effort above, which a levers row naming `preflight` pins; `haiku`
+is `fingerprint` with the write, deny, codex and agent checks on Haiku. `READ`, every `TOOLn` and
+`JIRA` run in a second call on the worker's own model and login, because a live replay of recorded
+preflights had Haiku answer BLOCKED on them where the worker's model answered OK. That call's `MODEL`
+line still proves the worker can start. Its lines read `[preflight] checks on haiku, READ, TOOL and
+JIRA on <model>`; where a Haiku check already failed, the second call is not made and the start stops.
+A Haiku session that refuses or answers no check is no verdict: every check runs again, in one call,
+on the worker's model, the preflight
+says `[preflight] haiku-fallback: <why>`, and the ticket records `preflight_fallback=haiku`. A worker
+on an endpoint model runs its checks on that model, never Haiku. An `auto` repo draws `haiku` only
+once the lever has an evaluation on record in its `lever-evals.jsonl`; until then its tickets draw
+`config` or `fingerprint`, and the Levers page says why on the lever.
+
 **With the `effort` lever on, no ticket runs in a cloud session**, because nothing gives one an
 effort. At config §3b Worker location `cloud`, the plan keeps every ticket local and its `runs:` line
 says why, and a ticket already placed in the cloud parks at its start, as does one starting with a
@@ -182,10 +279,32 @@ turning the lever on is a change in itself, even with every start at `medium`: t
 the cloud now run here. The Phase 0 baseline leaves cloud workers out, so it covers a different set
 of tickets. There, compare each lowered start with that all-`medium` stretch instead.
 
-**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent) or
-`cloud`. Any other value refuses the plan, naming the row. At `cloud`, the batch plan's `workers:`
+**With the `command-chaining` lever on, a worker runs predictable dependent commands in one Bash
+call.** `spawn-worker.sh` adds `worker-contract-chaining.md` to that ticket's system prompt: it has the
+worker join steps such as `git add`, `git commit` and the push with `&&`, and keep apart any command
+that depends on reading the last one's output. Off, no part of it is in the prompt. It is weighed on
+dollars per ticket with no minimum set yet, so it can be tested but not adopted. `trial:command-chaining`
+in the Phase 0 levers row enrols a repo.
+
+**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent),
+`cloud`, or `cloud local=<n>%` (n from 1 to 99). Any other value refuses the plan, naming the row.
+`cloud local=<n>%` is `cloud` that keeps a fixed share of the cloud-able tickets on this computer:
+each is drawn into the share at admission by its key alone, so one dropped and admitted again lands
+on the same side, and a ticket in the share is pinned here (`location=local`, `pinned: local-share`),
+its `runs:` line saying "in the local share (config §3b Worker location)" and the `workers:` line how
+many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
+to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
+own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
+`text-model`, `handoff-threshold`, `command-chaining`, `meter`) is eligible in such a repo, "local
+share only": only the tickets that run here draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
+cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
-per-worker budget, and each admitted ticket's `runs:` line says where it can run. A ticket stays local,
+per-worker budget, and each admitted ticket's `runs:` line says where it can run. A session runs only
+in the repo's own environment, `claude --cloud --environment <id>` with the id config §3b "Cloud
+environment" names: with no id there, or a Claude Code whose `claude --help` lists no `--environment`,
+every ticket stays local and says why, and a plan refuses where another repo at `cloud` names the same
+id. A start whose `--environment` is refused is never made again without it: that ticket, and every
+cloud-able one after it that pass, runs here, naming the refusal. A ticket stays local,
 with the reason, when its triage record says it renders (the browser lock and a dev server), needs a
 database, or names a §4 Local service in `needs_services`, unless config §3b "Cloud environment"
 says its environment provides it (`db`, `browser`, `services:<names>`). It also stays local when the
@@ -199,9 +318,18 @@ local-only tickets: a cloud-able one takes a local slot only with the cloud full
 for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
-minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
-workers count against it, so another repo's or batch's running workers never hold it. No running
+minutes, 5 unset), the local cap loses only the workers your measured use leaves no room for, for
+local-only tickets, and cloud-able tickets go only to the cloud. Each pass reads what processes
+other than desk's hold over the baseline rows: the cap is the workers still fitting at 3 GB each
+under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
+after your CPU use, counted against every local worker on the computer. It never goes under
+`person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
+`cpu-cores` row the floor alone holds. Change it with `desk-env machine set person-use-floor=<n>`;
+desk-q's cap leaves it out, showing the one the last pass recorded. The cap and the floor are the computer's, counted against
+every local worker on it where the machine profile sets a worker cap, so several batches' floors never
+add up past it. Each batch still keeps one
+local worker of its own (none with a floor of 0), counted against only that batch's own local
+workers, so another repo's or batch's running workers never hold every slot. No running
 worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
 every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
 once it runs. Input idle for longer turns the
@@ -223,7 +351,12 @@ names the mode, since when, and `desk-env machine set person-use=off`, and its L
 With config §3b "Cloud environment" set, each cloud prompt first has the
 session check `DESK_CLOUD_ENV` names that environment, stopping with "wrong cloud environment" if not
 (a stall report on it names that as a cause), and says how to start the database (§4 Database migrate
-and Seed after it), the services and the dev server. A session that renders pushes its screenshots to
+and Seed after it), the services and the dev server. **Every cloud session runs the installed desk
+release**: its brief, a fix try's included, first rebuilds the desk plugin from that commit, and the
+session stops with "desk release not built" where it cannot. The pass records the commit as
+`cloud.desk`, and a fix try sent to a session started on another release moves it to the installed one
+first. With no full commit installed (an unversioned install), or one not on origin/main, no cloud
+session starts and its tickets run here, and the pass says why. A session that renders pushes its screenshots to
 `desk-shots/<branch>/<its start time>` and leaves
 `_drag <file>_` cells in its PR. Before recording it done, the pass copies them into the ticket's
 screenshot directory, where the undraft step uploads them as a local worker's, and deletes that ref
@@ -339,7 +472,11 @@ ended, is no writer's. A merged ticket's session on that watch with no push is e
 one whose end failed (it is not retried), one that pushed after it, and one recorded abandoned
 (`queue.mjs stop`, a fix try's restart), which the pass leaves alone because a new session may be
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
-not end it. Its done records them so none is asked about twice. The item is regrouped every pass,
+not end it. Each session is named with the account (login email) it ran on, since claude.ai/code
+shows a session only to that account. Its done records them so none is asked about twice, and so
+does its gone, for sessions that no longer show anywhere. Archiving is housekeeping, so the item is
+never counted as needing you and never pushed: it is listed under `For your information` (desk-q's
+group of that name) until done or gone clears it. The item is regrouped every pass,
 so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
 cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until

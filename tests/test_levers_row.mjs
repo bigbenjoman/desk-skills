@@ -66,7 +66,7 @@ const env = (extra = {}) => {
   return { ...e, HOME, GIT_CONFIG_NOSYSTEM: '1', DESK_CONFIG: CFG, DESK_CONFIG_ROOT: CROOT, DESK_STATE: STATE, DESK_AUTOPILOT_STATE: STATE,
     DESK_QUEUE: QUEUE, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_MACHINE: join(T, 'none.md'), ...extra };
 };
-const run = (args, extra) => spawnSync('node', [join(BIN, 'desk-env.mjs'), 'levers', ...args], { cwd: join(T, 'repo'), env: env(extra), encoding: 'utf8' });
+const run = (args, extra) => spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'levers', ...args], { cwd: join(T, 'repo'), env: env(extra), encoding: 'utf8' });
 const lines = (r) => r.stdout.trim().split('\n');
 const state = (r, lever) => lines(r).find((l) => l.startsWith(`${lever}: `))?.slice(lever.length + 2);
 const others = (r, lever) => [...new Set(['codex', 'effort', 'failure-class', 'memory', 'preflight', 'review-reuse', 'wrappers'].filter((n) => n !== lever).map((n) => state(r, n)))];
@@ -89,11 +89,25 @@ setRow('`auto preflight`');
 let r = run([]);
 t('AC1 exits 0', r.status, 0);
 t('AC1 preflight is pinned', state(r, 'preflight'), 'pinned');
-t('AC1 every other lever is auto', others(r, 'preflight'), ['auto']);
+t('AC1 every other lever is auto', others(r, 'preflight').sort(), ['auto', 'auto, eligible, not drawing']);
 t('AC1 only the pin is on', lines(r)[0], 'on: preflight');
 const autoPin = admitPin();
 t('AC2 a ticket admitted under auto preflight is pinned with preflight on, outside any trial', [autoPin?.set.includes('preflight'), Object.hasOwn(autoPin?.arms ?? {}, 'preflight')], [true, false]);
-t('AC2 and only the levers auto hands to trials draw arms', Object.keys(autoPin?.arms ?? {}).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'review-reuse', 'worker-model', 'wrappers']);
+// The row names no `trial:<lever>`, so no quality-risk lever is enrolled: only the low-risk ones draw.
+t('AC2 and only the levers auto hands to trials draw arms', Object.keys(autoPin?.arms ?? {}).sort(), ['failure-class', 'handoff-threshold', 'memory', 'start-text', 'wrappers']);
+
+// ---- DS-1550: the arms a trial draws, named in the row ------------------------------------------------
+setRow('`progress-budget` `auto` `trial:finder-model=sonnet`');
+r = run([]);
+t('DS-1550 AC5 desk-env levers prints the lever as auto with the arms it draws', [state(r, 'finder-model'), state(r, 'wrappers'), r.status], ['auto, drawing config and sonnet', 'auto', 0]);
+t('DS-1562 AC1 a quality-risk lever no trial: names reads eligible, not drawing', [state(r, 'codex'), state(r, 'worker-model')], ['auto, eligible, not drawing', 'auto, eligible, not drawing']);
+const trials = lines(r).find((l) => l.startsWith('levers: '));
+t('DS-1562 AC1 and the summary line leaves it out', [/codex|worker-model/.test(trials), /finder-model trial 0\/40/.test(trials)], [false, true]);
+appendFileSync(join(HOME, '.desk-autopilot', 'acme__widgets', 'levers.jsonl'), `${JSON.stringify({ v: 1, id: 'k1', at: '2026-11-01T00:00:00Z', repo: 'acme__widgets', lever: 'codex', kind: 'override', from: 'trial', to: 'off', value: 'off', actor: 'ben', reason_code: 'ben_override', reason: 'x' })}\n`);
+t('DS-1562 one no longer on trial does not read as eligible', state(run([]), 'codex'), 'auto');
+setRow('`auto` `trial:finder-model=opus`');
+r = run([]);
+t('DS-1550 AC3 an arm the lever does not have is said, naming its values, and the lever reads off', [state(r, 'finder-model'), /trial:finder-model=opus names opus, not one of finder-model's values \(sonnet, haiku/.test(r.stderr)], ['off', true]);
 
 // ---- AC3: none --------------------------------------------------------------------------------------
 setRow('`none`');
@@ -106,7 +120,11 @@ setRow('`preflight`');
 r = run([]);
 t('AC4 preflight is pinned', state(r, 'preflight'), 'pinned');
 t('AC4 the others are off', others(r, 'preflight'), ['off']);
-t('AC4 levers <name> still prints on', run(['preflight']).stdout.trim(), 'on');
+t('AC4 a lever the row does not name prints off', run(['wrappers']).stdout.trim(), 'off');
+setRow('`wrappers`');
+t('AC4 levers <name> still prints on', run(['wrappers']).stdout.trim(), 'on');
+setRow('`preflight`');
+t('DS-1441 a row naming preflight, a lever with values, prints the value it pins', run(['preflight']).stdout.trim(), 'fingerprint');
 
 // ---- AC7: auto none ---------------------------------------------------------------------------------
 setRow('`auto none`');
@@ -151,7 +169,7 @@ run(['memory'], { DESK_AUTOPILOT_WORKER: '1' });
 t('AC11 an unpinned worker reads the row but logs nothing', log('acme__widgets').filter((e) => e.kind === 'row_change').length, 2);
 // Readers of one edit at once record it once: the log is read and written under its lock.
 const runAsync = () => new Promise((res) => {
-  const c = spawn('node', [join(BIN, 'desk-env.mjs'), 'levers'], { cwd: join(T, 'repo'), env: env(), stdio: 'ignore' });
+  const c = spawn('node', [join(BIN, 'desk-env-cli.mjs'), 'levers'], { cwd: join(T, 'repo'), env: env(), stdio: 'ignore' });
   c.on('close', res);
 });
 await Promise.all(Array.from({ length: 6 }, runAsync));
@@ -207,12 +225,13 @@ writeFileSync(join(HOME, '.desk-autopilot', 'acme__widgets', 'levers.jsonl'), fi
 setRow('`preflight auto`');
 r = run([]);
 const summary = (x) => lines(x).filter((l) => l.startsWith('levers: '));
-// The quality-risk levers are on trial from the start too, with no ticket drawn yet.
-const QR_TRIALS = ' · codex trial 0/40 · review-reuse trial 0/40 · effort trial 0/40 · finder-model trial 0/40 · worker-model trial 0/40 · question-handling trial 0/30 · handoff-threshold trial 0/30';
-t('DS-644 AC6 the summary line reads each managed lever\'s state', summary(r), [`levers: preflight pinned · wrappers adopted (holdback 23) · memory trial 31/30${QR_TRIALS}`]);
-t('DS-644 AC6 and is the last line', [lines(r).at(-1), r.status], [`levers: preflight pinned · wrappers adopted (holdback 23) · memory trial 31/30${QR_TRIALS}`, 0]);
+// The other low-risk levers are on trial too, with no ticket drawn yet. The row's trial: names no
+// quality-risk lever, so none is on the line.
+const OTHER_TRIALS = ' · question-handling trial 0/30 · handoff-threshold trial 0/30 · start-text trial 0/30';
+t('DS-644 AC6 the summary line reads each managed lever\'s state', summary(r), [`levers: preflight pinned · wrappers adopted (holdback 23) · memory trial 31/30${OTHER_TRIALS}`]);
+t('DS-644 AC6 and is the last line', [lines(r).at(-1), r.status], [`levers: preflight pinned · wrappers adopted (holdback 23) · memory trial 31/30${OTHER_TRIALS}`, 0]);
 appendFileSync(join(HOME, '.desk-autopilot', 'acme__widgets', 'levers.jsonl'), `${JSON.stringify(ev({ id: 'w-over', at: ago(1), kind: 'override', lever: 'wrappers', from: 'adopted', to: 'overridden', value: 'off', actor: 'ben', reason_code: 'ben_override', reason: 'off by hand', decision_id: 'd1' }))}\n`);
-t('DS-644 AC10 an overridden lever shows its state and value', summary(run([])), [`levers: preflight pinned · wrappers overridden off · memory trial 31/30${QR_TRIALS}`]);
+t('DS-644 AC10 an overridden lever shows its state and value', summary(run([])), [`levers: preflight pinned · wrappers overridden off · memory trial 31/30${OTHER_TRIALS}`]);
 setRow('`preflight`');
 t('DS-644 AC7 a row with no auto prints no summary line', summary(run([])), []);
 setRow('`Preflight, auto`');

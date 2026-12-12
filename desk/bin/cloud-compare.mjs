@@ -5,8 +5,9 @@
 // and location, from the per-ticket rows (phase0-report.mjs ticketRows), every batch's, archived ones
 // included. A ticket counts once it has started: a cloud session or a local worker ran for it.
 //
-// A cloud session's tokens are never read (cloud-worker.mjs CLOUD_USAGE_WHY), so its tokens per merged
-// ticket read "unknown (cloud)", never 0, and a location's figure is over the merged tickets whose
+// A cloud session's tokens are read once its usage hook's ref is collected into its ended record
+// (cloud-worker.mjs collectCloudUsage); until then (CLOUD_USAGE_WHY) its tokens per merged ticket read
+// "unknown (cloud)", never 0, and a location's figure is over the merged tickets whose
 // tokens were all read, saying how many of how many where some were not. A cloud ticket leaves no
 // worker log, so without the repo's ticket ledger its parks are only those parked now: its park rate
 // is then marked partial.
@@ -94,7 +95,7 @@ export function compareText(result, { days, until, unread = [] }) {
     out.push('', ...table.map((row) => `  ${row.map((c, i) => (i < 2 ? c.padEnd(width[i]) : c.padStart(width[i]))).join('  ')}`.trimEnd()));
   }
   out.push('', 'TOKENS / MERGED adds fresh input, output, cache reads and cache writes over the merged tickets whose tokens were all read, with how many of how many where some were not.',
-    `A cloud session's tokens are never read: ${CLOUD_USAGE_WHY}.`,
+    `A cloud session's tokens are read from its usage hook's ref once the pass collects it; until then they are unknown: ${CLOUD_USAGE_WHY}.`,
     'ADMIT TO MERGE is the median hours from admission to merge. FIX TRIES / TICKET is the mean over the tickets started.',
     'PARK RATE is the share of them that parked at least once: their worker printed a park, they are parked now, or the repo\'s ticket ledger records one.',
     `A cloud ticket leaves no worker log, so where the repo has no ticket ledger its park rate counts only the tickets parked now, marked ${PARTIAL}.`);

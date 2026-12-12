@@ -103,6 +103,67 @@ test('a check found red stays red when a later read in the walk fails', () => {
   assert.deepEqual([commitFails.state, commitFails.checks.map((c) => c.name)], ['red', ['tests']]);
 });
 
+const cancelled = (url) => run('tests', 'cancelled', url);
+test('DS-1384 AC1 main green under a cancelled newest run reads green, and no spell starts', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'success', 'u/1')] },
+  }) });
+  assert.deepEqual(s, { state: 'green', tip_pending: true });
+  assert.equal(nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' }), null);
+});
+test('DS-1384 AC2 in a red spell, a later cancelled run leaves the end to the newest non-cancelled run', () => {
+  const failed = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] } }) });
+  const was = nextRecord(null, failed, { branch: 'main', merges: [], at: 'T1' });
+  // A success below the cancelled run ends the spell at that run.
+  const ended = baseState({ required: ['tests'], branch: 'main', was, read: reader({
+    [sha('c')]: { parent: sha('b'), runs: [cancelled('u/3')] },
+    [sha('b')]: { parent: sha('a'), runs: [run('tests', 'success', 'u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] },
+  }) });
+  assert.equal(ended.state, 'green');
+  assert.equal(nextRecord(was, ended, { branch: 'main', merges: [], at: 'T3' }), null);
+  // With no completed non-cancelled run since the failure, the failed run still decides: the spell goes on.
+  const going = baseState({ required: ['tests'], branch: 'main', was, read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] },
+  }) });
+  assert.deepEqual(going.checks, [{ name: 'tests', sha: sha('a'), url: 'u/1' }]);
+  assert.equal(nextRecord(was, going, { branch: 'main', merges: [], at: 'T2' }).since, 'T1');
+});
+test('DS-1384 AC3 a failed run under a newer cancelled one reads red, from the failed run', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('c')]: { parent: sha('b'), runs: [cancelled('u/7')] },
+    [sha('b')]: { parent: sha('a'), runs: [run('tests', 'failure', 'u/5'), cancelled('u/6')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'success', 'u/4')] },
+  }) });
+  assert.deepEqual(s, { state: 'red', sha: sha('c'), checks: [{ name: 'tests', sha: sha('b'), url: 'u/5' }] });
+  const rec = nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' });
+  assert.deepEqual([rec.checks[0].sha, rec.checks[0].url], [sha('b'), 'u/5']);
+});
+test('DS-1384 AC4 a check whose only completed runs are cancelled is not red', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [cancelled('u/1')] },
+  }) });
+  assert.equal(s.state, 'unknown');
+  assert.match(s.why, /no completed run of tests/);
+  assert.equal(nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' }), null);
+});
+test('DS-1384 AC2 a spell whose failed run is below a walk of cancelled runs goes on, as the record had it', () => {
+  const failed = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] } }) });
+  const was = nextRecord(null, failed, { branch: 'main', merges: [], at: 'T1' });
+  const walk = {};
+  const shas = 'fedcb'.split('').slice(0, WALK);
+  shas.forEach((c, i) => { walk[sha(c)] = { parent: sha(shas[i + 1] ?? 'a'), runs: [cancelled(`u/c${i}`)] }; });
+  walk[sha('a')] = { parent: null, runs: [run('tests', 'failure', 'u/1')] };
+  const going = baseState({ required: ['tests'], branch: 'main', was, read: reader(walk) });
+  assert.deepEqual([going.state, going.checks], ['red', was.checks]);
+  assert.equal(nextRecord(was, going, { branch: 'main', merges: [], at: 'T2' }).since, 'T1');
+  // With no spell to go on, the same walk is not red (AC4).
+  assert.equal(baseState({ required: ['tests'], branch: 'main', read: reader(walk) }).state, 'unknown');
+});
+
 test('the last merges are the repo\'s merged events, newest first', () => {
   const ev = [
     { repo: 'acme/w', pr: '1', event: 'merged', ticket: 'A-1', sha: 's1', at: 't1' },
@@ -200,7 +261,7 @@ test('AC3 the repair key is a ticket id for the branch the driver merges into, a
   const cfg = join(dir, 'config.md');
   writeFileSync(cfg, '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n\n## 4. Toolchain\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `DS-[0-9]+` |\n| Other work id patterns | `none` |\n');
   const kind = (id, env = {}) => {
-    const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'ticket-kind', id], { env: { ...process.env, DESK_DEFAULT_BRANCH: '', DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(dir, 'no-queue.json'), ...env }, encoding: 'utf8' });
+    const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'ticket-kind', id], { env: { ...process.env, DESK_DEFAULT_BRANCH: '', DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(dir, 'no-queue.json'), ...env }, encoding: 'utf8' });
     return r.status === 0 ? r.stdout.trim() : `exit ${r.status}`;
   };
   assert.deepEqual([kind('base-red-main'), kind('base-red-develop')], ['base-red', 'exit 2']);
@@ -218,7 +279,7 @@ test('DS-1212 AC2 desk-env ticketless-label names the label a repair PR opens wi
     return cfg;
   };
   const say = (id, cfg) => {
-    const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'ticketless-label', id], { env: { ...process.env, DESK_DEFAULT_BRANCH: '', DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(dir, 'no-queue.json') }, encoding: 'utf8' });
+    const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'ticketless-label', id], { env: { ...process.env, DESK_DEFAULT_BRANCH: '', DESK_CONFIG: cfg, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_QUEUE: join(dir, 'no-queue.json') }, encoding: 'utf8' });
     return `${r.status} ${r.stdout.trim()}${r.stderr.trim() ? ` | ${r.stderr.trim()}` : ''}`;
   };
   const set = row('no-jira', 'yes');
@@ -251,7 +312,7 @@ test('DS-1212 createLabelled: label at create, an opened PR found, a refused lab
 // DS-989: the walk through cachedRead, with every read the inner reader makes counted, and the cache
 // saved and reopened between loops as the driver's processes do.
 const { cachedRead, lsRemoteTip, originIs, RED_KEEP_MS } = await import('../desk/bin/base-red.mjs');
-const { openCache, CACHE_MS } = await import('../desk/bin/read-cache.mjs');
+const { openCache, CACHE_MS, etagKey } = await import('../desk/bin/read-cache.mjs');
 const counted = (commits, opts) => {
   const r = reader(commits, opts), calls = { tip: 0, commit: 0, runs: 0 };
   return { calls, read: { tip: (b) => (calls.tip++, r.tip(b)), commit: (s) => (calls.commit++, r.commit(s)), runs: (s) => (calls.runs++, r.runs(s)) } };
@@ -331,6 +392,16 @@ test('DS-989 AC4 a kept red read older than five minutes is read afresh: a rerun
   assert.equal(loop(path, read, t0 + RED_KEEP_MS).state, 'red');
   assert.equal(loop(path, read, t0 + RED_KEEP_MS + 1).state, 'green');
   assert.equal(calls.runs, 2);
+});
+
+test('DS-1384 a kept list holding a cancelled run is read afresh past five minutes: a rerun that failed on the same tip shows', () => {
+  const path = join(scratch('base-red-cache-'), 'base-runs.json');
+  const commits = { [sha('g')]: { parent: sha('f'), runs: [cancelled('u/c')] }, [sha('f')]: { parent: null, runs: [run('tests', 'success')] } };
+  const { read } = counted(commits, { tip: sha('g') });
+  assert.equal(loop(path, read, t0).state, 'green');
+  commits[sha('g')].runs = [run('tests', 'failure', 'u/r')];
+  assert.equal(loop(path, read, t0 + RED_KEEP_MS).state, 'green');
+  assert.equal(loop(path, read, t0 + RED_KEEP_MS + 1).state, 'red');
 });
 
 test('DS-989 a tip read with no parent (git ls-remote) takes it from a commit read, kept for the next loop', () => {
@@ -415,7 +486,7 @@ const URL78 = 'https://github.com/acme/widgets/actions/runs/78/job/5';
 const never = () => { throw new Error('not read'); };
 
 test('the setup steps are installs, cache restores, checkouts and the runner set-up, and not a build or test', () => {
-  for (const n of ['Install dependencies', 'Install browsers', 'npm ci', 'Set up job', 'Run actions/setup-node@v4', 'Run actions/checkout@v4', 'Restore cache', 'Run actions/cache@v4', 'pnpm install']) assert.ok(SETUP_STEP.test(n), n);
+  for (const n of ['Install dependencies', 'Install browsers', "Install desk's Playwright", 'npm ci', 'Set up job', 'Run actions/setup-node@v4', 'Run actions/checkout@v4', 'Restore cache', 'Run actions/cache@v4', 'pnpm install']) assert.ok(SETUP_STEP.test(n), n);
   for (const n of ['Run tests', 'Build', 'Lint', 'Typecheck', 'Run playwright tests']) assert.ok(!SETUP_STEP.test(n), n);
 });
 
@@ -430,6 +501,15 @@ test('a red base failed only at an install step is re-run once, and no repair is
   const d = baseRerun(rr(URL78), { reran: [], view: () => installFailed, status: never, perm: 'yes' });
   assert.deepEqual(d.rerun, ['78']);
   assert.match(d.why, /failed at a setup step \("Install browsers"\)/);
+});
+
+test('DS-1554 AC2 a setup failure whose run is still going waits for it to end, as GitHub re-runs no run in progress', () => {
+  const going = { jobs: [...installFailed.jobs, { name: 'record main', status: 'in_progress', conclusion: '', steps: [] }] };
+  const d = baseRerun(rr(URL78), { reran: [], view: () => going, status: never, perm: 'yes' });
+  assert.equal(d.rerun, undefined);
+  assert.match(d.wait, /failed at a setup step \("Install browsers"\).* is still going, so it is re-run once it ends/);
+  const ended = { jobs: going.jobs.map((j) => ({ ...j, status: 'completed' })) };
+  assert.deepEqual(baseRerun(rr(URL78), { reran: [], view: () => ended, status: never, perm: 'yes' }).rerun, ['78']);
 });
 
 test('a red base failed in a test or build step admits the repair as before', () => {
@@ -606,7 +686,8 @@ test('a base that could not be read keeps the record as it was', () => {
 
 // DS-970: the REST reads go conditionally, against a counting gh stub that answers 304 to the ETag it
 // last gave for a path, as GitHub does, and whose 304s the rate limit does not count.
-const { ghRead, condGet, parseHttp, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { ghRead, condGet, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { parseHttp } = await import('../desk/bin/gh-calls.mjs');
 const api = (store) => {
   const calls = [];
   const run = (args) => {
@@ -777,6 +858,17 @@ test('DS-1098 a check run naming no Actions run is kept; with none, the push run
   assert.equal(mixedState(many).state, 'unread');
 });
 
+test('DS-1358 the push runs are one read for the check runs and the waiting runs; one kept in an older shape is read again', () => {
+  const store = mixed([run('tests', 'failure', actionsUrl(30))]), kept = openCache(null);
+  for (const r of store[pushPath(sha('d'))].body.workflow_runs) r.status = 'completed';
+  // An id-only list kept under the path alone, as before the projection carried each run's status.
+  kept.set(`etag:${pushPath(sha('d'))}`, { etag: store[pushPath(sha('d'))].etag, value: ['30'] }, { ttl: ETAG_MS });
+  const gh = api(store), read = ghRead(R, { cache: kept, run: gh.run, viaGit: false, branch: 'main' });
+  assert.deepEqual(read.waiting(sha('d')), [{ id: '30', status: 'completed', conclusion: null }]);
+  assert.deepEqual(read.runs(sha('d')).map((r) => r.url), [actionsUrl(30)]);
+  assert.deepEqual(gh.calls.filter((c) => c.path === pushPath(sha('d'))).map((c) => [c.conditional, c.status]), [[false, 200], [true, 304]]);
+});
+
 // Recorded from GitHub for one main tip: filter=latest keeps a same-named check run per suite, and the
 // push runs' ids are the ones its Actions check runs' details_url name.
 test('DS-1098 on a recorded main tip only the push runs\' check runs are kept, not the workflow_run or schedule ones', () => {
@@ -789,6 +881,38 @@ test('DS-1098 on a recorded main tip only the push runs\' check runs are kept, n
   const kept = ghRead(repo, { cache: null, run: gh.run, viaGit: false, branch: 'main' }).runs(rec.sha);
   assert.deepEqual(kept.map((r) => r.name).sort(), ['bash 3.2', 'macOS plan', 'macOS shard 1/4', 'macOS shard 2/4', 'macOS shard 3/4', 'macOS shard 4/4',
     'plan', 'shard 1/6', 'shard 2/6', 'shard 3/6', 'shard 4/6', 'shard 5/6', 'shard 6/6']);
+});
+
+// Recorded from GitHub for a main commit whose one push run was cancelled: its `tests` summary job runs
+// always, so it concluded failure for the shards cancelled under it, while `record main` passed.
+const cancelledMain = (below) => {
+  const rec = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'base-red-main-cancelled.json'), 'utf8'));
+  const repo = 'bigbenjoman/desk-skills', parent = sha('b'), url = `https://github.com/${repo}/actions/runs/9/job/1`;
+  const store = {
+    [`repos/${repo}/commits/main`]: commitAt(rec.sha, parent),
+    [`repos/${repo}/commits/${parent}`]: commitAt(parent, null),
+    [`repos/${repo}/commits/${rec.sha}/check-runs?filter=latest&per_page=100`]: { etag: 'W/"rc"', body: rec.check_runs },
+    [`repos/${repo}/actions/runs?head_sha=${rec.sha}&branch=main&event=push&per_page=100`]: { etag: 'W/"rp"', body: rec.push_runs },
+    [`repos/${repo}/commits/${parent}/check-runs?filter=latest&per_page=100`]: runsAt('b', [run('tests', below, url)]),
+    [`repos/${repo}/actions/runs?head_sha=${parent}&branch=main&event=push&per_page=100`]: { etag: 'W/"pb"', body: { total_count: 1, workflow_runs: [{ id: 9, conclusion: below }] } },
+  };
+  return { rec, url, read: ghRead(repo, { cache: null, run: api(store).run, viaGit: false, branch: 'main' }) };
+};
+test('DS-1384 on a recorded cancelled main run the failed summary check reads cancelled, and its passes stand', () => {
+  const { rec, read } = cancelledMain('success');
+  const kept = read.runs(rec.sha), of = (n) => kept.filter((r) => r.name === n).map((r) => r.conclusion);
+  assert.deepEqual([of('tests'), of('record main'), of('plan'), of('shard 1/6')], [['cancelled'], ['success'], ['success'], ['cancelled']]);
+});
+test('DS-1384 AC1 AC3 AC4 the merge driver\'s read of main passes over a cancelled push run to the run below it', () => {
+  assert.deepEqual(baseState({ required: ['tests'], branch: 'main', read: cancelledMain('success').read }), { state: 'green', tip_pending: true });
+  const red = cancelledMain('failure');
+  assert.deepEqual(baseState({ required: ['tests'], branch: 'main', read: red.read }), { state: 'red', sha: red.rec.sha, checks: [{ name: 'tests', sha: sha('b'), url: red.url }] });
+  assert.equal(baseState({ required: ['tests'], branch: 'main', read: cancelledMain('cancelled').read }).state, 'unknown');
+});
+test('DS-1384 condGet: a value kept under another projection is read in full, then kept under this one', () => {
+  const c = openCache(null), gh = api({ p: { etag: 'W/"x"', body: { a: 1 } } });
+  for (const jq of ['old', 'new', 'new']) condGet('p', (j) => j, c, gh.run, jq);
+  assert.deepEqual(gh.calls.map((x) => [x.conditional, x.status]), [[false, 200], [false, 200], [true, 304]]);
 });
 
 // jq stands in for gh's own (gojq): the projections use nothing the two differ on.
@@ -813,8 +937,8 @@ if (hasJq) test('DS-970 each read sends its gh-side projection, and what it give
     [RUNS_JQ, { total_count: 2, check_runs: [{ name: 'tests', status: 'completed', conclusion: 'failure', details_url: 'u/1', html_url: 'h/1', output: { text: 'x'.repeat(5000) } }, { name: 'lint', status: 'queued', conclusion: null, html_url: 'h/2' }] }],
     [RUNS_JQ, { message: 'odd' }],
   ];
-  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push' }] };
-  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30 }, { id: 33 }] });
+  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', status: 'completed', conclusion: 'cancelled', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push', status: 'pending' }] };
+  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30, status: 'completed', conclusion: 'cancelled' }, { id: 33, status: 'pending', conclusion: null }] });
   for (const [expr, body] of bodies) {
     const answer = (txt) => () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"e"\r\n\r\n${txt}` });
     const call = (txt) => { const g = ghRead(R, { cache: null, run: answer(txt), viaGit: false }); return expr === COMMIT_JQ ? g.commit(sha('a')) : g.runs(sha('a')); };
@@ -837,7 +961,9 @@ test('DS-970 AC2 past CACHE_MS, when cachedRead\'s own entries expire, the whole
     assert.deepEqual(after.filter((c) => c.status !== 304), [], 'nothing but 304s');
   }
   // An ETag nothing has used for ETAG_MS is dropped.
-  assert.equal(openCache(path, { now: last + ETAG_MS + 1 }).get(`etag:${runsPath(sha('a'))}`), undefined);
+  const gone = openCache(path, { now: last + ETAG_MS + 1 });
+  assert.notEqual(openCache(path, { now: last }).get(etagKey(runsPath(sha('a')), RUNS_JQ)), undefined);
+  assert.equal(gone.get(etagKey(runsPath(sha('a')), RUNS_JQ)), undefined);
 });
 
 test('read-cache: an entry set with its own ttl outlives the cache\'s, and one without it does not', () => {
@@ -939,6 +1065,22 @@ test('read-cache: an entry set with its own ttl outlives the cache\'s, and one w
     assert.equal(read.work({ url: 'https://github.com/acme/widgets/actions/runs/9/job/1' }, { files }), 'ran');
     assert.equal(calls.filter((c) => c.includes('/actions/jobs/')).length, 4);
   });
+  test('DS-1399 AC1 a job log GitHub failed is kept failed in the cache and not asked for again; a rate-limit refusal is', () => {
+    const calls = [];
+    const stub = (args) => {
+      calls.push(args[1]);
+      if (args[1].includes('/jobs/1/')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+      return { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' };
+    };
+    const cache = openCache(null);
+    for (let i = 0; i < 3; i++) {
+      const read = ghRead('acme/widgets', { cache, run: stub, viaGit: false });
+      assert.equal(read.files('https://github.com/acme/widgets/actions/runs/9/job/1'), null);
+      assert.equal(read.files('https://github.com/acme/widgets/actions/runs/9/job/2'), null);
+    }
+    assert.deepEqual([calls.filter((c) => c.includes('/jobs/1/')).length, calls.filter((c) => c.includes('/jobs/2/')).length], [1, 3]);
+    assert.equal(cache.get('failed:job-log:1'), true);
+  });
   test('#1532 AC1/AC3 the driver\'s check keeps main red on a pass whose job log ran nothing, and a green read records the tip it read', () => {
     const dir = scratch('base-red-work-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip');
     mkdirSync(bin); mkdirSync(state);
@@ -1012,15 +1154,60 @@ else process.exit(1);
     assert.equal(noCi({ state: 'green' }, { checks: [BASE], tipRuns: [], seen: seen(31), now }).state, 'green');
     assert.equal(NO_CI_MS, 30 * 60e3);
   });
+  // base-tests.yml keeps one run going and one waiting per base, and a waiting run posts no
+  // check run until it starts, so a tip behind a long run has a push run waiting and no check run.
+  test('DS-1358 AC3 AC4 a tip whose push run waits behind a running one is not no_ci; green from below it stays tip_pending', () => {
+    const now = Date.parse('2026-12-04T10:00:00Z'), seen = { branch: 'feat/x', sha: sha('c'), at: new Date(now - 45 * 60e3).toISOString() };
+    const unknown = { state: 'unknown', why: 'w' }, pending = { state: 'green', tip_pending: true };
+    // The tip's base tests run, pending on its concurrency group (GitHub's status for it), the one below in progress.
+    const waiting = [{ id: '8', status: 'pending' }];
+    // AC3: 45 minutes behind a running one, read as a value or lazily.
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting: () => waiting, now }), unknown);
+    for (const status of ['queued', 'waiting', 'requested', 'in_progress']) assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting: [{ id: '1', status }], now }), unknown, status);
+    // AC4: newest completed run green below the tip, the tip's own waiting: green with the tip pending, as today.
+    const s = baseState({ required: [BASE], branch: 'feat/x', read: reader({
+      [sha('c')]: { parent: sha('b'), runs: [] },
+      [sha('b')]: { parent: sha('a'), runs: [{ name: BASE, status: 'in_progress', conclusion: null }] },
+      [sha('a')]: { parent: null, runs: [run(BASE, 'success')] },
+    }) });
+    assert.deepEqual(s, pending);
+    assert.deepEqual(noCi(s, { checks: [BASE], tipRuns: [], seen, waiting, now }), pending);
+    // A push run that completed with no check run (one replaced while it waited), none at all, or an unread list: no_ci as before.
+    for (const w of [[{ id: '2', status: 'completed' }], [], null, () => null, [{ id: '3' }]]) assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [], seen, waiting: w, now }).state, 'no_ci', JSON.stringify(w));
+    // Red stays red, and a check run on the tip needs no read of its push runs.
+    const red = { state: 'red', sha: sha('c'), checks: [] };
+    assert.equal(noCi(red, { checks: [BASE], tipRuns: [], seen, waiting, now }), red);
+    let asked = 0;
+    noCi(unknown, { checks: [BASE], tipRuns: [{ name: BASE, status: 'queued' }], seen, waiting: () => { asked++; return []; }, now });
+    assert.equal(asked, 0);
+  });
+  // base-tests.yml's `base gate` job skips the `base tests` job on a branch it reads as a ticket's.
+  test('DS-1366 AC4 noCi: a tip whose base tests job the gate skipped is not no_ci; a run still going, the gate alone or another workflow\'s is', () => {
+    const now = Date.parse('2026-12-05T10:00:00Z'), seen = { branch: 'feat/x', sha: sha('a'), at: new Date(now - 60 * 60e3).toISOString() };
+    const unknown = { state: 'unknown', why: 'w' };
+    const gate = { name: 'base gate', status: 'completed', conclusion: 'success' };
+    const skipped = { name: 'base tests', status: 'completed', conclusion: 'skipped' };
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [gate, skipped], seen, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [skipped], seen, now }), unknown);
+    assert.equal(noCi({ state: 'green', tip_pending: true }, { checks: [BASE], tipRuns: [skipped], seen, now }).state, 'green');
+    // Another job of the called workflow, under `base tests / `, is CI having run there too.
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: 'base tests / plan', status: 'completed', conclusion: 'success' }], seen, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ ...skipped, status: 'in_progress', conclusion: null }], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [gate], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: 'base testsuite', status: 'completed', conclusion: 'success' }], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: ['tests'], tipRuns: [skipped], seen, now }).state, 'no_ci');
+  });
   test('DS-1184 AC3 AC4 AC5 the driver\'s check on a feature base: red and green by its base check, no_ci 30 minutes on with none, cleared by a run', () => {
-    const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip');
+    const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip'), pushFile = join(dir, 'push.json');
     mkdirSync(bin); mkdirSync(state);
+    writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'completed' }]));
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
 const fs = require('fs'), a = process.argv.slice(2), tip = fs.readFileSync('${tipFile}', 'utf8');
 const ok = (body) => process.stdout.write('HTTP/2.0 200 OK\\r\\n\\r\\n' + JSON.stringify(body));
 if (a[0] === 'api' && a[1] === 'repos/acme/widgets/commits/feat%2Fx') ok({ sha: tip, parents: [] });
 else if (a[0] === 'api' && a[1].startsWith('repos/acme/widgets/commits/' + tip + '/check-runs')) ok({ check_runs: JSON.parse(fs.readFileSync('${runsFile}', 'utf8')).map((r) => ({ ...r, details_url: r.url })) });
-else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=feat%2Fx&event=push&per_page=100') ok({ total_count: 1, workflow_runs: [{ id: 7 }] });
+else if (a[0] === 'api' && a[1] === 'repos/acme/widgets/actions/runs?head_sha=' + tip + '&branch=feat%2Fx&event=push&per_page=100') { const w = JSON.parse(fs.readFileSync('${pushFile}', 'utf8')); ok({ total_count: w.length, workflow_runs: w }); }
 else process.exit(1);
 `, { mode: 0o755 });
     const cfg = join(dir, 'config.md');
@@ -1047,6 +1234,12 @@ else process.exit(1);
     writeFileSync(join(state, TIP_FILE), JSON.stringify({ branch: 'feat/x', sha: sha('c'), at: since }));
     assert.equal(check(sha('c'), []).state, 'no_ci');
     assert.deepEqual(Object.entries(liveNoCi(state, { branch: 'feat/x' })).filter(([k]) => k !== 'at'), [['branch', 'feat/x'], ['sha', sha('c')], ['since', since], ['checks', [BASE]]]);
+    // Its base tests run waiting behind a running one, past the 30 minutes, is not no CI.
+    writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'pending' }]));
+    assert.equal(check(sha('c'), []).state, 'unknown');
+    assert.equal(liveNoCi(state), null);
+    writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'completed' }]));
+    assert.equal(check(sha('c'), []).state, 'no_ci');
     // A run on the head ends it.
     assert.equal(check(sha('c'), job(BASE, 'success')).state, 'green');
     assert.equal(liveNoCi(state), null);
@@ -1056,7 +1249,9 @@ else process.exit(1);
 // A red summary check names the jobs under it that failed; a repair merged with the base still red is
 // followed by one more once a failed run includes its merge, up to the cap.
 {
-  const { repairAfter, failedOn, REPAIR_CAP, REPAIR_CAP_MS } = await import('../desk/bin/base-red.mjs');
+  const mod = await import('../desk/bin/base-red.mjs');
+  const { applySet } = await import('../desk/bin/queue-writer.mjs');
+  const { repairAfter, failedOn, REPAIR_CAP, REPAIR_CAP_MS } = mod;
   test('AC4 a red check names the failed jobs of its run, its own job left out, read once and kept', () => {
     let reads = 0;
     const read = { ...reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } }), jobs: () => { reads++; return ['types', 'shard 1/6']; } };
@@ -1109,9 +1304,10 @@ else process.exit(1);
     assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: first }), contains: contains(null), merged: [first], now: NOW }).wait, 'unread');
   });
   test('AC3 two repairs merged within the day and still red on a run holding the last: no third', () => {
-    const first = { key: rec.repair_key, state: 'done', merged_at: iso(5) };
+    // Each signed for the red it repaired, the one still failing (DS-1518).
+    const first = { key: rec.repair_key, state: 'done', merged_at: iso(5), red_sig: mod.redSignature(rec) };
     const k2 = E.baseRedKey('main', first.merged_at);
-    const second = { key: k2, state: 'done', merged_at: iso(1) };
+    const second = { key: k2, state: 'done', merged_at: iso(1), red_sig: mod.redSignature(rec) };
     const r = repairAfter(rec, { row: rows({ [rec.repair_key]: first, [k2]: second }), contains: contains(true), merged: [first, second], now: NOW });
     assert.equal(REPAIR_CAP, 2);
     assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last.key], [k2, [rec.repair_key, k2], k2]);
@@ -1122,14 +1318,90 @@ else process.exit(1);
     assert.equal(r2.key, E.baseRedKey('main', second.merged_at));
   });
   test('AC3 a new spell after two repairs of the base merged within the day starts none: the cap holds across spells', () => {
-    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6) };
-    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2) };
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: mod.redSignature(rec) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: mod.redSignature(rec) };
     const c = contains(true);
     const r = repairAfter(rec, { row: rows({}), contains: c, merged: [a, b], now: NOW });
     assert.deepEqual([r.key, r.cap.map((m) => m.key), r.last, r.after], [rec.repair_key, [a.key, b.key], null, undefined]);
     assert.deepEqual(c.calls, []);
     // Its own repair already admitted is worked on whatever the count.
     assert.equal(repairAfter(rec, { row: rows({ [rec.repair_key]: { state: 'running' } }), contains: c, merged: [a, b], now: NOW }).after, null);
+  });
+  // DS-1518: the cap counts repairs of the same failure only (redSignature: check, failed jobs, failing suites).
+  test('DS-1518 AC1 AC3 two repaired failures and a third, different failing suite: a repair starts whatever the count for the check', () => {
+    const { redSignature } = mod;
+    const red = (files) => ({ ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'], files }] });
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: redSignature(red(['scratch-import.test.ts'])) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: redSignature(red(['early.test.ts'])) };
+    const now = red(['fixture-evidence.test.ts']);
+    const r = repairAfter(now, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW });
+    assert.equal(r.cap, undefined, 'a new failure on the capped check gets a repair');
+    assert.deepEqual(r, { key: rec.repair_key, after: null });
+    // Two repairs of this same failure (the same suite, in either order of jobs and files) cap it.
+    const same = { checks: [{ name: 'tests', jobs: ['shard 1/8'], files: ['fixture-evidence.test.ts'] }] };
+    const a2 = { ...a, red_sig: redSignature(same) }, b2 = { ...b, red_sig: redSignature(same) };
+    assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [a2, b2], now: NOW }).cap.map((m) => m.key), [a2.key, b2.key]);
+    // One of them the same: under the cap, so a repair starts.
+    assert.equal(repairAfter(now, { row: rows({}), contains: contains(true), merged: [a, b2], now: NOW }).cap, undefined);
+    // A row kept before rows carried a signature is of no known failure: it does not count, so two of them
+    // do not cap a new failure (the DS-1518 incident, the day after this ships).
+    const { red_sig: _a, ...legacy } = a, { red_sig: _b, ...legacy2 } = b;
+    assert.deepEqual(repairAfter(now, { row: rows({}), contains: contains(true), merged: [legacy, legacy2], now: NOW }), { key: rec.repair_key, after: null });
+  });
+  test('DS-1518 a check whose log or jobs were not read is matched by its name: its own repairs count, never another check\'s', () => {
+    const { redSignature, redSigField, UNREAD } = mod;
+    const tests = { checks: [{ name: 'tests', jobs: ['shard 1/8'], files: ['fixture-evidence.test.ts'] }] };
+    const a = { key: 'base-red-main-20261130080000', state: 'done', merged_at: iso(6), red_sig: redSignature(tests) };
+    const b = { key: 'base-red-main-20261201060000', state: 'done', merged_at: iso(2), red_sig: redSignature(tests) };
+    // Two repairs signed for "tests", then a red on another check with no Actions run (no files, no jobs
+    // ever read): a repair starts.
+    const other = { ...rec, checks: [{ name: 'deploy', sha: sha('b'), url: 'https://ci.example.com/build/9' }] };
+    assert.deepEqual(redSignature(other), [`deploy|${UNREAD}|${UNREAD}`]);
+    assert.deepEqual(repairAfter(other, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }), { key: rec.repair_key, after: null });
+    // "tests" red again with its log unread: the repairs of "tests" count, so the cap holds for that check.
+    const unread = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'] }] };
+    assert.deepEqual(repairAfter(unread, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }).cap.map((m) => m.key), [a.key, b.key]);
+    // A repair admitted with its log unread counts against a later, fully read red of that check, and
+    // against no other check's.
+    const p1 = { ...a, red_sig: redSignature(unread) }, p2 = { ...b, red_sig: redSignature(unread) };
+    const read = { ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 1/8'], files: ['other.test.ts'] }] };
+    assert.equal(repairAfter(read, { row: rows({}), contains: contains(true), merged: [p1, p2], now: NOW }).cap.length, 2);
+    assert.equal(repairAfter({ ...rec, checks: [{ name: 'Lint', sha: sha('b'), jobs: [], files: [] }] }, { row: rows({}), contains: contains(true), merged: [p1, p2], now: NOW }).cap, undefined);
+    // A different failed job on the same check is another failure, read or not.
+    assert.equal(repairAfter({ ...rec, checks: [{ name: 'tests', sha: sha('b'), jobs: ['shard 2/8'] }] }, { row: rows({}), contains: contains(true), merged: [a, b], now: NOW }).cap, undefined);
+    // What the pass writes with queue.mjs set comes back as sameFailure reads it, a partial one too.
+    const stored = (r) => { const t = { key: 'k', state: 'done' }; applySet(t, [redSigField(r)]); return t.red_sig; };
+    assert.deepEqual(stored(unread), redSignature(unread));
+    assert.deepEqual(stored(other), redSignature(other));
+    assert.equal(repairAfter(read, { row: rows({}), contains: contains(true), merged: [{ ...a, red_sig: stored(unread) }, { ...b, red_sig: stored(unread) }], now: NOW }).cap.length, 2);
+    // baseState keeps an empty list for a read that found none, and none for a read that failed.
+    const r1 = { [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } };
+    const st = (files, jobs) => baseState({ required: ['tests'], branch: 'main', read: { ...reader(r1), files: () => files, jobs: () => jobs } });
+    assert.deepEqual(redSignature(st(null, [])), [`tests||${UNREAD}`]);
+    assert.deepEqual(redSignature(st([], null)), [`tests|${UNREAD}|`]);
+    assert.deepEqual(redSignature(st([], [])), ['tests||']);
+  });
+  test('DS-1518 redSignature is the same for the same failure read twice, and differs by suite, job or check', () => {
+    const { redSignature } = mod;
+    const s = (checks) => JSON.stringify(redSignature({ checks }));
+    assert.equal(s([{ name: 'tests', jobs: ['b', 'a'], files: ['y.test.ts', 'x.test.ts'], url: 'u1', sha: sha('a') }]), s([{ name: 'tests', jobs: ['a', 'b'], files: ['x.test.ts', 'y.test.ts'], url: 'u2', sha: sha('c') }]));
+    assert.notEqual(s([{ name: 'tests', files: ['x.test.ts'] }]), s([{ name: 'tests', files: ['z.test.ts'] }]));
+    assert.notEqual(s([{ name: 'tests', jobs: ['shard 1/8'] }]), s([{ name: 'tests', jobs: ['shard 2/8'] }]));
+    assert.notEqual(s([{ name: 'tests' }]), s([{ name: 'Lint' }]));
+  });
+  test('DS-1518 AC2 a red check keeps its log\'s failing-suite lines for the person, read with its files in one download', () => {
+    const { failingLines } = mod;
+    assert.deepEqual(failingLines('2026-12-10T00:35:01.1234567Z \x1b[31mFAIL\x1b[0m src/evidence.test.ts > fixture evidence is current\nPASS a.test.ts\nFAIL: not a suite\n'), ['FAIL src/evidence.test.ts > fixture evidence is current']);
+    assert.deepEqual(failingLines(null), []);
+    assert.equal(failingLines(Array.from({ length: 5 }, (_, i) => `FAIL t${i}.test.ts`).join('\n')).length, 3);
+    const calls = [];
+    const stub = (args) => { calls.push(args[1]); return { status: 0, stdout: 'FAIL src/evidence.test.ts > x\n' }; };
+    const read = ghRead('acme/widgets', { run: stub, viaGit: false });
+    const url = 'https://github.com/acme/widgets/actions/runs/7/job/3';
+    assert.deepEqual([read.files(url), read.lines(url)], [['evidence.test.ts'], ['FAIL src/evidence.test.ts > x']]);
+    assert.equal(calls.filter((c) => c.endsWith('/jobs/3/logs')).length, 1);
+    const s = baseState({ required: ['tests'], branch: 'main', read: { ...reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/runs/7/job/3')] } }), files: () => ['evidence.test.ts'], lines: () => ['FAIL src/evidence.test.ts > x'] } });
+    assert.deepEqual(s.checks[0].lines, ['FAIL src/evidence.test.ts > x']);
   });
   test('a spell whose repair has not merged, or has none yet, is on its own key, as before', () => {
     const c = contains(true);
@@ -1179,6 +1451,17 @@ else process.exit(1);
     assert.equal(readBaseNow({ repo: 'o/r', branch: 'main', checks: [], read: reader({}) }).state, 'none');
     const going = now({ [sha('b')]: { parent: null, runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] } });
     assert.equal(going.state, 'unknown');
+  });
+  test('DS-1554 AC2 a tip read by git names no parent, and a red below it, the tip still going, is still red', () => {
+    const tip = { sha: sha('b') };
+    const read = { ...reader({ [sha('b')]: { parent: sha('a'), runs: [{ name: 'CI gate', status: 'in_progress', conclusion: null }] }, [sha('a')]: { parent: null, runs: [run('CI gate', 'failure', 'u/1')] } }), tip: () => tip };
+    const at1554 = (r) => readBaseNow({ repo: 'o/r', branch: 'main', checks: ['CI gate'], was: kept, read: r });
+    assert.equal(at1554(read).state, 'red');
+    assert.equal(redNow(kept, at1554(read)), kept);
+    // a tip whose parent cannot be read is unread, which clears nothing
+    assert.equal(at1554({ ...read, commit: () => null }).state, 'unread');
+    // and one with no parent at all ends the walk as before
+    assert.equal(at1554({ ...read, commit: (s) => ({ sha: s, parent: null }) }).state, 'unknown');
   });
 }
 

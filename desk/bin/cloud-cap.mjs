@@ -48,7 +48,7 @@ export const SIGNALS = Object.freeze(['demand', 'usage', 'prs', 'sessions', 'fin
 // The signals whose going bad lowers the cap.
 const LOWERS = Object.freeze(['usage', 'prs', 'sessions', 'findings']);
 
-// The park line pass.mjs spawnCloud writes for a cloud start that failed, whatever failed.
+// The park line pass/start-cloud.mjs spawnCloud writes for a cloud start that failed, whatever failed.
 export const START_FAILED = /^cloud worker did not start\b/;
 
 // The rows through `get(key)` (a profile value or null): -> { on, floor, ceiling, windowMin, problems }.

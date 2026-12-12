@@ -14,6 +14,25 @@ import { execGit } from './remote-git.mjs';
 import { parseCommandItem } from './config-schema.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { firstLine } from './ship-times.mjs';
+import { prodTake } from './merge-lease.mjs';
+import { release as releaseLease } from './leases.mjs';
+import { END as DESK_PR_END } from './pr-body.mjs';
+
+// The prod lease a promotion holds while §4 Promotion command runs: the prod-deploy class, refused at
+// `no` (a `yes` config refuses reads as `no`), and the person's go is its approval. The command runs
+// synchronously, so the lease is taken for an hour rather than renewed. -> { ok, release } or { ok: false, why }.
+const PROMOTE_LEASE_S = 3600;
+export function prodHold({ slug, repo, by }) {
+  let r;
+  try {
+    // The promoted repo's own row (`slug`), never the config of the session that answered the go.
+    const answer = slug ? E.repoStandingAnswer(slug, 'prod-deploy') : E.standingAnswer('prod-deploy');
+    r = prodTake({ cls: 'prod-deploy', answer, approved: true, worker: false,
+      repo, by, pid: process.pid, ttl: PROMOTE_LEASE_S, wait: 0, env: E });
+  } catch (e) { return { ok: false, why: e.message }; }
+  if (r.code !== 0 || !r.lease) return { ok: false, why: r.why };
+  return { ok: true, release: () => { try { releaseLease(r.lease, process.pid, { env: E }); } catch { /* it lapses at its TTL */ } } };
+}
 
 // A PR title or body line that starts this way is a fix for a live production breakage.
 export const PRODUCTION_BROKEN = /^\s*production broken\b/i;
@@ -56,7 +75,7 @@ export function personSteps(body) {
   if (from < 0) return [];
   const steps = [];
   for (const l of lines.slice(from + 1)) {
-    if (/^#{1,3}\s/.test(l.trim()) || l.trim() === '<!-- desk-pr: end -->') break;
+    if (/^#{1,3}\s/.test(l.trim()) || l.trim() === DESK_PR_END) break;
     const m = /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(l);
     if (m) steps.push(m[1].trim());
   }
@@ -75,7 +94,7 @@ export function renderStagingPage({ slug, ref, range, prs, loose = [], staging }
   const nothing = prs.filter((p) => !p.unread && !p.steps.length);
   const unread = prs.filter((p) => p.unread);
   const lines = [`# Staging check: ${slug}`, '',
-    `${prs.length} PR(s)${loose.length ? ` and ${loose.length} commit(s) with no PR` : ''} merged since \`${ref}\`, \`${range.from.slice(0, 7)}..${range.to.slice(0, 7)}\`. ` +
+    `${prs.length} PR(s)${loose.length ? ` and ${loose.length} commit(s) with no PR` : ''} merged since \`${ref}\`, \`${range.from.slice(0, 7)}..${range.to.slice(0, 7)}\`. ` + // cut-ok: a sha
     `Check them on ${where ? where.map((s) => `\`${s}\``).join(', ') : 'staging (config §4 "Staging" is unset)'}.`, ''];
   if (look.length) {
     lines.push('## To look at', '');
@@ -167,7 +186,7 @@ export function promotionQuestion({ slug, p, dir, name }) {
   const page = join(dir, `${name}-${slug}-staging.md`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(page, p.page);
-  const range = `${p.range.from.slice(0, 12)}..${p.range.to.slice(0, 12)}`;
+  const range = `${p.range.from.slice(0, 12)}..${p.range.to.slice(0, 12)}`; // cut-ok: a sha
   return { key: `promotion:${slug}:${p.range.to}`, range, page, count: p.prs.length + p.loose.length };
 }
 
@@ -320,7 +339,7 @@ const runShell = (cmd, cwd) => execFileSync('bash', ['-c', cmd], { cwd, encoding
 // -> {ok, sha, out} or {ok: false, why}.
 const sameGo = (x) => (a) => (x.id || a.id ? a.id === x.id
   : a.sha === x.sha && a.at === x.at && a.target === x.target && a.by === x.by);
-export function promoteApproved({ inputs, state, target, go: want = null, cmd: raw, now = null, exec = run, shell = runShell }) {
+export function promoteApproved({ inputs, state, target, go: want = null, cmd: raw, now = null, exec = run, shell = runShell, prod = prodHold }) {
   const time = () => now ?? new Date();
   const unused = (a) => a.repo === inputs.slug && a.target === target && !a.promoted_at && !a.refused_at && !a.started_at && !a.dropped_at;
   const busy = (x) => (a) => a.repo === x.repo && a.sha === x.sha && a.target === x.target && !a.refused_at
@@ -370,24 +389,33 @@ export function promoteApproved({ inputs, state, target, go: want = null, cmd: r
   const claimed = take(true);
   if (claimed.taken) return held(claimed.taken);
   if (!claimed.go) return none;
-  let out;
-  try { out = shell(c.cmd, join(inputs.root, c.dir)); } catch (e) {
-    return refuse(`§4 Promotion command \`${c.cmd}\` failed: ${firstLine(e)}`);
+  // A production deploy runs only holding the prod lease, one at a time per repo. Not taken (held
+  // elsewhere, or standing-prod-deploy no), the claim is undone and the go kept for another try.
+  const hold = prod({ slug: inputs.slug, repo: inputs.ghRepo, by: go.by ?? 'promotion' });
+  if (!hold.ok) {
+    updatePromotionState(state, (s) => ({ approvals: (s.approvals ?? []).map((a) => { if (!sameGo(go)(a)) return a; const { started_at: _, ...rest } = a; return rest; }) }));
+    return { ok: false, why: `the prod lease was not taken, so nothing ran and the go is kept: ${hold.why}` };
   }
-  spend({ promoted_at: time().toISOString() });
-  return { ok: true, sha: go.sha, target, out: String(out ?? '').trim() };
+  try {
+    let out;
+    try { out = shell(c.cmd, join(inputs.root, c.dir)); } catch (e) {
+      return refuse(`§4 Promotion command \`${c.cmd}\` failed: ${firstLine(e)}`);
+    }
+    spend({ promoted_at: time().toISOString() });
+    return { ok: true, sha: go.sha, target, out: String(out ?? '').trim() };
+  } finally { hold.release(); }
 }
 
 // A go on the standing item, as the session the person answered in runs it: the go recorded for the
 // SHA and target the item showed, then that go promoted. Nothing is recorded where the Promotion ref
 // is no longer the target the item showed. -> {ok, line}.
-export function goPromote({ inputs, state, sha, target, cmd, by, now = null, exec = run, shell = runShell }) {
+export function goPromote({ inputs, state, sha, target, cmd, by, now = null, exec = run, shell = runShell, prod = prodHold }) {
   const r = promotionRef(inputs.ref);
   if (r.why) return { ok: false, line: `nothing recorded: ${r.why}` };
   if (target != null && target !== r.ref) return { ok: false, line: `nothing recorded: the item showed ${target} as the target, and config §4 "Promotion ref" is now ${r.ref}. The next pass lists the item again for ${r.ref}.` };
   const g = recordGo({ slug: inputs.slug, state, sha, target: r.ref, by, now: now ?? new Date() });
   if (!g.ok) return { ok: false, line: `nothing recorded: ${g.why}` };
-  const p = promoteApproved({ inputs, state, target: r.ref, go: g.go, cmd, now, exec, shell });
+  const p = promoteApproved({ inputs, state, target: r.ref, go: g.go, cmd, now, exec, shell, prod });
   if (!p.ok) return { ok: false, line: `go recorded for ${sha.slice(0, 12)} to ${r.ref} by ${by}, and the promotion was refused: ${p.why}` };
   return { ok: true, line: `go recorded for ${p.sha.slice(0, 12)} to ${r.ref} by ${by}, and §4 Promotion command promoted exactly that commit.${p.out ? ` It printed: ${p.out.split('\n').slice(-3).join(' / ')}` : ''}` };
 }

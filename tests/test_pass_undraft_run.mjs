@@ -1,0 +1,134 @@
+// suite: pass undraft effects: what the undraft step does once pass/undraft.mjs has decided, against a fake context
+// layer: L1
+import {
+  cancelStuck,
+  markGateHold,
+  outageRerunRun,
+  readOutageHold,
+  rerunDraft,
+  saveUndraft,
+  updateBranch,
+} from '../desk/bin/pass/undraft-run.mjs';
+import { scratch } from './scratch.mjs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const T = scratch('desk-pass-undraft-run-');
+const AT = '2026-12-08T12:00:00.000Z';
+const HEAD = 'a'.repeat(40);
+
+// The context pass.mjs builds, as far as pass/undraft-run.mjs reads it: every queue write, command,
+// preview-slot move and wait line goes to a list the test reads, and no process starts.
+const fakeCtx = ({ dry = false, sh = () => ({ ok: true, out: '' }), perm = 'yes', slot = {} } = {}) => {
+  const log = { q: [], sh: [], slots: [], waits: [], taken: [] };
+  const ctx = {
+    state: T, dry, bin: '/desk/bin', GH_REPO: 'o/r', PASS_AT: AT, DRIVER_DIR: join(T, 'merge-driver'), OUTAGE_FILE: join(T, 'outage-hold.json'),
+    out: [], report: { say: () => {} },
+    health: { reviewer: { key: 'reviewer-check', why: 'the reviewer cannot be read', kind: 'unread' } },
+    E: { classPerm: () => perm, classKey: () => 'standing-ci-rerun' },
+    q: (...args) => { log.q.push(args); return ''; },
+    shOut: (cmd, args, opts) => { log.sh.push([cmd, ...args, ...(opts?.env?.RERUN_PERM ? [`RERUN_PERM=${opts.env.RERUN_PERM}`] : [])]); return sh(cmd, args); },
+    previewSlot: (tk, branch) => { log.slots.push(['take', branch]); return slot; },
+    keepSlot: (s, pr) => { log.slots.push(['keep', pr]); },
+    freeSlot: () => { log.slots.push(['free']); },
+    sayWait: (cause, line) => { log.waits.push([cause, line]); },
+    takenRerun: (what, o) => { log.taken.push([what, o]); },
+  };
+  return { ctx, log };
+};
+const ticket = (fields = {}) => ({ key: 'K-1', state: 'done', branch: 'task/K-1', result: { pr: 701 }, ...fields });
+
+// AC5: a green draft's one moved effect is its gate-hold action with on false (pass/undraft.mjs): a hold
+// it carried is cleared with one queue write and no command, and with none nothing is written or run.
+// Its gh pr ready and its comment are pass.mjs's readyPr and comment handlers, which did not move.
+{
+  const { ctx, log } = fakeCtx();
+  const green = ticket({ gate_hold: { item: 'reviewer-check', head: HEAD } });
+  markGateHold(ctx, green, { pr: 701, head: HEAD }, false);
+  t('AC5 a green draft with a hold clears it in one queue write and runs nothing', j([log.q, log.sh, log.waits, green.gate_hold]), j([[['set', 'K-1', 'gate_hold=null']], [], [], null]));
+  const none = fakeCtx();
+  markGateHold(none.ctx, ticket(), { pr: 701, head: HEAD }, false);
+  t('AC5 a green draft with no hold writes and runs nothing', j([none.log.q, none.log.sh, none.log.waits]), j([[], [], []]));
+}
+
+// The undraft record the evidence-failures step saves: one queue write of the record, stamped with the
+// pass's time; the same record again writes nothing.
+{
+  const { ctx, log } = fakeCtx();
+  const rec = { call: 'person', why: 'its evidence run failed', pr: 701, sha: HEAD };
+  saveUndraft(ctx, ticket(), rec);
+  t('a new undraft record is one queue write', j(log.q), j([['set', 'K-1', `undraft=${JSON.stringify({ ...rec, at: AT })}`]]));
+  const again = fakeCtx();
+  saveUndraft(again.ctx, ticket({ undraft: { ...rec, at: '2026-12-07T00:00:00.000Z' } }), rec);
+  t('the record it already holds is not written again', j(again.log.q), j([]));
+  const dry = fakeCtx({ dry: true });
+  saveUndraft(dry.ctx, ticket(), rec);
+  t('a dry run writes nothing', j(dry.log.q), j([]));
+}
+
+// The repair call's branch update, for a draft GitHub has given no mergeability answer past its limit:
+// one gh pr update-branch, under the branch's preview-build unit, kept on success and freed on a
+// refusal; a unit another build holds starts nothing.
+{
+  const { ctx, log } = fakeCtx();
+  const r = updateBranch(ctx, ticket(), 701, 'task/K-1');
+  t('the update is gh pr update-branch on the PR', j(log.sh), j([['gh', 'pr', 'update-branch', '701', '--repo', 'o/r']]));
+  t('its preview-build unit is taken, then kept for the PR', j(log.slots), j([['take', 'task/K-1'], ['keep', 701]]));
+  t('and gh\'s answer is returned', r.ok, true);
+  const refused = fakeCtx({ sh: () => ({ ok: false, out: 'refused' }) });
+  updateBranch(refused.ctx, ticket(), 701, 'task/K-1');
+  t('a refused update frees the unit', j(refused.log.slots), j([['take', 'task/K-1'], ['free']]));
+  const held = fakeCtx({ slot: { wait: 'waits for #700\'s build' } });
+  t('a unit another build holds is waited on, with no gh call', j([updateBranch(held.ctx, ticket(), 701, 'task/K-1'), held.log.sh]), j([{ wait: 'waits for #700\'s build' }, []]));
+}
+
+// The review gate's hold: recorded at the head once, the stuck record dropped, and said as a wait line;
+// lifted, the hold is cleared.
+{
+  const { ctx, log } = fakeCtx();
+  const tk = ticket({ stuck: { why: 'x' } });
+  markGateHold(ctx, tk, { pr: 701, head: HEAD }, true);
+  const hold = JSON.parse(log.q[0][2].slice('gate_hold='.length));
+  t('the hold names the reviewer check and the head', j([log.q[0][1], hold.item, hold.head, hold.why]), j(['K-1', 'reviewer-check', HEAD, 'the reviewer cannot be read']));
+  t('the stuck record is dropped', j(log.q[1]), j(['set', 'K-1', 'stuck=null']));
+  t('one GATE wait line', log.waits.length === 1 && log.waits[0][1].startsWith('K-1: GATE — PR #701 is red only on its review gate'), true);
+  const off = fakeCtx();
+  const was = ticket({ gate_hold: { item: 'reviewer-check' } });
+  markGateHold(off.ctx, was, { pr: 701, head: HEAD }, false);
+  t('lifted, the hold is cleared', j([off.log.q, was.gate_hold]), j([[['set', 'K-1', 'gate_hold=null']], null]));
+}
+
+// An outage's rerun: gh run rerun --failed under the preview-build unit, logged as a taken rerun; not
+// granted, nothing runs.
+{
+  const { ctx, log } = fakeCtx();
+  const r = outageRerunRun(ctx, { run: 99, pr: 701, key: 'K-1', name: 'deploy', branch: 'task/K-1' });
+  t('the outage rerun is gh run rerun --failed', j([r, log.sh]), j([{ ok: true }, [['gh', 'run', 'rerun', '99', '--repo', 'o/r', '--failed']]]));
+  t('it is logged as taken', log.taken[0][0], 'reran run 99 on PR #701 for "deploy"');
+  const no = fakeCtx({ perm: 'ask' });
+  t('not granted, nothing runs', j([outageRerunRun(no.ctx, { run: 99, pr: 701 }), no.log.sh]), j([{ ok: false, why: 'config §3 standing-ci-rerun is "ask"' }, []]));
+  writeFileSync(ctx.OUTAGE_FILE, '{"deploy":{"since":"x"}}');
+  t('the outage hold is read from its file', j(readOutageHold(ctx)), j({ deploy: { since: 'x' } }));
+  writeFileSync(ctx.OUTAGE_FILE, '[1]');
+  t('a hold that is not an object reads as none', j(readOutageHold(ctx)), j({}));
+}
+
+// A draft's cancelled runs go to the merge driver's rerun.sh, with the ci-rerun grant; a stuck run is
+// cancelled and recorded at its head.
+{
+  const { ctx, log } = fakeCtx({ sh: () => ({ ok: true, out: 'reran 5' }) });
+  rerunDraft(ctx, ticket(), 701, HEAD, { gate: { failedRuns: [5] }, why: 'run 5 was cancelled' });
+  t('the rerun is rerun.sh with the driver dir, repo, PR and head', j(log.sh), j([['bash', '/desk/bin/rerun.sh', ctx.DRIVER_DIR, 'o/r', '701', HEAD, 'RERUN_PERM=yes']]));
+  t('and its line says what it did', ctx.out[0], 'undraft: PR #701 (K-1) stays draft: run 5 was cancelled (reran 5)');
+  const c = fakeCtx();
+  const rec = cancelStuck(c.ctx, ticket(), 701, HEAD, { runs: ['7'], checks: ['tests'], why: 'tests pending past its limit' }, { call: 'cancel' });
+  t('the stuck run is cancelled', j(c.log.sh), j([['gh', 'run', 'cancel', '7', '--repo', 'o/r']]));
+  t('the check is recorded at its head', readFileSync(join(c.ctx.DRIVER_DIR, `cancels-701-${HEAD}`), 'utf8'), 'tests\n');
+  t('and the record is returned as it was', j(rec), j({ call: 'cancel' }));
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

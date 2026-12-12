@@ -119,26 +119,33 @@ try {
   const env = { ...process.env, DESK_LOCK_DIR: L, DESK_LEASE_DIR: L, DESK_TEST_LOCK_SLOTS: '1', DESK_CALLER_WATCH_MS: '200' };
   delete env.DESK_LOCK_HELD;
   // The caller: a shell that keeps running after with-lock.sh (the trailing `:` stops it exec'ing), in a
-  // group of its own, as a tool call's shell is.
-  const caller = spawn('sh', ['-c', `bash '${script}' test -- sh -c 'sleep 300; :'; :`], { env, detached: true, stdio: 'ignore' });
-  const holderPids = () => {
-    for (const f of ['desk-test.lock.pid', join('desk-test.lock.d', 'pid')]) {
-      try { const p = readFileSync(join(L, f), 'utf8').split(/\s+/).filter(Boolean).map(Number); if (p.length && p.every(alive)) return p; } catch { /* not yet */ }
-    }
-    return null;
-  };
-  const pids = await until(holderPids);
-  t('AC4 the run holds the lock while its caller lives', !!pids, true);
-  await sleep(600);
-  t('AC4 the run is still running while its caller lives', !!pids && pids.every(alive), true);
-  process.kill(caller.pid, 'SIGKILL');
+  // group of its own, as a tool call's shell is. Its run's watch starts 3 s late, as on a loaded machine,
+  // so the caller is killed before the watch has first looked, whatever the timing.
+  const caller = spawn('sh', ['-c', `bash '${script}' test -- sh -c 'sleep 300; :'; :`], { env: { ...env, DESK_CALLER_WATCH_DELAY_MS: '3000' }, detached: true, stdio: 'ignore' });
   const group = () => (readRows() ?? []).filter((r) => r.pgid === caller.pid);
-  const gone = await until(() => group().length === 0);
-  t('AC4 once its caller exits, no process is left in the run\'s group', gone ? [] : group().map((r) => r.args), []);
-  const again = spawnSync('bash', [script, 'test', '--timeout', '5', '--', 'true'], { env, encoding: 'utf8' });
-  t('AC4 the lock is free again', again.status, 0);
+  let pids = null;
+  try {
+    const holderPids = () => {
+      for (const f of ['desk-test.lock.pid', join('desk-test.lock.d', 'pid')]) {
+        try { const p = readFileSync(join(L, f), 'utf8').split(/\s+/).filter(Boolean).map(Number); if (p.length && p.every(alive)) return p; } catch { /* not yet */ }
+      }
+      return null;
+    };
+    pids = await until(holderPids);
+    t('AC4 the run holds the lock while its caller lives', !!pids, true);
+    t('AC4 the run is still running while its caller lives', !!pids && pids.every(alive), true);
+    process.kill(caller.pid, 'SIGKILL');
+    const gone = await until(() => group().length === 0);
+    t('AC4 once its caller exits before its watch has started, no process is left in the run\'s group', gone ? [] : group().map((r) => r.args), []);
+    const again = spawnSync('bash', [script, 'test', '--timeout', '5', '--', 'true'], { env, encoding: 'utf8', timeout: 15000 });
+    t('AC4 the lock is free again', again.status, 0);
+  } finally {
+    // A failed AC4 never leaves its run behind to hold the lock for the rest of this file.
+    try { process.kill(-caller.pid, 'SIGKILL'); } catch { /* gone */ }
+    for (const r of group()) { try { process.kill(r.pid, 'SIGKILL'); } catch { /* gone */ } }
+  }
   // A caller that stays: the run ends on its own and the watch with it.
-  const ok = spawnSync('bash', [script, 'test', '--', 'sh', '-c', 'echo ran'], { env, encoding: 'utf8' });
+  const ok = spawnSync('bash', [script, 'test', '--timeout', '10', '--', 'sh', '-c', 'echo ran'], { env, encoding: 'utf8', timeout: 20000 });
   t('a run whose caller stays runs to its end', [ok.status, ok.stdout.trim()], [0, 'ran']);
   // This test's own watches only, by the run pid each watches: other suites' runs have watches too.
   const runs = new Set([...(pids ?? []).slice(0, 1), ok.pid].map(String));

@@ -17,11 +17,15 @@ import { uptime } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
-import { batchConcurrency, describeCrash, isHeld, readJsonOrRefuse } from './batch-state.mjs';
+import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
 import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
+import { latestLine } from './pass-metrics.mjs';
 import { bootTime, readyToStart, rebootReady, runningHere, startsInCloud } from './pass/shared.mjs';
+// The variable the supervisor names a pass's hard limit in, which the heartbeat's `until` comes from. From
+// here, not pass/soft-deadline.mjs, for supervisor.mjs: suites run a copy of it beside linked modules.
+export { PASS_LIMIT_ENV } from './pass/soft-deadline.mjs';
 
 // A heartbeat fresher than this is a live batch: queue.mjs init, desk-q and borrowing all use it,
 // desk-q and borrowing through liveBeat, which also counts a recorded next pass still to come.
@@ -98,7 +102,7 @@ export const beatFile = (stateDir, queuePath) => join(stateDir, 'orchestrators',
 // (loopTick's { at, from }, written as `tick` and `tick_pass`, the loop pass that recorded it), so a
 // pass run by hand leaves `next` unset and the loop still reads armed. Advisory: a failed write is
 // ignored.
-export function writeBeat(stateDir, queuePath, { batch = null, next = null, pass = Date.now(), now = Date.now(), loop = null, tick = null } = {}) {
+export function writeBeat(stateDir, queuePath, { batch = null, next = null, pass = Date.now(), now = Date.now(), loop = null, tick = null, until = null } = {}) {
   const session = process.env.CLAUDE_CODE_SESSION_ID || null;
   const iso = (t) => (t == null ? null : new Date(t).toISOString());
   try {
@@ -106,6 +110,7 @@ export function writeBeat(stateDir, queuePath, { batch = null, next = null, pass
     writeFileSync(beatFile(stateDir, queuePath), JSON.stringify({
       queue: queuePath, batch, pid: process.pid, at: iso(now), pass: iso(pass), ...(next == null ? {} : { next: iso(next) }),
       ...(next == null && tick != null ? { tick: iso(tick.at), tick_pass: iso(tick.from) } : {}), ...(session ? { session } : {}), ...(loop ? { loop } : {}),
+      ...(until == null ? {} : { until: iso(until) }),
     }));
   } catch { /* advisory */ }
 }
@@ -151,7 +156,7 @@ export function parseNext(word, now = Date.now()) {
 // The newest heartbeat on `queuePath`: pass.mjs (and a supervisor's idle tick) writes one per queue
 // file into the state directory, so only that queue's count. `next` is the pass or tick planned after,
 // where one was recorded; `pass` is when the last pass ran (`at` for a beat that does not say).
-//   -> { at, next, pass, tick, tickPass } in epoch ms (each but at null when none), with `session` the
+//   -> { at, next, pass, tick, tickPass, until } in epoch ms (each but at null when none), with `session` the
 //      Claude Code session it was written in and `loop` the session whose /loop runs the batch (each
 //      null with none), or null with no heartbeat
 export function lastBeat(stateDir, queuePath) {
@@ -165,9 +170,11 @@ export function lastBeat(stateDir, queuePath) {
       const tick = hb.tick == null ? NaN : Date.parse(hb.tick);
       const tickPass = hb.tick_pass == null ? NaN : Date.parse(hb.tick_pass);
       const pass = 'pass' in hb ? Date.parse(hb.pass ?? '') : at;
+      const until = hb.until == null ? NaN : Date.parse(hb.until);
       if (hb.queue === queuePath && Number.isFinite(at) && (last == null || at > last.at)) {
         last = { at, next: Number.isFinite(next) ? next : null, pass: Number.isFinite(pass) ? pass : null, session: typeof hb.session === 'string' ? hb.session : null,
-          loop: typeof hb.loop === 'string' ? hb.loop : null, tick: Number.isFinite(tick) ? tick : null, tickPass: Number.isFinite(tickPass) ? tickPass : null };
+          loop: typeof hb.loop === 'string' ? hb.loop : null, tick: Number.isFinite(tick) ? tick : null, tickPass: Number.isFinite(tickPass) ? tickPass : null,
+          until: Number.isFinite(until) ? until : null };
       }
     } catch { /* a torn heartbeat is no heartbeat */ }
   }
@@ -176,16 +183,22 @@ export function lastBeat(stateDir, queuePath) {
 
 // A batch is live while its last pass is fresher than LIVE_MS, or while the next pass it recorded (or
 // the loop's tick a pass run by hand carried) is not yet PASS_GRACE_MS overdue: an orchestrator waiting
-// longer than LIVE_MS between passes has not gone. stoppedAt is when a beat stops reading live (epoch ms).
-export const stoppedAt = (beat) => Math.max(beat.at + LIVE_MS, dueTick(beat) != null ? dueTick(beat) + PASS_GRACE_MS : -Infinity);
+// longer than LIVE_MS between passes has not gone. A pass the supervisor gives a hard limit records when
+// it is killed at (`until`), and reads live until then however long past LIVE_MS it runs.
+// stoppedAt is when a beat stops reading live (epoch ms).
+export const stoppedAt = (beat) => Math.max(beat.at + LIVE_MS, dueTick(beat) != null ? dueTick(beat) + PASS_GRACE_MS : -Infinity,
+  Number.isFinite(beat.until) ? beat.until : -Infinity);
 export const liveBeat = (beat, now = Date.now()) => beat != null && now < stoppedAt(beat);
 // Whether queue `q`'s last pass found the batch idle (pass.mjs `idle_at`): a session ends its loop then,
 // though that pass's beat still reads live for LIVE_MS.
 export const idlePass = (q) => q?.pass?.idle_at != null && q.pass.idle_at === q.pass.at;
 
+// The state directory of `slug`'s standing batch, or of its named `batch`, under `stateRoot`.
+const batchStateDir = (stateRoot, slug, batch) => join(stateRoot, slug, ...(batch ? [E.BATCHES_DIR, batch] : []));
+
 // Whether otherQueues() entry `o` has an orchestrator with a live beat.
 export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk-autopilot') } = {}) =>
-  liveBeat(lastBeat(join(stateRoot, o.slug, ...(o.batch ? [E.BATCHES_DIR, o.batch] : [])), o.path), now);
+  liveBeat(lastBeat(batchStateDir(stateRoot, o.slug, o.batch), o.path), now);
 
 // Every batch's queue under $DESK_HOME/repos but `self`, read and never written: each repo's standing
 // batch, then its named batches (this repo's own included), in slug order. Each is
@@ -217,8 +230,10 @@ export function liveRunning(slug, { queues = otherQueues({}), now = Date.now(), 
 }
 
 // The workers a queue has running here: its running tickets but those in a cloud session, which hold
-// nothing on this computer, and its base conflict fix while one runs.
-export const runningIn = (q) => Object.values(q.tickets ?? {}).filter(runningHere).length + (q.base_fix?.running ? 1 : 0);
+// nothing on this computer, and its base conflict fix while one runs. `unstarted` holds the keys of those
+// whose start never came up (never-started.mjs), which hold no worker: its withUnstarted puts it
+// on each otherQueues entry.
+export const runningIn = (q, unstarted = null) => Object.values(q.tickets ?? {}).filter((t) => runningHere(t) && !unstarted?.has(t.key)).length + (q.base_fix?.running ? 1 : 0);
 
 // The machine-wide worker budget, borrowing on or off: the machine profile's cap is a hard limit on
 // the workers running in every repo together, so a pass starts at most the cap less every queue's
@@ -249,7 +264,7 @@ export function machineBudget({ running, wanted = 0, machine = machineCap(), que
   const counts = [];
   let why = '';
   for (const o of queues) {
-    const n = o.error ? capOf(o.slug) : runningIn(o.q);
+    const n = o.error ? capOf(o.slug) : runningIn(o.q, o.unstarted);
     if (o.error) why += `; ${queueName(o)}'s queue cannot be read (${o.error}), so it counts at its cap of ${workers(n)}`;
     counts.push([o.slug, n]);
   }
@@ -280,13 +295,17 @@ export function machineSpawnedLine(line, { all, spawned }) {
   return `${line}; ${all + spawned} running after this pass started ${workers(spawned)}`;
 }
 
-// A ticket another batch could start now on a local slot: ready to start (no question open, no cycle
-// link), not held, not one that starts in a cloud session, which takes none of these slots, and not
-// one stopped for a planned reboot that its own pass still holds (pass/eligibility.mjs rebootWaits,
-// pass/shared.mjs rebootReady): until the restart or its repo's drain limit it starts nothing.
+// A ticket another batch could start now on a local slot: one its own pass's spawn eligibility admits by
+// its record (pass/shared.mjs readyToStart: triaged, so not held, no question open, no blocker cycle),
+// not one that starts in a cloud session, which takes none of these slots, not one that batch's last
+// pass held on a running ticket's files (`held`, its metrics line's held_by), which waits for that ticket
+// to finish, and not one stopped for a planned reboot that its own pass still holds
+// (pass/eligibility.mjs rebootWaits, pass/shared.mjs rebootReady): until the restart or its repo's
+// drain limit it starts nothing.
+//   held     that batch's last metrics line's held_by, { <key>: <cause> }
 //   reboot   { bootMs, drainMins, now } as that repo's pass reads them
 const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, { ...reboot, drainRow: DRAIN_ROW }).wait;
-const isReady = (t, reboot) => readyToStart(t) && !isHeld(t) && !startsInCloud(t) && !rebootWaiting(t, reboot);
+const isReady = (t, held, reboot) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision' && !rebootWaiting(t, reboot);
 // The causes of a pass's hold on every spawn (pass/report.mjs holdOf) that a free slot or memory lifts:
 // a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
 export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
@@ -301,12 +320,14 @@ const baseFixDue = (q) => (startDue(q.base_fix) && (!startsNothing(q) || q.pass.
 export const batchLabel = (b) => (b == null ? 'the standing batch' : `batch ${b}`);
 
 // Deals `free` of a repo's §3b cap slots one at a time among `claims` ({ want, got, running, last,
-// batch, self }), each to the open claim running the fewest with what it has been dealt; ties go to the
+// batch, self, urgent }), first to a claim with `urgent` tickets (unblocking desk's own health) not yet
+// dealt for, then each to the open claim running the fewest with what it has been dealt; ties go to the
 // oldest last start (none first), then a named batch before the standing one, then this batch. Adds to
 // each claim's `got`.
 function dealSlots(free, claims) {
   const startedAt = (c) => (c.last ? Date.parse(c.last) || 0 : -Infinity);
-  const before = (a, b) => (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
+  const urgentLeft = (c) => ((c.urgent ?? 0) > c.got ? 1 : 0);
+  const before = (a, b) => urgentLeft(b) - urgentLeft(a) || (a.running + a.got) - (b.running + b.got) || startedAt(a) - startedAt(b)
     || (a.batch == null) - (b.batch == null) || (b.self ? 1 : 0) - (a.self ? 1 : 0);
   for (let n = 0; n < free; n++) {
     const open = claims.filter((c) => c.got < c.want);
@@ -326,14 +347,15 @@ function dealSlots(free, claims) {
 //   running   this batch's running workers
 //   wanted    the slots this pass would otherwise fill
 //   last      when this batch last started a worker (its queue's last_start), or null
+//   urgent    this batch's tickets ready to start that unblock desk's own health, dealt to first
 //   batches   otherBatches() of this repo
 // -> { room, line }   room is Infinity, and line null, with no other batch live or running
-export function repoBudget({ batch = null, running, wanted = 0, last = null, cap, batches = [] }) {
+export function repoBudget({ batch = null, running, wanted = 0, last = null, urgent = 0, cap, batches = [] }) {
   const shown = batches.filter((o) => o.error || o.live || o.running > 0);
   if (!shown.length) return { room: Infinity, line: null };
   let all = running;
   const each = [`${batchLabel(batch)} (this pass) ${running}`];
-  const self = { self: true, batch, running, want: Math.max(0, wanted), last, got: 0 };
+  const self = { self: true, batch, running, want: Math.max(0, wanted), last, urgent, got: 0 };
   const claims = [self];
   for (const o of shown) {
     if (o.error) {
@@ -364,22 +386,27 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
 // counted by `sideOf(slug)`, which pass.mjs gives (levers-audit.mjs and shadow-review.mjs import too
 // much to import here without a cycle); without one they count as none. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
+// `urgentOf(stateDir, ticket)` (pass/budget.mjs deskTierIn) says whether a ready ticket unblocks desk's own
+// health: their count is `urgent`, which repoBudget deals to first.
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
-  bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0 } = {}) {
-  return queues.map(({ slug, batch = null, path, q, error }) => {
+  bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0, urgentOf = () => false } = {}) {
+  return queues.map(({ slug, batch = null, path, q, error, unstarted }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
+    const dir = batchStateDir(stateRoot, slug, batch);
+    const held = latestLine(dir)?.held_by;
     // Its repo's own drain limit, read only when one of its tickets stopped for a reboot.
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
-    const ready = (t) => isReady(t, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
+    const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
     const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
     return {
       slug,
       batch,
       live: queueLive({ slug, batch, path }, { now, stateRoot }),
-      running: runningIn(q),
+      running: runningIn(q, unstarted),
       ready: (startsNothing(q) ? 0 : tickets.filter(ready).length) + baseFixDue(q),
+      urgent: startsNothing(q) ? 0 : tickets.filter((t) => ready(t) && urgentOf(dir, t)).length,
       share: batchConcurrency(q, limits).n,
       cap: limits.cap,
       repoSide: sideOf(slug),

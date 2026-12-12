@@ -31,9 +31,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished } from './batch-state.mjs';
+import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
+import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
@@ -193,8 +193,12 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   if (!b?.name) return none;
   let q;
   try { q = readQueue(b.queue); } catch { return none; /* the tick says the queue is unreadable */ }
+  // A PR the queue records as merged or closed is not read again.
   const p = q.promotion?.pr;
-  const ps = p != null ? state(p) : null;
+  const rp = recordedPromotion(q);
+  const ps = p == null ? null : rp ? 'MERGED' : state(p);
+  const pAt = () => rp?.mergedAt ?? mergedAt(p);
+  const prOpen = (t) => ticketPrOpen(t, state);
   const rows = Object.values(q.tickets ?? {});
   // Left behind: not done, not running, never merged. A ticket admitted after the last promotion
   // merged is one; a pass that saw that merge recorded it as the last (lastPromotionRecorded).
@@ -203,24 +207,36 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // A merged promotion ends the batch only when it was the last slice, as pass/promotion-pr.mjs nextPromotion
   // decides; an earlier merged slice is followed by the next one. It is decided here too, since no
   // pass runs for a batch that went idle before its last promotion merged.
-  const last = ps === 'MERGED' && (lastPromotion(q.tickets, mergedAt(p))
-    || (lastPromotionRecorded(q) && lastPromotion(Object.fromEntries(kept.map((t) => [t.key, t])), mergedAt(p))));
+  // Recorded as the last: a pass recorded it so, or it is an epic batch's epic PR, recorded merged, with
+  // no child still to run (one would open the next epic PR). Then a ticket finished with nothing merged
+  // (no PR of its own, or its PR recorded closed) has nothing left to promote, and does not keep the
+  // batch. A reworked ticket counts by its latest merge (merge.at), which must precede the promotion too.
+  const recordedLast = lastPromotionRecorded(q) || (epicBatch(q) && !!q.promotion?.merged_at && !left.length);
+  const unmerged = (t) => t.state === 'done' && !t.merged_at && (t.result?.pr == null ? !t.done_by : recordedState(t) === 'CLOSED');
+  const latest = (t) => ({ merged_at: [t.merged_at, t.merge?.at].filter(Boolean).sort((a, z) => Date.parse(a) - Date.parse(z)).at(-1) });
+  const last = ps === 'MERGED' && (lastPromotion(q.tickets, pAt())
+    || (recordedLast && lastPromotion(kept.filter((t) => !unmerged(t)).map(latest), pAt())));
   const shut = last || ps === 'CLOSED';
   // A batch with no promotion PR, or only an earlier merged slice, also ends once its base holds
   // nothing to promote (emptyBase). An unread promotion PR keeps it.
-  const empty = !shut && (p == null || ps === 'MERGED') && emptyBase(b, q, rows, { state, now, ahead });
+  const empty = !shut && (p == null || ps === 'MERGED') && emptyBase(b, q, rows, { prOpen, now, ahead });
   const def = defaultBranch();
   const whose = shut ? `promotion PR #${p} is ${ps.toLowerCase()}` : `base ${q.base} has no commit ${def} lacks`;
   // Only open ticket PRs of a shut promotion stay handed on: one merged or closed since goes.
-  const openPrs = shut ? rows.filter((t) => t.result?.pr != null && !['MERGED', 'CLOSED'].includes(state(t.result.pr))) : [];
+  const openPrs = shut ? rows.filter(prOpen) : [];
   const items = openPrs.map((t) => ({ item: { id: `archive:${b.name}:${t.key}:${t.result.pr}`, ticket: t.key, kind: 'archive',
     text: `PR #${t.result.pr} into ${q.base ?? 'the feature branch'} is still open, and batch ${b.name}'s promotion PR #${p} is ${ps.toLowerCase()}: merge or close it, and the batch is archived once no ticket PR is open` },
   why: 'desk never closes an epic\'s ticket PRs', pr: t.result.pr }));
   // A left-behind ticket's item stays while the ticket is still in the batch.
   const leftId = (t) => `archive:${b.name}:${t.key}:left`;
   const lines = dropArchiveItems(b.state, new Set([...items.map((i) => i.item.id), ...left.map(leftId)]));
-  if (!(shut || empty) || rows.some((t) => t.state === 'running')) return { ...none, lines };
+  if (!(shut || empty) || rows.some((t) => t.state === 'running')) {
+    // An unread promotion PR says nothing either way, so the mark keeps its time.
+    if (p == null || ps != null) markReady(b.state, false, now);
+    return { ...none, lines };
+  }
   if (items.length) {
+    markReady(b.state, false, now);
     const added = existsSync(b.state) ? handItems(b.state, items, now) : [];
     if (added.length) lines.push(`archive: batch ${b.name} waits on ${added.map((x) => `${x.item.ticket} (PR #${x.pr})`).join(', ')}, handed to the digest`);
     return { ...none, lines };
@@ -238,25 +254,46 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   const owedDone = last || empty ? rows.filter((t) => t.done_when === 'due') : [];
   const stamped = [];
   for (const t of follows.filter((x) => !x.promoted_at)) {
-    const r = mark(b, t.key, `promoted_at=${promotedAt(q, t) ?? mergedAt(p) ?? now.toISOString()}`);
+    const r = mark(b, t.key, `promoted_at=${promotedAt(q, t) ?? pAt() ?? now.toISOString()}`);
     if (r) lines.push(`archive: ${t.key} in batch ${b.name} could not be marked promoted (${r}), so needs-you does not list its follow-on steps yet; the next tick tries again`);
     else stamped.push(t.key);
   }
   if (stamped.length) lines.push(`archive: batch ${b.name} waits on the follow-on steps of ${stamped.join(', ')}, which needs-you now lists; it is archived once each is done`);
+  // A preview database a worker made (preview-db.mjs) is deleted only by this batch's pass, from the
+  // record in its state folder: archiving would move the record where no pass reads it, and the
+  // database branch and its preview override would be left. The batch is not idle while one is left,
+  // so its pass runs and deletes it, and the batch is archived on a later tick.
+  const dbs = readPreviewDbs(b.state);
+  const dbsText = `its pass to delete preview database${dbs.length > 1 ? 's' : ''} ${dbs.map((d) => `${d.db} (PR #${d.pr})`).join(', ')}`;
+  const doneText = `its pass to move ${owedDone.map((t) => t.key).join(', ')} to Done`;
+  // A left-behind ticket ready to run moves to the standing batch, below; any other stays until the person moves or drops it.
+  const ready = (t) => ['triaged', 'queued'].includes(t.state) && !blockersOf(t).length && !t.held_outside;
+  const stuck = left.filter((t) => ps === 'CLOSED' || !ready(t));
+  const steps = [...new Set([...follows, ...owedSteps])];
+  const waits = [
+    ...(stuck.length ? [`${stuck.map((t) => t.key).join(', ')}, left in it`] : []),
+    ...(steps.length ? [`the follow-on steps of ${steps.map((t) => t.key).join(', ')}`] : []),
+    ...(owedDone.length ? [doneText] : []),
+    ...(dbs.length ? [dbsText] : []),
+  ];
+  // promises.mjs's batch-archive row reads the mark as an archive due within its window, so a batch that
+  // still waits on something, which can take days, has none. A holder that exits by itself leaves it.
+  markReady(b.state, !waits.length, now);
+  const progress = `archive: batch ${b.name} ${waits.length ? `waits on ${waits.join(' and ')}` : 'is ready to archive'}`;
   const busy = holder(b);
   // A shut batch leaves its merge driver nothing to merge, so it is stopped; a driver mid-merge finishes
   // that merge first. The archive waits for the lock to go, on a later tick.
   const driver = busy === 'its merge driver' ? E.mergeDriverHolder(b.state) : null;
   if (typeof driver === 'number') {
     const told = readStopped(b.state);
-    if (told?.pid === driver) return { ...none, stopped: true, lines: [...lines, `archive: batch ${b.name} is ready to archive; its merge driver (pid ${driver}) was told to stop at ${told.at} and has not exited yet, so the next tick tries again`] };
+    if (told?.pid === driver) return { ...none, stopped: true, lines: [...lines, `${progress}; its merge driver (pid ${driver}) was told to stop at ${told.at} and has not exited yet, so the next tick tries again`] };
     try { stop(driver); } catch (e) {
-      if (e.code !== 'ESRCH') return { ...none, lines: [...lines, `archive: batch ${b.name} is ready to archive, but its merge driver (pid ${driver}) could not be stopped (${e.code ?? e.message}); the next tick tries again`] };
+      if (e.code !== 'ESRCH') return { ...none, lines: [...lines, `${progress}, but its merge driver (pid ${driver}) could not be stopped (${e.code ?? e.message}); the next tick tries again`] };
     }
     writeFileSync(join(b.state, STOPPED), `${JSON.stringify({ pid: driver, at: now.toISOString() })}\n`);
-    return { ...none, stopped: true, lines: [...lines, `archive: batch ${b.name} is ready to archive: its merge driver (pid ${driver}) has nothing left to merge, so it was told to stop; the batch is archived once it has exited`] };
+    return { ...none, stopped: true, lines: [...lines, `${progress}: its merge driver (pid ${driver}) has nothing left to merge, so it was told to stop; the batch is archived once ${waits.length ? 'nothing is left to wait for' : 'it has exited'}`] };
   }
-  if (busy) return { ...none, lines: [...lines, `archive: batch ${b.name} is ready to archive, but ${busy} holds it; the next tick tries again`] };
+  if (busy) return { ...none, lines: [...lines, `${progress}, but ${busy} holds it; the next tick tries again`] };
   // A left-behind ticket must not run here again. After the last promotion merged, one ready to run moves
   // to the standing batch. Any other is the person's: after a closed promotion (the epic abandoned), a
   // park the move would not carry over (queue.mjs transfer re-admits from the triage record), a hold
@@ -268,9 +305,8 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   const stay = [];
   for (const t of left) {
     const by = blockersOf(t);
-    const ready = ['triaged', 'queued'].includes(t.state) && !by.length && !t.held_outside;
     const why = ps === 'CLOSED' ? `batch ${b.name}'s promotion PR #${p} was closed, so its epic may be abandoned`
-      : !ready ? `it is ${t.state}${t.held_outside ? `, held behind ${String(t.held_outside).split('|').join(', ')} outside every batch, so whether it moves with its hold is the person's call` : by.length ? `, held behind ${by.join(', ')}, so whether it moves with its hold is the person's call` : ', which a move would not carry over'}`
+      : !ready(t) ? `it is ${t.state}${t.held_outside ? `, held behind ${String(t.held_outside).split('|').join(', ')} outside every batch, so whether it moves with its hold is the person's call` : by.length ? `, held behind ${by.join(', ')}, so whether it moves with its hold is the person's call` : ', which a move would not carry over'}`
         : move(b, t.key);
     if (why) stay.push({ t, why }); else moved.push(t.key);
   }
@@ -296,13 +332,8 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // Every ticket left behind has moved or been parked by now, so a batch kept for follow-on steps runs
   // nothing more.
   if (follows.length || owedSteps.length) return { ...none, lines: [...lines, ...(moved.length ? [`archive: batch ${b.name} ${movedText}and waits on follow-on steps`] : [])] };
-  if (owedDone.length) return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits on its pass to move ${owedDone.map((t) => t.key).join(', ')} to Done`] };
-  // A preview database a worker made (preview-db.mjs) is deleted only by this batch's pass, from the
-  // record in its state folder: archiving would move the record where no pass reads it, and the
-  // database branch and its preview override would be left. The batch is not idle while one is left,
-  // so its pass runs and deletes it, and the batch is archived on a later tick.
-  const dbs = readPreviewDbs(b.state);
-  if (dbs.length) return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits on its pass to delete preview database${dbs.length > 1 ? 's' : ''} ${dbs.map((d) => `${d.db} (PR #${d.pr})`).join(', ')}`] };
+  if (owedDone.length) return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits on ${doneText}`] };
+  if (dbs.length) return { ...none, lines: [...lines, `archive: batch ${b.name} ${movedText}waits on ${dbsText}`] };
   // An archived batch is no longer listed, so its finished cloud sessions the person has not recorded
   // archived move to the standing batch's list (cloud-worker.mjs handOver), where needs-you still asks.
   // The record is the repo's, outside this batch's state folder, so the move below leaves it.
@@ -326,9 +357,9 @@ const WAITING = ['queued', 'triaged', 'running', 'parked'];
 // Whether batch `b` (queue `q`, tickets `rows`) holds nothing to promote: no ticket running or waiting
 // to run, no ticket PR open, started EMPTY_BASE_DAYS ago or more, and a base on origin holding no
 // commit the default branch lacks. An unread PR state or base keeps it. The git read goes last.
-function emptyBase(b, q, rows, { state, now, ahead }) {
+function emptyBase(b, q, rows, { prOpen, now, ahead }) {
   if (!q.base || rows.some((t) => WAITING.includes(t.state))) return false;
-  if (rows.some((t) => t.result?.pr != null && !['MERGED', 'CLOSED'].includes(state(t.result.pr)))) return false;
+  if (rows.some(prOpen)) return false;
   const at = startedAt(b, q);
   if (at == null || now.getTime() - at < EMPTY_BASE_DAYS * 86_400_000) return false;
   return ahead(q.base) === 0;
@@ -346,6 +377,15 @@ function startedAt(b, q) {
 const STOPPED = 'archive-driver-stopped.json';
 function readStopped(state) {
   try { const v = JSON.parse(readFileSync(join(state, STOPPED), 'utf8')); return Number.isInteger(v?.pid) ? v : null; } catch { return null; }
+}
+
+// <state>/archive-ready.json: the batch is ready to archive, its mtime since when (promises.mjs
+// batch-archive reads it). Written once, removed when the batch is no longer ready, moved with an archive.
+const READY = 'archive-ready.json';
+function markReady(state, ready, now) {
+  const file = join(state, READY);
+  if (!ready) rmSync(file, { force: true });
+  else if (existsSync(state) && !existsSync(file)) writeFileSync(file, `${JSON.stringify({ at: now.toISOString() })}\n`);
 }
 
 // Runs queue.mjs `args` against named batch `b`. -> null, or why it failed.

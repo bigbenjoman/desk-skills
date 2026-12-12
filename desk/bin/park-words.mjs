@@ -78,6 +78,7 @@ export const GRANT_WORDS = {
   'read-transcripts': 'read meeting transcripts',
   'read-calendar': 'read your calendar',
   'read-slack-own': 'read your Slack messages',
+  'ask-peer-sessions': 'ask your other live Claude sessions what they did for you',
   'sentry-read': 'read Sentry issues',
   'investigator-run': 'start a Sentry investigator',
   'jira-close-own-merged': 'close tickets whose PR merged',
@@ -128,8 +129,10 @@ export const GRANT_WORDS = {
   'pr-auto-merge': 'turn on auto-merge',
   'pr-merge-green': 'merge a green PR',
   'pr-update-branch': 'update a PR branch',
+  'pr-close-superseded': 'close a superseded PR',
   'ci-rerun': 'rerun CI',
   'codex-review': 'run a Codex review',
+  'opencode-go': 'send repo content to an OpenCode Go model',
   'jira-comment': 'comment on the ticket',
   'jira-transition': 'move the ticket',
   'jira-edit': 'edit the ticket',
@@ -146,6 +149,14 @@ export const GRANT_WORDS = {
   'autopilot-judgement': 'make product, design and wording calls',
   'accept-review-gaps': 'accept review gaps for you',
   'desk-file-findings': "file desk's own defects as issues",
+  // The standing answers (standing.mjs): what desk may take for you without asking each time.
+  'standing-merge': 'merge PRs without asking each time',
+  'standing-undraft': 'mark PRs ready without asking each time',
+  'standing-base-push': 'push the batch base without asking each time',
+  'standing-ci-rerun': 'rerun CI without asking each time',
+  'standing-upload': 'add screenshots to PRs without asking each time',
+  'standing-prod-deploy': 'deploy to production',
+  'standing-prod-migration': 'run a production migration',
 };
 
 // Edges a grant id or a desk word must not touch, so one inside a path, a branch or a package name

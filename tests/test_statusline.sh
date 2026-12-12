@@ -6,7 +6,7 @@
 # asks before installing and never replaces another statusLine command on --yes. Against a scratch
 # desk-skills tree, a throwaway HOME and a stub gh serving a fake upstream; no network.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-statusline.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME/.claude"
 PASS=0; FAIL=0; rc=0; out=""

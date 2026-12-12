@@ -1,5 +1,6 @@
 // suite: with-lock (the lock classes its usage line lists are exactly the ones it accepts; each run takes its slot as a lease)
 // layer: L2
+// budget: 185 DS-1418 (151 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/with-lock.sh desk/bin/prose-facts.mjs desk/bin/slot-lease.mjs desk/bin/admission.mjs
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -296,7 +297,8 @@ try {
       const b = run(env, ['light', '--', 'true']);
       await until(() => of(env, 'queued').length === 1);
       const wdir = join(env.DESK_LOCK_DIR, 'desk-light.waiting');
-      const marks = readdirSync(wdir).map((p) => [readFileSync(join(wdir, p), 'utf8'), ledgerStarts([Number(p)], psRows).get(Number(p))]);
+      // Only the markers: a run of this release also writes `<pid>.lease` beside its marker (DS-919).
+      const marks = readdirSync(wdir).filter((p) => /^\d+$/.test(p)).map((p) => [readFileSync(join(wdir, p), 'utf8'), ledgerStarts([Number(p)], psRows).get(Number(p))]);
       t(`#1480 AC3 ${label}: the waiting run's marker holds its process start time`, marks.length === 1 && !!marks[0][0] && marks[0][0] === marks[0][1], true);
       const c = run(env, ['light', '--', 'true']);
       await until(() => of(env, 'queued').length === 2);

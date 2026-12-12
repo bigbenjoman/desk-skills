@@ -63,6 +63,11 @@ t('AC4 nothing merged since the ref is empty', promotionFor({ ...inputs(), exec:
 
 // The digest: two repos, one with a range, one with no Promotion ref, one with nothing merged.
 const root = scratch('desk-promotion-');
+// A promotion holds the prod lease (promotion.mjs prodHold): this suite's own lease store.
+process.env.DESK_LEASE_DIR = join(root, 'leases');
+// And its own config root: a repo's rows (Promotion: standing item, standing-prod-deploy) are read by
+// slug, never from whatever this machine's config holds for acme__a.
+process.env.DESK_CONFIG_ROOT = join(root, 'config-root');
 const repo = (slug) => {
   const state = join(root, 'state', slug);
   mkdirSync(state, { recursive: true });
@@ -169,6 +174,32 @@ t('an unset command refuses', promotionCommand(null, { sha: TO, target: 'x' }).w
 t('DS-1164 AC2 the promoted SHA leaves the standing item answered', promotedAlready(readPromotionState(S.state), { sha: TO, target: 'origin/production' }), true);
 t('a go is used once', promoteApproved({ inputs: sInputs, state: S.state, target: 'origin/production', cmd: CMD, exec: standExec(), shell }).ok, false);
 
+// DS-1158 AC6: an approved promotion runs only holding the prod lease, released after; a lease it cannot
+// take runs nothing and keeps the go for another try.
+const SL = repo('acme__sl');
+const slIn = inputs({ slug: 'acme__sl' });
+const leaseLog = [];
+const holding = { ok: true, release: () => leaseLog.push('released') };
+const gl = goPromote({ inputs: slIn, state: SL.state, sha: TO, cmd: CMD, by: 'Ben', exec: standExec(),
+  shell: (c, d) => { leaseLog.push('ran'); return shell(c, d); }, prod: (a) => { leaseLog.push(`took ${a.repo}`); return holding; } });
+t('DS-1158 AC6 the promotion runs holding the prod lease, and releases it after', `${gl.ok} ${leaseLog.join(',')}`, 'true took acme/a,ran,released');
+const SL2 = repo('acme__sl2');
+const sl2In = inputs({ slug: 'acme__sl2' });
+let ranHeld = false;
+const gh2 = goPromote({ inputs: sl2In, state: SL2.state, sha: TO, cmd: CMD, by: 'Ben', exec: standExec(),
+  shell: () => { ranHeld = true; return 'ok'; }, prod: () => ({ ok: false, why: 'the prod lease is held by another promotion' }) });
+const kept = readPromotionState(SL2.state).approvals?.[0] ?? {};
+// The row read is the promoted repo's own, whatever the session's config says.
+const prodRow = (slug, v) => { mkdirSync(join(root, 'config-root', 'repos', slug), { recursive: true });
+  writeFileSync(join(root, 'config-root', 'repos', slug, 'config.md'), `## 3. Permissions\n\n| Key | Action | Recommended | Your setting |\n|---|---|---|---|\n| \`standing-prod-deploy\` | Deploy | \`ask\` | \`${v}\` |\n`); };
+prodRow('acme__pno', 'no'); prodRow('acme__pask', 'ask');
+const PH = await import('../desk/bin/promotion.mjs');
+const noHold = PH.prodHold({ slug: 'acme__pno', repo: 'acme/pno', by: 'Ben' });
+const askHold = PH.prodHold({ slug: 'acme__pask', repo: 'acme/pask', by: 'Ben' });
+askHold.release?.();
+t('DS-1158 AC6 the promoted repo\'s standing-prod-deploy decides: no refuses, ask takes the lease', `${noHold.ok} ${askHold.ok}`, 'false true');
+t('DS-1158 AC6 with the prod lease held elsewhere nothing runs, and the go is kept unclaimed', `${gh2.ok} ${ranHeld} ${kept.started_at ?? 'unclaimed'} ${kept.promoted_at ?? 'unpromoted'}`, 'false false unclaimed unpromoted');
+
 // AC4: main moved on after the go, before the promotion ran.
 const S4 = repo('acme__s4');
 const s4In = inputs({ slug: 'acme__s4' });
@@ -227,8 +258,11 @@ t('a go for a SHA already promoted runs nothing', `${p8b.ok} ${/was already prom
 const S9 = repo('acme__s9');
 const s9In = inputs({ slug: 'acme__s9' });
 let late9 = null;
-goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Ben', now: new Date('2026-12-01T10:00:00Z'), exec: standExec(),
-  shell: () => { late9 = goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Bea', now: new Date('2026-12-01T10:40:00Z'), exec: standExec(), shell }); return 'ok'; } });
+// The claim's timeout is the subject here: a run that died has left its prod lease to lapse with its
+// process, so neither go waits on a lease this one live test process still holds (DS-1158 AC6 covers the lease).
+const lapsed = () => ({ ok: true, release: () => {} });
+goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Ben', now: new Date('2026-12-01T10:00:00Z'), exec: standExec(), prod: lapsed,
+  shell: () => { late9 = goPromote({ inputs: s9In, state: S9.state, sha: TO, cmd: CMD, by: 'Bea', now: new Date('2026-12-01T10:40:00Z'), exec: standExec(), shell, prod: lapsed }); return 'ok'; } });
 t('a claim left by a run that died holds the SHA only until the command times out', late9?.ok, true);
 
 // The claim is taken after the checks, just before the command: a second go arriving while the first is

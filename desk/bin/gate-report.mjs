@@ -166,19 +166,33 @@ export function stallFlags(events, stops = []) {
     const id = `${ev.key}\0${d.escalated}`;
     if (!Number.isFinite(at) || seen.has(id)) return;
     seen.add(id);
-    let verdict = null, when = Infinity, mid = mids.get(ev.key);
-    for (const later of events.slice(i + 1)) {
-      if (later.key !== ev.key) continue;
-      mid = midOf(mid, later);
-      const v = ledgerVerdict(later, d.stage, mid);
-      if (v) { verdict = v; when = Date.parse(later.at); break; }
-    }
-    // A stop row of the ticket's after the flag, where it comes before the ledger's word on it.
-    const row = stops.filter((s) => s.key === ev.key && Date.parse(s.at) > at && stopVerdict(s, d.stage)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
-    if (row && !(Date.parse(row.at) >= when)) verdict = stopVerdict(row, d.stage);
-    flags.push({ key: ev.key, stage: d.stage ?? null, at, verdict: verdict ?? 'open' });
+    flags.push({ key: ev.key, stage: d.stage ?? null, at, verdict: verdictAfter(events, i + 1, stops, { key: ev.key, stage: d.stage, at }, mids.get(ev.key)) });
   });
   return flags;
+}
+
+// What ticket `key`'s events from index `from` on, and its stop rows after `at`, say of a flag at its
+// stage `stage`, with `mid` its handoff_mid before them: false | real | open.
+function verdictAfter(events, from, stops, { key, stage, at }, mid) {
+  let verdict = null, when = Infinity;
+  for (const later of events.slice(from)) {
+    if (later.key !== key) continue;
+    mid = midOf(mid, later);
+    const v = ledgerVerdict(later, stage, mid);
+    if (v) { verdict = v; when = Date.parse(later.at); break; }
+  }
+  // A stop row of the ticket's after the flag, where it comes before the ledger's word on it.
+  const row = stops.filter((s) => s.key === key && Date.parse(s.at) > at && stopVerdict(s, stage)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+  if (row && !(Date.parse(row.at) >= when)) verdict = stopVerdict(row, stage);
+  return verdict ?? 'open';
+}
+
+// The same judgement of any flag { key, stage, at (ms) } raised outside the ledger (a would-restart),
+// against the events after `at`.
+export function flagVerdict(events, stops, flag) {
+  let mid = null, i = 0;
+  for (; i < events.length && !(Date.parse(events[i].at) > flag.at); i++) if (events[i].key === flag.key) mid = midOf(mid, events[i]);
+  return verdictAfter(events, i, stops, flag, mid);
 }
 
 // A window's flags ({ from, to }): how many were raised in it, false, real and open, false per day,
@@ -191,6 +205,19 @@ export function falseStalls(flags, { from, to }) {
 }
 
 // ---- the gate ----------------------------------------------------------------------------------
+// What the phase gates' metrics share (phase1-metrics.mjs, phase2-metrics.mjs): whether `at` (ms) is in
+// window { from, to }, `to` exclusive; a share as a whole percent; a figure to two places; and the verdict
+// of its checks, where one fail outranks too few.
+export const inside = (at, { from, to }) => at >= from && at < to;
+export const pct = (x) => `${Math.floor(x * 100)}%`;
+export const fixed = (x) => (x == null ? '-' : Number(x).toFixed(2));
+export const verdictOf = (checks) => (checks.some((c) => c.verdict === 'fail') ? 'fail' : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass');
+// The standing-class lock wait `now` against the baseline's `was`, as a check and as a metric row.
+export const standingCheck = (now, was) => ({ name: 'standing lock wait', ...(now.tooFew || was.tooFew
+  ? { verdict: 'too few', text: `standing lock wait: ${now.n} waits now, ${was.n} in the baseline, too few to judge` }
+  : { verdict: now.p90 <= was.p90 ? 'pass' : 'fail', text: `standing lock wait p90 ${secs(now.p90)} against ${secs(was.p90)} in the baseline${now.p90 <= was.p90 ? '' : ', worse'}` }) });
+export const standingMetric = (now, was) => ({ value: now.p90, waits: now.n, threshold: was.p90, baseline_waits: was.n, rule: 'not worse than the baseline' });
+
 // The gate's verdict from the baseline's and the current window's figures and one cycle's seconds:
 // { verdict: pass | fail | too few to judge, checks: [{ name, verdict, text }] }.
 export function gate({ baseline, current, cycleS }) {
@@ -202,9 +229,7 @@ export function gate({ baseline, current, cycleS }) {
     repair.tooFew
       ? { name: 'repair', verdict: 'too few', text: `repair lock wait: ${repair.n} waits, too few to judge` }
       : { name: 'repair', verdict: repair.p90 < cycleS ? 'pass' : 'fail', text: `repair lock wait p90 ${fmt(repair.p90)} ${repair.p90 < cycleS ? 'is under' : 'is not under'} one cycle (${fmt(cycleS)})` },
-    standing.tooFew || was.tooFew
-      ? { name: 'standing', verdict: 'too few', text: `standing lock wait: ${standing.n} waits now, ${was.n} in the baseline, too few to judge` }
-      : { name: 'standing', verdict: standing.p90 <= was.p90 ? 'pass' : 'fail', text: `standing lock wait p90 ${fmt(standing.p90)} against ${fmt(was.p90)} in the baseline${standing.p90 <= was.p90 ? '' : ', worse'}` },
+    standingCheck(standing, was),
     !wasStall.false
       ? { name: 'false stalls', verdict: 'too few', text: 'false stalls: none in the baseline to cut, too few to judge' }
       : (() => {
@@ -218,20 +243,20 @@ export function gate({ baseline, current, cycleS }) {
             + (verdict === 'too few' ? `, but ${open} flag${open === 1 ? '' : 's'} not yet decided could still take it under` : '') };
       })(),
   ];
-  const verdict = checks.some((c) => c.verdict === 'fail') ? 'fail' : checks.some((c) => c.verdict === 'too few') ? 'too few to judge' : 'pass';
-  return { verdict, checks };
+  return { verdict: verdictOf(checks), checks };
 }
 
 // ---- reading the records -----------------------------------------------------------------------
 // Every configured repo as { slug, root, worktrees, ledger, states }: its dirs (desk-env repoDirs), its
 // ledger's folder beside its standing queue, and every batch's state folder, archived ones included.
 export function configuredRepoRecords() {
-  return E.configuredRepos().map(({ slug }) => {
-    const { root, worktrees } = E.repoDirs(slug);
-    let states = [];
-    try { states = allBatches(slug).map((b) => b.state); } catch { /* no batches */ }
-    return { slug, root, worktrees, ledger: dirname(E.batchPaths(slug).queue), states };
-  });
+  return E.configuredRepos().map(({ slug }) => repoRecordsOf(slug));
+}
+export function repoRecordsOf(slug) {
+  const { root, worktrees } = E.repoDirs(slug);
+  let states = [];
+  try { states = allBatches(slug).map((b) => b.state); } catch { /* no batches */ }
+  return { slug, root, worktrees, ledger: dirname(E.batchPaths(slug).queue), states };
 }
 
 // Every stop row under the state folders `states`, each with its ticket as `key`.

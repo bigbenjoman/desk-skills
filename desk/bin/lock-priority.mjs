@@ -1,6 +1,7 @@
 // Which lock callers are repairs: a batch base's sync (`base-<branch>`) and a red base's repair
-// (`base-red-<branch>…`) hold every ticket of the batch, so their run goes ahead of a standing worker's
-// and is never skipped for a long wait. The caller is the ticket its worker was spawned for
+// (`base-red-<branch>…`) hold every ticket of the batch, so their run is never skipped for a long wait
+// (this lever), and goes ahead of a standing worker's within lock-order's bounds (leases.mjs
+// poolOrder). The caller is the ticket its worker was spawned for
 // (spawn-worker.sh exports it as DESK_EXIT_KEY, which every command the worker runs inherits).
 import { LOCK_PRIORITY_KEY, lockPriorityMode } from './machine.mjs';
 

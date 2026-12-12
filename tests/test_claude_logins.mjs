@@ -91,6 +91,7 @@ const cli = spawnSync('node', [join(BIN, 'claude-logins.mjs'), 'agents'], { enco
 t('AC6 the spawn lookup\'s CLI lists login B\'s worker with its pid', JSON.parse(cli.stdout).find((a) => a.sessionId === 'S-B')?.pid, 22);
 t('a folder under ~/.claude-logins the file does not list is read too', (() => {
   agents(join(H, '.claude-logins', 'c'), [{ sessionId: 'S-C', pid: 33 }]);
+  writeFileSync(join(H, '.claude-logins', 'c', '.credentials.json'), '{}');
   const r = L.readRegistry().live.some((a) => a.sessionId === 'S-C');
   rmSync(join(H, '.claude-logins', 'c'), { recursive: true });
   return r;

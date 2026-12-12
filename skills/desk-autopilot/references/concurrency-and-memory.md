@@ -74,10 +74,11 @@ The light floor is §3b "Light lock slots" (else the machine profile's `light-lo
 while available memory is under the spawn gate's start. With `lock-admission` on, the light ceiling
 is the larger of it and `light-lock-max`, and runs above the floor come only through an admit. A new worker, which
 starts at triage, takes none of a queue's room, as its first suite is counted when it reaches one; it
-is held only while the test lock's queue already has no room for this repo. At or over the hold, each repo with a
+is held only while the test lock's queue already has no room for this repo, and so is the sync try of
+the PR next to merge, so no new worker starts ahead of that try. At or over the hold, each repo with a
 run on the lock, this one always counted, gets a share of ceil(hold / active repos), and the pass starts
 at most its share less its own runs; below it, at most the hold less the runs waiting. That room covers
-fix tries, handoffs to 4b, resumes of a worker or a requeued round last at Stage 4
+other fix tries, handoffs to 4b, resumes of a worker or a requeued round last at Stage 4
 or 4b, and a base try (conflict fix, epic review, promotion checks), which takes its unit first; the
 ones past it are held, and the STALLED line names the queue depth, each repo's runs and the share. A
 resume at any other stage goes ahead. So
@@ -156,7 +157,10 @@ The report's `held back by a collision:` line names each such file and the runni
 it, each one from another batch as `<ticket> in batch <name>` (or `in the standing batch`). Another
 batch's queue that does not read counts nothing, and a `collisions:` line names it as not checked. A
 row that does not read is 1 for every file, and the report says so. A ticket handed off between
-sessions keeps its files' places against new tickets until its next session starts, except against
+sessions keeps its files' places against new tickets until its next session starts, here or in
+another batch, but only while it could start: one with an unmerged blocker or an open question, or
+whose batch is held on a usage limit, fills no place until it can start again. Running workers keep
+theirs whatever holds them. A handoff's places are not kept against
 one a person placed at the front (`--front`, or `queue.mjs move`) above it that could start this
 pass (not already finished): that ticket goes first for a file they both need at its budget, the
 handoff waits with its briefing kept, and the report's waiting lines name which ticket goes first
@@ -206,11 +210,14 @@ harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
   Node compile cache, Jest cache and test runs' temporary folders sit in `DESK_CACHE_DIR`, on disk.
 - `VMMEM-HIGH` (WSL): the VM holds 90% or more of its `.wslconfig` grant, past which it can only
   swap. Hold new spawns until it falls. Much of that is often Linux page cache: with the machine
-  profile's `vmmem-reclaim` row `on`, the watch drops the caches whenever vmmem is 3 GiB or more
-  over RSS (`vmmem-reclaim-gap-gb`), at most every 5 minutes (`vmmem-reclaim-interval-min`), saying
-  `VMMEM-RECLAIM` with vmmem before and after; and before this signal holds spawns the pass runs one
-  reclaim and reads vmmem again, holding only while the VM is still over the line. `desk-env mem
-  status` shows the reclaim's state and its last run.
+  profile's `vmmem-reclaim` row `on`, each supervisor tick, each pass and the watch drop the caches
+  whenever vmmem is 3 GiB or more over RSS (`vmmem-reclaim-gap-gb`), at most every 5 minutes
+  (`vmmem-reclaim-interval-min`), saying `VMMEM-RECLAIM` with vmmem before and after; and before
+  this signal holds spawns the pass runs one reclaim and reads vmmem again, holding only while the VM
+  is still over the line. `desk-env mem status` shows the reclaim's state and its last run, and says
+  `NOT RUNNING`, with why, when nothing has checked the gap for two intervals (or two supervisor
+  ticks, where those are longer), the last check failed or could not read vmmem or RSS, or the gap
+  held past the interval with no run.
 - `OOM-UNKNOWN`, once: `dmesg` cannot be read here (`kernel.dmesg_restrict`), so OOM kills go
   unwatched. Say so in the batch notes; the watch keeps reading the rest.
 

@@ -9,7 +9,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/jira"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-shipped.XXXXXX")"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/jira"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -55,9 +55,18 @@ if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1" >> "$T/s
 EOF
 printf '#!/bin/sh\necho "[]"\n' > "$T/stub/claude"
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/lsof"
-# gh pr list: $T/merged.json, every list logged to $T/lists. Anything else answers nothing.
+# gh pr list: $T/merged.json, every list logged to $T/lists. gh pr view <n>: OPEN where $T/open/<n>
+# exists, CLOSED where merged.json does not list it (DS-1109: a ticket's own PR is read before it is
+# recorded done); a merged one answers nothing, as before, so no merge is recorded from it. Anything
+# else answers nothing.
+mkdir -p "$T/open"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
+if [ "\$1 \$2" = "pr view" ]; then
+  if [ -f "$T/open/\$3" ]; then echo '{"state":"OPEN","isDraft":true,"mergedAt":null}'
+  elif ! grep -q "\"number\":\$3," "$T/merged.json" 2>/dev/null; then echo '{"state":"CLOSED","isDraft":false,"mergedAt":null}'; fi
+  exit 0
+fi
 [ "\$1 \$2" = "pr list" ] || exit 0
 echo "\$*" >> "$T/lists"; cat "$T/merged.json" 2>/dev/null || echo "[]"
 EOF
@@ -140,7 +149,7 @@ check "DS-796 AC2 a merge time a little after its only PR's records that PR, not
 # The machine caps this batch at 3 workers, and five tickets remain: the shipped ones took no slot.
 check "DS-404 tickets recorded done take no slot: the cap's three workers spawned" '[ "$(wc -l < "$T/spawned" | tr -d " ")" = 3 ]'
 check "DS-1332 AC3 the merged PRs are read once a pass, with no GitHub search" \
-  '[ "$(grep -c -- "--state merged --limit .* --json number,headRefName,mergedAt,url" "$T/lists")" = 1 ] && ! grep -q "merged:>=" "$T/lists"'
+  '[ "$(grep -c -- "--state merged --limit .* --json number,title,headRefName,mergedAt,url,createdAt" "$T/lists")" = 1 ] && ! grep -qE -- "merged:>=|--search|--author" "$T/lists"'
 # Those three finish, and a second pass spawns the other two.
 while read -r k; do q set "$k" state=done; done < "$T/spawned"
 out=$(node "$B/pass.mjs" 2>&1)
@@ -289,6 +298,17 @@ addmerged "373 fix/DS-396-own 2026-10-31T10:58:00Z"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-796 a kept bare own number stays this repo's when its status names another repo's PR of that number" \
   'spawned DS-396 && [ "$(field DS-396 state)" != "\"done\"" ] && ! grep -q "DS-396: PR #373" <<< "$out"'
+
+# DS-1109 AC5: a PR naming it merged outside its worker, but its own draft #905 is still open: the done
+# record is refused, naming #905, and it spawns as any other ticket does.
+q set DS-396 state=done
+queued DS-397 fix/DS-397-own draft_pr=905
+: > "$T/open/905"
+: > "$T/spawned"
+addmerged "906 fix/DS-397-session 2026-10-31T11:00:00Z"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1109 AC5 a ticket whose own PR is open is not recorded done on another's merge, the PR named" \
+  '[ "$(field DS-397 state)" != "\"done\"" ] && spawned DS-397 && grep -q "DS-397 is not recorded done: its PR #905 is still open" <<< "$out"'
 
 # A failed GitHub read spawns as before.
 q add DS-380 Bug A; q set DS-380 state=triaged branch=fix/DS-380-x added_at=2026-10-31T10:00:00Z

@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile } from '../desk/bin/machine.mjs';
+import { parseMac, parseLinux, propose, renderProfile, parseProfile, hardwareChanges, sizingChanges, countCpuList, rewrittenSizing, sizesProposed, sizingOverrides, isOverride, sizingSettingError, sizingWarnings, profileProblems, localDay, readProfile, benchSettingError } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -167,7 +167,7 @@ t('memory change re-proposes', sizingChanges(back, propose(more)).some((c) => c.
 // ---- desk-env: get/why, and the §3b fallback (a set repo row wins; no profile behaves as before)
 // desk-env refuses its config writes inside an autopilot worker; these tests are not one.
 delete process.env.DESK_AUTOPILOT_WORKER;
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-machine-');
 const profile = join(T, 'machine.md');
 // A stray park-after row, so the repo-only check below fails if the fallback ever reaches every id.
@@ -175,7 +175,8 @@ writeFileSync(profile, `${renderProfile(small, propose(small), '2026-10-17')}| \
 const cfg = (rows) => { const p = join(T, `c${Math.random().toString(36).slice(2)}.md`); writeFileSync(p, `## 3b. Cost\n\n| Field | Recommended | Your setting |\n|---|---|---|\n${rows}\n`); return p; };
 const env = (args, config, machine = profile) => {
   try {
-    return execFileSync('node', [BIN, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, DESK_CONFIG: config, DESK_MACHINE: machine, HOME: T } }).trim();
+    // A scratch lock directory: machine detect reads its waiting lock wrappers (DS-919).
+    return execFileSync('node', [BIN, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, DESK_CONFIG: config, DESK_MACHINE: machine, HOME: T, DESK_LOCK_DIR: join(T, 'locks') } }).trim();
   } catch (e) { return `exit ${e.status}`; }
 };
 const todo = cfg('| Test worker cap under the test lock | `4` | `TODO` |\n| Memory ceiling for parallel work (GB) | `16` | `TODO` |');
@@ -297,6 +298,17 @@ writeFileSync(handEdited, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| 
 t('DS-908 AC17: the profile check names each entry a hand-edited row holds that it does not know',
   env(['machine', 'detect'], absent, handEdited).includes('`lease-kinds` names entries it does not know: "port=maybe", "sockets=on"'), true);
 t('a good row is no problem to detect', env(['machine', 'detect'], absent, kinds).includes('cannot read'), false);
+// DS-919 AC4: the proposal shows the lease-kinds row with every kind on, and why.
+const leaseRow = sized(small)['lease-kinds'];
+t('DS-919 AC4 the proposal makes a lease-kinds row with every kind on', leaseRow?.value, 'port=on,slot=on,preview-build=on,merge=on,mem=on');
+t('DS-919 AC4 its why says what on does and how to turn one back', /waits or is refused rather than sharing it; desk-env machine set lease-kinds=<kind>=shadow \(or off\) turns one back/.test(leaseRow?.why ?? ''), true);
+t('DS-919 AC4 machine propose prints it', env(['machine', 'propose'], absent, missing).split('\n').some((l) => /^lease-kinds +port=on,slot=on,preview-build=on,merge=on,mem=on /.test(l)), true);
+t('DS-919 AC4 the proposed row passes the check machine set makes', benchSettingError('lease-kinds', leaseRow?.value), null);
+// The row is the person's lever: a re-write keeps what they set, and it is never drift to re-propose.
+const setKinds = { hardware: { model: { value: 'x' } }, sizing: { 'lease-kinds': { value: 'merge=shadow', why: 'off, shadow or on for each lease kind' } } };
+t('DS-919 a re-write keeps the lease-kinds row the profile holds', rewrittenSizing(setKinds, propose(small)).find((s) => s.key === 'lease-kinds')?.value, 'merge=shadow');
+t('DS-919 a profile without one gets every kind on', rewrittenSizing({ sizing: {} }, propose(small)).find((s) => s.key === 'lease-kinds')?.value, 'port=on,slot=on,preview-build=on,merge=on,mem=on');
+t('DS-919 a set lease-kinds row is no change to re-propose', sizingChanges(setKinds, propose(small)).map((c) => c.key).join(), '');
 // light-express-lane, the light lock's express lane, is a Sizing row set by machine set: on or off.
 const lane = join(T, 'express-lane.md');
 t('DS-980 machine set stores light-express-lane on, and it reads back', `${setErr(['light-express-lane=on'], lane)} ${env(['machine', 'get', 'light-express-lane'], absent, lane)}`, 'exit 0 on');
@@ -311,7 +323,8 @@ const e18 = sized(eighteen);
 t('DS-977 AC14 the machine sizes test-cap 4 and test-lock-slots 3', `${e18['test-cap'].value} ${e18['test-lock-slots'].value}`, '4 3');
 t('DS-977 AC14 the admission rows proposed', ['lock-admission', 'light-lock-slots', 'light-lock-max', 'test-lock-max', 'admit-max-load', 'admit-run-load', 'admit-reserve-gb', 'heavy-run-gb', 'light-run-gb', 'admit-max-pressure', 'admit-ramp-s'].map((k) => `${k}=${e18[k]?.value}`).join(' '),
   'lock-admission=off light-lock-slots=1 light-lock-max=1 test-lock-max=3 admit-max-load=30 admit-run-load=4 admit-reserve-gb=8 heavy-run-gb=16 light-run-gb=16 admit-max-pressure=2 admit-ramp-s=90');
-t('DS-977 AC14 each proposed row passes its own check, as an override must', propose(eighteen).filter((s) => sizingSettingError(s.key, s.value)).map((s) => s.key).join(), '');
+// lease-kinds is a lever machine set stores as it does the bench rows, not an override: its own check is benchSettingError.
+t('DS-977 AC14 each proposed row passes its own check, as an override must', propose(eighteen).filter((s) => (s.key === 'lease-kinds' ? benchSettingError : sizingSettingError)(s.key, s.value)).map((s) => s.key).join(), '');
 t('DS-977 AC14 the proposal itself warns of nothing', sizingWarnings(propose(eighteen), eighteen).length, 0);
 // AC15: ceilings whose test workers pass twice the counted cores (10 + 8 / 2 = 14) are warned of, by name.
 const over = propose(eighteen).map((s) => (s.key === 'test-lock-max' ? { ...s, value: '7' } : s));

@@ -40,7 +40,7 @@ import { armEnv, armOrder, both, deskEnv, loadBenchTasks, makeCheckout, parseArg
 import { noMerge } from './bench-arm1.mjs';
 import { runCodex } from './bench-arm3.mjs';
 import { haveCommit } from './bench-build.mjs';
-import { loadRun } from './bench-report.mjs';
+import { loadRun, notComparable } from './bench-report.mjs';
 import { parseCodexReview, skillsDir } from './desk-env.mjs';
 import { parseAgent } from './worker-agents.mjs';
 import * as Q from './bench-quota.mjs';
@@ -232,6 +232,14 @@ export function reviewParts(dir = join(skillsDir(), 'desk-review')) {
   return { format: format.trim(), argue: argue.split('\n').map((l) => l.replace(/^> ?/, '')).join(' ').replace(/\s+/g, ' ').trim(), defaultBar: join(dir, 'references', 'review-bar.md') };
 }
 
+// Phase 3's *Tracing a server-set value* paragraph, word for word, its <TIP> read as `tip`.
+export function tracingRule(dir, tip) {
+  const file = join(dir, 'references', 'phase-3-find.md');
+  const quote = /\*\*Tracing a server-set value\.\*\*[\s\S]*?((?:^ *> ?.*\n)+)/m.exec(readFileSync(file, 'utf8'))?.[1];
+  if (!quote) throw new Error(`no server-set value paragraph in ${file}`);
+  return quote.trim().split('\n').map((l) => l.replace(/^ *> ?/, '')).join('\n').replaceAll('<TIP>', tip);
+}
+
 // The Lena finder's prompt, without its frontmatter: as installed, else as shipped beside this script.
 export function lenaPrompt() {
   const file = [join(homedir(), '.claude', 'agents', 'lena-code-reviewer.md'), join(HERE, '..', '..', 'agents', 'lena-code-reviewer.md')].find(existsSync);
@@ -252,20 +260,23 @@ export function reviewBar(repo, wt, parts) {
   return readFileSync(file, 'utf8').trim();
 }
 
-// The one brief both seats read.
-export function seatBrief({ bar, asks, files, instructions, intent, parts }) {
+// The one brief every seat reads, here and in finder-eval.mjs. `task` null leaves out *Your task*;
+// `rules` are more paragraphs after the evidence rule.
+export function seatBrief({ bar, asks, learned = '', files, instructions, intent, parts, diff = DIFF_COMMAND, task = parts.argue, rules = [] }) {
   return [
     'Read-only. No Edit, no Write, no git state changes, no `gh pr review`, no `gh run rerun`; fixes described in prose only.',
     '## The review bar', bar,
     ...(asks ? ['## What review here consistently asks for', asks] : []),
+    ...(learned ? ['## Learned checks', learned] : []),
     'The bar\'s definitions win, and the FINDING block below is the output format. Never use P3.',
-    '## The diff', `Run \`${DIFF_COMMAND}\` to read the change. Never paste it or ask for it elsewhere.`,
+    '## The diff', `Run \`${diff}\` to read the change. Never paste it or ask for it elsewhere.`,
     '## Changed files', files.join('\n'),
     '## Repo instructions', instructions || 'None named.',
     '## Intent', intent.trim(),
     '## Round', 'Round 1.',
-    '## Your task', parts.argue,
+    ...(task ? ['## Your task', task] : []),
     'Every behavioural claim needs a file:line in real code. An inference from a name is not evidence. NO FINDINGS is the expected result for most changes and is not a failure.',
+    ...rules,
     '## Format', 'Answer with one block per finding, or NO FINDINGS:', parts.format,
     'End your answer, after the blocks or NO FINDINGS, with one line `FILES READ: <path>, <path>, …`: every repo-relative file you opened, the diff\'s included.',
   ].join('\n\n') + '\n';
@@ -405,7 +416,7 @@ export function seatsFor(repo) {
   return [{ name: CURRENT, model: 'opus', effort: null }, { name: CODEX, model: finder.model, effort: finder.effort, sandbox: 'read-only', config: [] }];
 }
 
-const stored = (file) => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return r.status === 'reviewed' ? r : null; } catch { return null; } };
+const stored = (file) => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return r.status === 'reviewed' && !notComparable(r) ? r : null; } catch { return null; } };
 
 // Runs both seats over every seeded task and writes run.json. -> printBench's shape
 export function runArm2(opts, log = () => {}) {
@@ -499,6 +510,8 @@ export function renderReport({ out, run, marks }) {
   for (const [label, cell] of rows) text.push(`| ${label} | ${figures.map((f) => cell(f)).join(' | ')} |`);
   const failed = run.tasks.flatMap((t) => t.runs.filter((r) => r.status === 'failed').map((r) => `- ${t.task} (${r.arm}): ${r.why ?? 'no reason recorded'}`));
   if (failed.length) text.push('', '## Failed runs', '', ...failed);
+  const notRun = run.tasks.flatMap((t) => t.runs.filter((r) => r.status === 'not run' && r.why).map((r) => `- ${t.task} (${r.arm}): ${r.why}`));
+  if (notRun.length) text.push('', '## Runs not run', '', ...notRun);
   const list = unmatchedFindings(run);
   if (list.length) {
     text.push('', '## Findings matching no seed', '', 'Mark each one with `bench-arm2.mjs mark --out <out> <id> real|false-alarm`. It counts only once marked.', '',

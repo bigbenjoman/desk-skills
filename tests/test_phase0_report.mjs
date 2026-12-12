@@ -18,7 +18,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 const has = (name, lines, re) => t(name, lines.some((l) => re.test(l)), true);
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-phase0-');
 
 // ---- AC5 / AC6: the levers row --------------------------------------------------------------
@@ -32,7 +32,7 @@ const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { 
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
 const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `4 ${valued.map(() => 'off').join(' ')}`);
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `8 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -69,10 +69,26 @@ const f = logFacts(one);
 t('a denial counts once, by its event or its tool result', JSON.stringify(f.denials), '{"git stash":1,"sed":1,"Write":1}');
 t('a failed tool call that is not a denial is not counted', Object.values(f.denials).reduce((a, b) => a + b, 0), 3);
 t('a park the worker printed is counted', f.parks, 1);
+const timed = logFacts(JSON.stringify({ type: 'assistant', timestamp: '2026-12-07T20:07:00.000Z', message: { content: [{ type: 'text', text: 'AUTOPILOT_PARK: which price?' }] } }));
+t('DS-1471: a park carries the time of its log line, and null where the line has none',
+  JSON.stringify([timed.parkRecords.map((p) => p.at), f.parkRecords.map((p) => p.at)]), '[["2026-12-07T20:07:00.000Z"],[null]]');
 t('a Stage 4b entry is a review round', f.reviewRounds, 1);
 t('a reading with no window is unreadable, not zero', `${f.readings.length} ${f.badReadings}`, '1 1');
 t('commandKey: gh with its subcommand', commandKey('Bash', { command: 'gh api repos/x' }), 'gh api');
 t('commandKey: an absolute path is its program', commandKey('Bash', { command: '/usr/bin/curl -s x' }), 'curl');
+{
+  // The codex lever's mechanism compares dead seats across arms, so the off arm's codex-exec.mjs review
+  // calls count as Codex seat calls as the on arm's desk-codex finder and refuter calls do.
+  const done = (id, exit) => JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: exit !== 0, content: exit ? `Exit code ${exit}\ntimed out` : 'NO FINDINGS' }] } });
+  const seats = logFacts([
+    use('o1', 'Bash', { command: 'node /home/u/.claude/desk/bin/codex-exec.mjs review \'Read the brief\'' }), done('o1', 124),
+    use('o2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs review \'Refute this\'' }), done('o2', 0),
+    use('n1', 'Bash', { command: 'desk-codex finder --base origin/main \'Read the brief\'' }), done('n1', 77),
+    use('p1', 'Bash', { command: 'desk-codex probe' }), done('p1', 0),
+    use('p2', 'Bash', { command: 'node ~/.claude/desk/bin/codex-exec.mjs version' }), done('p2', 124),
+  ].join('\n'));
+  t('DS-1451 AC1 both arms\' Codex seat calls are counted, and their dead ones, never a probe', `${seats.codexCalls} ${seats.codexDead}`, '3 2');
+}
 
 // ---- AC1, AC2, AC4, AC7, AC8, AC9: the report on a fixture batch ---------------------------
 const NOW = Date.now();
@@ -107,6 +123,27 @@ t('AC8: the spawn line records the levers on', JSON.stringify(line.levers), '["e
 t('AC8: no installed commit is null, never a guess', line.desk_commit, null);
 t('AC8: an empty byte count is null', `${line.system_bytes} ${line.prompt_bytes} ${line.stage}`, '12 null 4b');
 t('AC8: records are read back', spawnRecords(S).length, 2);
+t('DS-1437 the spawn line records the --agents file\'s bytes, null when not passed', `${JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', installed: null, levers: { on: [], unknown: [] }, agentsBytes: '4096' })).agents_bytes} ${line.agents_bytes}`, '4096 null');
+// DS-1437: per start, the desk skill files a worker Read before its first edit, from its own log.
+{
+  const ev = (o) => JSON.stringify(o);
+  const read = (id, path) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: path } }] } });
+  const res = (id, text, err = false) => ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: err, content: text }] } });
+  const edit = (id) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Edit', input: { file_path: '/wt/a.mjs' } }] } });
+  const init = (sid) => ev({ type: 'system', subtype: 'init', session_id: sid, cwd: '/wt' });
+  const log = [
+    init('r1'), read('a', '/h/.agents/skills/desk-autopilot/references/worker-contract-stage-4.md'), res('a', 'x'.repeat(100)),
+    read('b', '/wt/src/app.mjs'), res('b', 'y'.repeat(50)),
+    read('w', '/wt/skills/desk-autopilot/references/worker-contract-stage-4.md'), res('w', 'w'.repeat(40)),
+    read('c', '/h/.agents/skills/desk-ticket/SKILL.md'), res('c', 'missing', true),
+    edit('d'), res('d', 'ok'),
+    read('e', '/h/.agents/skills/desk-pr/SKILL.md'), res('e', 'z'.repeat(70)),
+    init('r2'), read('f', '/h/.agents/skills/desk-autopilot/references/worker-contract-stage-3-commands.md'), res('f', 'é'.repeat(10)),
+  ].join('\n');
+  const { deskReads } = await import('../desk/bin/log-tool-calls.mjs');
+  t('DS-1437 a start counts the desk skill files it read before its first edit, by bytes, and no other file, desk-skills source in its own worktree, failed read or later read',
+    JSON.stringify(deskReads(log)), JSON.stringify([{ session: 'r1', bytes: 100 }, { session: 'r2', bytes: 20 }]));
+}
 t('the spawn line records the effort', JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', effort: 'high', installed: null, levers: { on: [], unknown: [] } })).effort, 'high');
 t('the spawn line reads default with no effort passed', line.effort, 'default');
 const fell = JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', model: 'default', modelFallback: 'sonnet', installed: null, levers: { on: ['worker-model'], unknown: [] } }));
@@ -121,7 +158,8 @@ const put = (p, body) => { mkdirSync(dirname(join(TREE, p)), { recursive: true }
 const paths = [...new Set(Object.values(REGISTRY).flatMap((l) => l.code.map((c) => c.path)))];
 // A file a lever declares a part of carries that part's markers, as the real one does.
 const partsIn = (p) => [...new Set(Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.path === p && c.part).map((c) => c.part))];
-for (const p of paths) put(p, [`${p} v1`, ...partsIn(p).flatMap((part) => [`# lever-part: ${part} start`, `${part} v1`, `# lever-part: ${part} end`])].join('\n') + '\n');
+const fileOf = (p, v = {}) => [`${p} v1`, ...partsIn(p).flatMap((part) => [`# lever-part: ${part} start`, `${part} ${v[part] ?? 'v1'}`, `# lever-part: ${part} end`])].join('\n') + '\n';
+for (const p of paths) put(p, fileOf(p));
 const inTree = (p) => join(TREE, p);
 const fpLine = (o = {}) => JSON.parse(spawnLine({ ticket: 'F-1', session: 's', installed: null, levers: { on: [], unknown: [] },
   claude: '2.1.0 (Claude Code)', fingerprints: leverFingerprints(REGISTRY, inTree), ...o }));
@@ -130,10 +168,10 @@ t('AC1: the spawn line carries the claude version', first.claude_version, '2.1.0
 t('AC1: one hash per lever the registry declares', JSON.stringify(Object.keys(first.lever_fp)), JSON.stringify(Object.keys(REGISTRY)));
 t('AC1: every hash is set when every file exists', Object.values(first.lever_fp).every((h) => /^[0-9a-f]{16}$/.test(h)), true);
 t('AC3: two starts on the same code hash the same', JSON.stringify(fpLine().lever_fp), JSON.stringify(first.lever_fp));
-put('hooks/desk-worker-hints.py', 'hooks/desk-worker-hints.py v2\n');
+put('hooks/desk-worker-hints.py', fileOf('hooks/desk-worker-hints.py', { wrappers: 'v2' }));
 const second = fpLine();
-t('AC2: a changed hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
-t('AC2: and no other lever\'s', Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
+t('AC2: a changed wrappers part of the hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
+t('AC2: and no other lever\'s, the meter in the same file included',Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
 t('AC4: a failing claude --version is null', claudeVersion(() => ({ status: 1, stdout: '' })), null);
 t('AC4: a claude that cannot be run is null', claudeVersion(() => { throw new Error('ENOENT'); }), null);
 t('AC4: the version is the first line, trimmed', claudeVersion(() => ({ status: 0, stdout: ' 2.1.0 (Claude Code)\n' })), '2.1.0 (Claude Code)');
@@ -150,6 +188,10 @@ const savedDeskHome = process.env.DESK_HOME;
 process.env.DESK_HOME = join(T, 'desk-home');
 t('the installed copy is hashed: desk/ under DESK_HOME', installedPath('desk/bin/x.mjs'), join(T, 'desk-home', 'bin', 'x.mjs'));
 t('the installed copy is hashed: hooks/ under ~/.claude', installedPath('hooks/h.py'), join(HOME, '.claude', 'hooks', 'h.py'));
+const savedSkillsDir = process.env.DESK_SKILLS_DIR;
+process.env.DESK_SKILLS_DIR = join(T, 'skills-dir');
+t('DS-1599 the installed copy is hashed: skills/ under the skills folder', installedPath('skills/desk-x/references/r.md'), join(T, 'skills-dir', 'desk-x', 'references', 'r.md'));
+if (savedSkillsDir === undefined) delete process.env.DESK_SKILLS_DIR; else process.env.DESK_SKILLS_DIR = savedSkillsDir;
 if (savedDeskHome === undefined) delete process.env.DESK_HOME; else process.env.DESK_HOME = savedDeskHome;
 
 const ghCalls = [];
@@ -361,7 +403,7 @@ t('per-ticket AC2: rows plus carried_in equal the aggregate and the printed tota
 utimesSync(old1, (NOW - 12 * DAY_MS) / 1000, (NOW - 12 * DAY_MS) / 1000);
 const p1 = rowOf('P-1');
 const FIELDS = ['slug', 'batch', 'key', 'type', 'lane', 'size', 'admitted_at', 'merged_at', 'state', 'cost', 'cost_complete', 'input', 'output',
-  'preflight_cost', 'runs', 'unknown_runs', 'starts', 'fix_tries', 'parks', 'parks_by_class', 'review_rounds', 'denials', 'denials_by_command',
+  'preflight_cost', 'runs', 'unknown_runs', 'starts', 'fix_tries', 'parks', 'parks_by_class', 'park_records', 'review_rounds', 'denials', 'denials_by_command',
   'ci_reds', 'ci_reds_by_job', 'desk_commits', 'start_records', 'login', 'pin', 'pin_mismatch'];
 t('per-ticket AC3: every row holds every field', pt.rows.every((r) => FIELDS.every((k) => k in r)), true);
 t('per-ticket AC3: identity, type, lane, size, admitted and login', `${p1.slug} ${p1.key} ${p1.type} ${p1.lane} ${p1.size} ${p1.admitted_at === tickets[liveQ]['P-1'].added_at} ${p1.login}`, 'o__r P-1 Story A M true work');
@@ -370,13 +412,16 @@ t('per-ticket AC3: merged_at, or the terminal state for one not merged', `${p1.m
 t('per-ticket AC3: cost, tokens and starts', `${p1.cost.toFixed(3)} ${p1.input} ${p1.output} ${p1.starts} ${p1.cost_complete}`, '1.372 100 10 1 true');
 t('per-ticket AC3: preflight dollars are in the cost and on their own', `${rowOf('P-4').preflight_cost.toFixed(2)} ${rowOf('P-4').cost.toFixed(3)}`, '0.20 2.682');
 t('per-ticket AC3: fix tries, a capture not a try', p1.fix_tries, 1);
+t('DS-1517 AC3: each counted try is kept with its time and whether the person started it', JSON.stringify(p1.fix_try_records), JSON.stringify([{ at: iso(DAY_MS), kind: 'checks', person: false }]));
 t('per-ticket AC3: parks by class', JSON.stringify(p1.parks_by_class), '{"missing decision":1,"runner or resource":1}');
+t('DS-1471: each park is recorded with its class, and its time where the log line carries one',
+  JSON.stringify(p1.park_records.map((p) => p.class).sort()), '["missing decision","runner or resource"]');
 t('per-ticket AC3: Stage 4b rounds and permission denials', `${p1.review_rounds} ${p1.denials} ${JSON.stringify(p1.denials_by_command)}`, '1 1 {"gh api":1}');
 t('per-ticket AC3: CI reds on its own branch only', `${p1.ci_reds} ${JSON.stringify(p1.ci_reds_by_job)} ${rowOf('P-2').ci_reds}`, '2 {"test":2} 0');
 t('per-ticket AC3: distinct desk commits and the levers and claude version of each start',
   `${JSON.stringify(p1.desk_commits)} ${JSON.stringify(p1.start_records.map((s) => [s.session, s.levers, s.claude_version]))}`,
   '["feedface00112233"] [["ps-1",["codex"],"2.1.0 (Claude Code)"]]');
-t('per-ticket AC3: a start with no record is there with nothing filled in', JSON.stringify(rowOf('P-7').start_records), '[{"at":null,"session":"ps-7","stage":null,"desk_commit":null,"levers":null,"claude_version":null,"lever_fp":null,"system_bytes":null,"prompt_bytes":null}]');
+t('per-ticket AC3: a start with no record is there with nothing filled in', JSON.stringify(rowOf('P-7').start_records), '[{"at":null,"session":"ps-7","stage":null,"desk_commit":null,"levers":null,"claude_version":null,"lever_fp":null,"system_bytes":null,"prompt_bytes":null,"agents_bytes":null,"desk_read_bytes":0}]');
 const p5 = rowOf('P-5');
 t('per-ticket AC4: a run with no result event leaves the cost incomplete', `${p5.cost_complete} ${p5.unknown_runs} ${p5.runs}`, 'false 1 2');
 t('per-ticket AC4: and no estimate is filled in: the recorded run alone', p5.cost.toFixed(3), (1 + 5 * 0.37 + 0.002).toFixed(3));
@@ -423,6 +468,15 @@ writeFileSync(handQ, JSON.stringify({ tickets: { 'HO-1': { key: 'HO-1', added_at
 writeFileSync(join(liveS, 'logs', 'HO-1.log'), `${say('AUTOPILOT_HANDOFF: 5')}\n${say('AUTOPILOT_HANDOFF: 5')}\n${say('AUTOPILOT_HANDOFF: 5')}\n${result(1, 10, 10)}\n`);
 const handRows = ticketRows({ queue: handQ, state: liveS, slug: 'o__r', since: SINCE }).rows;
 t('DS-1037 a ticket row carries the handoffs the pass counted, not the markers', handRows.map((r) => `${r.key} ${r.handoffs}`).sort().join(', '), 'HO-1 2, HO-2 0');
+// A ticket that was stuck on its progress budget, then recovered and merged, still reads as not converged.
+const stuckQ = join(PR_ROOT, 'stuck-queue.json');
+writeFileSync(stuckQ, JSON.stringify({ tickets: {
+  'ST-1': { key: 'ST-1', added_at: iso(DAY_MS), state: 'done', merged_at: iso(DAY_MS), stuck: null, was_stuck: { at: iso(DAY_MS), budget: true } },
+  'ST-2': { key: 'ST-2', added_at: iso(DAY_MS), state: 'done', merged_at: iso(DAY_MS), stuck: null, was_stuck: { at: iso(DAY_MS), budget: false } },
+  'ST-3': { key: 'ST-3', added_at: iso(DAY_MS), state: 'done', merged_at: iso(DAY_MS) },
+} }));
+t('DS-1453 AC4 a ticket once stuck reads stuck after the mark clears, and a spent budget stays spent',
+  ticketRows({ queue: stuckQ, state: liveS, slug: 'o__r', since: SINCE }).rows.map((r) => `${r.key} ${r.stuck} ${r.budget_spent}`).sort().join(', '), 'ST-1 true true, ST-2 true false, ST-3 false false');
 const archRows = ticketRows({ queue: archivedQ, state: liveS, slug: 'o__r', since: SINCE }).rows;
 t('levers: an archived ticket has a per-ticket row, and a ticket in both is the live copy once',
   archRows.map((r) => `${r.key} ${r.state}`).sort().join(', '), 'A-1 done, L-1 parked');
@@ -505,7 +559,37 @@ t('rework: a usage limit that lifted before the worker was killed is a kill, as 
 t('rework: a handoff printed in the final result text is read as harvest reads it, so the next session is not rework',
   `${kwRow('K-3').rework_share} ${JSON.stringify(kwRow('K-3').rework_starts)}`, '0 []');
 
-// ---- spawn-worker.sh appends the line for every start -------------------------------------
+// ---- DS-1551: a ticket's Stage 7 work, and the later starts that wrote its text again.
+// S-1 ran Stage 7 once. S-2's Stage 7 was resumed, then handed off and carried on; then one fix round
+// edited the PR body and commented, one edited only a label and had an edit refused, and one ran Stage 7.
+// S-3's Stage 7 left no result event, S-4 has none, and S-5 wrote its PR with no Stage 7 session.
+const S7 = join(T, 'stage7');
+const s7Q = join(S7, 'queue.json');
+for (const d of ['logs', 'workers', 'triage']) mkdirSync(join(S7, d), { recursive: true });
+const s7Log = (name, ...lines) => writeFileSync(join(S7, 'logs', name), `${lines.join('\n')}\n`);
+const start7 = (h, stage, model) => JSON.stringify({ type: 'desk_spawn', session: 'x', stage, model, effort: 'high', at: at(h) });
+const ranCmd = (id, command, ok = true) => [use(id, 'Bash', { command }), JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: !ok, content: ok ? 'ok' : 'Exit code 1' }] } })];
+s7Log('S-1.log.round1', start7(0, '0', 'opus'), init('s1'), result(5, 10, 1), say('AUTOPILOT_HANDOFF: 7'));
+s7Log('S-1.log', pre(1, 0.25), start7(1, '7', 'sonnet'), init('s1b'), ...ranCmd('a', 'gh pr edit 4 --body-file /tmp/b.md'), result(1, 10, 1), say('AUTOPILOT_DONE: pr=1 jira=Done'));
+s7Log('S-2.log.round1', start7(0, '0', 'opus'), init('s2'), result(5, 10, 1), say('AUTOPILOT_HANDOFF: 7'));
+s7Log('S-2.log.round2', start7(1, '7', 'sonnet'), init('s2b'), result(1, 10, 1), start7(2, 'resume', 'sonnet'), init('s2b'), result(1.5, 10, 1), say('AUTOPILOT_HANDOFF: 7'));
+s7Log('S-2.log.round3', start7(3, '7', 'sonnet'), init('s2c'), result(2, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-2.log.round4', start7(4, 'task', 'opus'), init('s2d'), ...ranCmd('b', 'gh pr edit 2 --body-file /tmp/b.md'), ...ranCmd('c', 'desk-jira comment S-2 --file /tmp/c.md'), result(3, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-2.log.round5', start7(5, 'task', 'opus'), init('s2e'), ...ranCmd('d', 'gh pr edit 2 --add-label ready'), ...ranCmd('e', 'gh pr edit 2 --title x', false), result(3, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-2.log', start7(6, 'task', 'opus'), init('s2f'), say('AUTOPILOT_STAGE: 7/9 PR'), result(3, 10, 1), say('AUTOPILOT_DONE: pr=2 jira=In Review'));
+s7Log('S-3.log', start7(0, '7', null), init('s3'), say('AUTOPILOT_STAGE: 7/9 PR'));
+s7Log('S-4.log', start7(0, '0', 'opus'), init('s4'), result(1, 10, 1));
+s7Log('S-5.log.round1', start7(0, '0', 'opus'), init('s5'), ...ranCmd('f', 'gh pr edit 5 --title y'), result(1, 10, 1), say('AUTOPILOT_DONE: pr=5 jira=In Review'));
+s7Log('S-5.log', start7(1, 'task', 'opus'), init('s5b'), ...ranCmd('g', 'gh pr edit 5 --title z'), result(1, 10, 1));
+writeFileSync(s7Q, JSON.stringify({ tickets: Object.fromEntries([1, 2, 3, 4, 5].map((n) => [`S-${n}`, { key: `S-${n}`, added_at: at(-1), branch: `feat/S-${n}` }])) }));
+const s7 = perTicket({ slug: 'o__r', batches: [{ name: 'S7', queue: s7Q, state: S7 }], since: SINCE, until: NOW, ci: false });
+const s7Of = (k) => { const r = s7.rows.find((x) => x.key === k); return JSON.stringify([r.stage7_starts, r.stage7_cost, r.stage7_models, r.text_redos]); };
+t('DS-1551 AC3: a ticket\'s Stage 7 cost is its Stage 7 start\'s, its preflight included, and writing the text once is no redo', s7Of('S-1'), '[1,1.25,["sonnet"],0]');
+t('DS-1551 AC3: its resumes and carried-on starts are the same Stage 7; a start that rewrote the PR or ran Stage 7 again is one redo, and a label or a refused edit none', s7Of('S-2'), '[2,3.5,["sonnet","sonnet"],2]');
+t('DS-1551 AC6: a Stage 7 start with no result has no known cost, and one whose line named no model says so', s7Of('S-3'), '[1,null,[null],0]');
+t('DS-1551: a ticket with no Stage 7 start has no Stage 7 cost and no redo', `${s7Of('S-4')} ${s7Of('S-5')}`, '[0,null,[],0] [0,null,[],0]');
+
+// ---- spawn-worker.sh appends the line for every start-------------------------------------
 const spawn = readFileSync(join(ROOT, 'desk', 'bin', 'spawn-worker.sh'), 'utf8');
 const from = spawn.indexOf('# The desk commit and levers this start runs on');
 const to = spawn.indexOf('\ncd "$WT"', from);

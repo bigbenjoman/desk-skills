@@ -134,6 +134,19 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   repo('acme__hi', { conc: '9 / 9', share: 9, ready: 9 });
   t('issue-1938 AC3 desk-q: with the other batch normal, its own number as before', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
   t('issue-1938 AC3 desk-q: and its ready ticket is not held', Q.startHold(qr, qRow.t), null);
+  // DS-1553 AC3: a third queue's 8 running records fill the machine but for the one slot a high batch
+  // claims. With no sign of a worker they take none, so the normal batch keeps its own number.
+  const path = process.env.PATH;
+  mkdirSync(join(T, 'registry'), { recursive: true });
+  process.env.PATH = `${join(T, 'registry')}:${path}`;
+  const registry = (list) => writeFileSync(join(T, 'registry', 'claude'), `#!/bin/sh\necho '${JSON.stringify(list)}'\n`, { mode: 0o755 });
+  repo('acme__hi', { conc: '1 / 4', share: 1, ready: 1, priority: 'high' });
+  repo('acme__c', { conc: '8 / 8', share: 8, running: 8 });
+  registry([{ sessionId: 'live-1' }]);
+  t('DS-1553 AC3 desk-q\'s slot plan counts another queue\'s live workers', JSON.stringify(Q.slotPlan(qr)), '{"n":1,"yielded":1}');
+  registry([]);
+  t('DS-1553 AC3 and none of its starts that never came up', JSON.stringify(Q.slotPlan(qr)), '{"n":2,"yielded":0}');
+  process.env.PATH = path;
 }
 // A high batch's claim is capped by its repo's §3b cap, which its batches share: with the high repo at
 // its cap of 2 (its standing batch running 2), its named batch's 2 ready claim nothing, so the normal
@@ -166,6 +179,8 @@ t('issue-1938 AC3 borrowing off with nothing to start, a high claim filling the 
   const mb = (queues, extra = {}) => B.machineBudget({ running: 1, wanted: 2, machine: 3, queues, profiled: true, sideOf: () => 1, ...extra });
   t('issue-1938 machineBudget counts another repo\'s audits and shadow reviews', mb([mq('o__r')]).all, 3);
   t('issue-1938 so nothing starts on the machine of 3', mb([mq('o__r')]).room, 0);
+  t('DS-1553 AC3 machineBudget counts no worker for a start that never came up', mb([mq('o__r', { unstarted: new Set(['R-1']) })], { sideOf: () => 0 }).all, 1);
+  t('DS-1553 AC3 nor does borrowing', B.otherBatches({ now: NOW, queues: [mq('o__r', { path: queuePath('o__r'), unstarted: new Set(['R-1']) })] })[0].running, 0);
   t('issue-1938 machineBudget counts them once per repo', mb([mq('o__r'), mq('o__r', { batch: 'X-1' })]).all, 4);
   t('issue-1938 and not for this repo, whose own the pass counts in `running`', mb([mq('acme__a')], { slug: 'acme__a' }).all, 2);
   t('issue-1938 nor for a repo with an unreadable queue, whose cap already stands for all it runs',
@@ -246,6 +261,7 @@ t('DS-185 a 22-minute-old pass whose next is in 5 minutes is live', B.liveBeat(b
 t('DS-185 nor is it stopped 9 minutes after that next pass was due', B.liveBeat(beat(22, -9), NOW), true);
 t('DS-185 but 11 minutes after it, it is', B.liveBeat(beat(22, -11), NOW), false);
 t('DS-185 with no next recorded, 15 minutes is still the line', [B.liveBeat(beat(14), NOW), B.liveBeat(beat(16), NOW)].join(), 'true,false');
+t('a pass the supervisor limits reads live until it is killed, past LIVE_MS', [B.liveBeat({ ...beat(18), until: NOW + 2 * 60e3 }, NOW), B.liveBeat({ ...beat(21), until: NOW - 60e3 }, NOW)].join(), 'true,false');
 t('DS-185 --next reads +seconds and ISO times, and nothing else', [B.parseNext('+600', NOW) - NOW, B.parseNext('2026-10-22T14:56:00Z'), B.parseNext('soon')].join(),
   `600000,${Date.parse('2026-10-22T14:56:00Z')},`);
 
@@ -420,6 +436,23 @@ t('DS-320 the machine budget counts another queue\'s running base conflict fix',
 t('DS-320 and so does borrowing', B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.slug === 'acme__b').running, 3);
 writeFileSync(fixing, JSON.stringify({ ...JSON.parse(readFileSync(fixing, 'utf8')), base_fix: { tries: [{ try: 1 }], running: null, port: null } }));
 t('DS-320 a base conflict fix that has ended is not counted', budget(queuePath('acme__a'), 1), 'machine budget: 3 of the machine\'s 10 worker(s) running across every repo');
+
+// DS-1553 AC3: another queue's running records whose start never came up, as the pass reads them.
+{
+  const { unstartedIn } = await import(join(BIN, 'never-started.mjs'));
+  const stateDir = join(T, 'unstarted');
+  mkdirSync(join(stateDir, 'logs'), { recursive: true });
+  const run = (key, f = {}) => ({ key, state: 'running', session_id: `s-${key}`, running_at: minsAgo(10), ...f });
+  const q = { tickets: Object.fromEntries([run('U-1'), run('U-2', { running_at: minsAgo(0) }), run('U-3'), run('U-4'), run('U-5'), run('U-6', { location: 'cloud', cloud: {} })].map((x) => [x.key, x])) };
+  writeFileSync(join(stateDir, 'logs', 'U-3.log'), '{"type":"desk_spawn","session":"s-U-3"}\n');
+  const rows = () => [{ pid: 999999, ppid: 1, pgid: 999999, args: 'claude -p x --session-id s-U-5' }];
+  const keys = (how = {}) => [...unstartedIn(q, { stateDir, now: NOW, rows, liveSids: () => new Set(['s-U-4']), ...how })].join();
+  t('DS-1553 AC3 only the one with no sign of a worker is left out of the counts', keys(), 'U-1');
+  t('DS-1553 an unread registry leaves every one counted', keys({ liveSids: () => null }), '');
+  t('DS-1553 so does an unread process table', keys({ rows: () => { throw new Error('ps'); } }), '');
+  writeFileSync(join(stateDir, 'orchestrator.lock'), JSON.stringify({ pid: process.pid }));
+  t('DS-1553 and a pass of that batch running now, which may be starting one', keys(), '');
+}
 
 // AC8: borrowing off, which is the default.
 t('AC8 the row is off when unset', B.borrowSetting(null).on, false);
@@ -649,6 +682,42 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
     'machine budget: 8 of the machine\'s 10 worker(s) running across every repo: starting at most 2; 10 running after this pass started 2 workers');
   t('issue-1747 18:44 the machine budget line is unchanged with nothing spawned', B.machineSpawnedLine('machine budget: x', { all: 8, spawned: 0 }), 'machine budget: x');
   t('issue-1747 18:44 the machine budget line is unchanged with no machine total', B.machineSpawnedLine('machine budget: none', { all: null, spawned: 2 }), 'machine budget: none');
+}
+
+// A slot is kept for another batch only for a ticket it could start: one its own spawn
+// eligibility admits, and one its last pass did not hold on a running ticket's files.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 0 });
+  const tickets = {
+    'Y-1': { key: 'Y-1', state: 'triaged', open_questions: 0 },
+    'Y-2': { key: 'Y-2', state: 'triaged', open_questions: 0, cycle_link: 'Y-1' },
+    'Y-3': { key: 'Y-3', state: 'triaged', open_questions: 0 },
+    'Y-4': { key: 'Y-4', state: 'triaged', open_questions: 1 },
+    'Y-5': { key: 'Y-5', state: 'parked', park: { question: 'held by orchestrator: blocked by Y-1', kind: 'hold' } },
+  };
+  named('acme__a', 'Y', JSON.stringify({ tickets }));
+  const ready = () => B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.batch === 'Y').ready;
+  t('DS-1161 AC3 a ticket in a blocker cycle, one with a question open and a held one are not startable', ready(), 2);
+  const state = join(env.HOME, '.desk-autopilot', 'acme__a', 'batches', 'Y');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ held_by: { 'Y-3': 'collision', 'Y-1': 'slots' } })}\n`);
+  t('DS-1161 AC3 nor is one its last pass held on a running ticket\'s files, while one held for slots is', ready(), 1);
+}
+
+// DS-1496 AC2: a ready ticket that unblocks desk's own health takes the repo's shared slot first, from
+// whichever of its batches it is in.
+{
+  fresh();
+  repo('acme__a', { conc: '2 / 3', share: 2, running: 1, ready: 1 });
+  const x1 = batchOf('acme__a', 'X-1', { running: 1, ready: 1 });
+  const room = (urgent, urgentOf) => B.repoBudget({ cap: 3, batch: 'X-1', running: 1, wanted: 1, urgent,
+    batches: B.otherBatches({ self: x1, now: NOW, urgentOf }).filter((o) => o.slug === 'acme__a') }).room;
+  t('DS-1496 AC2 with no urgent ticket the named batch takes the tie as before', room(0, () => false), 1);
+  t('DS-1496 AC2 an urgent ticket in the standing batch takes the slot', room(0, (dir, t) => t.key === 'Y-1'), 0);
+  t('DS-1496 AC2 urgentOf reads the batch\'s own state directory', (() => { let seen = null; room(0, (dir) => { seen = dir; return false; }); return seen; })(),
+    join(env.HOME, '.desk-autopilot', 'acme__a'));
+  t('DS-1496 AC2 an urgent ticket in this batch keeps the slot against an ordinary one', room(1, () => false), 1);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');

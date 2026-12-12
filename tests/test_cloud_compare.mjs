@@ -37,7 +37,7 @@ t('AC1 a run with no result event leaves every figure null with the reason, neve
 t('AC1 a cloud session\'s record is the same shape, each figure null with the reason', noTokens(CLOUD_USAGE_WHY),
   { input: null, output: null, cache_read: null, cache_write: null, model: null, why: CLOUD_USAGE_WHY });
 
-// ---- AC1: the record a session's end wrote (pass.mjs; test_pass_spawns.sh checks the pass writes it) --
+// ---- AC1: the record a session's end wrote (pass.mjs; test_pass_spawns_cloud.sh checks it) --
 // Its reason differs from the fallback's, so the row is seen to read it rather than fall back.
 const ENDED = noTokens(`${CLOUD_USAGE_WHY} (as it ended)`);
 recordEnded(S, [{ key: 'C-1', session: 'session_c1', name: 'widgets-ticket-C-1', url: 'https://claude.ai/code/session_c1', branch: 'feat/C-1', head: null, at: iso(1), via: 'none', writer: null, unclaimed: null, usage: ENDED }], NOW);

@@ -23,7 +23,7 @@ git(repo, 'add', '.');
 git(repo, 'commit', '-qm', 'init');
 git(repo, 'worktree', 'add', '-q', '-b', 'fix/T-1', wt);
 const run = (cwd, ...args) => {
-  const r = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env.mjs'), 'tree-status', ...args], {
+  const r = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env-cli.mjs'), 'tree-status', ...args], {
     encoding: 'utf8', cwd, env: { ...process.env, HOME: S, DESK_CONFIG: join(S, 'none.md') },
   });
   return { status: r.status, out: r.stdout.trim() };

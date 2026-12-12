@@ -56,6 +56,8 @@ t('#1363 each is a taken decision the check-in digest lists, saying how to chang
 const asks = readAsks(E.batchPaths('acme__lacks').state);
 t('#1363 the ask names only the row that needs the person, and points at /desk-setup\'s choices, not a typed value',
   asks.length === 1 && asks[0].text === 'config drift: desk abc12345 added a config row this repo\'s config lacks that need you: §4 "Staging". Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first', true);
+t('DS-1389 AC2 a row that is not a standing row names its options too, and what desk does while unanswered',
+  `${asks[0].recommendation} | ${asks[0].if_silent}`, '§4 "Staging": set it to /desk-setup\'s recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release | nothing changes: an unset row reads as it did before this release');
 t('#1361 it records the rows it waits on', JSON.stringify([asks[0]?.settles, asks[0]?.rows]), JSON.stringify(['drift', ['§4 "Staging"']]));
 t('#1361 a repo with nothing missing gets no ask and no decision', `${readAsks(E.batchPaths('acme__full').state).length} ${decisions('acme__full').length}`, '0 0');
 
@@ -78,7 +80,10 @@ t('DS-1135 AC2 and the ask that named it is replaced by one naming only the rest
 mkdirSync(join(T, 'cfg', 'repos', 'acme__notable'), { recursive: true });
 writeFileSync(cfgPath('acme__notable'), `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n${table([['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`'], ['Preview database', '`none`'], ['Staging', '`none`']])}`);
 const nt = D.recordDriftAsks({});
-t('#1363 a row desk could not write is put to the person with the rest', nt.some((l) => l.startsWith('acme__notable lacks ') && l.includes('§3 worker-preview-db')), true);
+t('DS-1389 AC4 a row whose template section the config lacks is written, the section added before §4',
+  `${nt.some((l) => l.startsWith('acme__notable had 2 config row(s) desk set itself') && l.includes('§3 worker-preview-db = no'))} ${/\| Primary repo root[^\n]*\n\n## 3\. Permissions\n\n\| Key \| Capability \| Recommended \| Your setting \|\n\|---\|---\|---\|---\|\n\| `autopilot-workers` [^\n]*\n\| `worker-preview-db` [^\n]*\n\n## 4\. Checks/.test(readFileSync(cfgPath('acme__notable'), 'utf8'))} ${readAsks(E.batchPaths('acme__notable').state).length}`, 'true true 0');
+const refused = D.takeRows(join(T, 'no-such-config.md'), [{ m: m('3', 'worker-preview-db'), value: 'no', why: 'x' }], { slug: 'acme__none', state: join(T, 'none-state') });
+t('#1363 a row desk could not write is put to the person with the rest', `${refused.done.length} ${refused.failed.map((f) => f.m.label).join()}`, '0 worker-preview-db');
 
 // A decision log that cannot be written is named: the row stays set, but the digest cannot list it.
 config('acme__nolog', { rows: [['Dev server', '`npm run dev`'], ['Test sign-in', '`dev@acme.test`'], ['Staging', '`none`']], perm: [['autopilot-workers', '`yes`'], ['worker-preview-db', '`no`']] });
@@ -151,6 +156,55 @@ for (const [slug, root, up, named] of [['acme__strict', locked, true, false], ['
 }
 t('#1714 the FYI line with candidates, as install.sh prints it', staleCase('acme__locked2', locked, false).out[0],
   'acme__locked2 had 1 config row(s) desk set itself, each noted as desk\'s and in the check-in digest (§4 "Stale-check paths" = none (candidates pnpm-lock.yaml, prisma/schema.prisma: list them with /desk-setup to update a PR when the base changes them))');
+
+// DS-1389 §3 standing rows: the value that keeps what desk does now, from the rows each reads while unset.
+const realTpl = readFileSync(new URL('../desk-config.md', import.meta.url), 'utf8');
+const tplRow = (k) => realTpl.split('\n').find((l) => l.startsWith(`| \`${k}\` |`));
+const LEGACY = ['autopilot-merge', 'pr-merge-green', 'pr-ready', 'batch-base-push', 'ci-rerun', 'pr-images'];
+const STANDING = ['standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration'];
+const standTpl = join(T, 'standing-template.md');
+const head3 = '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n';
+writeFileSync(standTpl, `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | TODO |\n\n${head3}${LEGACY.map(tplRow).join('\n')}\n\n`
+  + `### Standing answers\n\nOne row per routine action class desk takes.\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n${STANDING.map(tplRow).join('\n')}\n\nUnset, a class reads the rows it read before.\n\n${table([['Dev server', 'TODO']])}`);
+const standCfg = (slug, legacy) => {
+  mkdirSync(join(T, 'cfg', 'repos', slug), { recursive: true });
+  writeFileSync(cfgPath(slug), `## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | \`${repo}\` |\n\n${head3}${LEGACY.map((k) => tplRow(k).replace(/\| `TODO` \|$/, `| \`${legacy[k] ?? 'yes'}\` |`)).join('\n')}\n\n${table([['Dev server', '`npm run dev`']])}`);
+  return D.recordDriftAsks({ short: 'ab67995d', template: standTpl, repos: [{ slug, config: cfgPath(slug), ghRepo: 'o/r' }], upToDate: () => null });
+};
+const setting = (slug, k) => new RegExp(`\\| \`${k}\` \\|[^\\n]*\\| \`(\\w+)\` \\(set by desk: what desk does now`).exec(readFileSync(cfgPath(slug), 'utf8'))?.[1] ?? null;
+
+const allYes = standCfg('acme__yes', {});
+t('DS-1389 AC3 legacy rows all yes: desk writes each standing row to what it does now, and asks nothing',
+  `${STANDING.map((k) => setting('acme__yes', k)).join(',')} ${readAsks(E.batchPaths('acme__yes').state).length} ${allYes.length}`, 'yes,yes,yes,yes,yes,ask,ask 0 1');
+const sa = (slug, cls) => E.repoStandingAnswer(slug, cls, join(T, 'cfg'));
+t('DS-1389 AC3 and every class answers as it did, now from its row', ['merge', 'undraft', 'base-push', 'ci-rerun', 'upload', 'prod-deploy'].map((c) => `${sa('acme__yes', c).answer}/${sa('acme__yes', c).by}`).join(','),
+  'yes/row,yes/row,yes/row,yes/row,yes/row,ask/row');
+t('DS-1389 AC4 the Standing answers table is added after the §3 table above it, its heading and prose with it',
+  /`pr-images` [^\n]*\n\n### Standing answers\n\nOne row per routine action class desk takes\.\n\n\| Key \| Capability \| Recommended \| Your setting \|\n\|---\|---\|---\|---\|\n\| `standing-merge` /.test(readFileSync(cfgPath('acme__yes'), 'utf8')), true);
+t('DS-1389 AC4 and drift then finds nothing missing', E.configDrift({ config: cfgPath('acme__yes'), template: standTpl }).missing.length, 0);
+
+standCfg('acme__mixed', { 'pr-merge-green': 'ask', 'ci-rerun': 'no', 'batch-base-push': 'ask' });
+t('DS-1389 AC3 an ask or no that restates what desk does is written too', ['standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload'].map((k) => setting('acme__mixed', k)).join(','), 'yes,ask,no,yes');
+const mixed = readAsks(E.batchPaths('acme__mixed').state);
+t('DS-1389 AC1 merge at ask is not written: at the row, ask would stop desk merging a batch approved at Stage 3', `${setting('acme__mixed', 'standing-merge')} ${JSON.stringify(mixed.map((a) => a.rows))}`, 'null [["§3 standing-merge"]]');
+const line = E.driftLines({ missing: E.configDrift({ config: cfgPath('acme__mixed'), template: standTpl }).missing, stalls: [] })[0];
+t('DS-1389 AC1 drift recommends the value that keeps what desk does, the template\'s as the alternative', line,
+  'MISSING  §3 standing-merge: the template has this row, the config does not; recommended tap, which keeps what desk does now (config §3 pr-merge-green is "ask", so desk merges a batch\'s green PRs only once you approve the batch at Stage 3; tap keeps that as one item per batch, pinned to the heads it shows); the template\'s ask is the alternative');
+const c = mixed[0] ?? {};
+t('DS-1389 AC2 the item says what each option changes, recommended first', c.recommendation,
+  '§3 standing-merge: tap (recommended, keeps what desk does now: config §3 pr-merge-green is "ask", so desk merges a batch\'s green PRs only once you approve the batch at Stage 3; tap keeps that as one item per batch, pinned to the heads it shows): desk will raise one item when it is due and merge a batch\'s green PRs only as far as you approve there; ask (the template\'s): each time desk would merge a batch\'s green PRs, it waits for you');
+t('DS-1389 AC2 and what desk does while it is unanswered', `${c.if_silent} | ${c.blocked} | ${!!c.why_you}`,
+  'nothing changes: an unset standing row reads the rows it replaces (or ask, for a production class) | nothing desk does today: the row stays unset | true');
+const { checkItem } = await import('../desk/bin/needs-you-contract.mjs');
+t('DS-1389 AC2 its contract is whole, so the list notes nothing it leaves out', checkItem(c).ok, true);
+t('DS-1389 a standing row is never taken as no by the least-privilege rule', D.considered(m('3', 'standing-undraft')), null);
+
+// An ask an earlier release raised for the same rows is kept, and takes the contract.
+const st = E.batchPaths('acme__mixed').state;
+writeFileSync(join(st, 'asks.json'), JSON.stringify({ next: 32, asks: [{ id: 31, text: 'config drift: desk ab67995d added 1 config row', at: new Date().toISOString(), settles: 'drift', rows: ['§3 standing-merge'] }] }));
+D.recordDriftAsks({ short: 'b0b0b0b0', template: standTpl, repos: [{ slug: 'acme__mixed', config: cfgPath('acme__mixed'), ghRepo: 'o/r' }], upToDate: () => null });
+const k31 = readAsks(st);
+t('DS-1389 AC2 an earlier ask for the same rows keeps its id and now says it', `${k31.map((a) => a.id).join()} ${checkItem(k31[0]).ok}`, '31 true');
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

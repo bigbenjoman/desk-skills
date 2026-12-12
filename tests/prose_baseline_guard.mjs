@@ -10,10 +10,10 @@ import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 export const BASELINE_PATH = 'tests/fixtures/prose_baseline.json';
-const keyOf = (e) => JSON.stringify([e.kind, e.value, e.context]);
+const proseKey = (e) => JSON.stringify([e.kind, e.value, e.context]);
 
-// The head's entries beyond the base's count of each kind, value and context.
-export function grown(base, head) {
+// The head's entries beyond the base's count of each key (by default kind, value and context).
+export function grown(base, head, keyOf = proseKey) {
   const left = new Map();
   for (const e of base) left.set(keyOf(e), (left.get(keyOf(e)) ?? 0) + 1);
   const out = [];
@@ -31,7 +31,7 @@ const parse = (text) => JSON.parse(text || '[]');
 
 // <path> as it is at <ref>, or '' where the ref or the file is missing.
 export function fileAtRef(ref, path) {
-  try { return execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+  try { return execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
 }
 
 // The <ref> of `<script> --base <ref>`, the only arguments a base guard takes; anything else exits 2.

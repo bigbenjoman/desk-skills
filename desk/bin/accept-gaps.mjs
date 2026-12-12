@@ -61,6 +61,11 @@ export function gapParts(gap) {
 const nameOf = (p) => p.ac ?? (p.criterion ? `"${p.criterion}"` : null);
 // Whether a gap has a label or a quoted criterion, so a comment on the PR can name it.
 export const nameable = (gap) => nameOf(gapParts(gap)) != null;
+// A gap as a line names it: its label (AC3, DoD2), else its quoted criterion.
+export const gapName = (gap) => nameOf(gapParts(gap)) ?? 'a gap';
+// The ticket's Decisions entry text for gaps desk accepted itself (agentSettles) on PR #n. It reads as a
+// scope ruling whatever names the gaps, so a gap named by its quoted criterion gets its entry too.
+export const agentRuling = (gaps, n) => `${gaps.map(gapName).join(', ')} accepted as built on PR #${n}, on the review's recommendation: a scope ruling desk settled (DS-1460)`;
 // Whether `body` names `gap`, by its label or its quoted criterion.
 const names = (gap, body) => {
   const p = gapParts(gap);
@@ -89,7 +94,7 @@ export function acceptComment(gaps) {
 export function evidenceIn(body, gaps) {
   const acs = [...new Set(gaps.map((g) => gapParts(g).ac).filter(Boolean))];
   const lines = String(body ?? '').split(/\r?\n/).map((l) => l.replace(/^[\s>*|#-]+/, '').replace(/\s*\|\s*/g, ' | ').trim()).filter((l) => l && !/^<!--/.test(l));
-  return Object.fromEntries(acs.map((ac) => [ac, lines.filter((l) => new RegExp(`\\b${ac.replace(/(\d+)$/, '\\s?$1')}\\b`, 'i').test(l)).slice(0, 3)]));
+  return Object.fromEntries(acs.map((ac) => [ac, lines.filter((l) => new RegExp(`\\b${ac.replace(/(\d+)$/, '\\s?$1')}\\b`, 'i').test(l)).slice(0, 3)])); // cut-ok: a list of lines
 }
 
 // Text quoted inside the comment, so acceptanceOn reads none of it as the person's own words: its quote
@@ -98,18 +103,39 @@ const quoted = (s) => `“${String(s).replace(/["“”]/g, "'").replace(/\s+/g,
 // The acceptance desk posts as the §1 GitHub handle under config §3 accept-review-gaps: the ready comment
 // (acceptComment), with what the review found for each gap and the PR body's lines naming its criterion
 // (`evidence`, evidenceIn) quoted under it, and a last line saying desk posted it under that row. It
-// quotes only what is already on the PR.
-export function grantComment(gaps, evidence = {}) {
+// quotes only what is already on the PR. `footer` is that last line: GRANTED, or AGENT_SETTLED.
+export function grantComment(gaps, evidence = {}, footer = GRANTED) {
   const [head, ...lines] = acceptComment(gaps).split('\n');
   const each = gaps.map(gapParts).flatMap((p, i) => {
     const ev = (p.ac && evidence[p.ac]) || [];
     return [lines[i], ...(p.open ? [`  - The review found: ${quoted(p.open)}`] : []), ...(ev.length ? [`  - The PR's evidence for it: ${ev.map(quoted).join('; ')}`] : [])];
   });
-  return [head, ...each, '', GRANTED].join('\n');
+  return [head, ...each, '', footer].join('\n');
 }
 // grantComment's last line, which marks a comment as desk's post under the grant, whichever account it
 // went up under.
 export const GRANTED = "Posted by desk under this repo's config §3 accept-review-gaps, which lets it accept a review gap the review recommends accepting.";
+// The last line of the acceptance desk posts with config §3 accept-review-gaps unset, for a gap whose
+// settling needs nothing only the person has (agentSettles). DS-1460.
+export const AGENT_SETTLED = "Posted by desk: the review recommends accepting this gap and settling it needs no access, money, legal or product call beyond the ticket's text, so desk settled it as recommended (config §3 accept-review-gaps is unset; set it to no to have these come to you).";
+// Whether a comment is one desk posted accepting gaps, under the grant or on its own recommendation.
+export const deskAccepted = (body) => String(body ?? '').includes(GRANTED) || String(body ?? '').includes(AGENT_SETTLED);
+// How the first line ends in the comment desk-needs-you posts for a ruling on a PR's review gaps, the
+// person's own or the decider's take (needs-you.mjs prComment): desk wrote that comment either way.
+export const VIA_NEEDS_YOU = 'recorded through desk-needs-you';
+// How the PR comments desk-needs-you posts on open review feedback end (feedback-options.mjs): accepting a
+// finding with no thread as built, and handing the feedback to a reviewer. Desk wrote each, whoever picked it.
+export const ACCEPT_TEXT = 'Accepted as built: the person read this finding and is keeping the code as it is. Recorded through desk-needs-you.';
+export const HAND_END = 'Handed to you through desk-needs-you: your review settles it.';
+
+// What a gap can name that only the person has, past the ask categories (decisions.mjs askCategoryIn:
+// money, legal, production keys and credentials, customer copy, facts only they hold): access to
+// something, or a product call. Broad on purpose, as ASK_TERMS is: a false match costs one question.
+const PERSON_ONLY = /\baccess\b|\bproduct[- ](?:calls?|decisions?|owners?|managers?|questions?|sign[- ]?off)\b|\bsign[- ]?off\b/i;
+// Whether desk may settle an accepting gap (acceptOnly) on the review's own recommendation, with no
+// grant: it names no ask category and nothing else only the person has (PERSON_ONLY). `askIn` is
+// decisions.mjs askCategoryIn, passed in so this file stays free of its imports. DS-1460 AC1, AC3.
+export const agentSettles = (gap, askIn) => acceptOnly(gap) && !askIn(gap) && !PERSON_ONLY.test(String(gap ?? ''));
 
 // That comment as one command the person runs: `gh pr comment`, its body single-quoted for the shell.
 export const acceptCommand = (pr, repo, gaps) => `gh pr comment ${pr} --repo ${repo} --body '${acceptComment(gaps).replace(/'/g, `'\\''`)}'`;

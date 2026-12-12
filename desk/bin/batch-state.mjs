@@ -3,7 +3,9 @@
 // place they read the queue and triage records, so a corrupt file refuses the same way in all four.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { heldFile } from './build-memo.mjs';
 import { describeCond, personClears, restating } from './clears-when.mjs';
+import { cutText } from './cut-text.mjs';
 import { attachArchive, mergedPrs } from './queue-store.mjs';
 import { PARK_KINDS, blockersOf } from './queue-states.mjs';
 import { postMergeUnmade } from './harvest.mjs';
@@ -31,6 +33,26 @@ export function keyPattern(k) {
   return `(^|[^A-Za-z0-9-])${k.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}($|[^A-Za-z0-9-]|-[^0-9])`;
 }
 
+// The regex source that finds any id of `k`'s family (its letters and dash: DS-, T-) in a PR's title or
+// head, or '' for an id with none: an issue-<n> key's family is issue-<n> and #<n>, which keyPattern
+// counts as naming it too. merge-driver.sh prs and pass/merge-stall.mjs give a PR by name only to the id
+// its first key of the family is (namedFirst), so a PR on fix/T-9 titled "follows T-1" is never T-1's.
+export function keyFamily(k) {
+  if (ticketIssue(k) != null) return '(?<![A-Za-z0-9-])issue-[0-9]+(?![0-9])|#[0-9]+(?![0-9])';
+  if (!/^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(k)) return '';
+  return `(?<![A-Za-z0-9-])${k.replace(/[0-9]+$/, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[0-9]+(?![0-9])`;
+}
+// The PR numbers ticket `t` records: its result's, a cloud session's and a draft's.
+export const recordedPrs = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
+// Whether PR `p`'s first id of `key`'s family, in its head, else its title, is `key` (a #<n> read as
+// issue-<n>).
+export function namedFirst(key, p) {
+  const fam = keyFamily(String(key));
+  if (!fam) return false;
+  const first = (s) => new RegExp(fam).exec(String(s ?? ''))?.[0] ?? null;
+  return (first(p?.headRefName) ?? first(p?.title) ?? '').replace(/^#/, 'issue-') === key;
+}
+
 // A JSON state file read at the point of use: a missing, unreadable or corrupt one refuses with the
 // action that fixes it, never a bare JSON.parse stack.
 export function readJsonOrRefuse(path, action) {
@@ -40,7 +62,10 @@ export function readJsonOrRefuse(path, action) {
 }
 // The paths this module builds under a batch's state folder, `<KEY>` standing for the ticket. Every
 // one goes through statePath, which refuses a name not declared here.
-export const STATE_PATHS = Object.freeze({ triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt' });
+export const STATE_PATHS = Object.freeze({
+  triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt',
+  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls',
+});
 export function statePath(stateDir, name, key) {
   if (!Object.hasOwn(STATE_PATHS, name)) throw new Error(`not a declared state path: ${name}`);
   return join(stateDir, STATE_PATHS[name].split('<KEY>').join(key));
@@ -176,8 +201,10 @@ export const targetsText = (ts) => (ts.length ? ts.map((b) => `${b.word} (on ${b
 export const moveOffer = (ts) => `move <batch> takes it out of this batch and queues it in another, its next worker on that base: ${targetsText(ts)}`;
 
 // Ticket `key`'s park record, parsed, or null where it has none or it is half-written.
+// Held while desk-q holds its reads (build-memo.mjs heldFile): read it, never change it.
 function readPark(stateDir, key) {
-  try { return JSON.parse(readFileSync(statePath(stateDir, 'parks', key), 'utf8')); } catch { return null; }
+  const p = statePath(stateDir, 'parks', key);
+  return heldFile(['json', p], () => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } });
 }
 // Ticket `key`'s park file as `file`, and as `rec` only where it is on `question`: a file on another
 // question than the one parked on is an earlier round's, read as no file.
@@ -186,10 +213,18 @@ function currentPark(stateDir, key, question) {
   return { file, rec: file && String(file.question ?? '').trim() === String(question ?? '').trim() ? file : null };
 }
 
+// The patch a Codex worker parked on for the supervisor to publish (codex-worker.mjs `codex_patch`), or
+// null: only from a park file on the question parked on.
+export const codexPatchOf = (stateDir, key, question) => {
+  const p = currentPark(stateDir, key, question).rec?.codex_patch;
+  return p && typeof p === 'object' && typeof p.worktree === 'string' ? p : null;
+};
+
 // The question a worker parked on and nobody has answered yet, or null: its park file's `question`
 // while no answer file sits beside it. A half-written park file is not an error.
 export function openQuestion(stateDir, t) {
-  if (existsSync(statePath(stateDir, 'answers', t))) return null;
+  const answer = statePath(stateDir, 'answers', t);
+  if (heldFile(['exists', answer], () => existsSync(answer))) return null;
   return readPark(stateDir, t)?.question || null;
 }
 
@@ -218,9 +253,27 @@ export function parkApproval(stateDir, key, question) {
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
 
-// The fields a worker's park file declares: its question, the write it awaits approval of, and the
-// command or permission it lacked, where a human capability is what it parked on.
-const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null });
+// The fields a worker's park file declares: its question, the write it awaits approval of, the
+// command or permission it lacked, where a human capability is what it parked on, and the config §4
+// People role its step needs (route-step.mjs stepRole), where that is someone other than the person.
+const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null, needs_role: null });
+
+// A park routed to another person (pass/route-steps.mjs) still waiting on their answer: it waits on them,
+// not on the person. So does a ticket done on an open PR whose review gaps were routed (gap_step.routed,
+// kept for that PR only). -> its park.routed or gap_step.routed ({to, role, at, ask}), or null.
+export const routedOpen = (t) => {
+  if (t?.state === 'parked') return t.park?.routed && !t.park.routed.answered ? t.park.routed : null;
+  const g = t?.state === 'done' ? t.gap_step : null;
+  return g?.routed && !g.routed.answered && g.pr != null && Number(g.pr) === Number(t.result?.pr)
+    && t.pr_status?.state !== 'MERGED' && t.pr_status?.state !== 'CLOSED' ? g.routed : null;
+};
+
+// The §4 People role ticket `key`'s park file says its step needs (`needs_role`), or null: none given,
+// or a file on another question than the one parked on.
+export function parkNeedsRole(stateDir, key, question) {
+  const v = currentPark(stateDir, key, question).rec?.needs_role;
+  return typeof v === 'string' && v.trim() ? v.trim() : null;
+}
 
 // The command or permission ticket `key`'s park file says its worker lacked, or null: none given, or a
 // file on another question than the one parked on.
@@ -305,6 +358,16 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // reason (triagePark) with holds kept beside the park. Every reader that follows a chain of holds asks
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
+
+// An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
+// their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
+// record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
+// stands for its subtasks (containerSubtasks).
+export const inheritedBlockers = (key, own, containers) => {
+  const box = Object.values(containers).find((c) => (c.subtasks ?? []).includes(key));
+  return [...own, ...(box?.blocked_by ?? [])];
+};
+export const containerSubtasks = (containers, key) => containers[key]?.subtasks ?? [];
 
 // A blocker outside the batch Done this long with its code merged only into another branch is raised to
 // the person (pass/parks.mjs `unpromoted`, needs-you's unpromoted item).
@@ -394,6 +457,12 @@ export function spinePark(t) {
 // answers its drafted plan; its children are held behind it.
 export const FEATURE_PLAN_PREFIX = 'feature plan awaiting your answer';
 export const planPark = (t) => t?.state === 'parked' && String(t.park?.question ?? '').startsWith(FEATURE_PLAN_PREFIX);
+// What a ticket joining feature batch `q` waits for, as plan-batch holds every child it seeds: its epic
+// while that is parked on its drafted plan (epic-plan.mjs), and its spine until that is done.
+export const spineHolds = (q, key) => [
+  ...(q.batch && q.batch !== key && planPark(q.tickets?.[q.batch]) ? [q.batch] : []),
+  ...(q.feature === true && q.spine && q.spine !== key && q.tickets?.[q.spine] && q.tickets[q.spine].state !== 'done' ? [q.spine] : []),
+];
 
 // A ticket left in a finished feature batch, parked by the archive check (batch.mjs archiveCheck) with
 // any earlier park kept behind this prefix. Only the person moves or drops it: no requeue, recorded
@@ -403,11 +472,12 @@ export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question 
 
 // A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
 // asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
-// the person.
+// the person. Unless the ask gate asks the person on it (park.gate, ask-gate.mjs routeOf): then it is
+// theirs, and the pass runs neither the read nor the handler for it.
 export const LIVE_READ = 'live-read';
 export const HOST_ACTION = 'host-action';
 export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
-export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind) && !t.park?.gate?.asked;
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
@@ -427,6 +497,31 @@ export function designGap(r) {
 // read: neither saved on the base nor snapshotted.
 export function unreadCanvases(r) {
   return [...(r?.design?.canvases ?? []), ...(r?.design?.artifacts ?? [])].filter((c) => !c.saved && !c.snapshot).map((c) => c.url);
+}
+
+// triage-rules.mjs's exit for a ticket a rule settled, and its record beside the triage record. Here,
+// not there, so intake.mjs reads them without importing triage-rules.mjs, which imports intake.mjs.
+export const RULES_EXIT = 4;
+export const rulesPath = (stateDir, key) => statePath(stateDir, 'triageRules', key);
+// The model calls one triage.sh run of `key` counted, however it exited ($DESK_STATE/triage/<key>.calls),
+// or null when it left none.
+export const callsLeft = (stateDir, key) => {
+  let n = NaN;
+  try { n = Number.parseInt(readFileSync(statePath(stateDir, 'triageCalls', key), 'utf8').trim(), 10); } catch { /* none left */ }
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+// The model calls a triage made, as every count of them reads it: its record's model_calls, else the count
+// it left (callsLeft), else 0 for a record written before calls were counted, and null with neither.
+export const modelCallsOf = (rec, calls) => (Number.isInteger(rec?.model_calls) ? rec.model_calls
+  : Number.isInteger(calls) ? calls : rec ? 0 : null);
+
+// The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
+// model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
+// parked on it (designPark), which names it.
+export function lintBlocking(r) {
+  const unread = unreadCanvases(r);
+  return (Array.isArray(r?.lint) ? r.lint : []).filter((f) => f?.severity === 'blocking'
+    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u))));
 }
 
 // The park for a ticket in any lane whose design no worker can read, or null: a session that can read
@@ -750,7 +845,7 @@ export function workerRefusedStep(question) {
   const said = q.split(/(?<=[.?!;])\s+|\n+/).find((c) => TO_WORKER.test(c));
   if (!said) return null;
   const step = (CODE.exec(said)?.[1] ?? CODE.exec(q)?.[1] ?? SCRIPT.exec(q)?.[0] ?? said).trim();
-  return PUSH_STEP.test(step) ? null : step.slice(0, 200);
+  return PUSH_STEP.test(step) ? null : cutText(step, 200);
 }
 
 // The grant an answer records on a parked ticket, { grant }, or { why } when it records none. The lease
@@ -846,9 +941,11 @@ export const planFirstPutOff = (keys) => ({ ticket: 'plan-first', cause: 'waitin
 // person's while its clears-when is unreadable: that waits on the decider to restate it, and becomes
 // none (theirs) once the decider has seen it, or a pass finds no restate came in time (clears-when.mjs
 // RESTATE_MS). The digest and needs-you leave it out, and desk-q shows it as waiting.
+// Nor is one the ask gate asks the person on (park.gate, ask-gate.mjs routeOf): theirs, whatever it waits on.
 export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
-  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
+  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t)
+    && !t.park?.gate?.asked;
 };
 
 // A park that has waited longer than `ms` (claims.mjs clearsWhenMaxMs) on something no PR or CI run
@@ -885,8 +982,8 @@ export function lanePark(r) {
   const reason = String(r.lane_reason ?? 'needs a person');
   const why = r.lane === 'D' ? `${designGap(r)}; ${reason}` : reason;
   return laneUnchecked(r)
-    ? `${laneParkHead(r.lane, true)}challenge could not read the code): confirm lane ${r.lane} or re-lane — ${why.slice(0, 120)}`
-    : `${laneParkHead(r.lane, false)}${why.slice(0, 160)}`;
+    ? `${laneParkHead(r.lane, true)}challenge could not read the code): confirm lane ${r.lane} or re-lane — ${cutText(why, 120)}`
+    : `${laneParkHead(r.lane, false)}${cutText(why, 160)}`;
 }
 
 // The park for a ticket sized L or XL, which is split rather than run whole, or null for any other size.
@@ -1100,9 +1197,35 @@ export function batchIdle(q, prState = () => null) {
 
 // An epic batch not in feature mode lands its base on the default branch through one epic PR (the
 // queue's `promotion`), opened once every child has merged into the base. A ticket held behind the
-// epic key itself waits on that PR, so it is not a child the PR waits for.
+// epic key itself waits on that PR, so it is not a child the PR waits for; nor is one parked until a
+// commit already on the base is on the default branch (`promotion_wait`, pass/parks.mjs
+// decidePromotionWaits: a sibling "Done and on main"), nor a deferred child not yet through. A hold on a
+// sibling is no such wait: it is released once that sibling merges into the base.
 export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
-export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !blockersOf(t).includes(q.epic));
+const waitsOnPromotion = (q, t) => blockersOf(t).includes(q.epic)
+  || (t.state === 'parked' && t.promotion_wait != null && t.park?.clears_when?.kind === 'commit-on'
+    && String(t.park.clears_when.sha) === String(t.promotion_wait));
+export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !waitsOnPromotion(q, t) && !deferredChild(t));
+// A child carrying the deferred label (`deferred`, recorded by pass/parks.mjs decideDeferred) and not
+// through: it holds no epic PR, no new start of it is made here (pass/shared.mjs readyToStart), and the
+// pass moves it to the standing batch where it can.
+export const deferredChild = (t) => !!t?.deferred && !childDone(t);
+// One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
+export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
+export function epicHolders(q) {
+  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
+}
+function holderWhy(q, t) {
+  const b = blockersOf(t);
+  if (t.state === 'done') return `PR #${t.result.pr} not merged into ${q.base}`;
+  if (t.state === 'running') return 'running';
+  if (t.state === 'failed') return 'failed';
+  if (b.length) return `held behind ${b.join(', ')}`;
+  if (t.state === 'parked') return isHeld(t) ? 'held' : 'parked for you';
+  return 'not started';
+}
+export const epicHoldersText = (hs) => hs.map((h) => `${h.key} (${h.why})`).join(', ');
 // A child is through once done and merged into the base, or done with no PR (nothing to merge).
 export const childDone = (t) => t.state === 'done' && (!!t.merged_at || t.result?.pr == null);
 // A ticket with no work left in its batch: done, with no PR still open as the queue records it. merged_at
@@ -1165,6 +1288,57 @@ export function epicDue(q) {
   const merged = kids.filter((t) => t.merged_at);
   return kids.length > 0 && kids.every(childDone)
     && merged.some((t) => last == null || Date.parse(t.merged_at) > Date.parse(last));
+}
+// The holds a batch's children carried into its base (merge-driver.sh records each as `promotion_hold`
+// on the ticket when it merges one past them), for the base's own merge into the default branch: one
+// `<key> (#<pr>): <holds>` per child merged after `since` (the last promotion's merge), every one
+// without it.
+export const promotionHolds = (tickets, since = null) => (tickets ?? [])
+  .filter((t) => t?.promotion_hold && t.merged_at && (since == null || Date.parse(t.merged_at) > Date.parse(since)))
+  .map((t) => `${t.key}${t.result?.pr != null ? ` (#${t.result.pr})` : ''}: ${t.promotion_hold}`);
+
+// Whether batch q's open promotion or epic PR (the queue's promotion) may merge as far as its children
+// go: the one answer the merge driver's epic PR hold (merge-driver.sh epic_pr), its promotion owner
+// (promotion-owner.mjs, the driver's disarm of an armed auto-merge included) and `gate.mjs may-arm`
+// all read, so none of them can call a half-finished epic ready while another holds it.
+//   A feature batch's promotion PR waits for every ticket to be through (childDone).
+//   An epic batch's epic PR waits for every child to be through (epicChildren, holdThrough: a ticket
+//   held behind the epic key is no child, and one requeued since its first merge is not through), and
+//   is a person's to merge while its children carried §4 Merge holds into the base (promotionHolds).
+// -> null where q has no open promotion or epic PR, else { pr, kind: 'promotion' | 'epic', base,
+//    open: [child keys not through], carried: promotionHolds' lines, ready }
+export function promotionReadiness(q) {
+  const p = q?.promotion;
+  if (p?.pr == null || p.merged_at) return null;
+  if (q.feature === true) {
+    const open = Object.entries(q.tickets ?? {}).filter(([, t]) => !childDone(t)).map(([k, t]) => t?.key ?? k);
+    return { pr: p.pr, kind: 'promotion', base: q.base ?? null, open, carried: [], ready: open.length === 0 };
+  }
+  if (!epicBatch(q)) return null;
+  const open = epicChildren(q).filter((t) => !holdThrough(q.tickets, t.key)).map((t) => t.key);
+  const carried = promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null);
+  return { pr: p.pr, kind: 'epic', base: q.base, open, carried, ready: open.length === 0 && carried.length === 0 };
+}
+// Why promotionReadiness's PR is not ready, in words for a log line or may-arm's refusal.
+export function unreadyWhy(r) {
+  const why = [];
+  if (r.open.length) {
+    why.push(r.kind === 'epic' ? `child(ren) ${r.open.join(', ')} not yet closed out (merged into ${r.base}, or dropped from the batch)`
+      : `child(ren) ${r.open.join(', ')} not yet merged into ${r.base}`);
+  }
+  if (r.carried.length) why.push(`its children carried §4 Merge holds into ${r.base}, so a person merges it`);
+  return why.join('; ');
+}
+// The batch queue among `files` whose promotion or epic PR is #n and not ready -> unreadyWhy's words,
+// naming the queue's epic, or null. A queue that cannot be read is skipped, as holding no batch.
+export function promotionArmHold(n, files) {
+  for (const f of new Set(files)) {
+    let q;
+    try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { continue; }
+    const r = promotionReadiness(q);
+    if (r && String(r.pr) === String(n) && !r.ready) return `#${n} is ${q.epic ? `${q.epic}'s` : 'its batch\'s'} ${r.kind} PR, and ${unreadyWhy(r)}`;
+  }
+  return null;
 }
 // When the first promotion PR recorded on `q.promotion` (since, merged_at, each merged[].merged_at) to
 // merge after ticket `t` merged into the base took it to the default branch; null while none has.

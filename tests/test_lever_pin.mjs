@@ -1,5 +1,6 @@
 // suite: lever pin (a ticket's levers are fixed at admission, and every worker for it runs with them)
 // layer: L2
+// budget: 40 DS-1418 (31 CPU s at most over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/lever-pin.mjs desk/bin/desk-env.mjs desk/bin/queue.mjs desk/bin/spawn-worker.sh
 // queue.mjs admit and add pin the row's levers; desk-env levers prints DESK_LEVERS over the row; and
 // spawn-worker.sh exports a pinned ticket's set to its preflight, its spawn line and its worker, and
@@ -106,6 +107,7 @@ if [ "$1 $2" = "auth status" ]; then echo '{"loggedIn":true,"email":"a@example.c
 if [ "$1" = agents ]; then echo '[{"sessionId":"${SID}","pid":4242}]'; exit 0; fi
 printf '%s\\n' "\${DESK_LEVERS-unset}" >> "${T}/levers-env"
 printf '%s\\n' "\${DESK_LEVER_VALUES-unset}" >> "${T}/values-env"
+printf '%s\\n' "\${STRIPE_WEBHOOK_SECRET-unset}" >> "${T}/keys-env"
 printf '%s' "$*" | tr '\\n' ' ' >> "${T}/calls"
 echo >> "${T}/calls"
 echo '{"type":"result","result":"W_IN=OK\\nW_OUT=BLOCKED\\nTOOL1=OK\\nAGENTS=OK\\nDENY=BLOCKED\\nDENY2=BLOCKED\\nESCAPE=BLOCKED\\nCODEX=BLOCKED","total_cost_usd":0.1,"num_turns":3}'
@@ -141,7 +143,7 @@ r = node([join(BIN, 'queue.mjs'), 'add', 'P-3', 'Story', 'A']);
 t('AC1 a ticket plan-batch adds is pinned too', queue().tickets['P-3']?.levers?.set, ['preflight']);
 
 // ---- AC4: desk-env levers prints the pin ----------------------------------------------------------
-const deskEnv = (args, extra) => node([join(BIN, 'desk-env.mjs'), 'levers', ...args], { DESK_CONFIG: BOTH, ...extra }).stdout.trim().split('\n')[0];
+const deskEnv = (args, extra) => node([join(BIN, 'desk-env-cli.mjs'), 'levers', ...args], { DESK_CONFIG: BOTH, ...extra }).stdout.trim().split('\n')[0];
 t('AC4 with no pin it prints the row', deskEnv([]), 'on: preflight memory');
 t('AC4 a pinned worker prints its pin, not the row', deskEnv([], { DESK_LEVERS: 'preflight' }), 'on: preflight');
 t('AC4 and a lever the row has but the pin does not is off', deskEnv(['memory'], { DESK_LEVERS: 'preflight' }), 'off');
@@ -173,6 +175,13 @@ t('no pin: the worker carries no values', v.values, 'unset');
 seed({ [KEY]: { key: KEY, state: 'running', levers: { set: [], values: ['memory'], at: '2026-11-14T00:00:00.000Z' } } });
 v = preflight();
 t('values that cannot be read refuse the spawn', [v.status, /levers pin values could not be read/.test(v.out)], [1, true]);
+// DS-1375 AC2: a key in the spawner's environment, as a shell that sourced an env file holds it, never
+// reaches the worker's (env-secrets.mjs names --keep-worker).
+rmSync(join(T, 'keys-env'), { force: true });
+pinned(['preflight']);
+v = preflight({ STRIPE_WEBHOOK_SECRET: ['whsec_', 'Ab3dEf6h', 'Ij9kLm2n', 'Op5qRs8t'].join('') });
+t('DS-1375 AC2 a webhook key the spawner holds does not reach the worker',
+  [v.status, existsSync(join(T, 'keys-env')) ? readFileSync(join(T, 'keys-env'), 'utf8').trim() : 'no call'], [0, 'unset']);
 // `lever-pin.mjs values`: the pin's values as DESK_LEVER_VALUES takes them; desk-env reads its lever's.
 const pinValues = (tickets, key = KEY) => { seed(tickets); const x = node([join(BIN, 'lever-pin.mjs'), 'values', key]); return [x.status, x.stdout.trim()]; };
 t('values: each valued lever as lever=value, space-separated', pinValues({ [KEY]: { key: KEY, levers: { set: [], values: { memory: 'batched', wrappers: 'mixed' } } } }), [0, 'memory=batched wrappers=mixed']);
@@ -180,7 +189,10 @@ t('values: a pin with none prints an empty line', pinValues({ [KEY]: { key: KEY,
 t('values: no pin exits 3', pinValues({ [KEY]: { key: KEY } })[0], 3);
 t('values: a value DESK_LEVER_VALUES cannot carry exits 1', pinValues({ [KEY]: { key: KEY, levers: { set: [], values: { memory: 'a b' } } } })[0], 1);
 t('values: a blind audit carries none', pinValues({}, `audit.${KEY}`), [0, '']);
-t('desk-env levers <lever> is on or off for a lever DESK_LEVER_VALUES does not carry', deskEnv(['preflight'], { DESK_LEVERS: 'preflight', DESK_LEVER_VALUES: 'memory=batched' }), 'on');
+t('desk-env levers <lever> is on or off for a lever DESK_LEVER_VALUES does not carry', deskEnv(['wrappers'], { DESK_LEVERS: 'wrappers', DESK_LEVER_VALUES: 'memory=batched' }), 'on');
+t('DS-1441 a valued lever on with no value of its own (a pin from when it had two arms) prints its row_value', deskEnv(['preflight'], { DESK_LEVERS: 'preflight', DESK_LEVER_VALUES: 'memory=batched' }), 'fingerprint');
+t('DS-1441 a valued lever\'s own value wins over its row_value', deskEnv(['preflight'], { DESK_LEVERS: 'preflight', DESK_LEVER_VALUES: 'preflight=haiku' }), 'haiku');
+t('DS-1441 a valued lever off with no value prints off', deskEnv(['preflight'], { DESK_LEVERS: 'none', DESK_LEVER_VALUES: '' }), 'off');
 
 // AC3: an empty pin runs the preflight as with the lever off, though the row has it on.
 pinned([]);
@@ -203,7 +215,7 @@ t('a queue that cannot be read refuses the spawn', [p.status, /levers pin could 
 
 // AC2 and AC5: a fix try and a review try spawned after the row changed record the pin, and the
 // worker runs with it. Each is a detached session, so its -p call is waited for.
-const memDir = node([join(BIN, 'desk-env.mjs'), 'paths']).stdout.match(/^DESK_MEMORY_DIR='(.*)'$/m)?.[1];
+const memDir = node([join(BIN, 'desk-env-cli.mjs'), 'paths']).stdout.match(/^DESK_MEMORY_DIR='(.*)'$/m)?.[1];
 if (memDir) mkdirSync(memDir, { recursive: true });
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const runs = join(STATE, 'workers', `${KEY}.runs.jsonl`);

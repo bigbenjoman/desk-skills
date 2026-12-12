@@ -2,8 +2,8 @@
 # suite: merge driver: desk PRs no ticket owns (offline, fake gh)
 # layer: L3
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR the
-# pass recorded on the queue's ticketless_prs merges when it carries desk's fence and is green and
-# clean-reviewed at its head, outside §4 Merge holds; one with no fence is only listed; red or with open
+# pass recorded on the queue's ticketless_prs, with desk's fence or without it (DS-1460), merges when it is green and
+# clean-reviewed at its head, outside §4 Merge holds; red or with open
 # review findings, or with no review command to read one, it is not merged; and into main where §4 Main deploys production is yes, or unset, it
 # is held with one needs-you item.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
@@ -43,7 +43,9 @@ tl_prs ac1 "301|$SHA301|yes|false|SUCCESS" "302|$SHA302|no|false|SUCCESS"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
 check "DS-1121 AC1: a fenced desk PR no ticket owns, green and clean-reviewed, merges pinned to its head" 'grep -qx "301 main $SHA301" "$T/merges.log"'
 check "DS-1121 AC1: its merge is logged as a PR no ticket owns, and no ticket is recorded" 'echo "$out" | grep -q "#301 MERGED (a desk PR no ticket owns)"'
-check "DS-1121 AC2: one without the desk fence is listed only, never merged" '! grep -q "^302 " "$T/merges.log" && echo "$out" | grep -q "#302 listed only: no ticket owns it and it has no desk fence, so desk does not merge it"'
+# One merge a loop: the fence-less one is the next loop's.
+rvloop
+check "DS-1460 AC2: one without the desk fence, green and clean-reviewed, is adopted and merges pinned to its head too" 'grep -qx "302 main $SHA302" "$T/merges.log" && echo "$out" | grep -q "#302 MERGED (a desk PR no ticket owns)"'
 
 tl_prs draft "301|$SHA301|yes|true|SUCCESS"
 rvloop; rvloop
@@ -58,6 +60,14 @@ tl_prs findings "301|$SHA301|yes|false|SUCCESS"
 rvloop; rvloop
 check "DS-1121 AC4: open review findings at its head keep it from merging" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green at e30111111, HELD with no clean review at its head: .* no ticket owns it, so it waits for a clean review a person runs"'
 vp 301 "$SHA301" "$CLEAN"
+vp 302 "$SHA302" 'p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'
+tl_prs bare_findings "302|$SHA302|no|false|SUCCESS"
+rvloop; rvloop
+check "DS-1460 AC2: an adopted one with no fence is held the same way while its review at its head is not clean" '[ -z "$(merged)" ] && echo "$out" | grep -q "#302 green at e30222222, HELD with no clean review at its head"'
+tl_prs bare_red "302|$SHA302|no|false|FAILURE"
+rvloop; rvloop
+check "DS-1460 AC2: nor while a required check is red" '[ -z "$(merged)" ] && echo "$out" | grep -q "#302 red at e30222222"'
+vp 302 "$SHA302" "$CLEAN"
 
 tl_prs threads "301|$SHA301|yes|false|SUCCESS|NONE 1"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
@@ -93,6 +103,25 @@ check "DS-1121 AC3: the driver raises no ask of its own beside the PR's needs-yo
 tl_prs unset "301|$SHA301|yes|false|SUCCESS"
 RV_CONFIG="$T/config-rv.md"; rvloop; rvloop
 check "DS-1121 AC3: with the row unset it is held the same way" '[ -z "$(merged)" ] && echo "$out" | grep -q "HELD: merging it into main deploys production (§4 Main deploys production is unset)"'
+
+# DS-1503: where §4 Format names a command, a ticket's BEHIND PR waits for a worker's sync try. A PR no
+# ticket owns has no worker and no ticket to record the ask on, so the driver still updates it itself.
+awk '{ print } /^\| `pr-ready`/ { print "| `pr-update-branch` | Update branch | `yes` | `yes` |" }' "$T/config-prod-no.md" > "$T/config-format.md"
+echo '| Format | `node fmt.mjs --fix` |' >> "$T/config-format.md"
+tl_prs behind_format "301|$SHA301|yes|false|SUCCESS" "302|$SHA302|no|false|SUCCESS"
+jq '.["301"].mergeState = "BEHIND" | .["302"].mergeState = "BEHIND"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rm -f "$SD"/updated-30* "$SD"/update-count-30* "$SD"/format-sync-30*
+RV_CONFIG="$T/config-format.md"; rvloop
+check "DS-1503: with §4 Format set, a BEHIND PR no ticket owns is still updated with gh pr update-branch, and the log says so" \
+  '[ "$(grep -c "^pr update-branch 301 --repo acme/widgets" "$T/gh.log")" = 1 ] && [ -e "$SD/updated-301-$SHA301" ] && echo "$out" | grep -qF "#301 BEHIND -> gh pr update-branch (new head and fresh checks follow)"'
+check "DS-1503: no sync try is asked for it, and nothing is noted on a ticket" '! ls "$SD"/format-sync-301-* >/dev/null 2>&1 && [ "$(qf T-1 .base_sync)" = null ] && ! echo "$out" | grep -q "sync try"'
+check "DS-1503: its update counts toward the day's cap, and it holds the turn only for this loop" \
+  '[ "$(cut -d" " -f2 "$SD/update-count-301")" = 1 ] && echo "$out" | grep -qF "#302 BEHIND at e30222222, but not next in order (#301 is first) — not updated this loop"'
+echo "$(date -u +%Y-%m-%d) 3" > "$SD/update-count-301"; date -u +%Y-%m-%d > "$SD/update-lift-301"; rm -f "$SD/updated-301-$SHA301"; : > "$T/gh.log"
+rvloop
+check "DS-1503: at the day's cap (its one lift spent) it gives its turn to the next PR, which is updated" \
+  '! grep -q "^pr update-branch 301 " "$T/gh.log" && grep -q "^pr update-branch 302 --repo acme/widgets" "$T/gh.log" && echo "$out" | grep -qF "#301 BEHIND at e30111111, but not next in order (gh pr update-branch already ran 3 times for it today (UTC), the cap MERGE_DRIVER_UPDATE_MAX=3, and its one update past the cap today was used) — not updated this loop"'
+rm -f "$SD"/updated-30* "$SD"/update-count-30* "$SD"/update-lift-30*
 RV_CONFIG=""
 
 finish ticketless

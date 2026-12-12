@@ -58,11 +58,15 @@ register, `<state>/not-now.jsonl` (`not-now.mjs`), with the date and the inputs 
 ticket, a PR head SHA, config rows, an external value it read, whatever the question names. Each
 entry belongs to one ticket, cause and subject (a park's: its ticket and question), so two tickets
 parked on the same words are put off apart. Putting it off only hides it until a deadline, 7 days
-after it was put off (putting it off again moves the deadline); it never releases or changes the work
-it holds. A question in the register whose inputs are unchanged is not asked again before then: the
-digest lists it once under `Put off`, with the date, and its ticket stays parked without counting as
-waiting on the user. One whose inputs changed is asked, with a line saying what changed since it was
-put off, and one past its deadline is asked again, said once in the pass's `WAITING ON YOU`.
+after it was put off, or as long as the answer says (`not now 30d`, `not now 2w`); putting it off
+again moves the deadline. It never releases or changes the work it holds. A question in the register
+whose inputs are unchanged is not asked again before then: the digest lists it once under `Put off`,
+with the date, and its ticket stays parked without counting as waiting on the user. One whose inputs
+changed is asked, with a line saying what changed since it was put off, and one past its deadline is
+asked again, said once in the pass's `WAITING ON YOU` with its age and how many tickets it holds.
+Once what it held has settled (its ticket no longer parked on that question, or for anything else
+its work merged or done with no PR, and no ticket held behind it), the pass clears it without a word (§3b "Reconcile:
+cleared put-offs").
 
 - **A worker** names a park's inputs on the line after it, as
   `AUTOPILOT_PARK_INPUTS: {"ticket": "ABC-1", "pr-head": "3f2a…"}` (a flat object of plain values;
@@ -76,6 +80,26 @@ put off, and one past its deadline is asked again, said once in the pass's `WAIT
   keeps it beside the park's cause (`park-cause.mjs`), and `desk-q parks` counts parks by cause and
   by what they lacked, so desk can grant it or run it itself. A park with no `lacks` has it read from
   its question. A park awaiting approval of a write names that write as `approve`, not `lacks`.
+- **A park whose step only another person can take names their role in the park file as
+  `needs_role`**: the config §4 People role id (`designer`, `product-owner`, `infra-owner` or
+  `code-reviewer`), as `{"question": "<the exact ask>", "needs_role": "designer"}`, or `you` for a
+  step the person takes themselves (an answer, an approval, a run on their machine). New copy is the
+  product owner's, a design call the designer's, live access or credentials the infra and security
+  owner's, a review account's run the code reviewer's; `ticket-owner` only for a step the ticket's
+  description or comments give to a person by an owner field or a Jira mention (below), never by
+  running text. With none, the pass reads the role from the question's words or a §4 People name in
+  it. Where the ticket's description or comments name an owner for that kind of step, by an owner
+  field ("Copy owner: Joni Park") or a Jira account mention (`[~accountid:…]`), that person takes it:
+  a name only where exactly one Jira user has that display name, a mention only where it is one
+  active account. One that does not resolve exactly is passed over for the role's §4 People person.
+  A ticket that gives the step to the user, by name or by a mention of their §1 Jira account id,
+  leaves it theirs. Under §3 `jira-route` the pass then routes the ticket
+  to that person in Jira with the question as the ask (`route-step.mjs`), so it waits on them, not on
+  the user, and comes back with their answer recorded. Write the question as the ask itself.
+- **The pass may answer a park with the person's earlier answer** to the same question on the same
+  inputs (§3b "Apply recorded answers"), but never one naming a capability with
+  `AUTOPILOT_PARK_CAPABILITY` (below), `ac-change` included, so the person rules on each change to the
+  criteria themselves: name it whenever the park has one.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.
@@ -173,16 +197,32 @@ put off, and one past its deadline is asked again, said once in the pass's `WAIT
   category before writing and never records a grant), requeues and logs
   the call (`decisions.mjs log --source decider`), once, as the pass does, and hands on an ask
   category or a park with no recommendation.
+- **A park says what its step can do**, on the lines after it, so the ask gate reads it rather than
+  its words (`ask-gate.mjs`, §3b "Ask gate"):
+  `AUTOPILOT_PARK_CAPABILITY: <capability>`, one of `money`, `legal`, `production`, `customer-copy`,
+  `user-fact`, `production-migration`, `deploy`, `third-party-registration` (an IAM role, an OAuth
+  client, a webhook, an API key), `sign-off`, `user-credential` or `ac-change` (every option breaks
+  an acceptance criterion as worded), or `none` where the step needs
+  none of them; `AUTOPILOT_PARK_USD: <dollars>` for a paid call, its estimate in USD; and
+  `AUTOPILOT_PARK_GATE: ben` or `desk`, your own reading of whether it is the person's. A capability
+  in the list, or a paid call over the repo's per-call limit in `desk/bin/desk-spend.mjs`'s spend row or past what is left this
+  month of its monthly budget (the ledger's spend), makes the park the person's; one with none of these lines is
+  read from its words. At `shadow` the pass only logs both readings, one line per park in
+  `ask-gate.jsonl` in the state directory, and routes the park as before. At `on` words alone
+  never make a park the person's: a §4 Host actions handler it names is asked as its capability
+  says, and a capability above makes it asked. A production deploy, a production migration, a spend
+  over a budget or a purchase is asked at every value.
 - **You and interactive sessions** check before asking, and record a "not now" the user gives in
   the conversation (an answer through `answer.mjs` or the digest is recorded for you):
 
 ```
 node ~/.claude/desk/bin/not-now.mjs check <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}'
-node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}'
+node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}' [--for 30d]
 ```
 
   `check` exits 3 for a question put off with the same inputs (do not ask it), and 0 to ask, printing
-  the what-changed line to put in the question when there is one. An entry stops holding the question back once its
+  the what-changed line to put in the question when there is one. `add` puts it off for a week, or
+  for the length the user named with `--for` (`30d`, `2w`). An entry stops holding the question back once its
   inputs change or its deadline passes, and goes when the user answers the question or clears it (`not-now.mjs clear <TICKET> "<question>"`, or `ask-again` from the digest).
   A register that cannot be read puts nothing off: every question is asked as it
   would be without one, and each pass reports it under `WAITING ON YOU`. A register from before
@@ -305,8 +345,9 @@ running passes for every other ticket, and put the question where an answer come
   an ask missing any is refused, naming it. `--reversible`, for a step the work can go on without,
   stands for `--if-silent` and says desk builds without it and wires it in once they answer. One that waits on tickets happening (`--until
   <TICKET>[,<TICKET>...]`) is dropped by the pass once they are all merged or done (`needs-you: ask
-  <n> dropped`). Pass `--until` only for such a wait, never for a step the person still owes once
-  they merge.
+  <n> dropped`). One waiting on a PR names it as `#<n>` in the same list, and the reconcile step closes
+  it once every PR and ticket it names has merged, its not-now with it. Pass `--until` only for such a
+  wait, never for a step the person still owes once they merge.
 - **A choice for the person** is an ask with options: `needs-you.mjs ask <repo> "<the question,
   saying what each option does>" --options <a>|<b> --recommend <a>`, with `--blocked`, `--why` and
   `--if-silent` as above (`--recommend` is its recommendation). Each option is one word and an
@@ -324,8 +365,10 @@ running passes for every other ticket, and put the question where an answer come
   Never post it as them, and never ask for it as an option to default. The one exception is config §3
   `accept-review-gaps` at `yes`: then the pass posts it as their handle itself, once per gap, naming
   the criterion and quoting only what the PR already holds (`fix-tries.mjs` `grantedPost`), and
-  requeues the ticket. You still post nothing: a gap the pass has posted for once and a later review
-  still lists is theirs.
+  requeues the ticket. With the row unset, the pass does the same for a gap whose settling names
+  nothing only the person has (`accept-gaps.mjs` `agentSettles`: no ask category, access or product
+  call), and logs it as a decision taken. You still post nothing: a gap the pass has posted for once
+  and a later review still lists is theirs.
 
 **A wait on the person lives only as a needs-you item, never as a line in your `/loop` prompt.**
 Your loop prompt, a pending note, a handoff or a summary is read by no one but you. A wait kept there

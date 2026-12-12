@@ -9,8 +9,8 @@
 //       each costing the ticket's whole spend; `carried_in` is the in-window spend of tickets
 //       admitted earlier, so rows plus carried_in equal the report's total for the same --days, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
-//   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
-//       [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]
+//   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
+//       [--escalate <step>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
 //       one JSON line for spawn-worker.sh to append to $DESK_STATE/workers/<KEY>.runs.jsonl, and with
 //       --log the desk_spawn line worker-cost.mjs reads appended to that log
 //
@@ -31,13 +31,13 @@ import { ranInCloud } from './cloud-worker.mjs';
 import { windowEvents, probeLog } from './usage-pace.mjs';
 import { readInstalled } from './installed.mjs';
 import { digestDir } from './digest.mjs';
-import { triesMade } from './fix-tries.mjs';
+import { byPerson, madeTries, triesMade } from './fix-tries.mjs';
 import { leverFingerprints, REGISTRY } from './lever-registry.mjs';
 import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
-import { ticketRework, reworkSummary } from './rework.mjs';
-import { toolOutcomes, codexCalls, waitCalls } from './log-tool-calls.mjs';
+import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
+import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
@@ -56,23 +56,31 @@ export function claudeVersion(run = () => spawnSync('claude', ['--version'], { e
 
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
-// was missing), and the bytes of the system prompt and first message it was handed.
-export function spawnLine({ ticket, session, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, systemBytes = null, promptBytes = null, now = new Date(),
+// was missing), and the bytes of the system prompt, first message and --agents file it was handed.
+export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, escalate = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
   installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints() }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
-    at: now.toISOString(), ticket, session, ...startFields({ stage, model, effort }),
+    at: now.toISOString(), ticket, session,
+    // The pass's launch attempt this start is (model-router-evidence.mjs launchAttempt), what runs it
+    // (claude, or codex for a Codex build), and a Codex build's subscription by its stable name, so its
+    // exit and stop rows are read against the subscription it started on.
+    ...(attempt ? { attempt } : {}), ...(runner ? { runner } : {}), ...(subscription ? { subscription } : {}),
+    ...startFields({ stage, model, effort }),
     // The endpoint a start on an endpoint model ran through (worker-endpoint.mjs): its provider and URL.
     ...(endpoint ? { endpoint: { provider: endpoint, base_url: endpointUrl ?? null } } : {}),
-    // The model the worker-model lever drew that the CLI could not start on, or whose endpoint refused
+    // The model the worker-model or text-model lever drew that the CLI could not start on, or whose endpoint refused
     // the start (with why), so `model` ran instead; and the finder model the finder-model lever drew, so
     // its finders ran on §3b Worker models' finder.
     ...(modelFallback ? { model_fallback: modelFallback } : {}),
     ...(modelFallback && modelFallbackWhy ? { model_fallback_why: modelFallbackWhy } : {}),
     ...(finderFallback ? { finder_fallback: finderFallback } : {}),
+    // The escalation step a fix try started as (fix-tries.mjs escalationStep), from pass.mjs's
+    // AUTOPILOT_ESCALATE, for the usage ledger's escalated flag (usage-ledger.mjs).
+    ...(escalate ? { escalate } : {}),
     desk_commit: installed?.commit ?? null, levers: levers.on, unknown_levers: levers.unknown,
     claude_version: claude, lever_fp: fingerprints.fp, lever_fp_missing: fingerprints.missing,
-    system_bytes: n(systemBytes), prompt_bytes: n(promptBytes),
+    system_bytes: n(systemBytes), prompt_bytes: n(promptBytes), agents_bytes: n(agentsBytes),
   });
 }
 
@@ -114,7 +122,7 @@ export function commandKey(tool, input) {
 // start it holds (one init event per `claude -p` start, a resume's under the same session), and
 // whether anything but preflights ran in it at all.
 export function logFacts(text) {
-  const out = { parks: 0, parkClasses: {}, reviewRounds: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
+  const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
   // The calls spent waiting on its own runs, by kind (desk-wait, ps, tail, TaskStop).
   for (const c of waitCalls(text)) out.waitCalls[c.kind] = (out.waitCalls[c.kind] ?? 0) + 1;
   // The review's desk-codex calls, and those whose seat died (the codex lever's dead-seat trip's exits).
@@ -145,8 +153,10 @@ export function logFacts(text) {
             out.parks += 1;
             const cls = parkClass(v).class;
             out.parkClasses[cls] = (out.parkClasses[cls] ?? 0) + 1;
+            out.parkRecords.push({ at: Number.isFinite(Date.parse(d.timestamp ?? '')) ? d.timestamp : null, class: cls });
           }
           if (k === 'AUTOPILOT_STAGE' && /^4b\b/i.test(v.trim())) out.reviewRounds += 1;
+          if (k === 'AUTOPILOT_STAGE' && /^7\b/.test(v.trim())) out.stage7Runs += 1;
         }
       }
     }
@@ -200,18 +210,23 @@ const emptyFigures = () => ({
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
-  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, reviewRounds: 0, denials: {},
+  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, stage7Runs: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   const starts = {};
+  // Per session, the desk skill bytes each of its starts read before its first edit, in log order.
+  const reads = {};
   for (const file of logs) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
     const u = logUsage(text);
     if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
     const l = logFacts(text);
+    for (const r of deskReads(text)) (reads[r.session ?? ''] ??= []).push(r.bytes);
     x.parks += l.parks;
     add(x.parkClasses, l.parkClasses);
+    x.parkRecords.push(...l.parkRecords);
     x.reviewRounds += l.reviewRounds;
+    x.stage7Runs += l.stage7Runs;
     x.codexCalls += l.codexCalls;
     x.codexDead += l.codexDead;
     add(x.waitCalls, l.waitCalls);
@@ -224,15 +239,17 @@ function ticketFacts(state, t, from, records) {
   // A start counts as recorded only against a record of its own session, one record per start.
   for (const [sid, n] of Object.entries(starts)) {
     const mine = sid ? records.filter((r) => r.ticket === t.key && r.session === sid).slice(-n) : [];
-    x.starts.push(...mine.map((record) => ({ sid, record })), ...Array(n - mine.length).fill({ sid, record: null }));
+    const own = reads[sid] ?? [];
+    x.starts.push(...[...mine, ...Array(n - mine.length).fill(null)].map((record, i) => ({ sid, record, read: own[i] ?? null })));
   }
   return x;
 }
 // A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts.
-const startRecords = (x) => x.starts.map(({ sid, record: s }) => ({
+const startRecords = (x) => x.starts.map(({ sid, record: s, read }) => ({
   at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
   levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
   lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
+  agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
   ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
   ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
 }));
@@ -394,35 +411,59 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       continue;
     }
     if (!(at < until)) continue;
-    const x = admittedFacts(state, t, records);
-    const size = sizeOf(state, t.key);
-    const rework = ticketRework(x.logs, t, x.cost);
-    const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
-    const starts = startRecords(x);
-    rows.push({
-      slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
-      admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
-      reworked: liveReworked(q, t),
-      cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
-      // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
-      location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
-      preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
-      starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
-      // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).
-      handoffs: Number(t.handoffs) || 0,
-      review_rounds: x.reviewRounds, codex_calls: x.codexCalls, codex_dead: x.codexDead, wait_calls: x.waitCalls, denials: Object.values(x.denials).reduce((n, v) => n + v, 0), denials_by_command: x.denials,
-      ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
-      desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
-      start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
-      // A start that recorded levers other than the pin's set, or ran on another model than the one its
-      // worker-model or finder-model lever drew: false with no pin.
-      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers) || !!s.model_fallback || !!s.finder_fallback),
-      // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
-      rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
-      rework_starts: rework.starts,
-    });
+    rows.push(ticketRow({ q, state, slug, batch, t, records, ciRuns }));
   }
   return { rows, carriedIn };
+}
+
+// One admitted ticket `t` of queue `q` as ticketRows gives it, its batch's spawn records in `records`.
+export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = null }) {
+  const x = admittedFacts(state, t, records);
+  const size = sizeOf(state, t.key);
+  const ran = ticketStarts(x.logs);
+  const rework = ticketRework(ran, t, x.cost);
+  const stage7 = stage7Of(ran);
+  const reds = ciRuns && t.branch ? ciRuns.filter((r) => r.branch === t.branch) : [];
+  const starts = startRecords(x);
+  return {
+    slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
+    admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
+    reworked: liveReworked(q, t),
+    cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
+    // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
+    location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
+    preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
+    starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
+    // Each fix try counted in fix_tries as { at, kind, person }: `person` where the person started it (a
+    // needs-you answer, an instruction, a review they sent back: fix-tries.mjs byPerson), for the release
+    // watch, which charges a release only the tries made on it and not the person's.
+    fix_try_records: madeTries(t.fix_tries).map((y) => ({ at: y.at ?? null, kind: y.kind ?? null, person: byPerson(y) })),
+    // What the levers evaluation reads as non-convergence (levers-evaluate.mjs nonConverged): the fix tries
+    // a model could change (conflict and the person's own left out), a stuck mark, now or ever (pass.mjs
+    // was_stuck), and one naming the progress budget spent.
+    model_tries: triesMade((t.fix_tries ?? []).filter((y) => y.kind !== 'conflict' && !byPerson(y))),
+    stuck: !!t.stuck || !!t.was_stuck,
+    budget_spent: !!t.was_stuck?.budget || /progress budget:/.test(`${t.stuck?.why ?? ''} ${t.park?.question ?? ''}`),
+    // The times Stage 7 ran again on it, a Stage 7 lever's redo guardrail.
+    stage7_redos: Math.max(0, x.stage7Runs - 1),
+    // Its Stage 7 starts, their cost and models, and the later starts that wrote their text again
+    // (rework.mjs stage7Of): what the text-model lever is weighed on, with the edits its workers made.
+    stage7_starts: stage7.starts, stage7_cost: stage7.cost, stage7_models: stage7.models, text_redos: stage7.redos, text_edits: stage7.edits,
+    // Each park as { at, class }: `at` the time its log line carries, null where it carries none.
+    park_records: x.parkRecords,
+    // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).
+    handoffs: Number(t.handoffs) || 0,
+    review_rounds: x.reviewRounds, codex_calls: x.codexCalls, codex_dead: x.codexDead, wait_calls: x.waitCalls, denials: Object.values(x.denials).reduce((n, v) => n + v, 0), denials_by_command: x.denials,
+    ci_reds: ciRuns ? reds.length : null, ci_reds_by_job: ciRuns ? ciCounts(reds) : null,
+    desk_commits: [...new Set(starts.map((s) => s.desk_commit).filter(Boolean))],
+    start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
+    // A start that recorded levers other than the pin's set, or ran on another model than the one its
+    // worker-model, text-model or finder-model lever drew: false with no pin.
+    pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
+    // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
+    rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
+    rework_starts: rework.starts,
+  };
 }
 
 // Each start in the window whose recorded levers differ from its ticket's pin, oldest first:
@@ -432,7 +473,7 @@ export function pinMismatches({ queue, state, since }) {
   let q;
   try { q = readQueueFile(queue); } catch { return []; }
   return spawnRecords(state)
-    .filter((r) => Date.parse(r.at) >= since && pinDisagrees(q.tickets?.[r.ticket]?.levers?.set, r.levers))
+    .filter((r) => Date.parse(r.at) >= since && pinDisagrees(q.tickets?.[r.ticket]?.levers?.set, r.levers, q.tickets?.[r.ticket]?.levers?.rollbacks))
     .map((r) => ({ key: r.ticket, session: r.session, at: r.at, pin: q.tickets[r.ticket].levers.set, levers: r.levers }))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
@@ -549,7 +590,7 @@ const leversOf = (s) => (Array.isArray(s.levers) ? (s.levers.length ? s.levers.j
 const bytesOf = (s) => (s.system_bytes != null && s.prompt_bytes != null ? `${num(s.system_bytes + s.prompt_bytes)} bytes loaded` : `bytes loaded ${NR}`);
 // Each recorded start on its own line: which session ran on which desk commit, and what it loaded.
 const startLines = (f) => [...f.spawns].sort((a, b) => String(a.at).localeCompare(String(b.at)))
-  .map((s) => `  start ${s.ticket} session ${String(s.session).slice(0, 8)} at ${s.at} (stage ${s.stage}, effort ${s.effort ?? NR}): desk ${commitOf(s)}, levers ${leversOf(s)}, ${bytesOf(s)}`);
+  .map((s) => `  start ${s.ticket} session ${String(s.session).slice(0, 8)} at ${s.at} (stage ${s.stage}, effort ${s.effort ?? NR}): desk ${commitOf(s)}, levers ${leversOf(s)}, ${bytesOf(s)}`); // cut-ok: a session id
 
 function bytesLine(f) {
   const s = f.spawns.filter((x) => x.system_bytes != null && x.prompt_bytes != null);
@@ -655,11 +696,11 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--escalate <step>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
-      console.log(spawnLine({ ticket, ...start, endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
-        finderFallback: opt('--finder-fallback'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes') }));
+      console.log(spawnLine({ ticket, ...start, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
+        finderFallback: opt('--finder-fallback'), escalate: opt('--escalate'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     } else if (args.includes('--per-ticket')) {
       const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';
       const until = opt('--until') == null ? Date.now() : Date.parse(opt('--until'));

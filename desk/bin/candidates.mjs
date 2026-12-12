@@ -9,13 +9,18 @@
 //   node candidates.mjs [--json]   the list (exit 0); 1 when the Jira search failed, 3 with no Jira
 //                                  tracker or project in the config, 2 on bad usage
 //
-// A Task is self-contained with no open "is blocked by" link and no parent epic whose feature batch is
-// live. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
-// key or infrastructure work outside the repo, is left out. Jira is searched a priority tier at a time, one
+// A Task is self-contained with no open "is blocked by" link and, unless it is the person's own, no
+// parent epic whose feature batch is live: the person's own child of such an epic is offered to join
+// that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
+// assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
+// key or infrastructure work outside the repo, is left out, unless its description names a file in the
+// repo or its Repository field names this repo. One the person dropped as already covered and has not
+// edited since (covered.mjs droppedWhy) is left out too. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
 //   - a PR merged into §0 Default branch whose title or head branch names its key, or a commit on
-//     origin/<default> naming it: "already on main (PR #n)", and not offered;
+//     origin/<default> whose subject is its own (subjectOwns), not one that only cites it: "already
+//     on main (PR #n)", and not offered;
 //   - an open PR, draft or not, whose title or head branch names its key: by anyone but §1 GitHub
 //     handle, left out as "open PR #n by <author>"; by the person, offered flagged "open PR #n", for
 //     the batch to adopt; with the open PRs unread, flagged as not checked for one;
@@ -30,19 +35,49 @@
 // own as ready to admit (slotLines), and with config §3b "Propose candidates for a free slot" on, the
 // unassigned ones too, read at most every CANDIDATES_EVERY_MS and kept in <state>/candidates.json
 // between reads. With §3b "Admit candidates for a free slot" on as well, the pass admits the first
-// candidate that passes admitRefusal's checks, one a run (admitRun).
+// candidate that passes admitRefusal's checks, one a run (admitRun). With it off, one of the person's
+// own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines).
+import {
+  addAsk,
+  readAsks,
+  removeAsk,
+} from './asks.mjs';
+import {
+  keyFamily,
+  keyPattern,
+} from './batch-state.mjs';
+import {
+  listBatches,
+  liveBatch,
+  repoTickets,
+} from './batches.mjs';
+import { ticketIssue } from './closing-keywords.mjs';
+import {
+  droppedWhy,
+  jiraTime,
+} from './covered.mjs';
+import * as E from './desk-env.mjs';
+import {
+  MERGED_WINDOW,
+  blockersFact,
+  repositoryOf,
+} from './desk-q-eta.mjs';
+import { loginIn } from './gate.mjs';
+import { jiraSearch } from './jira-search.mjs';
+import {
+  mergedNaming,
+  prNames,
+} from './recoveries.mjs';
+import { routedAnswered } from './route-step.mjs';
+import { lintTicket } from './ticket-lint.mjs';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as E from './desk-env.mjs';
-import { jiraSearch } from './jira-search.mjs';
-import { blockersFact } from './desk-q-eta.mjs';
-import { keyPattern } from './batch-state.mjs';
-import { lintTicket } from './ticket-lint.mjs';
-import { mergedNaming, prNames } from './recoveries.mjs';
-import { listBatches, liveBatch, repoTickets } from './batches.mjs';
-import { loginIn } from './gate.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
@@ -52,6 +87,9 @@ export const CHECK_MAX = 15;
 export const OVERLAP_DAYS = 7;
 // Open PRs read a listing, to leave out the tickets someone else's names.
 const OPEN_MAX = 200;
+// Merged PRs read a listing: the newest MERGED_WINDOW for the PRs naming each candidate, and the newest
+// RECENT_MAX, with their files, for those merged in the last OVERLAP_DAYS.
+const RECENT_MAX = 100;
 export const CANDIDATES_EVERY_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GH_TIMEOUT_MS = 30 * 1000;
@@ -68,6 +106,9 @@ export function priorityOf(items) {
   const names = list.filter((v) => !/customfield_\d+/.test(v)).map((v) => v.replace(/\s*=\s*\d+$/, '')).filter(Boolean);
   return { field, names, order: names.length ? names.map((v) => v.toLowerCase()) : STANDARD };
 }
+// The highest of `names`, from index `from` on, that is not in `reserved` (lower case), or null: the
+// priority a ticket desk files sits at.
+export const highestFilable = (names, reserved, from = 0) => names.slice(from).find((n) => !reserved.includes(n.toLowerCase())) ?? null;
 const valueOf = (v) => String((v && typeof v === 'object' ? v.value ?? v.name : v) ?? '').trim();
 // Where an issue's priority sits in `order`: an unset or unknown value ranks after every listed one.
 export function rankOf(issue, { field, order }) {
@@ -84,8 +125,7 @@ function unlistedOrder(a, b, pr) {
 }
 // Within a priority, Bugs before Tasks, then newest first.
 const bugFirst = (issue) => (/^bug$/i.test(issue?.fields?.issuetype?.name ?? '') ? 0 : 1);
-// Jira writes the offset without a colon (`+0000`), which ISO date parsing does not promise to read.
-const createdAt = (issue) => Date.parse(String(issue?.fields?.created ?? '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')) || 0;
+const createdAt = (issue) => jiraTime(issue?.fields?.created) || 0;
 
 const jqlValue = (v) => `"${String(v).replace(/["\\]/g, '\\$&')}"`;
 // The searches, highest priority first, each read one page, newest first: one per value §4 Priority
@@ -111,9 +151,11 @@ export const ownAssignee = (person) => `assignee = ${person ? jqlValue(person) :
 const OUTSIDE = /\b(decide|decision|whether|policy|should we|adopt(?:ion)?|licen[cs]e|keys?|rotat(?:e|ion)|credentials?|access|IAM|WAF|DNS|infra(?:structure)?)\b/i;
 // A label naming operations work, which a summary saying "ops" does not.
 const OPS_LABEL = /\b((?:dev)?ops)\b/i;
+// How every outsideWork reason starts.
+export const OUTSIDE_WHY = 'a decision or work outside the repo';
 // Why `issue` reads as a decision or work outside the repo, naming the word and where, or null.
 function outsideWork(issue) {
-  const why = (word, where) => `a decision or work outside the repo ("${word}" in its ${where})`;
+  const why = (word, where) => `${OUTSIDE_WHY} ("${word}" in its ${where})`;
   const s = OUTSIDE.exec(String(issue?.fields?.summary ?? ''));
   if (s) return why(s[1], 'summary');
   for (const l of [].concat(issue?.fields?.labels ?? [])) {
@@ -124,17 +166,24 @@ function outsideWork(issue) {
 }
 
 // Why a searched issue is not a candidate, or null: it is in a live batch (`queued`), its summary or a
-// label reads as a decision or work outside the repo, or it is a Task with an open blocker or a parent
-// epic in `liveEpics`.
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {}) {
+// label reads as a decision or work outside the repo, or it is a Task with an open blocker or, unless
+// it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
+// yet in its batch is a candidate: the admit (intake.mjs) places it into that epic's feature batch.
+// One in `answered` (its outside step was routed and answered: route-step.mjs routeIdle) is no longer
+// outside work: its answer is what the work needed. Nor is one that is `repoWork` (repoWorkOf). One
+// `dropped(issue)` names is one the person dropped as already covered and has not edited since
+// (covered.mjs droppedWhy).
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set(), dropped = () => null } = {}, { own = false, repoWork = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
-  const out = outsideWork(issue);
+  const drop = dropped(issue);
+  if (drop) return drop;
+  const out = answered.has(issue?.key) || repoWork ? null : outsideWork(issue);
   if (out) return out;
   if (!/^task$/i.test(issue?.fields?.issuetype?.name ?? '')) return null;
   const open = blockersFact(issue).filter((b) => b.category !== 'done').map((b) => b.key);
   if (open.length) return `blocked by ${open.join(', ')}`;
   const parent = issue.fields?.parent?.key;
-  return parent && liveEpics.has(parent) ? `a child of epic ${parent}, whose feature batch is running` : null;
+  return parent && liveEpics.has(parent) && !own ? `a child of epic ${parent}, whose feature batch is running` : null;
 }
 
 // The flag each of triage's lint rules a candidate list names is said as.
@@ -154,22 +203,56 @@ export function namedFiles(text) {
   for (const m of String(text ?? '').matchAll(PATH)) out.add(m[1].replace(/^\.\//, ''));
   return out;
 }
+// Whether file `f` is one `names` holds: a bare name matches that file in any directory.
+const namesFile = (names, f) => [...names].some((n) => f === n || f.endsWith(`/${n}`));
 // The PRs in `recent` ([{number, files: [{path}] | [path]}]) changing a file `names` holds, each with
-// the files: [{number, files}]. A bare name matches that file in any directory.
+// the files: [{number, files}].
 export function overlapOf(names, recent) {
-  const hits = (f) => [...names].some((n) => f === n || f.endsWith(`/${n}`));
+  const hits = (f) => namesFile(names, f);
   return (recent ?? []).map((p) => ({ number: p.number, files: (p.files ?? []).map((f) => (typeof f === 'string' ? f : f?.path)).filter((f) => f && hits(f)) }))
     .filter((p) => p.files.length);
 }
 
+// Whether a ticket an OUTSIDE word left out is work in this repo after all, from its read `d` ({ok,
+// text, repository}): its Repository field names this repo (`ownRepo(repository)`), or its description
+// names a file among `files()`, the default branch's paths (null when unread, when any named file counts).
+export function repoWorkOf(d, { ownRepo = () => false, files = () => null } = {}) {
+  if (!d?.ok) return false;
+  if (String(d.repository ?? '').trim() && ownRepo(d.repository)) return true;
+  const names = namedFiles(d.text);
+  if (!names.size) return false;
+  const paths = files();
+  return !paths || paths.some((f) => namesFile(names, f));
+}
+
+// A word right before a key that cites it rather than owns it: work moved to it, or pointed at it.
+const CITES = /\b(?:to|see|split)[^\S\n]*[#(]?$/i;
+// Whether commit subject `subject` is ticket `key`'s own: the first id of the key's family it names is
+// the key (an issue-<n> key, whose family takes in PR numbers, is the first place it is named), and no
+// citing word stands before it. "x: #DS-1 split to DS-2" is DS-1's, never DS-2's.
+export function subjectOwns(key, subject) {
+  const s = String(subject ?? '');
+  const fam = ticketIssue(key) == null ? keyFamily(String(key)) : '';
+  let at;
+  if (fam) {
+    const m = new RegExp(fam).exec(s);
+    if (m?.[0] !== key) return false;
+    at = m.index;
+  } else {
+    const m = new RegExp(keyPattern(key)).exec(s);
+    if (!m) return false;
+    at = m.index + Math.max(0, m[0].search(/[A-Za-z#]/));
+  }
+  return !CITES.test(s.slice(0, at));
+}
+
 // Whether ticket `key` is already on the default branch, from `prs` (merged into it) and `commits`
-// ([{sha, subject}] on it): { pr } for a PR naming it in its title or head branch, or a commit naming
-// it whose subject names its PR; { commit } for one that does not; null for neither.
+// ([{sha, subject}] on it): { pr } for a PR naming it in its title or head branch, or a commit whose
+// subject is its own (subjectOwns) and names its PR; { commit } for one that does not; null for neither.
 export function onMain(key, { prs = [], commits = [] } = {}) {
   const pr = mergedNaming(key, prs);
   if (pr) return { pr: pr.number };
-  const names = new RegExp(keyPattern(key));
-  const c = commits.find((x) => names.test(x?.subject ?? ''));
+  const c = commits.find((x) => subjectOwns(key, x?.subject));
   if (!c) return null;
   const n = /#(\d+)/.exec(c.subject)?.[1];
   return n ? { pr: Number(n) } : { commit: c.sha };
@@ -180,22 +263,25 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 
 // The listing, read through `reads` (defaultReads gives the real ones):
 //   search(jql, max, fields)  -> {ok, issues, more} (one page; `more` when one lies behind it) | {ok: false, why}
-//   description(key)          -> {ok, text} | {ok: false, why}
+//   description(key)          -> {ok, text, repository} (its Repository field, null when unset) | {ok: false, why}
+//   repoFiles()               -> [path] on origin/<default>, or null when unread
+//   ownRepo(repository)       -> true where a Repository field's value names this repo
 //   mergedPrs(key)            -> [{number, title, headRefName}] merged into the default branch, or null when unread
 //   commits(key)              -> [{sha, subject}] on origin/<default>, or null when unread
 //   recent(sinceDate)         -> [{number, files}] merged into the default branch since then, or null when unread
 //   openPrs()                 -> [{number, title, headRefName, author: {login}}] open, or null when unread
 //   queued()                  -> Set of keys in a live batch;  liveEpics() -> Set of epic keys with a live feature batch
+//   dropped(issue)            -> why a searched issue is left out as dropped already covered, or null (optional)
 // `person` is §1 Jira account id (null: the signed-in Jira user), and `handle` §1 GitHub handle (null:
 // every open PR is someone else's). `ownOnly` lists only the person's own.
 // -> {ok, offered, onMain, left, unchecked, more, ownOnly} | {ok: false, why, ownOnly}. Each offered or on-main
 // entry is {key, type, priority, summary, rank, own, flags, overlap, blockers[, pr | commit][, openPr]},
-// `blockers` its "is blocked by" links as [{key, category}] and `openPr` the person's own open PR naming
-// it, for the batch to adopt.
+// `blockers` its "is blocked by" links as [{key, category}], `openPr` the person's own open PR naming
+// it, for the batch to adopt, and `epic` the parent epic whose live feature batch the admit places it in.
 export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
   const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field])];
-  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics() };
+  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set(), dropped: reads.dropped ?? (() => null) };
   const left = [];
   const pool = [];
   // `more`: a match was not read, on a page past the first or in a lower tier no search was needed for.
@@ -207,13 +293,23 @@ export function listCandidates({ project, priority, person = null, handle = null
   const openPr = new Map();
   const searches = [...candidatesJqls(project, pr, ownAssignee(person)).map((jql) => ({ jql, mine: true })),
     ...(ownOnly ? [] : candidatesJqls(project, pr).map((jql) => ({ jql, mine: false })))];
+  // Each description is read once: for one an OUTSIDE word left out, then for an offered one.
+  const described = new Map();
+  const describe = (key) => { if (!described.has(key)) described.set(key, reads.description(key)); return described.get(key); };
+  let paths;
+  const repoFiles = () => (paths === undefined ? (paths = reads.repoFiles?.() ?? null) : paths);
   for (const { jql, mine } of searches) {
     if (pool.length >= checkMax) { more = true; break; }
     const res = reads.search(jql, SEARCH_MAX, fields);
     if (!res?.ok) return { ok: false, why: res?.why ?? 'the Jira search failed', ownOnly };
     if (res.more) more = true;
     for (const i of res.issues) {
-      let why = leftOut(i, ctx);
+      let why = leftOut(i, ctx, { own: mine });
+      // A word like "policy" can name a page in the repo: one whose description names repo files, or
+      // whose Repository field names this repo, is repo work whatever its summary says.
+      if (why?.startsWith(OUTSIDE_WHY) && repoWorkOf(describe(i.key), { ownRepo: (r) => reads.ownRepo?.(r) ?? false, files: repoFiles })) {
+        why = leftOut(i, ctx, { own: mine, repoWork: true });
+      }
       if (!why) {
         if (open === undefined) open = reads.openPrs();
         const naming = (open ?? []).filter(prNames(i.key));
@@ -221,7 +317,8 @@ export function listCandidates({ project, priority, person = null, handle = null
         if (theirs) why = `open PR #${theirs.number} by ${authorOf(theirs) ?? 'an unknown author'}`;
         else if (naming.length) openPr.set(i.key, naming[0].number);
       }
-      if (why) left.push({ key: i.key, why });
+      // The person's own left out as outside work is routed to whoever can take it (route-step.mjs routeIdle).
+      if (why) left.push({ key: i.key, why, ...(mine && why.startsWith(OUTSIDE_WHY) ? { own: true, summary: i.fields?.summary ?? '' } : {}) });
       else { if (mine) own.add(i.key); pool.push(i); }
     }
   }
@@ -234,6 +331,8 @@ export function listCandidates({ project, priority, person = null, handle = null
     const c = { key: i.key, type: i.fields?.issuetype?.name ?? null, priority: valueOf(i.fields?.[pr.field]) || null,
       summary: i.fields?.summary ?? '', rank: rankOf(i, pr), own: own.has(i.key), flags: [], overlap: [],
       blockers: blockersFact(i).map((b) => ({ key: b.key, category: b.category })) };
+    const parent = i.fields?.parent?.key;
+    if (parent && ctx.liveEpics.has(parent)) c.epic = parent;
     const prs = reads.mergedPrs(i.key);
     const commits = reads.commits(i.key);
     const landed = onMain(i.key, { prs: prs ?? [], commits: commits ?? [] });
@@ -241,7 +340,7 @@ export function listCandidates({ project, priority, person = null, handle = null
     if (!open) c.flags.push('not checked for an open PR: the open PRs could not be read');
     if (openPr.has(i.key)) { c.openPr = openPr.get(i.key); c.flags.push(`open PR #${c.openPr}`); }
     if (!prs || !commits) c.flags.push(`not checked against ${prs ? 'the default branch\'s commits' : 'merged PRs'}: it could not be read`);
-    const d = reads.description(i.key);
+    const d = describe(i.key);
     if (!d?.ok) c.flags.push(`its description could not be read (${d?.why ?? 'desk-jira get failed'})`);
     else {
       c.flags.push(...missingSections(d.text, i.key));
@@ -274,7 +373,7 @@ export function renderLines(r, { project }) {
   // then merges: /desk-admit would start a worker opening a second one.
   const adopt = (c) => (c.openPr != null ? [`adopt it with node ~/.claude/desk/bin/queue.mjs adopt ${c.key} ${c.openPr} --filed, not /desk-admit, which would open a second PR`] : []);
   const line = (c, i) => {
-    const n = [...notes(c), ...adopt(c)];
+    const n = [...(c.epic ? [`joins epic ${c.epic}'s feature batch`] : []), ...notes(c), ...adopt(c)];
     return `  ${i}. ${c.key}  ${c.priority ?? 'no priority'}  ${c.type ?? '?'}  ${c.summary}${n.length ? ` — ${n.join('; ')}` : ''}`;
   };
   if (mine.length) {
@@ -300,15 +399,32 @@ const ghJson = (args) => {
   try { const v = r.status === 0 ? JSON.parse(r.stdout) : null; return Array.isArray(v) ? v : null; } catch { return null; }
 };
 // The real reads, against `repo` (owner/name), the checkout at `root`, and its default branch `base`.
+// Merged PRs are listed by base and state and matched here, never by a GitHub search (--search), whose
+// limit is far tighter than ordinary reads. gh lists them newest-created first: the PRs naming a key are
+// looked for in the newest MERGED_WINDOW, read once, and the recently merged ones in the newest RECENT_MAX.
 export function defaultReads({ repo, root, base }) {
+  let merged;
+  const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
+  const got = new Map();
+  const get = (key) => {
+    if (got.has(key)) return got.get(key);
+    const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
+    let v;
+    if (r.status !== 0) v = { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
+    else { try { v = { ok: true, issue: JSON.parse(r.stdout) }; } catch { v = { ok: false, why: 'desk-jira get did not return JSON' }; } }
+    got.set(key, v);
+    return v;
+  };
   return {
     search: (jql, max, fields) => jiraSearch({ partial: true }, jql, max, fields),
-    description: (key) => {
-      const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 64 << 20 });
-      if (r.status !== 0) return { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
-      try { return { ok: true, text: String(JSON.parse(r.stdout)?.fields?.description ?? '') }; } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
+    description: (key) => { const g = get(key); return g.ok ? { ok: true, text: String(g.issue?.fields?.description ?? ''), repository: repositoryOf(g.issue) } : g; },
+    dropped: (issue) => { try { return droppedWhy(E.stateDir(), issue?.key, { labels: issue?.fields?.labels, updatedOf: () => get(issue?.key).issue?.fields?.updated ?? null }); } catch { return null; } },
+    repoFiles: () => {
+      const r = spawnSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', `origin/${base}`], { encoding: 'utf8', maxBuffer: 256 << 20 });
+      return r.status === 0 ? r.stdout.split('\n').filter(Boolean) : null;
     },
-    mergedPrs: (key) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--search', key, '--json', 'number,title,headRefName', '--limit', '20']),
+    ownRepo: (repository) => { try { return E.repoPlacement(repository) === null; } catch { return false; } },
+    mergedPrs: (key) => mergedList()?.filter(prNames(key)) ?? null,
     commits: (key) => {
       const r = spawnSync('git', ['-C', root, 'log', `origin/${base}`, '-F', '--grep', key, '--format=%h%x09%s', '-n', '20'], { encoding: 'utf8' });
       if (r.status !== 0) return null;
@@ -316,9 +432,11 @@ export function defaultReads({ repo, root, base }) {
     },
     // A list OPEN_MAX long may be cut short, so it reads as unread.
     openPrs: () => { const l = ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,title,headRefName,author', '--limit', String(OPEN_MAX)]); return l && l.length < OPEN_MAX ? l : null; },
-    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--search', `merged:>=${since.toISOString().slice(0, 10)}`, '--json', 'number,files', '--limit', '100']),
+    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,files,mergedAt', '--limit', String(RECENT_MAX)])
+      ?.filter((p) => Date.parse(p?.mergedAt) >= since.getTime()) ?? null,
     queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
     liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name)).map((b) => b.name)); } catch { return new Set(); } },
+    answered: () => { try { return routedAnswered(E.stateDir()); } catch { return new Set(); } },
   };
 }
 
@@ -354,10 +472,63 @@ export function slotLines({ state, now = Date.now(), dry = false, ownOnly = fals
   let kept = null;
   try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
   if (!Array.isArray(kept?.lines) || !(now - Date.parse(kept.at) < CANDIDATES_EVERY_MS) || Boolean(kept.own_only) !== ownOnly) {
-    kept = { at: new Date(now).toISOString(), own_only: ownOnly, lines: list({ ownOnly }).lines };
+    const got = list({ ownOnly });
+    const own = (got.result?.ok ? got.result.offered ?? [] : []).filter((c) => c.own).map((c) => c.key);
+    const route = (got.result?.ok ? got.result.left ?? [] : []).filter((l) => l.own).map(({ key, why, summary }) => ({ key, why, summary }));
+    kept = { at: new Date(now).toISOString(), own_only: ownOnly, lines: got.lines, own, route };
     if (!dry) { try { writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`); } catch { /* read again next pass */ } }
   }
   return kept.lines.map((l) => `free slot: ${l}`);
+}
+
+// The person's own tickets the kept listing names (slotLines), [] before one is kept.
+export function slotOwn(state) {
+  try { const k = JSON.parse(readFileSync(join(state, 'candidates.json'), 'utf8')).own; return Array.isArray(k) ? k.filter((x) => typeof x === 'string') : []; } catch { return []; }
+}
+
+// The person's own tickets the kept listing left out as outside work (slotLines): [{key, why, summary}].
+export function slotRoute(state) {
+  try { const k = JSON.parse(readFileSync(join(state, 'candidates.json'), 'utf8')).route; return Array.isArray(k) ? k.filter((x) => typeof x?.key === 'string') : []; } catch { return []; }
+}
+
+// The person's own assigned tickets listed under "free slot:" while nothing admits them (§3b "Admit
+// candidates for a free slot" off, or "Propose candidates", which it needs): each is timed from the
+// first pass that lists it, in <state>/own-waiting.json, the clock starting again when no pass has
+// listed it for OWN_GAP_MS. Once one has been listed OWN_WAIT_MS, one needs-you item names every one
+// that has, and offers turning the rows on or admitting them; it replaces the one before it, is asked
+// once for each ticket, and goes once they are admitted (settles: 'admit'). `admits` is both rows on.
+// `asks` ({add, list, remove}) are asks.mjs's on the repo's state folder. -> the pass's lines.
+export const OWN_WAIT_FILE = 'own-waiting.json';
+export const OWN_WAIT_MS = 24 * 60 * 60 * 1000;
+export const OWN_GAP_MS = 60 * 60 * 1000;
+export const OWN_WAIT_PREFIX = 'Waiting for a free slot with nothing to admit it:';
+export function ownWaitText(keys, { proposeOn }) {
+  const one = keys.length === 1;
+  const rows = proposeOn ? 'config §3b "Admit candidates for a free slot" is off' : 'config §3b "Admit candidates for a free slot" and "Propose candidates for a free slot", which it needs, are off';
+  return `${OWN_WAIT_PREFIX} ${keys.join(', ')}, your own assigned ticket${one ? '' : 's'}, ${one ? 'has' : 'have'} been listed for a free slot for over ${OWN_WAIT_MS / 3_600_000} hours, and ${rows}. Turn ${proposeOn ? 'it' : 'both'} on so a pass admits one into a free slot, or admit ${one ? 'it' : 'them'} now with /desk-admit ${keys.join(' ')}.`;
+}
+export function ownWaitLines({ state, own, now = Date.now(), dry = false, admits, proposeOn,
+  asks = { add: (text, keys) => addAsk(E.repoStateOf(state), text, now, { until: keys, settles: 'admit' }), list: () => readAsks(E.repoStateOf(state)), remove: (id) => removeAsk(E.repoStateOf(state), id) } }) {
+  const file = join(state, OWN_WAIT_FILE);
+  let kept = {};
+  try { kept = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { /* none kept yet */ }
+  const fresh = now - Date.parse(kept.seen) < OWN_GAP_MS;
+  const before = fresh ? kept.since ?? {} : {};
+  const since = admits ? {} : Object.fromEntries(own.map((k) => [k, before[k] ?? new Date(now).toISOString()]));
+  const waited = Object.keys(since).filter((k) => now - Date.parse(since[k]) >= OWN_WAIT_MS);
+  const asked = (kept.asked ?? []).filter((k) => own.includes(k));
+  const lines = [];
+  if (waited.some((k) => !asked.includes(k)) && !dry) {
+    try {
+      const text = ownWaitText(waited, { proposeOn });
+      for (const a of asks.list()) if (String(a.text ?? '').startsWith(OWN_WAIT_PREFIX) && a.text !== text) asks.remove(a.id);
+      asks.add(text, waited);
+      asked.push(...waited.filter((k) => !asked.includes(k)));
+      lines.push(`free slot: needs-you: ${waited.join(', ')} listed for over ${OWN_WAIT_MS / 3_600_000} hours with nothing to admit ${waited.length === 1 ? 'it' : 'them'}`);
+    } catch (e) { lines.push(`free slot: needs-you could not be told ${waited.join(', ')} wait${waited.length === 1 ? 's' : ''} (${e.message}); the next pass tries again`); }
+  }
+  if (!dry) { try { writeFileSync(file, `${JSON.stringify({ seen: new Date(now).toISOString(), since, asked }, null, 2)}\n`); } catch { /* timed again next pass */ } }
+  return lines;
 }
 
 // Config §3b "Admit candidates for a free slot": on, or off for anything else. The pass admits only with

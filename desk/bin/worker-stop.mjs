@@ -76,20 +76,70 @@ const writeExit = (file, rec) => writeTextAtomic(file, `${JSON.stringify(rec)}\n
 
 // Writes `row` as session `sid`'s stop row into exit file `file`, keeping the code and time the spawn's
 // wrapper recorded for that session, and replacing a record left by an earlier session; then appends
-// it to the ticket's stop history (stopsFile).
+// it to the ticket's stop history (stopsFile), with the attempt it ends (attemptOf) where one is recorded.
 export function writeStopRow(file, sid, row) {
-  const e = readExit(file);
-  mkdirSync(dirname(file), { recursive: true });
-  writeExit(file, { ...(e?.session === sid ? e : { session: sid }), stop: row });
-  appendFileSync(stopsFile(file), `${JSON.stringify({ session: sid, ...row })}\n`);
+  mergeExit(file, sid, { stop: row });
+  appendFileSync(stopsFile(file), `${JSON.stringify({ session: sid, ...attemptOf(file, sid), ...row })}\n`);
 }
 export const stopsFile = (exitFile) => exitFile.replace(/\.exit\.json$/, '') + '.stops.jsonl';
+export const runsFile = (exitFile) => exitFile.replace(/\.exit\.json$/, '') + '.runs.jsonl';
+
+// Session `sid`'s start record in the ticket's runs file (spawn-worker.sh's phase0-report.mjs spawn-line,
+// the one kind of line there carrying `desk_commit`), or null.
+export function startOf(runs, sid) {
+  let text = '';
+  try { text = readFileSync(runs, 'utf8'); } catch { return null; }
+  let hit = null;
+  for (const l of text.split('\n')) {
+    let r;
+    try { r = JSON.parse(l); } catch { continue; }
+    if (r && typeof r === 'object' && 'desk_commit' in r && r.session === sid) hit = r;
+  }
+  return hit;
+}
+
+// The start that superseded session `sid` in the ticket's runs file: the latest start of another session
+// recorded after `sid`'s own, or null. A start row is written best-effort (spawn-worker.sh), so a session
+// whose own row is missing is never called superseded: an older attempt's row would read as newer.
+export function supersededBy(runs, sid) {
+  let text = '';
+  try { text = readFileSync(runs, 'utf8'); } catch { return null; }
+  let own = false, later = null;
+  for (const l of text.split('\n')) {
+    let r;
+    try { r = JSON.parse(l); } catch { continue; }
+    if (!r || typeof r !== 'object' || !('desk_commit' in r) || !r.session) continue;
+    if (r.session === sid) { own = true; later = null; } else if (own) later = r;
+  }
+  return later;
+}
+
+// The attempt session `sid` ran, for its stop row: the attempt, runner and subscription its start
+// recorded, and how it ended and the model and effort it was seen running at where its exit record says.
+// Each read from its start, never from the repo's coding pin now. -> {} where neither is recorded.
+function attemptOf(exitFile, sid) {
+  const s = startOf(runsFile(exitFile), sid);
+  const e = readExit(exitFile);
+  const ended = e?.session === sid ? e : {};
+  return Object.fromEntries(Object.entries({ attempt: s?.attempt, runner: s?.runner, subscription: s?.subscription, reason: ended.reason, observed: ended.observed })
+    .filter(([, v]) => v != null));
+}
+
+// Adds `fields` (a stop row, a Codex attempt's exit evidence) to session `sid`'s record in exit file
+// `file`, keeping what is there for that session; a record left by an earlier session is replaced.
+export function mergeExit(file, sid, fields) {
+  const e = readExit(file);
+  mkdirSync(dirname(file), { recursive: true });
+  writeExit(file, { ...(e?.session === sid ? e : { session: sid }), ...fields });
+}
 
 // The record spawn-worker.sh's wrapper writes once its session's process exits: { session, code, at },
-// keeping a stop row the pass already wrote for that session (a kill's), which a plain overwrite would drop.
+// keeping what the pass or the worker already wrote for that session (a kill's stop row, a Codex
+// attempt's exit evidence), which a plain overwrite would drop.
 export function recordExit(file, sid, code, at = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z')) {
   const e = readExit(file);
-  writeExit(file, { session: sid, code, at, ...(e?.session === sid && e.stop ? { stop: e.stop } : {}) });
+  const { session: _s, code: _c, at: _a, ...kept } = e?.session === sid ? e : {};
+  writeExit(file, { session: sid, code, at, ...kept });
 }
 
 const isMain = (() => {

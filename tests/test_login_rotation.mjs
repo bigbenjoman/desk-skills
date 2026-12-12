@@ -1,5 +1,6 @@
 // suite: the repo's subscription (a new session starts on it; a resume stays on its own login; a limit holds)
 // layer: L3
+// budget: 120 DS-1418 (98 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // The real pass.mjs against a fake claude whose sign-in answers
 // per config folder, a stub spawn-worker.sh that records the login each call was given, and each login's
 // reading in its own probe log. A throwaway HOME: nothing reads this computer's logins.
@@ -30,6 +31,8 @@ mkdirSync(bin, { recursive: true });
 mkdirSync(join(W, 'stub'), { recursive: true });
 mkdirSync(join(W, 'wt'), { recursive: true });
 mkdirSync(join(H, '.claude'), { recursive: true });
+// A cloud session starts only with a full commit installed.
+writeFileSync(join(process.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'd'.repeat(40), dirty: false, at: '2026-12-01T00:00:00.000Z', from: null }));
 for (const f of ['queue.mjs', 'harvest.mjs', 'desk-env.mjs', 'batch-state.mjs', 'briefing.mjs']) symlinkSync(join(BIN, f), join(bin, f));
 writeFileSync(join(bin, 'setup-worktree.sh'), 'mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
 // A folder listed in LIMITED, as `<folder> <reset epoch seconds | none>`, is at its usage limit: its
@@ -53,6 +56,7 @@ writeFileSync(join(W, 'stub', 'claude'), `#!/bin/sh
 d="\${CLAUDE_CONFIG_DIR:-${H}/.claude}"
 case "$1" in
   agents) echo '[]' ;;
+  --help) echo '  --environment <environment_id>  Create a cloud session in this environment' ;;
   auth) echo "$d" >> "${AUTHS}"
     if grep -qx "$d" "${SIGNED_OUT}" 2>/dev/null; then echo '{"loggedIn":false}'; exit 1; fi
     printf '{"loggedIn":true,"email":"%s@example.com"}\\n' "$(cat "$d/.account" 2>/dev/null || basename "$d")" ;;
@@ -86,6 +90,8 @@ const writeConfig = (sub, to = config, levers = false, pacing = 'off', switchAt 
   '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${join(W, 'repo')}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, '',
   '## 3. Permissions', '| Key | Capability | Recommended | Your setting |', '|---|---|---|---|', '| `autopilot-workers` | Run workers | `yes` | `yes` |', '',
   '## 3b. Cost and autonomy', '| Field | Recommended | Your setting |', '|---|---|---|', '| Autopilot worker concurrency | `3 / 3` | `3 / 3` |', `| Usage pacing headroom (points) | \`5\` | \`${pacing}\` |`,
+  // DS-1480: a cloud session starts only in the repo's own environment, named by its id.
+  '| Cloud environment | `none` | `widgets (env_01Widgets)` |',
   ...(sub ? [`| Subscription | \`default\` | \`${sub}\` |`] : []), ...(levers ? ['| Phase 0 levers | `auto` | `auto` |'] : []),
   ...(switchAt ? [`| Switch to the fallback login at % | \`100\` | \`${switchAt}\` |`] : []), '',
 ].join('\n'));
@@ -144,7 +150,7 @@ let out = pass(env);
 t('AC1 the worker starts on the default subscription, not the roomier one', on('Y-1'), 'login-2');
 t('AC1 its queue record names the subscription and its folder', `${row('Y-1').login.email} ${row('Y-1').login.config_dir}`, `login-2@example.com ${dirOf('login-2')}`);
 t('AC1 spawn-worker.sh is given that folder', loginArg(calls('Y-1').at(-1)), dirOf('login-2'));
-t('AC1 the report names the login', /Y-1 port=.* login=login-2;/.test(out), true);
+t('AC1 the report names the login', /Y-1 port=.* login=login-2 on #\d+ Claude[^;]*;/.test(out), true);
 
 // AC2, AC3: the repo's row pins login-3.
 env = world(THREE, fresh, { sub: 'login-3@example.com' });
@@ -175,7 +181,7 @@ for (const [why, how] of [['killed', 'pending'], ['maintenance', 'maintenance'],
   out = pass(env);
   t(`AC5 ${why}: it resumes its own session on b, not the new default`, calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
   t(`AC5 ${why}: the preflight runs there too`, calls('K-1')[0], `K-1|preflight|${dirOf('b')}|`);
-  t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b;/.test(out), true);
+  t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b on #\d+ Claude[^;]*;/.test(out), true);
 }
 // A row from before rows named a login resumes on what spawn-worker.sh recorded.
 env = world(MOVED, RESUMING('pending', { login: undefined }));
@@ -231,7 +237,7 @@ out = pass(env);
 t('fallback AC1 the refused ticket was preflighted on the default first', calls('Y-1').map(loginArg).slice(0, 2).join(' '), `${dirOf('b')} ${dirOf('c')}`);
 t('fallback AC1 the same pass starts new work on the fallback', `${row('Y-1').state} ${on('Y-1')} ${row('Y-1').login.fallback} ${loginArg(calls('Y-1').at(-1))} ${row('Y-2').state} ${on('Y-2')}`, `running c true ${dirOf('c')} running c`);
 t('fallback AC3 the switch is logged with its reason', out.includes('login: new workers start on fallback login c, as default login b is at the 5-hour usage limit'), true);
-t('fallback AC3 the spawn line names the login', /Y-1 port=.* login=c \(fallback\);/.test(out), true);
+t('fallback AC3 the spawn line names the login', /Y-1 port=.* login=c \(fallback\) on #\d+ Claude[^;]*;/.test(out), true);
 t('fallback the switch is recorded and the default\'s hold no longer holds the batch', `${batchOf().login_fallback?.login} ${batchOf().usage_hold ?? null}`, 'c null');
 rmSync(LIMITED);
 // As a pass minutes later: the last probe of b is not one started under a minute ago, so it is not shared.
@@ -262,7 +268,7 @@ writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: {
 out = pass(env);
 t('issue-1890 AC1 the switch is made at the share', out.includes('login: new workers start on fallback login c, as default login b is at 98% of the 5-hour usage limit, past the switch to the fallback at 95%'), true);
 t('issue-1890 AC2 the ticket is preflighted and spawned on the fallback, never the default', `${row('Y-1').state} ${on('Y-1')} ${calls('Y-1').map(loginArg).join(' ')}`, `running c ${dirOf('c')} ${dirOf('c')}`);
-t('issue-1890 AC2 the spawn line names the fallback', /Y-1 port=.* login=c \(fallback\);/.test(out), true);
+t('issue-1890 AC2 the spawn line names the fallback', /Y-1 port=.* login=c \(fallback\) on #\d+ Claude[^;]*;/.test(out), true);
 t('issue-1890 AC2 no spawn line names the default', /Y-1 port=.* login=b[;\s]/.test(out), false);
 // A repo pinned to an email never falls back.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], TWO, { sub: 'b@example.com' });
@@ -301,7 +307,7 @@ function cloudWorld(tickets, { trusted = ['b', 'c'], fallbackOn = true, logins =
 env = cloudWorld({ 'CL-1': CLOUD('CL-1') });
 out = pass(env);
 t('issue-1894 AC1 a cloud ticket starts its session under the fallback login', `${row('CL-1').state} ${row('CL-1').stage} ${cloudCalls().join(' ')}`, `running cloud ${dirOf('c')}`);
-t('issue-1894 AC1 the spawn line names the fallback login', out.includes('CL-1 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/'), true);
+t('issue-1894 AC1 the spawn line names the fallback login', /CL-1 in a cloud session on c@example\.com \(fallback login c\) on #\d+ Claude[^:]*: https:\/\/claude\.ai\/code\//.test(out), true);
 t('issue-1894 AC1 the ticket keeps the fallback login it started on', `${row('CL-1').cloud.login.name} ${row('CL-1').cloud.login.fallback}`, 'c true');
 // With new work on the fallback no worker keeps desk-q from probing the default, so the pass notes the
 // default's known reset beside its probe stamp, where usage-probe.mjs's hold reads it.
@@ -336,7 +342,7 @@ t('issue-1894 AC2 and one line says why', /cloud sessions: none starts this pass
 // While new work runs on the default, a cloud ticket starts there as before.
 env = cloudWorld({ 'CL-6': CLOUD('CL-6') }, { fallbackOn: false });
 out = pass(env);
-t('issue-1894 on the default a cloud ticket starts there as before', `${row('CL-6').state} ${cloudCalls().join(' ')} ${out.includes('CL-6 in a cloud session on b@example.com (login b): ')}`, `running ${dirOf('b')} true`);
+t('issue-1894 on the default a cloud ticket starts there as before', `${row('CL-6').state} ${cloudCalls().join(' ')} ${/CL-6 in a cloud session on b@example\.com \(login b\) on #\d+ Claude[^:]*: /.test(out)}`, `running ${dirOf('b')} true`);
 // DS-1220 AC4: a Claude Code that refuses --permission-mode with --cloud (mode-refused.txt). The start is
 // tried once and not again without the flag; the ticket is not parked but waits for a local worker, the
 // cloud-able ticket after it runs here, and the lines name the refused flag.
@@ -345,7 +351,7 @@ writeFileSync(CLOUD_FAIL, `mode ${dirOf('b')}\n`);
 out = pass(env);
 t('DS-1220 AC4 a start refused the mode is tried once', cloudCalls().join(' '), dirOf('b'));
 t('DS-1220 AC4 its ticket is not parked, and waits for a local worker', `${row('CL-7').state} ${row('CL-7').stage ?? null} ${row('CL-7').start_place?.where} ${row('CL-7').location ?? null}`, 'triaged null local null');
-t('DS-1220 AC4 its line names the refused flag', /CL-7: cloud worker did not start: claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode'.*It runs on this computer instead, not in a cloud session that would open in Accept edits/.test(out), true);
+t('DS-1220 AC4 its line names the refused flag', /CL-7: not started in the cloud: claude --cloud refused --permission-mode auto: error: unknown option '--permission-mode'.*a session without it would open in Accept edits\. It runs on this computer instead/.test(out), true);
 t('DS-1220 AC4 the next cloud-able ticket runs on this computer', `${row('CL-8').state} ${row('CL-8').start_place?.where}`, 'running local');
 t('DS-1220 AC4 and the line says why it does', out.includes('cloud sessions: none starts this pass, claude --cloud refused --permission-mode auto'), true);
 
@@ -391,7 +397,7 @@ env = world([['login-2', 'default', 70, 70], ['login-3', 'off', 10, 10]], fresh,
 out = pass(env);
 t('a pin to an off subscription starts nothing, and the ticket stays queued', `${row('Y-1').state} ${calls('Y-1').length}`, 'triaged 0');
 // The repo's slug is its git remote's, which this fixture repo has none of: desk-env names the one it reads.
-const E_SLUG = () => /^SLUG='([^']*)'/m.exec(spawnSync('node', [join(BIN, 'desk-env.mjs'), 'where'], { env, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout)?.[1];
+const E_SLUG = () => /^SLUG='([^']*)'/m.exec(spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'where'], { env, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout)?.[1];
 const item = /^NOTIFY: 1 item\(s\) need you — (\S+)$/m.exec(out)?.[1] ?? null;
 t('it is one item needing you, named for the repo', item === E_SLUG(), true);
 t('its stall names the repo, the email and the command that moves it', out.includes(`${item}: this repo's config §3b "Subscription" row names login-3@example.com, which is off (claude login-3), so nothing new starts for ${item}`)
@@ -509,6 +515,21 @@ env = world(ROOMY_OTHER, {});
 preset({ usage_hold: holdRow(null, 'c') });
 got = calling(env);
 t('DS-621 a hold left on another subscription holds nothing', `${got.decider} ${got.wait}`, `${dirOf('b')} null`);
+
+// DS-1486 AC1: accounts pinned, the repo on worker login b, and a hold the pass recorded on its own
+// ~/.claude (no login_dir). With ~/.claude signed in to b's account the hold is the account's, so it
+// holds b and nothing starts; with ~/.claude on another account it holds nothing.
+const PINNED_B = `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| \`claude\` | \`b\` | \`~/.claude-logins/b\` | \`b@example.com\` | \`default\` |\n`;
+for (const [own, want] of [['b@example.com', `triaged 0 Y-1 ${dirOf('b')}`], ['other@example.com', 'running 2 null null']]) {
+  env = world([['b', 'default', 10, 10]], fresh);
+  writeFileSync(process.env.DESK_SUBSCRIPTIONS, PINNED_B);
+  writeFileSync(join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: own } }));
+  const { login_dir: _none, ...onOwn } = holdRow();
+  preset({ usage_hold: onOwn });
+  pass(env);
+  t(`DS-1486 AC1 a hold on ~/.claude signed in to ${own}: Y-1's state, its calls, and the hold kept (now naming b)`,
+    `${row('Y-1').state} ${calls('Y-1').length} ${batchOf().usage_hold?.preflight ?? null} ${batchOf().usage_hold?.login_dir ?? null}`, want);
+}
 // A bench a pass from before left steers nothing: the calls stay on the repo's subscription.
 env = world(ROOMY_DEFAULT, {});
 preset({ benched: { b: benchRow('b', null) } });

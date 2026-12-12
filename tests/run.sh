@@ -10,7 +10,8 @@
 #   tests/run.sh --no-hook-test <suite>...  without the hook self-test (every CI shard but the first)
 #   tests/run.sh -j 3 [<suite>...]        up to 3 suites at once, the longest recorded in
 #                                         suite_durations.json first; each suite's report is printed in
-#                                         one piece, in name order. -j 1 runs them one after another in
+#                                         one piece, in name order, after a `done <suite> <secs>s` line each
+#                                         suite prints the moment it finishes. -j 1 runs them one after another in
 #                                         name order. Without -j: `desk-env get test-cap`, else a quarter
 #                                         of the cores (at least 1).
 # Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
@@ -19,7 +20,7 @@
 # With the machine profile's job-tokens row on, each suite holds one job token from the machine's
 # budget of test-lock-slots x test-cap while it runs, waiting in order for one (desk/bin/job-token.mjs).
 # A suite that fails is run once more: passing then, the run passes and names it under `flaked:`;
-# failing again, the run fails and prints both runs. test_compare_pass.sh is never retried.
+# failing again, the run fails and prints both runs. test_compare_pass*.sh is never retried.
 # Each report gives the suite's user plus system CPU seconds, and a run that finishes appends one line
 # to ~/.desk-autopilot/test-runs.jsonl ($TEST_RUNS_LOG): its date, suites, job count, wall and CPU
 # seconds, the one-minute load average at its start, its scope (full or changed) and why, the worktree
@@ -38,7 +39,7 @@
 # budget_of). DESK_SUITE_DURATIONS names a
 # file the run writes { seconds, cpu } to, each keyed by suite file, for tests/plan_shards.mjs --merge.
 set -u
-BUDGETS_FAIL_FROM=2026-12-08
+BUDGETS_FAIL_FROM=2026-12-22
 budgets=${DESK_SUITE_BUDGETS:-}; today=${DESK_SUITE_BUDGETS_TODAY:-$(date -u +%Y-%m-%d)}; durations_out=${DESK_SUITE_DURATIONS:-}
 case "$budgets" in
   '') ;;
@@ -93,7 +94,10 @@ export TEST_JOB_TOKENS=held
 # Where the run's record goes ($TEST_RUNS_LOG, set empty for none). A run.sh a suite starts records
 # nothing: only the outer run is a run.
 runs_log=${TEST_RUNS_LOG-$HOME/.desk-autopilot/test-runs.jsonl}; export TEST_RUNS_LOG=
-OUT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")" || exit 1
+# A Mac's TMPDIR ends in a slash; without it here, every suite's paths would carry a // that the paths
+# a program prints back (normalised) do not.
+tmp_root=${TMPDIR:-/tmp}; tmp_root=${tmp_root%/}
+OUT="$(mktemp -d "$tmp_root/desk-test.XXXXXX")" || exit 1
 OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # Every suite's TMPDIR is a symlink to the real temporary directory, as a Mac's /var/folders is (under
 # /var, itself a link to /private/var), so a test that confuses a path with its resolved form fails
@@ -101,6 +105,15 @@ OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # it leaves running can be told from its neighbours' (stray_drivers.sh).
 ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
+# Where the system's mktemp makes up a name outside TMPDIR (macOS 27), suites get lib/tmpdir_mktemp's
+# first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
+mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac # bare-mktemp: probe, a template would pick the directory and hide the answer
+rm -rf "$mt"
+# DS-1497: no suite starts a real Windows program on WSL (isolate_windows). A Windows tool desk still
+# finds under the real automount root is not started, and the suite fails: it is named in the suite's
+# DESK_WINDOWS_GUARD file (job, below), never retried.
+# shellcheck source=lib/automount_path.sh
+. "$T/lib/automount_path.sh"; isolate_windows "$OUT" "$T/../desk/bin/wsl-tools.mjs" || exit 1
 # Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
 # (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
 # and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its
@@ -112,6 +125,11 @@ for p in .gitconfig .claude/desk/playwright Library/Caches/ms-playwright .cache/
   [ -e "$HOME/$p" ] || continue
   mkdir -p "$(dirname "$suite_home/$p")" && ln -s "$HOME/$p" "$suite_home/$p"
 done
+# Bar one: the live composer smoke (DESK_COMPOSER_SMOKE, test_pr_composer.mjs) opens the caller's
+# signed-in browser profile, which the run's own HOME has not got, so that run alone is told the
+# caller's HOME (DESK_COMPOSER_HOME) to resolve the profile under. Without it the smoke opens an empty
+# profile and reads as signed out however valid the saved login is.
+if [ -n "${DESK_COMPOSER_SMOKE:-}" ]; then export DESK_COMPOSER_HOME="$HOME"; fi
 export HOME="$suite_home"
 unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # shellcheck source=lib/stray_drivers.sh
@@ -119,6 +137,9 @@ unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not
 # a DESK_* name: suites see no DESK_* variable but the ones suite_env.sh keeps (test_run_env.sh).
 export REPO_TPL_ROOT="$OUT/tpl"
+# Every node process the run's suites start shares one V8 compile cache, so each of desk's modules
+# compiles once per run rather than once per process. A suite or script that sets its own keeps it.
+export NODE_COMPILE_CACHE="$OUT/node-compile-cache"
 pids=""
 # A stopped run stops its suites first: each job passes the TERM on to its suite and waits for it, and
 # this waits for every job, so a lock held around run.sh is not released while a suite still runs.
@@ -165,10 +186,13 @@ strays() { local left p
     echo "FAIL a merge-driver.sh the suite started outlived it: pid $p, $(ps -o args= -p "$p" 2>/dev/null); stopped. Stop it in an EXIT trap (tests/lib/stray_drivers.sh stop_drivers)"
   done >>"$OUT/$1.out"
   stop_drivers "$OUT/tmp.$1" "$OUTR/s.$1"; return 1; }
+# The DS-1497 guard after each run of suite $1: a Windows tool desk found under the real automount root
+# (named in its DESK_WINDOWS_GUARD file) fails the suite, one FAIL line each, with no retry.
+windows() { windows_reached "$OUT/$1.windows" "the suite" >>"$OUT/$1.out"; }
 # Runs suite $1 into its own output file, then writes "<exit> <seconds> <CPU ms> <runs> <first exit>
 # <last run's CPU ms>" to its done file, last, so a done file means the output is complete. A suite that
 # fails runs once more, its first output kept as $1.out1, so one flake costs a suite's time rather than a
-# CI rerun; test_compare_pass.sh never does, as it is there to find nondeterminism. The suite replaces
+# CI rerun; test_compare_pass*.sh never does, as it is there to find nondeterminism. The suite replaces
 # its subshell (exec), so with -j above 1 the pid this job waits on and passes a TERM to is the suite's
 # own. The CPU is both runs'. With job tokens on, the job takes its suite's token first, owned by the
 # job's own process (the pid of the sh it execs, whose parent it is), and gives it back once the suite
@@ -180,7 +204,7 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     cpu_now "$1"; cpu0=$cpu; fi
   s=$SECONDS
   mkdir -p "$OUTR/s.$1" && ln -sfn "$OUTR/s.$1" "$OUT/tmp.$1"
-  suite() { export TMPDIR="$OUT/tmp.$1"
+  suite() { export TMPDIR="$OUT/tmp.$1" DESK_WINDOWS_GUARD="$OUT/$1.windows"
     case "${kind[$1]}" in
       hook) exec python3 "${file[$1]}" --self-test ;;
       sh) exec "$SH" "${file[$1]}" ;;
@@ -193,7 +217,8 @@ job() { c=; runs=0; rc1=0; cpu1=0; cpu0=0; tok=; me=
     else (suite "$1") >"$OUT/$1.out" 2>&1 & c=$!; wait "$c"; rc=$?; c=
     fi
     strays "$1" || break
-    [ $runs -eq 1 ] && [ "${name[$1]}" != test_compare_pass.sh ] || break
+    windows "$1" || break
+    case "${name[$1]}" in test_compare_pass*.sh) break ;; esac; [ $runs -eq 1 ] || break
     why_failed "$OUT/$1.out" "$rc"; [ -n "$why" ] || break
     mv "$OUT/$1.out" "$OUT/$1.out1"; rc1=$rc; cpu_now "$1"; cpu1=$((cpu - cpu0))
   done
@@ -284,11 +309,23 @@ fi
 # Up to $jobs suites run at once, each in its own temporary HOME and directories (the suites' own
 # mktemp), and each is reported once it and every suite before it in name order have finished. With
 # -j 1 each runs in the foreground, one after another. $live holds the started suites not yet done.
-started=0; shown=0; live=""
+started=0; shown=0; live=""; said=" "
+# A one-line mark `done <suite> <seconds>s` for each suite as it finishes, whatever its place in name
+# order, so a run cut off part way still shows which suites finished. The reports follow in name order.
+say_done() { for k in $live; do
+    [ -f "$OUT/$k.done" ] || continue
+    case "$said" in *" $k "*) continue ;; esac
+    said="$said$k "; read -r _ dsecs _ <"$OUT/$k.done"; echo "done ${name[$k]} ${dsecs}s"
+  done; }
 while [ $shown -lt $n ]; do
-  if [ -f "$OUT/$shown.done" ]; then report $shown; shown=$((shown + 1)); continue; fi
-  still=""; running=0
-  for k in $live; do [ -f "$OUT/$k.done" ] || { still="$still $k"; running=$((running + 1)); }; done
+  if [ -f "$OUT/$shown.done" ]; then say_done; report $shown; shown=$((shown + 1)); continue; fi
+  say_done; still=""; running=0
+  # A suite leaves $live once it is done and its line is printed: one that finished since say_done ran
+  # stays for the next pass.
+  for k in $live; do
+    if [ ! -f "$OUT/$k.done" ]; then still="$still $k"; running=$((running + 1))
+    else case "$said" in *" $k "*) ;; *) still="$still $k" ;; esac; fi
+  done
   live=$still
   if [ $running -lt "$jobs" ] && [ $started -lt $n ]; then
     i=${ord[$started]}

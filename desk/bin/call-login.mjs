@@ -16,7 +16,7 @@ import { fallbackAt, queueFile, repoRoot, subscriptionsPath, thisRepoSubscriptio
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { checkLogin, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
+import { checkLogin, claudeDefaultSubscription, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { defaultFull, fallbackUnusable, liveEmail } from './fallback-login.mjs';
 import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
@@ -97,9 +97,13 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
     : { login: fb, fallback: true, why: `default login ${def.name} is ${full.why}` };
 }
 
-// The repo's subscription, or this computer's default where this repo's config cannot be read.
+// The repo's subscription, or this computer's default where this repo's config cannot be read. A repo
+// that codes on an OpenCode Go or Codex subscription has no Claude login of its own, so its calls, which
+// run on Claude, take the Claude default.
 function subscriptionOf(subs, env) {
-  try { return thisRepoSubscription({ repoSubscription }, subs, env); } catch { return repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
+  let sub;
+  try { sub = thisRepoSubscription({ repoSubscription }, subs, env); } catch { sub = repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
+  return sub.go || sub.codex ? claudeDefaultSubscription(subs) : sub;
 }
 
 // -> { login, env, wait, refuse, pick }: the login new work starts on (newWorkLogin; null when the call

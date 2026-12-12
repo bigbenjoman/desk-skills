@@ -12,6 +12,7 @@ import { readdirSync, readFileSync, statSync, existsSync, openSync, readSync, cl
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { dirname, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
+import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import { readLogFile } from './harvest.mjs';
 import { namedBatches } from './batches.mjs';
@@ -57,18 +58,20 @@ export function fullWindow(reading, now, pct = 100) {
   const k = full.reduce((a, b) => (reading[b].resetsAt > reading[a].resetsAt ? b : a));
   return { type: k, resetsAt: reading[k].resetsAt, pct: Math.round(reading[k].utilization * 100) };
 }
+// Every other window unifiedWindows lists (a model's own, the overage one, a key never seen before) is
+// kept under its own key in `others`, read the same way, and named in `named` too.
+const windowOf = (w) => (Number.isFinite(w?.utilization) && Number.isFinite(w?.resetsAt) && w.resetsAt > 0 ? { utilization: w.utilization, resetsAt: w.resetsAt } : null);
 export function windowEvents(text) {
   const out = [];
   for (const line of String(text ?? '').split('\n')) {
     if (!line.startsWith(EVENT)) continue;
     let u = null;
     try { u = JSON.parse(line)?.rate_limit_info?.unifiedWindows; } catch { continue; }
-    const e = Object.fromEntries(WINDOWS.map((k) => {
-      const w = u?.[k];
-      return [k, Number.isFinite(w?.utilization) && Number.isFinite(w?.resetsAt) && w.resetsAt > 0 ? { utilization: w.utilization, resetsAt: w.resetsAt } : null];
-    }));
-    e.named = WINDOWS.filter((k) => u?.[k] != null);
-    if (e.five_hour || e.seven_day) out.push(e);
+    const e = Object.fromEntries(WINDOWS.map((k) => [k, windowOf(u?.[k])]));
+    const keys = u && typeof u === 'object' && !Array.isArray(u) ? Object.keys(u).filter((k) => u[k] != null) : [];
+    e.named = [...WINDOWS.filter((k) => keys.includes(k)), ...keys.filter((k) => !WINDOWS.includes(k))];
+    e.others = Object.fromEntries(keys.filter((k) => !WINDOWS.includes(k)).map((k) => [k, windowOf(u[k])]).filter(([, w]) => w));
+    if (e.five_hour || e.seven_day || Object.keys(e.others).length) out.push(e);
   }
   return out;
 }
@@ -83,9 +86,9 @@ export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-auto
   return [...new Set(dirs.map((d) => resolve(d)))];
 }
 
-// Where desk-q's usage probe (usage-probe.mjs) keeps its output. It is read here as well, because the
-// probe runs only while no worker does, which is when it alone holds the subscription in use.
-export const usageDir = () => E.expandHome(process.env.DESK_USAGE_DIR ?? join(E.HOME, '.desk-autopilot', 'usage'));
+// Where desk-q's usage probe (usage-probe.mjs) keeps its output (usage-files.mjs). It is read here as
+// well, because the probe runs only while no worker does, which is when it alone holds the subscription in use.
+export { usageDir };
 export const probeLog = (dir = usageDir()) => join(dir, 'probe.log');
 
 // The default login's newest 7-day reading across its worker logs written in the last RECENT_MS and
@@ -101,10 +104,14 @@ export const newestUsage = ({ dirs = stateDirs(), files = [probeLog()], now = Da
 // holding a chosen event was last written, or null with no reading. A window the newest event's
 // unifiedWindows leaves out is in `none`, its subscription having no such window, and is null rather
 // than an older event's reading; one it lists but cannot be read comes from the newest event that has it.
-//   -> { five_hour, seven_day, at, none: [window] }
+// Every other window is chosen the same way and kept under its own key in `others`, present only when
+// some window is there, so a reading of the two windows alone is what it always was.
+//   -> { five_hour, seven_day, at, none: [window], others?: { [window]: { utilization, resetsAt } } }
 export function newestReading({ dirs = stateDirs(), files = [], login = null, now = Date.now(), recent = RECENT_MS } = {}) {
-  const best = { five_hour: null, seven_day: null }, from = {};
-  let newest = null, newestAt = -Infinity;
+  const best = { five_hour: null, seven_day: null }, from = {}, others = {}, othersFrom = {};
+  // An event of other windows alone never decides the 5-hour and 7-day ones: `newest` is the newest
+  // with either, as before; `latest` the newest of any, for the others.
+  let newest = null, newestAt = -Infinity, latest = null, latestAt = -Infinity;
   const mine = login?.configDir ?? null;
   const paths = files.map((path) => ({ path }));
   for (const dir of dirs) {
@@ -117,7 +124,8 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
     if (!st.isFile() || now - st.mtimeMs > recent) continue;
     if (dir && logLoginDir(dir, name) !== mine) continue;
     for (const e of eventsOf(path, st)) {
-      if (st.mtimeMs >= newestAt) { newest = e; newestAt = st.mtimeMs; }
+      if ((e.five_hour || e.seven_day) && st.mtimeMs >= newestAt) { newest = e; newestAt = st.mtimeMs; }
+      if (st.mtimeMs >= latestAt) { latest = e; latestAt = st.mtimeMs; }
       for (const k of WINDOWS) {
         const w = e[k];
         if (w && (from[k] === undefined || st.mtimeMs >= from[k])) {
@@ -125,13 +133,17 @@ export function newestReading({ dirs = stateDirs(), files = [], login = null, no
           from[k] = st.mtimeMs;
         }
       }
+      for (const [k, w] of Object.entries(e.others ?? {})) {
+        if (othersFrom[k] === undefined || st.mtimeMs >= othersFrom[k]) { others[k] = w; othersFrom[k] = st.mtimeMs; }
+      }
     }
   }
   saveDiskCache(now);
   const none = newest ? WINDOWS.filter((k) => !newest.named.includes(k)) : [];
   for (const k of none) { best[k] = null; delete from[k]; }
-  const at = Object.values(from);
-  return { ...best, at: at.length ? Math.max(...at) : null, none };
+  for (const k of Object.keys(others)) if (!latest.named.includes(k)) { delete others[k]; delete othersFrom[k]; }
+  const at = [...Object.values(from), ...Object.values(othersFrom)];
+  return { ...best, at: at.length ? Math.max(...at) : null, none, ...(Object.keys(others).length ? { others } : {}) };
 }
 
 // A log's events, kept while its size, modified time and inode hold: an open desk-q rereads every two

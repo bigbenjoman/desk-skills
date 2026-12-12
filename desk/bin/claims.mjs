@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { projectsDirs } from './claude-logins.mjs';
+import { dirtyOf } from './pass/settle.mjs';
 
 export const CLAIM_ROW = E.CONFIG_ROWS['claim-release'].row;
 export const DEFAULT_CLAIM_HOURS = 12;
@@ -54,6 +55,12 @@ export const planFirstWaitMs = (slug = null) => hoursRowMs('plan-first-wait', DE
 export const DEFAULT_CLEARS_WHEN_MAX_HOURS = 24;
 export const clearsWhenMaxMs = (slug = null) => hoursRowMs('clears-when-max-hours', DEFAULT_CLEARS_WHEN_MAX_HOURS, slug);
 
+// Config §3b "Release a parked ticket's file claims after (hours)", in milliseconds: a ticket parked
+// longer than this stops holding back the tickets it shares files with (pass/parks.mjs
+// decideClaimRelease). Unset, or a value that does not read, is 12 hours; 0 never releases them.
+export const DEFAULT_FILE_CLAIM_RELEASE_HOURS = 12;
+export const fileClaimReleaseMs = (slug = null) => hoursRowMs('file-claim-release-hours', DEFAULT_FILE_CLAIM_RELEASE_HOURS, slug);
+
 // A §3b number-of-hours value `raw` in milliseconds, or `dflt` hours where it does not read.
 export function hoursMs(raw, dflt) {
   const v = String(raw ?? '').trim();
@@ -95,6 +102,5 @@ export function claimWorktree(t, dir = E.worktreesDir()) {
 // The worktree's uncommitted paths (`git status --porcelain`, untracked included). Throws when git
 // cannot read it.
 export function uncommitted(wt) {
-  const out = execFileSync('git', ['-C', wt, 'status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  return out.split('\n').filter(Boolean).map((l) => l.slice(3));
+  return dirtyOf((a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
 }

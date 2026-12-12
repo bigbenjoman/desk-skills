@@ -1,6 +1,7 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, unreported } from '../desk/bin/gate.mjs';
+import { promotionHolds, promotionReadiness, unreadyWhy } from '../desk/bin/batch-state.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,10 +19,63 @@ t('DS-329 AC1 a required check skipped by its job\'s if: passes, as branch prote
 for (const c of ['FAILURE', 'CANCELLED', 'TIMED_OUT']) {
   t(`DS-329 AC2 a required check that ended ${c.toLowerCase()} is still not green`, G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', c)]).state, 'fail');
 }
+{
+  // DS-1368: a required check skipped in a draft's run is not a pass once the PR is marked ready.
+  const READY = '2026-12-04T10:00:00Z';
+  const at = (n, conclusion, runId, startedAt, status = 'COMPLETED') => ({ ...cr(n, status, conclusion, runId), startedAt, completedAt: startedAt });
+  const draftRun = [at(req[0], 'SKIPPED', 1, '2026-12-04T09:00:00Z'), at(req[1], 'SKIPPED', 1, '2026-12-04T09:00:00Z')];
+  const ac4 = G(draftRun, { readyAt: READY });
+  t('DS-1368 AC4 only draft-era skipped checks at the head: not merged, waiting', ac4.state, 'pending');
+  t('DS-1368 AC4 its reason says it waits for the run marking it ready starts', ac4.reasons[0].includes('waiting for the run marking it ready starts'), true);
+  t('DS-1368 AC4 nothing is running, so the driver holds no PR behind it', ac4.running.length, 0);
+  const mixed = [at(req[0], 'SUCCESS', 1, '2026-12-04T09:00:00Z'), at(req[1], 'SKIPPED', 1, '2026-12-04T09:00:00Z')];
+  t('DS-1368 AC4 a draft-era skip beside a draft-era success still waits', G(mixed, { readyAt: READY }).state, 'pending');
+  t('DS-1368 AC4 the ready run started and running: pending on it', G([...draftRun, at(req[0], null, 2, '2026-12-04T10:01:00Z', 'IN_PROGRESS'), at(req[1], 'SKIPPED', 1, '2026-12-04T09:00:00Z')], { readyAt: READY }).state, 'pending');
+  const ac5 = [...draftRun, at(req[0], 'SUCCESS', 2, '2026-12-04T10:01:00Z'), at(req[1], 'SUCCESS', 2, '2026-12-04T10:01:00Z')];
+  t('DS-1368 AC5 the ready run\'s required checks green at the head: merges', G(ac5, { readyAt: READY }).state, 'pass');
+  const ac6 = [at(req[0], 'SUCCESS', 2, '2026-12-04T10:01:00Z'), at(req[1], 'SKIPPED', 2, '2026-12-04T10:01:00Z')];
+  t('DS-1368 AC6 a path-filtered skip in a run after ready still passes', G(ac6, { readyAt: READY }).state, 'pass');
+  t('DS-1368 a PR never marked ready (opened ready) reads as before', G(mixed).state, 'pass');
+  t('DS-1368 a skipped check with no time reads as before', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SKIPPED')], { readyAt: READY }).state, 'pass');
+  t('DS-1368 draftSkipped: only a skipped check started before ready', `${draftSkipped(normaliseRollup([draftRun[0]])[0], READY)} ${draftSkipped(normaliseRollup([ac6[1]])[0], READY)} ${draftSkipped(normaliseRollup([mixed[0]])[0], READY)}`, 'true false false');
+  t('DS-1368 readyAtOf: the last ready event\'s time', readyAtOf({ data: { repository: { pullRequest: { timelineItems: { nodes: [{ createdAt: 'a' }, { createdAt: READY }] } } } } }), READY);
+  t('DS-1368 readyAtOf: none for a PR opened ready', readyAtOf({ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }), null);
+  const flakyRed = [...normaliseRollup(mixed), ...normaliseRollup([cr('e2e', 'COMPLETED', 'FAILURE', 9)])];
+  const waive = (readyAt) => flakyWaiver(flakyRed, { required: req, flaky: [{ name: 'e2e', paths: ['nope/**'] }], files: [], readyAt })?.applies;
+  t('DS-1368 a known-flaky waiver does not merge past a draft-era skip (it would without one)', `${waive(READY)} ${waive(null)}`, 'false true');
+  // An unread ready time holds the skip, marked unreadable so the driver keeps no verdict.
+  const unread = G(mixed, { readyAt: 'unreadable' });
+  t('DS-1368 AC4 a ready time that could not be read: waiting, not merged', `${unread.state} ${unread.reasons.some((r) => r.includes('(unreadable)'))}`, 'pending true');
+  let threw = false;
+  try { readyAtOf({ errors: [{ message: 'rate limited' }] }); } catch { threw = true; }
+  t('DS-1368 readyAtOf: an answer with no timeline throws, never reads as opened ready', threw, true);
+  // A workflow marking ready does not run never reports again, so its draft-era skip passes as before.
+  t('DS-1368 a draft-era skip whose workflow does not run on ready_for_review passes as before', G(mixed, { readyAt: READY, onReady: () => false }).state, 'pass');
+  const wf = (on) => [{ file: '.github/workflows/ci.yml', text: `name: ci\non:\n${on}\njobs:\n  verify:\n    name: ${req[1]}\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n` }];
+  const actions = (name) => normaliseRollup([cr(name, 'COMPLETED', 'SKIPPED', 1)])[0];
+  const onReadyOf = (on, c = actions(req[1])) => runsOnReady(c, wf(on));
+  t('DS-1368 runsOnReady: pull_request with its default types does not', onReadyOf('  pull_request:\n    branches: [main]'), false);
+  t('DS-1368 runsOnReady: types naming ready_for_review (flow list) does', onReadyOf('  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]'), true);
+  t('DS-1368 runsOnReady: types naming ready_for_review (block list) does', onReadyOf('  pull_request:\n    types:\n      - synchronize\n      - ready_for_review'), true);
+  t('DS-1368 runsOnReady: types under a quoted key in a flow mapping does', onReadyOf('  pull_request: {"types": [opened, ready_for_review]}'), true);
+  t('DS-1368 runsOnReady: a commented-out ready_for_review does not', onReadyOf('  pull_request:\n    types:\n      - synchronize\n      # - ready_for_review'), false);
+  t('DS-1368 runsOnReady: an app\'s check (no run) no workflow reports does not', onReadyOf('  pull_request:\n    types: [ready_for_review]', normaliseRollup([cr('Vercel', 'COMPLETED', 'SKIPPED')])[0]), false);
+  t('DS-1368 runsOnReady: an Actions check whose workflow file did not read counts as running', onReadyOf('  pull_request:\n    branches: [main]', actions('e2e')), true);
+  t('DS-1368 runsOnReady: no workflows read counts as running', runsOnReady(actions(req[1]), []), true);
+}
 t('every required check skipped, nothing succeeded', G([cr(req[0], 'COMPLETED', 'SKIPPED'), cr(req[1], 'COMPLETED', 'SKIPPED')]).state, 'fail');
 t('every check skipped, none required', evaluateGate(normaliseRollup([cr('a', 'COMPLETED', 'SKIPPED'), cr('b', 'COMPLETED', 'SKIPPED')])).state, 'fail');
 t('early pass before CI queues (required absent)', G([cr('Vercel', 'COMPLETED', 'SUCCESS')]).state, 'absent');
-t('required queued', G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
+{
+  // DS-1557: whether only a new head starts the required check that has not reported.
+  const nodes = [cr(req[0], 'COMPLETED', 'SUCCESS')], checks = normaliseRollup(nodes);
+  const un = (g, o = {}) => unreported(g, checks, { required: req, ...o });
+  t('DS-1557 a required check that never reported needs a new head', un(G(nodes)), true);
+  t('DS-1557 one that is a state check does not', un(G(nodes), { stateChecks: [{ name: req[1], kind: 'verdict' }] }), false);
+  t('DS-1557 nor one no workflow runs on this base', un(G(nodes, { untriggered: { [req[1]]: 'never runs' } })), false);
+  t('DS-1557 nor one still queued', un(G([...nodes, cr(req[1], 'QUEUED', null)])), false);
+}
+t('required queued',G([cr(req[0], 'QUEUED', null), cr(req[1], 'COMPLETED', 'SUCCESS')]).state, 'pending');
 t('non-required failing blocks', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE', 9)]).state, 'fail');
 t('advisory failing allowed', G([cr(req[0], 'COMPLETED', 'SUCCESS'), cr(req[1], 'COMPLETED', 'SUCCESS'), cr('e2e', 'COMPLETED', 'FAILURE')], { advisory: ['e2e'] }).state, 'pass');
 {
@@ -378,6 +432,21 @@ readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
 readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
 t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCalls.length, 6);
 }
+{
+  // A job the gate read by id is answered from disk for JOB_TTL_MS, across gate runs.
+  const dir = scratch('gate-jobs-');
+  const sent = [];
+  const job = (args) => { sent.push(args[1]); if (args[1].endsWith('/9')) throw new Error('HTTP 502'); return JSON.stringify({ id: 7, status: 'queued', labels: ['self-hosted'], created_at: '2026-12-07T09:00:00Z', steps: [] }); };
+  const at = Date.parse('2026-12-07T10:00:00Z');
+  const run = (now) => { const c = jobsCache(() => dir, { now }); const j = [cachedJob(c, 'o/r', 7, job), cachedJob(c, 'o/r', 9, job)]; c.save(); return j; };
+  const first = run(at);
+  run(at + 4 * 60 * 1000);
+  t('DS-1399 AC5 a job read under 5 minutes ago is answered from the cache with no request', sent.filter((p) => p.endsWith('/7')).length, 1);
+  t('DS-1399 AC5 it keeps the fields the offline check reads', JSON.stringify(first[0]), '{"status":"queued","labels":["self-hosted"],"created_at":"2026-12-07T09:00:00Z"}');
+  t('DS-1399 AC5 a job that could not be read is not kept', sent.filter((p) => p.endsWith('/9')).length, 2);
+  run(at + JOB_TTL_MS + 60 * 1000);
+  t('DS-1399 AC5 past 5 minutes the job is read again', sent.filter((p) => p.endsWith('/7')).length, 2);
+}
 
 // A base cut before main added 'feat/**' to the trigger: the head's copy and the base's copy lack it,
 // main's has it.
@@ -546,6 +615,64 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1307 AC2 a head as #2110 and #2151 merged at: tests green, the draft\'s macOS run skipped and the ready run queued, holds a session\'s merge and names the check',
     X([run('COMPLETED', 'SKIPPED', 47062444010, '2026-12-03T07:59:01Z'), run('QUEUED', null, 47077732844, '2026-12-03T09:36:40Z')]).reasons.join('; '),
     `merge extra check "${mac}" is queued`);
+}
+// An epic or promotion PR whose children are not all through is not ready (promotionReadiness), the one
+// answer the merge driver's hold, its disarm of an armed auto-merge and may-arm read.
+{
+  const done = (key, o = {}) => ({ key, state: 'done', result: { pr: 1 }, merged_at: '2026-12-01T10:00:00Z', ...o });
+  const feature = (tickets, p = {}) => ({ feature: true, base: 'feat/x', epic: 'SV-4164', promotion: { pr: 3326, ...p }, tickets });
+  const epic = (tickets, p = {}) => ({ feature: false, base: 'feat/y', epic: 'SV-4928', promotion: { pr: 4064, ...p }, tickets });
+  const R = (q) => { const r = promotionReadiness(q); return r && `${r.kind} ${r.ready} [${r.open.join(',')}] ${r.carried.length}`; };
+  t('promotion PR: a child still building is not ready, and is named', R(feature({ 'SV-1': done('SV-1'), 'SV-2': { key: 'SV-2', state: 'building' } })), 'promotion false [SV-2] 0');
+  t('promotion PR: a child done with its PR not yet merged into the base is not ready', R(feature({ 'SV-2': done('SV-2', { merged_at: null }) })), 'promotion false [SV-2] 0');
+  t('promotion PR: every child merged into the base, or done with no PR, is ready', R(feature({ 'SV-1': done('SV-1'), 'SV-3': { key: 'SV-3', state: 'done', result: {} } })), 'promotion true [] 0');
+  t('epic PR: a child not through is not ready', R(epic({ 'SV-1': done('SV-1'), 'SV-2': { key: 'SV-2', state: 'queued' } })), 'epic false [SV-2] 0');
+  t('epic PR: a ticket held behind the epic key itself is no child it waits for', R(epic({ 'SV-1': done('SV-1'), 'SV-9': { key: 'SV-9', state: 'held', holds: ['SV-4928'] } })), 'epic true [] 0');
+  t('epic PR: every child through is ready', R(epic({ 'SV-1': done('SV-1'), 'SV-2': done('SV-2') })), 'epic true [] 0');
+  t('epic PR: children through but carrying §4 Merge holds into the base is not ready: a person merges it',
+    R(epic({ 'SV-1': done('SV-1', { promotion_hold: 'infra/**: deploys' }) })), 'epic false [] 1');
+  t('epic PR: a hold carried before the last epic PR merged does not hold the next', R(epic({ 'SV-1': done('SV-1', { promotion_hold: 'infra/**: deploys' }) }, { since: '2026-12-02T00:00:00Z' })), 'epic true [] 0');
+  t('no promotion PR, or one merged, is none', `${promotionReadiness(feature({}, { pr: null }))} ${promotionReadiness(epic({}, { merged_at: '2026-12-02T00:00:00Z' }))}`, 'null null');
+  t('the why names the open children and the base', unreadyWhy(promotionReadiness(feature({ 'SV-2': { key: 'SV-2', state: 'building' }, 'SV-5': { key: 'SV-5', state: 'queued' } }))),
+    'child(ren) SV-2, SV-5 not yet merged into feat/x');
+  t('the why names held children carried in', unreadyWhy(promotionReadiness(epic({ 'SV-1': done('SV-1', { promotion_hold: 'x' }) }))),
+    'its children carried §4 Merge holds into feat/y, so a person merges it');
+
+  // may-arm <n>: refuses (exit 3, the why on stderr) on a batch's promotion or epic PR not ready, read
+  // from the batch's queue (DESK_QUEUE here); allows any other PR, and one whose children are all through.
+  const dir = scratch('gate-may-arm-');
+  const conf = join(dir, 'config.md');
+  writeFileSync(conf, '## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Required checks | `test` |\n| Merge extra checks | `none` |\n');
+  const qf = join(dir, 'queue.json');
+  const mayArm = (q, ...args) => {
+    writeFileSync(qf, JSON.stringify(q));
+    return spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'may-arm', ...args],
+      { encoding: 'utf8', cwd: dir, env: { ...process.env, HOME: dir, DESK_CONFIG: conf, DESK_QUEUE: qf } });
+  };
+  const open = feature({ 'SV-1': done('SV-1'), 'SV-2': { key: 'SV-2', state: 'building' } });
+  const no = mayArm(open, '3326');
+  t('may-arm refuses to arm the promotion PR while a child is open, naming it', `${no.status} ${no.stderr.includes('#3326 is SV-4164\'s promotion PR, and child(ren) SV-2 not yet merged into feat/x')}`, '3 true');
+  const noEpic = mayArm(epic({ 'SV-2': { key: 'SV-2', state: 'queued' } }), '4064');
+  t('may-arm refuses to arm the epic PR while a child is open', `${noEpic.status} ${noEpic.stderr.includes('#4064 is SV-4928\'s epic PR, and child(ren) SV-2 not yet closed out')}`, '3 true');
+  t('may-arm refuses to arm an epic PR its children carried holds into', mayArm(epic({ 'SV-1': done('SV-1', { promotion_hold: 'x' }) }), '4064').status, 3);
+  t('may-arm allows arming the promotion PR once every child is through', mayArm(feature({ 'SV-1': done('SV-1') }), '3326').status, 0);
+  t('may-arm allows arming a child\'s own PR of that batch', mayArm(open, '3327').status, 0);
+  t('may-arm with no PR reads the config row alone, as before', mayArm(open).status, 0);
+  t('may-arm refuses a PR that is no number', mayArm(open, 'abc').status, 1);
+  // With no DESK_QUEUE, the repo's live batches are read (desk-env repoQueueFiles): a named batch's queue
+  // under the desk home's repos/<slug>/batches/<name>/.
+  const home = join(dir, 'desk-home');
+  const named = join(home, 'repos', 'acme__widgets', 'batches', 'SV-4164');
+  mkdirSync(named, { recursive: true });
+  const { DESK_QUEUE: _q, DESK_BATCH: _b, DESK_AUTOPILOT_STATE: _s, ...bare } = process.env;
+  const repoArm = (q, n) => {
+    writeFileSync(join(named, 'queue.json'), JSON.stringify(q));
+    return spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'may-arm', n],
+      { encoding: 'utf8', cwd: dir, env: { ...bare, HOME: dir, DESK_HOME: home, DESK_CONFIG: conf, DESK_REPO_OVERRIDE: 'acme/widgets' } });
+  };
+  const viaRepo = repoArm(open, '3326');
+  t('may-arm with no DESK_QUEUE reads the repo\'s named batches, and refuses their unfinished promotion PR', `${viaRepo.status} ${viaRepo.stderr.includes('#3326 is SV-4164\'s promotion PR, and child(ren) SV-2')}`, '3 true');
+  t('may-arm with no DESK_QUEUE allows it once that batch\'s children are through', repoArm(feature({ 'SV-1': done('SV-1') }), '3326').status, 0);
 }
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {

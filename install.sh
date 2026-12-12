@@ -49,7 +49,7 @@ ACCEPT=""
 DECLINE=""
 # Each prompt's id, for --accept and --decline. skill-<name> is the question about a skill folder of
 # your own in the way of skill <name>.
-PROMPT_IDS="codex-call retire-skills desk-jira hook-script hook-attribution hook-update-notice hook-handoff compaction deny-rules plugins playwright-mcp playwright-plugin-off skill-listing statusline"
+PROMPT_IDS="codex-call retire-skills desk-jira hook-script hook-attribution hook-update-notice hook-handoff compaction gh-shim-env deny-rules plugins playwright-mcp playwright-plugin-off skill-listing statusline"
 CHECK_ONLY=0
 ANY_BRANCH=0
 ROLLBACK=0
@@ -561,7 +561,7 @@ if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/i
   # A gh older than --active (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: read every
   # account there, as before the flag. desk/bin/health.mjs falls back the same way.
   gh_rc=0; status="$(gh auth status -h github.com --active 2>&1)" || gh_rc=$?
-  if [ "$gh_rc" != 0 ] && printf '%s\n' "$status" | grep -q -- 'unknown flag: --active'; then
+  if [ "$gh_rc" != 0 ] && grep -q -- 'unknown flag: --active' <<< "$status"; then
     gh_rc=0; status="$(gh auth status -h github.com 2>&1)" || gh_rc=$?
   fi
   if [ "$gh_rc" = 0 ]; then
@@ -577,8 +577,13 @@ if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/i
         esac
       done
     fi
+  # Exit 75, the budget exit code: desk's gh wrapper held the read (a refusal hold or an empty bucket,
+  # for a background or worker run such as the supervisor's update), so GitHub was never asked and the
+  # sign-in is unknown, never signed out. desk/bin/health.mjs reads the held exit the same way.
+  elif [ "$gh_rc" = 75 ]; then
+    warn "gh's sign-in was not checked: desk's gh wrapper is holding GitHub reads for the API budget. The install goes on."
   # The same rule as desk/bin/health.mjs's ghLimited: change both together.
-  elif printf '%s\n' "$status" | grep -qi 'rate limit exceeded' && ! printf '%s\n' "$status" | grep -qiE 'HTTP 401|bad credentials'; then
+  elif grep -qi 'rate limit exceeded' <<< "$status" && ! grep -qiE 'HTTP 401|bad credentials' <<< "$status"; then
     # A spent API budget fails auth status on a valid token; the rate_limit endpoint is not counted against it.
     # Both reads may fail (set -e is on): an unreadable reset falls back to "its hourly reset".
     reset="$(gh api rate_limit --hostname github.com --jq .resources.core.reset 2>/dev/null || true)"
@@ -603,7 +608,7 @@ if need codex 0 "brew install --cask codex, or npm i -g @openai/codex" \
   elif PROMPT_ID=codex-call confirm "Make one real codex call to prove it can answer?" 0 \
       "codex exec --sandbox read-only \"Reply with exactly: CODEX_OK\" </dev/null"; then
     if out="$(cd "$SRC" && codex exec --sandbox read-only "Reply with exactly: CODEX_OK" </dev/null 2>&1)" \
-        && printf '%s' "$out" | grep -q CODEX_OK; then
+        && grep -q CODEX_OK <<< "$out"; then
       ok "codex answered"
     else
       warn "codex did not answer: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
@@ -852,11 +857,13 @@ if [ -d "$SRC/desk/bin" ]; then
   fi
   # end retired local CI runner
   install_release "$runner_kept"
-  # desk-env on PATH: the skills run `desk-env where` to find the current repo's config.
+  # desk-env on PATH: the skills run `desk-env where` to find the current repo's config. A rollback
+  # (--rollback, release-watch) can make current a release from before desk-env-cli.mjs, without
+  # rewriting this shim, so it runs desk-env.mjs there.
   mkdir -p "$HOME/.local/bin"
   ENV_SHIM="$(mktemp)"
-  printf '#!/usr/bin/env bash\n# Installed by desk-skills install.sh: the per-repo config resolver.\nexec node "%s" "$@"\n' \
-    "$DESKDIR/bin/desk-env.mjs" > "$ENV_SHIM"
+  printf '#!/usr/bin/env bash\n# Installed by desk-skills install.sh: the per-repo config resolver.\ncli="%s"; [ -f "$cli" ] || cli="%s"\nexec node "$cli" "$@"\n' \
+    "$DESKDIR/bin/desk-env-cli.mjs" "$DESKDIR/bin/desk-env.mjs" > "$ENV_SHIM"
   install_file "$ENV_SHIM" "$HOME/.local/bin/desk-env"; rm -f "$ENV_SHIM"
   chmod +x "$HOME/.local/bin/desk-env"
   ok "desk-env -> ~/.local/bin (desk-env where: which repo config applies here)"
@@ -1159,6 +1166,88 @@ case "$rc" in
     ;;
 esac
 
+# The gh call log's wrapper in your own Claude sessions: each Claude login profile's settings.json
+# (~/.claude and every ~/.claude-logins/login-*) gets CLAUDE_ENV_FILE, the file Claude Code sources
+# before each Bash command, set to desk's gh-shim/env.sh, and DESK_GH_SHIM, the folder that file puts
+# first on PATH, so `gh` in a session runs desk's wrapper ahead of Homebrew's gh, as a worker's does
+# (spawn-worker.sh). ~/.claude/desk/bin is a link through `current`, so the path outlives a release.
+GH_SHIM_DIR="$DESKDIR/bin/gh-shim"
+# gh_shim_env check|apply <settings.json> <shim folder>: exit 0 when its env already sets
+# CLAUDE_ENV_FILE to <shim folder>/env.sh and DESK_GH_SHIM to <shim folder>; 3 when CLAUDE_ENV_FILE
+# names another file, which is yours and kept (apply changes nothing); 1 when not (apply sets both);
+# 2 when the file is unreadable.
+gh_shim_env() {
+  python3 - "$@" <<'PY'
+import json, os, sys
+mode, path, shim = sys.argv[1:4]
+want = {"CLAUDE_ENV_FILE": os.path.join(shim, "env.sh"), "DESK_GH_SHIM": shim}
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            raw = f.read()
+        data = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        sys.exit(2)
+if not isinstance(data, dict) or not isinstance(data.get("env", {}), dict):
+    sys.exit(2)
+env = data.get("env", {})
+if all(env.get(k) == v for k, v in want.items()):
+    sys.exit(0)
+if env.get("CLAUDE_ENV_FILE") not in (None, want["CLAUDE_ENV_FILE"]):
+    sys.exit(3)
+if mode == "check":
+    sys.exit(1)
+data.setdefault("env", {}).update(want)
+exec(os.environ["DESK_WRITE_JSON_PY"])
+write_json(path, data)
+PY
+}
+# The login folders, one per line, less each whose name logins.mjs says is never a login's (login-N.lock).
+GH_LOGINS="$(node --input-type=module -e '
+import { pathToFileURL } from "node:url";
+const { scratchEnding } = await import(pathToFileURL(process.argv[1]).href);
+for (const dir of process.argv.slice(2)) if (!scratchEnding(dir)) console.log(dir);
+' "$DESKDIR/bin/logins.mjs" "$HOME"/.claude-logins/login-* 2>/dev/null)" || {
+  GH_LOGINS=""; warn "could not list the logins in ~/.claude-logins, so desk's gh wrapper was checked in ~/.claude alone"; }
+GH_SHIM_TODO=""
+while IFS= read -r gh_profile; do
+  [ -d "$gh_profile" ] || continue
+  gh_settings="$gh_profile/settings.json"
+  rc=0; gh_shim_env check "$gh_settings" "$GH_SHIM_DIR" || rc=$?
+  case "$rc" in
+    0) ok "gh runs desk's wrapper in the sessions of $gh_profile" ;;
+    2) warn "$gh_settings is not valid JSON; fix it, then re-run so gh runs desk's wrapper there" ;;
+    3) warn "$gh_settings sets CLAUDE_ENV_FILE to a file of yours, kept: source $GH_SHIM_DIR/env.sh from it, with DESK_GH_SHIM=$GH_SHIM_DIR, so gh runs desk's wrapper there" ;;
+    *) GH_SHIM_TODO="$GH_SHIM_TODO$gh_settings
+" ;;
+  esac
+done <<EOF
+$CLAUDE_DIR
+$GH_LOGINS
+EOF
+if [ -n "$GH_SHIM_TODO" ]; then
+  note "Sets CLAUDE_ENV_FILE=$GH_SHIM_DIR/env.sh and DESK_GH_SHIM=$GH_SHIM_DIR in the env of each"
+  note "Claude login's settings.json below, so gh in your sessions goes through desk's wrapper, which"
+  note "logs the call (desk-gh calls) and records which counter refused a rate-limited one. It applies"
+  note "to sessions started afterwards."
+  while IFS= read -r gh_settings; do [ -z "$gh_settings" ] || note "  $gh_settings"; done <<EOF
+$GH_SHIM_TODO
+EOF
+  if PROMPT_ID=gh-shim-env confirm "Put desk's gh wrapper first on PATH in these Claude logins (each settings.json backed up first)?"; then
+    while IFS= read -r gh_settings; do
+      [ -n "$gh_settings" ] || continue
+      if [ "$gh_settings" = "$SETTINGS" ]; then backup_settings
+      elif [ -f "$gh_settings" ]; then cp -p "$gh_settings" "$gh_settings.bak-desk-$TS"; note "backup: $gh_settings.bak-desk-$TS"; fi
+      if gh_shim_env apply "$gh_settings" "$GH_SHIM_DIR"; then ok "set in $gh_settings"; else warn "could not write $gh_settings"; fi
+    done <<EOF
+$GH_SHIM_TODO
+EOF
+  else
+    note "not set: gh in your sessions runs Homebrew's gh, unlogged. To set it later, re-run ./install.sh"
+  fi
+fi
+
 # Autopilot worker Stop hook: blocks a worker ending its turn with a background task running. Never
 # registered in settings.json: worker-settings.mjs adds it to each worker's own settings.
 WORKER_STOP_HOOK="$CLAUDE_DIR/hooks/desk-worker-stop.py"
@@ -1213,7 +1302,7 @@ esac
 for ledger in "$CONFIG_ROOT"/repos/*/harness-rules.json; do
   [ -f "$ledger" ] || continue
   slug="$(basename "$(dirname "$ledger")")"
-  root="$(DESK_CONFIG="$(dirname "$ledger")/config.md" node "$DESKDIR/bin/desk-env.mjs" get repo-root 2>/dev/null || true)"
+  root="$(DESK_CONFIG="$(dirname "$ledger")/config.md" node "$DESKDIR/bin/desk-env-cli.mjs" get repo-root 2>/dev/null || true)"
   if [ -z "$root" ] || [ ! -d "$root" ]; then
     warn "$slug: its §2 Primary repo root is not a directory, so its retired allow rules were not checked (run /desk-setup there)"
     continue
@@ -1405,12 +1494,12 @@ for c in "$CONFIG_ROOT"/repos/*/config.md; do
   slug="$(basename "$(dirname "$c")")"
   # The rows that still need an answer, as desk-env reads them (desk-env unset): no value of their own,
   # none from the machine profile and no schema default. A TODO in a note is not one.
-  todos="$(DESK_CONFIG="$c" node "$DESKDIR/bin/desk-env.mjs" unset 2>/dev/null | grep -c . || true)"
+  todos="$(DESK_CONFIG="$c" node "$DESKDIR/bin/desk-env-cli.mjs" unset 2>/dev/null | grep -c . || true)"
   if [ "${todos:-0}" -gt 0 ]; then warn "$slug: $todos unanswered fields (run /desk-setup in that repo)"
   else ok "$slug"; fi
   # A user-level skill (a vendored one this install links, say) with the name of a skill the repo
   # ships itself can load in place of the repo's copy. Read-only; each pair goes in the summary.
-  root="$(DESK_CONFIG="$c" node "$SRC/desk/bin/desk-env.mjs" get repo-root 2>/dev/null || true)"
+  root="$(DESK_CONFIG="$c" node "$SRC/desk/bin/desk-env-cli.mjs" get repo-root 2>/dev/null || true)"
   [ -n "$root" ] && [ -d "$root" ] || continue
   pairs="$(bash "$SRC/skills/desk-setup/bin/user-skill-copies.sh" "$root" 2>/dev/null | grep '^  WARN  user-level ' | sed 's/^  WARN  user-level //' || true)"
   [ -n "$pairs" ] || continue

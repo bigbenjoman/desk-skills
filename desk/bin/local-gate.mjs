@@ -1,0 +1,277 @@
+#!/usr/bin/env node
+// The local gate attestation: which suites a worker ran IN FULL, and passed, on the tree it pushes,
+// posted as a `desk/local-gate` commit status so the repo's CI can skip them.
+//
+// Config §4 "Local gate attestation" says what counts, one span per command: `<suite> = [<dir>: ]<command>`,
+// e.g. `web = pnpm --filter web test` `python = apps/data/scripts/test-like-ci.sh`. A suite named by
+// several spans counts only when every one of them passed on the tree. `none` or unset (every repo
+// but the ones that set it) records nothing and posts nothing, so nothing changes there.
+//
+// 1. Recording. with-lock.sh asks `match` whether the command it is about to run is one of the row's
+//    commands exactly: the same directory, the same words, with nothing added but §4 Command prefix in
+//    front, `bash -c` around it, or `--maxWorkers=<n>` after it. Path arguments, `vitest related` and
+//    any other extra word make it a partial run, which is never recorded. A match runs under `run`,
+//    which takes the worktree's tree (tracked and untracked files, as `git add -A` would commit them)
+//    before and after the command, and records the command against that tree only when it exited 0
+//    and the tree did not change. A run the test lock skipped (with-lock.sh exits 75 having started
+//    nothing) never reaches `run`, so it is never recorded. The record is a line in the worktree's own
+//    git directory (desk-local-gate.jsonl).
+// 2. Posting. push-retry.mjs calls attest() before it pushes the branch. It reads the records for the
+//    branch head's tree, and where the head contains the PR base's tip (the base branch's commit on
+//    origin now), it pushes the head to refs/desk/gate/<sha>, a ref no workflow runs on, then posts the
+//    status on that commit, and only then is the branch pushed: CI reads the status once, seconds after
+//    the push, so it must already be there. The gate ref is deleted after the branch push. Every
+//    failure is said and never stops the push; CI then runs the suites in full.
+//    Status: context desk/local-gate, state success, description `tree=<head tree> suites=<a,b,…>`,
+//    at most 140 characters (suites that would not fit are left off and run in CI).
+// 3. Revoking. A status is about its commit's tree, which never changes, so it does not go stale; CI
+//    checks the base itself. `revoke <sha> [failure|pending]` posts a newer one where a person wants
+//    CI to run everything on that commit after all.
+//
+//   node local-gate.mjs match -- <command...>          prints the matched item's key, or nothing
+//   node local-gate.mjs run --key <key> -- <command...> runs it and records a pass (with-lock.sh)
+//   node local-gate.mjs suites [<ref>]                  the suites recorded for <ref>'s tree (HEAD)
+//   node local-gate.mjs attest <branch>                 what push-retry does before a push; exit 0
+//   node local-gate.mjs revoke <sha> [failure|pending]  posts a newer non-success status
+import { spawn, spawnSync } from 'node:child_process';
+import { appendFileSync, copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { isNone, parseGateItem } from './config-schema.mjs';
+
+export const CONTEXT = 'desk/local-gate';
+export const DESCRIPTION_MAX = 140;
+export const GATE_REF_PREFIX = 'refs/desk/gate/';
+const LEDGER = 'desk-local-gate.jsonl';
+const LEDGER_KEEP = 500;
+const MAX_WORKERS = /^--maxWorkers=\d+$/;
+
+// ---- the row ---------------------------------------------------------------------------------
+// The row's items -> [{ suite, dir, cmd }]; [] where it is unset, `none` or holds an item that does not
+// read (a row with a typo attests nothing rather than something it did not mean).
+export function gateItems(row) {
+  const items = [].concat(row ?? []).map((x) => String(x).trim()).filter(Boolean);
+  if (!items.length || isNone(items)) return [];
+  const parsed = items.map(parseGateItem);
+  return parsed.every(Boolean) ? parsed : [];
+}
+// An item as the ledger and with-lock.sh's argv carry it: its directory and command, in the row's own form.
+export const itemKey = ({ dir, cmd }) => `${dir}: ${cmd}`;
+
+// ---- matching a run --------------------------------------------------------------------------
+// The words a run's command line comes to once the wrapping desk allows is taken off: `bash -c '<one
+// line>'`, then §4 Command prefix in front. -> words
+function unwrap(words, prefix) {
+  let ws = [...words];
+  // Only a one-line script of plain words: a newline, `;`, `&`, `|`, a quote, `$`, a backtick, a
+  // bracket or a redirect would run something other than the words it splits into.
+  if (ws.length === 3 && /^(?:ba|z|da)?sh$/.test(ws[0].split('/').pop()) && ws[1] === '-c') {
+    if (/[^\S \t]|[;&|'"$`()<>\\]/.test(ws[2])) return null;
+    ws = ws[2].trim().split(/[ \t]+/);
+  }
+  const pre = String(prefix ?? '').trim().split(/\s+/).filter(Boolean);
+  if (pre.length && pre.every((w, i) => ws[i] === w)) ws = ws.slice(pre.length);
+  return ws;
+}
+// The key of the item this run is, in full, or null. `dir` is the run's directory relative to the
+// worktree root (`.` there), `words` the command as with-lock.sh was given it.
+export function matchRun({ items, dir, words, prefix = '' }) {
+  let ws = unwrap(words.map(String), prefix);
+  // A word holding whitespace is one argument that reads as two once joined: never a match.
+  if (!ws || ws.some((w) => /\s/.test(w))) return null;
+  // The worker test cap the contract has a worker append, alone or after a `--`: a full run still.
+  if (ws.length && MAX_WORKERS.test(ws.at(-1))) {
+    ws = ws.slice(0, -1);
+    if (ws.at(-1) === '--') ws = ws.slice(0, -1);
+  }
+  const line = ws.join(' ');
+  const hit = items.find((it) => it.dir === dir && it.cmd.trim().split(/\s+/).join(' ') === line);
+  return hit ? itemKey(hit) : null;
+}
+
+// ---- which suites a tree passed ---------------------------------------------------------------
+// The suites whose every item passed: `passed` is a Set of item keys recorded for the tree. Sorted.
+export function attestedSuites(items, passed) {
+  const by = new Map();
+  for (const it of items) by.set(it.suite, [...(by.get(it.suite) ?? []), itemKey(it)]);
+  return [...by].filter(([, keys]) => keys.every((k) => passed.has(k))).map(([s]) => s).sort();
+}
+// The status description, `tree=<sha> suites=<a,b>`, kept to DESCRIPTION_MAX characters by leaving off
+// the suites that would not fit (they run in CI). -> { description, suites, dropped }
+export function describe(tree, suites) {
+  const kept = [];
+  const dropped = [];
+  for (const s of suites) {
+    const next = `tree=${tree} suites=${[...kept, s].join(',')}`;
+    if (next.length <= DESCRIPTION_MAX) kept.push(s); else dropped.push(s);
+  }
+  return { description: kept.length ? `tree=${tree} suites=${kept.join(',')}` : null, suites: kept, dropped };
+}
+// What a push attests, from what it read. -> { post: { state, description }, suites, dropped } or { skip }
+export function decide({ items, passed, tree, base, baseTip, contained }) {
+  if (!items.length) return { skip: null };   // the row is none or unset: say nothing, change nothing
+  if (!/^[0-9a-f]{40}$/.test(tree ?? '')) return { skip: 'the head tree could not be read' };
+  const suites = attestedSuites(items, passed);
+  if (!suites.length) return { skip: `no suite in §4 Local gate attestation passed in full on tree ${tree.slice(0, 9)}` };
+  if (!baseTip) return { skip: `the tip of the base ${base ?? '(unknown)'} on origin could not be read` };
+  if (!contained) return { skip: `the head does not contain ${base}'s tip ${baseTip.slice(0, 9)}, so CI would test a tree the gate did not` };
+  const d = describe(tree, suites);
+  if (!d.description) return { skip: 'no suite name fits the status description' };
+  return { post: { state: 'success', description: d.description }, suites: d.suites, dropped: d.dropped };
+}
+
+// ---- git -------------------------------------------------------------------------------------
+const gitIn = (cwd, args, opts = {}) => spawnSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, ...opts });
+const out = (r) => (r.status === 0 ? r.stdout.trim() : null);
+export function worktreeTop(cwd = process.cwd()) {
+  const t = out(gitIn(cwd, ['rev-parse', '--show-toplevel']));
+  return t ? realpathSync(t) : null;
+}
+export function ledgerPath(cwd = process.cwd()) {
+  return out(gitIn(cwd, ['rev-parse', '--path-format=absolute', '--git-path', LEDGER]));
+}
+// The tree the worktree's files make, tracked and untracked but not ignored, as `git add -A` then
+// `git write-tree` would: through a copy of the index, so the real one is never touched. null on failure.
+export function worktreeTree(top) {
+  let tmp = null;
+  try {
+    tmp = mkdtempSync(join(tmpdir(), 'desk-local-gate-'));
+    const index = join(tmp, 'index');
+    const real = out(gitIn(top, ['rev-parse', '--path-format=absolute', '--git-path', 'index']));
+    if (real && existsSync(real)) copyFileSync(real, index);
+    const env = { ...process.env, GIT_INDEX_FILE: index };
+    if (gitIn(top, ['add', '-A', '--', '.'], { env }).status !== 0) return null;
+    return out(gitIn(top, ['write-tree'], { env }));
+  } catch { return null; } finally { try { if (tmp) rmSync(tmp, { recursive: true, force: true }); } catch { /* left in TMPDIR */ } }
+}
+export function readLedger(path) {
+  try { return readFileSync(path, 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); } catch { return []; }
+}
+export function record(path, entry) {
+  appendFileSync(path, `${JSON.stringify(entry)}\n`);
+  const rows = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+  if (rows.length > LEDGER_KEEP * 2) writeFileSync(path, `${rows.slice(-LEDGER_KEEP).join('\n')}\n`);
+}
+export const passedOn = (ledger, tree) => new Set(ledger.filter((e) => e?.tree === tree && typeof e.key === 'string').map((e) => e.key));
+
+// ---- the config ------------------------------------------------------------------------------
+async function rowItems() {
+  try {
+    const E = await import('./desk-env.mjs');
+    return { items: gateItems(E.configValues('local-gate')), prefix: E.commandPrefix(), E };
+  } catch { return { items: [], prefix: '', E: null }; }
+}
+const relDir = (top, cwd) => { const r = relative(top, realpathSync(cwd)); return r === '' ? '.' : r.split(sep).join('/'); };
+
+// ---- posting ---------------------------------------------------------------------------------
+// The base a PR from `branch` merges into: its open PR's, else the batch base, else the default branch.
+function baseOf({ E, repo, branch, gh }) {
+  const r = gh(['pr', 'list', '--repo', repo, '--head', branch, '--state', 'open', '--json', 'baseRefName', '-q', '.[0].baseRefName']);
+  const pr = r.status === 0 ? r.stdout.trim() : '';
+  if (pr) return pr;
+  try { return E?.batchBase() ?? E?.defaultBranch() ?? 'main'; } catch { return 'main'; }
+}
+// Before a push of `branch`: post the status where the row is set and the head's tree passed something.
+// -> { ref } the gate ref pushed (for after()), or {}. Says each step with say(); never throws.
+export async function attest({ branch, repo, cwd = process.cwd(), say = (l) => console.error(l), git = (a) => gitIn(cwd, a, { timeout: 120_000 }), gh = (a) => spawnSync('gh', a, { cwd, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] }) } = {}) {
+  try {
+    const { items, E } = await rowItems();
+    if (!items.length || !repo) return {};
+    const head = out(git(['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`]));
+    const tree = head && out(git(['rev-parse', `${head}^{tree}`]));
+    const passed = passedOn(readLedger(ledgerPath(cwd)), tree);
+    const base = baseOf({ E, repo, branch, gh });
+    const tip = /^([0-9a-f]{40})\s/.exec(out(git(['ls-remote', 'origin', `refs/heads/${base}`])) ?? '')?.[1] ?? null;
+    const contained = !!(tip && head && git(['merge-base', '--is-ancestor', tip, head]).status === 0);
+    const d = decide({ items, passed, tree, base, baseTip: tip, contained });
+    if (d.skip) { say(`local-gate: not attesting ${head?.slice(0, 9) ?? branch}: ${d.skip}; CI runs every suite`); return {}; }
+    const ref = `${GATE_REF_PREFIX}${head}`;
+    const pushed = git(['push', '--no-verify', '--quiet', 'origin', `${head}:${ref}`]);
+    if (pushed.status !== 0) { say(`local-gate: could not push ${ref} (${(pushed.stderr || '').trim().split('\n').pop()}); not attesting, CI runs every suite`); return {}; }
+    const posted = gh(['api', '-X', 'POST', `repos/${repo}/statuses/${head}`, '-f', `context=${CONTEXT}`, '-f', `state=${d.post.state}`, '-f', `description=${d.post.description}`, '--silent']);
+    if (posted.status !== 0) { say(`local-gate: could not post ${CONTEXT} on ${head.slice(0, 9)} (${(posted.stderr || '').trim().split('\n').pop()}); CI runs every suite`); return { ref }; }
+    say(`local-gate: ${CONTEXT} success on ${head.slice(0, 9)}: ${d.suites.join(', ')}${d.dropped.length ? ` (left off to fit: ${d.dropped.join(', ')})` : ''}`);
+    return { ref };
+  } catch (e) {
+    say(`local-gate: not attesting: ${String(e?.message ?? e).split('\n')[0]}; CI runs every suite`);
+    return {};
+  }
+}
+// After the branch push: delete the gate ref, which only had to carry the commit until the branch did.
+export function after({ ref } = {}, { cwd = process.cwd(), say = (l) => console.error(l), git = (a) => gitIn(cwd, a, { timeout: 60_000 }) } = {}) {
+  if (!ref) return;
+  try {
+    const r = git(['push', '--no-verify', '--quiet', 'origin', `:${ref}`]);
+    if (r.status !== 0) say(`local-gate: could not delete ${ref} on origin; harmless, delete it with git push origin :${ref}`);
+  } catch { /* harmless */ }
+}
+
+// ---- the CLI ---------------------------------------------------------------------------------
+function isMain() {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+const afterDashes = (a) => { const i = a.indexOf('--'); return i < 0 ? [] : a.slice(i + 1); };
+
+async function main(argv) {
+  const [cmd, ...a] = argv;
+  if (cmd === 'match') {
+    const words = afterDashes(a);
+    const { items, prefix } = await rowItems();
+    const top = items.length && words.length ? worktreeTop() : null;
+    if (!top) return 0;
+    const key = matchRun({ items, dir: relDir(top, process.cwd()), words, prefix });
+    if (key) process.stdout.write(`${key}\n`);
+    return 0;
+  }
+  if (cmd === 'run') {
+    const key = a[0] === '--key' ? a[1] : null;
+    const words = afterDashes(a);
+    if (!key || !words.length) { console.error('usage: local-gate.mjs run --key <key> -- <command...>'); return 2; }
+    const top = worktreeTop();
+    const before = top ? worktreeTree(top) : null;
+    // with-lock.sh says when fd 9 is the lock it holds (DESK_GATE_FD9=1), as locked-run.mjs is told:
+    // the command is handed it, so it keeps the lock if this process is killed.
+    const fd9 = process.env.DESK_GATE_FD9 === '1';
+    delete process.env.DESK_GATE_FD9;
+    const child = spawn(words[0], words.slice(1), { stdio: ['inherit', 'inherit', 'inherit', ...(fd9 ? [null, null, null, null, null, null, 9] : [])] });
+    const pass = (sig) => () => { try { child.kill(sig); } catch { /* gone */ } };
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, pass(sig));
+    const [code, signal] = await new Promise((res) => { child.on('exit', (c, s) => res([c, s])); child.on('error', () => res([127, null])); });
+    if (code === 0 && before) {
+      const now = worktreeTree(top);
+      const path = ledgerPath(top);
+      if (now === before && path) {
+        try { record(path, { tree: before, key, at: new Date().toISOString() }); } catch (e) { console.error(`local-gate: could not record the pass (${e.message})`); }
+      } else console.error(`local-gate: the worktree's files changed during the run, so it is not recorded for the local gate attestation`);
+    }
+    if (signal) { for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.removeAllListeners(sig); process.kill(process.pid, signal); }
+    return code ?? 1;
+  }
+  if (cmd === 'suites') {
+    const { items } = await rowItems();
+    const tree = out(gitIn(process.cwd(), ['rev-parse', `${a[0] ?? 'HEAD'}^{tree}`]));
+    console.log(attestedSuites(items, passedOn(readLedger(ledgerPath()), tree)).join(','));
+    return 0;
+  }
+  if (cmd === 'attest') {
+    if (!a[0]) { console.error('usage: local-gate.mjs attest <branch>'); return 2; }
+    const E = await import('./desk-env.mjs');
+    const repo = (() => { try { return E.configValue('gh-repo'); } catch { return null; } })();
+    const r = await attest({ branch: a[0], repo });
+    if (r.ref) console.log(r.ref);
+    return 0;
+  }
+  if (cmd === 'revoke') {
+    const [sha, state = 'failure'] = a;
+    if (!/^[0-9a-f]{40}$/.test(sha ?? '') || !['failure', 'pending', 'error'].includes(state)) { console.error('usage: local-gate.mjs revoke <40-hex sha> [failure|pending]'); return 2; }
+    const E = await import('./desk-env.mjs');
+    const repo = E.configValue('gh-repo');
+    const r = spawnSync('gh', ['api', '-X', 'POST', `repos/${repo}/statuses/${sha}`, '-f', `context=${CONTEXT}`, '-f', `state=${state}`, '-f', 'description=revoked by desk: CI runs every suite', '--silent'], { stdio: 'inherit' });
+    return r.status ?? 1;
+  }
+  console.error('usage: local-gate.mjs match|run|suites|attest|revoke …');
+  return 2;
+}
+
+if (isMain()) process.exitCode = await main(process.argv.slice(2));

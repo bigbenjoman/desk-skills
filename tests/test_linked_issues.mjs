@@ -39,7 +39,8 @@ function world({ links, text = {}, status, issues, prs = [], more = false }) {
     }
     if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'view') return ok({ state: issues[args[2]] });
     if (cmd === 'gh' && args[0] === 'issue' && args[1] === 'close') { issues[args[2]] = 'CLOSED'; return ok(''); }
-    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return ok(prs.filter((p) => p.title.includes(args[args.indexOf('--search') + 1])));
+    // DS-1334: merged PRs are listed whole, never searched, and the key matched by linked-issues.mjs.
+    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'list') return args.includes('--search') ? { ok: false, out: '', err: 'API rate limit exceeded for search' } : ok(prs);
     return { ok: false, out: '', err: `unexpected ${cmd} ${args.join(' ')}` };
   };
   return { run, calls, closes: () => calls.filter((c) => c.startsWith('gh issue close')) };
@@ -72,6 +73,8 @@ w = world({ ...two, status: { 'DS-2': DONE, 'DS-3': DONE } });
 out = go(w, 'DS-3');
 t('AC3 once the second is done, it closes naming both tickets and their PRs', w.closes().join('|'),
   "gh issue close 20 --repo acme/widgets --comment Closed by desk: every ticket filed for this issue is done: DS-2 (#200), DS-3 (#300).");
+t('DS-1334 AC3 the merged PRs are listed once for both tickets, with no search', w.calls.filter((c) => c.startsWith('gh pr list')).join('|'),
+  'gh pr list --repo acme/widgets --state merged --json number,title,headRefName --limit 1000');
 
 // AC4: an issue in another repo is never touched; the same number in this repo would be.
 w = world({ links: { 'DS-4': [url('other/repo', 40)] }, status: { 'DS-4': DONE }, issues: { 40: 'OPEN' } });

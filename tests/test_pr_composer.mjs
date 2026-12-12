@@ -7,15 +7,18 @@
 // against a fake Playwright, and, with desk's Playwright, against the fixtures served in a real
 // browser. No network, no real profile or GitHub.
 // DESK_COMPOSER_SMOKE=<owner/repo>#<pr> opts in to a run against that live PR in the signed-in
-// profile: it finds the composer and its file input or add-files button, and uploads nothing.
+// profile: it finds the composer and its file input or add-files button, and uploads nothing. Under
+// tests/run.sh that profile is the caller's (DESK_COMPOSER_HOME), and one with no saved login fails
+// the smoke before any page opens.
 // DESK_COMPOSER_CAPTURE=<file> with it saves that page, focused and stripped of its tokens, to build
 // a fixture from.
 import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { findComposer, NO_COMPOSER, NO_FILE_ROUTE } from '../desk/bin/pr-composer.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { findComposer, pageHtml, NO_COMPOSER, NO_FILE_ROUTE } from '../desk/bin/pr-composer.mjs';
 import { uploadSandbox } from './upload_harness.mjs';
-import { findPlaywright, importPlaywright, loadSessionCookies } from '../desk/bin/find-playwright.mjs';
+import { findPlaywright, importPlaywright, loadSessionCookies, loginState } from '../desk/bin/find-playwright.mjs';
 import { browserProfile, psRows } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -24,6 +27,7 @@ const t = (name, got, want) => {
   const g = typeof got === 'string' ? got : JSON.stringify(got); const w = typeof want === 'string' ? want : JSON.stringify(want);
   const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`);
 };
+const j = (x) => JSON.stringify(x);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = join(HERE, 'fixtures', 'github-pr');
 const fixture = (name) => join(FIX, `${name}.html`);
@@ -36,6 +40,11 @@ writeFileSync(join(fakes, 'gh'), '#!/bin/sh\necho "| _drag after-desktop.png_ |"
 chmodSync(join(fakes, 'gh'), 0o755);
 const SIGN_IN = 'the saved GitHub login has expired';
 const noTrace = (out) => !/TimeoutError|locator\.|waitFor|^\s+at /m.test(out);
+// What the smoke test prints of the composer findComposer gave: 'none' where it found no textarea,
+// as on a signed-out page, which has no composer.
+const describeComposer = async (c) => (c?.textarea
+  ? `${await c.textarea.evaluate((el) => `${el.id} placeholder="${el.placeholder}" aria-label="${el.getAttribute('aria-label')}"`)}; files go in by ${c.route ?? 'nothing'}`
+  : 'none');
 
 // A fake Playwright whose page is signed in as FAKE_LOGIN (signed out when empty) and never shows a
 // composer: every wait times out at once, as Playwright's does once its timeout passes.
@@ -82,6 +91,37 @@ if (!pw.entry) {
   c = await findComposer(page, opts);
   t('AC2: by the legacy id alone, with no role or placeholder to match', c ? await c.textarea.getAttribute('id') : 'null', 'new_comment_field');
   t('AC2: and still its form\'s file input', c?.input ? await which(c.input) : 'null', 'new');
+  // Without the id only the placeholder can find it: that selector, with its edit-form exclusion, still matches.
+  await open('classic');
+  await page.evaluate(() => document.querySelector('#new_comment_field').removeAttribute('id'));
+  c = await findComposer(page, opts);
+  t('DS-1491: by the placeholder alone, outside an edit form, the composer is still found', c?.textarea ? `${await which(c.textarea)} ${c.tried[2]?.found}` : 'null', 'new 1 match(es)');
+
+  // GitHub's page as the live smoke met it on 10 Dec (live-2026-12-10-focused-no-file-control.html,
+  // saved focused, tokens redacted): the classic composer, textarea#new_comment_field with no
+  // placeholder, whose hidden file input is the one its <file-attachment> names. "Leave a comment" is
+  // the placeholder of the PR description's edit box, which GitHub hides until Edit is pressed.
+  const LIVE = 'live-2026-12-10-focused-no-file-control';
+  const DESCRIPTION = '#issue-6903661695-body';
+  await open(LIVE);
+  t('DS-1491 live page: the "Leave a comment" placeholder is on the PR description\'s edit box, not the composer', await page.locator('textarea[placeholder="Leave a comment"]').last().getAttribute('id'), DESCRIPTION.slice(1));
+  // As GitHub's own styles show it: the description's edit form is hidden while it is not being edited.
+  await page.evaluate((sel) => { document.querySelector(sel).closest('form').style.display = 'none'; }, DESCRIPTION);
+  c = await findComposer(page, opts);
+  t('DS-1491 live page: the composer found is textarea#new_comment_field, not the hidden description box', c?.textarea ? await c.textarea.getAttribute('id') : 'null', 'new_comment_field');
+  t('DS-1491 live page: once focused it takes files by its hidden file input, the one its <file-attachment> names', c?.input ? `${c.route} ${await c.input.getAttribute('id')} ${await c.input.evaluate((el) => el.closest('file-attachment')?.getAttribute('input'))}` : `${c?.route ?? 'null'}`, 'input fc-new_comment_field fc-new_comment_field');
+  if (c?.setFiles) {
+    const png = join(T, 'live.png'); writeFileSync(png, 'png');
+    await c.setFiles([png]);
+    t('DS-1491 live page: setFiles puts the file on that input, and none on the description\'s', `${await c.input.evaluate((el) => [...el.files].map((f) => f.name).join(','))} | ${await page.locator('#fc-issue-6903661695-body').evaluate((el) => el.files.length)}`, 'live.png | 0');
+  }
+  // Shown as the fixture holds it, with no styles to hide the description's edit form, it is still never taken.
+  await open(LIVE);
+  c = await findComposer(page, opts);
+  t('DS-1491 live page: with the description\'s edit box shown too, the composer is still #new_comment_field', c?.textarea ? `${await c.textarea.getAttribute('id')} ${c.route}` : 'null', 'new_comment_field input');
+  await page.evaluate(() => document.querySelector('#new_comment_field').remove());
+  c = await findComposer(page, opts);
+  t('DS-1491 live page: and with no composer at all, a textarea in an edit form is never taken for one', c?.textarea ?? null, null);
 
   await open('react-threads');
   c = await findComposer(page, opts);
@@ -167,11 +207,57 @@ if (!pw.entry) {
   await page.waitForFunction(() => (window.taken ?? []).length >= 2, null, { timeout: 3000 }).catch(() => {});
   t('#1982 AC1: with no drop taken, the files are pasted, and the next batch goes straight to the paste', `${await page.evaluate(() => (window.taken ?? []).join(', '))} ${quick}`, 'paste one.png 3, paste two.png 3 true');
 
+  // A textarea a click cannot reach (another element covers it) is focused directly, and takes files
+  // by a drop or paste, as the cover blocks the add-files button's click too; one that cannot be
+  // focused at all says so.
+  const cover = () => page.evaluate(() => { const d = document.createElement('div'); d.id = 'cover'; d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:transparent'; document.body.append(d); });
+  await open('react-drop');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  c = await findComposer(page, opts);
+  t('DS-1491 AC1: a covered textarea is focused directly and given the drop route', c ? `${await which(c.textarea)} ${c.route} ${await c.textarea.evaluate((el) => document.activeElement === el)}` : 'null', 'new drop true');
+  t('DS-1491 AC2: and what was tried says the click timed out and the direct focus took', j((c?.tried ?? []).filter((x) => /textarea$/.test(x.looked)).map((x) => `${x.looked}: ${x.found.split(':')[0]}`)), j(['a click on the textarea: timed out', 'a direct focus on the textarea: focused']));
+  await c?.setFiles?.([join(T, 'one.png')]);
+  await page.waitForFunction(() => document.querySelector('#_r_24_').value.includes('alt="one"'), null, { timeout: 3000 }).catch(() => {});
+  t('DS-1491 AC1: and the file dropped past the cover reaches the composer', ((c ? await c.textarea.inputValue() : '').match(/alt="one"/g) ?? []).join(' '), 'alt="one"');
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  c = await findComposer(page, opts);
+  t('DS-1491 AC1: a covered composer with only the add-files button skips the button its click cannot reach', c ? `${c.route} ${(c.tried ?? []).some((x) => x.looked === 'the add-files button by a click')}` : 'null', 'drop true');
+  stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('DS-1491 AC2: and one that takes no drop or paste either stops as a page change', stop ? `${stop.code} ${stop.message}` : 'no stop', `7 ${NO_FILE_ROUTE}`);
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  c = await findComposer(page, opts);
+  await cover();
+  stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('DS-1491 AC2: an add-files button covered after the composer was found stops as a page change, not a timeout', `${c?.route} ${stop ? `${stop.code} ${stop.message}` : 'no stop'}`, `chooser 7 ${NO_FILE_ROUTE}`);
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  await page.evaluate(() => { const ta = document.querySelector('#_r_24_'); ta.blur(); ta.addEventListener('focus', () => ta.blur()); });
+  c = await findComposer(page, opts);
+  t('DS-1491 AC1: one that takes no focus by either gives no route', c ? `${await which(c.textarea)} ${c.setFiles} ${c.route}` : 'null', 'new null null');
+
   await open('no-composer');
   const t0 = Date.now();
   c = await findComposer(page, opts);
-  t('no composer by role, placeholder or legacy id is null', c, null);
+  t('no composer by role, placeholder or legacy id gives no textarea', c?.textarea ?? null, null);
+  t('DS-1491 AC2: and lists each selector it looked for', j((c?.tried ?? []).map((x) => x.looked)), j(['role=textbox[name="Markdown value"]', 'textarea#new_comment_field', 'textarea[placeholder="Leave a comment"]:not(form.js-comment-update textarea)']));
   t('and is said once the wait passes, not later', Date.now() - t0 < opts.wait + 2000, true);
+  // A public PR signed out renders, with an empty user-login and a sign-up prompt where the composer
+  // was: no composer, and the smoke test says so rather than crash on the textarea it has not got.
+  await open('signed-out-public');
+  c = await findComposer(page, opts);
+  let described = null;
+  try { described = await describeComposer(c); } catch (e) { described = `threw ${e.message.split('\n')[0]}`; }
+  t('DS-1491: a signed-out public PR has no composer, and the smoke test describes it as none', `${c?.textarea ?? null} ${described}`, 'null none');
+  await page.setContent('<html><head><meta name="csrf-token" content="tok-meta"><script>var s = "tok-script";</script></head><body><form><input type="hidden" name="authenticity_token" value="tok-input"><textarea></textarea></form></body></html>');
+  const saved = await pageHtml(page);
+  t('DS-1491 AC2: the saved page keeps its markup and drops scripts, meta content and hidden input values', `${saved.includes('name="authenticity_token"')} ${saved.includes('name="csrf-token"')} ${/tok-/.test(saved)}`, 'true true false');
   await browser.close();
 
   // upload-images.mjs end to end in a real browser, its PR page served from a fixture.
@@ -193,9 +279,15 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   t('AC4: within 30 seconds', r.ms < 30000, true);
   t('AC4: printing that GitHub\'s PR page changed', r.stderr.includes(`[upload] ${NO_COMPOSER}`), true);
   t('AC4: with no Playwright timeout trace', noTrace(r.out), true);
+  const said = /selectors tried and a page snapshot: (\S+\.json)\)/.exec(r.stderr)?.[1];
+  let snap = null; try { snap = JSON.parse(readFileSync(said, 'utf8')); } catch { /* not saved */ }
+  t('DS-1491 AC2: it names the record it saved in the state folder', said?.startsWith(join(T, 'state', 'upload-page')) ?? false, true);
+  t('DS-1491 AC2: which lists the selectors tried and the page saved, with no scripts', snap ? `${snap.tried.length} ${snap.why === NO_COMPOSER} ${!/<script/i.test(readFileSync(snap.page, 'utf8'))}` : 'none', '3 true true');
   r = served('signed-out');
   t('AC5: a signed-out page still exits 6', `${r.status}`, '6');
   t('AC5: with the sign-in message', r.stderr.includes(SIGN_IN), true);
+  r = served('signed-out-public');
+  t('DS-1491: a signed-out public PR exits 6 as a sign-out, not 7 as a page change', `${r.status} ${r.stderr.includes(SIGN_IN)} ${r.stderr.includes("GitHub's PR page changed")}`, '6 true false');
 
   // The self-test: the route on each page, nothing uploaded, and a page change said as one.
   const SELFTEST = ['--selftest', '7'];
@@ -203,6 +295,12 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   t('#1982 AC3: the self-test on the current page exits 0 naming the add-files chooser', `${r.status} ${/selftest: acme\/widgets #7 .*add-files button's file chooser; nothing was uploaded/.test(r.stdout)}`, '0 true');
   r = served('react-drop', SELFTEST);
   t('#1982 AC3: on the new markup it names the drop route, proven by a probe image', `${r.status} ${/selftest: .*a drop on the textarea, .*a one-pixel probe image proved it; nothing was posted/.test(r.stdout)}`, '0 true');
+  // The live page saved its user-login meta with no content; served signed in as octocat.
+  const liveSignedIn = join(T, 'live-signed-in.html');
+  writeFileSync(liveSignedIn, readFileSync(fixture('live-2026-12-10-focused-no-file-control'), 'utf8').replace('<meta name="user-login">', '<meta name="user-login" content="octocat">'));
+  r = served(liveSignedIn, SELFTEST);
+  t('DS-1491: the self-test on the live page exits 0 naming the composer\'s file input', `${r.status} ${/selftest: acme\/widgets #7 .*the composer's file input; nothing was uploaded/.test(r.stdout)}`, '0 true');
+  if (r.status) console.log(r.out);
   r = served('no-composer', SELFTEST);
   t('#1982 AC3: with no composer it exits 7 saying GitHub\'s PR page changed', `${r.status} ${r.stderr.includes(`[upload] ${NO_COMPOSER}`)}`, '7 true');
   r = upload({}, [], ['--selftest', '7', 'extra']);
@@ -238,9 +336,18 @@ if (!smoke) {
   t('smoke: needs desk Playwright', 'not installed', 'installed');
 } else {
   const [, repo, pr] = /^([^#\s]+\/[^#\s]+)#(\d+)$/.exec(smoke) ?? [];
-  const profile = browserProfile();
-  const held = psRows('pid=,args=').some((p) => p.args.includes(`user-data-dir=${profile}`));
+  // tests/run.sh gives every suite a HOME of its own, where the machine's profile resolves to an empty
+  // one with no saved login: a page opened on it is signed out however valid the real login is. The
+  // run passes the caller's HOME as DESK_COMPOSER_HOME, and the profile is resolved under it.
+  const callerHome = process.env.DESK_COMPOSER_HOME;
+  const deskEnv = pathToFileURL(join(HERE, '..', 'desk', 'bin', 'desk-env.mjs')).href;
+  const profile = callerHome
+    ? spawnSync(process.execPath, ['--input-type=module', '-e', `console.log((await import(${JSON.stringify(deskEnv)})).browserProfile())`], { env: { ...process.env, HOME: callerHome }, encoding: 'utf8' }).stdout?.trim() ?? ''
+    : browserProfile();
+  const login = profile ? loginState(profile) : { status: 'unresolved', file: `no profile under ${callerHome}` };
+  const held = profile && psRows('pid=,args=').some((p) => p.args.includes(`user-data-dir=${profile}`));
   if (!repo) t('smoke: DESK_COMPOSER_SMOKE is <owner/repo>#<pr>', smoke, '<owner/repo>#<pr>');
+  else if (login.status !== 'ok') t(`smoke: the profile ${profile || '(none)'} has a saved GitHub login`, `${login.status}: ${login.file}`, 'ok');
   else if (held) t('smoke: the shared profile is free', 'in use', 'free');
   else {
     const { chromium } = await importPlaywright(pw);
@@ -252,21 +359,14 @@ if (!smoke) {
       const user = await page.evaluate(() => document.querySelector('meta[name="user-login"]')?.content || '');
       t(`smoke: ${repo}#${pr} is signed in`, user ? 'signed in' : 'signed out', 'signed in');
       const c = await findComposer(page);
-      const desc = c ? await c.textarea.evaluate((el) => `${el.id} placeholder="${el.placeholder}" aria-label="${el.getAttribute('aria-label')}"`) : 'none';
-      console.log(`smoke: composer textarea: ${desc}; files go in by ${c?.input ? 'input' : c?.setFiles ? 'chooser' : 'nothing'}`);
-      t(`smoke: ${repo}#${pr} has a composer`, !!c, true);
+      console.log(`smoke: composer textarea: ${await describeComposer(c)}`);
+      t(`smoke: ${repo}#${pr} has a composer`, !!c?.textarea, true);
       t(`smoke: ${repo}#${pr}'s composer has a way to add files once focused (nothing is uploaded)`, !!c?.setFiles, true);
       // DESK_COMPOSER_CAPTURE=<file> also saves the page as it stands once the composer is focused, to
       // build a fixture from: no scripts, styles or svg paths, and no hidden input's value or meta
       // content, which hold the session's tokens. Nothing is uploaded.
       if (process.env.DESK_COMPOSER_CAPTURE) {
-        const html = await page.evaluate(() => {
-          const doc = document.documentElement.cloneNode(true);
-          doc.querySelectorAll('script, style, link, noscript, template, svg *').forEach((el) => el.remove());
-          doc.querySelectorAll('input[type="hidden"]').forEach((el) => el.removeAttribute('value'));
-          doc.querySelectorAll('meta').forEach((el) => el.removeAttribute('content'));
-          return `<!doctype html>\n${doc.outerHTML}`;
-        });
+        const html = await pageHtml(page);
         writeFileSync(process.env.DESK_COMPOSER_CAPTURE, html);
         console.log(`smoke: saved the focused page to ${process.env.DESK_COMPOSER_CAPTURE} (${html.length} chars)`);
       }

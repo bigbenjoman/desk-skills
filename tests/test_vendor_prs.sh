@@ -10,7 +10,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; V="$S/../desk/bin/vendor-prs.sh"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; V="$S/../desk/bin/vendor-prs.sh"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-vendor-prs.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME" "$T/bin"
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t

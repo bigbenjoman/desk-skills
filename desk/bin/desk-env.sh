@@ -9,7 +9,8 @@
 # Identity-shaped values (GitHub handle, Jira name, repo root) have no default and fail loudly.
 
 DESK_ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DESK_ENV_MJS="$DESK_ENV_DIR/desk-env.mjs"
+# The command line every `node … <command>` below runs; desk-env.mjs is the module it imports.
+DESK_ENV_CLI="$DESK_ENV_DIR/desk-env-cli.mjs"
 
 command -v node >/dev/null 2>&1 || { echo "desk: node is required and is not on PATH" >&2; return 1 2>/dev/null || exit 1; }
 
@@ -18,7 +19,7 @@ desk_list() { _desk_read L list "$1"; }     # desk_list <config id>: every item,
 desk_perm() { _desk_read P perm "$1"; }     # desk_perm <permission id> -> yes|ask|no|never|stop
 desk_perm_or_unset() { _desk_read U perm-or-unset "$1"; } # as desk_perm, but exit 3 when the row is unset
 desk_budget() { _desk_read B budget "$1"; } # desk_budget worker|batch -> <usd>|none (exit 4 if malformed)
-desk_perm_fresh() { node "$DESK_ENV_MJS" perm "$1"; } # desk_perm, read from the file now
+desk_perm_fresh() { node "$DESK_ENV_CLI" perm "$1"; } # desk_perm, read from the file now
 
 # Config is read once per script: desk_load_config (desk_load_paths runs it) takes every value the
 # readers above give in one node run, and they answer from it for the rest of the script. So a long
@@ -37,7 +38,7 @@ desk_load_config() {
   _desk_inputs
   [ -n "${_DESK_SNAPSHOT:-}" ] && [ "$_DESK_SNAPSHOT" = "$_DESK_INPUTS" ] && return 0
   _DESK_SNAPSHOT=""
-  out="$(node "$DESK_ENV_MJS" config 2>/dev/null)" || return 0
+  out="$(node "$DESK_ENV_CLI" config 2>/dev/null)" || return 0
   eval "$out"
   _DESK_SNAPSHOT="$_DESK_INPUTS"
 }
@@ -55,7 +56,7 @@ _desk_read() {
          esac ;;
     esac
   fi
-  node "$DESK_ENV_MJS" "$2" "$3"
+  node "$DESK_ENV_CLI" "$2" "$3"
 }
 
 # desk_tool_args worker|triage|none: sets DESK_TOOL_ARGS to the --tools flag a headless claude -p call
@@ -75,7 +76,7 @@ desk_tool_args() {
 # desk_where: exports DESK_SLUG_WHERE, DESK_CONFIG_PATH, DESK_CREDS for the cwd's repo; fails outside one.
 desk_where() {
   local out
-  out="$(node "$DESK_ENV_MJS" where)" || { echo "desk: not inside a git repo; no repo config to use" >&2; return 1; }
+  out="$(node "$DESK_ENV_CLI" where)" || { echo "desk: not inside a git repo; no repo config to use" >&2; return 1; }
   eval "$out"
   DESK_SLUG_WHERE="$SLUG" DESK_CONFIG_PATH="$CONFIG" DESK_CREDS="$CREDS"
   export DESK_SLUG_WHERE DESK_CONFIG_PATH DESK_CREDS
@@ -89,7 +90,7 @@ desk_where() {
 # A missing name, or two different names from either source, fails with exit 4 and nothing exported.
 desk_take_batch() {
   local out
-  out="$(node "$DESK_ENV_MJS" take-batch "$@")" || return 4
+  out="$(node "$DESK_ENV_CLI" take-batch "$@")" || return 4
   eval "$out"
 }
 
@@ -100,7 +101,7 @@ desk_take_batch() {
 # batch's work to the wrong branch silently. See batchBase() in desk-env.mjs.
 desk_apply_batch_base() {
   local b rc
-  b="$(node "$DESK_ENV_MJS" batch-base)"; rc=$?
+  b="$(node "$DESK_ENV_CLI" batch-base)"; rc=$?
   [ "$rc" = 3 ] && return 0
   [ "$rc" = 0 ] && [ -n "$b" ] || { echo "desk: could not read the batch base from the queue (exit $rc)" >&2; return 1; }
   if [ -n "${DESK_DEFAULT_BRANCH:-}" ] && [ "$DESK_DEFAULT_BRANCH" != "$b" ]; then
@@ -126,7 +127,7 @@ EOF
 # message if the repo root is unset.
 desk_load_paths() {
   local out
-  out="$(node "$DESK_ENV_MJS" paths)" || return 1
+  out="$(node "$DESK_ENV_CLI" paths)" || return 1
   desk_export_assigned "$out"
   desk_load_config
 }
@@ -134,7 +135,7 @@ desk_load_paths() {
 # Exports DESK_GITHUB_HANDLE and DESK_JIRA_NAME, or fails loudly.
 desk_load_identity() {
   local out
-  out="$(node "$DESK_ENV_MJS" identity)" || return 1
+  out="$(node "$DESK_ENV_CLI" identity)" || return 1
   desk_export_assigned "$out"
 }
 
@@ -145,7 +146,7 @@ desk_load_identity() {
 #                                    first so that one question round has something to ask about.
 desk_require_headless() {
   local p mode="${1:-worker}" key
-  key="$(node "$DESK_ENV_MJS" key autopilot-workers)"
+  key="$(node "$DESK_ENV_CLI" key autopilot-workers)"
   p="$(desk_perm autopilot-workers)"
   case "$p" in
     yes) return 0 ;;
@@ -215,7 +216,7 @@ desk_sed_inplace() { # desk_sed_inplace <sed -E expression> <file>
   rm -f "$tmp"; return $rc
 }
 
-desk_port_in_use() { node "$DESK_ENV_MJS" port-in-use "$1"; }
-desk_uuid()        { node "$DESK_ENV_MJS" uuid; }
-desk_mem()         { node "$DESK_ENV_MJS" mem "${1:-status}"; }
+desk_port_in_use() { node "$DESK_ENV_CLI" port-in-use "$1"; }
+desk_uuid()        { node "$DESK_ENV_CLI" uuid; }
+desk_mem()         { node "$DESK_ENV_CLI" mem "${1:-status}"; }
 desk_realdir()     { (cd "$1" 2>/dev/null && pwd -P); }

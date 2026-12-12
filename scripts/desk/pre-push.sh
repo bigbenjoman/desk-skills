@@ -10,14 +10,17 @@
 #   any item naming `typecheck` (a filtered typecheck is as heavy as the full one), takes the
 #   box-wide test lock (with-lock.sh, the
 #   memory guard), waiting at most the machine profile's pre-push-lock-timeout-s (60 without one);
-#   past that it is skipped with a warning, since CI runs it anyway.
+#   past that it is skipped with a warning, since CI runs it anyway. Run inside that lock already
+#   (`with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head`), it runs every item in place.
 # - A failing check stops the push with its command and output. `git push --no-verify` skips the
 #   hook; CI stays the control.
 # - `--head` checks HEAD without a push (desk-pr runs it before pushing, hook or no hook). A run where
 #   every check passed records HEAD, so the hook on the push that follows does not run them twice.
 set -uo pipefail
 DESK_HOME="${DESK_HOME:-$HOME/.claude/desk}"
-ENV_MJS="$DESK_HOME/bin/desk-env.mjs"
+ENV_MJS="$DESK_HOME/bin/desk-env-cli.mjs"
+# A release from before desk-env-cli.mjs (current after a rollback) has the command line in desk-env.mjs.
+[ -f "$ENV_MJS" ] || ENV_MJS="$DESK_HOME/bin/desk-env.mjs"
 WITH_LOCK="$DESK_HOME/bin/with-lock.sh"
 say() { echo "pre-push: $*" >&2; }
 
@@ -86,8 +89,8 @@ near_lint() {
   return 1
 }
 lock_for() {
-  if printf '%s\n' "$typecheck" "$lint" | grep -qxF -- "$1"; then echo tsc
-  elif printf '%s\n' "$unit" | grep -qxF -- "$1"; then echo test
+  if grep -qxF -- "$1" <<< "$typecheck"$'\n'"$lint"; then echo tsc
+  elif grep -qxF -- "$1" <<< "$unit"; then echo test
   elif near_lint "$1"; then echo tsc
   else case "${1#*$'\t'}" in *typecheck*) echo tsc ;; *) echo nolock ;; esac; fi
 }
@@ -99,6 +102,8 @@ skipped=0
 while IFS=$'\t' read -r dir cmd <&3; do
   [ -n "${cmd:-}" ] || continue
   lock="$(lock_for "$dir"$'\t'"$cmd")"
+  # Run under `with-lock.sh tsc` (or test), the script already holds the slot its items would wait for.
+  case "${DESK_LOCK_HELD:-}" in tsc|test) lock=nolock ;; esac
   where=""; [ "$dir" = . ] || where=" (in $dir)"
   start=$(date +%s)
   if [ "$lock" = nolock ]; then

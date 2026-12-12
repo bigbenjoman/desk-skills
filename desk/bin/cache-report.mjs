@@ -10,7 +10,7 @@
 // a configured repo's worktrees folder is a worker; anything else is `other`. Sidechain requests are
 // `subagent`, whoever called them.
 import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { localDay } from './batch-state.mjs';
 import { projectsDirs } from './claude-logins.mjs';
@@ -41,7 +41,7 @@ export function callerOf({ prompt = '', cwd = '', entrypoint = null }, worktrees
   return 'other';
 }
 
-const textOf = (content) => (typeof content === 'string' ? content
+export const textOf = (content) => (typeof content === 'string' ? content
   : Array.isArray(content) ? content.filter((c) => c?.type === 'text').map((c) => c.text).join('\n') : '');
 
 // One assistant line's request, or null for a line that is not one. Cache writes go by the split the
@@ -62,6 +62,21 @@ export function requestOf(d) {
   };
 }
 
+// Adds request `r`'s tokens to `into` ({ input, output, cache_read, cache_write }, worker-cost.mjs
+// TOKEN_KINDS): its fresh input, its output, its cache reads and both TTLs' cache writes.
+export function addRequestTokens(into, r) {
+  into.input += r.uncached; into.output += r.output; into.cache_read += r.read; into.cache_write += r.w1h + r.w5m;
+  return into;
+}
+
+// The caller of the session a transcript's parsed `lines` hold, callerOf's, read from its main (not
+// sidechain) lines: its first prompt, its folder and its entrypoint.
+export function transcriptCaller(lines, worktrees = []) {
+  const main = lines.filter((d) => d && !d.isSidechain);
+  const first = main.find((d) => d.type === 'user' && textOf(d.message?.content));
+  return callerOf({ prompt: textOf(first?.message?.content), cwd: main.find((d) => d.cwd)?.cwd ?? '', entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
+}
+
 // Tokens `r` ({ uncached, w1h, w5m, read, output }) at the prices `p`, in dollars, the cache writes apart.
 export function usdAt(p, r) {
   const write = (r.w1h * p.write1h + r.w5m * p.write5m) / 1e6;
@@ -75,11 +90,40 @@ export function requestUsd(r) {
   return usdAt(base.over && r.uncached + r.w1h + r.w5m + r.read > base.over.above ? base.over : base, r);
 }
 
-// Every .jsonl under a folder, subagent transcripts in session folders included.
-export function transcripts(dir) {
+// The session a transcript belongs to: the session folder a subagent's file sits in
+// (<session>/subagents/agent-<id>.jsonl), else the file's own name.
+export const sessionOfFile = (file) => (isSubagentFile(file) ? basename(dirname(dirname(file))) : basename(file, '.jsonl'));
+export const isSubagentFile = (file) => basename(dirname(file)) === 'subagents';
+
+export const round6 = (n) => Math.round(n * 1e6) / 1e6;
+
+// The requests among transcript lines `events`, each once by its id with its largest output, summed:
+// tokens by kind and dollars, null dollars where a request's model has no price.
+export function sumRequests(events) {
+  const byId = new Map();
+  for (const d of events) {
+    const r = requestOf(d);
+    if (!r) continue;
+    const k = r.id ?? `line-${byId.size}`;
+    const had = byId.get(k);
+    if (had) had.output = Math.max(had.output, r.output); else byId.set(k, { ...r });
+  }
+  const t = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
+  let usd = 0, priced = true;
+  for (const r of byId.values()) {
+    addRequestTokens(t, r);
+    const u = requestUsd(r);
+    if (u) usd += u.total; else priced = false;
+  }
+  return { ...t, usd: priced ? round6(usd) : null };
+}
+
+// Every .jsonl under a folder, subagent transcripts in session folders included. A folder that cannot be
+// listed counts as empty, or with `strict` is thrown.
+export function transcripts(dir, { strict = false } = {}) {
   let entries = [];
-  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
-  return entries.flatMap((e) => (e.isDirectory() ? transcripts(join(dir, e.name)) : e.name.endsWith('.jsonl') ? [join(dir, e.name)] : []));
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch (e) { if (strict) throw e; return []; }
+  return entries.flatMap((e) => (e.isDirectory() ? transcripts(join(dir, e.name), { strict }) : e.name.endsWith('.jsonl') ? [join(dir, e.name)] : []));
 }
 
 const emptyRow = () => ({ sessions: new Set(), requests: 0, uncached: 0, w1h: 0, w5m: 0, read: 0, output: 0, usd: 0, writeUsd: 0, unpriced: 0, ttls: new Set() });
@@ -102,9 +146,7 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
       if (!l.trim()) continue;
       try { lines.push(JSON.parse(l)); } catch { skipped += 1; }
     }
-    const main = lines.filter((d) => d && !d.isSidechain);
-    const first = main.find((d) => d.type === 'user' && textOf(d.message?.content));
-    const caller = callerOf({ prompt: textOf(first?.message?.content), cwd: main.find((d) => d.cwd)?.cwd ?? '', entrypoint: main.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
+    const caller = transcriptCaller(lines, worktrees);
     for (const d of lines) {
       const r = requestOf(d);
       if (!r || !Number.isFinite(r.at)) continue;
@@ -131,13 +173,14 @@ export function cacheReport({ dirs = projectsDirs(), windows, worktrees = worktr
   return { windows: out, skipped, other: otherSessions.size };
 }
 
-const tokens = (n) => Math.round(n).toLocaleString('en-US');
-const usd = (n, places = 2) => `$${n.toFixed(places)}`;
+export const tokens = (n) => Math.round(n).toLocaleString('en-US');
+export const usd = (n, places = 2) => `$${n.toFixed(places)}`;
 const hit = (r) => { const all = r.uncached + r.w1h + r.w5m + r.read; return all ? `${((100 * r.read) / all).toFixed(1)}%` : '-'; };
 const mixed = (r) => (r.ttls.has('5m') && r.ttls.has('1h') ? 'mixed TTL' : '');
-const span = (w) => `${localDay(new Date(w.from))}..${localDay(new Date(w.to - 1))}`;
+export const span = (w) => `${localDay(new Date(w.from))}..${localDay(new Date(w.to - 1))}`;
 
-function table(head, rows) {
+// Columns padded to their widest cell, the first two left-aligned and the rest right-aligned.
+export function table(head, rows) {
   const width = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i] ?? '').length)));
   const line = (row) => `  ${row.map((c, i) => (i < 2 ? String(c).padEnd(width[i]) : String(c).padStart(width[i]))).join('  ')}`.trimEnd();
   return [line(head), ...rows.map(line)];

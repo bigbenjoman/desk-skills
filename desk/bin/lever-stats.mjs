@@ -1,5 +1,5 @@
 // The levers evaluation's statistics, with no dependency: a robust (Student-t) linear fit of log cost
-// on the arm with repo and size as covariates, and a seeded bootstrap of per-ticket rows that every
+// on the arm with repo, size and week as covariates, and a seeded bootstrap of per-ticket rows that every
 // interval and probability is read from.
 //
 //   import { tFit, costRatio, bootstrap, interval, rateRatio, meanDiff } from './lever-stats.mjs'
@@ -70,15 +70,29 @@ export function tFit(y, X, { df = T_DF, iterations = 50, tolerance = 1e-9 } = {}
 }
 
 // The cost ratio of the on arm to the off arm: exp of the arm's coefficient in the Student-t fit of log
-// cost on the arm, the repo and the size, each covariate's levels as indicators against its first
-// level present. Rows are { cost, on: bool, repo, size }. -> ratio, or null when either arm is empty or
-// the fit is singular.
+// cost on the arm, the repo, the size (the ticket's band) and the week, each covariate's levels as
+// indicators against its first level present, so a shift in ticket mix or in the week's work is not read
+// as the lever's. Rows are { cost, on: bool, repo, size, week, factorial? }: `factorial` holds the factorial
+// arms a ticket drew beside the lever weighed ({ <lever>: 1 on, 0 off }, levers-evaluate.mjs), each a term
+// with its interaction with the arm, so the ratio is the arm's effect with every factorial lever off. A
+// term the rows cannot tell from the others (constant, or the arm's own column) is left out.
+// -> ratio, or null when either arm is empty or the fit is singular.
 export function costRatio(rows) {
   if (!rows.some((r) => r.on) || !rows.some((r) => !r.on)) return null;
   const levels = (key) => [...new Set(rows.map((r) => String(r[key] ?? '')))].sort().slice(1);
-  const repos = levels('repo');
-  const sizes = levels('size');
-  const X = rows.map((r) => [1, r.on ? 1 : 0, ...repos.map((l) => (String(r.repo ?? '') === l ? 1 : 0)), ...sizes.map((l) => (String(r.size ?? '') === l ? 1 : 0))]);
+  const covariates = ['repo', 'size', 'week'].map((key) => [key, levels(key)]);
+  const arm = rows.map((r) => (r.on ? 1 : 0));
+  const same = (a, b) => a.every((v, i) => v === b[i]);
+  const varies = (col) => col.some((v) => v !== col[0]);
+  const terms = [];
+  for (const f of [...new Set(rows.flatMap((r) => Object.keys(r.factorial ?? {})))].sort()) {
+    const main = rows.map((r) => (r.factorial?.[f] ? 1 : 0));
+    if (!varies(main) || same(main, arm)) continue;
+    terms.push(main);
+    const both = main.map((v, i) => v * arm[i]);
+    if (varies(both) && !same(both, main) && !same(both, arm)) terms.push(both);
+  }
+  const X = rows.map((r, i) => [1, arm[i], ...covariates.flatMap(([key, ls]) => ls.map((l) => (String(r[key] ?? '') === l ? 1 : 0))), ...terms.map((c) => c[i])]);
   const y = rows.map((r) => Math.log(Math.max(r.cost, COST_FLOOR_USD)));
   const beta = tFit(y, X);
   return beta ? Math.exp(beta[1]) : null;

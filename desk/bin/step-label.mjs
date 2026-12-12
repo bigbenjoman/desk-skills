@@ -13,6 +13,8 @@
 // per ticket and step, so the check-in digest lists it as one line with its override: replying undo
 // puts the original label back at the next pass, and that step is never relabelled again. A step is
 // only ever relabelled toward desk's own lanes, never to a grant: nothing here answers a park.
+import { appendFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ROWS, parseCommandItem, parseOperatorChecks, parseLiveReads, isNone } from './config-schema.mjs';
 
 export const DESK_STEP_KINDS = ['host', 'follow'];
@@ -68,6 +70,13 @@ export function relabelCall(label, was, step) {
     category: 'engineering',
   };
 }
+
+// Each park relabelled host, one line { at, ticket, session, id } per park, since the decision (`id`) is
+// logged once per step however often the ticket parks on it. `at` is when the worker parked (ms), so a
+// park harvested twice gives the same line again.
+export const hostParkLog = (stateDir) => join(stateDir, 'host-parks.jsonl');
+export const logHostPark = (stateDir, { at, ticket, session = null, id }) =>
+  appendFileSync(hostParkLog(stateDir), `${JSON.stringify({ at: new Date(at).toISOString(), ticket, session, id })}\n`);
 
 const undid = (overrides, id) => overrides.some((o) => o?.override_of === id && squash(o.chose).toLowerCase() === UNDO);
 

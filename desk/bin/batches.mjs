@@ -5,9 +5,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, wri
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { heldFile } from './build-memo.mjs';
+import { cutText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
-import { personStep, personStepPark, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
-import { archivedOf, everyTicket } from './queue-store.mjs';
+import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
+import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
 // The named batches' folders under a standing batch's queue or state folder `dir`, sorted. A name that
@@ -27,6 +29,34 @@ export function listBatches(slug = E.repoSlug()) {
   const dir = dirname(standing.queue);
   const names = namedBatches(dir).filter((n) => existsSync(join(dir, E.BATCHES_DIR, n, 'queue.json')));
   return [{ name: null, ...standing }, ...names.map((name) => ({ name, ...E.batchPaths(slug, name) }))];
+}
+
+// Whether the merge driver's sweep runs a loop for a batch as far as its tickets go (merge-driver-repo.sh
+// batches): the standing batch (`name` null) always, a named one only while its queue `q` holds a ticket.
+export const sweptByTickets = (name, q) => name == null || Object.keys(q?.tickets ?? {}).length > 0;
+// Why the merge driver's sweep runs no loop for batch `b` ({ name, state }) with queue `q` and merge grant
+// `grant` (desk-env.mjs mergeGrant), or null where it runs one (merge-driver-repo.sh batches).
+export function sweepSkip(b, q, grant) {
+  if (q?.supervised !== true) return 'not handed over (queue.mjs set-batch supervised=true)';
+  if (!sweptByTickets(b.name, q)) return 'no tickets';
+  if (beingArchived(b)) return 'left to be archived';
+  if (!grant?.by) return `no merge grant: ${grant?.why}`;
+  return null;
+}
+const beingArchived = (b) => existsSync(join(b.state, 'archive-driver-stopped.json'));
+// The base that batch `b` with queue `q` keeps from the driver's light loops, handed over or not, or null
+// where it keeps none: it has no tickets, or is being archived. `home` is the repo's default branch.
+export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length && !beingArchived(b)
+  ? (typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home) : null);
+// Whether the driver's sweep runs a light loop for `base`, given the repo's `batches` (listBatches), as
+// merge-driver-repo.sh decides it: not the default branch `home`, a production branch or a base a batch
+// keeps. A queue that cannot be read stops every light loop from merging (merge-driver.sh base_prs). The
+// caller reads the merge grant.
+export function lightLooped(base, batches, home) {
+  if (base === home || E.PRODUCTION_BRANCH.test(base)) return false;
+  try {
+    return batches.filter((b) => existsSync(b.queue)).every((b) => liveBase(b, readQueue(b.queue), home) !== base);
+  } catch { return false; }
 }
 
 // The archived named batches: batch.mjs moves a batch's queue folder and its state folder into
@@ -130,7 +160,7 @@ export function slotFor(q) {
     const epic = String(q.epic);
     return E.SAFE_ID.test(epic) && !epic.includes('..') ? { name: epic, by: 'epic' } : { why: `its epic "${epic}" is not a batch name (letters, digits, . _ - only; no ..)` };
   }
-  const name = String(q.base ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').slice(0, 100).replace(/^[^A-Za-z0-9]+|[-.]+$/g, '');
+  const name = cutText(String(q.base ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.'), 100).replace(/^[^A-Za-z0-9]+|[-.]+$/g, '');
   return E.SAFE_ID.test(name) ? { name, by: 'branch' } : { why: `its queue names no epic, and its base "${q.base}" makes no batch name` };
 }
 
@@ -175,6 +205,62 @@ export function prState(n) {
 export const prOpen = (n) => !['MERGED', 'CLOSED'].includes(prState(n));
 // When PR `n` merged, or null.
 export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
+// Ticket t's own PR as the queue records it, asking GitHub nothing: 'MERGED' or 'CLOSED' once the
+// ticket is finished on record (batch-state.mjs ticketFinished), else null and the caller reads it. A
+// PR the pass still owes a reopen is read: it may be open again. Only t's own record answers, so a
+// ticket done on another repo's PR of the same number never speaks for this repo's.
+export const recordedState = (t) => {
+  if (t?.result?.pr == null || !ticketFinished(t) || owesReopen(t)) return null;
+  return prStatusOf(t)?.state === 'CLOSED' ? 'CLOSED' : 'MERGED';
+};
+// Whether ticket t's PR is open, read from GitHub (`state`, prState's shape) only where the queue does
+// not record it merged or closed.
+export const ticketPrOpen = (t, state = prState) => t?.result?.pr != null && !recordedState(t)
+  && !['MERGED', 'CLOSED'].includes(state(t.result.pr));
+// Batch q's promotion PR as the queue records it merged, { mergedAt }, or null and the caller reads it:
+// a pass recorded it in promotion.merged, or the merge driver set an epic PR's promotion.merged_at.
+export function recordedPromotion(q) {
+  const p = q?.promotion;
+  if (p?.pr == null) return null;
+  const m = (p.merged ?? []).find((x) => String(x?.pr) === String(p.pr));
+  if (m) return { mergedAt: m.merged_at ?? p.merged_at ?? null };
+  return p.merged_at ? { mergedAt: p.merged_at } : null;
+}
+
+// Whether epic `key`'s batch, `own` (a queue, or null) or the repo's batch named for it, recorded its epic
+// PR merged. The epic itself is never transitioned, so this is how a hold on an epic not Done in Jira lifts
+// (the pass's outside holds, and intake's rule holds, holdStill). The supervisor archives a batch whose
+// epic PR merged before its own pass runs, so a merge nothing recorded (a person merged it) is read from
+// GitHub in the archived copy, under batches/.done/. Each read is kept beside that copy
+// (promotion-read.json): a merged PR is not asked again, and an open or closed one (the person may reopen
+// it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed since `now`.
+export function epicMerged(key, { own = null, slug, now = Date.now(), state = prState } = {}) {
+  const merged = (x) => epicBatch(x) && x.epic === key && !!x.promotion?.merged_at;
+  if (own?.epic === key) return merged(own);
+  if (slug === null) return false; // outside a repo there are no batches
+  let standing, named;
+  try { [standing, ...named] = listBatches(slug ?? E.repoSlug()); } catch { return false; }
+  const b = named.find((x) => x.name === key);
+  try { if (b && existsSync(b.queue)) return merged(readQueue(b.queue)); } catch { return false; }
+  const done = join(dirname(standing.queue), E.BATCHES_DIR, '.done');
+  let dirs = [];
+  try { dirs = readdirSync(done).filter((d) => d === key || d.startsWith(`${key}.`)); } catch { return false; }
+  const archived = (dir, pr) => {
+    const file = join(dir, 'promotion-read.json');
+    let kept = null;
+    try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
+    if (kept && String(kept.pr) === String(pr) && (kept.state === 'MERGED' || now - Date.parse(kept.at) < IDLE_RECHECK_MS)) return kept.state;
+    const s = state(pr);
+    if (s) try { writeFileSync(file, `${JSON.stringify({ pr, state: s, at: new Date(now).toISOString() })}\n`); } catch { /* asked again next time */ }
+    return s;
+  };
+  return dirs.some((d) => {
+    try {
+      const x = readQueue(join(done, d, 'queue.json'));
+      return merged(x) || (epicBatch(x) && x.epic === key && x.promotion?.pr != null && archived(join(done, d), x.promotion.pr) === 'MERGED');
+    } catch { return false; }
+  });
+}
 
 // Whether a promotion PR that merged at `mergedAt` was a feature batch's last: every ticket had merged
 // into the base before it. A child merged after it still has to be promoted.
@@ -190,7 +276,9 @@ export const lastPromotionRecorded = (q) => q?.promotion?.pr != null && (q.promo
 function promoted(q) {
   const p = q?.promotion?.pr;
   if (p == null) return false;
-  return lastPromotionRecorded(q) || (prState(p) === 'MERGED' && lastPromotion(q.tickets, prMergedAt(p)));
+  if (lastPromotionRecorded(q)) return true;
+  const r = recordedPromotion(q);
+  return (r ? true : prState(p) === 'MERGED') && lastPromotion(q.tickets, r?.mergedAt ?? prMergedAt(p));
 }
 
 // The environment that points queue.mjs and triage.sh at named batch `b` (listBatches), whatever this
@@ -225,7 +313,7 @@ const finishedBy = (q, open) => {
   const any = rows.length > 0 || Object.keys(archivedOf(q)).length > 0;
   return !q.base && any && rows.every((t) => t.state === 'done') && !rows.some((t) => t.result?.pr != null && open(t));
 };
-export const finished = (q) => finishedBy(q, (t) => prOpen(t.result.pr));
+export const finished = (q) => finishedBy(q, (t) => ticketPrOpen(t));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
 export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
@@ -254,7 +342,7 @@ const sites = new Map();
 function siteOf(slug) {
   const path = join(E.deskConfigRoot(), 'repos', slug, 'config.md');
   let at;
-  try { at = statSync(path).mtimeMs; } catch { return null; /* no config: no tracker */ }
+  try { at = heldFile(['mtime', path], () => statSync(path).mtimeMs); } catch { return null; /* no config: no tracker */ }
   if (sites.get(path)?.at === at) return sites.get(path).site;
   const site = siteFrom((id) => E.repoConfigValue(slug, id));
   sites.set(path, { at, site });
@@ -272,7 +360,8 @@ export function queuedCopies() {
     if (!site) return [];
     try { return listBatches(r.slug).map((b) => ({ ...b, slug: r.slug, ghRepo: r.ghRepo, site })); } catch { return []; }
   });
-  const stamp = batches.map((b) => { try { const s = statSync(b.queue); return `${b.site}:${b.queue}:${s.mtimeMs}:${s.size}`; } catch { return ''; } }).join('\n');
+  const stamp = batches.map((b) => heldFile(['queue stamp', b.queue], () => { try { const s = statSync(b.queue); return `${s.mtimeMs}:${s.size}`; } catch { return null; } }))
+    .map((s, i) => (s == null ? '' : `${batches[i].site}:${batches[i].queue}:${s}`)).join('\n');
   if (copiesSeen?.stamp === stamp) return copiesSeen.copies;
   const copies = new Map();
   for (const b of batches) {
@@ -433,8 +522,10 @@ export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
       why: `${key} is already queued in ${copyWhere(there)} (${there.t.state}): a ticket is queued in one repo at most; if it belongs here, drop it there first (queue.mjs drop ${key}, in ${there.ghRepo}'s checkout)` };
   }
   // A child of another epic moved into this queue to sit behind its blocker (queue.mjs transfer
-  // --sibling) belongs here, while its own epic's batch still runs.
-  if (existsSync(own) && peek({ queue: own }).q?.tickets?.[key]?.moved_from?.sibling) return null;
+  // --sibling), or to land on the default branch first (--main-first), belongs here, while its own
+  // epic's batch still runs.
+  const movedIn = existsSync(own) ? peek({ queue: own }).q?.tickets?.[key]?.moved_from : null;
+  if (movedIn?.sibling || movedIn?.main_first) return null;
   const epic = rec?.epic?.key;
   const feature = epic && live.find((x) => x.b.name === epic && !promoted(x.q));
   if (feature) return { batch: epic, epic, why: `${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another` };

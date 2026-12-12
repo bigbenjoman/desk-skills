@@ -29,6 +29,7 @@ export const PACK_ARM = 'pack-4b';
 export const START_4B_FILES = Object.freeze([
   'desk-autopilot/references/worker-contract-stage-4.md',
   'desk-autopilot/references/worker-contract-stage-3.md',
+  'desk-autopilot/references/worker-contract-stage-3-commands.md',
   'desk-review/SKILL.md',
   'desk-review/references/phase-0-preflight.md',
   'desk-review/references/phase-1-target.md',
@@ -105,7 +106,7 @@ export function parseArgs(argv) {
 export function runPackArm(opts, log = () => {}) {
   const system = readPack(opts.skills);
   log(`pack: ${START_4B_FILES.length} skill files, ${Buffer.byteLength(system)} bytes`);
-  const tasks = loadBenchTasks(opts.tasks).slice(0, opts.limit);
+  const tasks = loadBenchTasks(opts.tasks).slice(0, opts.limit); // cut-ok: a list
   const arms = opts.arms.map((a) => (a.name === PACK_ARM ? { ...a, system } : a));
   return runBench({ ...opts, arms, taskList: tasks, secrets: [opts.skills] }, log);
 }

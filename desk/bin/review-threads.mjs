@@ -4,13 +4,18 @@
 // in, resolves the threads `resolve` names, and holds the PR on what is `left`:
 //
 //   review-threads.mjs query      the GraphQL query the payload answers
-//   review-threads.mjs read --handle <§1 GitHub handle[,§4 Review account]> --clean "<§4 Clean review verdict>" [--pr <n> --ticket <KEY>] < payload.json
+//   review-threads.mjs read --handle <§1 GitHub handle[,§4 Review account]> --clean "<§4 Clean review verdict>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json
+//     (with --repo and --pr, the payload is a live read of that PR, compared with the mirror's copy: readThreads `shadow`)
 //   review-threads.mjs verdict --handle <handle> --clean "<row>" --base <base branch> --pr <n> [--ticket <KEY>] < payload.json
 //     (the review-reuse lever is read from KEY's pin in the queue; with no pin, or no KEY, the row.
 //     On a cloud ticket KEY's own PR n, the login that opened it counts with the handle: verdictHandle)
 //   review-threads.mjs approved --clean "<row>" < payload.json   (approvedAt)
+//   review-threads.mjs fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso>] [--cached-exit <code>]
+//     prints THREADS_QUERY's payload for PR n, from the disk cache where the PR is unchanged (cachedThreads);
+//     with --cached-exit, an answer from the cache exits <code>, so the caller knows it was not a live read
+//   review-threads.mjs drop --repo <owner/name> --pr <n> [--cache-dir <dir>]   (dropThreads)
 //
-// prints one JSON line: { decision, head, verdict, resolve: [thread], left: [thread] }, where a thread is
+// prints one JSON line: { decision, head, verdict, resolve: [thread], left: [thread], late: [post] } (late: latePosts), where a thread is
 // { id, path, line, first, text }: `first` is the first line of its opening comment, `text` the two as
 // one line names the thread (threadLine).
 //
@@ -27,21 +32,55 @@
 // from an older head and for a review under a plain-text row, and goes unread under §3
 // merge-feedback-first no.
 import { execFileSync } from 'node:child_process';
-import { readFileSync, realpathSync } from 'node:fs';
+import { clipText } from './cut-text.mjs';
+import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { openCache } from './read-cache.mjs';
 import { latestReview, verdictAt, verdictAtHead, verdictReadAt, reviewCarries, carryComment, markerClean } from './undraft.mjs';
 import { pairs, queueFile } from './desk-env.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
 import { loginIn } from './gate.mjs';
 import { verdictHandle } from './pass/shared.mjs';
+import { shadowRead } from './mirror/shadow.mjs';
+import { REVIEWS_LAST, REVIEW_NODE, THREAD_NODE } from './mirror/store.mjs';
 
+// The PR's latest conversation comments the read carries, for the posts after a clean verdict (latePosts).
+export const COMMENTS_LAST = 100;
 export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
-  headRefOid reviewDecision
-  reviews(last:100){nodes{id author{login} body state submittedAt commit{oid}}}
-  reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine
-    comments(first:1){nodes{author{login} body pullRequestReview{id commit{oid}}}}
-    latest:comments(last:1){nodes{author{login} body createdAt}}}}}}}`;
+  headRefOid reviewDecision author{login}
+  reviews(last:${REVIEWS_LAST}){nodes{${REVIEW_NODE}}}
+  comments(last:${COMMENTS_LAST}){nodes{id author{login} body createdAt}}
+  reviewThreads(first:100){nodes{${THREAD_NODE}}}}}}`;
+
+// ---- a PR's THREADS_QUERY payload, kept on disk while the PR is unchanged ----
+// The pass and the merge driver share one file per PR, <cache dir>/review-threads/<owner>__<name>-<n>.json
+// (read-cache.mjs), keyed on the PR's head SHA and updatedAt as the caller's own status read gave them.
+// A new comment or review moves updatedAt, so the next read with the new value goes to GitHub. A caller
+// with no head or updatedAt reads GitHub every time. Desk's own reply or resolve drops the PR's file
+// (dropThreads), since a resolve need not move updatedAt. An entry also lapses after read-cache's
+// CACHE_MS, like any other read kept there.
+export const threadsKey = ({ head, updated } = {}) => (head && updated ? `${head}@${updated}` : null);
+export const threadsCachePath = (dir, repo, n) =>
+  (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?? '') && /^\d+$/.test(String(n ?? '')) ? join(dir, 'review-threads', `${repo.replace('/', '__')}-${n}.json`) : null);
+const payloadHead = (out) => { try { return JSON.parse(out)?.data?.repository?.pullRequest?.headRefOid ?? null; } catch { return null; } };
+// read() -> { ok, out } is the live read, sent where no entry stands for the key. Only a payload for the
+// key's head is kept. -> read()'s answer, or { ok: true, out, cached: true } from the file.
+export function cachedThreads({ dir, repo, n, head, updated, read, now = Date.now() }) {
+  const key = threadsKey({ head, updated });
+  const path = key ? threadsCachePath(dir, repo, n) : null;
+  const c = path ? openCache(path, { now }) : null;
+  const kept = c?.get(key);
+  if (typeof kept === 'string' && payloadHead(kept) === head) return { ok: true, out: kept, cached: true };
+  const r = read();
+  if (c && r?.ok && payloadHead(r.out) === head) { c.set(key, r.out); c.save(); }
+  return r;
+}
+export function dropThreads(dir, repo, n) {
+  const path = threadsCachePath(dir, repo, n);
+  if (path) try { rmSync(path, { force: true }); } catch { /* a file left behind lapses with CACHE_MS */ }
+}
 
 // An open review thread as the pass names it: { id, path, line, first (its first comment's first line), by
 // (who opened it), on (the commit the review that opened it was at, or null), text, last }, `last` its
@@ -58,10 +97,12 @@ const firstLine = (s) => String(s ?? '').split(/\r?\n/).map((l) => l.trim()).fin
 // payload: the GraphQL response. handle: §1 GitHub handle, or desk-env's verdictLogins list. clean: the §4 Clean review verdict row; a
 // plain-text row is read against every count the verdict's marker writes, and an unset one settles nothing.
 // `review` is the handle's latest desk-review when its verdict is at the head and not clean
-// ({ id, verdict, body }), else null.
-export function readThreads(payload, { handle, clean }) {
+// ({ id, verdict, body }), else null. With `shadow` ({ repo, n }: the read is PR n of repo, live from
+// GitHub), the read is compared with the mirror's copy and logged (mirror/shadow.mjs, reader 'threads').
+export function readThreads(payload, { handle, clean, shadow = null }) {
   const pr = payload?.data?.repository?.pullRequest;
   if (!pr) return null;
+  if (shadow?.repo && shadow.n != null) shadowRead({ repo: shadow.repo, n: shadow.n, reader: 'threads', view: pr });
   const reviews = pr.reviews?.nodes ?? [];
   const row = String(clean ?? '').trim();
   const latest = handle && rowSet(row) ? latestReview(reviews, handle) : null;
@@ -82,7 +123,33 @@ export function readThreads(payload, { handle, clean }) {
       && LOCAL_MARKERS.includes(firstLine(opener?.body)) && i < at;
     (ours ? resolve : left).push(threadOf(t));
   }
-  return { decision: pr.reviewDecision || 'NONE', head: pr.headRefOid ?? '', verdict: settles ? latest.verdict.sha : null, review, resolve, left };
+  const late = settles ? latePosts(pr, reviews.find((r) => r.id === latest.id)?.submittedAt, own) : [];
+  return { decision: pr.reviewDecision || 'NONE', head: pr.headRefOid ?? '', verdict: settles ? latest.verdict.sha : null, review, resolve, left, late };
+}
+
+// The reviews and conversation comments posted on the PR after desk's clean verdict at its head, which
+// that verdict never read: each { id, login, at, body, inline } (inline: a review's open threads), oldest first. Not the PR's author's,
+// nor desk's own (`own`, the handle's): only another reviewer's, a person, PullBot or a Codex check
+// alike. `since` is the verdict's submittedAt; none read, none is late. pass/fix-tries.mjs sends the
+// P0s and P1s they name to a fix try (fix-tries.mjs lateFix).
+export function latePosts(pr, since, own = () => false) {
+  const from = Date.parse(since ?? '');
+  if (!Number.isFinite(from)) return [];
+  const author = pr?.author?.login ?? null;
+  // A review's inline comments open its threads: each still open goes with that review as { path, line,
+  // body } (fix-tries.mjs inlineFindings reads them), so a review naming its finding on a code line counts.
+  const inline = new Map();
+  for (const t of pr?.reviewThreads?.nodes ?? []) {
+    const c = t.comments?.nodes?.[0];
+    const id = c?.pullRequestReview?.id;
+    if (t.isResolved || !id) continue;
+    inline.set(id, [...(inline.get(id) ?? []), { path: t.path ?? null, line: t.line ?? t.originalLine ?? null, body: c.body ?? '' }]);
+  }
+  // A review someone dismissed is no finding left; a PENDING one has no submittedAt, so it is never late.
+  const posts = [...(pr?.reviews?.nodes ?? []).filter((r) => r.state !== 'DISMISSED').map((r) => ({ id: r.id, login: r.author?.login ?? null, at: r.submittedAt, body: r.body, inline: inline.get(r.id) ?? [] })),
+    ...(pr?.comments?.nodes ?? []).map((c) => ({ id: c.id, login: c.author?.login ?? null, at: c.createdAt, body: c.body }))];
+  return posts.filter((x) => x.id && x.login && x.login !== author && !own(x.login) && Date.parse(x.at ?? '') > from && (String(x.body ?? '').trim() || x.inline?.length))
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 // An outside reviewer's read of the PR, for a §4 State check of kind external: whether `login` has
@@ -160,7 +227,7 @@ export function approvedAt(payload, { clean }) {
 // A thread as one line names it: `path:line "first line"`, cut to a readable length.
 function threadLine(t, max = 100) {
   const where = t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : 'a PR-level thread';
-  const first = t.first.length > max ? `${t.first.slice(0, max - 1)}…` : t.first;
+  const first = clipText(t.first, max);
   return first ? `${where} "${first}"` : where;
 }
 
@@ -181,7 +248,8 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   console.log(THREADS_QUERY);
 } else if (a[0] === 'read') {
   let r = null;
-  try { r = readThreads(JSON.parse(readFileSync(0, 'utf8')), { handle: handleFor(ticketOf()), clean: at('--clean') }); } catch { /* unreadable: null */ }
+  const shadow = at('--repo') && /^\d+$/.test(at('--pr') ?? '') ? { repo: at('--repo'), n: Number(at('--pr')) } : null;
+  try { r = readThreads(JSON.parse(readFileSync(0, 'utf8')), { handle: handleFor(ticketOf()), clean: at('--clean'), shadow }); } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
 } else if (a[0] === 'verdict') {
@@ -209,6 +277,18 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   try { r = approvedAt(JSON.parse(readFileSync(0, 'utf8')), { clean: at('--clean') }); } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
+} else if (a[0] === 'fetch') {
+  const repo = at('--repo') ?? '', n = at('--pr') ?? '';
+  const [owner, name] = repo.split('/');
+  const read = () => {
+    try { return { ok: true, out: execFileSync('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch { return { ok: false, out: '' }; }
+  };
+  const r = cachedThreads({ dir: at('--cache-dir') || null, repo, n, head: at('--head') || null, updated: at('--updated') || null, read });
+  if (!r.ok) process.exit(1);
+  process.stdout.write(r.out);
+  if (r.cached && /^\d+$/.test(at('--cached-exit') ?? '')) process.exitCode = Number(at('--cached-exit'));
+} else if (a[0] === 'drop') {
+  dropThreads(at('--cache-dir') || null, at('--repo'), at('--pr'));
 } else {
-  console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> --ticket <KEY>] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json'); process.exit(2);
+  console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json | fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso>] [--cached-exit <code>] | drop --repo <owner/name> --pr <n> [--cache-dir <dir>]'); process.exit(2);
 }

@@ -7,13 +7,11 @@ typecheck, lint or build you run at any stage. It binds exactly as the core does
 
 ### First: every suite is locked and capped, because you are sharing one machine
 
-This rule lives here as well as in `batch-notes.md` because that file gets reset and this one does
-not. Where the two disagree, the stricter wins.
+This rule is in `batch-notes.md` too, which gets reset. Where the two disagree, the stricter wins.
 
 **Cap it and lock it every time. Never the bare §4 Unit tests command.** Each item of
 `desk-env cmds test-cmd` (and `typecheck-cmd`, `integration-cmd`) is a `DIR<TAB>CMD` pair; run it
-under the lock **in its directory with `--cwd`**, never as `cd <dir> && …` (a compound command is
-refused and would run unlocked). The cap is config §3b "Test worker cap under the test lock"
+under the lock **in its directory with `--cwd`**, never as `cd <dir> && …`. The cap is config §3b "Test worker cap under the test lock"
 (`desk-env get test-cap`), appended as `--maxWorkers=<cap>` **only when the command is Jest or Vitest**, in the form §4 Unit
 tests gives for passing arguments. Never append it to pytest or any other runner: pytest rejects it
 and the run fails at once.
@@ -36,10 +34,10 @@ including on a crash: **do not add a timeout and do not work around a wait; wait
 feature.** If `with-lock.sh` is refused, check headroom, drop to the lower cap, and **say in your
 output that you ran unlocked**.
 
-**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Give each
-run the Bash `timeout` 600000. One it backgrounds, wait on in one call, never a `ps`,
-`tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`, same
-`timeout`. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
+**A run the lock has not started in 20 minutes is skipped; a busy lock is never a park.** Start each
+run with `run_in_background` and `timeout` 7200000. Wait in one call, never a `ps`,
+`tail` or `TaskStop` loop: `~/.claude/desk/bin/desk-wait.mjs <its output file> --max 540`,
+`timeout` 600000. Call again on `started <pid>` or `waiting (<holder>) <min>`; `done ?` ends it with its
 last 30 lines. At 20 minutes waiting it stops the run and prints the line to record: commit all your
 work, record each suite in your verification and the PR's Testing as `not run locally: test lock
 busy (<holder>); CI's required tests cover it`, print one `engineering` `AUTOPILOT_DECISION` naming
@@ -66,35 +64,38 @@ every worker, worktree, database and port with it. Never kill a server you did n
 
 **Before you push, run the pre-push checks and the tests related to your change, not the full
 suites.** CI runs the full suites on every push regardless. Pre-push checks are `desk-pr`'s
-"Before every push": `bash scripts/desk/pre-push.sh --head`, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed. Which
-tests to run, `desk-env test-scope` decides from your branch's changes against the merge base with
+"Before every push": `~/.claude/desk/bin/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head`
+where `desk-env cmds pre-push-checks` prints items, or if absent each `desk-env cmds pre-push-checks` item, locked, all passed.
+**Where it prints nothing**, run `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <typecheck CMD>` per
+`desk-env cmds typecheck-cmd` item, then `~/.claude/desk/bin/with-lock.sh tsc --cwd <DIR> -- <lint CMD>`
+per `lint-cmd` item. `desk-env test-scope` picks the tests from your branch's changes since the merge base with
 `origin/<default>`, untracked files included:
 
 ```bash
-desk-env test-scope   # scope=related|full|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
+desk-env test-scope   # scope=related|full|full-ci|none, reason=, changed=, then DIR<TAB>CMD<TAB>FILES per suite
 ```
 
-Run each suite line it prints under the lock exactly as above, with its FILES (if any) after the cap:
-`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD>` alone
-for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`) through the import graph, plus in full the
-§4 Unit tests of any directory holding a changed file that has fewer Related tests items than Unit
+Run each suite line it prints under the lock as above, with its FILES after the cap:
+`with-lock.sh test --cwd <DIR> -- <CMD> --maxWorkers=<cap> <FILES>` for Vitest or Jest, `<CMD> <FILES>`
+for anything else. `scope=related` runs §4 Related tests (`desk-env cmds related-test-cmd`), plus in full the
+§4 Unit tests of any directory holding a changed file with fewer Related tests items than Unit
 tests items; `scope=full` runs
-§4 Unit tests, because the change touches a lockfile, a root or test config, a shared workspace
-package, or deletes or renames a file (the `reason=` line says which), or §4 Related tests is `none`.
-Never narrow a `full` to the files you think matter, and say the scope and reason in the PR's Testing.
+§4 Unit tests: the change touches a lockfile, root or test config, a shared workspace
+package, or deletes or renames a file (`reason=` says which), or §4 Related tests is `none`;
+`full-ci` reaches most suites: run only the FILES it prints, CI the rest.
+Never narrow a `full`, and say the scope and reason in the PR's Testing.
 
 **Where your briefing has a `Baseline checks` section**, the batch base already has typecheck or
 lint errors, recorded by the orchestrator. Run `desk-env baseline typecheck` and `desk-env baseline
 lint` from your worktree in place of §4 Typecheck and Lint (`desk-env cmds typecheck-cmd`, `desk-env cmds lint-cmd`): each runs the same items under the same
 locks and fails only on errors your branch adds, in any file, naming each (`FAIL`, then
-`file:line  rule  message`). Errors are counted per file, rule and message, so a second copy of a
-recorded error is new. A `FULL` line means the output could not be read and that check ran in full:
+`file:line  rule  message`). A `FULL` line means the output could not be read and that check ran in full:
 say so in the PR's Testing. Never fix a recorded error your ticket does not need, and never edit a
 file outside your ticket to clear one. With no such section, check as above.
 
 `desk-ticket` Stage 4's typecheck + lint + unit tests is **not necessarily** the whole gate. Read
 §4 Required checks (and Advisory checks; `desk-env list required-checks`, `desk-env list advisory-checks`) for what CI runs; where it runs suites that the local
-commands do not (an integration suite, a separate test project, structural or registry tests), those
+commands do not, those
 are yours to run too, capped and locked:
 
 - **Structural tests a new or changed entry point trips.** Many repos keep a test that every new
@@ -106,19 +107,16 @@ are yours to run too, capped and locked:
   one.
 - **Changing an EXISTING symbol (its behaviour, its name, or its location)** → the one test above is
   not enough. Anything in a suite the local commands skip that calls it breaks, and a local
-  typecheck/lint/unit run will not tell you, because those callers live outside the project those
-  commands cover. Before pushing: `git grep -l '<symbol>'` across those suites' directories and run
+  typecheck/lint/unit run will not tell you. Before pushing: `git grep -l '<symbol>'` across those suites' directories and run
   every file it names, capped. A precondition added to an existing entry point can pass everything
-  locally and still break pre-existing journeys whose fixtures predate the guard. A rename is the
-  same trap by a different route.
+  locally and still break pre-existing journeys whose fixtures predate the guard; so can a rename.
 - When such a spec fails, the fixture usually predates your change. **Update the fixture so the test
   still exercises its own subject. Never weaken an assertion, skip a test, or relax your change to
   get green**: if a test genuinely asserts behaviour your change made obsolete, park and say which
   test and why.
 - **Your database variables.** Every §4 Database URL variable (`desk-env list db-url-var`) in your
   worktree's env files points at your own per-ticket database when one was made (your briefing names
-  it), and is **blank** otherwise (§4 Local database, `desk-env get local-db`, `none`, or §3 `db-per-ticket` not `yes`). Blank is deliberate: it is
-  what stands between you and a shared, staging or production database. Never fill it in, never
+  it), and is **blank** otherwise (§4 Local database, `desk-env get local-db`, `none`, or §3 `db-per-ticket` not `yes`). Never fill it in, never
   copy a URL from another env file or the primary checkout, and never run §4 Database migrate
   (`desk-env cmds db-migrate-cmd`) without a per-ticket database (it is denied). With your own database, database-backed suites are
   safe to run against it; two integration runs in different worktrees still collide on their
@@ -151,15 +149,11 @@ screenshot**. A confirmed finding means a code change, and every shot taken befo
 build. With `none`, Stage 4b is a stated skip: say `review=SKIPPED (none configured)` in
 `AUTOPILOT_DONE`, and nothing below about findings or posting applies.
 
-Everything it needs is inside your worktree: where the command is a repo-local skill, the skill
-itself, the rubric it reviews against, and the documentation the repo's knowledge check names for
-each path.
-
 **The review's agents, finders and codex follow the Stage 3 file**, its last section, "Stage 4b's
 review tools" (`worker-contract-stage-3.md`): confirming the named agents are synced, dispatching
 finders read-only, and when and how to call `codex`. Read that section before the first finder.
 
-**There is no approval block here**: that gate belongs to a session with a human in it. Instead:
+**There is no approval block here.** Instead:
 
 - **P0, P1 or P2 on round 1**: fix it, and say in `AUTOPILOT_DONE` what it was and what you did.
 - **Then run it again.** Your fix is itself unreviewed code, so only a round that finds nothing
@@ -169,6 +163,13 @@ finders read-only, and when and how to call `codex`. Read that section before th
   SHA (`since` in its results; `desk-review`'s fix-range rules). With no PR yet the review counts
   every run as round 1, so give it the round of your loop and, from round 2, the previous round's
   reviewed SHA. Say in `AUTOPILOT_DONE` how many rounds ran.
+- **On an open PR (a fix try), push each fix before the round that reviews it** (§4, Stage 5
+  file), so its verdict lands at the PR's head; `--check` that round's report at the pushed head
+  before posting, in place of the pre-push check. With no PR yet, push at Stage 7.
+- **The fresh review after a conflict you resolved (§4, Stage 5 file) is round 1 of a new loop**:
+  no `since`, the whole branch, the ceiling counted afresh (`verdict.mjs` takes it so at that head).
+  On an open PR, push the resolved head first. A clean rebase or base merge keeps the round number,
+  its `since` from `review-range.mjs`.
 - **Round 2, a P0 or P1**: fix it, then run round 3 on the fix range since round 2's reviewed SHA.
 - **Round 3, a P0 or P1**: park, naming each finding and its `file:line`. No fourth round.
   **Where config §3 `autopilot-judgement` is `yes`, do not park: it goes to a fix try.** Carry on
@@ -178,8 +179,7 @@ finders read-only, and when and how to call `codex`. Read that section before th
   `reviewFix`, as for any draft whose review finds a P0 or P1), and to the person, naming each
   finding, only once those tries are spent. End with
   `AUTOPILOT_DONE: pr=<n> jira=<status> review=round 3 left <counts> for a fix try`. Leave the PR in
-  draft. These are findings handed on, not ones you have understood and left, so posting them is not
-  posting a P0 left in place; a P0 you cannot fix still parks (below). Where §3
+  draft. Findings handed on are not a P0 left in place; one you cannot fix still parks. Where §3
   `pr-self-review-comment` is not `yes` there is no posted review for the pass to read, so it parks
   as above.
 - **Round 2 or 3, only P2s**: **carry them, do not park.** Mark each `"carried": true`, so the verdict
@@ -230,7 +230,7 @@ alone, and as §1 GitHub handle where that row is `none`. A `VAR=value` prefix i
 runs, leaving a draft with **no** review while `AUTOPILOT_DONE` reports one. Its refusal (a missing
 config directory, a malformed row) or a gh failure is a park naming its message.
 
-The code reviewer (config §4 People) reads findings on the PR. A clean run posts too: absence of a
+A clean run posts too: absence of a
 review has to mean *not reviewed*. **Never `--approve` or `--request-changes`**, and never post a P0
 you have left in place. After posting, list the PR's reviews (`gh pr view <n> --json reviews`) and confirm exactly one verdict marker
 exists at your head.
@@ -244,8 +244,7 @@ as reviewed.
 
 ### Handing off: Stages 4b and 7 start in a fresh session
 
-Self-review and the PR stage each start in a new session, so neither pays to re-read the context
-the build grew. Hand off at two points, and only at the end of a stage that passed (a stage that
+Self-review and the PR stage each start in a new session. Hand off at two points, and only at the end of a stage that passed (a stage that
 parks just parks):
 
 - **At the end of Stage 4**, before Stage 4b, unless your session started at Stage 4b or later.
@@ -270,7 +269,7 @@ To hand off:
 
 The orchestrator then spawns a new session for the same ticket, worktree and branch, with the
 handoff in its briefing. **When your prompt says your session starts at a stage**, read that stage's
-file and the Stage 3 file (its §6 holds every command form you may run, a dev server's included),
+file and the Stage 3 commands file (every command form you may run, a dev server's included),
 check `git status` and `git log` in your worktree, and carry on from there; an
 `AUTOPILOT_IMAGES` an earlier session printed is kept. A task worker (`AUTOPILOT_TASK`) never hands
 off.

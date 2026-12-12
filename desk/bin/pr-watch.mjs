@@ -13,8 +13,11 @@
 //
 // A PR that cannot be read at start (no such PR, gh signed out) prints the error once and exits 1.
 // After that a failed read is retried, and only MAX_MISSES in a row end the watch the same way.
+// A read the gh wrapper held for an empty GitHub budget (exit BUDGET_EXIT) is unread, never a failure:
+// it neither ends the watch at start nor counts as a miss, and the watch reads again next interval.
 // `checks` and `head` also end on a PR that merges or closes, since what they wait on cannot follow.
 import { normaliseRollup, latestPerCheck, evaluateGate, readRuns, gh } from './gate.mjs';
+import { BUDGET_EXIT } from './gh-budget.mjs';
 
 const MAX_MISSES = 5;
 const USAGE = 'usage: pr-watch.mjs checks <n> | head <n> <sha> | merged <n> [--repo owner/name] [--interval s]';
@@ -28,8 +31,10 @@ const ended = (pr) => pr.state === 'MERGED' ? `PR #${pr.number} merged${pr.merge
   : pr.state === 'CLOSED' ? `PR #${pr.number} closed without merging` : null;
 
 // The line to print when the wait is over, or null to keep waiting. A job that `needs` another has
-// no check until that one finishes, so a workflow run still in flight is checks still to come.
-function checksDone(pr, repo) {
+// no check until that one finishes, so a workflow run still in flight is checks still to come. The runs
+// are read after the PR, so a check a run reported between the two reads is missing from that PR: once
+// the runs are all done, the verdict comes from the PR read again (`confirm`), after them.
+function checksDone(pr, repo, confirm = true) {
   if (pr.state === 'OPEN' && (pr.mergeable === 'CONFLICTING' || pr.mergeStateStatus === 'DIRTY')) {
     return `PR #${pr.number} conflicts with ${pr.baseRefName || 'its base'} at ${short(pr.headRefOid)}: no checks run until the branch is updated`;
   }
@@ -38,6 +43,7 @@ function checksDone(pr, repo) {
   if (!checks.length || checks.some((c) => c.status !== 'completed')) return ended(pr);
   const { pending, failing: failed } = evaluateGate(all, { runs: readRuns(repo, pr.headRefOid) });
   if (pending.length) return ended(pr);
+  if (confirm) return checksDone(readPr(String(pr.number), repo), repo, false);
   const at = `PR #${pr.number} checks done on ${short(pr.headRefOid)}`;
   return failed.length
     ? `${at}: ${failed.length} of ${checks.length} failed: ${failed.map((c) => `${c.name} (${c.conclusion})`).join(', ')}`
@@ -63,13 +69,15 @@ async function main(argv) {
   const repo = repoArg || (await import('./desk-env.mjs')).ghRepo();
   const done = cmd === 'checks' ? (pr) => checksDone(pr, repo) : cmd === 'head' ? (pr) => headMoved(pr, sha) : ended;
   let misses = 0;
-  for (let first = true; ; first = false) {
+  for (let first = true; ; ) {
     try {
       const line = done(readPr(n, repo));
       misses = 0;
+      first = false;
       if (line) { console.log(line); return 0; }
     } catch (e) {
-      if (first || ++misses >= MAX_MISSES) {
+      if (e?.status === BUDGET_EXIT) { /* unread: neither the start's failure nor a miss */ }
+      else if (first || ++misses >= MAX_MISSES) {
         console.log(`pr-watch: PR #${n} in ${repo}${first ? '' : ` (${misses} reads in a row)`}: ${ghError(e)}`);
         return 1;
       }

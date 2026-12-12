@@ -7,8 +7,9 @@
 // Nothing is read from GitHub: the list is built from the batches' own state.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
-import { collect, itemTicket } from './needs-you.mjs';
+import { collect, forInfo, itemTicket } from './needs-you.mjs';
 
 export const UNBLOCK_AFTER_MS = 2 * 60 * 60 * 1000;
 const NEED_CHARS = 200;
@@ -23,13 +24,13 @@ const waitStart = (i) => {
 const held = (i) => (i.holdsAll ? Infinity : i.behind ?? 0);
 
 // Of `items` (collect's, already ranked) in repo `slug` waiting UNBLOCK_AFTER_MS by `now`, the first
-// holding the most tickets, or null. An item queued for an interactive session (a browser read) is
-// never pushed.
+// holding the most tickets, or null. An item queued for an interactive session (a browser read), or
+// listed for information only (forInfo), is never pushed.
 export function pickUnblock(items, slug, now) {
   let best = null;
   for (const i of items) {
     const since = waitStart(i);
-    if (i.queued || i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
+    if (i.queued || forInfo(i) || i.r?.slug !== slug || !Number.isFinite(since) || now - since < UNBLOCK_AFTER_MS) continue;
     if (!best || held(i) > held(best)) best = i;
   }
   return best;
@@ -43,7 +44,7 @@ export function unblockPush(i, now) {
   const holds = i.holdsAll ? 'every ticket waiting to spawn held behind it'
     : behind ? `${behind} ticket${behind === 1 ? '' : 's'} held behind it` : 'no ticket held behind it';
   const need = String(i.need ?? '').replace(/\s+/g, ' ').trim();
-  const cut = need.length > NEED_CHARS ? `${need.slice(0, NEED_CHARS - 1)}…` : need;
+  const cut = clipText(need, NEED_CHARS);
   const ticket = itemTicket(i);
   return {
     key: `unblock:${i.r.word}:${i.t.key}:${i.kind}:${since}`,

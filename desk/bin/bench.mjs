@@ -30,7 +30,12 @@
 // An arm runs on claude unless it carries a `runner` (a caller's arm, such as bench-arm3.mjs's Codex
 // sides): runner(task, arm, wt, settingsFile, opts, dir) -> { ok, why, cost, tokens, attempts, ranAt,
 // extra, stopArm }, `extra` being more fields for result.json and `stopArm`, when set, why this arm
-// starts no further run in this invocation.
+// starts no further run in this invocation. An arm's `refuse(env)`, where it has one, is asked before
+// any of its runs, the quota guard's reading included: a reason it returns stops that arm alone. A
+// runner gives the command it runs every arm field runKey hashes (the prompt, model, effort and any
+// `system` text), and keeps an arm's `system` as the run's system.md (keepSystem). A stored result for
+// an arm with `system` whose folder has no system.md ran without it: it is marked void (status `void`,
+// counted in no figure) and the run is made again.
 //
 // Each weekly allowance is guarded too (bench-quota.mjs): before a run, the account it spends is read,
 // and the bench stops, naming the account, at the per-computer cap of points it may use in one weekly
@@ -46,6 +51,8 @@
 // claude is refused before it starts. An arm with no runner on such a provider is an endpoint arm
 // when the providers file (--providers, default bench-providers.json in the desk usage dir) has an
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
+// An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
+// model: otherwise the bench is refused before any run.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -56,9 +63,9 @@ import { FILE_SAFE, USD, claudeArgs, readRun, readTasks } from './skill-eval.mjs
 import { logTokens } from './worker-cost.mjs';
 import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
-import { HOME, lockDir, otherRepoEnv, repoConfigDir, slugOf } from './desk-env.mjs';
+import { HOME, goModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
-import { loadPlans, SCORED } from './bench-report.mjs';
+import { loadPlans, notComparable, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
 import { seededRandom } from './seeded-random.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
@@ -225,7 +232,7 @@ export const both = (p) => [...new Set([p, realpathSync(p)])];
 export const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 
 export function deskEnv(repo, ...args) {
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), ...args], { cwd: repo.root ?? tmpdir(), env: repo.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env-cli.mjs'), ...args], { cwd: repo.root ?? tmpdir(), env: repo.env, encoding: 'utf8' });
   if (r.status !== 0) throw Object.assign(new Error(`desk-env ${args.join(' ')} for ${repo.name}: ${(r.stderr || '').trim()}`), { exitCode: r.status });
   return r.stdout.trim();
 }
@@ -238,7 +245,7 @@ export const cmdItems = (repo, id) => deskEnv(repo, 'cmds', id).split('\n').filt
 export function readRepo(name) {
   const config = join(repoConfigDir(slugOf(name)), 'config.md');
   if (!existsSync(config)) throw new Error(`no desk config for ${name} (looked at ${config}): run /desk-setup there`);
-  const repo = { name, env: { ...otherRepoEnv(), DESK_CONFIG: config } };
+  const repo = { name, config, env: { ...otherRepoEnv(), DESK_CONFIG: config } };
   repo.root = deskEnv(repo, 'get', 'repo-root');
   if (!existsSync(repo.root)) throw new Error(`${name}: §2 Primary repo root ${repo.root} does not exist`);
   repo.env.DESK_REPO_DIR = repo.root;
@@ -280,10 +287,16 @@ export function writeSettings(repo, task, wt, file, secrets) {
 // appended to the system prompt, so it is in context from the first turn; it goes by file, since one
 // argument that long is past Linux's per-argument limit.
 export const SYSTEM_FILE = 'system.md';
+// Keeps an arm's `system` text as the run's system.md. -> its path, or null for an arm with none.
+export function keepSystem(arm, dir) {
+  if (!arm.system) return null;
+  writeFileSync(join(dir, SYSTEM_FILE), arm.system);
+  return join(dir, SYSTEM_FILE);
+}
 export function runClaude(task, arm, wt, settings, opts, dir, { command = ['claude'], killSignal = 'SIGKILL', env = armEnv(), extraArgs = [] } = {}) {
   const file = join(dir, 'transcript.jsonl');
-  if (arm.system) writeFileSync(join(dir, SYSTEM_FILE), arm.system);
-  const system = arm.system ? ['--append-system-prompt-file', join(dir, SYSTEM_FILE)] : [];
+  const kept = keepSystem(arm, dir);
+  const system = kept ? ['--append-system-prompt-file', kept] : [];
   const fd = openSync(file, 'w');
   const err = openSync(join(dir, 'stderr.log'), 'w');
   const args = claudeArgs({ prompt: promptFor(task, arm), arm: 'base', budget: opts.budget, model: arm.model, effort: arm.effort, format: 'stream-json', extra: ['--verbose', '--settings', settings, ...system, ...extraArgs] });
@@ -383,7 +396,18 @@ export function runInWorkspace({ dir, result, setup, run, score: scoreRun, charg
 }
 
 function stored(file) {
-  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) ? r : null; } catch { return null; }
+  try { const r = JSON.parse(readFileSync(file, 'utf8')); return SCORED.has(r.status) && !notComparable(r) ? r : null; } catch { return null; }
+}
+
+export const VOID = 'void';
+// A stored result for an arm with `system` text whose run folder holds no system.md: its runner never
+// gave the session that text, so it ran under conditions its key does not name. Rewrites its
+// result.json as void, keeping what it had been. -> the void result, or null where it stands.
+export function voidStored(arm, dir, prior) {
+  if (!prior || !arm.system || existsSync(join(dir, SYSTEM_FILE))) return null;
+  const r = { ...prior, status: VOID, void_status: prior.status, why: `void: the arm has system text, and this run's folder has no ${SYSTEM_FILE}, so its runner never gave it to the session` };
+  writeFileSync(join(dir, 'result.json'), `${JSON.stringify(r, null, 2)}\n`);
+  return r;
 }
 
 // What stands around every paid run: the USD cap, the weekly quota and the ledger. `begin` either says
@@ -434,6 +458,10 @@ export function runBench(opts, log = () => {}) {
     if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
     const { orphans } = testRuns(repos.get(t.repo).items, runFiles(t));
     if (orphans.length) throw new Error(`task ${t.id}: no §4 Unit tests item covers ${orphans.join(', ')}`);
+    for (const arm of opts.arms.filter((a) => Q.armVendor(a) === Q.GO)) {
+      const why = goModelWhy(arm.model, parseConfigFile(repos.get(t.repo).config));
+      if (why) throw new Error(`refusing to start: arm ${arm.name} would send task ${t.id} from ${t.repo} to OpenCode Go, and that repo's ${why}`);
+    }
   }
   const arms = endpointArms(opts.arms, resolve(opts.providers ?? providersPath()));
   const out = resolve(opts.out || join(dirname(resolve(opts.tasks)), 'bench-out'));
@@ -447,11 +475,14 @@ export function runBench(opts, log = () => {}) {
     const secrets = [repo.root, resolve(opts.tasks), task.hidden_tests.dir, out, ...[...(opts.secrets ?? []), ...keys].filter(existsSync)].flatMap(both);
     const runs = order.map((arm) => {
       const dir = join(out, 'runs', `${task.id}.${arm.name}.${runKey(task, arm)}`);
-      const prior = stored(join(dir, 'result.json'));
+      let prior = stored(join(dir, 'result.json'));
+      if (voidStored(arm, dir, prior)) { log(`void ${task.id} (${arm.name}): stored ${prior.status} ran without the arm's ${SYSTEM_FILE}, so it runs again`); prior = null; }
       if (prior) { log(`reuse ${task.id} (${arm.name}): ${prior.status}`); return { arm: arm.name, status: prior.status, reused: true, dir }; }
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
+      const refused = arm.refuse?.(env) ?? null;
+      if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
       const paid = guard.begin({ vendor: Q.armVendor(arm), env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };
       log(`run ${task.id} (${arm.name})`);

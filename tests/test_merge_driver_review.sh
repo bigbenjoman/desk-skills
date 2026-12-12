@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: clean review verdicts and epic PRs (offline, fake gh)
 # layer: L3
+# budget: 555 DS-1418 (461 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR
 # merges on a clean desk-review verdict at its head (carried across a clean base merge, by the review
 # account, under the review-reuse lever), and an epic batch's PR into main (and pass.mjs on its hold).
@@ -216,6 +217,8 @@ ep_q zerotime false; jq '."301".mergedAt = "0001-01-01T00:00:00Z"' "$T/prs.json"
 check "DS-1165: nor is gh's unset time recorded" '[ "$(merged)" = 301 ] && [ "$(jq -r .promotion.merged_at "$DESK_QUEUE")" = null ]'
 ep_q draft true; rvloop; rvloop
 check "DS-508 AC2: a draft epic PR is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 draft (still reviewing)"'
+ep_q other false; jq '."301".author = "teammate"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop; rvloop
+check "DS-1156 AC3: an epic PR by another author is not merged, nor touched by any write" '[ -z "$(merged)" ] && [ ! -s "$T/merges.log" ] && ! grep -Eq "^(pr (merge|update-branch|ready|edit|comment|review|close)|run rerun)" "$T/gh.log" && echo "$out" | grep -q "epic PR #301 is not by tester"'
 vp 301 "$SHA301" -
 ep_q noreview false; rvloop; rvloop
 check "DS-508 AC2: one with no clean review at its head is held for one" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green at e30111111, HELD with no clean review at its head"'

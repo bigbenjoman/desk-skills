@@ -3,14 +3,17 @@
 // records have it, or the PR opening where no worker ran one, to its clean verdict, with the rounds
 // posted on the PR each from the last one),
 // desk's clean verdict to undraft, undraft to the outside gate reviewer's first review (the wait) and
-// on to its last (the re-reviews), and the last required check green to the merge. Each merged PR's
+// on to its last (the re-reviews), the merge driver's first update of its branch from a newer base to
+// the last required check green after it (the re-check, from the ticket's `recheck`, which
+// merge-driver.sh recheck_mark writes), and the last required check green to the merge. Each merged PR's
 // stages are one line of <state>/merge-stages.jsonl, and one merge_stages event in the ticket ledger
 // where the ledger lever is on:
 // (or { key, pr, unmerged: true, recorded } for a ticket's PR GitHub reads as not merged, so it is not
 // read again, or { key, pr, unread: true, recorded } for one GitHub did not answer, read again in an hour)
 //   { key, pr, opened, merged, recorded, desk: { minutes, local: { start, rounds } | null,
 //     rounds: [{ start, end, minutes, clean }] },
-//     undraft, external: { login, wait, rereviews, rounds, outage } | null, merge }  (minutes, or null)
+//     undraft, external: { login, wait, rereviews, rounds, outage } | null, recheck, merge }  (minutes, or
+//     null; recheck is null for a PR never updated from its base)
 // A wait for the outside reviewer that overlaps an outage gate-reviewer.mjs recorded for it is marked
 // `outage` and left out of the medians, so a reviewer being down does not read as a slow stage.
 import { readFileSync, appendFileSync, mkdirSync } from 'node:fs';
@@ -19,8 +22,8 @@ import { quantile } from './quantile.mjs';
 import { loginIn, normaliseRollup, requiredPasses } from './gate.mjs';
 import { parseVerdict, verdictAt } from './undraft.mjs';
 
-export const STAGES = Object.freeze(['desk', 'undraft', 'external_wait', 'external_rereviews', 'merge']);
-export const STAGE_NAMES = Object.freeze({ desk: 'desk review', undraft: 'undraft', external_wait: 'external review wait', external_rereviews: 'external re-reviews', merge: 'merge' });
+export const STAGES = Object.freeze(['desk', 'undraft', 'external_wait', 'external_rereviews', 'recheck', 'merge']);
+export const STAGE_NAMES = Object.freeze({ desk: 'desk review', undraft: 'undraft', external_wait: 'external review wait', external_rereviews: 'external re-reviews', recheck: 're-check on a newer base', merge: 'merge' });
 // How many merged PRs a pass reads from GitHub at most.
 export const PER_PASS = 3;
 const fileOf = (state) => join(state, 'merge-stages.jsonl');
@@ -54,8 +57,8 @@ const verdictOf = (rounds) => [...rounds].reverse().find((r) => r.clean) ?? roun
 // recorded), or null for a PR not merged.
 // `local`: localReview's { starts, rounds } for the ticket, the review desk ran before the PR opened.
 // `required`: §4 Required checks, the checks whose last passing run starts the merge stage (with none,
-// every check counts).
-export function stagesOf(payload, { desk, external = null, clean, outages = [], local = null, required = [] }) {
+// every check counts). `recheck`: the ticket's recheck record ({ first, … }), or null.
+export function stagesOf(payload, { desk, external = null, clean, outages = [], local = null, required = [], recheck = null }) {
   const p = payload?.data?.repository?.pullRequest;
   if (!p?.mergedAt) return null;
   const opened = p.createdAt, merged = p.mergedAt;
@@ -93,6 +96,8 @@ export function stagesOf(payload, { desk, external = null, clean, outages = [], 
     desk: { minutes: verdict ? mins(reviewFrom, verdict.end) : null, local: localStart ? { start: localStart, rounds: local?.rounds ?? null } : null, rounds },
     undraft: ready && verdict ? mins(verdict.end, ready) : null,
     external: ext,
+    // An update before the PR opened, or after the merge, is not this PR's.
+    recheck: green && ms(recheck?.first) >= ms(opened) && ms(recheck?.first) <= ms(merged) ? mins(recheck.first, green) : null,
     merge: green ? mins(green, merged) : null,
   };
 }
@@ -143,11 +148,12 @@ export function summary(all) {
   // A PR read as never merged (`unmerged`, a ticket's PR that is not the one that merged), or not yet
   // read (`unread`), has no stages.
   const entries = all.filter((e) => !e.unmerged && !e.unread);
-  const vals = { desk: [], undraft: [], external_wait: [], external_rereviews: [], merge: [] };
+  const vals = { desk: [], undraft: [], external_wait: [], external_rereviews: [], recheck: [], merge: [] };
   let outage = 0;
   for (const e of entries) {
     vals.desk.push(e.desk?.minutes);
     vals.undraft.push(e.undraft);
+    vals.recheck.push(e.recheck);
     vals.merge.push(e.merge);
     // An outage is over the wait for the reviewer's first review; the re-reviews after it still count.
     if (e.external?.outage) outage += 1; else vals.external_wait.push(e.external?.wait);
@@ -194,7 +200,7 @@ export function stagesLine(s) {
 // options, and `local(key)` for localReview. -> the pass's report lines.
 export function stagesStep(state, { tickets, gql, ledger = null, ctx = {}, local = () => null, now = new Date().toISOString() }) {
   return readDue({ tickets, gql, now, label: 'merge stages', query: stagesQuery, recorded: readStages(state), record: (e) => recordStages(state, e) }, (key, pr, payload) => {
-    const st = stagesOf(payload, { ...ctx, local: local(key) });
+    const st = stagesOf(payload, { ...ctx, local: local(key), recheck: tickets?.[key]?.recheck ?? null });
     const entry = st ? { key, ...st, pr, recorded: now } : { key, pr, unmerged: true, recorded: now };
     if (ledger && st) {
       try { ledger(key, pr, entry); } catch (e) { return [`merge stages: PR #${pr} (${key}) could not be added to the ticket ledger (${String(e?.message ?? e).split('\n')[0]}); the next pass tries again`]; }

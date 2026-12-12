@@ -179,7 +179,7 @@ for (let i = 0; i < 300 && !existsSync(READY); i++) sleep(100)
 const PORT = existsSync(READY) ? Number(readFileSync(READY, 'utf8')) : 0
 if (!PORT) { console.log(`FAIL the Jira stub (tests/stub_jira.py) did not listen on port ${ASKED} within 30 s`); process.exit(1) }
 
-const slug = /^SLUG='(.*)'$/m.exec(sh(R, 'node', env.DESK_ENV_MJS, 'where'))?.[1]
+const slug = /^SLUG='(.*)'$/m.exec(sh(R, 'node', join(SRC, 'desk', 'bin', 'desk-env-cli.mjs'), 'where'))?.[1]
 t('the fixture repo has a slug', !!slug, true)
 const cfg = join(env.DESK_CONFIG_ROOT, 'repos', slug); mkdirSync(cfg, { recursive: true })
 writeFileSync(join(cfg, 'config.md'), `## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Jira site | \`http://127.0.0.1:${PORT}\` |\n| Jira project | \`KAN\` "x" |\n`)

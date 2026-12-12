@@ -1,20 +1,33 @@
 // A key in a finished worker's transcript: workers hold no key, so one in a session's log
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
-// when it finds the worker exited (pass.mjs recordWorkerHead), and a session whose log holds a key
-// gets one security ask on needs-you naming the session, its ticket and each key's prefix only: never
-// more of the key, so the ask itself is safe to show and keep.
+// when it finds the worker exited (pass.mjs recordWorkerHead), or ends a blind audit or shadow review,
+// before its worktree is removed (pass.mjs endReview), and a session whose log holds a key
+// gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
+// that printed it (transcriptSources, by its program and flags only): never more of a key than its
+// prefix, so the ask itself is safe to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
-import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
-import { keyPrefixesIn } from '../env-secrets.mjs';
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { join, dirname, relative, resolve, isAbsolute } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { gunzipSync } from 'node:zlib';
+import { cutText } from '../cut-text.mjs';
+import { keyPrefixesIn, keyMaterialIn, keyLineRegex, isSecret } from '../env-secrets.mjs';
+import { jsonlRows } from '../jsonl-rows.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
-// Sessions kept in the file, newest last; an older one is read again only if its log is still there.
-const KEPT = 500;
+// Sessions kept in the file, newest last; an older one is read again only if its log is still there. More
+// than run in a phase gate's window and its extension, so unscanned() reads few logs a pass already has.
+const KEPT = 5000;
 
 export const keyScanPath = (stateDir) => join(stateDir, 'key-scan.json');
+// One line per ask, { at, key, session, prefixes, committed, times, leaked, unchecked, ask }, kept for good:
+// key-scan.json keeps only what each session was read up to, and an answered ask leaves asks.json in time.
+// `at` is when the log was scanned and `ask` the security ask's id; readKeys gives the rest. A line a person
+// adds to settle a log no pass has scanned (unscanned) holds `log`, the { bytes, sha256 } of what it settles.
+export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 
 // Every string in stream-json text: each line parsed, so an escape (`\n`) never joins a key to the word
 // before it; a line that does not parse is read as it is.
@@ -35,42 +48,396 @@ export function transcriptStrings(text) {
 // The prefixes of the keys stream-json text holds, each once (env-secrets.mjs keyPrefixesIn).
 export const transcriptKeys = (text) => [...new Set(transcriptStrings(text).flatMap(keyPrefixesIn))];
 
-// The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`.
-export const securityText = (session, key, prefixes) => `Security: worker session ${session} (${key}) has a key in its transcript, starting ${prefixes.map((p) => `"${p}"`).join(', ')}. Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+// Longest a command is shown in an ask: enough to tell one from another, short enough for needs-you.
+const SHOWN = 120;
+// A program's name: lower-case letters and path punctuation and one trailing digit (`python3`).
+const PROGRAM = /^[a-z._/][a-z._/-]{0,39}\d?$/;
+// A flag with no value joined to it: `-H`, `--silent`.
+const FLAG = /^(-[A-Za-z]|--[a-z][a-z-]{1,30})$/;
+// The name of a variable a command sets: capitals, digits and `_`, with a `_` or short, so a base64
+// value ending in `=` padding is never taken for one.
+const VAR = /^[A-Z][A-Z0-9_]{0,63}$/;
+const varName = (n) => VAR.test(n) && (n.includes('_') || n.length <= 8) && !isSecret('', n);
+// The shell's `|`, `;`, `&` and redirects, each of which starts a new command.
+const SHELL = /^(\|\|?|&&?|;|[<>]{1,2})$/;
+// A file path's part is shown when it is lower-case letters and punctuation, or holds capitals and
+// digits (`DS-1375`) but is too short for a generated key.
+const shownPart = (p) => (/^[a-z._-]{1,40}$/.test(p) || /^[\w.-]{1,15}$/.test(p)) && !isSecret('', p);
+const runs = (parts) => parts.filter((w, n) => w !== '…' || parts[n - 1] !== '…');
+// A tool call as the ask names it: a file read or edit by its path, a command by its programs, their
+// flags and the names of the variables it sets, each other run of words as `…`, else the tool's name.
+// A command's arguments may hold a credential no key detector knows, so none is shown.
+export function callLabel(name, input) {
+  const tool = String(name || 'a tool');
+  const i = input && typeof input === 'object' ? input : {};
+  const raw = [i.command, i.file_path, i.pattern, i.path, i.url, i.prompt].find((v) => typeof v === 'string' && v.trim());
+  if (!raw) return tool;
+  let start = true;
+  const word = (w) => {
+    const bare = w.replace(/^["'`(]+|["'`);]+$/g, '');
+    if (SHELL.test(bare)) { start = true; return bare; }
+    const set = start && /^([^=]+)=/.exec(bare);
+    if (set) return varName(set[1]) ? `${set[1]}=…` : '…';
+    const program = start;
+    start = false;
+    return (program ? PROGRAM.test(bare) : FLAG.test(bare)) && !isSecret('', bare) ? bare : '…';
+  };
+  const path = raw === i.file_path || raw === i.path;
+  const shown = path ? runs(raw.trim().split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/')
+    : runs(raw.trim().split(/\s+/).map(word)).join(' ');
+  return `${tool} \`${shown.length > SHOWN ? `${cutText(shown, SHOWN)}…` : shown}\``;
+}
 
-function readFrom(path, from) {
-  const fd = openSync(path, 'r');
-  try {
-    const { size } = statSync(path);
-    const buf = Buffer.alloc(Math.max(0, size - from));
-    if (buf.length) readSync(fd, buf, 0, buf.length, from);
-    return { text: buf.toString('utf8'), size };
-  } finally { closeSync(fd); }
+// When a log line was written, as it says, or null.
+const lineTime = (o) => { const v = o?.timestamp ?? o?.written_at; return Number.isFinite(Date.parse(v)) ? v : null; };
+// When a worker log's session began (ms, NaN where no line says: its first dated line, desk's own `at`
+// lines before the session included) and its working directory (its init line's, else null).
+function sessionStart(text) {
+  let began = NaN;
+  for (const line of text.split('\n')) {
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (!Number.isFinite(began)) began = Date.parse(lineTime(o) ?? o?.at);
+    if (o?.type === 'system' && typeof o.cwd === 'string') return { began, cwd: o.cwd };
+  }
+  return { began, cwd: null };
+}
+
+// Where each key in stream-json text was printed: the tool call whose result (or own input) held it,
+// the worker's own text, or a log line of no message. -> [{ prefixes, source }], one per source in the
+// order first seen. A result whose call was in an earlier read (a resumed session) is named by its id.
+// `held` is each text of that source that held a key, [{ root, strings, file, at }]: the session's working
+// directory, the strings, the one file printed where the call was a plain read of one (fileRead), and the
+// timestamp of its line, a line with none taking the one before it (null where there was none by then).
+// `strings` hold key material: they are for looking for the key in the repo only, and scanSession keeps
+// none of them. `cwd` is the session's working directory where `text` starts after its init line.
+export function transcriptSources(text, cwd = null) {
+  const calls = new Map();
+  const reads = new Map();
+  const found = new Map();
+  const held = new Map();
+  let at = null;
+  const note = (source, strings, call = null) => {
+    const holding = strings.filter((s) => keyPrefixesIn(s).length);
+    if (!holding.length) return;
+    held.set(source, [...(held.get(source) ?? []), { root: cwd, strings: holding, file: reads.get(call) ?? null, at }]);
+    found.set(source, [...new Set([...(found.get(source) ?? []), ...holding.flatMap(keyPrefixesIn)])]);
+  };
+  const strings = (v) => transcriptStrings(JSON.stringify(v ?? null));
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    let o;
+    try { o = JSON.parse(line); } catch { note('a log line that is not JSON', [line]); continue; }
+    at = lineTime(o) ?? at;
+    if (o?.type === 'system' && typeof o.cwd === 'string') cwd = o.cwd;
+    // A message's content is a list of blocks, or its text alone.
+    const content = [o?.message?.content ?? []].flat();
+    for (const c of content) {
+      if (c?.type !== 'tool_use' || !c.id) continue;
+      calls.set(c.id, callLabel(c.name, c.input));
+      const file = fileRead(c.name, c.input, cwd);
+      if (file) reads.set(c.id, file);
+    }
+    // A result line's top-level copy of the output (tool_use_result) is the same call's.
+    const results = content.filter((c) => c?.type === 'tool_result');
+    const callOf = (id) => calls.get(id) ?? `a tool call (${id || 'no id'}) from an earlier part of the log`;
+    for (const c of content) {
+      if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input));
+      else if (c?.type === 'tool_result') note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content), c.tool_use_id);
+      else if (o.type === 'assistant') note('the worker\'s own text', strings(c));
+      else note(`a ${o.type || 'log'} message`, strings(c));
+    }
+    const rest = { ...o, message: o.message ? { ...o.message, content: undefined } : undefined };
+    const only = results.length === 1 ? results[0].tool_use_id : null;
+    note(results.length === 1 ? `the output of ${callOf(only)}` : `a ${o.type || 'log'} line`, strings(rest), only);
+  }
+  return [...found].map(([source, prefixes]) => ({ prefixes, source, held: held.get(source) }));
+}
+
+// The one file a tool call prints, as an absolute path, else null: a Read call's file_path, or a Bash
+// command that is one plain read of one file (`cat f`, `head -n 40 f`, `tail -20 f`, `sed -n '1,9p' f`,
+// `nl f`) with no pipe, redirect, substitution or second command. A relative path is the session's
+// working directory's (its init line's cwd); with none known it is not taken.
+// Each reader, and whether its -n and -c take a value (head and tail; sed's -n takes none).
+const READERS = { cat: false, nl: false, head: true, tail: true, sed: false };
+const VALUED = /^-[nc]$/;
+export function fileRead(name, input, cwd = null) {
+  const abs = (f) => (isAbsolute(f) ? f : cwd ? resolve(cwd, f) : null);
+  if (name === 'Read') return typeof input?.file_path === 'string' && input.file_path ? abs(input.file_path) : null;
+  if (name !== 'Bash' || typeof input?.command !== 'string') return null;
+  const command = input.command.trim();
+  if (/[|;&<>`$()\n\\]/.test(command)) return null;
+  const words = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
+  const [cmd, ...args] = words;
+  if (!Object.hasOwn(READERS, cmd)) return null;
+  const operands = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (READERS[cmd] && VALUED.test(a)) { i++; continue; }
+    if (a.startsWith('-')) continue;
+    operands.push(a.replace(/^(['"])(.*)\1$/, '$2'));
+  }
+  // sed's first operand is its script, not a file.
+  const paths = cmd === 'sed' ? operands.slice(1) : operands;
+  return paths.length === 1 && paths[0] ? abs(paths[0]) : null;
+}
+
+// Whether a printed key is the repo's own is one question with one rule, however it was printed (judgeKey):
+//   committed  commits made before the session began hold it
+//   unchecked  a git read failed, or only a later commit holds it, which may be the worker's own commit of
+//              a key that leaked to it
+//   leaked     every commit was read and none holds it
+// A text holding several keys is leaked where any one is. A session's leaked keys are kept apart from its
+// unchecked ones (readKeys), so an unchecked key never hides a leak, nor does settling it clear one.
+//
+// The repo's config and files are the worker's, so git only reads, and runs nothing that config could
+// name: no textconv or external diff, fsmonitor and hooks are off, and no transport may start
+// (GIT_ALLOW_PROTOCOL, which a repo's protocol.*.allow cannot widen), so a partial clone's lazy fetch of a
+// missing blob fails rather than run its remote's uploadpack or sshCommand. The key goes to git only on
+// its stdin, so no process list shows it.
+const GIT_READ = ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-c', 'protocol.allow=never', '-c', 'log.showSignature=false', '-c', 'core.quotePath=false'];
+const GIT_READ_ENV = { GIT_ALLOW_PROTOCOL: 'none', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' };
+// What git printed, or null where it failed. An exit status of `none` is an answer of nothing, not a failure.
+function gitText(dir, args, { input = '', timeout = 10_000, none = 0 } = {}) {
+  const r = spawnSync('git', [...GIT_READ, '-C', dir, ...args],
+    { timeout, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'], env: { ...process.env, ...GIT_READ_ENV } });
+  return r.status === 0 || r.status === none ? r.stdout.toString('utf8') : null;
+}
+// The commit that worktree `root` has checked out, or null where there is none to read.
+const headOf = (root) => (root && existsSync(root) && gitText(root, ['rev-parse', '--verify', 'HEAD'])?.trim()) || null;
+// Every line of `commit` that holds any of `material`, as one text, or null where it cannot be read.
+const linesAt = (dir, commit, material) => gitText(dir, ['grep', '-a', '-h', '-F', '--no-color', '--no-textconv', '--no-recurse-submodules', '-f', '-', commit, '--', ':/'],
+  { input: `${material.join('\n')}\n`, none: 1 });
+// The changes made by the pushed commits, and by those under `head` where given, to files with a line that
+// could hold a key of the kinds `prefixes` names: [{ at, text }], `at` (ms) when each was committed, or
+// null where checkout `dir`'s history could not be read in time. Searched by the key's kind, never the key.
+// A private key's body can change under a BEGIN line that does not, so for one every change to such a file
+// is read. What a merge added by itself is in no such change: linesAt finds it in a commit that has it.
+const HISTORY_MS = 60_000;
+function changesIn(dir, head, prefixes) {
+  const mark = `commit-${randomUUID()}`;
+  const log = (...args) => gitText(dir, ['log', '--remotes', ...(head ? [head] : []), `--format=${mark} %ct`, '-p', '-U0', '--text', '--no-renames',
+    '--no-color', '--no-textconv', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/', ...args], { timeout: HISTORY_MS });
+  let out = log('-E', '-G', keyLineRegex(prefixes));
+  if (out && prefixes.includes('private key')) {
+    const files = [...new Set([...out.matchAll(/^(?:--- a|\+\+\+ b)\/([^\t\n]+)/gm)].map((m) => m[1]))];
+    const all = files.length ? log('--full-history', '--', ...files.map((f) => `:(top,literal)${f}`)) : '';
+    out = all === null ? null : out + all;
+  }
+  return out === null ? null : out.split(`${mark} `).slice(1).map((c) => ({ at: parseInt(c, 10) * 1000, text: c }));
+}
+// Whether the key material in `strings` is the repo's own: { is, why }, `is` by the rule above and `why`
+// what an unchecked one could not be settled by. Looked for in the last commit before the session (`began`,
+// ms) under the one checked out in its worktree `root`, which is quick, then in the history of the main
+// checkout `repo` (`root`'s own where none is given). `history` keeps each history read.
+function judgeKey(strings, { repo, root, began, prefixes, history }) {
+  const dir = repo ?? root;
+  if (!dir) return { is: 'leaked' };
+  const keys = strings.map(keyMaterialIn);
+  const material = [...new Set(keys.flatMap((k) => k.material))];
+  const shapeless = { is: 'unchecked', why: 'in which nothing is shaped like a generated key' };
+  if (!material.length) return shapeless;
+  const head = headOf(root);
+  let failed = !head;
+  const without = (left, text) => {
+    if (text === null) failed = true;
+    return text ? left.filter((m) => !text.includes(m)) : left;
+  };
+  const dated = Number.isFinite(began);
+  let left = material;
+  if (dated && head) {
+    const base = gitText(dir, ['rev-list', '-1', `--min-age=${Math.floor(began / 1000)}`, head])?.trim() ?? null;
+    left = without(left, base && linesAt(dir, base, left));
+    if (!left.length) return { is: 'committed' };
+  }
+  const id = JSON.stringify([dir, head, keyLineRegex(prefixes)]);
+  if (!history.has(id)) history.set(id, changesIn(dir, head, prefixes));
+  const changes = history.get(id);
+  const textOf = (cs) => cs.map((c) => c.text).join('\n');
+  if (!changes) failed = true;
+  else if (dated) {
+    left = without(left, textOf(changes.filter((c) => c.at <= began)));
+    if (!left.length) return { is: 'committed' };
+  }
+  // What is left is in no commit from before the session. Is it in a later one?
+  if (changes) left = without(left, textOf(changes));
+  if (left.length && head) left = without(left, linesAt(dir, head, left));
+  if (!left.length) return { is: 'unchecked', why: dated ? 'which only a commit made since its session began holds' : 'which a commit holds, in a log that does not say when its session began' };
+  const vague = new Set(keys.flatMap((k) => k.vague));
+  if (!failed && left.some((m) => !vague.has(m))) return { is: 'leaked' };
+  if (vague.size) return shapeless;
+  return { is: 'unchecked', why: `which no commit that could be read holds, ${root && !existsSync(root) ? 'its worktree gone' : 'a git read having failed'}` };
+}
+
+// The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
+// printed where `sources` (transcriptSources) says: the first few, then how many more.
+const SOURCES_SHOWN = 5;
+const quoted = (ps) => ps.map((p) => `"${p}"`).join(', ');
+// A source whose key is committed in the repo says so (`committed`), and when every source is one the ask
+// says the key is committed in the repo, not leaked to the worker.
+export const securityText = (session, key, prefixes, sources = []) => {
+  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${s.committed ? ', a key committed in the repo' : ''} (${quoted(s.prefixes)})`);
+  const more = sources.length > SOURCES_SHOWN ? `; and ${sources.length - SOURCES_SHOWN} more` : '';
+  const printed = shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : '';
+  if (sources.length && sources.every((s) => s.committed)) {
+    return `Security: worker session ${session} (${key}) read a key committed in the repo, starting ${quoted(prefixes)}.${printed} It is committed in the repo, not leaked to the worker: if it is a real key, rotate it and take it out of the repo.`;
+  }
+  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+};
+
+// Whether `file` is in the worktree `root`.
+const inside = (root, file) => {
+  const path = root ? relative(root, file) : '';
+  return !!path && path.split('/')[0] !== '..' && !isAbsolute(path);
+};
+// The keys that stream-json `text`, a part of the log `whole`, holds: { prefixes, sources, committed,
+// times, leaked, unchecked }, or no more than `prefixes` where it holds none. Each text that held a key is
+// judged by itself (judgeKey):
+//   committed  whether every one is the repo's own; a source is where all it printed are
+//   unchecked  where any could not be settled, which source printed each and why it could not
+//   times      (ISO) when the keys `committed` answers for showed: the unchecked ones where there are any,
+//              else the leaked ones, else all of them
+//   leaked     when the leaked ones showed, where there are unchecked ones too
+// A key with no timestamp by its line takes the text's first, else `fallback` (ms). A plain read of one file
+// outside the worktree is looked for in that file's own repo too: a clone the worker may read. Given neither
+// the main checkout `repo` nor a working directory in the log, there is no commit to look in and every key
+// is taken for leaked.
+function readKeys(text, whole, fallback, repo = null, history = new Map()) {
+  const prefixes = transcriptKeys(text);
+  if (!prefixes.length) return { prefixes };
+  const { began, cwd } = sessionStart(whole);
+  const checked = new Map(); // each text judged once
+  const look = (root, strings, away) => {
+    const here = judgeKey(strings, { repo, root, began, prefixes, history });
+    const top = away && here.is !== 'committed' ? gitText(dirname(away), ['rev-parse', '--show-toplevel'])?.trim() : null;
+    const there = top ? judgeKey(strings, { repo: top, root: top, began, prefixes, history }) : null;
+    return there && there.is !== 'leaked' ? there : here;
+  };
+  const judge = ({ root, strings, file }) => {
+    const away = file && !inside(root, file) ? file : null;
+    const id = JSON.stringify([root, strings, away]);
+    if (!checked.has(id)) checked.set(id, look(root, strings, away));
+    return checked.get(id);
+  };
+  const first = Date.parse(/"timestamp":"([^"]+)"/.exec(text)?.[1]);
+  const start = new Date(Number.isFinite(first) ? first : fallback).toISOString();
+  const shown = { committed: new Set(), unchecked: new Set(), leaked: new Set() };
+  const open = new Set();
+  const sources = transcriptSources(text, cwd).map(({ held, ...s }) => {
+    const found = held.map((h) => {
+      const { is, why } = judge(h);
+      shown[is].add(h.at ?? start);
+      if (is === 'unchecked') open.add(`printed by ${s.source}, ${why}`);
+      return is;
+    });
+    return found.every((is) => is === 'committed') ? { ...s, committed: true } : s;
+  });
+  // A key no source is named for was judged by nothing.
+  if (prefixes.some((p) => !sources.some((s) => s.prefixes.includes(p)))) shown.leaked.add(start);
+  const times = (is) => [...shown[is]].sort();
+  const leaked = times('leaked');
+  if (!open.size) return { prefixes, sources, committed: !leaked.length, times: leaked.length ? leaked : times('committed') };
+  return { prefixes, sources, committed: false, times: times('unchecked'), ...(leaked.length ? { leaked } : {}), unchecked: [...open].join('; and ') };
+}
+
+// What exposure line `e`, the log's or one unscanned() gives, says of its session: { leaked, open }, when the
+// keys known to have leaked showed and when those not settled did.
+export function keysOf(e) {
+  const times = e.committed ? [] : e.times ?? [e.at];
+  return { leaked: [...(e.leaked ?? []), ...(e.unchecked ? [] : times)], open: e.unchecked ? times : [] };
+}
+
+const readSeen = (stateDir) => { try { return JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { return {}; /* none yet */ } };
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+// Where session `session`'s log `buf` is read from: `was` bytes of it read before (one shorter than that is
+// a new round's, read from its start), or further on where a person settled what it held by then (a
+// `log` in the exposure log). Matched by content, so a settled log stays settled once it is moved aside.
+const resumeAt = (stateDir, session, was, buf) => Math.max(was <= buf.length ? was : 0,
+  ...jsonlRows(exposureLog(stateDir)).filter((r) => r.session === session && r.log?.bytes <= buf.length && digest(buf.subarray(0, r.log.bytes)) === r.log.sha256)
+    .map((r) => r.log.bytes));
+
+// The keys in the worker logs under `stateDir` written to since `since` (ms) that no pass has scanned yet:
+// a live worker's, one that exited after the last pass, or a round moved aside unread (desk-env.mjs
+// rotateRound: `<KEY>.log.round<n>`, gzipped). -> an exposure line for each that holds one. Reads only: the
+// pass still scans and asks. Each key is looked for in the commits of the main checkout `repo`. An
+// `unchecked` line has `stop` too, what to tell the person: the exposure line that settles its keys, a line
+// rather than a moved log, so a key that did leak still counts whatever becomes of the log. A log that
+// cannot be read is an unchecked line of no known time, since a key in it would be missed.
+const LOG = /^(.+)\.log(?:\.round\d+(?:\.gz)?)?$/;
+export function unscanned(stateDir, since = 0, repo = null) {
+  const dir = join(stateDir, 'logs');
+  let names;
+  try { names = readdirSync(dir); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  const seen = readSeen(stateDir);
+  const history = new Map();
+  return names.flatMap((name) => {
+    const key = LOG.exec(name)?.[1];
+    if (!key) return [];
+    let buf, mtimeMs;
+    try {
+      ({ mtimeMs } = statSync(join(dir, name)));
+      if (mtimeMs < since) return [];
+      buf = readFileSync(join(dir, name));
+      if (name.endsWith('.gz')) buf = gunzipSync(buf);
+    } catch (e) {
+      const stop = `worker log ${name} could not be read for keys (${e.message})`;
+      return [{ key, session: null, committed: false, times: [null], unchecked: stop, stop }];
+    }
+    // A worker session's lines carry its id; a log with none is no worker session's.
+    const whole = buf.toString('utf8');
+    const session = /"session_id":"([^"]+)"/.exec(whole)?.[1];
+    if (!session) return [];
+    const from = resumeAt(stateDir, session, Number(seen[session]?.bytes) || 0, buf);
+    if (from === buf.length) return [];
+    const { sources, unchecked, ...found } = readKeys(buf.subarray(from).toString('utf8'), whole, mtimeMs, repo, history);
+    if (!found.prefixes.length) return [];
+    if (!unchecked) return [{ key, session, ...found }];
+    // Up to the last whole line, so one still being written is read again once it is all there.
+    const lines = buf.lastIndexOf(10) + 1;
+    const bytes = lines > from ? lines : buf.length;
+    const row = JSON.stringify({ at: new Date().toISOString(), key, session, ...found, log: { bytes, sha256: digest(buf.subarray(0, bytes)) } });
+    return [{ key, session, ...found, unchecked,
+      stop: `worker log ${join(dir, name)} holds a key (${found.prefixes.join(', ')}) ${unchecked}, so whether the key is the repo's own is not known: once you have checked it, add this line to ${exposureLog(stateDir)}, with "committed" changed to true if every key so printed is the repo's own, or left false if one leaked: ${row}` }];
+  });
 }
 
 // Reads session `session`'s log `log` past where it was last read, and asks once (`ask(text)`) where
 // it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
 // and is read again next time. The ask goes before what was read is saved, so an ask that throws leaves
-// the log to be read again rather than lost.
-export function scanSession({ stateDir, key, session, log, ask }) {
+// the log to be read again rather than lost. Each key is looked for in the commits of the main checkout
+// `repo`, and one that cannot be settled says so on its exposure line (`unchecked`), so the Phase 2 gate
+// is not decided on it. What a person settled already (unscanned) is not asked about again.
+export function scanSession({ stateDir, key, session, log, ask, repo = null, now = Date.now() }) {
   if (!session || !log) return null;
-  let seen = {};
-  try { seen = JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { /* none yet */ }
-  let read;
-  try {
-    // A log shorter than what was read is a new round's: it is read from its start.
-    const was = Number(seen[session]?.bytes) || 0;
-    const { size } = statSync(log);
-    read = readFrom(log, was <= size ? was : 0);
-  } catch { return null; }
-  if (read.size === Number(seen[session]?.bytes)) return null;
-  const prefixes = transcriptKeys(read.text);
-  const text = prefixes.length ? securityText(session, key, prefixes) : null;
-  if (text) ask(text);
+  const seen = readSeen(stateDir);
+  let buf, mtimeMs;
+  try { ({ mtimeMs } = statSync(log)); buf = readFileSync(log); } catch { return null; }
+  const was = Number(seen[session]?.bytes) || 0;
+  if (buf.length === was) return null;
+  const { sources, ...found } = readKeys(buf.subarray(resumeAt(stateDir, session, was, buf)).toString('utf8'), buf.toString('utf8'), mtimeMs, repo);
+  const { prefixes } = found;
+  const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
+  if (text) {
+    const asked = ask(text);
+    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, ...found, ...(asked?.id != null ? { ask: asked.id } : {}) })}\n`);
+  }
   delete seen[session];
-  seen[session] = { key, bytes: read.size, ...(prefixes.length ? { prefixes } : {}) };
+  seen[session] = { key, bytes: buf.length, ...(prefixes.length ? { prefixes } : {}) };
   const names = Object.keys(seen);
   for (const n of names.slice(0, Math.max(0, names.length - KEPT))) delete seen[n];
   writeJsonAtomic(keyScanPath(stateDir), seen);
-  return text ? { prefixes, text } : null;
+  return text ? { prefixes, sources, text } : null;
+}
+
+// scanSession for worker `key`'s session, its log under batch state `stateDir`, that never throws: what a
+// pass says of it goes to `say(text)`, the key it asked about or the scan that did not finish. -> scanSession's.
+export function scanWorker({ stateDir, key, session, repo = null, ask, say }) {
+  try {
+    const found = scanSession({ stateDir, key, session, repo, log: join(stateDir, 'logs', `${key}.log`), ask });
+    if (found) say(`${key}: ${found.text}; on needs-you`);
+    return found;
+  } catch (e) {
+    say(`${key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`);
+    return null;
+  }
 }

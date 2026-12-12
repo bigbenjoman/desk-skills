@@ -7,10 +7,12 @@
 // name no account, so a reading is the login's whose folder it was read from. Nothing here reads
 // auth.json; logins.mjs codexAccount reads only the id_token's payload (email and plan), never the
 // access or refresh token.
-import { closeSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
-import { subscriptionsPath } from './desk-env.mjs';
+import { spawnSync } from 'node:child_process';
+import { repoSlug, stateDir, subscriptionsPath } from './desk-env.mjs';
 import { isDir, readSubscriptions, toolLogins } from './logins.mjs';
 
 const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
@@ -19,8 +21,9 @@ const SLOTS = ['primary', 'secondary'];
 const ROLLOUT = /(^|\/)rollout-[^/]*\.jsonl(\.zst)?$/;
 
 // The Codex logins whose folders exist: the default ~/.codex, the subscriptions file's Codex rows,
-// then the folders under ~/.codex-logins it does not list, each once by folder.  -> [login]
-export const codexLogins = () => toolLogins('codex', readSubscriptions(subscriptionsPath())).filter((l) => isDir(l.dir));
+// then the folders under ~/.codex-logins it does not list that are logins (logins.mjs notALogin) or
+// that `keep` names, each once by folder.  -> [login]
+export const codexLogins = ({ keep = [] } = {}) => toolLogins('codex', readSubscriptions(subscriptionsPath()), [], { keep }).filter((l) => isDir(l.dir));
 
 // One rate_limits record as a reading: each window by length as { used, resetsAt, limited }, `none`
 // the windows it lacks (its plan has no such window), `plan` its plan_type as logged. A window is at
@@ -106,6 +109,30 @@ export function rolloutLogs(codexDir) {
   return logs;
 }
 
+const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+
+// The rollout under `codexDir`/sessions, written since `since` (ms), whose session_meta cwd is `wt`.
+export function sessionLog(codexDir, wt, since) {
+  const hits = [];
+  // A run's own log is still plain: Codex compresses only older ones.
+  for (const { path: p, st } of rolloutLogs(codexDir) ?? []) {
+    if (p.endsWith('.zst') || st.mtimeMs < since - 1000) continue;
+    let first;
+    try { first = JSON.parse(readFileSync(p, 'utf8').split('\n', 1)[0]); } catch { continue; }
+    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs });
+  }
+  return hits.sort((a, b) => b.at - a.at)[0]?.p ?? null;
+}
+
+// The model and effort a session's own log says it ran at (its first turn_context).
+export function codexRanAt(text) {
+  const tc = String(text).split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((e) => e?.type === 'turn_context')?.payload;
+  const named = (v) => (typeof v === 'string' && v ? v : null);
+  const model = named(tc?.model), effort = named(tc?.effort ?? tc?.reasoning_effort);
+  const missing = [!model && 'model', !effort && 'effort'].filter(Boolean);
+  return { model, effort, why: !tc ? 'the session\'s log has no turn_context event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
+}
+
 // One Codex login's newest reading, by the reading's own time, from the session logs under its own
 // folder. Logs are read newest-written first, stopping at one last written before the newest reading so
 // far: it cannot hold a newer one. A window whose reset has passed is no reading (null, and not in
@@ -128,6 +155,81 @@ export function readCodexUsage({ login, now = Date.now() }) {
   return out;
 }
 
+// The weekly allowance reading of the Codex folder `dir`, as a review call logs it: the share used, when
+// it resets and whether it is at its limit, read after the call so its own usage is in it. `why` says why
+// there is none: no reading in its logs, a plan with no weekly window, or a window past its reset.
+//   -> { used, resets_at: ISO, limited, at: ISO | null, plan, why: null } | { used: null, ..., why }
+export function weeklyAllowance(dir, now = Date.now()) {
+  const r = readCodexUsage({ login: { dir }, now });
+  const at = r.at == null ? null : new Date(r.at).toISOString();
+  const w = r.seven_day;
+  if (w) return { used: w.used, resets_at: new Date(w.resetsAt * 1000).toISOString(), limited: w.limited, at, plan: r.plan, why: null };
+  const why = r.at == null ? 'no Codex session log under it holds a usage reading' : r.none.includes('seven_day') ? 'its plan has no weekly window' : 'its weekly window has reset since the last reading';
+  return { used: null, resets_at: null, limited: false, at, plan: r.plan, why };
+}
+// That reading in words, for a call's stderr.
+export const allowanceWords = (a) => (a.used == null ? `no weekly reading (${a.why})`
+  : `weekly ${a.used}% used${a.limited ? ', at its limit' : ''}, resets ${a.resets_at}`);
+
+// The Codex folder a call in environment `env` runs on, as codex itself picks it.
+export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir(), '.codex');
+
+// What one review call on the Codex folder `dir` ran at, and that folder's weekly allowance after it:
+// the model and effort named by the session log of the call's checkout `wt` written since `since` (ms)
+// (codexRanAt), with `why` where no log names them.   -> { ran: { model, effort, why }, allowance }
+export function reviewCallEvidence({ dir, wt, since, now = Date.now() }) {
+  let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
+  try { const log = sessionLog(dir, wt, since); if (log) ran = codexRanAt(readFileSync(log, 'utf8')); } catch { /* no session evidence */ }
+  return { ran, allowance: weeklyAllowance(dir, now) };
+}
+
+// The review calls' log: one JSON line per Codex review call, in the repo's state directory, with the
+// role, the checkout and its head, the login, the model configured and the one that ran, and the weekly
+// allowance reading after it. It stays on this computer: no allowance figure goes into a PR.
+export const reviewCallsPath = (state) => join(state, 'codex-review-calls.jsonl');
+export function logReviewCall(state, rec) {
+  try { mkdirSync(state, { recursive: true }); appendFileSync(reviewCallsPath(state), `${JSON.stringify(rec)}\n`); return true; } catch { return false; }
+}
+
+// One review call on the Codex folder `dir` from checkout `wt`, started at `since` (ms), recorded: the
+// model it ran and the folder's weekly allowance, said through `say` and logged with the caller's
+// `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
+// model other than `fields.want` is a mismatch.   -> { ran, mismatch }
+export function recordReviewCall({ dir, wt, since, answered, say, fields }) {
+  const { ran, allowance } = reviewCallEvidence({ dir, wt, since });
+  const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
+  say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
+  say(`allowance ${allowanceWords(allowance)}`);
+  let state = null, slug = null;
+  try { state = stateDir(); } catch { /* unlogged: stderr still says it */ }
+  try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
+  const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
+    ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+  return { ran, mismatch };
+}
+
 // Every Codex login with its reading.  -> [{ login, reading }]
 export const codexUsageByLogin = ({ now = Date.now() } = {}) =>
   codexLogins().map((login) => ({ login, reading: readCodexUsage({ login, now }) }));
+
+// A Codex window in a Claude reading's shape.
+const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
+
+// When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
+// with none at its limit. A window past its reset is already no reading (readCodexUsage).
+function benchedUntil(reading) {
+  const out = ['five_hour', 'seven_day'].map((k) => reading?.[k]).filter((w) => w?.limited).map((w) => w.resetsAt);
+  return out.length ? Math.max(...out) : null;
+}
+
+// A Codex login's newest reading and when its limit lifts. `claude` is the reading in a Claude reading's
+// shape.   -> { login, reading, claude, until }
+// It lives here, beside readCodexUsage, rather than in codex-login.mjs, whose reviewer readers import
+// usage-probe.mjs: a module usage-probe.mjs reaches (maintenance.mjs through codex-worker.mjs) that
+// imported codex-login.mjs for this would close an import cycle.
+export function codexReading(login, now = Date.now()) {
+  const reading = readCodexUsage({ login, now });
+  return { login, reading, until: benchedUntil(reading),
+    claude: { five_hour: asClaude(reading.five_hour), seven_day: asClaude(reading.seven_day), at: reading.at, none: reading.none } };
+}

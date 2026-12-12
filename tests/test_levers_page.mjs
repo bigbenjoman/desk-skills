@@ -1,7 +1,9 @@
 // suite: levers pages (the offline Levers pages rendered from view.json, DS-1069)
 // layer: L1
+// covers: desk/bin/levers-page.mjs desk/bin/levers-view.mjs desk/bin/levers-slices.mjs desk/bin/quota-per-ticket.mjs
 import { existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -130,8 +132,8 @@ const sec = (h, id) => { const i = h.indexOf(`aria-labelledby="${id}"`); return 
 
 // The page's own script against a stand-in DOM: the elements it reads by id, every data-range button and
 // view, a Copy button per data-copy, a window with a location at `hash` and a localStorage holding
-// `store`, opened at `now`.
-function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true } = {}) {
+// `store`, opened at `now`: the file's fixed NOW2 unless given, so no block reads the real clock (DS-1519).
+function run(html, { hash = '', now = NOW2, store = {}, clipboard = true } = {}) {
   const script = html.split('<script>').pop().split('</script>')[0];
   const json = html.split('<script type="application/json" id="levers-view">')[1].split('</script>')[0];
   const build = html.split('<script type="application/json" id="levers-build">')[1].split('</script>')[0];
@@ -347,9 +349,62 @@ function run(html, { hash = '', now = Date.now(), store = {}, clipboard = true }
   const names = none.repos.map((r) => r.name);
   const listed = `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
   t('AC7 empty: three repos, in the view’s order', names.slice().sort().join(), 'ai-agents,desk-skills,studia-web');
-  t('AC7 empty: says nothing is tested, naming the repos', /<h2 id="vh">[^<]*<\/h2>/.exec(e)?.[0] ?? e.slice(0, 400), `<h2 id="vh">desk isn’t testing anything in ${listed}.</h2>`);
-  t('AC7 empty: and why', /<p>[^<]*<\/p>/.exec(e.split('</h2>')[1] ?? '')?.[0], `<p>Levers are set to none for ${listed}, so every ticket there runs the way it did before levers. Turn levers on and desk starts testing them on half of new tickets.</p>`);
-  t('AC7 empty: no tiles or chart', /class="tiles"|class="card chart"/.test(e), false);
+  const rows = none.repos.map((r) => r.row_at);
+  const h2 = /<h2 id="vh">([^]*?)<\/h2>/.exec(e)?.[1] ?? e.slice(0, 400);
+  t('AC7 empty: says nothing is tested, naming the repos, the setting and each row', h2.replace(/<[^>]+>/g, ''), `No lever trial is running in ${listed}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${rows.slice(0, -1).join(', ')} and ${rows.at(-1)}.`);
+  t('AC7 empty: each row set as code', count(h2, /<span class="mono">[^<]+config\.md:\d+<\/span>/g), 3);
+  t('AC7 empty: and what each row reads', [...e.matchAll(/<li><span>([^<]*)</g)].map((m) => m[1]).join(' | '), names.map((n) => `${n}: its row reads none.`).join(' | '));
+  t('AC7 empty: with no merged ticket, the tiles have no number yet', count(e, /<span class="st s-grey">No number yet<\/span><span class="cmp">No data yet\.<\/span>/g), 4);
+}
+
+// DS-1493: with no repo on auto, the Overview's tiles and chart read every merged ticket desk has, named
+// as not a trial, and it leads with the setting that starts trials.
+{
+  const at = (d) => `2026-11-${String(d).padStart(2, '0')}T09:00:00.000Z`;
+  const tk = (key, d, o) => ({ slug: DS, batch: null, key, admitted_at: at(d), merged_at: at(d + 1), state: 'done', cost: 10, cost_complete: true, input: 21_000_000, output: 100_000,
+    location: 'local', tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 }, starts: 2, denials: 1, fix_tries: 0, start_records: [{ at: at(d) }], ...o });
+  const merged = [
+    tk('DS-1', 9, { cost: 10 }), tk('DS-2', 10, { cost: 12 }), tk('DS-3', 11, { cost: 14 }),
+    // A cloud ticket with its usage captured: counted, but not in cost.
+    tk('DS-4', 11, { location: 'cloud', cost: 0, cost_complete: false, input: 0, tokens: { input: 1_000_000, output: 1, cache_read: 2_000_000, cache_write: 0 } }),
+    // A cloud ticket whose usage was never captured: left out.
+    tk('DS-5', 11, { location: 'cloud', cost: 0, cost_complete: false, input: 0, tokens: { input: null, output: null, cache_read: null, cache_write: null } }),
+    // A local ticket whose cost was not fully read: left out, and said so.
+    tk('DS-6', 11, { cost: 3, cost_complete: false }),
+  ];
+  const m = machine({ now: NOW1 });
+  const v = V.buildView({ ...m, now: NOW1, tz: 'UTC', generatedAt: NOW1, measuredInputs: (r) => (r.slug === DS ? merged : []) });
+  const h = mainOf(P.renderPages(v)['index.html']);
+  const tile = (title) => new RegExp(`<span class="lb">${title}</span><span class="v[^"]*">([^<]*)<`).exec(h)?.[1];
+  t('DS-1493 AC1 cost per ticket: the local tickets with their cost', tile('Cost per ticket'), '$12.00');
+  t('DS-1493 AC1 tokens per ticket: the captured cloud ticket counted', tile('Tokens per ticket'), '16.5M');
+  t('DS-1493 AC1 fix tries per ticket', tile('Fix tries per ticket'), '0.00');
+  t('DS-1493 AC1 time per ticket', tile('Time per ticket'), '24.0h');
+  t('DS-1493 AC1 the chart draws the days with tickets', count(/<section class="card chart"[^]*?<\/section>/.exec(h)?.[0] ?? '', /<circle [^>]*class="pt"/g) > 0, true);
+  t('DS-1493 AC1 named as not a trial, the pinned lever and both kinds of cloud ticket', /<div class="inote"><svg[^]*?<\/svg><span>([^<]*)<\/span><\/div>/.exec(h)?.[1],
+    'Not a trial: these figures are every ticket merged in the last 180 days, with preflight on by hand in desk-skills. 1 cloud ticket counts in every figure but cost: a cloud session reports no cost. 1 cloud ticket is left out of every figure: its usage is unknown. 1 other ticket is left out of every figure: desk couldn’t read its full cost, or it ran with other levers than desk set.');
+  const names = v.repos.map((r) => r.name);
+  const rowAt = { 'desk-skills': `${join(m.configRoot, 'repos', DS, 'config.md')}:11`, 'ai-agents': `${join(m.configRoot, 'repos', 'acme__ai-agents', 'config.md')}:11`, 'studia-web': join(m.configRoot, 'repos', 'acme__studia-web', 'config.md') };
+  const at3 = names.map((n) => rowAt[n]);
+  t('DS-1493 AC2 the first line names the repos, the setting and the line of each config to change', /<main[^>]*>\s*<section class="verdict"[^>]*>(?:<div class="top">[^]*?<\/div>)?<h2 id="vh">([^]*?)<\/h2>/.exec(P.renderPages(v)['index.html'])?.[1].replace(/<[^>]+>/g, ''),
+    `No lever trial is running in ${names.slice(0, -1).join(', ')} and ${names.at(-1)}: trials start once a repo’s Phase 0 levers row (config §3b) names auto, at ${at3.slice(0, -1).join(', ')} and ${at3.at(-1)}.`);
+  t('DS-1493 AC2 each repo says what its row reads', [...h.matchAll(/<li><span>([^<]*)<\/span><\/li>/g)].map((x) => x[1]).join(' | '),
+    names.map((n) => (n === 'desk-skills' ? 'desk-skills: its row names preflight, so that lever is on for every ticket.'
+      : n === 'ai-agents' ? 'ai-agents: its row reads none.' : 'studia-web: it has no Phase 0 levers row.')).join(' | '));
+  t('DS-1493 AC2 no more "once a repo is set to auto"', h.includes('set to auto'), false);
+  // A problem the verdict names, and a result desk can't read, stay on the start card.
+  const card = (view) => /<section class="verdict"[^]*?<\/section>/.exec(mainOf(P.renderPages(view)['index.html']))?.[0] ?? '';
+  const breached = card({ ...v, panels: { ...v.panels, guardrails: { ...v.panels.guardrails, rows: [{ status: 'breached', lever: 'preflight', repo: 'desk-skills', name: 'parks' }] } } });
+  t('DS-1493 a breached check an earlier trial left: badge, words and the setting on the start card',
+    `${breached.includes('A check over its limit')} ${/<p>The [^<]* check on preflight in desk-skills went over its limit\./.test(breached)} ${breached.includes('No lever trial is running')}`, 'true true true');
+  const broken = card({ ...v, line: { ...v.line, state: 'broken', error: { file: '/x/lever-evals.jsonl', line: 3 } } });
+  t('DS-1493 a result desk can’t read: the start card still leads, naming the file', `${broken.includes('No lever trial is running')} ${broken.includes('lever-evals.jsonl</span> can’t be read')}`, 'true true');
+  // Evidence an earlier trial left, with no repo on auto now: the measured tickets, still not a trial.
+  const leftover = V.buildView({ ...machine({ now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, measuredInputs: (r) => (r.slug === DS ? merged : []) });
+  t('DS-1493 evidence on record, no repo on auto: the figures are the measured tickets', `${leftover.panels.trends.measured?.days} ${leftover.panels.trends.metrics.cost.counts.to_date}`, '180 3');
+  // A repo on auto keeps the trial figures alone.
+  const auto = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files: sixFiles }), now: NOW2, tz: 'UTC', generatedAt: NOW2, measuredInputs: () => { throw new Error('read with a repo on auto'); } });
+  t('DS-1493 a repo on auto: trends read the evaluations’ evidence, not every merged ticket', `${auto.panels.trends.measured ?? 'none'} ${auto.panels.trends.metrics.cost.counts.to_date}`, `none ${six.panels.trends.metrics.cost.counts.to_date}`);
 }
 
 // AC8: an old anchor lands on the page that now holds it.
@@ -453,6 +508,29 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   t('decision: an item with no revert behind it asks without saying desk turned it off', never.includes('codex in desk-skills needs your decision.') && !never.includes('If desk turns it off again'), true);
 }
 
+// DS-1327: the Off row shows the day the lever went off, never the day of the evaluation that read it later.
+{
+  const NOW4 = Date.parse('2026-12-02T15:18:00.000Z');
+  const m = machine({ repos: [{ slug: DS, gh: 'bigbenjoman/desk-skills', levers: '`auto`' }, { slug: 'acme__ai-agents', gh: 'acme/ai-agents', levers: null }], now: NOW4 });
+  const evalAt = '2026-12-02T03:00:00.000Z';
+  w(join(m.root, DS, 'lever-evals.jsonl'), jsonl([{ ...ev('memory', { state: 'reverted', on: 20, off: 23 }), at: evalAt }, { ...ev('preflight', { state: 'reverted', on: 20, off: 23 }), at: evalAt }]));
+  // memory's revert is on the log; preflight's is not recorded at all.
+  w(join(m.root, DS, 'levers.jsonl'), jsonl([
+    { v: 1, repo: DS, lever: 'memory', id: 'm1', at: '2026-11-23T09:00:00.000Z', kind: 'transition', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds' },
+    // Kept off by hand on the 28th, then that undone on the 30th: the undo restores the revert of the 23rd.
+    { v: 1, repo: DS, lever: 'memory', id: 'm2', at: '2026-11-28T09:00:00.000Z', kind: 'override', from: 'reverted', to: 'off', value: 'off', actor: 'ben', reason_code: 'ben_override' },
+    { v: 1, repo: DS, lever: 'memory', id: 'm3', at: '2026-11-30T09:00:00.000Z', kind: 'override', from: 'overridden', to: 'reverted', actor: 'ben', reason_code: 'ben_undo', restores: { id: 'm1', at: '2026-11-23T09:00:00.000Z' } },
+  ]));
+  const view = V.buildView({ ...m, now: NOW4, tz: 'UTC', generatedAt: NOW4 });
+  const cell = (lever) => view.panels.board.levers.find((l) => l.lever === lever).cells.find((c) => c.repo === 'desk-skills');
+  t('DS-1327 AC4 a lever off since 23 Nov carries that turn-off time, not the evaluation day', cell('memory').turned_off_at, '2026-11-23T09:00:00.000Z');
+  t('DS-1327 AC5 a lever with no recorded turn-off carries none', cell('preflight').turned_off_at, undefined);
+  const html = P.renderPages(view, { now: NOW4 })['levers.html'] ?? '';
+  const badge = (lever) => (html.split(`data-lever="${lever}"`)[1] ?? html.split(`>${lever}<`)[1] ?? '').split('</tr>')[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  t('DS-1327 AC4 the row reads Off · 23 Nov', /Off · 23 Nov/.test(badge('memory')), true);
+  t('DS-1327 AC5 a row with no turn-off time shows no date', /Off · \d/.test(badge('preflight')), false);
+}
+
 // Text from the view is escaped, and the head cannot close its script element.
 {
   const evil = structuredClone(six);
@@ -495,8 +573,48 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [rowIn(sec, 'config (baseline)').includes(cellsN('30', '$4.00', '—', '2')), rowIn(sec, '20%').includes(cellsN('30', '$3.00', '−25%', '3.5')), rowIn(sec, '45%').includes(cellsN('30', '$4.40', '+10%', '1'))].join(' '), 'true true true');
   t('AC8 an old #handoffs-h link lands on the handoff-threshold page', run(pages['index.html'], { hash: '#handoffs-h' }).replaced, 'lever-handoff-threshold.html#handoffs-h');
 }
+// DS-1437 AC7: the start-text lever's page shows desk text bytes loaded per start for each arm.
 {
-  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet: { tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
+  const report = { config: { tickets: 30, starts: 90, bytes_per_start: 60000 }, diet: { tickets: 30, starts: 84, bytes_per_start: 45000 } };
+  const built = withEval({ ...ev('start-text', { state: 'trial', on: 30, off: 30 }), start_text_report: report });
+  t('DS-1437 AC7 the view carries each repo\'s latest per-arm start-text report, with its baseline', j((built.panels.start_text?.repos ?? []).map((r) => [r.name, r.lever, r.baseline, Object.keys(r.arms)])), j([['desk-skills', 'start-text', 'config', ['config', 'diet']]]));
+  const pages = P.renderPages(built);
+  const sec = secOf(pages['lever-start-text.html'], 'start-text-h');
+  t('DS-1437 AC7 the baseline first, then diet', [...sec.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), 'config (baseline),diet');
+  t('DS-1437 AC7 each arm\'s tickets, starts, bytes per start and change against the baseline',
+    [rowIn(sec, 'config (baseline)').includes(cellsN('30', '90', '60,000', '—')), rowIn(sec, 'diet').includes(cellsN('30', '84', '45,000', '−25%'))].join(' '), 'true true');
+  t('DS-1437 AC7 no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-start-text.html' && h.includes('id="start-text-h"')).length, 0);
+}
+{
+  // DS-1453 AC10: each check shows its sequential statistic against its boundary.
+  const built = withEval(ev('failure-class', { state: 'trial', on: 34, off: 33, guardrails: [
+    { name: 'ci-reds', est: 1.6, lo90: 1.1, hi90: 2.4, margin: 1.25, p_worse: 0.9, sprt: { rule: 'sprt', statistic: 3.41, boundary: 4.09, crossed: false } },
+    { name: 'acceptance', est: -0.3, lo90: -0.45, hi90: -0.15, margin: -0.15, p_worse: 0.97, sprt: { rule: 'sprt', statistic: 4.5, boundary: 4.09, crossed: true } },
+    { name: 'non-convergence-XS', kind: 'sequential', status: 'ok', est: null, margin: 1.4, sprt: { rule: 'count', statistic: 1, boundary: 2, crossed: false } },
+    { name: 'review-p0-p1', status: 'not_applicable', est: null, margin: 1.25 },
+    { name: 'redo', est: 1.1, lo90: 0.9, hi90: 1.3, margin: 1.25, p_worse: 0.3, sprt: { rule: 'sprt', statistic: 2.1, boundary: 3.4, crossed: false } },
+  ] }));
+  const sec = secOf(P.renderPages(built)['lever-failure-class.html'], 'ck');
+  const rowOf = (name) => sec.split('<tr>').find((r) => r.includes(name)) ?? '';
+  t('AC10 the checks table has a column for the test against its boundary', sec.includes('<th scope="col" class="n">Test, against its boundary</th>'), true);
+  t('AC10 a check shows its statistic of its boundary', rowOf('Failed CI').includes('<td class="n">3.41 of 4.09</td>'), true);
+  t('AC10 the new signals are named for what they count', [rowOf('Non-converged tickets, band XS') !== '', rowOf('Stage 7 redos per ticket').includes('<td class="n">2.10 of 3.40</td>')].join(' '), 'true true');
+  t('AC10 a check whose test crossed reads breached', [rowOf('accepted').includes('<td class="n">4.50 of 4.09</td>'), rowOf('accepted').includes('Over the limit')].join(' '), 'true true');
+  t('AC10 a band\'s count rule reads in tickets', rowOf('band XS').includes('<td class="n">1 of 2 tickets</td>'), true);
+  t('AC10 a check that does not apply has no test and says so', [rowOf('Serious review').includes('<td class="n">—</td>'), rowOf('Serious review').includes('Not applicable')].join(' '), 'true true');
+}
+{
+  // DS-1438 AC10: the rereview-seats lever on trial shows its shadow-miss count against the stop boundary.
+  const built = withEval(ev('rereview-seats', { state: 'trial', on: 20, off: 20, guardrails: [
+    { name: 'shadow-misses', kind: 'sequential', status: 'ok', est: 0.125, confirmed: 8, missed: 1, margin: 0.2, sprt: { rule: 'binomial', statistic: 0.41, boundary: 2.94, crossed: false } },
+  ] }));
+  const sec = secOf(P.renderPages(built)['lever-rereview-seats.html'], 'ck');
+  const row = sec.split('<tr>').find((r) => r.includes('Confirmed findings missed')) ?? '';
+  t('DS-1438 AC10 the shadow-miss row shows the misses of the confirmed findings, and its test against the boundary',
+    [row.includes('<td class="n">1 of 8 (13%)</td>'), row.includes('<td class="n">0.41 of 2.94</td>')].join(' '), 'true true');
+}
+{
+  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet:{ tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
     haiku: { tickets: 40, usd_per_ticket: 12, decision: 'revert', reason: 'acceptance dropped past its margin' } };
   const built = withEval({ ...ev('worker-model', { state: 'trial', on: 40, off: 40 }), value_report: report });
   const pages = P.renderPages(built);
@@ -505,6 +623,13 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('values: each model\'s tickets, dollars per ticket and the change against the baseline',
     [rowIn(sec, 'config (baseline)').includes(cellsN('40', '$10.00', '—')), rowIn(sec, 'sonnet').includes(cellsN('40', '$6.00', '−40%')), rowIn(sec, 'haiku').includes(cellsN('40', '$12.00', '+20%'))].join(' '), 'true true true');
   t('values: and its own decision, the reason beside it', [rowIn(sec, 'sonnet').includes('title="blind audits are due and not yet recorded">Still testing</span>'), rowIn(sec, 'haiku').includes('>Turn it off</span>'), rowIn(sec, 'config (baseline)').includes('</span>')].join(' '), 'true true false');
+}
+{
+  // DS-1551 AC5: the text-model lever's page shows each arm's Stage 7 dollars per ticket and redo rate.
+  const report = { config: { tickets: 40, usd_per_ticket: 2, redos_per_ticket: 0.1 }, sonnet: { tickets: 40, usd_per_ticket: 1, redos_per_ticket: 0.15, decision: 'hold', reason: 'too few' } };
+  const page = P.renderPages(withEval({ ...ev('text-model', { state: 'trial', on: 40, off: 40 }), value_report: report }))['lever-text-model.html'];
+  const sec = secOf(page, 'values-h');
+  t('DS-1551 AC5 each arm\'s Stage 7 dollars and redos per ticket', [sec.includes('Stage 7 $ per ticket'), sec.includes('Redos per ticket'), rowIn(sec, 'config (baseline)').includes(cellsN('40', '$2.00', '—', '0.1')), rowIn(sec, 'sonnet').includes(cellsN('40', '$1.00', '−50%', '0.15')), rowIn(sec, 'sonnet').includes('>Still testing</span>')].join(' '), 'true true true true true');
 }
 
 // DS-1084: a pair trial's item names no one lever, so each of its levers' pages draws its two choices,
@@ -570,6 +695,90 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [twoPage.includes('Bench report 2026-12-03 judges endpoint models against opus: it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus.</p>'), twoPage.includes('has no baseline arm')].join(' '), 'true false');
   t('DS-1038 a lever that picks no model has no bench section', pages['lever-codex.html'].includes('bench-h"'), false);
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
+}
+
+// DS-1451 AC5: the codex lever on trial shows its two own checks, each with on against off and its limit.
+{
+  const codexEval = ev('codex', { state: 'trial', on: 12, off: 13, min: 40, guardrails: [
+    { name: 'codex-p0-p1', est: 0.9, lo90: 0.6, hi90: 1.3, margin: 0.8, p_worse: 0.3 },
+    { name: 'codex-unique-share', est: 1.1, lo90: 0.8, hi90: 1.4, margin: 0.8, p_worse: 0.05 },
+  ] });
+  const files = { ...sixFiles, [`${DS}/lever-evals.jsonl`]: jsonl([...evals, codexEval]) };
+  const v = V.buildView({ ...machine({ repos: autoRepos, now: NOW2, files }), now: NOW2, tz: 'UTC', generatedAt: NOW2 });
+  const checks = P.renderPages(v)['lever-codex.html'].split('id="ck"')[1]?.split('</section>')[0] ?? '';
+  const row = (label) => checks.split('<tr>').find((r) => r.includes(label))?.replace(/<[^>]+>/g, '|').split('|').filter((x) => x.trim()).slice(0, 3).join(' / ') ?? null;
+  t('DS-1451 AC5 confirmed P0 and P1 findings per Codex run: on against off, and the limit', row('Confirmed P0 and P1 findings per Codex run'), 'Confirmed P0 and P1 findings per Codex run / 10% fewer / 20% fewer');
+  t('DS-1451 AC5 the Codex seat\'s unique share: on against off, and the limit', row('Share of findings only Codex raised'), 'Share of findings only Codex raised / 10% more / 20% fewer');
+  t('DS-1451 neither is read as the shared review findings check', checks.includes('Serious review findings per ticket'), false);
+}
+
+{
+  // The hold-hours cards on the local Trends page, and their absence from a render meant for sharing.
+  const H = await import('../desk/bin/hold-hours.mjs');
+  const at = (h) => iso2(NOW2 - h * HOUR);
+  const figures = H.holdFigures({
+    repos: [{ slug: DS, name: 'desk-skills', tickets: [{ key: 'DS-1', added_at: at(60), merged_at: at(5) }, { key: 'DS-2', added_at: at(60), merged_at: at(5) }],
+      asks: [{ key: 'DS-1', since: at(40), raised_at: at(40), presented: [], answered: { by: 'person', at: at(39.5) } }], answered: [] }],
+    intervals: () => [{ key: 'DS-1', cause: 'usage: pacing', start: at(50), end: at(48) }, { key: 'DS-2', cause: 'usage: escalation', start: at(30), end: at(29) }],
+    lines: [{ repo: DS, ticket: 'DS-0', ended_at: at(50), allowance: { codex: [{ name: 'c1', seven_day: 10, at: at(50) }] } },
+      { repo: DS, ticket: 'DS-1', ended_at: at(20), allowance: { codex: [{ name: 'c1', seven_day: 16, at: at(20) }] } }],
+    now: NOW2,
+  });
+  const held = { ...six, panels: { ...six.panels, hold_hours: { state: 'ok', ...figures } } };
+  const local = P.renderPages(held)['trends.html'];
+  const card = (id) => sec(local, id);
+  t('DS-1447 AC1 the hold-hours card draws each cause', ['Usage pacing</th><td class="n">2.0h</td><td class="n">1</td><td class="n">1.0h</td>', 'Escalation waiting on usage</th><td class="n">1.0h</td>'].every((s) => card('t-hold').includes(s)), true);
+  t('DS-1447 AC1 it names the ticket held longest and why', card('t-hold').includes('Held longest: DS-1 (desk-skills) 2.0h, Usage pacing 2.0h'), true);
+  t('DS-1447 AC4 a cause with no holds draws no data, never 0', card('t-hold').includes('Login usage limit</th><td colspan="3"><span class="muted">No data</span><span class="note"> · no shipped ticket held by it in the window</span>'), true);
+  t('DS-1447 AC2 your minutes per park, and no data for escapes', [card('t-person').includes('Park</th><td class="n">30 min</td>'), card('t-person').includes('Escape</th><td colspan="3"><span class="muted">No data</span>')].join(' '), 'true true');
+  t('DS-1447 AC3 Codex allowance per shipped ticket, OpenCode Go no data', [card('t-allow').includes('Codex</th><td class="n">6.0 points</td>'), card('t-allow').includes('OpenCode Go</th><td colspan="3"><span class="muted">No data</span>')].join(' '), 'true true');
+  t('DS-1447 no spend figure on any of the cards', ['t-hold', 't-person', 't-allow'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false');
+  // AC5: the cards reach a page only through renderPages or the Trends slice, and only the local Levers
+  // writers call those, so a render meant for sharing beyond this computer has to be added here and leave them out.
+  const bin = fileURLToPath(new URL('../desk/bin/', import.meta.url));
+  const renders = readdirSync(bin, { recursive: true }).filter((f) => /\.mjs$/.test(f))
+    .filter((f) => /\b(?:renderPages|trendsSlice|writeSlices)\(/.test(readFileSync(join(bin, f), 'utf8'))).sort();
+  t('DS-1447 AC5 only the local Levers writers render the pages that carry the cards', j(renders), j(['levers-page.mjs', 'levers-refresh.mjs', 'levers-slices.mjs', 'levers-view.mjs']));
+}
+
+{
+  // The usage-limit cards on the local Trends page, and their absence from any render meant for sharing.
+  const Q = await import('../desk/bin/quota-per-ticket.mjs');
+  const HR = 3_600_000, M = 'claude-opus-test', A = 'a@example.com', T0 = NOW2 - 30 * HR;
+  const r = (u) => ({ seven_day: { utilization: u / 100, resetsAt: Math.floor((NOW2 + 72 * HR) / 1000) } });
+  const out = (units) => ({ [M]: { input: 0, output: units * 20_000, cache_read: 0, cache_write: 0 } });
+  const readings = [[10, 12], [12, 15], [15, 19], [19, 24]].map(([a, b], i) => ({ repo: DS, ticket: `R-${i}`, account: A, started_at: iso2(T0 + i * HR), ended_at: iso2(T0 + (i + 1) * HR), windows: { start: r(a), end: r(b) }, tokens: null }));
+  const requests = [2, 3, 4, 5].map((u, i) => ({ at: T0 + i * HR + HR / 2, account: A, mode: 'headless', model: M, tokens: out(u)[M] }));
+  const quota = Q.quotaFigures({
+    lines: [...readings, { repo: DS, ticket: 'DS-1', account: A, models: out(4), tokens: out(4)[M], escalated: true }],
+    requests, weights: { logins: { bench: { fitted_at: '2026-12-01', models: { [M]: { input: null, output: 50, cache_read: 1, cache_write: 10 } } } } },
+    shipped: [{ slug: DS, repo: 'desk-skills', key: 'DS-1', merged_at: iso2(NOW2 - 2 * HR), band: 'M', cloud: false }, { slug: DS, repo: 'desk-skills', key: 'DS-2', merged_at: iso2(NOW2 - HR), band: 'S', cloud: true }], now: NOW2,
+  });
+  const withQuota = { ...six, panels: { ...six.panels, quota: { state: 'ok', ...quota, note: null } } };
+  const local = P.renderPages(withQuota)['trends.html'];
+  const card = (id) => sec(local, id);
+  t('DS-1446 AC1 a shipped ticket\'s weekly points with their interval', card('t-qticket').includes('DS-1 (desk-skills)</th><td class="n">M</td><td class="n">4.0 <span class="note">('), true);
+  t('DS-1446 AC1 an uncalibrated 5-hour window draws no data, never 0', card('t-qticket').includes('<span class="muted">No data</span><span class="note"> · not enough data</span>'), true);
+  t('DS-1446 AC7 a cloud ticket without captured usage reads incomplete', card('t-qticket').includes('DS-2 (desk-skills)</th><td colspan="4"><span class="muted">No data</span><span class="note"> · incomplete'), true);
+  t('DS-1446 AC3 the calibration states spans, readings, interval and the lower-bound flag', card('t-qcal').includes(`${A}, Headless, Weekly</th><td class="n">4</td><td class="n">5</td><td class="n">1 <span class="note">(`), true);
+  t('DS-1446 AC3 interactive with no spans: not enough data', card('t-qcal').includes(`${A}, Interactive, Weekly</th><td colspan="4"><span class="muted">No data</span><span class="note"> · not enough data</span>`), true);
+  t('DS-1446 AC6 the trend shows raw and standardised side by side', card('t-qtrend').includes('<th scope="col" class="n">Raw</th><th scope="col" class="n">Standardised</th>'), true);
+  t('DS-1446 AC4 each day\'s rise, its local use and the outside or cloud share', [...card('t-qout').matchAll(/<td class="n">(\d+)%<\/td>/g)].map((m) => m[1]).join(' '), '0');
+  t('DS-1446 no spend figure on any of the cards', ['t-qtrend', 't-qticket', 't-qcal', 't-qout'].map((id) => /\$\d/.test(card(id))).join(' '), 'false false false false');
+  const empty = P.renderPages({ ...six, panels: { ...six.panels, quota: { state: 'empty', ...Q.quotaFigures({ lines: [], requests: [], weights: {}, shipped: [], now: NOW2 }), note: Q.NO_WEIGHTS } } })['trends.html'];
+  t('DS-1446 with nothing recorded each card says why', [sec(empty, 't-qtrend').includes('No data'), sec(empty, 't-qcal').includes('No data'), empty.includes(Q.NO_WEIGHTS)].join(' '), 'true true true');
+  // AC8: the cards reach a page only through the Levers view's quota panel, which only the local Levers
+  // writers render (DS-1447 AC5 above), and nothing but the Levers view reads the module or its files: so
+  // a render meant for sharing beyond this computer, and desk-ui's usage view among them, carries none of them.
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  // desk-ui's sources, once its branch has merged here.
+  const uiSrc = join(root, 'desk', 'ui', 'src');
+  const files = [...readdirSync(join(root, 'desk', 'bin'), { recursive: true }).map((f) => join('desk', 'bin', f)), ...(existsSync(uiSrc) ? readdirSync(uiSrc, { recursive: true }).map((f) => join('desk', 'ui', 'src', f)) : [])]
+    .filter((f) => /\.(m?js|jsx)$/.test(f));
+  const readers = files.filter((f) => /quota-per-ticket\.mjs|quota-requests\.json/.test(readFileSync(join(root, f), 'utf8'))).sort();
+  t('DS-1446 AC8 only the local Levers view and page read the quota figures', j(readers), j(['desk/bin/levers-page.mjs', 'desk/bin/levers-view.mjs', 'desk/bin/quota-per-ticket.mjs']));
+  const ui = files.filter((f) => /desk-ui|desk-q-model|ui\/src/.test(f));
+  t('DS-1446 AC8 desk-ui\'s usage view reads none of them', ui.some((f) => f.endsWith('desk-q-model.mjs')) && ui.every((f) => !/quota-per-ticket|quota-requests|quota-weights|panels\.quota|\bquota\.tickets\b/.test(readFileSync(join(root, f), 'utf8'))), true);
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
