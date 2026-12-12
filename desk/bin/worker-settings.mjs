@@ -947,6 +947,15 @@ if (opt.wrappers && existsSync(HINTS_HOOK)) {
   settings.hooks = { ...hooks, PreToolUse: [...(hooks.PreToolUse || []), { matcher: 'Bash', hooks: [{ type: 'command', command: `python3 "${HINTS_HOOK}" ${sq(resolve(opt.out))} ${sq(resolve(wrappersFile(opt.out)))}`, timeout: 10 }] }] };
 }
 // lever-part: wrappers end
+// lever-part: meter start
+// With the meter lever on, the same hook file reports after every tool call what the worker's session
+// has used so far (turns, context, cost, time). On its own lever, whether or not wrappers is on.
+const METER_HOOK = join(E.HOME, '.claude', 'hooks', 'desk-worker-hints.py');
+if (mode === 'worker' && E.leverOn('meter') && existsSync(METER_HOOK)) {
+  const hooks = settings.hooks || {};
+  settings.hooks = { ...hooks, PostToolUse: [...(hooks.PostToolUse || []), { hooks: [{ type: 'command', command: `python3 "${METER_HOOK}" --meter "${join(E.binDir(), 'meter-cost.mjs')}"`, timeout: 10 }] }] };
+}
+// lever-part: meter end
 
 // Validate before writing: a silently-ignored settings file is full permissions.
 const p = JSON.parse(JSON.stringify(settings)).permissions;
