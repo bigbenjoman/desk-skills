@@ -128,6 +128,8 @@
 // (done records nothing; the next pass checks again). `upload-page` is the machine's too: the upload queue
 // paused because the uploader found no comment composer on GitHub's PR page, a desk fault every repo's
 // screenshot uploads wait on (done records nothing; an upload after desk is installed again clears it).
+// `upload-fault` is the repo's: its last pass could not run the upload queue, add a job to it or read its
+// results, naming why and the PRs waiting (done records nothing; the first pass with no such fault clears it).
 // `lease-trial` is the machine's too: the lease trial has run its days with a kind still in shadow, and
 // on-clean, on-all or keep sets the profile's lease-kinds row and restarts the trial for what stays in shadow. `step:<KEY>` is the repo's too: a step only the person takes, which every ticket
 // it names, in any of the repo's batches, waits on to merge (done records nothing; the pass reads the step from Jira).
@@ -586,8 +588,10 @@ import {
 import {
   PAGE_RESUMES,
   SIGNIN_CMD,
+  readUploadFault,
   readUploadQueue,
   uploadPause,
+  uploadQueueFile,
   waitingPrs,
 } from './upload-queue.mjs';
 import {
@@ -2508,6 +2512,26 @@ function pageItems(batches, { home = false } = {}) {
     since: timeOf(p.at) } }];
 }
 
+// ---- a repo's uploads that cannot reach the upload queue (upload-queue.mjs readUploadFault): one item -
+// While a batch's last pass could not run the machine's upload queue, add a job to it or read its
+// results, that batch's screenshots wait with no result to show, so it is one item for the repo naming
+// each cause and PR. done records nothing: the first pass with no such fault drops it.
+const FAULT = 'upload-fault';
+function faultItems(batches) {
+  const found = batches.map((b) => ({ b, f: readUploadFault(b.stateDir) })).filter((x) => x.f);
+  if (!found.length) return [];
+  const r = batches.find((b) => b.batch == null) ?? found[0].b;
+  const faults = found.flatMap((x) => x.f.faults);
+  const prs = [...new Set(faults.filter((f) => f.pr).map((f) => `PR #${f.pr} (${f.key})`))];
+  return [{ r, dir: standingDir(r), t: { key: FAULT }, item: { kind: FAULT, repoLevel: true,
+    need: `${r.repo}'s screenshot uploads are failing before they start: ${[...new Set(faults.map((f) => one(f.why)))].join('; ')}. Each pass tries again; if it stays, check that ${uploadQueueFile()} and its folder can be written and the disk has room`,
+    // The cause names a pid or a time that differs each pass, so it is put off as the one fault it is.
+    putOffNeed: 'screenshot uploads fail before they start',
+    note: prs.length ? `Waiting for their screenshots: ${andList(prs)}.` : 'No PR is named as waiting on it yet.',
+    actions: [['done', 'the next pass tries the uploads again and drops this item once they start; until then it stays'], ['not-now']],
+    since: finite(Math.min(...found.map((x) => timeOf(x.f.since) ?? Infinity))) } }];
+}
+
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
 // newer commit, every repo runs old desk code, so it is one item naming the reason and the shard. It is
@@ -3470,8 +3494,8 @@ export function needsCount(r) {
     offItems.push(...off);
   }
   for (const f of (r.batches ?? [r]).filter((x) => x.q).flatMap((b) => [...linkItems(b), ...unpromotedItems(b), ...promotionItems(b), ...ownerItems(b), ...prodGateItems(b), ...standingPromotionItems(b), ...baseRedItems(b), ...repairWaitItems(b), ...baseNoCiItems(b), ...offlineRunnerItems(b), ...duplicateItems(b)])) place(f, f.r.stateDir);
-  for (const s of reviewerItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir);
   const own = (r.batches ?? [r]).filter((x) => x.q);
+  for (const s of [...reviewerItems(own), ...faultItems(own)]) place(s, s.dir);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
@@ -3618,7 +3642,8 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const f of inScope.flatMap(prodGateItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir, f.behind, false);
   for (const f of inScope.flatMap(standingPromotionItems)) repoItem(f.r, f.t, f.item, f.item.since, f.r.stateDir);
   for (const slug of new Set(inScope.map((x) => x.slug))) {
-    for (const s of reviewerItems(repos.filter((x) => x.slug === slug && !x.error && x.q))) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+    const all = repos.filter((x) => x.slug === slug && !x.error && x.q);
+    for (const s of [...reviewerItems(all), ...faultItems(all)]) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of repoStalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3923,7 +3948,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:')) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTION_APPROVE) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === REPO_STALLED || ticket.startsWith(`${REPO_STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === FAULT || ticket === LEASE_TRIAL || ticket === MACOS_WAIT || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket === OTHERS_PRS || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(ROUTED) || ticket.startsWith(PROPOSAL) || ticket.startsWith('stuck-pr:')) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -4499,6 +4524,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === TRUST) return say(true, 'noted: the next read checks the login\'s answers again; once every checkout is trusted this item goes and cloud starts resume; done records nothing.');
   if (i.kind === LEASE_TRIAL) return leaseTrialAnswer(verb, now, say);
   if (i.kind === PAGE) return say(true, 'noted: once desk is installed again, the next upload checks the page; once it finds the composer this item goes and the upload queue resumes.');
+  if (i.kind === FAULT) return say(true, 'noted: the next pass tries the uploads again, and this item goes once they start; done records nothing.');
   if (i.kind === MACOS_WAIT) return say(true, 'noted: this item goes once the macOS lane passes a newer commit and the next release installs it; done records nothing.');
   if (i.kind === 'step' && verb === 'admit') return say(true, `nothing recorded. Run /desk-admit ${i.step} in ${rootOf(i.r)}; what waits on it stays held until it is Done.`);
   if (i.kind === 'step') return say(true, `noted: the next pass that reads ${i.step} from Jira lifts the hold on what waits for it once it is Done${i.r.ctx?.merges ? ', and desk then merges them' : ''}.`);

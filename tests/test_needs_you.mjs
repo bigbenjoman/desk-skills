@@ -2666,6 +2666,29 @@ if (PART === 1) {
   rmSync(uq);
 }
 
+// ---- DS-1603: uploads that fail before they reach the upload queue are one item for the repo ---------
+if (PART === 1) {
+  const { settleUploadFault } = await import('../desk/bin/upload-queue.mjs');
+  const rvState = join(env.HOME, '.desk-autopilot', 'acme__rv');
+  const rvBatch = () => N.collect({ word: 'rv' }).scope[0];
+  const faults = (word) => N.collect(word ? { word } : {}).items.filter((i) => i.kind === 'upload-fault');
+  const before = N.needsCount(rvBatch()).shown;
+  const locked = (pid) => `RV-1: image upload to PR #301 did not join the machine's upload queue: the upload queue is locked by pid ${pid} past the 10s wait`;
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(41) }]);
+  const [item] = faults();
+  t('DS-1603 AC2 an upload that did not join the queue is listed with its cause and its PR', `${faults().length} ${item?.r.slug} ${item?.need.includes(locked(41))} ${item?.note}`, '1 acme__rv true Waiting for their screenshots: PR #301 (RV-1).');
+  t('DS-1603 AC2 desk-q counts it once, and another repo lists none', `${N.needsCount(rvBatch()).shown - before} ${faults('alpha').length}`, '1 0');
+  const done = N.record({ word: 'rv', ticket: 'upload-fault', action: 'done' });
+  t('DS-1603 AC2 done records nothing and says the next pass tries again', `${done.ok} ${/next pass tries the uploads again/.test(done.line)} ${faults('rv').length}`, 'true true 1');
+  const off = N.record({ word: 'rv', ticket: 'upload-fault', action: 'not-now' });
+  settleUploadFault(rvState, [{ key: 'RV-1', pr: 301, why: locked(42) }]);
+  t('DS-1603 AC2 put off, it stays off while the same fault names another pid', `${off.ok} ${faults('rv').length}`, 'true 0');
+  rmSync(join(rvState, 'not-now.jsonl'), { force: true });
+  t('DS-1603 AC2 its put-off cleared, it is listed again', faults('rv').length, 1);
+  settleUploadFault(rvState, []);
+  t('DS-1603 AC2 a pass with no fault drops it', `${faults('rv').length} ${N.needsCount(rvBatch()).shown - before}`, '0 0');
+}
+
 // ---- DS-396: an idle batch the loaded supervisor runs is not stopped; one with no agent is
 // Each last passed 20 minutes ago. omicron's supervisor has ticked idle since, refreshing its heartbeat as
 // supervisor.mjs idleBeat does (test_supervisor.sh proves the tick writes it); pi's agent is not loaded.
@@ -6326,6 +6349,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
     'base-fix-start': 'a conflict or merged-tree check resolved by hand in the base worktree',
     'browser-signin': 'signing the shared browser profile in to GitHub',
     'upload-page': 'installing desk again after GitHub changed the upload page',
+    'upload-fault': 'making the upload queue\'s folder writable, where the next pass does not clear it',
     'dead-root': 'deciding what waits on a post-launch or put-off root',
     stalled: 'restarting the passes',
     'repo-stalled': 'clearing what stopped the batch',
@@ -6379,7 +6403,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   const BOTH = ['proposal', 'repair-wait'];
   const BUILT = {
     1: [...BOTH, 'approve-batch', 'artifacts', 'base-fix-start', 'base-push', 'base-sync', 'browser-signin', 'config', 'dead-root', 'held', 'parked', 'plan', 'pr', 'reviewer', 'session', 'spine',
-      'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-page', 'worktree'],
+      'stalled', 'step', 'stopped', 'subscription-off', 'templates', 'triage', 'upload-fault', 'upload-page', 'worktree'],
     2: [...BOTH, 'ask', 'base-no-ci', 'base-red', 'ci-red', 'duplicate', 'follow', 'offline-runner', 'promote', 'promotion-refused', 'routed', 'ticketless', 'unadmitted',
       'plan-first', 'others-prs', 'cloud-archive', 'repo-stalled', 'person-use-hold', 'lease-trial', 'macos-wait'],
   };

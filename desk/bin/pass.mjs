@@ -820,6 +820,7 @@ import {
   handedOff,
   pumpUploads,
   recordDone,
+  settleUploadFaults,
   uploadShots,
 } from './pass/liveness.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
@@ -9316,6 +9317,8 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// The last step that uploads has run.
+settleUploadFaults(CTX);
 // A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
 // accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
 // taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
