@@ -1,13 +1,33 @@
 // suite: test output treatments (a test or build command run once, its output shortened, its full log kept)
 // layer: L2
 // covers: desk/bin/test-output.mjs desk/bin/shell-parts.mjs
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { shellParts } from '../desk/bin/shell-parts.mjs';
-import { SHOWN_MAX, classify, compact, findRtk, hookAnswer, ruleNames, treat, unwrapped } from '../desk/bin/test-output.mjs';
+import {
+  SHOWN_MAX,
+  classify,
+  compact,
+  findRtk,
+  hookAnswer,
+  ruleNames,
+  treat,
+  unwrapped,
+} from '../desk/bin/test-output.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };

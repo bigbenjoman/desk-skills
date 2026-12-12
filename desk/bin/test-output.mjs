@@ -15,14 +15,24 @@
 // the model unchanged, recorded as a fallback with the reason. So does output `rtk` fails on or hands
 // back as it was. Every run, and every test or build command the hook left alone, is a line in
 // <logDir>/runs.jsonl.
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
-import { constants } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { RUN_SH } from './bench-checks.mjs';
 import { cutText } from './cut-text.mjs';
 import { shellParts } from './shell-parts.mjs';
+import {
+  spawn,
+  spawnSync,
+} from 'node:child_process';
+import {
+  appendFileSync,
+  closeSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { constants } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const COMPACT = 'compact';
 export const RTK = 'rtk';
