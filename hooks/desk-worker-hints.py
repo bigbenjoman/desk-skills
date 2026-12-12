@@ -32,6 +32,7 @@ Each lever's own code sits between its `lever-part` markers, which its fingerpri
 (desk/bin/lever-registry.mjs).
 """
 
+import importlib.util
 import json
 import os
 import re
@@ -225,16 +226,29 @@ def at_of(stamp):
     return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
-def session_figures(transcript):
-    """The main thread's (turns, context tokens, first timestamp) from its transcript, each None where it
-    holds none. A turn is one model request, however many lines repeat it. The context is the input side of
-    the last one since a compaction, as desk-handoff.py reads it."""
-    turns, context, start = set(), None, None
+def context_size(transcript):
+    """The session's current context in tokens, by the rule desk-handoff.py beside this file hands a
+    worker off on, or None."""
+    sys.dont_write_bytecode = True  # no __pycache__ among the installed hooks
+    try:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "desk-handoff.py")
+        spec = importlib.util.spec_from_file_location("desk_handoff", path)
+        handoff = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(handoff)
+        return handoff.context_used(transcript)
+    except Exception:  # noqa: BLE001 - an unread context is unknown, and the other figures still show
+        return None
+
+
+def turns_and_start(transcript):
+    """The main thread's (turns, first timestamp) from its transcript, each None where it holds none. A
+    turn is one model request, however many lines repeat it."""
+    turns, start = set(), None
     try:
         with open(transcript, "rb") as f:
             lines = f.read().split(b"\n")
     except OSError:
-        return None, None, None
+        return None, None
     for raw in lines:
         try:
             e = json.loads(raw)
@@ -243,18 +257,12 @@ def session_figures(transcript):
         if not isinstance(e, dict) or e.get("isSidechain"):
             continue
         start = start or at_of(e.get("timestamp"))
-        if e.get("type") == "system" and e.get("subtype") == "compact_boundary":
-            context = None
         message = e.get("message")
         if e.get("type") != "assistant" or not isinstance(message, dict) or message.get("model") == "<synthetic>":
             continue
-        usage = message.get("usage") or {}
-        used = sum(int(usage.get(k) or 0) for k in
-                   ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
-        if used > 0:
-            context = used
+        if message.get("usage"):
             turns.add(e.get("requestId") or message.get("id"))
-    return len(turns) or None, context, start
+    return len(turns) or None, start
 
 
 def session_cost(script, transcript):
@@ -273,7 +281,8 @@ def wall(seconds):
 
 
 def meter_line(script, transcript, now):
-    turns, context, start = session_figures(transcript)
+    turns, start = turns_and_start(transcript)
+    context = context_size(transcript)
     cost = session_cost(script, transcript)
     return (f"Meter: turn {turns or 'unknown'}, "
             f"context {'unknown' if context is None else f'{context:,} tokens'}, "

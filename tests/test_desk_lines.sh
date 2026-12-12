@@ -96,7 +96,7 @@ check "AC2 a symlink into the credentials directory is refused" '[ $rc -eq 1 ] &
 rm "$R/link"
 
 # A worker: what it may read comes from the sidecar worker-settings writes beside its settings.
-mkdir -p "$HOME/.claude/hooks" "$T/skills" "$T/outside"; cp "$SRC/hooks/desk-worker-hints.py" "$HOME/.claude/hooks/"
+mkdir -p "$HOME/.claude/hooks" "$T/skills" "$T/outside"; cp "$SRC/hooks/desk-worker-hints.py" "$SRC/hooks/desk-handoff.py" "$HOME/.claude/hooks/"
 : > "$HOME/.claude/hooks/deny-ai-attribution.py"
 printf 'x\n' > "$T/outside/f.txt"; printf 's1\ns2\n' > "$T/state/skill.md"
 ws(){ out=$(cd "$R" && node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$R" --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?; }
@@ -234,6 +234,10 @@ check "DS-1601 AC3 a request on a model with no price: cost unknown, the other f
 cp "$S1" "$T/s3.jsonl"; echo '{torn' >> "$T/s3.jsonl"
 meter "$T/s3.jsonl"
 check "DS-1601 AC3 a line that cannot be read: cost unknown, the other fields shown" \
+  '[[ "$line" == "Meter: turn 2, context 1,000,000 tokens, cost so far unknown, elapsed 1h 0"* ]]'
+cp "$S1" "$T/s5.jsonl"; mkdir "$T/s5"; : > "$T/s5/subagents"
+meter "$T/s5.jsonl"
+check "DS-1601 AC3 a subagents folder that cannot be listed: cost unknown, never the rest of it as the whole" \
   '[[ "$line" == "Meter: turn 2, context 1,000,000 tokens, cost so far unknown, elapsed 1h 0"* ]]'
 cp "$S1" "$T/s4.jsonl"; echo '{"type":"system","subtype":"compact_boundary"}' >> "$T/s4.jsonl"
 meter "$T/s4.jsonl"

@@ -67,6 +67,7 @@ const recorded = codeFingerprint([MIX[0], { path: 'c.sh' }], files({ 'a.sh': mar
 const mix = historyMap({ checkout: G, registry: { mix: { code: MIX } }, resolve }).levers;
 t('DS-1601 a fingerprint of one file by its part and another whole maps to today\'s', mapFp(mix, 'mix', recorded), mix.mix.fp);
 writeFileSync(join(INSTALLED, 'a.sh'), marked('run it three times'));
+t('DS-1601 once a part is edited, that fingerprint names the files whose content differs', JSON.stringify(changedCode({ checkout: G, lever: 'mix', fps: [recorded], registry: { mix: { code: MIX } }, resolve })[recorded]), '["a.sh","c.sh"]');
 const cc = changedCode({ checkout: G, lever: 'lv2', fps: [wholeOf(v1, 'echo b\n'), oldPart, 'ffffffffffffffff'], registry: reg2, resolve });
 t('DS-1195 AC2 a whole-file fingerprint from before parts names the file whose version differs', JSON.stringify(cc[wholeOf(v1, 'echo b\n')]), '["a.sh"]');
 t('DS-1195 AC2 a part-only fingerprint of an older part names that file', JSON.stringify(cc[oldPart]), '["a.sh"]');

@@ -127,8 +127,8 @@ export function historyMap({ checkout, registry = REGISTRY, resolve = installedP
 // The code files of `lever` whose content differs between the code each of `fps` (fingerprints recorded
 // on its tickets) was taken of and today's installed copy. Each fingerprint is looked for among the
 // versions the checkout's git history holds, with every other file as today's: one file changed first,
-// then two, and so on, each combination hashed as fingerprints are taken now (a part's text alone) and
-// as they were before parts (each file whole). A fingerprint no combination within `budget` hashes to
+// then two, and so on, each file with a part hashed as fingerprints are taken now (the part's text alone)
+// and as they were before it had one (whole). A fingerprint no combination within `budget` hashes to
 // stays null, as does every one of a lever the registry does not declare.
 //   -> { <fp>: [path] | null }
 export function changedCode({ checkout, lever, fps, registry = REGISTRY, resolve = installedPath, git = gitIn(checkout), budget = 20000 }) {
@@ -149,21 +149,23 @@ export function changedCode({ checkout, lever, fps, registry = REGISTRY, resolve
     }
     return { key: `w:${createHash('sha256').update(body).digest('hex')}`, add: (h) => hashWhole(h, c.path, body) };
   };
-  const schemes = l.code.some((c) => c.part) ? ['part', 'whole'] : ['whole'];
+  // Each file under each scheme it can have been hashed by: today's contribution, and its other versions'
+  // once per distinct one. Null where today's copy has no such part.
+  const sides = l.code.map((c, i) => Object.fromEntries((c.part ? ['part', 'whole'] : ['whole']).map((scheme) => {
+    const now = contrib(c, today[i], scheme);
+    if (!now) return [scheme, null];
+    const seen = new Set([now.key]);
+    return [scheme, { now, alts: all[i].map((b) => contrib(c, b, scheme)).filter((x) => x && !seen.has(x.key) && seen.add(x.key)) }];
+  })));
+  // Every choice of one scheme per file: a file can have had its part before another of the lever's did.
+  const mixes = sides.reduce((ms, side) => ms.flatMap((m) => Object.values(side).filter(Boolean).map((s) => [...m, s])), [[]]);
+  // Every set of `k` files, in registry order, each a choice of one of its other versions.
+  const subsets = (k, from = 0) => (k === 0 ? [[]] : Array.from({ length: Math.max(0, l.code.length - from) }, (_, j) => from + j)
+    .flatMap((i) => subsets(k - 1, i + 1).map((s) => [i, ...s])));
   let spent = 0;
   const open = () => Object.values(out).some((v) => v == null);
-  for (const scheme of schemes) {
-    const now = l.code.map((c, i) => contrib(c, today[i], scheme));
-    if (now.some((x) => x == null)) continue;
-    // Each file's versions other than today's, once per distinct contribution.
-    const alts = l.code.map((c, i) => {
-      const seen = new Set([now[i].key]);
-      return all[i].map((b) => contrib(c, b, scheme)).filter((x) => x && !seen.has(x.key) && seen.add(x.key));
-    });
-    // Every set of `k` files, in registry order, each a choice of one of its other versions.
-    const subsets = (k, from = 0) => (k === 0 ? [[]] : Array.from({ length: Math.max(0, l.code.length - from) }, (_, j) => from + j)
-      .flatMap((i) => subsets(k - 1, i + 1).map((s) => [i, ...s])));
-    for (let k = 1; k <= l.code.length && open() && spent < budget; k++) {
+  for (let k = 1; k <= l.code.length && open() && spent < budget; k++) {
+    for (const mix of mixes) {
       for (const set of subsets(k)) {
         const walk = (i, h) => {
           if (spent >= budget || !open()) return;
@@ -173,8 +175,8 @@ export function changedCode({ checkout, lever, fps, registry = REGISTRY, resolve
             if (Object.hasOwn(out, fp) && out[fp] == null) out[fp] = set.map((j) => l.code[j].path);
             return;
           }
-          if (!set.includes(i)) { walk(i + 1, now[i].add(h)); return; }
-          for (const a of alts[i]) walk(i + 1, a.add(h.copy()));
+          if (!set.includes(i)) { walk(i + 1, mix[i].now.add(h)); return; }
+          for (const a of mix[i].alts) walk(i + 1, a.add(h.copy()));
         };
         walk(0, createHash('sha256'));
       }
