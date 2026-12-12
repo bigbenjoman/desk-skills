@@ -68,6 +68,7 @@ import { FINISHED, STATES } from './queue-states.mjs';
 import { prOutcomes } from './pr-outcomes.mjs';
 import { WATCH_DAYS } from './post-merge.mjs';
 import { marksStage } from './harvest.mjs';
+import { shellCommands } from './log-tool-calls.mjs';
 import { hookState } from './handoff.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, default1m } from './model-windows.mjs';
 
@@ -126,30 +127,6 @@ const HANDOFF_FILE = /\.handoffs\/[A-Za-z0-9._-]+\.md/;
 const inputOf = (r) => r.uncached + r.w5m + r.w1h + r.read;
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x?.text ?? '')).join('\n') : '');
 
-// A shell command as its simple commands, each a list of words with the quotes removed, split on
-// unquoted ;, &, |, parentheses and newlines. Enough to find gh and git calls; not a shell.
-function commandsIn(cmd) {
-  const out = [];
-  let words = [];
-  let w = null;
-  let q = null;
-  const end = () => { if (w != null) words.push(w); w = null; };
-  const cut = () => { end(); if (words.length) out.push(words); words = []; };
-  for (let i = 0; i < cmd.length; i += 1) {
-    const c = cmd[i];
-    if (q) {
-      if (c === q) q = null;
-      else w += c === '\\' && q === '"' && i + 1 < cmd.length ? cmd[++i] : c;
-    } else if (c === "'" || c === '"') { q = c; w ??= ''; }
-    else if (c === '\\' && i + 1 < cmd.length) w = (w ?? '') + cmd[++i];
-    else if (c === ' ' || c === '\t') end();
-    else if ('\n;&|()'.includes(c)) cut();
-    else w = (w ?? '') + c;
-  }
-  cut();
-  return out;
-}
-
 // gh flags that take a value, so the word after one is not a positional.
 const GH_VALUED = new Set(['-t', '--title', '-H', '--head', '-R', '--repo', '-b', '--body', '-B', '--base', '-F', '--body-file',
   '--subject', '-A', '--author-email', '--match-head-commit', '-l', '--label', '-a', '--assignee', '-r', '--reviewer', '-m', '--milestone', '-p', '--project', '-T', '--template']);
@@ -161,7 +138,7 @@ const MERGED = /merged pull request \S*?#(\d+) \((.+)\)/i;
 function workIn(command, output) {
   const prs = [];
   const pushed = [];
-  for (let words of commandsIn(command)) {
+  for (let words of shellCommands(command)) {
     while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'rtk')) words = words.slice(1);
     // A redirection (`2>`, `>out`, the file after a bare `>`) and a bare variable (`$1`) are not
     // arguments we can read; a quoted body holding `$(cat <<EOF ...)` is.

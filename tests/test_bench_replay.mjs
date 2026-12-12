@@ -1,6 +1,6 @@
 // suite: bench replay (arm 4: recorded preflight and decider calls on Haiku and with no model)
 // layer: L2
-// covers: desk/bin/bench-replay.mjs desk/bin/preflight-record.mjs desk/bin/bench-quota.mjs
+// covers: desk/bin/bench-replay.mjs desk/bin/bench-reuse.mjs desk/bin/preflight-record.mjs desk/bin/bench-quota.mjs
 // Fixture batch state folders hold recorded calls with known Opus answers. A stub claude on PATH
 // answers the usage probe from a usage file and each replay with one matching and one mismatching
 // answer, recording its argv, its folder and the settings it was given. Scratch folders only.
@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkNames, verdicts, deciderItems, preflightScript, deciderScript, collect, loggedPreflights, compare, movePreflight, sampleOf, NEEDS, REPLAY_NOTE } from '../desk/bin/bench-replay.mjs';
+import { reuseOpportunity } from '../desk/bin/bench-reuse.mjs';
 import { recordPreflight, inputsOf, parseArgs as recordArgs } from '../desk/bin/preflight-record.mjs';
 import { deciderPrompt, RESULT_MARK } from '../desk/bin/decider.mjs';
 import { scratch } from './scratch.mjs';
@@ -277,6 +278,138 @@ console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false
   t('DS-1455 AC8 a Claude seat with no effort named runs at high', parseSeat('nadia-security-auditor=sonnet'), { label: 'nadia-security-auditor@sonnet:high', kind: 'claude', seat: 'nadia-security-auditor', model: 'sonnet', effort: 'high' });
   t('DS-1455 a named effort is kept', parseSeat('lena-code-reviewer=opus:max').effort, 'max');
   t('DS-1455 an unknown seat is refused', (() => { try { parseSeat('bea-business-analyst=opus'); return ''; } catch (e) { return /is not a finder seat/.test(e.message); } })(), true);
+}
+
+// ---- DS-1600: --reuse-opportunity, on fixture worker logs ------------------------------------------------
+{
+  const usage = (output) => ({ input_tokens: 0, cache_creation_input_tokens: 1000, cache_read_input_tokens: 100000, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, output_tokens: output });
+  const call = (name, input) => ({ name, input });
+  const bash = (command, extra = {}) => call('Bash', { command, ...extra });
+  const read = (file_path, extra = {}) => call('Read', { file_path, ...extra });
+  // One worker log: each turn is its calls, each with the result it got. claude writes a block per event,
+  // the message's usage on each. A command's stderr is in its stdout, and a thinking block has no text or
+  // a summary, with size events before it.
+  const logOf = (turns, { thread = null, cost = null, run = '' } = {}) => {
+    const lines = [{ type: 'system', subtype: 'init', session_id: 's' }];
+    const ids = `${run}${thread}`;
+    turns.forEach((calls, i) => {
+      const say = (content) => lines.push({ type: 'assistant', parent_tool_use_id: thread, message: { id: `${ids}m${i}`, model: 'claude-opus-5-5', usage: usage(3), content: [content] } });
+      if (typeof calls === 'string') { say({ type: 'text', text: calls }); return; }
+      for (const { think, summary = '' } of calls.filter((c) => c.think)) {
+        for (const [total, delta] of [[50, 50], [think, think - 50]]) lines.push({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: total, estimated_tokens_delta: delta });
+        say({ type: 'thinking', thinking: summary, signature: 'c2ln' });
+      }
+      calls.forEach((c, j) => say({ type: 'tool_use', id: `${ids}t${i}-${j}`, name: c.name, input: c.input }));
+      calls.forEach((c, j) => lines.push({ type: 'user', parent_tool_use_id: thread, message: { content: [{ type: 'tool_result', tool_use_id: `${ids}t${i}-${j}`, is_error: !!c.failed, content: c.out ?? '' }] },
+        // A subagent's result mostly comes without the tool's own fields.
+        ...(thread ? {} : { tool_use_result: c.name === 'Bash' ? { stdout: c.out ?? '', stderr: c.stderr ?? '', interrupted: false, ...(c.note ? { returnCodeInterpretation: c.note } : {}) } : { type: 'text' } }) }));
+    });
+    if (cost != null) lines.push({ type: 'result', total_cost_usd: cost, modelUsage: { 'claude-opus-5-5': { outputTokens: 1000 } } });
+    return `${lines.map((l) => JSON.stringify(l)).join('\n')}\nnot json\n`;
+  };
+  let n = 0;
+  const stateWith = (logs) => {
+    const s = join(dir, `reuse-${n++}`);
+    mkdirSync(join(s, 'logs'), { recursive: true });
+    for (const [name, text] of Object.entries(logs)) writeFileSync(join(s, 'logs', name), text);
+    return s;
+  };
+  const since = Date.now() - 24 * 3600_000;
+  const countOf = (run) => Object.fromEntries(Object.entries(run.classes).map(([k, v]) => [k, v.turns]));
+  // What the second turn is classed as, after a first turn that read a file, or made the call in
+  // `before`, and got the result there.
+  const second = (before, next) => {
+    const c = countOf(reuseOpportunity({ states: [stateWith({ 'K-1.log': logOf([[{ ...read('/w/notes.md'), ...before }], next]) })], since }));
+    c.first -= 1;
+    return Object.keys(c).filter((k) => c[k]).join();
+  };
+  const out = (text) => ({ out: text });
+
+  // AC1: what the result determines.
+  t('DS-1600 AC1 the exact next command in the result is eligible', second(out('Next, run: git show abc123 -- src/a.mjs\n'), [bash('git show abc123 -- src/a.mjs', { description: 'Show it' })]), 'exact');
+  t('DS-1600 AC1 a read-only chain in the result is eligible', second(out('run `git log --oneline -5 | head -n 3` now'), [bash('git log --oneline -5 | head -n 3')]), 'exact');
+  t('DS-1600 AC1 a command that is only part of a longer word is not in the result', second(out('run git statusline'), [bash('git status')]), 'open');
+  t('DS-1600 AC1 the start of a longer command is not the command', [second(out('run git status --short'), [bash('git status')]), second(out('run git log | head'), [bash('git log')]), second(out('cd /w && git status'), [bash('git status')]),
+    second(out('cd /w &&\tgit status'), [bash('git status')]), second(out('cd /w && \\\n  git status'), [bash('git status')]), second(out('cat notes"-backup"'), [bash('cat notes')])], ['open', 'open', 'open', 'open', 'open', 'loose']);
+  t('DS-1600 AC1 a command in quotes of its own is', second(out('{"run": "git status"}'), [bash('git status')]), 'exact');
+  t('DS-1600 AC1 a command at the end of a sentence is', second(out('Run git status. Then commit.'), [bash('git status')]), 'exact');
+  t('DS-1600 AC1 a path with a space is not the path without it', second(out('{"file_path": "/w/a b"}'), [read('/w/ab')]), 'open');
+  t('DS-1600 AC1 another tool\'s whole input as JSON is eligible', second(out('{"next": {"file_path": "/w/a.mjs", "limit": 20}}'), [read('/w/a.mjs', { limit: 20 })]), 'exact');
+  t('DS-1600 AC1 a path in a listing is the upper bound only', second(out('/w/a.mjs\n/w/b.mjs\n'), [read('/w/b.mjs', { offset: 40, limit: 20 })]), 'loose');
+  t('DS-1600 AC1 a command whose every argument is in the result is the upper bound only', second(out('changed: src/a.mjs at abc123'), [bash('git show abc123 -- src/a.mjs')]), 'loose');
+  t('DS-1600 AC1 one argument missing is neither', second(out('changed: src/a.mjs'), [bash('git show abc123 -- src/a.mjs')]), 'open');
+  t('DS-1600 AC1 a command with no argument is not in the upper bound for want of one', second(out('done'), [bash('git status --short')]), 'open');
+  t('DS-1600 AC1 two calls in the turn are not one', second(out('/w/a.mjs /w/b.mjs'), [read('/w/a.mjs'), read('/w/b.mjs')]), 'several');
+  t('DS-1600 AC1 a turn of words alone made no call', second(out('x'), 'Done.'), 'none');
+
+  // AC2: the call before it failed.
+  const given = 'run git status';
+  const gen = bash('node gen.mjs');
+  for (const [why, before] of [['exited non-zero', { out: `Exit code 1\n${given}`, failed: true }], ['has stderr in the log', { out: given, stderr: 'warning: x' }], ['exited non-zero without an error (a grep with no match)', { out: given, note: 'No matches found' }]]) {
+    t(`DS-1600 AC2 a turn after a command that ${why} is not eligible`, second({ ...gen, ...before }, [bash('git status')]), 'failed');
+  }
+  t('DS-1600 AC2 a turn after a command whose stderr the log put in its output is not eligible', second({ ...gen, out: `warning: x\n${given}` }, [bash('git status')]), 'exact after a command');
+  t('DS-1600 AC2 nor is one after a command that shows none, since no log can show that', [second({ ...gen, out: given }, [bash('git status')]), second({ ...gen, out: '/w/a.mjs' }, [read('/w/a.mjs')])], ['exact after a command', 'loose after a command']);
+  const pair = logOf([[{ ...bash('node a.mjs'), out: given }, { ...bash('node b.mjs'), out: 'x', failed: true }], [bash('git status')]]);
+  t('DS-1600 AC2 one failed call of several before it is enough', countOf(reuseOpportunity({ states: [stateWith({ 'K-1.log': pair })], since })), { several: 1, failed: 1 });
+
+  const inSub = (first) => countOf(reuseOpportunity({ states: [stateWith({ 'K-1.log': logOf([[first], [read('/w/a.mjs')]], { thread: 'sub' }) })], since }));
+  t('DS-1600 AC2 a subagent\'s turn after a command is not eligible either', inSub({ ...bash('node a.mjs'), out: '/w/a.mjs' }), { first: 1, 'loose after a command': 1 });
+  t('DS-1600 AC2 a subagent\'s turn after a search, which has no stderr, still counts', inSub({ ...call('Grep', { pattern: 'x' }), out: '/w/a.mjs' }), { first: 1, loose: 1 });
+
+  // AC3: the next call writes. Each is in the result word for word, so only its being a write rules it out.
+  for (const c of ['git commit -m x', 'git push origin b', 'git fetch origin', 'git branch new', 'git tag v1', 'git diff --output=f', 'gh pr view 1', 'curl https://x.test', 'cat a > b', 'cat a >> b', 'cat a 2> err', 'cat a >  /dev/null', 'cat a >/dev/null.txt',
+    'cat a; rm b', 'cat a | tee b', 'echo $(rm b)', 'echo "`rm b`"', 'cat a & rm b', 'sed -i s/a/b/ f', "sed -n '1w out' f", 'find . -delete', 'sort -o f f', 'uniq a b', 'uniq -- a -out', 'script/test', 'git remote -v update', 'rg --pre ./x y', 'X=1 cat a', 'node x.mjs', 'desk-env row set a b', 'cat <<E\nrm\nE']) {
+    t(`DS-1600 AC3 not eligible: ${c}`, second(out(`run ${c}`), [bash(c)]), 'writes');
+  }
+  for (const c of ['cat a 2>/dev/null', 'ls b 2>&1 | head', "sed -n '1,20p' f", 'git -C /w diff HEAD~1 && git branch --show-current', "grep -n 'a > b; c' f", 'cd /w; cat a # note', '/usr/bin/diff a b']) {
+    t(`DS-1600 AC3 only reads: ${c}`, second(out(`run ${c}`), [bash(c)]), 'exact');
+  }
+  t('DS-1600 AC3 an edit is not eligible', second(out('{"file_path":"/w/a","old_string":"x","new_string":"y"}'), [call('Edit', { file_path: '/w/a', old_string: 'x', new_string: 'y' })]), 'writes');
+  t('DS-1600 AC3 a web fetch is not eligible', second(out('{"url":"https://x.test"}'), [call('WebFetch', { url: 'https://x.test' })]), 'writes');
+
+  // A subagent's turns follow its own results, never the worker's that run beside them.
+  const mixed = logOf([[{ ...bash('node gen.mjs'), ...out(given) }]]) + logOf([[bash('git status')]], { thread: 'sub' }).split('\n').slice(1).join('\n');
+  t('DS-1600 a subagent\'s first turn has no result before it', countOf(reuseOpportunity({ states: [stateWith({ 'K-1.log': mixed })], since })), { first: 2 });
+
+  // What a turn costs. Each has $0.028 of cache use; the run's 1,000 output tokens ($0.02) are shared out.
+  const costOf = (text) => reuseOpportunity({ states: [stateWith({ 'K-1.log': text })], since });
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  const lenOf = (c) => JSON.stringify(c.input).length;
+  const [note, status] = [{ ...read('/w/notes.md'), out: given }, bash('git status')];
+  const thinker = costOf(logOf([[note], [{ ...status, think: 1000 }]], { cost: 0.5 }));
+  t('DS-1600 AC1 a turn\'s thinking, which the log gives only as a size, is in its cost', near(thinker.classes.exact.usd, 0.028 + (0.02 * (lenOf(status) + 4000)) / (lenOf(note) + lenOf(status) + 4000)), true);
+  const summed = costOf(logOf([[{ ...note, think: 500, summary: 'Reading the notes first.' }], [{ ...status, think: 1000 }]], { cost: 0.5 }));
+  t('DS-1600 AC1 a turn whose thinking is logged as a summary keeps its own size', near(summed.classes.exact.usd, 0.028 + (0.02 * (lenOf(status) + 4000)) / (lenOf(note) + 2000 + lenOf(status) + 4000)), true);
+  const ended = logOf([[note], [status]], { cost: 0.5 });
+  const [alone, resumed] = [costOf(ended), costOf(ended + logOf([[note], [status]], { run: 'again' }))];
+  t('DS-1600 AC1 turns after a log\'s last result take no share of it', [resumed.all.turns, near(resumed.recorded.priced, alone.recorded.priced), near(resumed.all.usd, alone.all.usd + 2 * 0.028 + ((lenOf(note) + Math.max(lenOf(status), 12)) / 4) * 20e-6)], [4, true, true]);
+
+  // The command, end to end: every program it could call is a stub that records the call.
+  const stubs = join(dir, 'reuse-bin');
+  const called = join(dir, 'reuse-called');
+  mkdirSync(stubs);
+  for (const p of ['claude', 'codex', 'gh', 'git', 'bash', 'sh', 'cat', 'curl', 'desk-env']) { writeFileSync(join(stubs, p), `#!/bin/sh\necho "${p} $*" >> '${called}'\n`); chmodSync(join(stubs, p), 0o755); }
+  const chain = [[note], [{ ...bash('git status'), out: 'M src/a.mjs' }], [{ ...read('src/a.mjs'), out: 'x', failed: true }], [bash('cat src/a.mjs')]];
+  const rstate = stateWith({ 'K-1.log': logOf(chain, { cost: 0.5 }), 'K-2.log.round1': '{"type":"desk_preflight"}\n', 'notes.txt': logOf(chain) });
+  const before = readFileSync(join(rstate, 'logs', 'K-1.log'), 'utf8');
+  const go = (args) => spawnSync(process.execPath, [SCRIPT, ...args], { cwd: dir, encoding: 'utf8', env: { ...env, PATH: stubs, DESK_CONFIG_ROOT: join(dir, 'config') } });
+  const rr = go(['--reuse-opportunity', '--state', rstate, '--days', '21']);
+  const line = (label) => rr.stdout.split('\n').find((l) => l.trim().startsWith(label))?.trim().split(/\s{2,}/).slice(1);
+  t('DS-1600 AC1 the mode runs and counts the logs', [rr.status, rr.stdout.split('\n')[0]], [0, 'REUSE OPPORTUNITY: 2 worker log(s) last written in the last 21 day(s); 0 log(s) or folder(s) unreadable, 1 with no model turn']);
+  // Four turns of 1,000 tokens written to the 1-hour cache ($0.008) and 100,000 read ($0.02), and the
+  // run's 1,000 output tokens ($0.02) shared by what each turn wrote: $0.132 in all.
+  t('DS-1600 AC1 every turn is priced, output from the run\'s own total', line('every model turn'), ['4', '100.00%', '$0.13', '100.00%', '75.76%']);
+  const wrote = chain.map(([c]) => lenOf(c));
+  const exactUsd = 0.028 + (0.02 * wrote[1]) / wrote.reduce((a, b) => a + b);
+  t('DS-1600 AC1 the eligible turns as a count, a share of turns and of cost', line('eligible').slice(0, 4), ['1', '25.00%', `$${exactUsd.toFixed(2)}`, `${((100 * exactUsd) / 0.132).toFixed(2)}%`]);
+  t('DS-1600 AC1 the upper bound holds the eligible turns too', [line('upper bound').slice(0, 2), rr.stdout.includes('Upper bound by tool: ')], [['2', '50.00%'], true]);
+  t('DS-1600 AC1 the cost claude recorded is beside it', rr.stdout.includes('the turns it covers come to $0.13 and claude recorded $0.50.'), true);
+  t('DS-1600 AC4 it calls no model, dispatches no tool and leaves the log alone', [existsSync(called), readFileSync(join(rstate, 'logs', 'K-1.log'), 'utf8') === before], [false, true]);
+  const no = (args) => { const r = go(['--state', rstate, ...args]); return [r.status, r.stderr.split('\n')[0]]; };
+  t('DS-1600 it refuses a flag of the replay arm', no(['--reuse-opportunity', '--model', 'haiku']), [2, '--reuse-opportunity takes only --state and --days, not --model']);
+  t('DS-1600 the replay arm still needs --out', no([]), [2, '--out is required']);
+  t('DS-1600 a log last written before the window is left out', reuseOpportunity({ states: [rstate], since: Date.now() + 60_000 }).logs, 0);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
