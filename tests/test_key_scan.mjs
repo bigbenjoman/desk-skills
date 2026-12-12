@@ -307,6 +307,9 @@ const shapes = [
   ['one line with spaces for newlines', bodyLines.join(' ')],
   ['CRLF lines', bodyLines.join('\r\n')],
   ['JSON with its slashes escaped', bodyLines.join('\\n').replace(/\//g, '\\/')],
+  ['JSON with each + written as \\u002B', bodyLines.join('\\n').replace(/\+/g, '\\u002B')],
+  ['JSON inside a JSON string, each + and / written as \\\\u002b and \\\\u002f', bodyLines.join('\\\\n').replace(/\+/g, '\\\\u002b').replace(/\//g, '\\\\u002f')],
+  ['JSON with its newlines written as \\u000a', bodyLines.join('\\u000a')],
   ['Read line numbers', bodyLines.map((l, i) => `     ${i + 2}→${l}`).join('\n')],
   ['quoted source lines', bodyLines.map((l) => `  "${l}\\n" +`).join('\n')],
   ['a double-escaped \\n', bodyLines.join('\\\\n')],
@@ -316,6 +319,9 @@ const shapes = [
   ['a line number and a space', bodyLines.map((l, i) => `${String(i + 2).padStart(6)} ${l}`).join('\n')],
 ];
 for (const [name, b] of shapes) t(`DS-1431 AC2 a PEM body printed as ${name} gives private key`, keyPrefixesIn(pem(b)), ['private key']);
+t('DS-1528 a whole key under another format\'s label gives private key', [pemOf(RSA, 'pkcs8'), pemOf(RSA, 'pkcs1'), pemOf(ecKey(), 'sec1'), pemOf(edKey(), 'pkcs8')]
+  .flatMap((p) => ['PRIVATE KEY', 'RSA PRIVATE KEY', 'EC PRIVATE KEY'].map((label) => keyPrefixesIn(p.replace(/(BEGIN|END) [A-Z ]*PRIVATE KEY/g, `$1 ${label}`)))),
+Array(12).fill(['private key']));
 // A diff whose BEGIN and END lines are unchanged context, and whose body swaps a `-`
 // placeholder for a whole key's `+` lines (or the other way round), still names the key.
 const swapDiff = (p, from, to) => {
@@ -673,6 +679,12 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
     [bash('grep -rn KEY tests', grepped), bash('grep -rn KEY tests | head -5', grepped), bash('grep -rn --color KEY tests', grepped.replace(FIXTURE, `\x1b[31m${FIXTURE}\x1b[m`))],
     [true, true, true]);
   t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
+  // The lookup reads a body as the namer does: its marks and escapes are no part of the key.
+  const printedAs = (b, f) => pem(b).split('\n').map((l) => (l.startsWith('-----') ? l : f(l))).join('\n');
+  const marks = [(l) => `{+${l}+}`, (l) => `[-${l}-]`, (l) => `\x1b[32m+\x1b[m\x1b[32m${l}\x1b[m`, (l) => `\\u001b[31m${l}\\u001b[m`,
+    (l) => l.replace(/\+/g, '\\u002B').replace(/\//g, '\\/')];
+  t('DS-1528 a committed key printed by a word diff, in colour or with its characters escaped is committed; a key in no commit printed so is a leak',
+    marks.map((f) => [bash('git diff', printedAs(bigBody, f)), bash('git diff', printedAs(otherBody, f))]), Array(marks.length).fill([true, false]));
   t('DS-1589 a placeholder PEM body printed beside a committed key leaves it committed, filler alone or after a real-looking start',
     [pem('A'.repeat(256)), pem(`MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${'A'.repeat(200)}`)].map((p) => bash('grep -rn KEY tests; cat k.pem', `${grepped}\n${p}`)), [true, true]);
   t('DS-1528 a PEM body that decodes to no key, or a service account type with no key, printed beside a committed key leaves it committed',

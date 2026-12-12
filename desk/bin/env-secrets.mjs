@@ -223,9 +223,10 @@ function opensshSize(b) {
   for (let i = 0; i < 3; i++) field();
   return uint() === 1 && field() > 0 && field() > 0 ? at : 0;
 }
-// Whether the whole SEQUENCE `der` is the private key `label` names: one node parses, or a PKCS#8 one
-// under a passphrase, which no parser opens without it: its algorithm (a SEQUENCE that starts with an
-// OBJECT IDENTIFIER), then its ciphertext (an OCTET STRING) to the end.
+// Whether the whole SEQUENCE `der` is a private key: one node parses, under its `label` or as any of its own
+// formats, since a key under the wrong label is a key still; or, labelled so, a PKCS#8 one under a
+// passphrase, which no parser opens without it: its algorithm (a SEQUENCE that starts with an OBJECT
+// IDENTIFIER), then its ciphertext (an OCTET STRING) to the end.
 const LOCKED = 'ENCRYPTED PRIVATE KEY';
 function lockedKey(der) {
   const algorithm = der.subarray(derHeader(der));
@@ -237,7 +238,9 @@ function lockedKey(der) {
 function derKey(label, der) {
   if (label === LOCKED) return lockedKey(der);
   const b64 = der.toString('base64').replace(/.{64}(?=.)/g, '$&\n');
-  try { createPrivateKey(`-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`); return true; } catch { return false; }
+  const forms = ['pkcs8', 'pkcs1', 'sec1'].map((type) => ({ key: der, format: 'der', type }));
+  return [`-----BEGIN ${label}-----\n${b64}\n-----END ${label}-----\n`, ...forms]
+    .some((form) => { try { createPrivateKey(form); return true; } catch { return false; } });
 }
 // A PKCS#1 or SEC1 key under a passphrase: its two headers, then a whole line of ciphertext, which every
 // such key has more than one of. Ciphertext states no length, so one cut short past that is still named.
@@ -322,12 +325,15 @@ const wholeKey = (label, ls) => legacyLocked(ls.join('\n')) || keyAmong(label, l
 // What colour and word-diff put inside a line, next to its base64: escape codes, and `[-old-]{+new+}`.
 const COLOUR = /(?:\x1b|\\+(?:u001b|x1b|e|033))\[[0-9;]*[A-Za-z]/gi;
 const WORD_DIFF = /\{\+|\+\}|\[-|-\]/g;
-// A PEM body's lines: a written `\n` or `\r`, escaped once or more, ends a line as a newline does.
-const pemLines = (body) => body.replace(/\\+[nr]/g, '\n').split(/[\r\n]+/);
+// A PEM body's lines: a written `\n` or `\r` (`\u000a` too), escaped once or more, ends a line as a newline does.
+const pemLines = (body) => body.replace(/\\+(?:[nr]|u000[ad])/gi, '\n').split(/[\r\n]+/);
+// A character JSON may write escaped, once or more: `\/`, or `+` for a `+`.
+const WRITTEN = /\\+(?:\/|u00([2-7][0-9a-f]))/gi;
+const unwritten = (s) => s.replace(WRITTEN, (_, hex) => (hex ? String.fromCharCode(parseInt(hex, 16)) : '/'));
 // Each PEM private key free text holds whole: where its BEGIN line starts, where its body ends and the body,
-// up to its END line, the next PEM line or the text's end. Only a body that holds a key counts (wholeKey),
-// however each of its lines was printed: a placeholder, a stub, source text after a quoted BEGIN line and
-// a body cut short are no key.
+// up to its END line, the next PEM line or the text's end, less its colour and word-diff marks. Only a body
+// that holds a key counts (wholeKey), however each of its lines was printed: a placeholder, a stub, source
+// text after a quoted BEGIN line and a body cut short are no key.
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
 function privateKeysIn(text) {
   return [...text.matchAll(PEM_BEGIN_ALL)].flatMap((m) => {
@@ -335,8 +341,8 @@ function privateKeysIn(text) {
     const size = text.slice(from).search(/-----(BEGIN|END) /);
     const end = size < 0 ? text.length : from + size;
     const label = m[0].slice('-----BEGIN '.length, -'-----'.length);
-    const body = text.slice(from, end);
-    const lines = pemLines(body.replace(COLOUR, '').replace(WORD_DIFF, ' ').replace(/\\+\//g, '/')).filter((l) => l.trim());
+    const body = text.slice(from, end).replace(COLOUR, '').replace(WORD_DIFF, ' ');
+    const lines = pemLines(unwritten(body)).filter((l) => l.trim());
     return wholeKey(label, lines) ? [{ start: m.index, end, body }] : [];
   });
 }
@@ -378,7 +384,8 @@ function keyWordsIn(text) {
 // newline, a `:12`, a full stop); and each whole private key's base64 runs (privateKeysIn, so a body that is
 // no key gives none), each after its line's last `:` or `-` so a grep prefix's path is none, less a diff's
 // leading `+`, up to the first line with none, since a body printed with no END line runs on into whatever
-// was printed next. A generated key's run holds a digit and letters of both cases, so a body's other runs
+// was printed next. A run ends at a character JSON wrote escaped (WRITTEN), so what is looked for is in the
+// repo's copy whether that one is escaped or not. A generated key's run holds a digit and letters of both cases, so a body's other runs
 // (a path, an identifier) are left out where it has one. `vague` is those of `material` that only a body
 // with none gave: nothing says which of them are a key. Never shown, logged or kept.
 const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
@@ -388,7 +395,7 @@ export function keyMaterialIn(text) {
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
   const unsure = new Set();
   for (const { body } of privateKeysIn(raw)) {
-    const lines = pemLines(body).map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
+    const lines = pemLines(body.replace(WRITTEN, ' ')).map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
     const from = lines.findIndex((l) => l.length);
     const to = lines.findIndex((l, i) => i > from && !l.length);
     const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
