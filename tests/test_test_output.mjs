@@ -1,13 +1,33 @@
 // suite: test output treatments (a test or build command run once, its output shortened, its full log kept)
 // layer: L2
 // covers: desk/bin/test-output.mjs desk/bin/shell-parts.mjs
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { shellParts } from '../desk/bin/shell-parts.mjs';
-import { SHOWN_MAX, classify, compact, findRtk, hookAnswer, ruleNames, treat, unwrapped } from '../desk/bin/test-output.mjs';
+import {
+  SHOWN_MAX,
+  classify,
+  compact,
+  findRtk,
+  hookAnswer,
+  ruleNames,
+  treat,
+  unwrapped,
+} from '../desk/bin/test-output.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -20,6 +40,7 @@ mkdirSync(bin);
 // ---- which commands, and in what form ----
 const is = (cmd) => { const c = classify(cmd); return c ? `${c.label} | ${c.kind} | ${c.form}` : 'none'; };
 t('a locked suite run is the suite run', is('~/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh test_a.mjs 2>&1'), 'tests/run.sh | test | plain');
+t('a timezone run under the lock is the suite run', is('with-lock.sh test --tz America/New_York --cwd apps/web -- pnpm jest --maxWorkers=2'), 'jest | test | plain');
 t('an environment prefix is not the command', is('env CI=1 npx vitest run src/a.test.ts'), 'vitest | test | plain');
 t('a package script', is('pnpm --filter web test:unit --maxWorkers=2'), 'pnpm test:unit | test | plain');
 t('a build', is('npm run build'), 'npm build | build | plain');

@@ -175,6 +175,18 @@ check "DS-395 AC1 related.sh row: no CONFIG_WARN"           '[[ "$out" != *CONFI
 settings '`bash tests/run.sh`' "| Related tests | \`bash -c 'bash tests/run.sh \$(node tests/scope_sections.mjs --json)'\` |"
 check "DS-395 the compound row warns and is not allowed"   '[ $rc -eq 0 ] && [[ "$out" == *"CONFIG_WARN: §4 Related tests item \"bash -c"*"is a compound or env-prefixed shell command"* ]] && ! jq -e ".permissions.allow[] | select(test(\"scope_sections\"))" "$T/ws.json" >/dev/null'
 
+# A Timezone tests item runs only under the test lock with exactly its own zone, never as a TZ= prefix.
+PMROW='`pnpm`' settings '`pnpm jest`' '| Timezone tests | `UTC: pnpm jest` `America/New_York: apps/web: pnpm jest` |'
+check "DS-1605 AC2 each zone item runs under the test lock with --tz, in each spelling" \
+  '[ $rc -eq 0 ] && [[ "$out" != *CONFIG_WARN* ]] && runs "$B/with-lock.sh test --tz UTC pnpm jest src/a.test.ts" && runs "$B/with-lock.sh test --tz UTC --cwd . -- pnpm jest" \
+     && runs "$B/with-lock.sh test --tz America/New_York --cwd apps/web -- pnpm jest --maxWorkers=2" && runs "$B/with-lock.sh test --tz America/New_York --cwd $T/repo/apps/web -- pnpm jest"'
+check "DS-1605 AC2 a zone runs only its own item, and never as a prefix or bare" \
+  '! runs "$B/with-lock.sh test --tz Europe/London pnpm jest" && ! runs "$B/with-lock.sh test --tz America/New_York pnpm jest" \
+     && ! runs "TZ=America/New_York pnpm jest" && ! runs "$B/with-lock.sh test --tz UTC pnpm test" && ! jq -e ".permissions.allow[] | select(test(\"^Bash\\\\(TZ=\"))" "$T/ws.json" >/dev/null'
+PMROW='`pnpm`' settings '`pnpm jest`' '| Timezone tests | `Mars/Olympus: pnpm jest` `UTC: TZ=UTC pnpm jest` |'
+check "DS-1605 an unknown zone or an env-prefixed item warns and is not allowed" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"CONFIG_WARN: §4 Timezone tests item \"Mars/Olympus: pnpm jest\""* ]] && [[ "$out" == *"item \"UTC: TZ=UTC pnpm jest\" is a compound or env-prefixed"* ]] && ! jq -e ".permissions.allow[] | select(test(\"--tz\"))" "$T/ws.json" >/dev/null'
+
 # A workspace no §4 item runs is tested through test-scope's `desk-env workspace-test <dir>` suite line,
 # which reads the workspace at run time, so one the worker adds after spawn runs too: it is allowed under
 # the test lock as any suite line runs, and no per-workspace rule is written at spawn.
