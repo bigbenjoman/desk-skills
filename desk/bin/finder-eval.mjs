@@ -22,8 +22,8 @@
 //    "prs": [{"id", "pr"?, "title"?, "base": <sha>, "head": <sha>, "slice"?: "misses",
 //             "known": [{"id", "severity": "P0"|"P1", "file", "line", "title"?}]}]}
 // An eval file with no pass_rule is refused before any run. The main set is every PR with a known
-// finding and as many clean PRs (no known finding), drawn by the seed (bench-replay.mjs sampleOf), so the
-// same seed picks the same PRs in the same order. PRs with "slice": "misses" (a finding desk's review
+// finding and as many clean PRs (no known finding; all of them when there are fewer), at most --sample
+// of each, drawn by the seed (bench-replay.mjs sampleOf); the report names the rest. The same seed picks the same PRs in the same order. PRs with "slice": "misses" (a finding desk's review
 // missed and the outside reviewer later confirmed, review-misses.mjs) are scored apart from it.
 //
 // Each PR is checked out from --repo at its head in a worktree of its own. A Claude or endpoint seat runs
@@ -32,7 +32,8 @@
 // and the seat named with --agent, read-only tools and
 // git's read commands alone. A finding matches a known one at P0 or P1 in the same file within
 // LINE_SLACK lines. Every other P0 or P1 finding goes to one refuter call (Phase 4: Ada, on
-// --refuter-model); those it does not reject are the seat's false positives.
+// --refuter-model), asked once more for any it gave no verdict; those it confirms are the seat's false
+// positives.
 //
 // --max-budget-usd is each claude run's cap; a run claude stops at it is reported as not run, and so is
 // one --total-budget-usd (default 20) cannot fit at its cap. Only metered claude runs (Claude seats and
@@ -40,27 +41,29 @@
 // budget is spent (a finding it raises still needs the refuter). A seat with any run not finished gets no
 // result against the pass rule. <out>/report.md and <out>/results.json hold the report, which is also
 // printed.
-import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { FILE_SAFE, USD, claudeArgs, readRun } from './skill-eval.mjs';
-import { parseFindings } from './bench-arm2.mjs';
+import { parseFindings, reviewBar, reviewParts, seatBrief, tracingRule } from './bench-arm2.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
-import { armEnv } from './bench.mjs';
+import { armEnv, both, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, proxyCommand, providersPath } from './bench-endpoint.mjs';
+import { EFFORTS, readSubs, skillsDir } from './desk-env.mjs';
+import * as logins from './logins.mjs';
+import { keyDenies } from './worker-endpoint.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DESK_CODEX = join(HERE, 'desk-codex.mjs');
-const REVIEW_REFS = join(HERE, '..', '..', 'skills', 'desk-review', 'references');
-export const BAR_PATH = 'skills/desk-review/references/review-bar.md';
+// desk-review's own files: this checkout's, beside desk/bin, else the installed skill's.
+const reviewDir = () => [join(HERE, '..', '..', 'skills'), skillsDir()].map((d) => join(d, 'desk-review')).find((d) => existsSync(join(d, 'SKILL.md'))) ?? join(skillsDir(), 'desk-review');
 export const REFUTER = 'ada-devils-advocate';
 export const INSTRUCTION_FILES = Object.freeze(['CLAUDE.md', 'AGENTS.md']);
 export const FINDER_SEATS = Object.freeze(REVIEW_AGENTS.filter((n) => n !== REFUTER && n !== 'bea-business-analyst'));
 export const CODEX = 'codex';
-export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const DEFAULT_EFFORT = 'high';
 export const LINE_SLACK = 10;
 export const SEVERE = Object.freeze(['P0', 'P1']);
@@ -148,64 +151,31 @@ export function loadEvalFile(file) {
   return { rule, prs, seed: data.seed == null ? null : String(data.seed), asks: data.house_asks ?? null, learned: data.learned_checks ?? null };
 }
 
-// The PRs a run replays, in order: as many clean PRs as PRs with a known finding (at most `sample` of
-// each), and every misses PR, each drawn by the seed.  -> { main, misses }
+// The PRs a run replays, in order: every PR with a known finding and as many clean PRs (at most `sample`
+// of each), and every misses PR, each drawn by the seed. `leftOut` is the rest of the main set.
+// -> { main, misses, leftOut }
 export function pickPrs(prs, seed, sample = null) {
   const main = prs.filter((p) => p.slice !== 'misses');
   const flagged = main.filter((p) => p.known.length);
   const clean = main.filter((p) => !p.known.length);
-  const n = Math.min(flagged.length, clean.length, sample ?? Infinity);
-  if (!n) throw new Error(`the replay set needs at least one PR with a known P0 or P1 finding and one clean PR (it has ${flagged.length} and ${clean.length})`);
-  const picked = [...sampleOf(flagged, n, seed, 'flagged'), ...sampleOf(clean, n, seed, 'clean')];
+  if (!flagged.length || !clean.length) throw new Error(`the replay set needs at least one PR with a known P0 or P1 finding and one clean PR (it has ${flagged.length} and ${clean.length})`);
+  const n = Math.min(flagged.length, sample ?? Infinity);
+  const picked = [...sampleOf(flagged, n, seed, 'flagged'), ...sampleOf(clean, Math.min(n, clean.length), seed, 'clean')];
   const misses = prs.filter((p) => p.slice === 'misses');
-  return { main: sampleOf(picked, picked.length, seed, 'main'), misses: sampleOf(misses, misses.length, seed, 'misses') };
+  const ids = new Set(picked.map((p) => p.id));
+  return { main: sampleOf(picked, picked.length, seed, 'main'), misses: sampleOf(misses, misses.length, seed, 'misses'), leftOut: main.filter((p) => !ids.has(p.id)) };
 }
 
 // ---- the prompts ---------------------------------------------------------------------------------
-// The quoted paragraph phase-3-find.md gives after `marker`, word for word, without its `> `.
-export function quoted(text, marker) {
-  const lines = String(text).split('\n');
-  const from = lines.findIndex((l) => l.includes(marker));
-  if (from < 0) return null;
-  const start = lines.findIndex((l, i) => i > from && /^\s*>/.test(l));
-  if (start < 0) return null;
-  const out = [];
-  for (let i = start; i < lines.length && /^\s*>/.test(lines[i]); i++) out.push(lines[i].replace(/^\s*> ?/, ''));
-  return out.join('\n');
-}
-
-const FORMAT = `FINDING
-severity: P0 | P1 | P2 | PREMISE
-file: <path>:<line>
-title: <one line>
-detail: <what breaks, or what this duplicates and where the original lives>
-evidence: <file:line citations from the actual code>
-suggested_fix: <specific change, or "none">`;
-
-// A seat's Phase 3 prompt for one PR (SKILL.md *Every seat's prompt*, round 1). `codex` adds the cold
-// finder's brief paragraph. `<TIP>` in the quoted paragraphs is the reviewed revision, HEAD in the
-// seat's worktree, as in the diff command. `asks` and `learned` are the eval file's house asks and
-// learned checks, carried verbatim after the bar as Phase 3 carries them.
-export const atTip = (text) => (text == null ? null : text.replaceAll('<TIP>', 'HEAD'));
-export function seatPrompt({ pr, files, bar, phase3, codex = false, asks = null, learned = null, instructions = [] }) {
-  const tracing = atTip(quoted(phase3, '**Tracing a server-set value.**'));
-  const cold = codex ? atTip(quoted(phase3, '### The codex cold finder')) : null;
-  return [
-    'You are a finder in a desk-review of the checkout you are in. Read-only: no Edit, no Write, no git state changes; describe fixes in prose only.',
-    '', '## The review bar', '', bar.trim(),
-    '', '## What review here consistently asks for', '', asks?.trim() || 'none',
-    ...(learned?.trim() ? ['', '## Learned checks', '', learned.trim()] : []),
-    '', 'The bar\'s definitions win, and the FINDING block below is the output format. Never P3.',
-    '', '## The diff', '', `Run \`git diff ${pr.base}...HEAD\` yourself. Never ask for the diff to be pasted.`,
-    '', '## Changed files', '', ...files.map((f) => `- ${f}`),
-    '', `Repo instructions files (paths, not contents): ${instructions.length ? instructions.join(', ') : 'none'}.`,
-    '', '## Intent', '', pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No title.',
-    '', pr.description?.trim() ? pr.description.trim() : 'No author-written description.',
-    '', 'Round 1.', '',
-    'Every behavioural claim needs a file:line in real code at HEAD; a finding about removed code cites the head line where it was. NO FINDINGS is the expected result for most changes.',
-    '', FORMAT, '', 'End your answer, after the blocks or NO FINDINGS, with one line `FILES READ: <path>, <path>, …`.',
-    ...(cold ? ['', cold] : []), ...(tracing ? ['', tracing] : []),
-  ].join('\n');
+// A seat's Phase 3 prompt for one PR: bench-arm2.mjs seatBrief, with Phase 3's head-line rule and its
+// server-set value paragraph. Only the codex seat is given the cold finder's task. `asks` and `learned`
+// are the eval file's house asks and learned checks.
+function seatPrompt({ pr, files, bar, parts, tracing, codex, asks, learned, instructions }) {
+  return seatBrief({ bar, asks: asks?.trim(), learned: learned?.trim(), files, instructions: instructions.join('\n'), parts,
+    diff: `git diff ${pr.base}...HEAD`,
+    intent: `${pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No title.'}\n\n${pr.description?.trim() || 'No author-written description.'}`,
+    task: codex ? parts.argue : null,
+    rules: ['Every `file:` is a line at HEAD. A finding about removed code cites the head line where it was.', tracing] });
 }
 
 // The refuter's prompt: every finding a seat raised that matches no known one (Phase 4, one Ada call).
@@ -219,11 +189,13 @@ export function refutePrompt(findings) {
 // ---- reading answers -----------------------------------------------------------------------------
 // A seat's FINDING blocks are read by bench-arm2.mjs parseFindings, the one parser of that format.
 
-// The refuter's verdict per finding id (1-based); one it gave none is UNREFUTED.
+// The refuter's verdict per finding id (1-based), bold, backticked, quoted, a list item or a heading read
+// like a bare line; null for one it gave none.
+const VERDICT = /^[ \t>#|*_`+-]*(?:\d+[.)][ \t]+)?[*_`]*VERDICT[ \t*_`]+(\d+)[ \t*_`]*:[ \t*_`]*(CONFIRMED|REJECTED)\b/gim;
 export function parseVerdicts(reply, n) {
   const got = {};
-  for (const m of String(reply ?? '').matchAll(/^\s*VERDICT\s+(\d+)\s*:\s*(CONFIRMED|REJECTED)\b/gm)) got[m[1]] ??= m[2];
-  return Array.from({ length: n }, (_, i) => got[i + 1] ?? 'UNREFUTED');
+  for (const m of String(reply ?? '').matchAll(VERDICT)) got[m[1]] ??= m[2].toUpperCase();
+  return Array.from({ length: n }, (_, i) => got[i + 1] ?? null);
 }
 
 const near = (f, k) => f.file === k.file && f.line != null && Math.abs(f.line - k.line) <= LINE_SLACK;
@@ -312,12 +284,16 @@ export function renderReport(run) {
   const effortOf = (s) => (s.kind === 'codex'
     ? [...new Set(Object.values(results[s.label]).map((r) => r.at).filter(Boolean))].join(', ') || 'not read'
     : s.effort ?? 'none (the endpoint takes none)');
+  const flagged = (prs) => prs.filter((p) => p.known.length);
+  const clean = (prs) => prs.filter((p) => !p.known.length);
+  const leftOut = [['with a known finding', flagged(picked.leftOut)], ['clean', clean(picked.leftOut)]].filter(([, l]) => l.length).map(([what, l]) => `${what}: ${l.map((p) => p.id).join(', ')}`);
   const out = [`# Finder eval: ${evalFile}`, '',
-    `Seed ${seed} · ${picked.main.length} PRs in the main set (${picked.main.filter((p) => p.known.length).length} with a known P0 or P1, as many clean), ${picked.misses.length} in the misses slice · $${budget} cap per run · spent $${spent.toFixed(2)} of $${total}.`,
+    `Seed ${seed} · ${picked.main.length} PRs in the main set (${flagged(picked.main).length} with a known P0 or P1, ${clean(picked.main).length} clean), ${picked.misses.length} in the misses slice · $${budget} cap per run · spent $${spent.toFixed(2)} of $${total}.`,
     '', `Pass rule (from the eval file, recorded before the run): ${ruleText(rule)}.`, '',
     '## Seats', '', '| Seat | Runs on | Model | Effort |', '|---|---|---|---|',
     ...seats.map((s) => `| ${s.label} | ${s.kind === 'codex' ? 'desk-codex finder' : s.kind === 'endpoint' ? 'endpoint' : 'claude'} | ${s.model ?? 'config §3b Codex review'} | ${cell(effortOf(s))} |`), '',
     '## Main set', '', 'PRs, in the order the seed drew them: ' + picked.main.map((p) => p.id).join(', '), '',
+    ...(leftOut.length ? [`Left out of the main set: ${leftOut.join('; ')}.`, ''] : []),
     '| Seat | Recall of known P0/P1 (95% CI) | False positives after refutation | PRs with a false positive (95% CI) | Pass rule |', '|---|---|---|---|---|'];
   const verdicts = {};
   for (const l of labels) {
@@ -342,17 +318,34 @@ export function renderReport(run) {
   }
   const notFinished = labels.flatMap((l) => Object.entries(results[l]).filter(([, r]) => r.status !== 'ok').map(([id, r]) => `- ${l} on ${id}: ${r.status}${r.why ? `: ${cell(r.why)}` : ''}`));
   out.push('## Runs not finished', '', ...(notFinished.length ? notFinished : ['None.']), '');
-  out.push(`A finding matches a known one at P0 or P1 in the same file within ${LINE_SLACK} lines. Every other P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. Those the refuter did not reject (confirmed or unrefuted) are false positives. Intervals are 95% Wilson intervals.`);
+  out.push(`A finding matches a known one at P0 or P1 in the same file within ${LINE_SLACK} lines. Every other P0 or P1 finding citing a line that exists at head went to one refuter call with its mechanism and evidence (a Claude refuter for every seat, so a Claude seat's findings are refuted same-vendor); one citing no such line is rejected unrefuted, as Phase 4's anchor check does. Those the refuter confirmed are false positives; a run whose refuter gave a finding no verdict, asked twice, is not finished. Intervals are 95% Wilson intervals.`);
   return { text: `${out.join('\n')}\n`, verdicts, unique: uniq };
 }
 
 // ---- running -------------------------------------------------------------------------------------
 const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', env: armEnv(), maxBuffer: 64 * 1024 * 1024 });
 
+// The settings every claude session runs with, denied by name to every tool: the credentials file of every
+// Claude and Codex login (the default, each folder under the logins folder, each row of subscriptions.md,
+// removed ones too, and this session's own), every OpenCode Go key, and each endpoint seat's key file and
+// its folder. A login's other files stay readable: claude saves a seat's long outputs under its own.
+const CREDENTIALS = Object.freeze({ claude: ['.credentials.json', 'CLAUDE_CONFIG_DIR'], codex: ['auth.json', 'CODEX_HOME'] });
+function credentialSettings(seats) {
+  const subs = readSubs(logins);
+  const real = (p) => (existsSync(p) ? both(p) : [p]);
+  const listed = [...subs.logins, ...subs.go, ...subs.removed];
+  const files = Object.entries(CREDENTIALS).flatMap(([tool, [file, variable]]) => [
+    logins.defaultLogin(tool).dir, ...real(logins.loginsFolder(tool)).map((d) => join(d, '*')),
+    ...listed.filter((l) => l.tool === tool).map((l) => l.dir), ...(process.env[variable] ? [resolve(process.env[variable])] : [])].map((d) => join(d, file)));
+  const keys = [logins.goKeysFolder(), ...listed.filter((l) => l.tool === logins.GO).map((l) => l.dir)];
+  const deny = [...secretDenies([...files, ...keys].flatMap(real)), ...seats.flatMap((s) => (s.endpoint ? keyDenies(s.endpoint.keyFile) : []))];
+  return { permissions: { deny: [...new Set(deny)] } };
+}
+
 // One claude -p call in `cwd`.  -> { status, why?, reply?, cost }
-function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, budget, timeout, cwd, dir, name }) {
+function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, settingsFile, budget, timeout, cwd, dir, name }) {
   const args = claudeArgs({ prompt, arm: 'base', budget, model: endpoint ? endpoint.model : model, effort,
-    extra: ['--no-session-persistence', '--tools', READ_TOOLS, '--allowedTools', ALLOWED, '--agents', agentsFile, '--agent', agent] });
+    extra: ['--no-session-persistence', '--settings', settingsFile, '--tools', READ_TOOLS, '--allowedTools', ALLOWED, '--agents', agentsFile, '--agent', agent] });
   let command = ['claude'], env = armEnv();
   if (endpoint) {
     const configDir = join(dir, `${name}-claude-config`);
@@ -415,8 +408,11 @@ export function runFinderEval(o, log = () => {}) {
     if (e.why) throw new Error(`refusing to start: seat ${s.label}: ${e.why}`);
     return { ...s, endpoint: e.endpoint };
   });
-  const phase3 = readFileSync(join(REVIEW_REFS, 'phase-3-find.md'), 'utf8');
-  const skillBar = readFileSync(join(REVIEW_REFS, 'review-bar.md'), 'utf8');
+  const settingsFile = join(out, 'settings.json');
+  writeFileSync(settingsFile, `${JSON.stringify(credentialSettings(seats), null, 2)}\n`);
+  const skill = reviewDir();
+  const parts = reviewParts(skill), tracing = tracingRule(skill, 'HEAD');
+  const deskRepo = { name: repo, root: repo, env: armEnv() };
   const budget = Number(o.budget), total = Number(o.total);
   let spent = 0;
   const fits = () => spent + budget <= total + 1e-9;
@@ -431,21 +427,20 @@ export function runFinderEval(o, log = () => {}) {
     }
     try {
       const files = git(wt, 'diff', '--name-only', `${pr.base}...HEAD`).stdout.split('\n').filter(Boolean);
-      const atHead = git(wt, 'show', `HEAD:${BAR_PATH}`);
-      const bar = atHead.status === 0 ? atHead.stdout : skillBar;
+      const bar = reviewBar(deskRepo, wt, parts);
       // The repo's own instructions files at head (§5 Repo instructions), named in every seat's prompt.
       const instructions = INSTRUCTION_FILES.filter((f) => git(wt, 'cat-file', '-e', `HEAD:${f}`).status === 0);
       for (const s of seats) {
         const dir = join(out, 'work', pr.id, s.label.replace(/[^A-Za-z0-9._-]/g, '-'));
         mkdirSync(dir, { recursive: true });
-        const prompt = seatPrompt({ pr, files, bar, phase3, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions });
+        const prompt = seatPrompt({ pr, files, bar, parts, tracing, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions });
         let r;
         if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
         // Only a metered (claude) seat is budgeted: an endpoint run spends nothing, so a spent budget never stops it.
         else if (!s.endpoint && !fits()) r ={ status: 'not run', why: `the $${total} whole-run budget cannot fit it at its $${budget} cap ($${spent.toFixed(2)} spent)` };
         else {
           log(`run ${pr.id} (${s.label})`);
-          r = claudeCall({ prompt, agent: s.seat, model: s.model, effort: s.effort, endpoint: s.endpoint, agentsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'seat' });
+          r = claudeCall({ prompt, agent: s.seat, model: s.model, effort: s.effort, endpoint: s.endpoint, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'seat' });
           charge(r);
         }
         if (r.status !== 'ok') { results[s.label][pr.id] = r; continue; }
@@ -455,16 +450,22 @@ export function runFinderEval(o, log = () => {}) {
         // Phase 4's anchor check: a finding citing no line at head reaches no refuter.
         for (const f of m.extra) if (!anchored(wt, f)) f.verdict = 'REJECTED';
         const toRefute = m.extra.filter((f) => !f.verdict);
-        if (toRefute.length) {
-          if (!fits()) { results[s.label][pr.id] = { status: 'not run', why: `its refutation: the $${total} whole-run budget cannot fit it ($${spent.toFixed(2)} spent)`, at: r.at }; continue; }
-          log(`refute ${pr.id} (${s.label}): ${toRefute.length} finding(s)`);
-          const ref = claudeCall({ prompt: refutePrompt(toRefute), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'refute' });
+        // A refuter that did not finish, or that twice gave a finding no verdict, leaves the run unfinished.
+        let stop = null;
+        for (const name of ['refute', 'refute-again']) {
+          const open = toRefute.filter((f) => !f.verdict);
+          if (!open.length || stop) break;
+          if (!fits()) { stop = { status: 'not run', why: `the $${total} whole-run budget cannot fit it ($${spent.toFixed(2)} spent)` }; break; }
+          log(`${name} ${pr.id} (${s.label}): ${open.length} finding(s)`);
+          const ref = claudeCall({ prompt: refutePrompt(open), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, settingsFile, budget, timeout: o.timeout, cwd: wt, dir, name });
           charge(ref);
-          // A refuter that did not finish leaves the run unfinished: UNREFUTED is only for an id a finished refuter gave no verdict.
-          if (ref.status !== 'ok') { results[s.label][pr.id] = { ...ref, why: `its refutation: ${ref.why}`, at: r.at }; continue; }
-          const v = parseVerdicts(ref.reply, toRefute.length);
-          toRefute.forEach((f, i) => { f.verdict = v[i]; });
+          if (ref.status !== 'ok') { stop = ref; break; }
+          const v = parseVerdicts(ref.reply, open.length);
+          open.forEach((f, i) => { f.verdict = v[i]; });
         }
+        const silent = toRefute.filter((f) => !f.verdict).length;
+        if (!stop && silent) stop = { status: 'failed', why: `it gave ${silent} finding(s) no verdict, asked twice` };
+        if (stop) { results[s.label][pr.id] = { ...stop, why: `its refutation: ${stop.why}`, at: r.at }; continue; }
         results[s.label][pr.id] = { status: 'ok', at: r.at, findings, hits: m.hits, extra: m.extra };
       }
     } finally {

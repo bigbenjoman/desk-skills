@@ -15,6 +15,7 @@ import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
 import {
   abandonCloud,
   listForArchive,
+  repoCloudGap,
   sendCloudFix,
   spawnCloud,
 } from '../desk/bin/pass/start-cloud.mjs';
@@ -42,6 +43,13 @@ const MAIN = join(T, 'main');
 mkdirSync(MAIN, { recursive: true });
 const SESSION = 'session_01Vy49H7Z4T3CSgAhSxsuhqj';
 const URL = `https://claude.ai/code/${SESSION}?from=cli&m=0`;
+
+// The installed desk release, which each session is brought to.
+const DESK = 'd'.repeat(40);
+process.env.DESK_HOME = join(T, 'desk');
+mkdirSync(process.env.DESK_HOME, { recursive: true });
+const install = (commit) => writeFileSync(join(process.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit, dirty: false, at: '2026-12-01T00:00:00.000Z', from: null }));
+install(DESK);
 
 // A fake claude first on PATH: it records each call's arguments and answers as the real CLI does, so no
 // session is started and nothing is sent. FAKE_CLAUDE=refuse refuses a start, =gone says the session is gone,
@@ -138,15 +146,15 @@ calls();
   spawnCloud(ctx, { key: 'K-1', branch: 'task/K-1-x' }, pick);
   t('AC2 nothing parked or waiting', `${ctx.report.parked.length} ${rec.waits.length}`, '0 0');
   t('AC2 it is recorded running in the cloud before the session starts, as at the merge-base', at(rec.running),
-    j([['K-1', ['stage=cloud', 'location=cloud', 'cloud={"started":"<at>"}', 'session_id=null', 'port=null', 'result=null', 'draft_pr=null', 'spawn_failed=null',
+    j([['K-1', ['stage=cloud', 'location=cloud', `cloud={"started":"<at>","desk":"${DESK}"}`, 'session_id=null', 'port=null', 'result=null', 'draft_pr=null', 'spawn_failed=null',
       'images_uploaded=null', 'images_reported=null', 'images_dir=null'], 'no cloud session was started']]));
   t('AC2 then its session and the time it spawned, as at the merge-base', at(rec.q), j([
-    ['set', 'K-1', `cloud={"session":"${SESSION}","url":"${URL}","name":"widgets-ticket-K-1","started":"<at>","login":{"name":"main","email":"ada@example.com","config_dir":null},"env":"widgets"}`],
+    ['set', 'K-1', `cloud={"session":"${SESSION}","url":"${URL}","name":"widgets-ticket-K-1","started":"<at>","desk":"${DESK}","login":{"name":"main","email":"ada@example.com","config_dir":null},"env":"widgets"}`],
     ['set', 'K-1', 'spawned_at=<at>'],
   ]));
   const started = JSON.parse(rec.running[0][1][2].slice('cloud='.length)).started;
   const prompt = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'task/K-1-x', text: '# K-1\n\nAC1: it works\n', tests: ['bash tests/run.sh'], rules: RULES,
-    review: null, env: OWN_ENV, needs: ticketNeeds(null), setup: cloudSetupRows(), shots: shotsRef('task/K-1-x', started), handoff: null });
+    review: null, desk: DESK, env: OWN_ENV, needs: ticketNeeds(null), setup: cloudSetupRows(), shots: shotsRef('task/K-1-x', started), handoff: null });
   const started1 = calls();
   t('AC2 DS-1480 AC1 one session request: the ticket\'s prompt, named, in the repo\'s own environment, in Auto, and no follow-up sent', j(started1),
     j([['--cloud', prompt, '--name', 'widgets-ticket-K-1', '--environment', 'env_01Widgets', '--permission-mode', 'auto']]));
@@ -322,15 +330,51 @@ const fix = { try: 1, of: 3, kind: 'review', pr: 12 };
   sendCloudFix(ctx, tk);
   t('AC3 nothing waits', j(rec.waits), '[]');
   t('AC3 the try is recorded running, out to its session at the PR\'s head, as at the merge-base', at(rec.running), at([['K-2', [
-    'stage=cloud', `cloud=${j({ ...cloudOf('K-2'), fix: { try: 1, of: 3, kind: 'review', pr: 12, head: 'abc1234def', sent_at: 'x' }, relayed: { at: 'x', answers: [], notes: [] } }).replace(/"x"/g, '"2000-01-01T00:00:00.000Z"')}`,
+    'stage=cloud', `cloud=${j({ ...cloudOf('K-2'), desk: DESK, fix: { try: 1, of: 3, kind: 'review', pr: 12, head: 'abc1234def', sent_at: 'x' }, relayed: { at: 'x', answers: [], notes: [] } }).replace(/"x"/g, '"2000-01-01T00:00:00.000Z"')}`,
     'session_id=null', 'port=null', 'result=null', 'spawn_failed=null'], `its ${tryLabel(fix)} was not sent to cloud session ${URL}`]]));
   t('AC3 and no other queue write', j(rec.q), '[]');
   const sentAt = JSON.parse(rec.running[0][1][1].slice('cloud='.length)).fix.sent_at;
   const relay = relayFor({ brief: '', notesTxt: '', key: 'K-2', relayed: null, now: sentAt });
   t('AC3 one follow-up to the session, the try\'s message', j(calls()),
-    j([['-p', cloudFixMsg({ pr: 12, branch: 'task/K-2-x', fix, rules: RULES, relay, lease: null, claim: null }), '--cloud', SESSION, '--output-format', 'json']]));
+    j([['-p', cloudFixMsg({ pr: 12, branch: 'task/K-2-x', fix, rules: RULES, relay, lease: null, claim: null, desk: DESK }), '--cloud', SESSION, '--output-format', 'json']]));
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned), j([`K-2: ${tryLabel(fix)} on PR #12 sent to its cloud session ${URL} on login main`]));
   t('AC3 it counts as running in the cloud', `${ctx.runningKeys.has('K-2')} ${ctx.cloudKeys.has('K-2')} ${rec.acted}`, 'true true K-2');
+}
+
+// The release a session was brought to is compared with the installed one before its next start.
+const OLD = 'a'.repeat(40);
+const moved = `, its desk moved from release ${OLD.slice(0, 12)} to ${DESK.slice(0, 12)}`;
+for (const [was, behind] of [[DESK, false], [OLD, true]]) {
+  const { ctx, rec } = cloudCtx(stateDir());
+  sendCloudFix(ctx, { key: 'K-2', branch: 'task/K-2-x', stage: 'cloud', result: { pr: 12 }, cloud: { ...cloudOf('K-2'), desk: was }, fix });
+  const [sent] = calls();
+  t(`DS-1586 AC2 a fix try sent to a session ${behind ? 'behind the installed release brings it there' : 'on the installed release rebuilds nothing'}`, sent[1].includes('bring the desk plugin to the installed desk release `dddddddddddd`'), behind);
+  t('DS-1586 AC2 the session is recorded on the installed release', JSON.parse(rec.running[0][1][1].slice('cloud='.length)).desk, DESK);
+  t('DS-1586 AC3 the report says when it moved', ctx.report.spawned[0].includes(moved), behind);
+}
+// A fix try whose session is gone starts a new one on the installed release.
+{
+  const { ctx, rec } = cloudCtx(stateDir());
+  writeFileSync(join(ctx.state, 'tickets', 'K-14.md'), '# K-14\n');
+  spawnCloud(ctx, { key: 'K-14', branch: 'task/K-14-x', location: 'cloud', result: { pr: 12 }, cloud: { pr_at: '2026-11-30T00:00:00.000Z', desk: OLD }, fix }, pick);
+  t('DS-1586 AC1 a new session for a fix try is told to rebuild the installed release', calls()[0]?.[1].includes('bring the desk plugin to the installed desk release `dddddddddddd`'), true);
+  t('DS-1586 AC2 and is recorded on it', JSON.parse(rec.q.at(-2)?.[2].slice('cloud='.length) ?? '{}').desk, DESK);
+  t('DS-1586 AC3 the report says it moved', ctx.report.spawned[0]?.includes(moved), true);
+}
+// With no full commit installed, no session starts and none is sent a fix try, each saying why.
+{
+  install('release-2026-11');
+  const why = 'the installed desk release (release-2026-11) is no full commit, so no cloud session can be brought to it (install desk from a git checkout)';
+  const { ctx, rec } = cloudCtx(stateDir());
+  spawnCloud(ctx, { key: 'K-15', branch: 'task/K-15-x' }, pick);
+  t('DS-1586 AC3 the ticket is placed here, saying why', at(rec.q), localPlace('K-15', why));
+  sendCloudFix(ctx, { key: 'K-2', branch: 'task/K-2-x', cloud: cloudOf('K-2'), fix });
+  t('DS-1586 AC3 a fix try for a live session waits, saying why', rec.waits.length === 1 && rec.waits[0][1].includes(`was not sent to its cloud session ${URL}, since ${why}`), true);
+  t('DS-1586 AC3 nothing is started, sent or recorded running', `${calls().length} ${rec.running.length}`, '0 0');
+  t('DS-1586 AC3 the pass reads it as a gap for the whole repo', j(repoCloudGap({}, null)), j({ why }));
+  t('DS-1586 AC3 after a subscription no cloud session runs on', repoCloudGap({ codex: { name: 'pro' } }, null)?.why, 'this repo codes on Codex pro, and no cloud session runs on Codex');
+  install(DESK);
+  t('DS-1586 AC3 a full commit installed is no gap', repoCloudGap({}, null), null);
 }
 
 // AC3: a send that says the session has ended records it abandoned and puts the try back in the queue.

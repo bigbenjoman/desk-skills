@@ -154,7 +154,7 @@ export async function stitch(dir, { chromium, out = join(dir, 'stitched'), maxBy
         if (png.length < maxBytes) return [{ rows, roles: ROLES, png, over: false }];
         if (rows.length > 1) {
           const mid = Math.ceil(rows.length / 2);
-          return [...await fit(rows.slice(0, mid)), ...await fit(rows.slice(mid))];
+          return [...await fit(rows.slice(0, mid)), ...await fit(rows.slice(mid))]; // cut-ok: a list
         }
         const present = ROLES.filter((role) => rows[0].cells[role]);
         if (present.length < 2) return [{ rows, roles: ROLES, png, over: true }];

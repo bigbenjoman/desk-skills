@@ -252,6 +252,18 @@ q add FT-13; q set FT-13 state=triaged lane=A branch=fix/FT-13 result.pr=904 \
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-605 a fix try whose spawn was refused is not marked started, so it is still a try no worker ran" \
   '[ "$(field FT-13 state)" = "\"failed\"" ] && [ "$(field FT-13 spawn_failed)" = true ] && [ "$(field FT-13 fix.started)" = null ]'
+# FT-14's spawn copies the queue file as it starts: what desk-q reads before the worker is up.
+export DESK_QUEUE="$T/queue-ft14.json" DESK_AUTOPILOT_STATE="$T/state-ft14"; mkdir -p "$T/state-ft14/logs"
+cat > "$T/desk/bin/spawn-worker.sh" <<EOF
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; exit 0; fi
+cp "$T/queue-ft14.json" "$T/ft-at-spawn.json"; echo "[spawn] ticket=\$1"
+EOF
+q init ft14; q set-batch concurrency=1
+q add FT-14; q set FT-14 state=triaged lane=A branch=fix/FT-14 result.pr=904 \
+  'fix={"try":1,"of":2,"pr":904,"head":"h1","kind":"checks","what":"red: Lint","checks":[{"name":"Lint","url":null}],"at":"2026-11-12T15:28:05Z"}'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1583 the queue says a fix try started whenever it says its ticket is running, its worker's start included" \
+  '[ "$(jq -r .tickets[\"FT-14\"].state "$T/ft-at-spawn.json")" = running ] && jq -e ".tickets[\"FT-14\"].fix.started != null" "$T/ft-at-spawn.json" >/dev/null'
 
 # ---- DS-755: tickets naming one file start up to its per-file budget. On main, src/big.ts and
 # src/hot.ts are 1,200 lines and src/edge.ts 1,000. Each case is a queue of its own, cap 8.
@@ -620,9 +632,19 @@ check "DS-756 AC1 a ready PR in conflict with its base records one entry per con
   '[ "$(jq -sc "map(.file) | sort" "$T/state-cfa/conflicts.jsonl")" = "[\"b.txt\",\"big.ts\"]" ] && [ "$(jq -sc "map([.ticket, .pr, .head]) | unique" "$T/state-cfa/conflicts.jsonl")" = "[[\"CF-1\",901,\"$CFH\"]]" ] && [ "$(cfn ".at" | grep -cE "^\"20[0-9]{2}-[0-9]{2}-[0-9]{2}T")" = 2 ]'
 check "DS-756 AC1 the conflict still goes to its fix try with the same files" \
   '[ "$(field CF-1 fix.kind)" = "\"conflict\"" ] && [ "$(field CF-1 fix.files | jq -c "sort")" = "[\"b.txt\",\"big.ts\"]" ]'
-q set CF-1 state=done fix=null fix_tries=null
-node "$B/pass.mjs" >/dev/null 2>&1
+# The later pass below meets that conflict on a cloud PR whose session is recorded abandoned. Its
+# try is queued after the pass chose what to start, and waits on the session's archive.
+q set CF-1 state=done fix=null fix_tries=null location=cloud "cloud={\"session\":\"session_cf1\",\"pr_at\":\"2026-11-20T10:00:00Z\",\"abandoned_at\":\"$(iso 0)\"}"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1578 a try queued late in the pass that waits on its session's archive is recorded held on it" \
+  '[ "$(field CF-1 fix.kind)" = "\"conflict\"" ] && [ "$(field CF-1 state)" = "\"triaged\"" ] && tail -n 1 "$T/state-cfa/passes.jsonl" | jq -e ".held_by[\"CF-1\"] == \"archive\"" >/dev/null'
 check "DS-756 AC1 the same conflict at the same head, met on a later pass, is not recorded again" '[ "$(grep -c . "$T/state-cfa/conflicts.jsonl")" = 2 ]'
+echo '{"blockers":[{"key":"CF-2"}]}' > "$DESK_AUTOPILOT_STATE/triage/CF-1.json"
+q add CF-2; q set CF-2 state=parked held_by=CF-1 park.kind=hold "park.question=Held by orchestrator: blocked by CF-1"
+q set CF-1 cycle_link=CF-2
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1578 one in a blocker cycle, which starts nothing, is recorded held on that archive too" \
+  '[ "$(field CF-1 cycle_link)" = "\"CF-2\"" ] && [ "$(field CF-1 state)" = "\"triaged\"" ] && tail -n 1 "$T/state-cfa/passes.jsonl" | jq -e ".held_by[\"CF-1\"] == \"archive\"" >/dev/null'
 
 cfq cfb
 cfrec 3 h1; cfrec 2 h2; cfrec 1 h3

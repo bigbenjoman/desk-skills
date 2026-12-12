@@ -233,7 +233,6 @@ import {
 import {
   loginKey,
   loginOf,
-  readRegistry,
   workerLoginDir,
 } from './claude-logins.mjs';
 import {
@@ -331,7 +330,7 @@ import {
   secretsIn,
   ticketShown,
 } from './codex-publish.mjs';
-import { withCodexSessions } from './codex-worker.mjs';
+import { readWorkers } from './codex-worker.mjs';
 import {
   ALIAS,
   parseFixChecks,
@@ -344,6 +343,7 @@ import {
   recentCount,
   repeatBaseConflicts,
 } from './conflict-record.mjs';
+import * as CT from './cut-text.mjs';
 import {
   answered,
   answers,
@@ -370,6 +370,7 @@ import {
 import {
   auditOutcome,
   logBreaks,
+  passWorkers,
 } from './desk-q-audit.mjs';
 import {
   MERGED_WINDOW,
@@ -813,7 +814,7 @@ import {
   auditMergeCommit,
   spawnAudit,
 } from './pass/holds-run.mjs';
-import { scanSession } from './pass/key-scan.mjs';
+import { scanWorker } from './pass/key-scan.mjs';
 import {
   exitCodeOf,
   handedOff,
@@ -947,6 +948,7 @@ import {
   cloudSessionLive,
   conflictFilesIn,
   failedField,
+  fixStartSets,
   fromCloudPr,
   frontHeldWhy,
   frontSlotLedger,
@@ -1001,6 +1003,7 @@ import {
   cloudFixHead,
   cloudTicketText,
   listForArchive,
+  repoCloudGap,
   sendCloudFix,
   spawnCloud,
 } from './pass/start-cloud.mjs';
@@ -1023,7 +1026,6 @@ import {
   refusedOf,
   reviewOf,
   startPick,
-  subscriptionCloudGap,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -1292,6 +1294,7 @@ import {
 import { logTaken } from './standing.mjs';
 import {
   deskSteps,
+  logHostPark,
   relabelCall,
   relabelUndone,
   stepLabel,
@@ -1715,7 +1718,7 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 // The session registry, read once a pass for every phase's snapshot (pass/shared.mjs registryView): a
 // failed read is unread, never empty, and leaves `live` null. It covers every Claude
 // login (claude-logins.mjs), and one login's failed read fails it.
-const REGISTRY = registryView(withCodexSessions(readRegistry()));
+const REGISTRY = registryView(readWorkers());
 const { read: registryOk, sessions: live } = REGISTRY;
 const withUnstarted = (queues) => markUnstarted(queues, () => REGISTRY.liveSids);
 
@@ -2103,7 +2106,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get stateRow() { return stateRow; },
   get buildRow() { return buildRow; },
   get driverReruns() { return driverReruns; },
-  get baseAtOf() { return baseAtOf; },
+  get baseReader() { return BASE_READS; },
   get baseReads() { return baseReads; },
   get gateHandle() { return gateHandle; },
   get BASE_RED() { return BASE_RED; },
@@ -2239,7 +2242,7 @@ function judgeDispute(a) {
   let r;
   try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin() }); }
   finally { if (made) dropJudgeCheckout(made); }
-  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${String(a.finding.text).slice(0, 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
+  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${CT.cutText(String(a.finding.text), 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
   return { ...r, at: PASS_AT };
 }
 
@@ -2315,7 +2318,7 @@ function parkLinks(t, needs, pr) {
 function keepLinks(t, needs, pr) {
   if (!needs.length) return;
   const have = queue().tickets[t.key]?.follow_on ?? [];
-  const add = needs.map((why) => ({ step: `${LINK_STEP}${why}`.slice(0, FOLLOW_ON_MAX), row: 'jira-edit' }))
+  const add = needs.map((why) => ({ step: CT.cutText(`${LINK_STEP}${why}`, FOLLOW_ON_MAX), row: 'jira-edit' }))
     .filter((s) => !have.some((h) => h?.step === s.step));
   if (add.length) q('set', t.key, `follow_on=${JSON.stringify([...have, ...add])}`);
   report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed for you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
@@ -2424,16 +2427,16 @@ function clearsWhenOf(t, log, question) {
 
 // A worker's park that names a step desk runs itself, by config row (step-label.mjs): its new label,
 // with the one it had, after logging the relabel as a decision the digest lists with undo. Null for a
-// hold, a park that names none, or one whose relabel the person undid before. The decision has no
-// run, so an undo holds for that step whichever session parks on it next.
-function stepLabelOf(t, question) {
+// hold, a park that names none, or one whose relabel the person undid before. The decision has no run, so an
+// undo holds for that step whichever session parks on it next; a host park, at `parkedAt` (ms), is logged for phase2-metrics.mjs.
+function stepLabelOf(t, question, parkedAt) {
   const was = parkKindOf(question);
   if (!['question', 'person-step'].includes(was)) return null;
   const label = stepLabel(question, deskSteps(E.configValues));
   if (!label) return null;
   const entry = decisionEntry({ decision: relabelCall(label, was, question), ticket: t.key, run: null, repo: GH_REPO, pr: null, source: 'pass' });
   if (relabelUndone(entry.id, readDecisions(STATE).overrides)) return null;
-  if (!DRY) appendDecisions([entry], STATE);
+  if (!DRY) { appendDecisions([entry], STATE); if (label.kind === 'host') logHostPark(STATE, { at: parkedAt, ticket: t.key, session: t.session_id, id: entry.id }); }
   report.advanced.push(`${t.key}: its park names \`${label.cmd}\` (config §4 ${label.row}): relabelled ${label.kind} from ${was}, desk's own step. The digest lists it; reply undo there to put it back`);
   return { ...label, was, id: entry.id };
 }
@@ -2881,7 +2884,7 @@ const ADVANCE_HANDLERS = {
   'live-read': (a, s) => liveReadOf(s.t, a.question),
   'host-action': (a, s) => hostActionOf(s.t, a.question),
   'clears-when': (a, s) => clearsWhenOf(s.t, s.log.path, a.question),
-  'step-label': (a, s) => stepLabelOf(s.t, a.question),
+  'step-label': (a, s) => stepLabelOf(s.t, a.question, s.log.mtimeMs),
   register: (a, s) => againstRegister(s.t, a.question, s.log.path, a.cond),
   recommends: (a, s) => recommendsOf(s.t, a.question, s.log.path),
   'ask-gate': (a, s) => shadowAskGate(s.t, a.question, s.log.path, a.recommends),
@@ -3949,7 +3952,6 @@ for (const t of Object.values(queue().tickets)) {
 // each pass; the merged-PR check runs once per base and branch head (park.dup_checked).
 // A declaration, so the clears step's tail requeue (tailAfterMerge), which runs above it, can call it.
 function lastLine(s) { return String(s ?? '').trim().split('\n').pop(); }
-const shortQ = (s) => (String(s).length > 160 ? `${String(s).slice(0, 159)}…` : String(s));
 let baseFetched = false;
 // A branch with commits of its own that adds nothing to the base, where a merged PR names the ticket.
 // Both copies must add nothing, the local branch and origin's as fetched now, so neither drops work
@@ -4024,7 +4026,7 @@ function finishPush(t) {
     report.recovered.push(`${t.key}: parked on a refused push or draft PR with its PR body in the log, but ${r.wait}: left parked, and each pass tries the push until it can requeue it`);
     return true;
   }
-  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
+  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${CT.clipText(String(t.park.question), 160)}`);
   return true;
 }
 // A Codex worker's patch parked for the supervisor (codex-worker.mjs `codex_patch`), published as a
@@ -4065,7 +4067,7 @@ function publishCodexPatch(t) {
   const recorded = t.park?.codex_committed;
   const onStart = (sha) => !!sha && sh('git', ['-C', wt, 'rev-parse', '-q', '--verify', `${sha}^`], { tolerant: true }) === start;
   let committed = tip === start ? null : onStart(recorded) ? recorded : madeCommit(wt, start);
-  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`);
+  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`); // cut-ok: a sha
   // The config recorded at this commit: a record for another commit (an earlier attempt's) is not this one's.
   let configAt = committed && t.park?.codex_committed === committed ? t.park?.codex_config ?? null : null;
   const configNow = () => { try { return gitConfigDigest(wt); } catch { return null; } };
@@ -4815,7 +4817,7 @@ const linkLines = [];
       if (parkedAtTriage(t)) {
         q('set', key, `held_by=${all.join('|')}`, ...outsideSet);
         t.held_by = all.join('|');
-        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${String(t.park.question).slice(0, 80)}`);
+        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
       const question = `${HELD_PREFIX}: blocked by ${all.join(', ')} — starts once their PRs merge`;
@@ -6121,11 +6123,9 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
-// An escalation try (fix-tries.mjs escalationStep) runs on a local worker: its model, effort and Codex
-// diagnosis are set at a local start.
 // The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
 const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
-const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
+const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
 // §3b "Cloud for pushed handoffs and fix tries": on, a handoff or fix try of a ticket
 // worked here may run in a new cloud session from its pushed branch while no local slot is free and a
 // cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.
@@ -6162,10 +6162,10 @@ function worktreeUnpushed(t) {
 const CLOUD_GAPS = new Map();
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
-// A repo that codes on OpenCode Go or Codex runs its cloud-eligible tickets here (subscriptionCloudGap).
-const GO_CLOUD_GAP = subscriptionCloudGap(REPO_SUB, REPO_GO);
+// The repo's subscription or the installed release keeps every session here (pass/start-cloud.mjs).
+const REPO_CLOUD_GAP = repoCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
-  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
+  if (REPO_CLOUD_GAP) return REPO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && CTX.fallbackCloudFailed) return CTX.fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -7343,7 +7343,7 @@ function busyWorktree(t, { push = false } = {}) {
       const plain = shOut('git', ['-C', wt, 'push', 'origin', branch]);
       if (plain.ok) {
         keepSlot(slot);
-        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`);
+        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`); // cut-ok: a sha
         return null;
       }
       git(['reset', '-q', '--keep', t.worker_head.sha]);
@@ -7425,14 +7425,13 @@ function heldAnyway(git, wt, branch, tip, lost) {
   return null;
 }
 
+// A key in a worker's transcript is a security ask (key-scan.mjs), scanned before its worktree is removed (endReview, for a review).
+function scanTranscript(state, key, session) { scanWorker({ stateDir: state, key, session, repo: MAIN, ask: (text) => addAsk(E.repoStateOf(state), text, Date.now(), { kind: 'security' }), say: (text) => sayWait('step', text) }); }
+function endReview(item) { scanTranscript(item.state_dir ?? STATE, item.key, item.session); if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); }
 // Recorded each time the pass finds a worker exited: the head its worktree was left at.
 function recordWorkerHead(t) {
   if (DRY || runsInCloud(t)) return;
-  // A key in its transcript is a security ask naming the session and the key's prefix (pass/key-scan.mjs).
-  try {
-    const found = scanSession({ stateDir: STATE, key: t.key, session: t.session_id, log: join(STATE, 'logs', `${t.key}.log`), ask: (text) => addAsk(E.repoStateOf(STATE), text, Date.now(), { kind: 'security' }) });
-    if (found) sayWait('step', `${t.key}: ${found.text}; on needs-you`);
-  } catch (e) { sayWait('step', `${t.key}: its transcript's key scan did not finish (${e.message}), so a key in it may not be on needs-you; a pass reads it again only if this worker runs again`); }
+  scanTranscript(STATE, t.key, t.session_id);
   const wt = t.worktree || join(WORKTREES, t.key);
   if (!existsSync(wt)) return;
   const head = workerHeadRecord(wt, t.worker_head, PASS_AT);
@@ -7499,11 +7498,7 @@ function fixTryStale(t) {
   report.done.push(merged ? `${line}, recorded merged` : line);
   return true;
 }
-// Set on the spawn that starts a ticket's unfinished fix try, so fixTryStale tells a try whose worker ran
-// from one still waiting for its first.
-function fixStarted(t) {
-  return t.fix && !t.fix.finished && !t.fix.started ? [`fix.started=${PASS_AT}`] : [];
-}
+function fixStarted(t) { return fixStartSets(t, PASS_AT); }
 // A spawn from Stage 0, with no worker's session, fix try or PR in this repo behind it.
 const startsFresh = (t) => !toResume(t) && !toHandoff(t) && !t.login_move && !(t.fix && !t.fix.finished) && t.result?.pr == null && t.draft_pr == null;
 // A ticket whose triage record puts its code in another configured repo (desk-env.mjs triagePlacement)
@@ -7915,6 +7910,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // spawn-worker.sh appends to the log, and a kept park file reads as this worker's question.
   E.rotateRound(t.key);
   const logBytes = logPreflight(t.key, pre.cost);
+  const tryStart = fixStarted(t);
   const recorded = recordRunning(t.key, [`session_id=${sid}`, `worktree=${wt}`, `branch=${branch}`, `stage=${resumed.stage ?? (t.fix && !t.fix.finished ? fixStartStage(t.fix) : '0/9')}`, 'last_round=null', 'cleared=null',
     `port=${port}`, `database=${database}`, `log_bytes=${logBytes}`, 'idle_passes=0',
     'result=null', ...keepMergedPr(t), 'draft_pr=null', 'images_uploaded=null', 'images_reported=null',
@@ -7930,7 +7926,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `upload_round=${sid}`,
     // A fix try a stopped cloud session kept (queue.mjs stopCloud) is this local worker's now, not out to
     // that session (pass/shared.mjs fixInCloud).
-    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : [])]);
+    ...(t.cloud?.fix ? [`cloud=${JSON.stringify((({ fix: _f, ...rest }) => rest)(t.cloud))}`] : []),
+    // In the write that says `running`, so no desk-q view reads the row finishing with its try queued.
+    ...tryStart]);
   if (!recorded) { ended('not_recorded'); continue; }
   // A local try that writes to a cloud PR's branch started only once that PR's session was archived
   // (decideSpawn's archiveWait hold), or once that hold lapsed, with the session put on watch for a
@@ -7961,7 +7959,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const refused = spawnRefusal(spawned.out);
   ended(refused ? 'spawn_refused' : 'spawned', sid);
   if (refused) {
-    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true'] });
+    // A refused spawn ran no worker, so its try is still unrun.
+    markFailed(t.key, refused, { sets: ['session_id=null', 'port=null', 'spawn_failed=true', ...(tryStart.length ? ['fix.started=null'] : [])] });
     continue;
   }
   leaseToWorker(t.key, port, spawned.out);
@@ -7970,8 +7969,6 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.place) SPAWN_HANDLERS.place({ key: t.key, ...verdict.place }, { t });
   // The first spawn is kept across requeues: the eta history measures spawn to merge from it.
   if (!t.spawned_at) q('set', t.key, `spawned_at=${spawnedAt}`);
-  // Only once spawn-worker.sh started it: a refused spawn ran no worker, so its try is still unrun.
-  if (fixStarted(t).length) q('set', t.key, ...fixStarted(t));
   // So the restart's own handoffs and later requeues compare the entries with this spawn, not the review.
   if (restart) q('set', t.key, `decisions_seen=${restart.seen}`);
   refreshDelivered(CTX, t, refreshed);
@@ -8354,7 +8351,7 @@ const triedAt = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : Ob
     const due = (t.outside_blockers ?? []).map((b) => b?.key).filter((k) => k && keysOf(t.held_outside).includes(k) && blockersOf(t).includes(k)
       && !qA.tickets[k] && !spentAt(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
     if (!due.length) continue;
-    const now = due.slice(0, budget);
+    const now = due.slice(0, budget); // cut-ok: a list
     budget -= now.length;
     now.forEach((k) => tried.add(k));
     if (DRY) { epicLines.push(`outside blockers (dry run): would admit ${now.join(', ')}, holding ${t.key}, to this batch`); continue; }
@@ -9667,7 +9664,7 @@ if (!DRY) {
       mergeMethod: String(E.configValue('merge-method') ?? '').toLowerCase().split(/\s+/)[0] || 'merge',
       // Ended once its exit is recorded, or once the registry, read cleanly, no longer lists its session.
       ended: (item) => endedFromExit(item) ?? (registryOk && !REGISTRY.liveSids.has(item.session) && Date.now() - Date.parse(item.started_at) > 120_000 ? { at: new Date().toISOString() } : null),
-      cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+      cleanup: endReview,
       pace: () => PACE,
       room: auditRoom,
     });
@@ -9713,7 +9710,7 @@ if (!DRY) {
         },
         // The trial's record, read back from the ledger: the count and the summary are its.
         readLedger: () => (LEDGER_ON ? shadowTrial(LEDGER_AT.repoDir) : null),
-        cleanup: (item) => { if (item.worktree) shOut('git', ['-C', MAIN, 'worktree', 'remove', '--force', item.worktree]); },
+        cleanup: endReview,
         room: () => reviewRoom({ batch: shadowPlan().batchCapped }),
         holdLimitMs: SHADOW_LIMIT.minutes * 60_000,
         // A ticket in the tracker, open or filed in the last 14 days, that already links the merged PR
@@ -9994,7 +9991,7 @@ for (const t of parkHeld) {
   if (DRY) { out.push(`hold lift (dry run): ${t.key}: ${merged.join(', ')} merged${rest}`); continue; }
   const outside = keysOf(t.held_outside).filter((p) => !merged.includes(p));
   q('set', t.key, `held_by=${by.join('|') || 'null'}`, ...(t.held_outside ? [`held_outside=${outside.join('|') || 'null'}`] : []));
-  out.push(`hold lifted: ${t.key}: ${merged.join(', ')} merged${rest || `, and it stays parked: ${String(t.park.question).slice(0, 80)}`}`);
+  out.push(`hold lifted: ${t.key}: ${merged.join(', ')} merged${rest || `, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`}`);
 }
 for (const t of stuck) sayWait('step', stoppedHold(t)
   ? `${t.key}: STOPPED — its worker was stopped by queue.mjs stop, its work kept in its worktree: it starts once you let it (needs-you: start)`
@@ -10756,11 +10753,13 @@ if (!DRY) {
   try { batch = E.batchName(); } catch { /* the standing batch */ }
   const line = {
     at: PASS_AT, repo: SLUG, batch, by: PASS_BY,
-    running: runningEnd.length, concurrency, eligible: eligible.length,
+    running: runningEnd.length, workers: passWorkers(qEnd, STATE, () => registryView(readWorkers()).liveSids), concurrency, eligible: eligible.length,
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
+      // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
+      // One in a blocker cycle counts too, as desk-q shows its wait.
+      archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
