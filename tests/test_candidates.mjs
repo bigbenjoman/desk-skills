@@ -5,14 +5,48 @@
 // one admission a run with a stubbed admit, and desk-q's line for it; ownWaitLines' one needs-you item
 // for the person's own ticket listed a day with nothing admitting it; the command with no Jira
 // tracker. Scratch directories only.
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads, slotOwn, ownWaitLines, ownWaitText, OWN_WAIT_MS, OWN_GAP_MS, OWN_WAIT_PREFIX } from '../desk/bin/candidates.mjs';
-import { admitHead } from '../desk/bin/desk-q.mjs';
+import {
+  ADMIT_RETRY_MS,
+  CANDIDATES_EVERY_MS,
+  OWN_GAP_MS,
+  OWN_WAIT_MS,
+  OWN_WAIT_PREFIX,
+  admitCandidatesOn,
+  admitRefusal,
+  admitRun,
+  candidatesJqls,
+  defaultReads,
+  leftOut,
+  listCandidates,
+  missingSections,
+  namedFiles,
+  onMain,
+  overlapOf,
+  ownAssignee,
+  ownWaitLines,
+  ownWaitText,
+  personOf,
+  priorityOf,
+  rankOf,
+  renderLines,
+  slotCandidatesOn,
+  slotLines,
+  slotOwn,
+} from '../desk/bin/candidates.mjs';
 import { repositoryOf } from '../desk/bin/desk-q-eta.mjs';
+import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -176,6 +210,17 @@ t('AC1 a ticket already in a batch is left out', leftOut(issue('ACME-8', 'Bug', 
   t('AC2 the listing says already on main (PR #n)', lines.filter((l) => l.includes('already on main')), ['  ACME-10  already on main (PR #98)', '  ACME-11  already on main (PR #105)', '  ACME-12  already on main (commit def5678)']);
 }
 t('AC2 a key inside another word is not named', onMain('ACME-1', { prs: [{ number: 1, title: 'XACME-1 and ACME-12' }] }), null);
+// A commit that names a key only as where work moved to, or to point at, is not that key's.
+{
+  const split = [{ sha: '6722f7b95', subject: 'chore(merge-driver): #DS-1468 split the stuck-PR fix-try criterion to DS-1515' }];
+  t('DS-1602 AC1 a commit naming a key after "to", behind its own key, does not land it', onMain('DS-1515', { commits: split }), null);
+  t('DS-1602 AC1 that commit still lands its own key', onMain('DS-1468', { commits: split }), { commit: '6722f7b95' });
+  t('DS-1602 AC1 a key after "to", "see" or "split" with no key before it is cited, not landed',
+    ['chore: move the criterion to DS-1515', 'docs: tidy the notes, see #DS-1515', 'chore: split DS-1515 out'].map((subject) => onMain('DS-1515', { commits: [{ sha: 'a1', subject }] })), [null, null, null]);
+  t('DS-1602 AC1 a commit whose own key opens its subject lands it', onMain('DS-1515', { commits: [{ sha: 'b2', subject: 'fix(DS-1515): stuck PRs get fix tries' }] }), { commit: 'b2' });
+  t('DS-1602 AC2 a merged PR whose title carries the key still lands it',
+    onMain('DS-1515', { prs: [{ number: 2600, title: 'fix: #DS-1515 stuck PRs get fix tries', headRefName: 'fix/stuck-prs' }], commits: split }), { pr: 2600 });
+}
 {
   const r = readsOf({ issues: [issue('ACME-14', 'Bug', 'P0')], desc: { 'ACME-14': CLEAN } });
   r.mergedPrs = () => null;
