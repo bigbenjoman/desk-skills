@@ -384,23 +384,28 @@ function keyWordsIn(text) {
 // newline, a `:12`, a full stop); and each whole private key's base64 runs (privateKeysIn, so a body that is
 // no key gives none), each after its line's last `:` or `-` so a grep prefix's path is none, less a diff's
 // leading `+`, up to the first line with none, since a body printed with no END line runs on into whatever
-// was printed next. A run ends at a character JSON wrote escaped (WRITTEN), so what is looked for is in the
-// repo's copy whether that one is escaped or not. A generated key's run holds a digit and letters of both cases, so a body's other runs
+// was printed next. A run is looked for in pieces, cut where JSON wrote a `+` or `/` escaped (CUT), so each is
+// in the repo's copy whether that one is escaped or not; a piece under PIECE_MIN is in too much to tell a key
+// by. A generated key's run holds a digit and letters of both cases, so a body's other runs
 // (a path, an identifier) are left out where it has one. `vague` is those of `material` that only a body
 // with none gave: nothing says which of them are a key. Never shown, logged or kept.
 const GENERATED = /^(?=.*\d)(?=.*[a-z])(?=.*[A-Z])/;
-const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
+const CUT = '\x01';
+const PIECE_MIN = 8;
+const BASE64_RUN = new RegExp(`[A-Za-z0-9+/${CUT}]{16,}={0,2}`, 'g');
+const cutWritten = (s) => s.replace(WRITTEN, (w) => (/[+/]/.test(unwritten(w)) ? CUT : ' '));
 export function keyMaterialIn(text) {
   const raw = String(text ?? '').replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const out = new Set(keyWordsIn(raw).map((w) => /^(?:https:\/\/)?[^\\:@]*/.exec(w)[0].replace(/[^A-Za-z0-9_=-]+$/, '')));
   const unsure = new Set();
   for (const { body } of privateKeysIn(raw)) {
-    const lines = pemLines(body.replace(WRITTEN, ' ')).map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
+    const lines = pemLines(cutWritten(body)).map((l) => unprefixed(l).match(BASE64_RUN) ?? []);
     const from = lines.findIndex((l) => l.length);
     const to = lines.findIndex((l, i) => i > from && !l.length);
     const runs = lines.slice(from, to < 0 ? undefined : to).flat().map((r) => r.replace(/^\+/, ''));
     const keys = runs.filter((r) => GENERATED.test(r));
-    for (const r of keys.length ? keys : runs) (keys.length ? out : unsure).add(r);
+    const pieces = (keys.length ? keys : runs).flatMap((r) => r.split(CUT)).filter((p) => p.length >= PIECE_MIN);
+    for (const p of pieces) (keys.length ? out : unsure).add(p);
   }
   const vague = [...unsure].filter((r) => !out.has(r));
   return { material: [...out, ...vague], vague };

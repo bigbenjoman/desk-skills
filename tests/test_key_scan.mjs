@@ -729,6 +729,18 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
   t('DS-1191 each body a committed private key had is found', [bash('git log -p', pem(body2)), bash('git log -p', pem(body3))], [true, true]);
 
+  // Every Ed25519 key starts with the same 21 characters. One whose own are cut short by escapes is not judged
+  // by those: `own` is in no commit, `theirs`, which shares its first 22, is.
+  const [edBody, edOther] = [edKey(), edKey()].map((k) => bodyOf(pemOf(k, 'pkcs8')).replace(/[+/]/g, 'x'));
+  for (const [name, char, written] of [['+ as \\u002B', '+', '\\u002B'], ['/ as \\/', '/', '\\/']]) {
+    const own = [...edBody].map((c, i) => ([22, 36, 50].includes(i) ? char : c)).join('');
+    const theirs = [...`${edBody.slice(0, 22)}${edOther.slice(22)}`].map((c, i) => ([30, 44].includes(i) ? char : c)).join('');
+    commit(main, 'tests/ed.pem', `${pem(theirs)}\n`);
+    git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    t(`DS-1528 an Ed25519 key in no commit, each ${name}, is a leak beside a committed key with the same start, and that one printed so is committed`,
+      [own, theirs].map((b) => bash('cat k.json', pem(b.replaceAll(char, written)))), [false, true]);
+  }
+
   // A key that leaked to the worker, which then committed it: no proof that it is the repo's own.
   process.env.GIT_COMMITTER_DATE = SINCE;
   commit(wt, 'tests/b.mjs', `const KEY = '${LEAK}';\n`);
