@@ -58,7 +58,7 @@ const rows = S.readSnapshots(path);
 t('AC1 one row per subscription', rows.map((r) => [r.day, r.kind, r.name]), [[today, 'claude', 'work'], [today, 'codex', 'default'], [today, 'opencode-go', 'main']]);
 t('AC1 each row holds the quota used per window', rows.map(used), [{ five_hour: 1, seven_day: 43 }, { five_hour: null, seven_day: 31 }, { five_hour: 0, seven_day: 24, monthly: 12 }]);
 t('AC1 each row holds the time of its reading, not of the snapshot', rows.map((r) => r.read_at), [iso(NOW - 60_000), iso(NOW - 2 * 3600 * 1000), iso(NOW)]);
-t('AC1 a window the plan lacks says so', rows[1].windows.five_hour, { used: null, resets_at: null, why: 'its plan has no such window' });
+t('AC1 a window the plan lacks says so', rows[1].windows.five_hour, { used: null, resets_at: null, why: 'its plan has no 5-hour window' });
 await take({ path, checkGo: noProbe });
 t('a later run the same day reads nothing and adds no row', S.readSnapshots(path).length, 3);
 await take({ path, now: () => NOW + DAY, probe: () => ({ ok: false, why: 'refused' }) });

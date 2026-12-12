@@ -782,7 +782,7 @@ function intervalRound(named) {
   // still to come.
   if (!named && ran) promiseCheck(batches[0].state, start);
   leversRefresh(batches[0].state);
-  // After the passes: an idle login's probe can take seconds, and no pass waits on the snapshot.
+  // After the passes: an idle login's probe can take seconds, and no pass of this round waits on the snapshot.
   quotaSnapshot(batches[0].state);
   try { stalledRepos(batches[0].state); } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} stalled repos: the check failed and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }

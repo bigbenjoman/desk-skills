@@ -10,8 +10,8 @@
 //   { v, day, at, kind, name, read_at, windows: { <window>: { used, resets_at } }, why }
 // `used` is the percent of that window's limit used, `read_at` the reading's own time, which can be older
 // than `at`, the time the row was written. A window with no number has `used` null and its own `why`; the
-// row's `why` is set when none of its windows has one. A failed reading is never a zero, and its row
-// stands for the day.
+// row's `why`, the 7-day window's, is set when none of its windows has one. A failed reading is never a
+// zero, and its row stands for the day.
 //
 // The billing file, ~/.config/desk/billing.md, is filled in by hand, one row per subscription and month:
 //   | Tool | Name | Month | Fee (USD) | Overage (USD) |
@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SAME_WINDOW_S } from './bench-quota.mjs';
 import { inUse } from './claude-logins.mjs';
-import { readCodexUsage } from './codex-usage.mjs';
+import { noCodexWindowWhy, readCodexUsage } from './codex-usage.mjs';
 import { addDays, monthOf } from './day-keys.mjs';
 import { deskConfigRoot, expandHome, readSubs, subscriptionsPath } from './desk-env.mjs';
 import { utcDay } from './desk-spend.mjs';
@@ -32,7 +32,7 @@ import { tryLock, unlock } from './dir-lock.mjs';
 import { GO_KEYS, checkGoKey } from './go-usage.mjs';
 import { jsonlRows } from './jsonl-rows.mjs';
 import * as Logins from './logins.mjs';
-import { splitRow } from './machine.mjs';
+import { columns, splitRow, unquote } from './machine.mjs';
 import { usageDir } from './usage-files.mjs';
 import { WINDOWS } from './usage-pace.mjs';
 import { probeShared, readUsage } from './usage-probe.mjs';
@@ -83,7 +83,7 @@ function readClaude(login, { now, probe }) {
 function readCodex(login, { now }) {
   const r = readCodexUsage({ login, now: now() });
   return { at: r.at, windows: Object.fromEntries(WINDOWS.map((k) => [k, r[k] ? windowAt(r[k].used, r[k].resetsAt)
-    : unread(r.at == null ? 'no Codex session log under it holds a usage reading' : r.none.includes(k) ? NO_WINDOW : LAPSED)])) };
+    : unread(noCodexWindowWhy(r, k))])) };
 }
 
 // A Go subscription's windows as OpenCode's usage endpoint gives them. Desk's own ledger counts only what
@@ -101,8 +101,7 @@ const firstLine = (e) => String(e?.message ?? e).split('\n')[0];
 async function rowOf(sub, day, deps) {
   let r;
   try { r = await READERS[sub.tool](sub, deps); } catch (e) { r = { at: null, windows: { seven_day: unread(`its reading failed: ${firstLine(e)}`) } }; }
-  const ws = Object.values(r.windows);
-  const why = ws.some((w) => w.used != null) ? null : (ws.find((w) => w.why !== NO_WINDOW) ?? ws[0]).why;
+  const why = Object.values(r.windows).some((w) => w.used != null) ? null : r.windows.seven_day.why;
   return { v: 1, day, at: new Date(deps.now()).toISOString(), kind: sub.tool, name: sub.name, read_at: r.at == null ? null : new Date(r.at).toISOString(), windows: r.windows, why };
 }
 
@@ -130,7 +129,7 @@ export async function takeSnapshot({ path = snapshotsPath(), subs = quotaSubscri
 
 // ---- the billing file ----------------------------------------------------------------------------
 const BILLING_COLUMNS = '| Tool | Name | Month | Fee (USD) | Overage (USD) |';
-const cellsOf = (line) => splitRow(line).map((c) => c.trim().replace(/^`(.*)`$/, '$1').trim());
+const cellsOf = (line) => splitRow(line).map(unquote);
 const BILLING_HEADER = cellsOf(BILLING_COLUMNS).join('|').toLowerCase();
 
 // The billing table's rows. A row desk cannot read is named and counts as not entered.
@@ -180,10 +179,7 @@ export function dayUse(row, prev) {
 
 const UNKNOWN = 'unknown';
 const usd = (n) => (n == null ? UNKNOWN : `$${n.toFixed(2)}`);
-const table = (rows) => {
-  const widths = rows[0].map((_, i) => Math.max(...rows.map((r) => r[i].length)));
-  return rows.map((r) => `  ${r.map((c, i) => c.padEnd(widths[i])).join('  ').trimEnd()}`);
-};
+const table = (head, body) => columns(head, body).map((l) => `  ${l}`);
 
 // The report's lines: the last REPORT_DAYS days' use per subscription, then each month's cash for every
 // month with an entry or a snapshot, and this one.
@@ -200,11 +196,11 @@ export function reportLines({ subs, snapshots, billing, now = Date.now(), file =
   const cash = (n, m) => billing.rows.find((r) => keyOf(r) === n && r.month === m);
   return [
     `Quota used per day: the share of the 7-day limit used since the day before's snapshot (UTC days), ${UNKNOWN} where either day has no reading`,
-    ...table([['SUBSCRIPTION', ...days], ...names.map((n) => [n, ...days.map((d) => use(n, d))])]),
+    ...table(['SUBSCRIPTION', ...days], names.map((n) => [n, ...days.map((d) => use(n, d))])),
     ...(failed.length ? ['', 'Days with no 7-day reading', ...failed] : []),
     '',
     `Cash per month, as entered in ${tilde(file)}${billing.exists ? '' : ` (no such file yet: one row per subscription and month under ${BILLING_COLUMNS})`}`,
-    ...table([['SUBSCRIPTION', 'MONTH', 'FEE', 'OVERAGE'], ...names.flatMap((n) => months.map((m) => [n, m, usd(cash(n, m)?.fee), usd(cash(n, m)?.overage)]))]),
+    ...table(['SUBSCRIPTION', 'MONTH', 'FEE', 'OVERAGE'], names.flatMap((n) => months.map((m) => [n, m, usd(cash(n, m)?.fee), usd(cash(n, m)?.overage)]))),
     ...(billing.errors.length ? ['', 'Not read in the billing file', ...billing.errors.map((e) => `  ${e}`)] : []),
   ];
 }
