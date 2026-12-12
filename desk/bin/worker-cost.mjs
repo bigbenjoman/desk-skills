@@ -12,6 +12,7 @@ import * as E from './desk-env.mjs';
 import { NO_EFFORT } from './desk-env.mjs';
 import { archivedOf } from './queue-store.mjs';
 import { readQueue } from './batch-state.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { runsScript, resultsIn } from './log-tool-calls.mjs';
 
 export const START_UP = 'start-up';
@@ -72,9 +73,6 @@ const SPAWN_EVENT = 'desk_spawn';
 export const startFields = ({ stage, model, effort }) => ({ stage: stage || '0', model: model || 'default', effort: effort || NO_EFFORT });
 export const spawnEvent = ({ session, ...start }, at = new Date()) =>
   `${JSON.stringify({ type: SPAWN_EVENT, session, ...startFields(start), at: at.toISOString() })}\n`;
-
-// A JSON-lines text's objects, in order, without any line that is not one.
-export const jsonEvents = (text) => text.split('\n').flatMap((l) => { if (!l.trim()) return []; try { const d = JSON.parse(l); return d && typeof d === 'object' ? [d] : []; } catch { return []; } });
 
 // What a worker log (one run) says of its own start: its session, when it started and its first start's
 // stage, each null unsaid, beside the log's `events` and the `spawn` and `init` ones it was read from.

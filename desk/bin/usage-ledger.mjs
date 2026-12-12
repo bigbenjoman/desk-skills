@@ -59,6 +59,7 @@ import {
   workerMarkers,
 } from './harvest.mjs';
 import { withDirLock } from './dir-lock.mjs';
+import { jsonEvents } from './jsonl-rows.mjs';
 import { codexReviews } from './log-tool-calls.mjs';
 import { GO } from './logins.mjs';
 import { spawnRecords } from './phase0-report.mjs';
@@ -72,7 +73,6 @@ import {
   NO_RESULT_WHY,
   TOKEN_KINDS,
   batchTickets,
-  jsonEvents,
   logUsage,
   logRound,
   logTokenUse,
