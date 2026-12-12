@@ -209,6 +209,12 @@ const tailBrief = (t) => `## Your PR has merged: run only the steps after the me
 // its fixture out too).
 function clearedBrief(t, wt) {
   if (!t.cleared?.what) return '';
+  // A resume from a lock park (lock_resume) asked nothing, and keeps the park before it as prev_park
+  // (queue.mjs requeue): tell it what it left, as a slot held for it is so only a few minutes.
+  if (t.lock_resume?.pool) {
+    return `## What cleared your last park\n\nYour last session ended waiting for the ${t.lock_resume.pool} lock, not on a question. A slot held for its request is kept only a few minutes. ` +
+      `Run that ${t.lock_resume.pool} command again as your next step, then carry on.\n`;
+  }
   const parked = t.prev_park?.question ? `The last round parked on: ${t.prev_park.question}\n` : '';
   const at = t.cleared.head ? worktreeHead(wt) : null;
   if (t.cleared.head && at !== t.cleared.head) {
@@ -441,7 +447,7 @@ export async function spawnHandoff(ctx, t, pick) {
     E.rotateRound(t.key);
     const logBytes = logPreflight(t.key, pre.cost);
     return recordRunning(t.key, [`session_id=${sid}`, `stage=${stage}`, `port=${port}`, `log_bytes=${logBytes}`, 'idle_passes=0',
-      'handoff=null', 'last_round=null', 'cleared=null', 'spawn_failed=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
+      'handoff=null', 'last_round=null', 'cleared=null', ...(t.lock_resume ? ['lock_resume=null'] : []), 'spawn_failed=null', `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null', ...fixStarted(t)],
     `no Stage ${stage} session was started; the handoff waits for the next pass`);
   });
   if (recorded === 'held') logPreflight(t.key, pre.cost);
