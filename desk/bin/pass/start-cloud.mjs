@@ -228,7 +228,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   };
   // Nor does one start that its brief could not bring to the installed release (deskTarget).
   const desk = deskTarget(readInstalled());
-  const noCloud = noOwnEnvironment(ctx, cloudEnvRow) ?? desk.why;
+  const noCloud = noOwnEnvironment(ctx, cloudEnvRow) ?? ctx.cloudModeRefused?.why ?? desk.why;
   if (noCloud) {
     if (DRY) { report.advanced.push(`${t.key} (dry run: not started in the cloud: ${noCloud})`); return; }
     notInCloud(noCloud);
@@ -298,6 +298,17 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     if (s.environmentRefused) {
       ctx.cloudEnvRefused = `claude --cloud refused --environment ${cloudEnvRow.id} (${s.error})`;
       notInCloud(ctx.cloudEnvRefused, runningBack(t, running));
+      return;
+    }
+    // The CLI refused the Auto permission mode (startCloud's `modeRefused`): never started without it, since
+    // that session would open in Accept edits and wait on its first prompt (DS-1220). It runs here as an
+    // environment refusal does: a first session waits here, a handoff goes back as it was (its
+    // handoff_stage and screenshot fields kept) pinned here, so a local worker starts it at that stage
+    // (start-local.mjs spawnHandoff), never from Stage 0. So does every other this pass would start in the
+    // cloud (ctx.cloudModeRefused, read below and by pass.mjs cloudGap).
+    if (s.modeRefused) {
+      ctx.cloudModeRefused = { why: s.error, fix: null };
+      notInCloud(`${s.error}, and a session without it would open in Accept edits`, runningBack(t, running));
       return;
     }
     const why = cloudStartPark(s, { who, login, checkout: MAIN });

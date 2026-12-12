@@ -63,6 +63,7 @@ import { recordLeverDecision } from './lever-changes.mjs';
 import { batchPaths } from './desk-env.mjs';
 import { everyTicket, owesReopen } from './queue-store.mjs';
 import { blockersOf } from './queue-states.mjs';
+import { shellParts } from './shell-parts.mjs';
 
 export const ACTOR = 'trip';
 // The states a trip reverts from.
@@ -204,23 +205,8 @@ export function stepPattern(step) {
 // Whether Bash command `cmd` is one command, so its exit is that command's: no `;`, `&&`, `||`, `|`,
 // `&`, newline or subshell outside quotes and `$( )`. A redirection's `&` (`2>&1`, `&>`) is not a separator.
 export function oneCommand(cmd) {
-  const s = String(cmd ?? '').trim();
-  let quote = null;
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quote === "'") { if (c === "'") quote = null; continue; }
-    if (c === '\\') { i++; continue; }
-    if (quote === '"') { if (c === '"') quote = null; continue; }
-    if (c === "'" || c === '"') { quote = c; continue; }
-    // `$( )` is a value inside the command; a bare `( )` at the top is a subshell of commands.
-    if (c === '(') { if (!depth && s[i - 1] !== '$') return false; depth++; continue; }
-    if (c === ')') { depth = Math.max(0, depth - 1); continue; }
-    if (depth) continue;
-    if (c === ';' || c === '|' || c === '\n' || c === '\r') return false;
-    if (c === '&' && s[i - 1] !== '>' && s[i - 1] !== '<' && s[i + 1] !== '>') return false;
-  }
-  return true;
+  const { parts, last, subshell } = shellParts(String(cmd ?? '').trim());
+  return parts.length < 2 && !last && !subshell;
 }
 
 // Whether Bash command `cmd` runs the step `re` matches as its own program, alone: one command whose
