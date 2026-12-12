@@ -61,6 +61,7 @@
 //                                      PR's state by number, the merge lines, the PRs whose read failed
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
+import { cutText } from '../cut-text.mjs';
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
 import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
@@ -78,7 +79,7 @@ export function statusOfView(v, n, { handle = null, now = new Date() } = {}) {
   if (!v?.state) return null;
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
-  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
+  const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: cutText(c.description, 300) } : {}) }));
   const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
   // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
   const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
@@ -215,7 +216,7 @@ export function* decidePrStatus(s) {
     // A criterion typed ops or person is a step only an operator or a person takes, so a worker's own steps never stand in for it:
     // it is added beside them, and a step already worded the same under the same gate takes its type, criterion and PR.
     const same = (h, x) => reviewStep(h?.step) === x.step && (h?.after ?? null) === (x.after ?? null);
-    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: reviewStep(x.step).slice(0, FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
+    const fresh = by ? [] : st.post_merge.filter((x) => !declared || STEP_TYPES.includes(x.type)).map((x) => ({ step: cutText(reviewStep(x.step), FOLLOW_ON_MAX), row: null, from: 'review', ...(x.gap ? { gap: x.gap, pr: Number(n) } : {}), ...(STEP_TYPES.includes(x.type) ? { type: x.type } : {}), ...(x.after ? { after: x.after } : {}) }));
     const later = fresh.filter((x) => !have.some((h) => same(h, x)));
     const kept = have.map((h) => {
       const x = h?.type ? null : fresh.find((f) => f.type && same(h, f));

@@ -2,6 +2,7 @@
 // needs-you.mjs and their tests. Pure, apart from saveAnswer.
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { cutText } from './cut-text.mjs';
 
 export const ANSWER_HEAD = '## Answer from the user';
 
@@ -21,7 +22,7 @@ export const SIBLING_HEAD = '## What sibling workers';
 // entire existence. A handoff session's briefing is cut the same way.
 export const MAX_BRIEF = 60000;
 export const BRIEF_CUT = '[briefing truncated to stay under the argv limit]';
-export const capBriefing = (brief, max = MAX_BRIEF) => (brief.length > max ? `${brief.slice(0, max)}\n\n${BRIEF_CUT}` : brief);
+export const capBriefing = (brief, max = MAX_BRIEF) => (brief.length > max ? `${cutText(brief, max)}\n\n${BRIEF_CUT}` : brief);
 
 // The sibling-notes block rides on every call a worker makes, so it is capped well under the
 // briefing: the mandatory header (about 7.6KB) plus about 8KB of the newest entries.
