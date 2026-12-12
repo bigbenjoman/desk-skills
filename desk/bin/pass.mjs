@@ -580,13 +580,10 @@ import {
   unpromotedBase,
 } from './intake.mjs';
 import {
-  advanceRequests,
   claudeAncestor,
-  dropRequests,
   kindMode,
   ledgerStarts,
   releasePreviews,
-  resumableRequests,
   slotPools,
 } from './leases.mjs';
 import {
@@ -821,6 +818,7 @@ import {
   recordDone,
   uploadShots,
 } from './pass/liveness.mjs';
+import { lockRequestsRun } from './pass/lock-requests-run.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
   mergeStalls,
@@ -1309,7 +1307,6 @@ import * as ST from './stuck-time.mjs';
 import {
   dirUsers,
   holdersText,
-  lockFileRuns,
   lockGate,
   lockHolderRuns,
   lockHolderStamps,
@@ -3502,6 +3499,8 @@ runPhase({
   handlers: PHASE_HANDLERS,
   report,
 });
+// Made here, before any resume starts: with lock-exit-resume not acting, it drops this repo's away requests.
+const LOCK_REQUESTS = lockRequestsRun({ env: E, dry: DRY, queueFile: QUEUE_FILE, tickets: () => queue().tickets, report });
 const CLEARS_HANDLERS = {
   ...PHASE_HANDLERS,
   'merge-park': (a, s) => {
@@ -3510,7 +3509,8 @@ const CLEARS_HANDLERS = {
   },
   check: (a, s) => {
     const t = s.tickets[a.key];
-    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })) });
+    return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })),
+      lock: (pool) => LOCK_REQUESTS.parkFree(t.key, pool) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
   // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
@@ -5779,7 +5779,9 @@ const takeLockRoom = (locks) => {
   for (const l of locks) lockRoom[l] -= 1;
   return false;
 };
+// A resume with a slot offered to its lock request is never held: that slot waits for it alone.
 const lockQueueHolds = (r) => {
+  if (LOCK_REQUESTS.offered(r)) return false;
   const bound = suiteBound(r);
   if (bound === 'fresh') return testQueueFull;
   return !!bound && takeLockRoom(['test', 'light']);
@@ -7922,8 +7924,10 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     `model_tier=${models.off ? 'null' : tier}`, `model=${model || 'default'}`, `model_fallback=${pre.fellBack ?? 'null'}`, `finder_fallback=${pre.finderFellBack ?? 'null'}`, `preflight_fallback=${pre.haikuFallback ? 'haiku' : 'null'}`, pick.row, 'spawn_failed=null', 'out_of_scope=null', 'usage_unrecognised=null',
     // A fresh session has not been resumed, and starts at Stage 0 rather than from a handoff.
     'resume=null', 'resume_why=null', 'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null',
-    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff).
-    'handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null',
+    // A try sent in place of Stage 7 keeps the cost of the sessions before it (handedOff). A resume whose
+    // lock park cleared (lock_resume) is the same run carried on, so it keeps every handoff counter: its
+    // exit for the lock counts as no handoff.
+    ...(t.lock_resume ? ['lock_resume=null'] : ['handoff=null', 'handoff_stage=null', ...(t.fix?.replaces && !t.fix.finished ? [] : ['handoff_cost=null']), 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_head=null', 'handoff_stuck=null', 'handoff_pct=null', 'images_dir=null']),
     // The round the upload queue's jobs belong to: the last round's job was dropped before setup
     // (claimForSpawn), and a result of it that ends after this is not recorded (pumpUploads). A
     // handoff's session is the same round.
@@ -10246,29 +10250,9 @@ runPhase({
 // ended are dropped, and the queue's handoffs to resumes are moved on (pass/lock-requests.mjs).
 runPhase({
   name: 'lock requests',
-  snapshot: () => {
-    let requests = null;
-    try { requests = resumableRequests(); } catch { /* an unreadable store drops nothing */ }
-    let tickets = null;
-    if (requests?.length && REPO_SLUG != null) {
-      try {
-        // A transfer writes a ticket into its new batch before taking it out of its old one, so reading
-        // the other batches on both sides of this batch's queue never misses a ticket moving between two.
-        const others = () => listBatches(REPO_SLUG).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue))
-          .flatMap((b) => Object.entries(readQueue(b.queue).tickets ?? {}));
-        const before = others();
-        tickets = new Map(Object.entries(queue().tickets));
-        for (const [k, t] of [...before, ...others()]) if (!tickets.has(k)) tickets.set(k, t);
-      } catch { tickets = null; /* a batch that does not read may hold the ticket */ }
-    }
-    return { requests, tickets, repo: REPO_SLUG, dry: DRY };
-  },
+  snapshot: LOCK_REQUESTS.snapshot,
   decide: decideLockRequests,
-  handlers: {
-    ...OUT_HANDLERS,
-    'drop-requests': (a) => { try { dropRequests(a.drops); } catch (e) { report.failed.push(`lock requests: could not drop ${a.drops.map((d) => d.ticket).join(', ')}: ${String(e?.message ?? e).split('\n')[0]}`); } },
-    'advance-requests': () => { try { advanceRequests({ env: E, outside: lockFileRuns(E.lockDir()) }); } catch (e) { report.failed.push(`lock requests: could not move the queue's handoffs on: ${String(e?.message ?? e).split('\n')[0]}`); } },
-  },
+  handlers: { ...OUT_HANDLERS, ...LOCK_REQUESTS.handlers },
   report,
 });
 

@@ -793,7 +793,7 @@ verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"n
 queue true '{}' '{"R":{"key":"R","state":"parked","lane":"A","park":{"question":"wait for the run","clears_when":{"kind":"run-completed","run":44719886024}}}}' b9
 : > "$T/pass.calls"
 out=$(tick)
-check "DS-852 the idle line names the shorter interval while a park waits on a run" 'grep -q "(2 minutes while a park waits on an Actions run or a PR.s checks)" "$LOG"'
+check "DS-852 the idle line names the shorter interval while a park waits on a run" 'grep -q "(2 minutes while a park waits on an Actions run, a PR.s checks or a lock slot)" "$LOG"'
 backdate 600
 out=$(DESK_RUN_RECHECK_MS=300000 tick)
 check "DS-852 AC2 once the run interval has passed, an idle batch waiting on a run runs a pass, well inside the idle interval" '[ "$(count "$T/pass.calls")" = 2 ]'
@@ -805,6 +805,12 @@ rm -f "$T/state/briefings/P.md"; : > "$T/pass.calls"
 out=$(tick); backdate 600
 out=$(DESK_RUN_RECHECK_MS=300000 tick)
 check "DS-852 AC6 an idle batch with no park on a run or checks keeps the idle interval" '[ "$(count "$T/pass.calls")" = 1 ]'
+# DS-1149 AC2: a slot is held for a parked request only a few minutes, so a lock park rechecks as soon.
+queue true '{}' '{"L":{"key":"L","state":"parked","lane":"A","park":{"question":"waiting for a test lock slot","clears_when":{"kind":"lock","pool":"test"}}}}' b1149
+: > "$T/pass.calls"
+out=$(tick); backdate 600
+out=$(DESK_RUN_RECHECK_MS=300000 tick)
+check "DS-1149 AC2 an idle batch holding a park on the lock runs a pass on the shorter interval" '[ "$(count "$T/pass.calls")" = 2 ]'
 queue true '{}' "$DONE" b11
 
 # ---- #1681 AC2: an idle batch holding a hold with no blocker left rechecks on the shorter interval --
