@@ -127,6 +127,7 @@ PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:
 | Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
 check "DS-1604 AC1 the pre-push script runs under the tsc lock, exactly, and bare" \
   '[ $rc -eq 0 ] && allows "Bash($B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head)" && allows "Bash($B/with-lock.sh tsc bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash($B/with-lock.sh tsc --cwd . -- bash scripts/desk/pre-push.sh --head)" \
      && allows "Bash(bash scripts/desk/pre-push.sh --head)" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head; true" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/other.sh"'
 check "DS-1604 AC3 every command the Stage 4 contract runs before a push is allowed, with the row set" \
   'all_run 3 < <(contract_cmds)'

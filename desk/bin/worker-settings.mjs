@@ -569,7 +569,7 @@ if (mode === 'triage') {
   // desk-pr's run of the committed pre-push script on HEAD, exactly: the checks it runs are §4 rows.
   // The Stage 4 contract runs it under the tsc lock, which the script's own locked items then share.
   const prePush = 'bash scripts/desk/pre-push.sh --head';
-  if (cfgList('pre-push-checks').length) allow.push(`Bash(${prePush})`, ...BIN_FORMS.flatMap((b) => [`Bash(${b}/with-lock.sh tsc ${prePush})`, `Bash(${b}/with-lock.sh tsc -- ${prePush})`]));
+  if (cfgList('pre-push-checks').length) allow.push(`Bash(${prePush})`, ...lockForms('tsc', '.', prePush).map((c) => `Bash(${c})`));
 
   // §4 Worker measuring commands: each item exactly as written, no arguments of the worker's, so a
   // different script stays refused. A `*` would turn the rule into a glob, so that item is skipped.
