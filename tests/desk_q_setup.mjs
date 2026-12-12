@@ -5,16 +5,14 @@
 // exits; each world() makes its own the same way. Nothing touches your real ~/.claude, ~/.config/desk or state.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 
 export const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-q.mjs');
 // The local clock reads 12:MM whenever a suite starts, here and in every desk-q a world runs, so
-// "today" never ends between a fixture's time and the check that reads it. Etc/GMT's sign is inverted:
-// Etc/GMT-12 is UTC+12. tz_at.sh does the same for the shell suites.
-const ahead = 12 - new Date().getUTCHours();
-process.env.TZ = `Etc/GMT${ahead > 0 ? '-' : '+'}${Math.abs(ahead)}`;
+// "today" never ends between a fixture's time and the check that reads it.
+process.env.TZ = execFileSync('bash', ['-c', '. "$1" && tz_at 12', 'bash', join(dirname(fileURLToPath(import.meta.url)), 'tz_at.sh')], { encoding: 'utf8' }).trim();
 export const NOW = Date.now();
 export const minsAgo = (m) => new Date(NOW - m * 60000).toISOString();
 // The same, from the clock now: for a fixture read by something that takes no `now` (a desk-q run, or a
