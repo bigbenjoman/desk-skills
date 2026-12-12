@@ -2,7 +2,7 @@
 // layer: L2
 // findings-backfill.mjs over the checked-in state in fixtures/findings-backfill, read back through the
 // levers evaluation's own reading of a ticket's outcomes. No git, no GitHub: the PR's reviews are handed in.
-import { cpSync, existsSync, readFileSync, readdirSync } from 'node:fs'
+import { cpSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { backfill, backfillTicket, postedVerdicts, report } from '../desk/bin/findings-backfill.mjs'
@@ -52,7 +52,7 @@ t('AC4 and reads as reviewed', after['F-4'], 1)
 const l5 = jsonl(findingsPath(state, 'F-5'))
 t('AC4 with only a verdict the handle posted on the PR, its counts are written, marked as a marker\'s alone',
   l5.map((l) => [l.head, l.p1, l.fixed, l.refuter_vendor, 'codex' in l, l.source, l.backfilled, 'from' in l]), [[H5, 1, 0, null, false, 'verdict', true, false]])
-t('the PR is read only where no local record holds a round', asked.sort(), ['105', '106', '107'])
+t('the PR of each merged ticket with no findings file is read once', asked.sort(), ['101', '102', '103', '104', '105', '106', '107', '108'])
 
 const lost = first.unrecoverable.map((u) => [u.ticket, u.round, u.head?.slice(0, 7) ?? null])
 t('AC5 each round with no record left is listed by ticket, round and head', lost,
@@ -70,6 +70,31 @@ t('AC6 and prints zero recovered', /^findings backfill: 0 round\(s\) recovered, 
 // A PR gh could not read is not a round with no record: it says which it was.
 const unread = backfillTicket({ state, key: 'F-7', merged: true, posted: () => postedVerdicts({ pr_status: { pr: 7 } }, { repo: 'o/r', logins: 'me', gh: () => ({ status: 1, stdout: '' }) }) })
 t('a PR that could not be read is said, and nothing is written', [unread.written.length, /could not be read/.test(unread.unrecoverable[0].why)], [0, true])
+
+// A merged ticket whose results files hold its self-review rounds, and whose PR alone holds another review.
+const mixed = (name, reviewsOn) => {
+  const at = join(dir, name)
+  cpSync(join(FIXTURE, 'state', 'reviews', 'F-4'), join(at, 'reviews', 'F-4'), { recursive: true })
+  const go = () => backfillTicket({ state: at, key: 'F-4', merged: true, posted: () => postedVerdicts({ pr_status: { pr: 104 } }, { repo: 'o/r', logins: 'me', gh: reviewsOn }) })
+  return { go, lines: () => jsonl(findingsPath(at, 'F-4')).map((l) => [l.round, l.reviewer, l.head.slice(0, 1), l.p1]) }
+}
+const posts = (...bodies) => () => ({ status: 0, stdout: JSON.stringify({ reviews: bodies.map((o) => ({ author: { login: 'me' }, body: marker(o) })) }) })
+const both = mixed('both', posts({ sha: '5'.repeat(40), p0: 0, p1: 0, round: 2 }, { sha: '5'.repeat(40), p0: 0, p1: 2, round: 2 }, { sha: H5, p0: 0, p1: 3, round: 1 }))
+both.go()
+t('AC4 a round only the PR holds is written beside the local ones, a self-review posted there not twice', both.lines(), [[1, 'self', '4', 1], [2, 'self', '5', 0], [2, 'pr', '5', 2], [1, 'pr', '7', 3]])
+t('AC6 and a second run writes none of them again', both.go().written.length, 0)
+const cut = mixed('cut', () => ({ status: 1, stdout: '' }))
+t('AC5 with its PR unread, none of its rounds is written, so it stays missing', [cut.go().unrecoverable.length, cut.lines()], [1, []])
+
+// A PR review's P1 flagged beside a clean self line at its head and round, the review run in a Stage 4b.
+const st3 = join(dir, 'three')
+cpSync(join(FIXTURE, 'state', 'workers', 'F-1.runs.jsonl'), runsPath(st3, 'F-9'))
+writeFileSync(runsPath(st3, 'F-9'), `${JSON.stringify({ run: 'gone', findings_missing: { head: H5, round: 1, reviewer: 'self' }, verdict: { p0: 0, p1: 1, p2: 0 } })}\n`)
+writeFileSync(findingsPath(st3, 'F-9'), `${JSON.stringify({ round: 1, reviewer: 'self', head: H5, p0: 0, p1: 0, p2: 0, fixed: 0, carried: false })}\n`)
+const nine = () => backfillTicket({ state: st3, key: 'F-9' })
+nine()
+t('a flag\'s own counts recover its round, never the clean line beside it', jsonl(findingsPath(st3, 'F-9')).map((l) => [l.reviewer, l.p1]), [['self', 0], ['pr', 1]])
+t('and its flag is settled, so a second run writes nothing', [openGaps(jsonl(runsPath(st3, 'F-9')), jsonl(findingsPath(st3, 'F-9'))).length, nine().written.length], [0, 0])
 
 // openGaps: a findings_recovered record settles its flag only while each round it names has a line.
 const flag = { reviewer: 'self', stage: 1 }

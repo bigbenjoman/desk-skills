@@ -26,7 +26,7 @@
 import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { everyTicket } from './queue-store.mjs';
+import { everyTicket, mergedPrs } from './queue-store.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { promotionPr } from './batch-state.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
@@ -90,10 +90,13 @@ export function mergedTickets(queue) {
   const out = [];
   for (const [ticket, t] of Object.entries(everyTicket(queue))) {
     const pr = mergedPr(t);
-    const own = SHA40.test(String(t.pr_status?.merge_commit ?? '')) ? t.pr_status.merge_commit : null;
-    const url = t.pr_status?.url;
+    // Its status's facts are this PR's only where it names it: the merge may be an earlier PR's (mergedPr).
+    const st = t.pr_status?.pr == null || Number(t.pr_status.pr) === pr ? t.pr_status : null;
+    const own = SHA40.test(String(st?.merge_commit ?? '')) ? st.merge_commit : null;
+    const url = st ? st.url : mergedPrs(t).find((x) => x.pr === pr)?.url;
+    const base = (st ? st.base : Number(t.merge?.pr) === pr ? t.merge.base : null) ?? null;
     if (pr) {
-      out.push({ ticket, pr, merged_at: t.merged_at, pr_merged_at: prMergedAt(t, pr), own, base: t.pr_status?.base ?? null, promotion: promotionPr(queue, t),
+      out.push({ ticket, pr, merged_at: t.merged_at, pr_merged_at: prMergedAt(t, pr), own, base, promotion: promotionPr(queue, t),
         shipPromotion: promotionPr(queue, { merged_at: prMergeRead(t, pr) }), repo: url ? ownerRepoFromUrl(repoOfPr(url)) ?? '' : null });
     }
   }
@@ -153,12 +156,19 @@ function repoJudge(repo, resolveRepo, why) {
   return (name) => !!name && (name.toLowerCase() === repo.toLowerCase() || resolved(name) === resolved(repo));
 }
 
-// Queue ticket `t`'s merged PR number, or null when it has none merged. One done by another ticket's PR
-// (done_by) has that PR's merge as its merged_at, so its own PR, unless read merged, never merged.
+// Queue ticket `t`'s merged PR number, or null when it has none merged. Where its current PR was last read
+// closed, the merge is the one recorded (queue.mjs merged, which leaves that reading as it was), else the
+// first PR it kept when it went round again (merged_pr), whose merge its merged_at is. One done by another
+// ticket's PR (done_by) has that PR's merge as its merged_at, so with no merge of its own it has none.
 export const mergedPr = (t) => {
-  const pr = Number(t?.pr_status?.pr ?? t?.result?.pr);
+  let pr = Number(t?.pr_status?.pr ?? t?.result?.pr);
   const state = t?.pr_status?.state;
-  if (state === 'CLOSED' || (t?.done_by?.pr != null && Number(t.done_by.pr) !== pr && state !== 'MERGED')) return null;
+  const other = t?.done_by?.pr ?? null;
+  if (state === 'CLOSED' || (other != null && Number(other) !== pr && state !== 'MERGED')) {
+    const own = [t.merge?.pr, mergedPrs(t)[0]?.pr].find((n) => n != null && Number(n) !== Number(other ?? NaN));
+    if (own == null && other != null) return null;
+    pr = Number(own ?? pr);
+  }
   return Number.isInteger(pr) && pr > 0 && Number.isFinite(Date.parse(t?.merged_at)) ? pr : null;
 };
 

@@ -113,13 +113,13 @@ t('AC4 a verdict an earlier log recorded the line for is not missing', jsonl(run
 harvest('AC-4i', 'AUTOPILOT_STAGE: 4b/9 self-review', marker({}), 'AUTOPILOT_STAGE: 5/9 evidence')
 harvest('AC-4i', render(base({ findings: [f({ severity: 'P0' })] })))
 t('AC4 a PR verdict with no line is missing though a self line sits at its head and round', JSON.stringify(jsonl(runsPath(dir, 'AC-4i')).map((r) => r.findings_missing)), JSON.stringify([{ head: SHA, round: 1, reviewer: 'pr' }]))
-harvest('AC-4j', 'AUTOPILOT_STAGE: 4b/9 self-review', render(base({})), marker({}), 'AUTOPILOT_STAGE: 7/9 PR', render(base({})))
-t('AC4 a self-review verdict posted again on the PR from the same log is not missing', jsonl(runsPath(dir, 'AC-4j')).length, 0)
+harvest('AC-4j', 'AUTOPILOT_STAGE: 4b/9 self-review', verdictOut, marker({ p1: 1 }), 'AUTOPILOT_STAGE: 7/9 PR', verdictOut)
+t('AC4 a self-review verdict posted again on the PR from the same log is not missing', [jsonl(runsPath(dir, 'AC-4j')).length, jsonl(findingsPath(dir, 'AC-4j')).length].join(), '0,1')
 const toolOnly = join(dir, 'tool.log')
 writeFileSync(toolOnly, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: marker({}) }] } })}\n`)
 t('AC4 a marker only in a tool result is not the worker printing it', reviewRounds(readFileSync(toolOnly, 'utf8')).lines.length, 0)
 
-// ---- DS-1619: a round is recorded from the worker's own verdict.mjs call, whether or not it repeats the line
+// ---- A round is recorded from the worker's own verdict.mjs call, whether or not it repeats the line
 const VERDICT_MJS = '/home/u/.agents/skills/desk-review/bin/verdict.mjs'
 let calls = 0
 const ran = (command, content) => {
@@ -152,9 +152,24 @@ harvestRaw('R-6', stage('4b/9 self-review'), ran(`grep -rn FINDINGS ${VERDICT_MJ
 t('DS-1619 a marker printed by any other command is not a round', [jsonl(findingsPath(dir, 'R-6')).length, jsonl(runsPath(dir, 'R-6')).length].join(), '0,1')
 harvestRaw('R-7', stage('4b/9 self-review'), said(`${marker({ reviewer: 'pr', p0: 1 })}Writing the review body.`), stage('5/9 evidence'))
 t('DS-1619 a line with words run on after it is read', [jsonl(findingsPath(dir, 'R-7')).map((l) => l.p0).join(), jsonl(runsPath(dir, 'R-7')).length].join(), '1,0')
-harvestRaw('R-8', stage('4b/9 self-review'), said(render(base())), ran(findingsCmd, marker({ reviewer: 'pr' })), stage('5/9 evidence'))
-t('DS-1619 a review of an open PR run in a Stage 4b is not missing for naming reviewer pr', jsonl(runsPath(dir, 'R-8')).length, 0)
-// Only the Stage 4b flag this run left, as an earlier recorder wrote it, is a gap: the same round said badly, then read.
+harvestRaw('R-8', stage('4b/9 self-review'), said(verdictOut), ran(findingsCmd, marker({ reviewer: 'pr', p1: 1 })), stage('5/9 evidence'))
+t('DS-1619 a review of an open PR run in a Stage 4b is not missing for naming reviewer pr', [jsonl(runsPath(dir, 'R-8')).length, jsonl(findingsPath(dir, 'R-8')).map((l) => [l.reviewer, l.p1].join()).join('|')].join(), '0,pr,1')
+// A clean self-review line and, at its head and round, a PR review that found a P1 and printed no line.
+const prVerdict = ran(`node ${VERDICT_MJS} r.json`, verdictOut)
+const selfRound = [stage('4b/9 self-review'), ran(findingsCmd, marker({})), stage('5/9 evidence')]
+const gapsOf = (key) => JSON.stringify(jsonl(runsPath(dir, key)).map((r) => [r.findings_missing, r.verdict]))
+const p1Gap = JSON.stringify([[{ head: SHA, round: 1 }, { p0: 0, p1: 1, p2: 0 }]])
+harvestRaw('R-9', ...selfRound)
+harvestRaw('R-9', prVerdict)
+t('DS-1619 a PR verdict with a P1 is missing though an earlier log recorded a clean self line at its head and round', [gapsOf('R-9'), reads('R-9').review_p0_p1].join(), `${p1Gap},`)
+harvestRaw('R-10', ...selfRound, stage('7/9 PR'), prVerdict)
+t('DS-1619 and so is one in the same log', gapsOf('R-10'), p1Gap)
+harvestRaw('R-11', ...selfRound)
+harvestRaw('R-11', stage('4b/9 self-review'), prVerdict, stage('5/9 evidence'))
+t('DS-1619 and one whose review ran in a Stage 4b', [gapsOf('R-11'), reads('R-11').review_p0_p1].join(), `${p1Gap},`)
+harvestRaw('R-12', stage('4b/9 self-review'), prVerdict, ran(findingsCmd, marker({})), stage('5/9 evidence'))
+t('DS-1619 a verdict whose reviewer then counted the round again in its line is not missing', gapsOf('R-12'), '[]')
+// An unreadable line is a gap until a line at the head and round it names is recorded.
 const garbled = { run: 'sess-1', findings_unreadable: { why: 'not JSON', raw: marker({}).slice(20, -30) } }
 t('DS-1619 an unreadable line whose head and round has its line is no gap', [openGaps([garbled], []).length, openGaps([garbled], [{ round: 1, reviewer: 'self', head: SHA }]).length].join(), '1,0')
 
