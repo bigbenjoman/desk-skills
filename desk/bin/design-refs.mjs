@@ -124,7 +124,7 @@ export function queueFinish(key, rows, reverted, defaultBranch = null) {
     if (!out) return { why: `${key} merged into ${q.base ?? t.pr_status?.base ?? 'its batch base'}, which is not yet promoted` };
     if (!reverted?.prs) return { why: `the default branch was not read for a revert of ${key}'s PR #${pr}${reverted?.error ? ` (${reverted.error})` : ''}`, loud: true };
     const own = reverted.prs.get(pr);
-    if (own) return { why: `${key}'s PR #${pr} was reverted by ${own.slice(0, 12)}` };
+    if (own) return { why: `${key}'s PR #${pr} was reverted by ${own.slice(0, 12)}` }; // cut-ok: a commit sha
     // A child the archive check stamped promoted_at may leave only the promotion's number on the queue.
     const promo = promotionPr(q, { merged_at: merged }) ?? (q.promotion?.pr != null ? { pr: q.promotion.pr } : null);
     if (out !== merged && !promo) return { why: `${key} reached the default branch in a promotion its batch does not name, so a revert of it cannot be checked`, loud: true };
@@ -133,7 +133,7 @@ export function queueFinish(key, rows, reverted, defaultBranch = null) {
     const base = t.pr_status?.base ?? q.base ?? null;
     if (out === merged && defaultBranch && base && base !== defaultBranch && !promo) return { why: `${key} merged into ${base}, and no promotion carrying it to ${defaultBranch} is recorded` };
     const back = promo && reverted.prs.get(Number(promo.pr));
-    if (back) return { why: `${key}'s PR #${pr} reached the default branch in promotion PR #${promo.pr}, which ${back.slice(0, 12)} reverted` };
+    if (back) return { why: `${key}'s PR #${pr} reached the default branch in promotion PR #${promo.pr}, which ${back.slice(0, 12)} reverted` }; // cut-ok: a commit sha
     if (!at || Date.parse(out) > Date.parse(at)) at = out;
   }
   return at ? { at } : { jira: true };

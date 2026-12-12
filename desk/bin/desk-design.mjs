@@ -1975,7 +1975,7 @@ if (isMain) {
       else if (r.state === 'older') { console.log(`refused: ${r.ref} on origin holds version ${r.newer}, newer than version ${r.version} being published, so nothing was pushed; re-save the newer version, or publish --force to make version ${r.version} the newest`); process.exit(3); }
       else {
         if (r.state === 'unchanged') console.log(`unchanged: ${r.ref} on origin already holds version ${r.version} (${r.sha.slice(0, 7)})`);
-        else console.log(`published: ${r.ref} on origin (${r.sha.slice(0, 7)}, version ${r.version}${r.parent ? `, after ${r.parent.slice(0, 7)}` : ', its first version'})`);
+        else console.log(`published: ${r.ref} on origin (${r.sha.slice(0, 7)}, version ${r.version}${r.parent ? `, after ${r.parent.slice(0, 7)}` : ', its first version'})`); // cut-ok: commit shas
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
     } else if (cmd === 'fetch') {

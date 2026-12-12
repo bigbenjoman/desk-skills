@@ -157,6 +157,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.mjs';
 import { ASK_TERMS } from './decisions.mjs';
+import { cutText } from './cut-text.mjs';
 import { openCache } from './read-cache.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { execGit, originIs, lsRemoteTip } from './remote-git.mjs';
@@ -1029,7 +1030,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     if (read.some((x) => !Array.isArray(x) || x.length >= ANNOTATION_CAP)) return no('annotations', { checks: [n] });
     const fails = read.flat();
     const stray = fails.filter((a) => !tests.some((t) => namesTest(a, t)));
-    if (!fails.length || stray.length) return no('tests', { checks: [n], lines: stray.map((a) => (a.title ? `${String(a.title).trim()}: ${a.message}` : a.message)).slice(0, 3) });
+    if (!fails.length || stray.length) return no('tests', { checks: [n], lines: stray.map((a) => (a.title ? `${String(a.title).trim()}: ${a.message}` : a.message)).slice(0, 3) }); // cut-ok: a list
     for (const t of tests) if (fails.some((a) => namesTest(a, t))) waivedTests.push({ check: n, file: t.file, title: t.title });
   }
   if (!files) return no('files');
@@ -1038,7 +1039,7 @@ export function flakyWaiver(checks, { required = [], advisory = [], runs = [], e
     for (const glob of globs.get(n)) {
       const re = globToRegExp(glob);
       const hit = files.filter((f) => re.test(f));
-      if (hit.length) hits.push({ check: n, glob, files: hit.slice(0, 5) });
+      if (hit.length) hits.push({ check: n, glob, files: hit.slice(0, 5) }); // cut-ok: a list
     }
   }
   if (hits.length) return no('paths', { hits });
@@ -1146,7 +1147,7 @@ function loadStateChecks(E) {
 const EXIT_LINE = /^Process completed with exit code \d+\.?$/;
 // Each failure with the file and title its annotation gives, for a §4 Known flaky checks test item.
 export const failureNotes = (notes) => (Array.isArray(notes) ? notes : []).filter((x) => x?.annotation_level === 'failure' && x.message && !EXIT_LINE.test(String(x.message).trim()))
-  .map((x) => ({ path: x.path ?? null, title: x.title ?? null, message: String(x.message).split('\n')[0].trim().slice(0, 2000) }));
+  .map((x) => ({ path: x.path ?? null, title: x.title ?? null, message: cutText(String(x.message).split('\n')[0].trim(), 2000) }));
 export function failureLines(notes) {
   return failureNotes(notes).map((x) => x.message);
 }
@@ -1299,7 +1300,7 @@ if (isMain) {
       const whys = new Map();
       const whyOf = (f) => {
         const job = jobOf(f);
-        if (!whys.has(job)) whys.set(job, failureMessage(repo, job)?.slice(0, 300) ?? null);
+        if (!whys.has(job)) { const m = failureMessage(repo, job); whys.set(job, m == null ? null : cutText(m, 300)); }
         return whys.get(job);
       };
       const state = stateFailing(gate.failing, stateChecks, whyOf).map((f) => ({ ...f, jobId: jobOf(f), startedAt: runOf(f).map((x) => x.startedAt).filter(Boolean).pop() ?? null,
@@ -1367,7 +1368,7 @@ if (isMain) {
           externalReview: externalPassed(checks, stateChecks),
           externalRunning: externalRunning(checks, stateChecks),
           unreported: unreported(gate, checks, { required, stateChecks }),
-          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })),
+          holds: held.map((h) => ({ glob: h.glob, why: h.why, handler: h.handler ?? null, files: h.files.slice(0, 5), count: h.files.length })), // cut-ok: a list
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),
@@ -1427,7 +1428,7 @@ if (isMain) {
       const repo = optOf(rest, '--repo') ?? (await import('./desk-env.mjs')).ghRepo();
       const why = failureMessage(repo, job);
       if (why === undefined) throw new Error(`job ${job}'s annotations could not be read`);
-      if (why) console.log(why.slice(0, 300));
+      if (why) console.log(cutText(why, 300));
     } else if (cmd === 'design-files') {
       const usage = 'usage: gate.mjs design-files <number> [--repo owner/name] | gate.mjs design-files --local [--base <branch>]';
       const E = await import('./desk-env.mjs');
@@ -1503,7 +1504,7 @@ if (isMain) {
       process.exit(2);
     }
   } catch (e) {
-    console.error(`gate: ${(e.stderr || e.message || String(e)).toString().trim().slice(0, 400)}`);
+    console.error(`gate: ${cutText((e.stderr || e.message || String(e)).toString().trim(), 400)}`);
     process.exit(1);
   }
 }

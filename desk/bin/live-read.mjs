@@ -18,6 +18,7 @@
 // A read that exits 0 having printed at most MAX_BYTES has its stdout saved, mode 0644, to
 // <fixtures>/<KEY>/<name>.json, where the requeued worker reads it as an untrusted API response.
 import { readFileSync, readdirSync, existsSync, mkdirSync, realpathSync, copyFileSync, chmodSync, statSync, lstatSync, appendFileSync, rmSync, unlinkSync, openSync, writeSync, fchmodSync, closeSync, constants } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { join, dirname, resolve, relative, isAbsolute, basename, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { spawnSync } from 'node:child_process';
@@ -111,7 +112,7 @@ export function readRecord(dir, key, head, name) {
   if (!r) return null;
   if (r.state === 'running') return { state: 'running', command: r.rec.command, base: r.rec.base };
   const out = file(dir, key, head, name, 'out');
-  const error = (lastLine(file(dir, key, head, name, 'err')) || lastLine(out)).slice(0, 300);
+  const error = cutText(lastLine(file(dir, key, head, name, 'err')) || lastLine(out), 300);
   let bytes = 0;
   try { bytes = statSync(out).size; } catch { bytes = 0; }
   return { state: 'done', command: r.rec.command, base: r.rec.base, code: r.code, error, out, bytes };
@@ -151,7 +152,7 @@ export function prepareCheckout(dir, { origin, branch }) {
   if (co.status !== 0) return { ok: false, why: `checking out origin's ${branch} in ${dir} failed: ${tail(co)}` };
   const head = git('-C', dir, 'rev-parse', 'HEAD').stdout.trim();
   const want = git('-C', dir, 'rev-parse', ref).stdout.trim();
-  if (!/^[0-9a-f]{40}$/.test(head) || head !== want) return { ok: false, why: `${dir} is at ${head.slice(0, 9) || 'no commit'}, not origin's ${branch} ${want.slice(0, 9)}` };
+  if (!/^[0-9a-f]{40}$/.test(head) || head !== want) return { ok: false, why: `${dir} is at ${head.slice(0, 9) || 'no commit'}, not origin's ${branch} ${want.slice(0, 9)}` }; // cut-ok: a sha
   return { ok: true, sha: head };
 }
 
@@ -216,7 +217,7 @@ export function copyFixtures({ state, key, worktree, max = MAX_BYTES }) {
       if (/[/\\]/.test(name)) { refused.push({ name, why: 'its name holds a path separator' }); continue; }
       const ranAt = hostFixtureHead(name);
       if (ranAt && ranAt !== now()) {
-        refused.push({ name, why: `it is a result for ${ranAt.slice(0, 9)}, and the worktree is at ${now()?.slice(0, 9) ?? 'no commit'}` });
+        refused.push({ name, why: `it is a result for ${ranAt.slice(0, 9)}, and the worktree is at ${now()?.slice(0, 9) ?? 'no commit'}` }); // cut-ok: a sha
         rmSync(join(dir, name), { force: true });
         continue;
       }

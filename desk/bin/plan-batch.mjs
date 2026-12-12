@@ -13,6 +13,7 @@
 // message (the plan), needs_person ({ticket, why, detail}; why is question, lint,
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
@@ -913,7 +914,7 @@ if (feature?.on) {
       const u = plan.untestable?.[id];
       const who = o ?? (u?.close_out === true ? 'close-out' : u ? 'close-out?' : '?');
       const behind = o ? (plan.contributors?.[id] ?? []).filter((p) => p !== o).join(', ') : '';
-      say(`  ${id.padEnd(width)}  ${who.padEnd(10)}  ${behind || '-'}   ${text.length > 70 ? `${text.slice(0, 67)}...` : text}`);
+      say(`  ${id.padEnd(width)}  ${who.padEnd(10)}  ${behind || '-'}   ${text.length > 70 ? `${cutText(text, 67)}...` : text}`);
     }
   }
 }

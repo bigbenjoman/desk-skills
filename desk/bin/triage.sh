@@ -821,7 +821,7 @@ if (!fs.existsSync(chal)) {
 fs.writeFileSync(out, JSON.stringify(d, null, 2));
 const ch = d.lane_challenge ?? {};
 console.log(d.lane_original
-  ? `[challenge] ${d.ticket}  lane ${d.lane_original} -> ${d.lane}  ${(ch.reason ?? '').slice(0, 100)}`
+  ? `[challenge] ${d.ticket}  lane ${d.lane_original} -> ${d.lane}  ${(ch.reason ?? '').slice(0, 100)}` // cut-ok: printed, not saved
   : `[challenge] ${d.ticket}  lane ${d.lane} ${ch.verdict ?? ''}`);
 MERGE_END
 fi
