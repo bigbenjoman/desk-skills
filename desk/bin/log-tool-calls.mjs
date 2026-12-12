@@ -36,7 +36,7 @@ export function toolResults(text) {
 // event, or a tool result. `line` is the 1-based line it is on, `session` the start that line is in,
 // `body` the result's text (null for a permission_denied event), `error` whether it errored and
 // `denied` whether it was refused.
-function outcomes(text) {
+export function outcomes(text) {
   const out = [];
   const calls = new Map();
   const seen = new Set();

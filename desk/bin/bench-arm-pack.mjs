@@ -18,10 +18,9 @@
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadBenchTasks, parseArgs as benchArgs, printBench, runBench } from './bench.mjs';
+import { baselineArgs, loadBenchTasks, parseArgs as benchArgs, printBench, runBench } from './bench.mjs';
 import { skillsDir } from './desk-env.mjs';
 
-export const MODEL = 'opus';
 export const EFFORT = 'medium';
 export const PACK_ARM = 'pack-4b';
 
@@ -87,20 +86,9 @@ export function readPack(dir) {
 
 // argv -> bench.mjs's options with the two arms, plus { limit, skills }. An --arm of its own is refused.
 export function parseArgs(argv) {
-  if (argv.includes('--arm')) throw new Error(`bench-arm-pack.mjs sets its own arms: the baseline and ${PACK_ARM}, both on --model at ${EFFORT}`);
-  const own = { '--limit': 'limit', '--baseline-arm': 'baseline', '--model': 'model', '--skills': 'skills' };
-  const o = { limit: '10', baseline: 'opus', model: MODEL, skills: null };
-  const rest = [];
-  for (let i = 0; i < argv.length; i++) {
-    if (!own[argv[i]]) { rest.push(argv[i]); continue; }
-    if (i + 1 >= argv.length) throw new Error(`${argv[i]} needs a value`);
-    o[own[argv[i]]] = argv[++i];
-  }
-  if (!/^\d+$/.test(o.limit) || !(Number(o.limit) > 0)) throw new Error(`--limit must be a positive whole number, not ${o.limit}`);
-  if (o.baseline === PACK_ARM) throw new Error(`--baseline-arm cannot be ${PACK_ARM}, the pack arm's own name`);
-  if (!/^[\w.-]+$/.test(o.model)) throw new Error(`--model must be a model name, not ${o.model}`);
-  const b = benchArgs([...rest, '--arm', `${o.baseline}=${o.model}:${EFFORT}`, '--arm', `${PACK_ARM}=${o.model}:${EFFORT}`]);
-  return { ...b, limit: Number(o.limit), skills: o.skills ?? skillsDir() };
+  const o = baselineArgs(argv, { script: 'bench-arm-pack.mjs', sides: PACK_ARM, limit: 10, effort: EFFORT, reserved: [PACK_ARM], flags: { '--skills': 'skills' } });
+  const b = benchArgs([...o.rest, '--arm', o.arm, '--arm', `${PACK_ARM}=${o.model}:${EFFORT}`]);
+  return { ...b, limit: o.limit, skills: o.skills ?? skillsDir() };
 }
 
 export function runPackArm(opts, log = () => {}) {

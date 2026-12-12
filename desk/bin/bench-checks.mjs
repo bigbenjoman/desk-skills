@@ -118,8 +118,11 @@ export function findChecks({ diff, defs, texts }) {
 // Why a run's checks are not measured when its hidden tests stopped part way.
 export const UNFINISHED = 'the hidden tests did not finish';
 
-// tests/run.sh's trailers, and bench.mjs's `$ <command>` line, each printed after a blank line.
-const TRAILER = /^(\$ |all passed: |FAILURES above|failed suites:|flaked:|over budget:)/;
+// The lines tests/run.sh prints around its suites' own output: a suite's heading, the trailers after the
+// last suite, and how a suite that named no check failed.
+export const RUN_SH = Object.freeze({ heading: /^== (.*)$/, trailer: /^(?:all passed: |FAILURES above|failed suites:|flaked:|over budget:)/, failed: /^(?:exit [1-9]\d*|no checks ran)$/ });
+// bench.mjs's `$ <command>` line, printed after a blank line as a trailer is.
+const COMMAND = /^\$ /;
 
 // A run's test-output.log -> Map of suite label -> { ok, fails: [text], failed }: its passing checks
 // (tests/run.sh's `ok: <n>`), its FAIL lines, and whether it failed (a non-zero exit, or no checks
@@ -132,17 +135,17 @@ export function suiteSections(log) {
   for (const line of String(log).split('\n')) {
     const after = prev === '';
     prev = line;
-    const head = after && /^== (.*)$/.exec(line);
+    const head = after && RUN_SH.heading.exec(line);
     if (head) { cur = { ok: 0, fails: [], failed: false }; out.set(head[1], cur); skipping = false; continue; }
     if (!cur) continue;
-    if (after && TRAILER.test(line)) { cur = null; continue; }
+    if (after && (RUN_SH.trailer.test(line) || COMMAND.test(line))) { cur = null; continue; }
     if (line === '-- first run') { skipping = true; continue; }
     if (line === '-- retry') { skipping = false; continue; }
     if (skipping) continue;
     const ok = /^ok: (\d+)$/.exec(line);
     if (ok) cur.ok = Number(ok[1]);
     else if (/^FAIL /.test(line)) cur.fails.push(line.replace(/^FAIL +/, ''));
-    else if (/^(exit [1-9]\d*|no checks ran)$/.test(line)) cur.failed = true;
+    else if (RUN_SH.failed.test(line)) cur.failed = true;
   }
   return out;
 }
