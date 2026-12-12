@@ -79,14 +79,17 @@ export function sessionTokens(reqs, places) {
   return out;
 }
 
-// One Codex session log's use in the window, from the running total each token_count event carries:
+// One Codex session log's turns in the window, from the running total each token_count event carries:
 // each event adds what the total grew by, priced by the session's model then, the long-context rate
-// where that turn's input was past the model's threshold.  -> { cwd, usd, unpriced }
-export function codexLogUse(text, { from, to }) {
-  let cwd = '', model = null, prev = null, usd = 0, unpriced = 0;
+// where that turn's input was past the model's threshold, null on a model with no price.
+//   -> { id: the session's own id or null, cwd, turns: [{ at, model, usd }] }
+export function codexTurns(text, { from, to }) {
+  let id = null, cwd = '', model = null, prev = null;
+  const turns = [];
   const n = (v) => Number(v) || 0;
   for (const e of lines(text)) {
     const p = e.payload;
+    if (e.type === 'session_meta' && typeof p?.id === 'string') id ??= p.id;
     if (e.type === 'session_meta' && typeof p?.cwd === 'string') cwd = p.cwd;
     if (e.type === 'turn_context' && typeof p?.model === 'string') { model = p.model; if (typeof p.cwd === 'string' && !cwd) cwd = p.cwd; }
     const total = p?.type === 'token_count' ? p.info?.total_token_usage : null;
@@ -96,11 +99,16 @@ export function codexLogUse(text, { from, to }) {
     const at = Date.parse(e.timestamp);
     if (!(at >= from && at < to) || grew.input + grew.read + grew.output <= 0) continue;
     const base = codexPrices(model);
-    if (!base) { unpriced += 1; continue; }
+    if (!base) { turns.push({ at, model, usd: null }); continue; }
     const price = n(p.info.last_token_usage?.input_tokens) > base.long.above ? base.long : base;
-    usd += (Math.max(0, grew.input - grew.read) * price.input + Math.max(0, grew.read) * price.read + Math.max(0, grew.output) * price.output) / 1e6;
+    turns.push({ at, model, usd: (Math.max(0, grew.input - grew.read) * price.input + Math.max(0, grew.read) * price.read + Math.max(0, grew.output) * price.output) / 1e6 });
   }
-  return { cwd, usd, unpriced };
+  return { id, cwd, turns };
+}
+// Those turns added up.  -> { cwd, usd, unpriced }
+function codexLogUse(text, w) {
+  const { cwd, turns } = codexTurns(text, w);
+  return { cwd, usd: turns.reduce((s, x) => s + (x.usd ?? 0), 0), unpriced: turns.filter((x) => x.usd == null).length };
 }
 
 // Every Codex login folder this month's sessions may be in: each login, then each removed one whose
