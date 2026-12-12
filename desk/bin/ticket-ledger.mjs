@@ -13,6 +13,7 @@
 // Once the live file holds SNAPSHOT_EVERY events, the folded state goes to ledger/snapshot.json and
 // those events move to events.<seq>.jsonl.gz beside it; a fold is the snapshot plus the live file.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
@@ -388,7 +389,7 @@ function parseLines(text, file, torn) {
     let ev = null;
     try { ev = JSON.parse(line); } catch { /* listed below */ }
     if (ev && Number.isInteger(ev.seq) && EVENTS[ev.type]) out.push(ev);
-    else torn.push({ file: basename(file), line: i + 1, text: line.slice(0, 200) });
+    else torn.push({ file: basename(file), line: i + 1, text: cutText(line, 200) });
   });
   return out;
 }

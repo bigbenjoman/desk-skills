@@ -562,7 +562,7 @@ export function reportLines(rows) {
   const w = Math.max(...rows.map((r) => r.id.length), 4);
   const out = [`${'flow'.padEnd(w)}  ${'last evidence'.padEnd(26)}  window  state`];
   for (const r of rows) {
-    const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never';
+    const last = r.last ? `${r.last.slice(0, 16).replace('T', ' ')}Z (${spanWords(r.age)} ago)` : r.state === 'n/a' || r.state === 'unread' ? '-' : 'never'; // cut-ok: a date
     const cover = broken(r) && r.ticket ? ` (open: ${r.ticket})` : '';
     out.push(`${r.id.padEnd(w)}  ${last.padEnd(26)}  ${String(r.window).padEnd(6)}  ${STATE_WORDS[r.state]}${cover}${r.why ? `: ${r.why}` : ''}`);
   }

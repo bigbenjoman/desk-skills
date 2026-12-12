@@ -343,6 +343,7 @@ import {
   recentCount,
   repeatBaseConflicts,
 } from './conflict-record.mjs';
+import * as CT from './cut-text.mjs';
 import {
   answered,
   answers,
@@ -2241,7 +2242,7 @@ function judgeDispute(a) {
   let r;
   try { r = ruleOn({ dispute: a.dispute, finding: a.finding, pr: a.pr, head: a.head, raised, cannot, cwd, timeout, login: () => callLogin() }); }
   finally { if (made) dropJudgeCheckout(made); }
-  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${String(a.finding.text).slice(0, 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
+  out.push(`fix tries: PR #${a.pr} (${a.key}): the ${r.judge} judge's ruling on the disputed finding "${a.finding.sev}: ${CT.cutText(String(a.finding.text), 80)}" is ${r.outcome}${r.why ? ` (${r.why})` : ''}`);
   return { ...r, at: PASS_AT };
 }
 
@@ -2317,7 +2318,7 @@ function parkLinks(t, needs, pr) {
 function keepLinks(t, needs, pr) {
   if (!needs.length) return;
   const have = queue().tickets[t.key]?.follow_on ?? [];
-  const add = needs.map((why) => ({ step: `${LINK_STEP}${why}`.slice(0, FOLLOW_ON_MAX), row: 'jira-edit' }))
+  const add = needs.map((why) => ({ step: CT.cutText(`${LINK_STEP}${why}`, FOLLOW_ON_MAX), row: 'jira-edit' }))
     .filter((s) => !have.some((h) => h?.step === s.step));
   if (add.length) q('set', t.key, `follow_on=${JSON.stringify([...have, ...add])}`);
   report.advanced.push(`${t.key}: ${linksLine(needs)}. Kept as follow-on steps, listed for you once ${pr ? `PR #${pr}` : 'its PR'} merges`);
@@ -3951,7 +3952,6 @@ for (const t of Object.values(queue().tickets)) {
 // each pass; the merged-PR check runs once per base and branch head (park.dup_checked).
 // A declaration, so the clears step's tail requeue (tailAfterMerge), which runs above it, can call it.
 function lastLine(s) { return String(s ?? '').trim().split('\n').pop(); }
-const shortQ = (s) => (String(s).length > 160 ? `${String(s).slice(0, 159)}…` : String(s));
 let baseFetched = false;
 // A branch with commits of its own that adds nothing to the base, where a merged PR names the ticket.
 // Both copies must add nothing, the local branch and origin's as fetched now, so neither drops work
@@ -4026,7 +4026,7 @@ function finishPush(t) {
     report.recovered.push(`${t.key}: parked on a refused push or draft PR with its PR body in the log, but ${r.wait}: left parked, and each pass tries the push until it can requeue it`);
     return true;
   }
-  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
+  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${CT.clipText(String(t.park.question), 160)}`);
   return true;
 }
 // A Codex worker's patch parked for the supervisor (codex-worker.mjs `codex_patch`), published as a
@@ -4067,7 +4067,7 @@ function publishCodexPatch(t) {
   const recorded = t.park?.codex_committed;
   const onStart = (sha) => !!sha && sh('git', ['-C', wt, 'rev-parse', '-q', '--verify', `${sha}^`], { tolerant: true }) === start;
   let committed = tip === start ? null : onStart(recorded) ? recorded : madeCommit(wt, start);
-  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`);
+  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`); // cut-ok: a sha
   // The config recorded at this commit: a record for another commit (an earlier attempt's) is not this one's.
   let configAt = committed && t.park?.codex_committed === committed ? t.park?.codex_config ?? null : null;
   const configNow = () => { try { return gitConfigDigest(wt); } catch { return null; } };
@@ -4817,7 +4817,7 @@ const linkLines = [];
       if (parkedAtTriage(t)) {
         q('set', key, `held_by=${all.join('|')}`, ...outsideSet);
         t.held_by = all.join('|');
-        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${String(t.park.question).slice(0, 80)}`);
+        linkLines.push(`blocker link: ${key}: newly linked as blocked by ${holds.join(', ')}${inNoBatch}: held behind ${all.join(', ')}, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`);
         return;
       }
       const question = `${HELD_PREFIX}: blocked by ${all.join(', ')} — starts once their PRs merge`;
@@ -6123,11 +6123,9 @@ const LOCAL_SPARE = fresh.local_free_at != null && !PERSON.on;
 // the ticket's pin's (leverFor).
 // A conflict try on a PR built here goes to a new cloud session only with nothing in its worktree that
 // origin lacks (pass/shared.mjs localConflictCloud), read once a pass and only when asked.
-// An escalation try (fix-tries.mjs escalationStep) runs on a local worker: its model, effort and Codex
-// diagnosis are set at a local start.
 // The Codex diagnosis of a Fable try (diagnose.mjs): one that throws is said as why, never ends the pass.
 const diagnosed = (f, wt) => { try { return diagnose(f, wt); } catch (e) { return { why: e.message }; } };
-const cloudFixOf = (t) => (t.fix && !t.fix.finished && t.fix.escalate ? null : cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) }));
+const cloudFixOf = (t) => cloudFixRoute(t, { effort: leverFor('effort', t), unpushed: () => worktreeUnpushed(t) });
 // §3b "Cloud for pushed handoffs and fix tries": on, a handoff or fix try of a ticket
 // worked here may run in a new cloud session from its pushed branch while no local slot is free and a
 // cloud session is (pass/shared.mjs pushedCloud, decideSpawn). Off, or unreadable, is today's placement.
@@ -7345,7 +7343,7 @@ function busyWorktree(t, { push = false } = {}) {
       const plain = shOut('git', ['-C', wt, 'push', 'origin', branch]);
       if (plain.ok) {
         keepSlot(slot);
-        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`);
+        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`); // cut-ok: a sha
         return null;
       }
       git(['reset', '-q', '--keep', t.worker_head.sha]);
@@ -8353,7 +8351,7 @@ const triedAt = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : Ob
     const due = (t.outside_blockers ?? []).map((b) => b?.key).filter((k) => k && keysOf(t.held_outside).includes(k) && blockersOf(t).includes(k)
       && !qA.tickets[k] && !spentAt(k) && !tried.has(k) && !!project && String(k).replace(/-\d+$/, '') === project && !stepOf(k));
     if (!due.length) continue;
-    const now = due.slice(0, budget);
+    const now = due.slice(0, budget); // cut-ok: a list
     budget -= now.length;
     now.forEach((k) => tried.add(k));
     if (DRY) { epicLines.push(`outside blockers (dry run): would admit ${now.join(', ')}, holding ${t.key}, to this batch`); continue; }
@@ -9993,7 +9991,7 @@ for (const t of parkHeld) {
   if (DRY) { out.push(`hold lift (dry run): ${t.key}: ${merged.join(', ')} merged${rest}`); continue; }
   const outside = keysOf(t.held_outside).filter((p) => !merged.includes(p));
   q('set', t.key, `held_by=${by.join('|') || 'null'}`, ...(t.held_outside ? [`held_outside=${outside.join('|') || 'null'}`] : []));
-  out.push(`hold lifted: ${t.key}: ${merged.join(', ')} merged${rest || `, and it stays parked: ${String(t.park.question).slice(0, 80)}`}`);
+  out.push(`hold lifted: ${t.key}: ${merged.join(', ')} merged${rest || `, and it stays parked: ${CT.cutText(String(t.park.question), 80)}`}`);
 }
 for (const t of stuck) sayWait('step', stoppedHold(t)
   ? `${t.key}: STOPPED — its worker was stopped by queue.mjs stop, its work kept in its worktree: it starts once you let it (needs-you: start)`
@@ -10759,7 +10757,9 @@ if (!DRY) {
     held: heldCounts({ collision: heldBack.length, unspawned: unspawned - priorityKeys.length, why: holdWhy, priority: priorityKeys.length }),
     // Per ticket, and the cap the pass ran under, which desk-q audit checks the screens against.
     held_by: heldBy({ collisions: heldBack.map((r) => r.key), unspawned: unspawnedKeys, why: holdWhy, held: !!held, priority: priorityKeys,
-      archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
+      // Read from the queue as the pass ends: the fix tries step queues a try after `eligible` is chosen.
+      // One in a blocker cycle counts too, as desk-q shows its wait.
+      archive: Object.values(qEnd.tickets).filter((t) => t.state === 'triaged' && (t.open_questions ?? 0) === 0 && !heldBack.some((r) => r.key === t.key) && archiveHeld(t)).map((t) => t.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
     // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).

@@ -22,6 +22,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { askCategoryIn, ASK_CATEGORIES } from './decisions.mjs';
 import { personOnlyStep } from './batch-state.mjs';
+import { cutText } from './cut-text.mjs';
 import { revertFirstMode } from './revert-first.mjs';
 import { repoName, spendRow, totals } from './desk-spend.mjs';
 import { REGISTRY, alwaysAsks, hostActionPark } from './host-actions.mjs';
@@ -260,7 +261,7 @@ export function effectiveMode(state, raw) {
 // `mode` the mode the pass ran at.
 export function shadowLine({ at, ticket, question, fields, unreadable = [], result, route = null, mode = null }) {
   return {
-    at, ticket, question: String(question ?? '').slice(0, 300), ...(mode ? { mode } : {}),
+    at, ticket, question: cutText(String(question ?? ''), 300), ...(mode ? { mode } : {}),
     today: result.text.gate, gate: result.gate, agrees: result.text.gate === result.gate, why: result.why,
     ...(route ? { on: route.asked ? BEN : NOT_BEN, on_why: route.why } : {}),
     ...(result.fallback ? { fields_missing: true } : {}),

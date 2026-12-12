@@ -24,7 +24,7 @@ const { cloudFixMsg } = await import('../desk/bin/cloud-worker.mjs');
 const { mergeFixRows } = await import('../desk/bin/config-schema.mjs');
 const { WORKER_COMMAND_IDS } = await import('../desk/bin/desk-env.mjs');
 const { heldCheckWords, heldChecks, needText, prWhy, shownState } = await import('../desk/bin/desk-q-model.mjs');
-const { fixBrief, fixCall, fixTask } = await import('../desk/bin/fix-tries.mjs');
+const { fixBrief, fixCall, fixTask, formatScope } = await import('../desk/bin/fix-tries.mjs');
 const { evaluateGate } = await import('../desk/bin/gate.mjs');
 const { FORMAT_REFUSAL, updateBranch } = await import('../desk/bin/pass/undraft-run.mjs');
 
@@ -83,11 +83,11 @@ t('AC3 a failed hold check on a running head: desk-q says so and offers no merge
 writeFileSync(CONF, JSON.stringify({ 'format-cmd': ['node tests/import_order.mjs --fix desk/bin/*.mjs'] }));
 process.env.DESK_CONFIG_FILE = CONF;
 const cloud = cloudFixMsg({ pr: 2382, branch: 'fix/x', fix: { kind: 'conflict', base: 'main', pr: 2382, head: HEAD, try: 1, of: 2, files: ['a.mjs'] }, rules: [] });
-t('AC2 a cloud conflict try runs §4 Format after the merge, before the push', cloud.includes('After the merge, before you push, run `node tests/import_order.mjs --fix desk/bin/*.mjs` on the merged tree, and commit what it changes in a commit of its own.'), true);
+t('AC2 a cloud conflict try runs §4 Format after the merge, before the push', cloud.includes('After the merge, before you push, run `node tests/import_order.mjs --fix desk/bin/*.mjs` on the merged tree, and commit what the format scope keeps in a commit of its own.'), true);
 
 // AC2: a worker that merges the base in runs §4 Format on the merged tree and commits its fixes before it pushes.
 const fixOf = (kind) => fixTask({ key: 'DS-1429', fix: { kind, base: 'main', pr: 2382, head: HEAD, try: 1, of: 2, what: 'x', files: ['a.mjs'] } });
-const FORMAT = /merge origin\/main into your branch[^:]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\), and, where `desk-env list fix-checks` [^:]*maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\)[^:]*commit what they change in a commit of its own, before you push/;
+const FORMAT = /merge origin\/main into your branch[^:]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\), and, where `desk-env list fix-checks` [^:]*maps a check to `codegen`, each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\)[^:]*commit what the format scope keeps, and what codegen generates, in a commit of its own, before you push/;
 t('AC2 a conflict try runs the format fixes after the merge, before the push', FORMAT.test(fixOf('conflict')), true);
 t('AC2 so does a sync try', FORMAT.test(fixOf('sync')), true);
 t('AC2 a worker may run §4 Format', WORKER_COMMAND_IDS.includes('format-cmd'), true);
@@ -107,7 +107,31 @@ t('AC2 the sync try is not one of the PR\'s fix tries', `${sync?.fix?.extra} ${s
 const elsewhere = [{ try: 1, head: 'a'.repeat(40), kind: 'checks' }, { try: 2, head: 'c'.repeat(40), kind: 'checks' }, { try: 2, head: 'd'.repeat(40), kind: 'sync', extra: true }];
 t('AC2 fix tries spent at other heads still leave a sync try at this one', fixCall({ ...behindTk, fix_tries: elsewhere }, behindSt, { ...fixCtx, formatBase: true, refreshBase: true })?.call, 'requeue');
 const syncBrief = fixBrief({ key: 'DS-1429', fix: sync?.fix ?? {} });
-t('AC2 the sync try merges the base, runs §4 Format and the mapped §4 Codegen, and commits their fixes before the push', /merge origin\/main into your branch[^]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\)[^]*each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\), on the merged tree[^]*commit what they change in a commit of its own, after the merge commit, before you push/.test(syncBrief), true);
+t('AC2 the sync try merges the base, runs §4 Format and the mapped §4 Codegen, and commits their fixes before the push', /merge origin\/main into your branch[^]*then run each item `desk-env cmds format-cmd` prints \(§4 Format\)[^]*each item `desk-env cmds codegen-cmd` prints \(§4 Codegen\), on the merged tree[^]*commit what the format scope keeps, and what codegen generates, in a commit of its own, after the merge commit, before you push/.test(syncBrief), true);
+
+// DS-1590: a formatting command that covers a whole package may change only the try's own files.
+writeFileSync(CONF, JSON.stringify({ 'format-cmd': ['pnpm prettier --write .'] }));
+const cloudTry = (o = {}) => cloudFixMsg({ pr: 2382, branch: 'fix/x', fix: { kind: 'conflict', base: 'main', pr: 2382, head: HEAD, try: 1, of: 2, files: ['a.mjs'], ...o }, rules: [] });
+const treeFix = { check: { command: 'node heads.mjs', output: 'two heads' } };
+const prompts = {
+  'a conflict try': fixOf('conflict'),
+  'a sync try': fixOf('sync'),
+  'a merged-tree try': fixTask({ key: 'DS-1429', fix: { kind: 'conflict', base: 'main', pr: 2382, head: HEAD, try: 1, of: 2, what: 'x', ...treeFix } }),
+  'the sync try\'s briefing': syncBrief,
+  'a cloud conflict try': cloudTry(),
+  'a cloud merged-tree try': cloudTry(treeFix),
+};
+const SCOPE = formatScope('main');
+for (const [what, text] of Object.entries(prompts)) {
+  t(`DS-1590 AC1 AC2 AC5 ${what} limits formatting to its own files`, text.includes(SCOPE), true);
+  t(`DS-1590 AC3 AC5 ${what} does not say to commit everything the formatter changed`, /commit what (it|they) changes?\b/.test(text), false);
+}
+t('DS-1590 AC1 the scope is the branch\'s diff from its base and the files a merge resolution edited', /^The format scope: format only the files your branch differs on from its base \(`git diff --name-only origin\/main\.\.\.HEAD`[^)]*\) and any file you edited while resolving the merge/.test(SCOPE), true);
+t('DS-1590 AC2 a command that takes no files has its other edits discarded before the commit, or is skipped and reported', /cannot be limited to chosen files [^]*discard its edits to every other file \(`git restore \.`\) before you commit[^]*skip formatting and say so in your report/.test(SCOPE), true);
+t('DS-1590 AC1 a try that merges nothing in is not told to format', fixOf('checks').includes('format scope'), false);
+const commandsFile = readFileSync(new URL('../skills/desk-autopilot/references/worker-contract-stage-3-commands.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+t('DS-1590 AC4 the stage 3 command contract states the same rule', commandsFile.includes(formatScope('<default>')), true);
+t('DS-1590 AC3 and no longer says to commit what the formatter changed', /commit what (it|they) changes?\b/.test(commandsFile), false);
 
 // AC2 (fix try 5): the rows a base merge runs are §4 Format, and §4 Codegen where §4 "Checks a format or
 // codegen run fixes" maps a check to codegen (triage's reading), each only where it names a command.
