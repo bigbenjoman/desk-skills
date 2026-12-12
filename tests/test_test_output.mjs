@@ -20,6 +20,7 @@ mkdirSync(bin);
 // ---- which commands, and in what form ----
 const is = (cmd) => { const c = classify(cmd); return c ? `${c.label} | ${c.kind} | ${c.form}` : 'none'; };
 t('a locked suite run is the suite run', is('~/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh test_a.mjs 2>&1'), 'tests/run.sh | test | plain');
+t('a timezone run under the lock is the suite run', is('with-lock.sh test --tz America/New_York --cwd apps/web -- pnpm jest --maxWorkers=2'), 'jest | test | plain');
 t('an environment prefix is not the command', is('env CI=1 npx vitest run src/a.test.ts'), 'vitest | test | plain');
 t('a package script', is('pnpm --filter web test:unit --maxWorkers=2'), 'pnpm test:unit | test | plain');
 t('a build', is('npm run build'), 'npm build | build | plain');

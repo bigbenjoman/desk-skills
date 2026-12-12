@@ -29,7 +29,7 @@ export const RTK = 'rtk';
 export const RUNS_FILE = 'runs.jsonl';
 
 // ---- which commands are tests or builds ----------------------------------------------------------
-const LOCK = /^(?:\S*\/)?with-lock\.sh\s+[\w-]+\s+(?:--(?:timeout|cwd)\s+\S+\s+)*(?:--\s+)?/;
+const LOCK = /^(?:\S*\/)?with-lock\.sh\s+[\w-]+\s+(?:--(?:timeout|tz|cwd)\s+\S+\s+)*(?:--\s+)?/;
 const ENV = /^(?:env\s+)?(?:[A-Za-z_]\w*=\S*\s+)+|^(?:time|nice|timeout\s+\S+)\s+/;
 const VIA = /^(?:(?:npx|bunx|uvx|(?:pnpm|yarn|npm)(?:\s+exec)?|uv\s+run|poetry\s+run|python3?\s+-m)\s+(?:--\s+)?|(?:\S*\/)?node_modules\/\.bin\/)/;
 const SCRIPT = /^(npm|pnpm|yarn|bun)(?:\s+-\S+(?:[= ]\S+)?)*\s+(?:run\s+)?((test|build|typecheck|type-check|tsc|lint)(?::[\w:-]+)?)(?=\s|$)/;
