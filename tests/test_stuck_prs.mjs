@@ -38,6 +38,7 @@ const run = (tickets, reads, prs, fields = {}) => {
   const acts = drive(decidePrStatus(s), (a) => {
     if (a.type === 'read-pr') return reads[a.pr] ?? null;
     if (a.type === 'adopt') Object.assign(s.tickets[a.key], a.record);
+    if (a.type === 'stuck-pr') s.tickets[a.key].stuck_pr = a.status;
     return a.type === 'set' ? true : undefined;
   });
   return { acts, lists: acts.at(-1), of: (type) => acts.filter((a) => a.type === type) };
@@ -48,13 +49,38 @@ t('DS-1515 AC1 done with no PR recorded, it is', adopts(tk('A-1', { state: 'done
 const resumes = (stage, fields = {}) => ({ state: 'triaged', stage: '8/9', handoff: 'pending', handoff_stage: stage, ...fields });
 t('DS-1515 AC1 triaged to resume at Stage 7 or later by its handoff, after its PR was opened, it is', [adopts(tk('A-2', resumes('7'))), adopts(tk('A-3', resumes('8')))], [true, true]);
 t('DS-1515 AC1 parked at Stage 7, it is', adopts(tk('A-4', { state: 'parked', stage: '7/9', park: { question: 'which copy?' } })), true);
-t('DS-1515 a triaged ticket before Stage 7, or a fresh one, is not: its PR is not its work yet', [adopts(tk('A-5', { state: 'triaged', stage: '3/9' })), adopts(tk('A-6', { state: 'triaged' }))], [false, false]);
-t('DS-1515 nor one a person requeued to start over, or handed back to Stage 4b, whatever stage its last worker reached', [adopts(tk('B-5', { state: 'triaged', stage: '9/9', handoff: null })), adopts(tk('B-6', resumes('4b')))], [false, false]);
+t('DS-1515 AC1 triaged with no handoff, whatever stage its last worker reached, or never run, it is', [adopts(tk('A-5', { state: 'triaged', stage: '3/9' })), adopts(tk('A-6', { state: 'triaged' })), adopts(tk('B-7', { state: 'triaged', stage: '9/9', handoff: null }))], [true, true, true]);
+t('DS-1515 AC1 queued, failed, or parked before Stage 7, it is', [adopts(tk('C-1', { state: 'queued' })), adopts(tk('C-2', { state: 'failed', stage: '5/9' })), adopts(tk('C-3', { state: 'parked', stage: '3/9', park: { question: 'which copy?' } }))], [true, true, true]);
+t('DS-1515 AC1 requeued for more work after an earlier PR merged, its new PR is', adopts(tk('C-4', { state: 'triaged', merged_at: PASS_AT, result: { pr: 4 } })), true);
+t('DS-1515 one a person requeued --fresh to start over, or handed back to Stage 4b, is not', [adopts(tk('B-5', { state: 'triaged', stage: '9/9', handoff: null, requeued_fresh: true })), adopts(tk('B-6', resumes('4b')))], [false, false]);
 t('DS-1515 a running ticket, or one with a fix try queued, waits for it', [adopts(tk('A-7', { state: 'running', stage: '8/9' })), adopts(tk('A-8', resumes('7', { fix: { kind: 'conflict', pr: 3 } })))], [false, false]);
-t('DS-1515 done on a recorded PR is the PR status step\'s already, and a merged one is finished', [adopts(tk('A-9', { state: 'done', result: { pr: 900 } })), adopts(tk('B-1', { state: 'done', merged_at: PASS_AT }))], [false, false]);
-t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park, is left', [adopts(tk('B-2', { state: 'parked', stage: '8/9', park: { question: 'held behind B-9 until it merges', kind: 'hold' } })),
+t('DS-1515 done on a recorded open PR is the PR status step\'s already, and a merged one is finished', [adopts(tk('A-9', { state: 'done', result: { pr: 900 } })), adopts(tk('B-1', { state: 'done', merged_at: PASS_AT }))], [false, false]);
+t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park in conflict, is left', [adopts(tk('B-2', { state: 'parked', stage: '8/9', park: { question: 'held behind B-9 until it merges', kind: 'hold' } })),
   adopts(tk('B-3', { state: 'parked', stage: '8/9', park: { question: 'q', claim: { session: 's1' } } })),
   adopts(tk('B-4', { state: 'parked', stage: '7/9', park: { question: 'CONFLICT at Stage 7 — main moved' } }))], [false, false, false]);
+{
+  const c7 = run([tk('C-5', { state: 'parked', stage: '7/9', park: { question: 'CONFLICT at Stage 7 — main moved' } })], { 900: red(900) }, [listed(900, 'fix/C-5-x')]);
+  t('DS-1515 AC1 a Stage 7 conflict park whose PR is red, not in conflict, is recorded: resumeConflict sends it nothing', c7.of('adopt').length, 1);
+  const closed = run([tk('C-6', { state: 'done', result: { pr: 899 }, pr_status: { pr: 899, state: 'CLOSED' } })], { 900: dirty(900) }, [listed(900, 'fix/C-6-x')]);
+  t('DS-1515 AC1 done on a recorded PR since closed, its open PR is recorded in its place', [closed.of('adopt')[0]?.pr, closed.lists.undrafted.map((x) => x.s.pr)], [900, [900]]);
+  const title = run([{ key: 'C-7', state: 'done' }], { 900: dirty(900) }, [listed(900, 'some-branch', { title: 'C-7: fix the banner' })]);
+  t('DS-1515 AC1 with no branch recorded, a PR naming it only in its title is recorded', title.of('adopt')[0]?.pr, 900);
+  const elsewhere = run([tk('C-8', { state: 'done' })], { 900: dirty(900) }, [listed(900, 'fix/C-8-other')]);
+  t('DS-1515 one on a branch other than the ticket\'s recorded one is not its own, and is not read', [elsewhere.of('adopt').length, elsewhere.of('read-pr').length], [0, 0]);
+}
+{
+  // A held ticket's PR is read and kept, so needs-you sees it stuck; read clean, it is cleared.
+  const held = tk('H-1', { state: 'parked', stage: '8/9', park: { question: 'held behind B-9 until it merges', kind: 'hold' } });
+  const r = run([held], { 900: dirty(900) }, [listed(900, 'fix/H-1-x')]);
+  const kept = r.of('stuck-pr')[0]?.status;
+  t('DS-1515 AC2 a held ticket\'s DIRTY PR is kept on it, red since this read, as held', [kept?.pr, kept?.red_since, kept?.held, kept?.left], [900, PASS_AT, true, 'held']);
+  const again = run([{ ...held, stuck_pr: { ...kept, red_since: '2026-12-12T06:00:00.000Z' } }], { 900: dirty(900) }, [listed(900, 'fix/H-1-x')]);
+  t('DS-1515 AC2 read again, it keeps when it went red', again.of('stuck-pr')[0]?.status.red_since, '2026-12-12T06:00:00.000Z');
+  const green = run([{ ...held, stuck_pr: kept }], { 900: status(900) }, [listed(900, 'fix/H-1-x')]);
+  t('DS-1515 AC2 read clean and green, it is cleared', green.of('stuck-pr')[0]?.status, null);
+  const adopted = run([tk('H-2', { state: 'triaged', stuck_pr: { pr: 900, red_since: '2026-12-12T06:00:00.000Z' } })], { 900: dirty(900) }, [listed(900, 'fix/H-2-x')]);
+  t('DS-1515 AC2 recorded once it may be, its status keeps the time it first read red, and stuck_pr goes', [adopted.of('pr-status')[0]?.status.red_since, adopted.of('adopt')[0]?.fields.at(-1)], ['2026-12-12T06:00:00.000Z', 'stuck_pr=null']);
+}
 {
   // DS-1429: triaged to resume at Stage 7 with no PR recorded, its PR DIRTY.
   const r = run([tk('D-1', resumes('7'))],{ 731: dirty(731, { branch: 'fix/D-1-x', author: 'me' }) }, [listed(731, 'fix/D-1-x')]);
@@ -82,7 +108,9 @@ t('DS-1515 a hold, a park a session claimed, or a Stage 7 conflict park, is left
   const base = run([tk('E-3', { state: 'done' })], { 743: dirty(743) }, [listed(743, 'fix/E-3-x', { baseRefName: 'release' })]);
   t('DS-1515 nor one into another base, which is not even read', [base.of('adopt').length, base.of('read-pr').length], [0, 0]);
   const two = run([tk('E-4', { state: 'done' })], { 744: dirty(744) }, [listed(744, 'fix/E-4-x'), listed(745, 'fix/E-4-y')]);
-  t('DS-1515 nor one of two open PRs naming it', two.of('adopt').length, 0);
+  t('DS-1515 of two open PRs naming it, the one on its branch is its own', two.of('adopt')[0]?.pr, 744);
+  const twoNoBranch = run([{ key: 'E-7', state: 'done' }], { 748: dirty(748) }, [listed(748, 'fix/E-7-x'), listed(749, 'fix/E-7-y')]);
+  t('DS-1515 with no branch recorded, two naming it are neither its own', twoNoBranch.of('adopt').length, 0);
   const unread = run([tk('E-5', { state: 'done' })], { 746: dirty(746) }, null);
   t('DS-1515 with the open-PR list unread nothing is recorded', unread.of('adopt').length, 0);
   const dry = run([tk('E-6', { state: 'done' })], { 747: dirty(747) }, [listed(747, 'fix/E-6-x')], { dry: true });
@@ -115,6 +143,20 @@ const at = (h, priority = 'P1', order = ORDER) => stuckPrItems([batch([doneOn('P
 t('DS-1515 AC2 the wait is two hours', [at(1.99), at(2)], [0, 1]);
 const JIRA = ['highest', 'high', 'medium', 'low', 'lowest'];
 t('DS-1515 AC2 P0 and P1 are the two highest of §4 Priority: Jira\'s Highest and High where it lists none', [at(3, 'High', JIRA), at(3, 'Highest', JIRA), at(3, 'Medium', JIRA), at(3, 'P1', JIRA)], [1, 1, 0, 0]);
+
+{
+  // A PR kept while its ticket was not done (stuck_pr): a held one is listed whatever its priority, one
+  // waiting for its worker only at P0 or P1.
+  const keptOn = (key, state, st, extra = {}) => ({ key, state, stuck_pr: st, ...extra });
+  const heldSt = { ...stuck(dirty(901), 3), left: 'held', held: true };
+  const waitSt = { ...stuck(red(902), 3), left: 'requeued with --fresh to start over from Stage 0' };
+  const list = (prio) => stuckPrItems([batch([keptOn('K-1', 'parked', heldSt), keptOn('K-2', 'triaged', waitSt)])], () => ({ priority: prio }), NOW, () => ORDER).map((i) => i.t.key);
+  t('DS-1515 AC2 a held ticket\'s stuck PR is listed at any priority, a waiting one only at P0 or P1', [list('P3'), list('P1')], [['stuck-pr:K-1'], ['stuck-pr:K-1', 'stuck-pr:K-2']]);
+  const held = stuckPrItems([batch([keptOn('K-1', 'parked', heldSt)])], () => null, NOW, () => ORDER)[0]?.item.need;
+  t('DS-1515 AC2 it says why no fix try goes, with no priority recorded',
+    held, 'K-1 has its PR #901 DIRTY, in conflict with its base, since 2026-12-12T07:00Z, with no fix try under way, and the pass sends it none while the ticket is held; it has had no fix try. Fix the PR, or let K-1 go so the pass sends it a fix try');
+  t('DS-1515 AC2 a done ticket on a recorded PR reads that PR\'s status, not a stale stuck_pr', stuckPrItems([batch([doneOn('K-3', 903, status(903), { stuck_pr: heldSt })])], () => ({ priority: 'P1' }), NOW, () => ORDER).length, 0);
+}
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

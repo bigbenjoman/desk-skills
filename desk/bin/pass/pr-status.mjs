@@ -58,6 +58,8 @@
 //   adopt {key, pr, fields, record, ask}   record the ticket done on its own PR #pr (stuck-prs.mjs
 //                                      adoptOwnPr): `fields` through queue.mjs set, `record` on the ticket
 //                                      the steps after this one read, and `ask` on needs-you unless null
+//   stuck-pr {key, status}             keep `status` (or null) on the ticket as stuck_pr: its own open PR,
+//                                      read while the pass records nothing on it (stuck-prs.mjs adoptOwnPr)
 //   free-previews {done}               -> { freed: [pr] }, { unreadable: why } or { failed: why }:
 //                                      release the preview-build unit of each { pr, at, reason } in
 //                                      done, unless taken or renewed after `at`, when its preview finished
@@ -74,7 +76,7 @@ import { owesReopen, laterMerge } from '../queue-store.mjs';
 import { FAILED, PREVIEW_CHECK, latestPerCheck, normaliseRollup } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
-import { adoptOwnPr, withRedSince } from './stuck-prs.mjs';
+import { adoptOwnPr, keptStatus, withRedSince } from './stuck-prs.mjs';
 
 // PR #n's status from its `gh pr view --json state,url,…,mergeCommit` view `v`, a live read or the
 // tick's batched one (pr-status-batch.mjs viewOf), or null where it has no state. `handle` is desk's
@@ -208,7 +210,7 @@ export function* decidePrStatus(s) {
     const r = held ? null : yield { type: 'read-pr', key: t.key, pr: n, was: t.pr_status };
     if (r?.held) held = r.held;
     if (held) { if (!heldPrs.includes(n)) heldPrs.push(n); return null; }
-    return withRedSince(r, t.pr_status, s.gate);
+    return withRedSince(r, keptStatus(t, n), s.gate);
   }
   // The tickets whose post-merge read was written this pass, as owner or not: the loop reaches an owner
   // another ticket on its PR already wrote for with its snapshot from before that write.
