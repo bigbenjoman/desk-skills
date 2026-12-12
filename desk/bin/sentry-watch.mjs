@@ -33,6 +33,7 @@
 //   node sentry-watch.mjs run [--json] [--force]   one poll now (--force: whether or not one is due)
 //   node sentry-watch.mjs clear <issue id>         take an issue off the digest
 import { existsSync, readFileSync, mkdirSync, openSync, closeSync, realpathSync, appendFileSync, rmSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -96,7 +97,7 @@ export function sentryApi(path) {
   const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'sentry', 'api', path],
     { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CALL_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) {
-    const said = [String(r.stderr ?? '').trim().split('\n').pop(), String(r.stdout ?? '').trim().slice(0, 200)].filter(Boolean).join(': ');
+    const said = [String(r.stderr ?? '').trim().split('\n').pop(), cutText(String(r.stdout ?? '').trim(), 200)].filter(Boolean).join(': ');
     return { error: said || (r.error ? r.error.code ?? r.error.message : `exited ${r.status ?? r.signal}`) };
   }
   try { return { json: JSON.parse(r.stdout) }; } catch { return { error: `Sentry's answer to ${path.split('?')[0]} is not JSON` }; }

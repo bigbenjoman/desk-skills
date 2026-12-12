@@ -39,7 +39,7 @@ export function resumeArgs(t) {
 export function setPair(line) {
   const s = String(line ?? '').trim();
   const eq = s.indexOf('=');
-  const path = eq < 0 ? '' : s.slice(0, eq).trim();
+  const path = eq < 0 ? '' : s.slice(0, eq).trim(); // cut-ok: to an '=''s position
   if (eq < 0 || !path) throw new Usage('Type the field and its value as <field>=<value>, such as priority=1. Nothing changed.');
   if (!TICKET_FIELDS.includes(path.split('.')[0])) throw new Usage(`desk-q sets only ${TICKET_FIELDS.join(', ')}, not ${path}. Nothing changed.`);
   return `${path}=${s.slice(eq + 1).trim()}`;
