@@ -751,6 +751,15 @@ t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
   t('DS-1528 a committed key printed with no END line, an escaped path after it on its last line or the next, is committed; a key in no commit printed so is a leak',
     [`${open(edPem)} ${PATH}`, `${open(edPem)}\n${PATH}`, `${open(sshPem)}\n\n"url":"${PATH}"`, `${open(edLeak)}\n${PATH}`].map((p) => bash('cat k.json', p)),
     [true, true, true, false]);
+  // A diff that swaps one key for another prints both in one body, under the BEGIN and END lines they share:
+  // each is looked up, so a key in no commit swapped in or out is a leak, and two committed keys are committed.
+  const lines = (p) => p.split('\n').slice(1, -1);
+  const swapped = (from, to) => [edPem.split('\n')[0], ...lines(from).map((l) => `-${l}`), ...lines(to).map((l) => `+${l}`), edPem.split('\n').at(-1)].join('\n');
+  const edPem2 = pemOf(edKey(), 'pkcs8');
+  commit(main, 'tests/open2.pem', `${edPem2}\n`);
+  git(main, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+  t('DS-1528 a diff swapping a committed key for one in no commit is a leak, either way; swapping two committed keys is committed',
+    [swapped(edPem, edLeak), swapped(edLeak, edPem), swapped(edPem, edPem2)].map((p) => bash('git diff', p)), [false, false, true]);
   t('DS-1528 the lookup takes nothing printed after a key with no END line',
     keyMaterialIn(`${open(edPem)}\n${PATH} ${'aLongerIdentifier1ThanSixteen'}`).material.some((m) => /Worker|Health|Identifier/.test(m)), false);
 
