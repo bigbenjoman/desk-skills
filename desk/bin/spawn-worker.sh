@@ -785,6 +785,17 @@ $MARK${SYSTEM#*"$MARK"}"
 $(cat "$CONTRACT_DIR/$f")"
   done
 fi
+# lever-part: command chaining start
+# With the command-chaining lever on, the contract's chaining section goes at the contract's end. Off, no
+# part of it is in the prompt. Like a stage section, a missing one refuses the spawn.
+if [ "$(node "$DESK_ENV_CLI" levers command-chaining 2>/dev/null </dev/null || true)" = on ]; then
+  CHAINING="$CONTRACT_DIR/worker-contract-chaining.md"
+  [ -s "$CHAINING" ] || { echo "FAIL: worker contract section missing at $CHAINING" >&2; exit 1; }
+  SYSTEM="$SYSTEM
+
+$(cat "$CHAINING")"
+fi
+# lever-part: command chaining end
 # The worker's display name, <repo>-ticket-<KEY>: one name per ticket however often it respawns.
 WORKER_NAME="$(node "$DESK_ENV_CLI" get gh-repo 2>/dev/null </dev/null; true)"
 WORKER_NAME="${WORKER_NAME##*/}-ticket-$TICKET"
@@ -799,8 +810,8 @@ if [ -n "$CFG_DEFAULT" ] && [ "$CFG_DEFAULT" != "$CFG_ROW" ]; then
 
 This batch targets \`$CFG_DEFAULT\`, not config §0 Default branch (\`$CFG_ROW\`). Everywhere this contract or a skill says \`<default>\`, the default branch, or §0 Default branch, it means \`$CFG_DEFAULT\`: your worktree is based on \`origin/$CFG_DEFAULT\`, you rebase onto it, and your PR is \`gh pr create … --base $CFG_DEFAULT\`. \`desk-env get default-branch\` prints it. A PR opened against \`$CFG_ROW\` is the wrong PR: the merge driver will not see it."
 fi
-# Every ticket worker in a batch sends the same system prompt, so its cache is written once and read
-# by the rest: the briefing rides in the first user message. A task worker's system prompt differs
+# Every ticket worker in a batch sends the same system prompt (one of two, by the command-chaining
+# lever), so its cache is written once and read by the rest: the briefing rides in the first user message. A task worker's system prompt differs
 # anyway, so its briefing stays in it. A resumed session already holds its briefing either way: claude
 # reuses the system prompt it recorded on the first request, whatever a later launch passes.
 if [ -n "$BRIEFING" ] && [ -f "$BRIEFING" ] && [ -z "${AUTOPILOT_RESUME:-}" ]; then
