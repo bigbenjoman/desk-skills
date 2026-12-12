@@ -56,6 +56,9 @@ Playwright reads `PLAYWRIGHT_BROWSERS_PATH` once, on first import.
    → `click()`, and where the click cannot reach it (another element covers it), `focus()`. A
    composer focused that way takes files by its file input, else a drop or paste, never the
    add-files button, which needs a click too.
+   GitHub can replace the composer while the page settles, which fails either with "Element is not
+   attached to the DOM": find it again and retry, starting no new try once the focus wait has passed. One
+   that never settles is a failed upload to run again, not a page change.
    Without the focus there is no file input on the React page and no POST to
    `/upload/policies/assets` on either. Signed in with none of the three found means GitHub changed
    its page: stop and say so (`upload-images.mjs` exits 7 with "GitHub's PR page changed"), never
