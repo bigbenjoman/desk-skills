@@ -191,6 +191,18 @@ export function pageFinding(ctx, p) {
     label: 'serious',
   } }));
 }
+// The upload queue not run, a job not joined to it or its results not read: said in the report, and
+// kept for needs-you as the pass ends (settleUploadFaults).
+function uploadFault(ctx, why, next, { key = null, pr = null } = {}) {
+  ctx.report.failed.push(`${why}; ${next}`);
+  if (!ctx.uploadFaults.some((f) => f.why === why)) ctx.uploadFaults.push({ key, pr, why });
+}
+// Once every upload step of the pass has run: its faults recorded, or the last pass's record removed.
+export function settleUploadFaults(ctx) {
+  const { state: STATE, dry: DRY, report } = ctx;
+  if (DRY) return;
+  try { UQ.settleUploadFault(STATE, ctx.uploadFaults); } catch (e) { report.failed.push(`the pass's upload faults were not recorded for needs-you: ${e.message}`); }
+}
 export function pumpUploads(ctx) {
   const { dry: DRY, QUEUE_FILE, report, queue } = ctx;
   if (DRY) return;
@@ -205,11 +217,11 @@ export function pumpUploads(ctx) {
   }
   try {
     ctx.uploadStop = UQ.pump({ run: (job, max) => runUploadJob(ctx, job, max), tried: ctx.pumpedThisPass, eligible: (job) => uploadable(ctx, job) }).stop;
-  } catch (e) { report.failed.push(`the machine's upload queue did not run: ${e.message}; the next pass tries again`); }
+  } catch (e) { uploadFault(ctx, `the machine's upload queue did not run: ${e.message}`, 'the next pass tries again'); }
   const pause = UQ.uploadPause();
   if (pause) pageFinding(ctx, pause.page);
   let results = [];
-  try { results = UQ.takeResults(QUEUE_FILE); } catch (e) { report.failed.push(`the upload queue's results were not read: ${e.message}; the next pass reads them`); }
+  try { results = UQ.takeResults(QUEUE_FILE); } catch (e) { uploadFault(ctx, `the upload queue's results were not read: ${e.message}`, 'the next pass reads them'); }
   for (const r of results) {
     const t = queue().tickets[r.key];
     if (!t) continue;
@@ -237,7 +249,7 @@ export function uploadShots(ctx, t, prNo, imgDir) {
     const before = queued && 'cells_before' in queued ? queued.cells_before : cellsIn(ctx, prNo);
     UQ.enqueue({ queue: QUEUE_FILE, repo: GH_REPO, root: MAIN, key: t.key, round, pr: Number(prNo), dir: imgDir, state: STATE, approved: uploadPerm !== 'yes' && !!process.env.DESK_UPLOAD_APPROVED, cells_before: before, profile: E.browserProfile() });
   } catch (e) {
-    report.failed.push(`${t.key}: image upload to PR #${prNo} did not join the machine's upload queue: ${e.message}; a later pass tries again`);
+    uploadFault(ctx, `${t.key}: image upload to PR #${prNo} did not join the machine's upload queue: ${e.message}`, 'a later pass tries again', { key: t.key, pr: Number(prNo) });
     return;
   }
   pumpUploads(ctx);

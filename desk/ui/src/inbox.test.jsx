@@ -971,16 +971,16 @@ describe('items that answer differently', () => {
       config: ['done', 'not-now'], templates: ['done', 'not-now'], unset: ['done', 'not-now'], reviewer: ['done', 'not-now'], step: ['done', 'not-now'], lever: ['keep', 'drop'],
       // The kinds needs-you emits beyond the tips, each with its constructor's actions (a session ask's are its own choices).
       artifacts: ['done', 'not-now'], 'plan-first': ['open', 'not-now'], follow: ['done', 'not-now'], 'base-red': ['done', 'not-now'], 'base-no-ci': ['done', 'not-now'], 'repair-wait': ['done', 'not-now'], 'offline-runner': ['done', 'not-now'], duplicate: ['drop', 'not-now'],
-      'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], 'macos-wait': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
+      'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'upload-fault': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], 'macos-wait': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], routed: ['done', 'not-now'], stalled: ['done', 'not-now'],
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'],
       'person-use-hold': ['done', 'not-now'], 'dead-root': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'],
       'approve-batch': ['approve'], 'others-prs': ['done', 'not-now'], unadmitted: ['drop', 'not-now'], 'repo-stalled': ['done', 'not-now'] };
-    // Every kind needs-you.mjs sets, as a literal or through its named constant, has a fixture here,
-    // except a usage hold's: the list carries it as a `usage` note, never an item.
+    // Every kind needs-you.mjs and needs-you-uploads.mjs set, as a literal or through its named constant,
+    // has a fixture here, except a usage hold's: the list carries it as a `usage` note, never an item.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
-    const src = readFileSync(`${process.cwd()}/../bin/needs-you.mjs`, 'utf8');
-    const named = Object.fromEntries([...src.matchAll(/^const ([A-Z_]+) = '([a-z-]+)';/gm)].map((m) => [m[1], m[2]]));
+    const src = ['needs-you.mjs', 'needs-you-uploads.mjs'].map((f) => readFileSync(`${process.cwd()}/../bin/${f}`, 'utf8')).join('\n');
+    const named = Object.fromEntries([...src.matchAll(/^(?:export )?const ([A-Z_]+) = '([a-z-]+)';/gm)].map((m) => [m[1], m[2]]));
     const emitted = new Set([...src.matchAll(/\bkind: (?:'([a-z-]+)'|([A-Z_]+)\b)/g)].map((m) => m[1] ?? named[m[2]]).filter(Boolean));
     expect(emitted.size).toBeGreaterThan(25);
     expect([...emitted].filter((k) => !(k in ACTIONS) && k !== 'usage')).toEqual([]);
