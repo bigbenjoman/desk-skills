@@ -99,6 +99,8 @@ export function rowUpToDate(text) {
 
 // The value desk takes for MISSING row `m` itself, as { value, why }, { leave: true } for a row whose
 // absence is right (it falls back to the machine profile), or null where it needs the person:
+// - a §3 standing row whose value restates what desk does while it is unset (desk-env standingKeep):
+//   that value, so a release's new row neither widens nor narrows what desk does;
 // - a §3 permission: `no`, which a row the config lacks already reads as, so nothing is widened;
 // - a row whose template default already applies while it is unset: that default;
 // - §4 Test sign-in: a user the repo's seed files create, for its one app (devDirs, the §4 Dev server
@@ -110,6 +112,10 @@ export function rowUpToDate(text) {
 export function considered(m, { root = null, devDirs = [], upToDate = () => null } = {}) {
   const r = schemaOf(m);
   if (!r) return null;
+  // A §3 standing row (desk-env standingKeep): the value that restates what its unset row reads, which
+  // changes nothing; one that would change something is the person's, never the template's `ask`.
+  if (m.keep) return m.keep.restates ? { value: m.keep.value, why: `what desk does now (${m.keep.why}), so this changes nothing; set it to change that` } : null;
+  if (r.id.startsWith('standing-')) return null;
   if (r.kind === 'perm') return r.type === 'perm' && r.example === 'yes'
     ? { value: 'no', why: 'a §3 row the config lacks already reads as no, so this widens nothing workers may do; set it to yes to grant it' } : null;
   // A row with a machine-profile fallback reads the profile while it is absent, not its default: absent
@@ -179,12 +185,41 @@ export function driftAsk(config, { root = null, short = null, template, devDirs 
   return { taken, left, ask: askFor(left, short) };
 }
 
-// The ask for MISSING rows that need the person: { text, rows }, or null with none.
+// What a standing row's answer has desk do, for `what` (its capability, as the template names it).
+const DOES = {
+  yes: (w) => `desk will ${w} itself, listing each under Taken for you`,
+  tap: (w) => `desk will raise one item when it is due and ${w} only as far as you approve there`,
+  ask: (w) => `each time desk would ${w}, it waits for you`,
+  no: (w) => `desk will never ${w}`,
+};
+const lower = (w) => (w ? w[0].toLowerCase() + w.slice(1) : 'take it');
+// A standing row's options, each with what taking it changes: the value that keeps what desk does now
+// first (recommended), the template's after it.
+const standingOptions = (m) => {
+  const k = m.keep, w = lower(k.what);
+  const alt = k.template && k.template !== k.value && DOES[k.template] ? `; ${k.template} (the template's): ${DOES[k.template](w)}` : '';
+  return `§3 ${m.label}: ${k.value} (recommended, keeps what desk does now: ${k.why}): ${DOES[k.value]?.(w) ?? `desk reads it as ${k.value}`}${alt}`;
+};
+
+// Any other row's options, each with what taking it changes.
+const otherOptions = (m) => `§${m.section} ${m.label}: set it to /desk-setup's recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release`;
+
+// The ask for MISSING rows that need the person: { text, rows, contract }, or null with none. Its
+// contract (needs-you-contract.mjs) says what each option changes and what desk does while unanswered.
 function askFor(left, short) {
   if (!left.length) return null;
   const rows = left.map((m) => `§${m.section} ${m.label}`);
+  const standing = left.filter((m) => m.keep), other = left.filter((m) => !m.keep);
   const text = `${DRIFT_PREFIX} desk${short ? ` ${short}` : ''} added ${rows.length === 1 ? 'a config row' : `${rows.length} config rows`} this repo's config lacks that need you: ${rows.join('; ')}. Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first`;
-  return { text, rows };
+  const contract = {
+    blocked: `nothing desk does today: ${rows.length === 1 ? 'the row stays' : 'the rows stay'} unset`,
+    why_you: standing.length
+      ? `${standing.length === 1 ? 'this standing row changes' : 'these standing rows change'} what desk does on its own once set, so the value is yours${other.length ? `; ${other.map((m) => `§${m.section} ${m.label}`).join(', ')} ${other.length === 1 ? 'has' : 'have'} no value desk can read or restate` : ''}`
+      : 'desk cannot read or restate a value for them',
+    recommendation: [...standing.map(standingOptions), ...other.map(otherOptions)].join('. '),
+    if_silent: `nothing changes: ${standing.length ? `an unset standing row reads the rows it replaces (or ask, for a production class)${other.length ? ', and ' : ''}` : ''}${other.length ? 'an unset row reads as it did before this release' : ''}`,
+  };
+  return { text, rows, contract };
 }
 
 // For each configured repo, replaces its drift ask with the current one (none where nothing is
@@ -215,7 +250,8 @@ export function recordDriftAsks({ short = null, repos = E.configuredRepos(), tem
       settleDrift(state, (old) => !same(old));
       if (!a) continue;
       const kept = readAsks(state).find((x) => x.settles === 'drift' && Array.isArray(x.rows) && same(x));
-      const { id } = kept ?? addAsk(state, a.text, Date.now(), { rows: a.rows, settles: 'drift' });
+      // A kept ask takes this one's contract, so one an earlier release raised says it too.
+      const { id } = kept ? addAsk(state, kept.text, Date.now(), { contract: a.contract }) : addAsk(state, a.text, Date.now(), { rows: a.rows, settles: 'drift', contract: a.contract });
       lines.push(`${slug} lacks ${a.rows.length} config row(s) this release has that need the person (${a.rows.join(', ')}), now on its needs-you list as ask:${id}`);
     } catch (e) { lines.push(`${slug}'s drift could not be checked or recorded (${String(e?.message ?? e).split('\n')[0]})`); }
   }

@@ -57,9 +57,9 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('DS-836 AC1 the first pass records them and says so once each', j(first.map((a) => a.type)), '["set-batch","out","out"]');
   t('DS-836 AC1 the record is the list, as JSON', first[0].fields[0], `ticketless_prs=${j(ticketlessPrs(snap()))}`);
   t('DS-1121 AC1 the report line names the fenced PR and that the merge driver merges it', first[1].line,
-    'PR #10 (fix/change-10) into main was opened by a desk session and no ticket owns it: the merge driver merges it once green and clean-reviewed at its head; listed in needs-you');
-  t('DS-1121 AC2 the report line names the unfenced PR and that nothing merges it', first[2].line,
-    'PR #12 (fix/change-12) into main has no desk fence and no ticket owns it, so nothing will merge it: listed in needs-you');
+    "PR #10 (fix/change-10) into main was opened by a desk session and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)");
+  t('DS-1460 AC2 the report line names the unfenced PR and that desk adopts it too', first[2].line,
+    "PR #12 (fix/change-12) into main is under the handle with no desk fence and no ticket owns it: desk adopts it, and the merge driver merges it once green and clean-reviewed at its head under config §3's own grant (needs-you lists it only where that merge is the person's)");
   t('DS-836 AC5 a second pass with the same PR writes nothing and says nothing', j(decideTicketless(snap({ recorded: ticketlessPrs(snap()) }))), '[]');
   t('DS-836 AC2 once the PR is merged or closed, the next pass drops the record', j(decideTicketless(snap({ prs: [], recorded: ticketlessPrs(snap()) }))),
     j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));

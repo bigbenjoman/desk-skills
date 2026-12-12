@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: merge approval, Done moves and review threads (offline, fake gh)
 # layer: L3
+# budget: 325 DS-1418 (270 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: merging
 # asked once per batch where §3 says ask (and pass.mjs and decider.mjs on a PR left to the person),
 # a merged ticket moved to §4 Done state, and desk-review threads a clean verdict settles.
@@ -87,7 +88,7 @@ jq '.["121"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"
 check "DS-203 AC4: a batch approval never outranks a §3 no" '[ $rc -eq 1 ] && echo "$out" | grep -qF "FAIL: config §3 autopilot-merge is \"no\"" && [ ! -s "$T/merges.log" ]'
-out=$(DESK_CONFIG="$T/config-no.md" node "$B/desk-env.mjs" merge-grant); rc=$?
+out=$(DESK_CONFIG="$T/config-no.md" node "$B/desk-env-cli.mjs" merge-grant); rc=$?
 check "DS-203 AC4: at no nothing merges, and the reason names the row at no" '[ $rc -eq 1 ] && [ "$out" = "$(printf "none\tconfig §3 autopilot-merge is \"no\"")" ]'
 mpj "$T/config-ask.md"
 check "DS-203 AC2: approved, the pass leaves green PRs to the merge driver" '! js ".waiting[]" | grep -q "READY TO MERGE"'

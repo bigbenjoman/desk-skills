@@ -35,6 +35,9 @@ function person(kind) {
   return m ? { id: m[1] } : { why: `the person's Jira account id could not be read (§1 Jira account id is unset, and desk-jira whoami: ${lastLine(w)})` };
 }
 
+// The person's Jira account id: {id} or {why}.
+export const jiraPerson = () => person('tracker');
+
 const mine = (kind, a, id) => (kind === 'issue' ? String(a.id).toLowerCase() === String(id).toLowerCase() : a.id === id);
 
 // Ticket `key`'s assignee as its tracker has it now: {kind, assignee: {id, name} | null} (for a GitHub
@@ -60,6 +63,16 @@ export function readAssignee(key, { me = null } = {}) {
     const logins = (JSON.parse(r.stdout)?.assignees ?? []).map((a) => a?.login).filter(Boolean).map((l) => ({ id: l, name: l }));
     return { kind: 'issue', assignee: (me && logins.find((a) => mine('issue', a, me))) || logins[0] || null };
   } catch (e) { return { kind: 'issue', why: `gh issue view ${n} printed no assignees (${e.message})` }; }
+}
+
+// Whether ticket `key` is assigned to the person now: {mine}, or {why} when that cannot be read. A kind
+// with no assignee, or an unassigned ticket, is not theirs.
+export function assignedToPerson(key) {
+  const a = readAssignee(key);
+  if (a.why) return { why: a.why };
+  if (!a.kind || !a.assignee) return { mine: false };
+  const who = person(a.kind);
+  return who.why ? { why: who.why } : { mine: mine(a.kind, a.assignee, who.id) };
 }
 
 // Makes ticket `key` the person's, if no one has it. The caller checks the §3 row (ownRow) first.

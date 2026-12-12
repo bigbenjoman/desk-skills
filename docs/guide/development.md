@@ -24,7 +24,13 @@ still runs it before merge. `related.sh` decides its suites, then takes a test s
 holders: while it waits the wrapper says who holds them, and after `DESK_RELATED_WAIT` seconds (an
 hour by default) it exits 75 having run nothing. A run already inside a slot takes no second one.
 A run whose suites' seconds in `tests/suite_durations.json` total 300 or less asks as a small run; a
-suite with no record, or every suite, makes it large. Where the machine profile's `light-express-lane`
+suite with no record, or every suite, makes it large. With config §4 Large related runs at `ci`
+(`local` when unset), a large run takes the always-run and changed suites, then those claiming a
+changed file directly, then the rest, shortest first in each group, up to 600 recorded seconds (a
+suite with no record counts as 30), and names the others as left for CI. At `ci`,
+`desk-env test-scope` asks `related.sh --plan`, which runs nothing, how far the change reaches: past
+half the suites it says `scope=full-ci`, leaves them to CI, and names as the ones to run here the
+suites whose `covers:` line names a changed file, with any suite the branch changed. Where the machine profile's `light-express-lane`
 row is `on` (`desk-env machine set light-express-lane=on`; off when unset), a small run that finds
 every light slot it may take held starts at once in the light lock's express lane, one slot of its own
 outside `light-lock-max` (`desk-light.lock.express`), whatever the slot lease kind; its lease log grant
@@ -45,7 +51,9 @@ the summary names it under `flaked:` (CI's `tests` job prints each shard's); fai
 fails with both runs printed. `test_compare_pass.sh` is never retried. `run.sh` finds every `tests/test_*.sh` and `tests/test_*.mjs` itself, so a new suite
 needs no edit there: give it a `# suite: <label>` line (`// suite: <label>` in `.mjs`) near the top.
 A suite that reads a directory rather than naming files says so with a `# covers: <glob>` line.
-`run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`),
+`run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`,
+which it also turns on in an autopilot worker, `DESK_AUTOPILOT_WORKER=1`, so a worker's run fails
+rather than skips where shellcheck or desk's Playwright is missing),
 `AUTOPILOT_*` variables (it sets its own three switches off) or `DATABASE_URL` and `DIRECT_DATABASE_URL`,
 so a desk worker's environment cannot reach a suite.
 
@@ -55,7 +63,8 @@ runs the base's `tests/test_pass*.sh` against both trees (a ref or a directory e
 output line and suite check that differs, with times, elapsed times, ids, ports and scratch paths
 left out, text the pass cut short compared up to the cut, and queue stamps (`updated_at`,
 `spawned_at`, `last_start`, `cloud.started`) compared only as set or unset. It exits 0
-when nothing differs, 1 when something does, and 2 when a run was not compared. With
+when nothing differs, 1 when something does, and 2 when a run was not compared, or when a suite
+reached for a real Windows program on WSL (it is not started, as under `run.sh`). With
 `PASS_CMP_KEEP=1` set, a run that exits 1 or 2 leaves its recordings and both trees in its scratch
 directory and prints that directory and the `compare_pass.mjs diff` command that lists them again,
 in seconds and without replaying a suite. Both trees and every suite run side by side, as each pass
@@ -63,15 +72,16 @@ suite gives its stand-in workers session ids of its own (`SID_SUFFIX` in `tests/
 `PASS_CMP_SERIAL=1`, or a base whose suites predate those ids, runs them one after the other. A base given as a
 commit is replayed once: its recording is cached under `${XDG_CACHE_HOME:-~/.cache}/desk-skills/compare-pass`
 (the 5 most recently used), keyed by the commit, the node, git and bash versions, the suites and
-`compare_pass.sh`, `compare_pass.mjs`, `suite_env.sh` and the usage probe the recorder holds probe stamps
+`compare_pass.sh`, `compare_pass.mjs`, `suite_env.sh`, `lib/automount_path.sh` and the usage probe the recorder holds probe stamps
 by, and a later comparison against it replays
 only the head. A base suite that failed a check or exited non-zero (for want of a tool, or on a busy
 machine) is left out of the entry and replayed on the base next time, and the comparison names the
 check; a base replay that was interrupted, or in which a pass crashed, is not cached at all, and the
 comparison says which suite kept it out. A directory base never is cached, and
 `PASS_CMP_CACHE=0` replays both trees. `test_compare_pass.sh` replays every pass suite against itself
-only on a main push and the nightly run; a pull request and a local run replay
-`test_pass_other_repo.sh` alone, unless `PASS_CMP_FULL=1` opts the run in.
+only on a main push; a pull request and a local run replay
+`test_pass_other_repo.sh` alone, unless `PASS_CMP_FULL=1` opts the run in. `PASS_CMP_FULL=0` opts a
+run out: the macOS lane (`nightly-macos.yml`) sets it, so its shards replay only that suite.
 
 ## How the pass is structured
 
@@ -111,26 +121,41 @@ CI (`.github/workflows/`): a pull request runs, on Linux, the suites its change 
 (`node tests/scope_sections.mjs --base origin/main` shows which, and why), plus the syntax and
 shellcheck pass and a bash 3.2 check of the shell scripts involved. Test helpers and fixtures,
 `install.sh` and `desk-config.md` run the suites that name them. A change that only adds exports to
-`desk-env.mjs` runs the suites that use those exports. A change it cannot place runs every suite:
-a file no suite names, `tests/run.sh`, `scope_sections.mjs` and the `desk/bin/untracked.mjs` and
-`desk/bin/import-closure.mjs` it reads, any other change to `desk-env.mjs`, CI itself, or a deletion. `tests/related.sh`, which
+`desk-env.mjs` runs the suites that use those exports, and one that only edits `config-schema.mjs`'s
+`ROWS` entries runs the suites using those rows. desk-env's command line is its own module,
+`desk/bin/desk-env-cli.mjs`: a change to it runs the suites that run it. A deleted or renamed file runs
+the suites that claimed it before the change. A file no suite names runs only the syntax and
+shellcheck pass, and the scope names it as unclaimed. A change it cannot place runs every suite:
+`tests/run.sh`, `suite_env.sh`, `scope_sections.mjs` and the `desk/bin/untracked.mjs` and
+`desk/bin/import-closure.mjs` it reads, any other change to `desk-env.mjs`, `desk-env.sh` or
+`config-schema.mjs`, the tests workflow (`.github/workflows/tests.yml`) and `.github/actions/`, or a
+root file that is neither a document nor a script. `tests/related.sh`, which
 decides for the working tree, leaves out the files desk itself leaves untracked there (that module's
 list: a desk-ticket resume file, a desk-review run's scratch files). Every push to main runs every suite on Linux. Every 6 hours main's head runs every suite on
-macOS under `/bin/bash` 3.2 in four shards (the `macOS` workflow, not a required check). A pull request marked ready for review also
-runs, on macOS, only the suites `tests/related.sh` maps from its changed files, under the runner's
-own long `TMPDIR` (the `macOS PR` workflow, its check `macOS related suites`; a change only to files
-under `docs/` or ending in `.md` passes without running any, and a newer push cancels the older run). It is not a required check, but
-the merge driver waits for it where §4 Merge extra checks names it. Every run, pull requests included, uses
+macOS under `/bin/bash` 3.2 in four shards (the `macOS` workflow, not a required check). A pull request starts no macOS job: before
+pushing, a worker runs `tests/related.sh` on its own machine and the PR records what it ran and
+which suites it left to CI. Every run, pull requests included, uses
 Node 24, the version desk runs on. The `macOS` workflow's scheduled run skips the suite when main's
 head is the commit the lane last tested, green or red; a dispatch always runs it. While the Linux
-run is red, or the macOS lane is red, cancelled or over 36 hours old (a skip on the commit it last
+run is red, or the macOS lane is red, cancelled or over 12 hours old (a skip on the commit it last
 tested keeps it fresh), an issue labelled `ci-main-red` stays open, assigned to the repo's
-owner, and `/desk-needs-you` lists it for them.
+owner, and `/desk-needs-you` lists it for them. The auto-release installs only a commit the macOS
+lane has passed, which means all of its shards succeeded on that commit. Until the lane passes one,
+the installed version stays where it is.
 
 The Linux suites run in parallel `shard` jobs (`SHARDS` in `tests/plan_shards.mjs`, six), which it balances by each
 suite's duration on main's latest push run (its `suite-durations` artifact), or, when none can be
 fetched, the committed `tests/suite_durations.json`, and it says which. Each shard runs three suites
 at once, so it plans six times three lanes; a suite with no duration is planned at the 75th percentile.
+A push gives `test_compare_pass.sh`, which replays every pass suite there, one of the six shards to
+itself (`--alone`): beside other suites it no longer finishes inside the shard's timeout.
+On a pull request it leaves out the suites a `desk/local-gate` status on the head (`desk/bin/local-gate.mjs`)
+says passed on the tree CI checked out, and names them as passed locally. The status names a suite by
+its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Local gate attestation
+names take only lowercase letters, digits and `-`. Only the newest such status
+counts, only a success, and only one posted by desk's GitHub App: its bot user's id and the App's id
+are the `DESK_APP_BOT_ID` and `DESK_APP_ID` repo variables, and with either unset nothing counts.
+`test_lint.sh` and the browser suites always run. A push reads no status.
 The one check named `tests` passes only when every shard and the bash 3.2 check did, and names each
 failed shard's suites. To refresh the committed durations from a green run on main:
 `gh run view <run id> --log | node tests/plan_shards.mjs --record`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# suite: wrappers lever (desk-env lines, the worker hints hook)
+# suite: wrappers and meter levers (desk-env lines, the worker hints hook)
 # layer: L2
-# covers: desk/bin/desk-lines.mjs hooks/desk-worker-hints.py desk/bin/worker-settings.mjs
+# covers: desk/bin/desk-lines.mjs hooks/desk-worker-hints.py desk/bin/worker-settings.mjs desk/bin/meter-cost.mjs
 # With config §3b Phase 0 levers naming `wrappers`: `desk-env lines <file> A,B` prints what
 # `sed -n A,Bp <file>` prints (AC1) and refuses what a worker's reading tools are refused (AC2);
 # hooks/desk-worker-hints.py refuses a command the allow-list refuses anyway naming what to run
@@ -11,7 +11,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-lines.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"; : > "$GIT_CONFIG_GLOBAL"
 unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_DEFAULT_BRANCH DESK_SKILLS_DIR \
   DESK_AUTOPILOT_WORKER DESK_WORKER_SETTINGS DESK_CONFIG_ROOT
@@ -54,7 +54,7 @@ config(){ cat > "$CREDS/config.md" <<EOF
 EOF
 }
 # lines <args...> -> $out (stdout), $err, $rc, run in the repo as a worker runs it
-lines(){ out=$(cd "$R" && node "$B/desk-env.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
+lines(){ out=$(cd "$R" && node "$B/desk-env-cli.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
 F="$R/notes.txt"; printf 'one\ntwo\nthree\nfour\nfive\n' > "$F"
 printf 'a\nb' > "$R/nonl.txt"
 printf 'token=secret\n' > "$CREDS/jira-token"
@@ -72,7 +72,7 @@ for spec in 2,3 1,5 4,9 5 3,'$' 6,8 4,2; do
   check "AC1 desk-env lines notes.txt $spec prints what sed -n ${spec}p does" '[ $rc -eq 0 ] && [ "$out" = "$want" ]'
 done
 lines notes.txt 2,3
-check "AC1 line endings are kept"                     '[ "$(cd "$R" && node "$B/desk-env.mjs" lines notes.txt 2,3 | od -c)" = "$(cd "$R" && sed -n 2,3p notes.txt | od -c)" ]'
+check "AC1 line endings are kept"                     '[ "$(cd "$R" && node "$B/desk-env-cli.mjs" lines notes.txt 2,3 | od -c)" = "$(cd "$R" && sed -n 2,3p notes.txt | od -c)" ]'
 lines nonl.txt 2
 check "AC1 a last line with no newline prints as it is" '[ $rc -eq 0 ] && [ "$out" = b ]'
 lines "$F" 1,1
@@ -96,14 +96,14 @@ check "AC2 a symlink into the credentials directory is refused" '[ $rc -eq 1 ] &
 rm "$R/link"
 
 # A worker: what it may read comes from the sidecar worker-settings writes beside its settings.
-mkdir -p "$HOME/.claude/hooks" "$T/skills" "$T/outside"; cp "$SRC/hooks/desk-worker-hints.py" "$HOME/.claude/hooks/"
+mkdir -p "$HOME/.claude/hooks" "$T/skills" "$T/outside"; cp "$SRC/hooks/desk-worker-hints.py" "$SRC/hooks/desk-handoff.py" "$HOME/.claude/hooks/"
 : > "$HOME/.claude/hooks/deny-ai-attribution.py"
 printf 'x\n' > "$T/outside/f.txt"; printf 's1\ns2\n' > "$T/state/skill.md"
 ws(){ out=$(cd "$R" && node "$B/worker-settings.mjs" worker --ticket fix-thing --wt "$R" --branch fix/fix-thing --out "$T/ws.json" 2>&1); rc=$?; }
 ws
 check "worker settings written with the lever on, sidecar beside them" '[ $rc -eq 0 ] && [ -f "$T/ws.wrappers.json" ]'
 W=(DESK_AUTOPILOT_WORKER=1 "DESK_WORKER_SETTINGS=$T/ws.json")
-wlines(){ out=$(cd "$R" && env "${W[@]}" node "$B/desk-env.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
+wlines(){ out=$(cd "$R" && env "${W[@]}" node "$B/desk-env-cli.mjs" lines "$@" 2>"$T/err"); rc=$?; err=$(cat "$T/err"); }
 wlines notes.txt 2,3
 check "AC1 in a worker, its worktree reads"           '[ $rc -eq 0 ] && [ "$out" = "$(printf "two\nthree")" ]'
 wlines "$T/state/skill.md" 2
@@ -127,9 +127,9 @@ done
 wlines .env.example 1
 check "DS-1179 AC2 in a worker, an example env file still reads" '[ $rc -eq 0 ] && [ "$out" = K=v ]'
 rm -f "$R/.env" "$R/.env.production" "$R/config/app.secrets" "$R/.env.example"
-out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 node "$B/desk-env.mjs" lines notes.txt 1 2>&1); rc=$?
+out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 node "$B/desk-env-cli.mjs" lines notes.txt 1 2>&1); rc=$?
 check "AC2 a worker with no settings named reads nothing"  '[ $rc -eq 1 ] && [[ "$out" == *"refused: DESK_WORKER_SETTINGS is not set"* ]]'
-out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 DESK_WORKER_SETTINGS="$T/none.json" node "$B/desk-env.mjs" lines notes.txt 1 2>&1); rc=$?
+out=$(cd "$R" && env DESK_AUTOPILOT_WORKER=1 DESK_WORKER_SETTINGS="$T/none.json" node "$B/desk-env-cli.mjs" lines notes.txt 1 2>&1); rc=$?
 check "AC2 a worker whose sidecar is missing reads nothing" '[ $rc -eq 1 ] && [[ "$out" == *"refused: cannot read"* ]]'
 
 # ---- AC4 and the settings diff: the lever adds the hook and no allow or deny rule ----------------
@@ -143,8 +143,8 @@ check "the lever adds exactly one hook: the hints hook on Bash, given the settin
   '[ "$(jq -c "[.hooks.PreToolUse[] | select(.matcher == \"Bash\")] | length" "$T/ws-on.json")" = 2 ] \
    && [ "$(jq -r ".hooks.PreToolUse[-1].hooks[0].command" "$T/ws-on.json")" = "python3 \"$HOME/.claude/hooks/desk-worker-hints.py\" '"'"'$T/ws.json'"'"' '"'"'$T/ws.wrappers.json'"'"'" ] \
    && [ "$(jq -S "del(.hooks.PreToolUse[-1])" "$T/ws-on.json")" = "$(jq -S . "$T/ws-off.json")" ]'
-check "desk-env lines is already allowed by name and module, so no rule is needed for it" \
-  'jq -e ".permissions.allow | index(\"Bash(desk-env:*)\") and index(\"Bash(node $B/desk-env.mjs:*)\")" "$T/ws-on.json" >/dev/null'
+check "desk-env lines is already allowed by name and command line, so no rule is needed for it" \
+  'jq -e ".permissions.allow | index(\"Bash(desk-env:*)\") and index(\"Bash(node $B/desk-env-cli.mjs:*)\")" "$T/ws-on.json" >/dev/null'
 
 # ---- AC3: the hook ---------------------------------------------------------------------------------
 config wrappers; ws
@@ -202,4 +202,50 @@ check "a test file under no item's directory: no hint, so no opinion" 'silent'
 hook "node $T/outside/test_z.mjs" "$R" "$T/multi.wrappers.json"
 check "a test file outside the worktree: no hint, so no opinion" 'silent'
 
-echo "wrappers lever: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
+# ---- DS-1601: the meter lever ----------------------------------------------------------------------
+config meter; rm -f "$T/ws.wrappers.json"; ws
+check "DS-1601 AC1 the meter lever alone adds one hook, after every tool, and no wrappers sidecar" \
+  '[ $rc -eq 0 ] && [ ! -e "$T/ws.wrappers.json" ] && [ "$(jq -r ".hooks.PostToolUse[-1].matcher" "$T/ws.json")" = null ] \
+   && [ "$(jq -S "del(.hooks.PostToolUse[-1]) | if .hooks.PostToolUse == [] then del(.hooks.PostToolUse) else . end" "$T/ws.json")" = "$(jq -S . "$T/ws-off.json")" ]'
+check "DS-1601 AC2 lever off, or wrappers alone: no meter is registered" '! grep -q -e --meter "$T/ws-off.json" "$T/ws-on.json"'
+METER="$(jq -r '.hooks.PostToolUse[-1].hooks[0].command' "$T/ws.json")"
+# meter <transcript> [agent id] -> $out, $rc, $line: the hook as registered, after a tool call
+meter(){ out=$(jq -nc --arg t "$1" --arg a "${2:-}" '{hook_event_name:"PostToolUse",tool_name:"Read",transcript_path:$t} + (if $a == "" then {} else {agent_id:$a} end)' | bash -c "$METER" 2>&1); rc=$?
+  line=$(printf '%s' "$out" | jq -r 'select(.hookSpecificOutput.hookEventName == "PostToolUse") | .hookSpecificOutput.additionalContext' 2>/dev/null); }
+# req <request id> <model> <output tokens> <cache read tokens> [sidechain] -> one assistant line
+req(){ jq -nc --arg id "$1" --arg m "$2" --argjson o "$3" --argjson r "$4" --argjson s "${5:-false}" \
+  '{type:"assistant",requestId:$id,isSidechain:$s,timestamp:"2026-01-01T00:00:01Z",message:{id:$id,model:$m,usage:{input_tokens:0,cache_creation_input_tokens:0,cache_read_input_tokens:$r,output_tokens:$o}}}'; }
+S1="$T/s1.jsonl"; mkdir -p "$T/s1/subagents"
+START="$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) - timedelta(minutes=64)).isoformat().replace("+00:00", "Z"))')"
+# One request on two lines (its output so far, then all of it), a second, and a subagent's in its own file:
+# $1.00 + $0.02 of cache reads, $0.20 of cache reads, $1.00.
+{ jq -nc --arg at "$START" '{type:"user",timestamp:$at,message:{role:"user",content:"go"}}'
+  req a claude-opus-5-5 10 100000; req a claude-opus-5-5 50000 100000; req b claude-opus-5-5 0 1000000; } > "$S1"
+req c claude-sonnet-5-5 100000 0 true > "$T/s1/subagents/agent-1.jsonl"
+meter "$S1"
+check "DS-1601 AC1 one line: turns, context, cost with each request counted once and subagents in, elapsed" \
+  '[ $rc -eq 0 ] && [[ "$line" =~ ^"Meter: turn 2, context 1,000,000 tokens, cost so far \$2.22 (API-equivalent), elapsed 1h 0"[4-5]m$ ]]'
+meter "$S1" agent-1
+check "DS-1601 a subagent's tool call gets no line" 'silent'
+cp "$S1" "$T/s2.jsonl"; req d some-new-model 5 2000 >> "$T/s2.jsonl"
+meter "$T/s2.jsonl"
+check "DS-1601 AC3 a request on a model with no price: cost unknown, the other fields shown" \
+  '[[ "$line" == "Meter: turn 3, context 2,000 tokens, cost so far unknown, elapsed 1h 0"* ]]'
+cp "$S1" "$T/s3.jsonl"; echo '{torn' >> "$T/s3.jsonl"
+meter "$T/s3.jsonl"
+check "DS-1601 AC3 a line that cannot be read: cost unknown, the other fields shown" \
+  '[[ "$line" == "Meter: turn 2, context 1,000,000 tokens, cost so far unknown, elapsed 1h 0"* ]]'
+cp "$S1" "$T/s5.jsonl"; mkdir "$T/s5"; : > "$T/s5/subagents"
+meter "$T/s5.jsonl"
+check "DS-1601 AC3 a subagents folder that cannot be listed: cost unknown, never the rest of it as the whole" \
+  '[[ "$line" == "Meter: turn 2, context 1,000,000 tokens, cost so far unknown, elapsed 1h 0"* ]]'
+cp "$S1" "$T/s4.jsonl"; echo '{"type":"system","subtype":"compact_boundary"}' >> "$T/s4.jsonl"
+meter "$T/s4.jsonl"
+check "DS-1601 the context from before a compaction is not shown as the current one" '[[ "$line" == "Meter: turn 2, context unknown, cost so far \$"* ]]'
+meter "$T/none.jsonl"
+check "DS-1601 AC3 no transcript: every field unknown, never zero" \
+  '[ $rc -eq 0 ] && [ "$line" = "Meter: turn unknown, context unknown, cost so far unknown, elapsed unknown" ]'
+out=$(printf 'not json' | bash -c "$METER" 2>&1); rc=$?
+check "DS-1601 input it cannot read: no line, no error" 'silent'
+
+echo "wrappers and meter levers: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

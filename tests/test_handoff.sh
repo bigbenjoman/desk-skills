@@ -7,12 +7,13 @@
 # single Stop block, the .handoffs/ exclude and the -n name, and the SessionStart injection for clear and compact (fresh, unconsumed only),
 # two sessions in one repo: a reserved name each, and each resuming its own handoff; and the
 # session's /rename name, recorded in the handoff and given back as a /rename line after /clear; and
-# worker mode (DS-1037): a mid-stage handoff at the handoff-threshold lever's value or the §2 rows;
+# worker mode (DS-1037): a mid-stage handoff at the handoff-threshold lever's value or the §2 rows,
+# on the window of the model the worker's first reply names when its SessionStart names none (DS-1435);
 # and `pick` (DS-1051): /desk-resume's one fitting handoff in a session started without /clear.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-handoff.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"
@@ -31,10 +32,12 @@ DAY="$(date +%Y-%m-%d)"
 config(){ { printf '## 2. Paths\n| Field | Value | Notes |\n|---|---|---|\n| Handoff at context %% | %s | |\n' "$1"
   if [ -n "${2:-}" ]; then printf '| Handoff at context %% on a 1M window | %s | |\n' "$2"; fi; } > "$DESK_CONFIG"; }
 
-# transcript <file> <main-chain tokens> [<later sidechain tokens>]
+# transcript <file> <main-chain tokens> [<later sidechain tokens>]; its first reply runs on $TM
+# (claude-opus-5-5 unless set; set and empty, the reply names no model)
 transcript(){
+  local m; m="${TM-claude-opus-5-5}"; [ -n "$m" ] && m="\"model\":\"$m\","
   { printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":"hi"}}\n'
-    printf '{"type":"assistant","isSidechain":false,"message":{"model":"claude-opus-5-5","usage":{"input_tokens":%s,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":5}}}\n' 0
+    printf '{"type":"assistant","isSidechain":false,"message":{%s"usage":{"input_tokens":%s,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":5}}}\n' "$m" 0
     printf '{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":10,"cache_creation_input_tokens":%s,"cache_read_input_tokens":%s,"output_tokens":9}}}\n' 0 "$(( $2 - 10 ))"
     [ -n "${3:-}" ] && printf '{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":%s,"output_tokens":1}}}\n' "$3"
     printf '{"type":"user","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result"}]}}\n'; } > "$1"
@@ -424,6 +427,26 @@ SETTINGS="$T/settings.json"
 EVENTS="$(sed -n 's/^HANDOFF_EVENTS="\(.*\)"$/\1/p' "$SRC/install.sh")"
 check "HANDOFF_EVENTS is read from install.sh, PreCompact among them" '[[ " $EVENTS " == *" PreCompact "* ]]'
 check "DS-1170 AC2: SessionEnd is among them"             '[[ " $EVENTS " == *" SessionEnd "* ]]'
+# DS-1382 AC1-AC3: desk-update's check and its by-hand instruction name the events install.sh registers
+UPD="$SRC/skills/desk-update/SKILL.md"
+sorted(){ tr ' ' '\n' | grep . | sort | tr '\n' ' '; }
+WANT="$(printf '%s' "$EVENTS" | sorted)"
+CHECK_LINE="$(grep -F "jq -r '.hooks as \$h" "$UPD")"
+CHECK_EVS="$(printf '%s' "$CHECK_LINE" | grep -o '"[A-Z][A-Za-z]*"' | tr -d '"' | sorted)"
+HAND_EVS="$(grep -A1 -F 'python3 ~/.claude/hooks/desk-handoff.py' "$UPD" | grep -o '`[A-Z][A-Za-z]*`' | tr -d '`' | sorted)"
+check "DS-1382 AC1/AC2: desk-update's handoff check lists install.sh's events" '[ -n "$CHECK_EVS" ] && [ "$CHECK_EVS" = "$WANT" ]'
+check "DS-1382 AC3: desk-update's by-hand registration lists install.sh's events" '[ -n "$HAND_EVS" ] && [ "$HAND_EVS" = "$WANT" ]'
+if command -v jq >/dev/null 2>&1; then
+  FILT="$(printf '%s' "$CHECK_LINE" | sed "s/^jq -r '\(.*\)' ~\/\.claude\/settings\.json\$/\1/")"
+  hooks_for(){ for e in "$@"; do printf '"%s":[{"hooks":[{"type":"command","command":"python3 /h/desk-handoff.py"}]}],' "$e"; done; }
+  six="$(hooks_for $EVENTS)"; five="$(hooks_for ${EVENTS/ SessionEnd/})"
+  printf '{"hooks":{%s"Other":[]}}\n' "$five" > "$T/five.json"
+  printf '{"hooks":{%s"Other":[]}}\n' "$six" > "$T/six.json"
+  printf '{"model":"opus"}\n' > "$T/none.json"
+  check "DS-1382 AC1: the check prints SessionEnd for a settings.json without it" '[ "$(jq -r "$FILT" "$T/five.json")" = "SessionEnd" ]'
+  check "DS-1382 AC2: the check prints nothing with all six events registered" '[ -z "$(jq -r "$FILT" "$T/six.json")" ]'
+  check "DS-1382 AC1: the check prints every event when no hooks are set" '[ "$(jq -r "$FILT" "$T/none.json" | sorted)" = "$WANT" ]'
+fi
 printf '{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}\n' > "$SETTINGS"
 reg(){ rc=0; register_hook "$@" || rc=$?; out=$(cat "$SETTINGS" 2>/dev/null); }
 # shellcheck disable=SC2086
@@ -473,6 +496,9 @@ check "settings_env: unreadable settings.json is exit 2, untouched" '[ $rc -eq 2
 wtranscript(){ transcript "$1" "$2"
   printf '{"type":"assistant","isSidechain":false,"message":{"content":[{"type":"text","text":"Verified.\\nAUTOPILOT_STAGE: %s\\n"}]}}\n' "$3" >> "$1"; }
 WFILE="$T/state/handoffs/W-1.json"; mkdir -p "$T/state/handoffs"
+# A worker's first reply names its model, which the hook reads when SessionStart names none (DS-1435):
+# these run on a 200k-window model unless a SessionStart says otherwise.
+TM=claude-sonnet-4-6
 # MG: the growth floor (DESK_HANDOFF_MIN_GROWTH), 0 unless set, and empty for the default; HP: a raised threshold.
 whook(){ DESK_AUTOPILOT_WORKER=1 DESK_HANDOFF_FILE="$WFILE" DESK_LEVER_VALUES="${LV:-}" DESK_HANDOFF_MIN_GROWTH="${MG-0}" DESK_HANDOFF_PCT="${HP:-}" hook "$@"; }
 config '`45`' '`20`'
@@ -620,6 +646,57 @@ config '`45`'
 DESK_HANDOFF_FILE="" hook PostToolUse wk7 "$T/w90.jsonl"
 check "DS-1037 outside a worker, worker mode stays off"                    '[[ "$(ctx)" == *".handoffs/"* ]]'
 
+# ---- DS-1435: a headless worker's SessionStart names no model; the hook reads it from the transcript ----
+config '`45`'
+st(){ python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$DESK_HOME/handoff/$1.json" "$2" 2>/dev/null; }
+LV='handoff-threshold=30'; MG=''
+TM=claude-opus-5-5
+whook SessionStart wm1 "$T/none.jsonl" ',"source":"startup"'
+wtranscript "$T/m64.jsonl" 64000 "5/9 evidence"
+whook PostToolUse wm1 "$T/m64.jsonl"
+check "DS-1435 AC1 a 1M worker whose SessionStart names no model: its first check records the model" '[ -z "$out" ] && [ "$(st wm1 "s[\"model\"]")" = claude-opus-5-5 ]'
+check "DS-1435 AC1 and a window of 1,000,000"                     '[ "$(st wm1 "(s[\"arm\"][\"window\"], s[\"start\"][\"window\"], \"window_unknown\" in s)")" = "(1000000, 1000000, False)" ]'
+wtranscript "$T/m100.jsonl" 100000 "5/9 evidence"
+whook PostToolUse wm1 "$T/m100.jsonl"
+check "DS-1435 AC2 at 50% of 200k, grown past the minimum, it is not told to hand off (10% of 1M)" '[ -z "$out" ]'
+wtranscript "$T/m299.jsonl" 299000 "5/9 evidence"
+whook PostToolUse wm1 "$T/m299.jsonl"
+check "DS-1435 AC2 nor just under 30% of 1M"                      '[ -z "$out" ]'
+wtranscript "$T/m301.jsonl" 301000 "5/9 evidence"
+whook PostToolUse wm1 "$T/m301.jsonl"
+check "DS-1435 AC2 past 30% of 1M it is told to hand off"         '[[ "$(ctx)" == *"context is at 30% of a 1,000,000-token window, past this worker'"'"'s threshold of 30% (handoff-threshold 30), partway through Stage 5"* ]]'
+whook PostToolUse wm1b "$T/m301.jsonl"
+check "DS-1435 AC2 the growth minimum still holds a session that starts past it" '[ -z "$out" ]'
+# AC3: no model at launch or in SessionStart: the model the first reply ran on, and its window.
+TM=claude-haiku-4-5-20251001
+wtranscript "$T/h64.jsonl" 64000 "5/9 evidence"
+whook PostToolUse wm2 "$T/h64.jsonl"
+check "DS-1435 AC3 the state records the model the first reply ran on and its window" '[ "$(st wm2 "(s[\"model\"], s[\"arm\"][\"window\"])")" = "('"'"'claude-haiku-4-5-20251001'"'"', 200000)" ]'
+TM='<synthetic>'
+wtranscript "$T/syn.jsonl" 64000 "5/9 evidence"
+whook PostToolUse wm2s "$T/syn.jsonl"
+check "DS-1435 a <synthetic> entry is no model"                   '[ "$(st wm2s "s.get(\"model\")")" = None ]'
+# AC4: no model anywhere: the window is recorded as unknown, with the reason, and reads as 200k.
+TM=''
+wtranscript "$T/u64.jsonl" 64000 "5/9 evidence"
+whook PostToolUse wm3 "$T/u64.jsonl"
+check "DS-1435 AC4 no model at launch or in the transcript: the state records the window as unknown, with why" '[ "$(st wm3 "(s.get(\"model\"), s[\"arm\"][\"window\"])")" = "(None, 200000)" ] && [[ "$(st wm3 "s[\"window_unknown\"]")" == *"no model named at launch"* ]]'
+ANTHROPIC_MODEL=claude-opus-5-5 whook PostToolUse wm6 "$T/u64.jsonl"
+check "DS-1435 AC4 an ANTHROPIC_MODEL it launched under gives the window when the transcript names none" '[ "$(st wm6 "(s[\"model\"], s[\"model_from\"], s[\"arm\"][\"window\"], \"window_unknown\" in s)")" = "('"'"'claude-opus-5-5'"'"', '"'"'ANTHROPIC_MODEL'"'"', 1000000, False)" ]'
+TM=claude-sonnet-4-6; wtranscript "$T/u64named.jsonl" 64000 "5/9 evidence"; TM=''
+ANTHROPIC_MODEL=claude-opus-5-5 whook PostToolUse wm6 "$T/u64named.jsonl"
+check "DS-1435 and a model the transcript names later replaces it" '[ "$(st wm6 "(s[\"model\"], \"model_from\" in s, s[\"arm\"][\"window\"])")" = "('"'"'claude-sonnet-4-6'"'"', False, 200000)" ]'
+ANTHROPIC_MODEL=opus whook PostToolUse wm7 "$T/u64.jsonl"
+check "DS-1435 AC4 an alias, which names no window, leaves the window unknown" '[[ "$(st wm7 "s[\"window_unknown\"]")" == *"no model named at launch"* ]]'
+out=$(printf '{"hook_event_name":"PostToolUse","session_id":"wm4","transcript_path":"%s","cwd":"%s"}' "$T/u64.jsonl" "$R" | DESK_AUTOPILOT_WORKER=1 DESK_HANDOFF_FILE="$WFILE" DESK_LEVER_VALUES="$LV" DESK_CONTEXT_WINDOW=1000000 python3 "$HOOK")
+check "DS-1435 AC4 the window spawn-worker.sh exports is a known one" '[ "$(st wm4 "(s[\"arm\"][\"window\"], \"window_unknown\" in s)")" = "(1000000, False)" ]'
+# AC5: a 200k-window worker records 200,000 and hands off where it did before.
+TM=claude-sonnet-4-6; LV=''; MG=0
+wtranscript "$T/s46.jsonl" 92000 "5/9 evidence"
+whook PostToolUse wm5 "$T/s46.jsonl"
+check "DS-1435 AC5 a 200k worker records its model and 200,000, and hands off at 46% of 200k" '[ "$(st wm5 "(s[\"model\"], s[\"arm\"][\"window\"])")" = "('"'"'claude-sonnet-4-6'"'"', 200000)" ] && [[ "$(ctx)" == *"46% of a 200,000-token window, past this worker'"'"'s threshold of 45%"* ]]'
+unset TM MG; LV=''
+
 # ---- DS-1051: /desk-resume in a session started fresh (no /clear) asks the hook to pick ----
 P="$T/pickrepo"; git init -q -b main "$P"; P="$(cd "$P" && pwd -P)"; mkdir -p "$P/.handoffs" "$P/sub"
 pick(){ out=$(CLAUDE_CODE_SESSION_ID="${SID_PICK:-}" DESK_HANDOFF_PID="${PID_PICK:-pkfresh}" python3 "$HOOK" pick "$P/sub" 2>&1); rc=$?; }
@@ -658,7 +735,7 @@ check "DS-1051 a session started fresh: the one that fits"     '[ $rc -eq 0 ] &&
 
 # ---- DS-1170 AC2: SessionEnd lists the queued items the session did not take (needs-you.mjs queued) ----
 # A DESK_HOME whose needs-you.mjs prints QUEUED_OUT when asked `queued <slug>`, so only the hook is tested.
-D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"
+D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"; ln -s "$SRC/desk/bin/desk-env-cli.mjs" "$D2/bin/desk-env-cli.mjs"
 printf 'const a = process.argv.slice(2).join(" ");\nconsole.log(a === "queued acme__demo" ? (process.env.QUEUED_OUT ?? "") : `wrong arguments: ${a}`);\nif (a !== "queued acme__demo") process.exitCode = 11;\n' > "$D2/bin/needs-you.mjs"
 # Claude Code shows a SessionEnd hook only its stderr on exit 2, and drops its stdout and JSON.
 send(){ err=$(printf '{"hook_event_name":"SessionEnd","session_id":"%s","cwd":"%s","reason":"prompt_input_exit"}' "$1" "$R/sub" \
@@ -670,5 +747,13 @@ send se2 ''
 check "DS-1170 AC2: with none queued, a session ending says nothing" '[ $rc -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 out=$(printf '{"hook_event_name":"SessionEnd","session_id":"se3","cwd":"%s"}' "$P/sub" | DESK_HOME="$D2" QUEUED_OUT=x python3 "$HOOK" 2>&1); rc=$?
 check "DS-1170 AC2: a refused queued command (exit 11) says nothing" '[ $rc -eq 0 ] && [ -z "$out" ]'
+
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting this
+# hook; there desk-env.mjs is the command line, so the hook still reads the threshold through it.
+D3="$T/desk-old"; mkdir -p "$D3/bin"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D3/bin/desk-env.mjs"
+config '`45`'; transcript "$T/rb.jsonl" 100000
+out=$(printf '{"hook_event_name":"PostToolUse","session_id":"rb1","transcript_path":"%s","cwd":"%s"}' "$T/rb.jsonl" "$R/sub" \
+  | DESK_HOME="$D3" DESK_HANDOFF_PID=rb1 python3 "$HOOK" 2>&1); rc=$?
+check "DS-1305: with only desk-env.mjs in the release, 50% of 200k still injects at the row's 45%" '[ $rc -eq 0 ] && [[ "$(ctx)" == *"threshold 45%"* ]]'
 
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

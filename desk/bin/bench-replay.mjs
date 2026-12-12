@@ -23,6 +23,11 @@
 // <out>/replay-report.md gives, per call type, each side's share of matching answers, tokens per call
 // and quota points, and lists every mismatch for Ben to judge. <out>/replay.json holds every answer.
 // Each model replay is kept under <out>/replays/, and a later run with the same --seed reuses it.
+//
+//   node bench-replay.mjs --reuse-opportunity [--state <dir>]… [--days <n>]
+//
+// prints, from the same batches' worker logs, how many model turns made one read-only tool call the
+// tool result before it already gave (bench-reuse.mjs). It runs no tool, calls no model and writes no file.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -32,6 +37,7 @@ import { USD } from './skill-eval.mjs';
 import { logTokens, WORKER_LOG } from './worker-cost.mjs';
 import { readLogFile } from './harvest.mjs';
 import { armOrder, armEnv, spendGuard } from './bench.mjs';
+import { clipText } from './cut-text.mjs';
 import { quantile } from './desk-ci.mjs';
 import { repoSlug } from './desk-env.mjs';
 import { allBatches } from './phase0-report.mjs';
@@ -40,8 +46,9 @@ import { preflightDir, recordFiles } from './preflight-record.mjs';
 import { TOOL_LISTS } from './worker-tools.mjs';
 import * as Q from './bench-quota.mjs';
 import { allInput, num } from './bench-report.mjs';
+import { renderReuse, reuseOpportunity } from './bench-reuse.mjs';
 
-const USAGE = 'usage: bench-replay.mjs --out <dir> [--state <dir>]… [--days <n>] [--sample <n>] [--model <m>] [--max-budget-usd <usd>] [--total-budget-usd <usd>] [--seed <s>] [--no-haiku]';
+const USAGE = 'usage: bench-replay.mjs --out <dir> [--state <dir>]… [--days <n>] [--sample <n>] [--model <m>] [--max-budget-usd <usd>] [--total-budget-usd <usd>] [--seed <s>] [--no-haiku]\n       bench-replay.mjs --reuse-opportunity [--state <dir>]… [--days <n>]';
 export const NEEDS = 'needs a model';
 export const TYPES = ['preflight', 'decider'];
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -52,7 +59,10 @@ export const REPLAY_NOTE = 'This is a replay of a recorded call, with no tools: 
 export function parseArgs(argv) {
   const o = { states: [], days: '7', sample: '20', model: 'haiku', budget: '0.5', total: '5', seed: String(Date.now()), haiku: true };
   const names = { '--out': 'out', '--days': 'days', '--sample': 'sample', '--model': 'model', '--max-budget-usd': 'budget', '--total-budget-usd': 'total', '--seed': 'seed' };
+  const reuse = argv.includes('--reuse-opportunity');
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--reuse-opportunity') continue;
+    if (reuse && argv[i] !== '--state' && argv[i] !== '--days') throw new Error(`--reuse-opportunity takes only --state and --days, not ${argv[i]}\n${USAGE}`);
     if (argv[i] === '--no-haiku') { o.haiku = false; continue; }
     const key = names[argv[i]];
     if (!key && argv[i] !== '--state') throw new Error(`unknown argument ${argv[i]}\n${USAGE}`);
@@ -60,7 +70,7 @@ export function parseArgs(argv) {
     if (key) o[key] = argv[++i];
     else o.states.push(resolve(argv[++i]));
   }
-  if (!o.out) throw new Error(`--out is required\n${USAGE}`);
+  if (!o.out && !reuse) throw new Error(`--out is required\n${USAGE}`);
   for (const [flag, v] of [['--days', o.days], ['--sample', o.sample]]) {
     if (!/^\d+$/.test(v) || !(Number(v) > 0)) throw new Error(`${flag} must be a positive whole number, not ${v}`);
   }
@@ -68,8 +78,11 @@ export function parseArgs(argv) {
     if (!USD.test(v) || !(Number(v) > 0)) throw new Error(`${flag} must be a positive number of USD, not ${v}`);
   }
   if (Number(o.budget) > Number(o.total)) throw new Error(`--total-budget-usd ${o.total} cannot fit one replay at --max-budget-usd ${o.budget}`);
-  return { ...o, out: resolve(o.out), days: Number(o.days), sample: Number(o.sample) };
+  return { ...o, reuse, out: reuse ? null : resolve(o.out), days: Number(o.days), sample: Number(o.sample) };
 }
+
+// The batch state folders to read (--state, else every batch of this repo), and the window's start.
+const scopeOf = (o) => ({ states: o.states.length ? o.states : allBatches(repoSlug()).map((b) => b.state), since: Date.now() - o.days * DAY_MS });
 
 const readText = (f) => { try { return readFileSync(f, 'utf8'); } catch { return null; } };
 const readJson = (f) => { const t = readText(f); try { return t == null ? null : JSON.parse(t); } catch { return null; } };
@@ -320,7 +333,7 @@ export function collect({ states, since }) {
 }
 
 // A seeded sample of `n` calls of one type: the same seed and calls give the same sample.
-export const sampleOf = (calls, n, seed, type) => armOrder([...calls].sort((a, b) => a.id.localeCompare(b.id)), seed, type).slice(0, n);
+export const sampleOf = (calls, n, seed, type) => armOrder([...calls].sort((a, b) => a.id.localeCompare(b.id)), seed, type).slice(0, n); // cut-ok: a list
 
 // Each answer a side gave against Opus's.  -> [{ key, opus, got, match, needs }]
 export function compare(opus, side) {
@@ -335,8 +348,7 @@ export function runReplays(o, log = () => {}) {
   const settings = Q.quotaSettings();
   const ledger = Q.ledgerPath();
   log(Q.settingsLine(settings));
-  const states = o.states.length ? o.states : allBatches(repoSlug()).map((b) => b.state);
-  const since = Date.now() - o.days * DAY_MS;
+  const { states, since } = scopeOf(o);
   const { calls, left } = collect({ states, since });
   mkdirSync(join(o.out, 'replays'), { recursive: true });
   const total = Number(o.total);
@@ -383,7 +395,7 @@ const share = (rows) => {
   return asked.length ? `${hit} of ${asked.length} (${Math.round((100 * hit) / asked.length)}%)` : 'none answered';
 };
 const tokenCell = (list, pick) => { const t = list.filter(Boolean); return t.length ? `${num(median(t.map(pick)))}${t.length < list.length ? ` (over ${t.length} of ${list.length})` : ''}` : 'not recorded'; };
-const short = (s, n = 140) => { const x = String(s ?? '').replace(/\s+/g, ' ').trim(); return x.length > n ? `${x.slice(0, n - 1)}…` : x; };
+const short = (s, n = 140) => clipText(String(s ?? '').replace(/\s+/g, ' ').trim(), n);
 const LEFT = ['unreadable', 'unanswered', 'not Opus'];
 
 // The markdown report of one run. Opus's quota points per call were never recorded, so its column says so.
@@ -433,9 +445,13 @@ const isMain = (() => {
 
 if (isMain) {
   try {
-    const { path, text } = runReplays(parseArgs(process.argv.slice(2)), (m) => console.error(m));
-    process.stdout.write(text);
-    console.log(`report: ${path}`);
+    const o = parseArgs(process.argv.slice(2));
+    if (o.reuse) process.stdout.write(renderReuse(reuseOpportunity(scopeOf(o)), o));
+    else {
+      const { path, text } = runReplays(o, (m) => console.error(m));
+      process.stdout.write(text);
+      console.log(`report: ${path}`);
+    }
   } catch (e) {
     console.error(e.message);
     process.exit(2);

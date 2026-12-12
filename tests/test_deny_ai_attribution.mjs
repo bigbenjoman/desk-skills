@@ -12,7 +12,7 @@ import { scratch } from './scratch.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const HOOK = join(ROOT, 'hooks', 'deny-ai-attribution.py');
-const BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-attr-hook-');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };

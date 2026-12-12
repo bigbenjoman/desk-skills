@@ -22,7 +22,7 @@ RERUN_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # labelled with the PR, or waits for a later loop while every unit is held. -> 0 to rerun, 1 to wait.
 preview_lease(){ # preview_lease <n> <names> <full>
   # gate.mjs PREVIEW_CHECK tells a preview check by its name; unread, every name counts as one.
-  [ "$3" = true ] || printf '%s\n' "$2" | grep -qiE "$(node -e 'import(process.argv[1] + "/gate.mjs").then((m) => console.log(m.PREVIEW_CHECK))' "$RERUN_BIN" 2>/dev/null)" || return 0
+  [ "$3" = true ] || grep -qiE "$(node -e 'import(process.argv[1] + "/gate.mjs").then((m) => console.log(m.PREVIEW_CHECK))' "$RERUN_BIN" 2>/dev/null)" <<< "$2" || return 0
   preview_unit "$1" "red + completed" "rerunning"
 }
 # The lease step itself, for anything the driver does to PR <n> that starts a preview build (a preview
@@ -31,7 +31,7 @@ preview_lease(){ # preview_lease <n> <names> <full>
 # and the step goes ahead without one. -> 0 to go ahead, 1 to wait for a later loop.
 preview_unit(){ # preview_unit <n> <state> <what it does>
   local said rc
-  said=$(node "$RERUN_BIN/desk-env.mjs" preview-slot --wait 0 "$REPO#$1" 2>&1 >/dev/null); rc=$?
+  said=$(node "$RERUN_BIN/desk-env-cli.mjs" preview-slot --wait 0 "$REPO#$1" 2>&1 >/dev/null); rc=$?
   case "$rc" in
     0) case "$said" in shadow:*) log "#$1 preview build: $said";; esac; return 0 ;;
     3) log "#$1 $2, but waits on the preview build before $3: ${said#refused: }"; return 1 ;;

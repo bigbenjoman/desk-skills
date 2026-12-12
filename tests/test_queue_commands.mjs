@@ -62,7 +62,7 @@ function parity(text, list) {
   return out;
 }
 
-t('the switch handles every listed command (39: DS-1158 added tap-merge and approve-batch)', Object.keys(QUEUE_COMMANDS).length, 39);
+t('the switch handles every listed command (40: DS-1158 added tap-merge and approve-batch, DS-1168 gate-yes)', Object.keys(QUEUE_COMMANDS).length, 40);
 t('the switch and its flags equal QUEUE_COMMANDS', parity(source, QUEUE_COMMANDS), []);
 
 // A branch that adds a command, or a flag read, without the list fails naming it.
@@ -106,6 +106,54 @@ t('watch lists its flags in the usage', /watch \[--interval\] \[--stages\]/.test
   t('#1319 one spawned and silent since shows its log with no stage', JSON.stringify([get('R-2').live.stage, !!get('R-2').live.heartbeat_at]), '[null,true]');
   t('#1319 one with no log yet shows none', JSON.stringify(get('R-3').live), JSON.stringify({ log: null, stage: null, said_at: null, heartbeat_at: null }));
   t('#1319 a ticket not running is as recorded, with no live block', 'live' in get('D-1'), false);
+}
+
+// DS-1454 AC11: a ticket dropped from the queue and admitted again with the same key keeps the arms it drew.
+{
+  const R = scratch('queue-readd-');
+  mkdirSync(join(R, 'repo'), { recursive: true });
+  spawnSync('git', ['-C', join(R, 'repo'), 'init', '-q', '-b', 'main']);
+  writeFileSync(join(R, 'auto.md'), `## 0. Repo
+| Field | Value |
+|---|---|
+| GitHub repo | \`acme/widgets\` |
+| Default branch | \`main\` |
+
+## 2. Paths
+| Field | Value |
+|---|---|
+| Primary repo root | \`${join(R, 'repo')}\` |
+
+## 3b. Cost and autonomy
+| Field | Recommended | Your setting |
+|---|---|---|
+| Phase 0 levers | \`none\` | \`auto\` |
+| Worker location | \`local\` | \`local\` |
+
+## 4. Toolchain
+| Field | Value |
+|---|---|
+| Tracker | \`none\` |
+| Ticket key pattern | \`none\` |
+| Package manager | \`none\` |
+| Unit tests | \`bash tests/run.sh\` |
+`);
+  const env = { ...process.env, HOME: join(R, 'home'), DESK_HOME: join(R, 'deskhome'), DESK_QUEUE: join(R, 'queue.json'), DESK_STATE: join(R, 'state'), DESK_AUTOPILOT_STATE: join(R, 'state'),
+    DESK_CONFIG: join(R, 'auto.md'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_MACHINE: join(R, 'none.md'), GIT_CONFIG_NOSYSTEM: '1' };
+  for (const k of Object.keys(env)) if (/^(DESK_LEVERS|DESK_LEVER_VALUES|AUTOPILOT_)/.test(k)) delete env[k];
+  const q = (args) => spawnSync(process.execPath, [join(root, 'desk/bin/queue.mjs'), ...args], { encoding: 'utf8', cwd: join(R, 'repo'), env });
+  writeFileSync(join(R, 'queue.json'), JSON.stringify({ version: 1, batch: 'b', concurrency: 1, tickets: {} }));
+  const arms = () => JSON.parse(readFileSync(join(R, 'queue.json'), 'utf8')).tickets['RA-1']?.levers;
+  q(['add', 'RA-1', 'Story', 'A']);
+  const first = arms();
+  // Fill the block it joined with other tickets, so a fresh draw would land elsewhere.
+  for (const k of ['RA-2', 'RA-3', 'RA-4', 'RA-5']) q(['add', k, 'Story', 'A']);
+  const dropped = q(['drop', 'RA-1']);
+  q(['add', 'RA-1', 'Story', 'A']);
+  const again = arms();
+  t('DS-1454 AC11 the first admission drew arms', Object.keys(first?.arms ?? {}).length > 0, true);
+  t('DS-1454 AC11 dropped and added again, it keeps its arms, trial ids and set', [dropped.status, again?.arms, again?.trial_ids, again?.set], [0, first?.arms, first?.trial_ids, first?.set]);
+  rmSync(R, { recursive: true, force: true });
 }
 
 rmSync(S, { recursive: true, force: true });

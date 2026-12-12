@@ -13,6 +13,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { keyPattern } from './batch-state.mjs';
+import { MERGED_WINDOW } from './desk-q-eta.mjs';
 
 // The number of the issue a web link names in <repo> (owner/name), or null.
 export function issueOf(url, repo) {
@@ -97,9 +98,15 @@ export function closeLinkedIssues({ ticket, repo, project, doneState, perm, run 
     if (open.length) { lines.push(`${ref} left open: ${open.map((t) => `${t.key} is ${t.status}`).join(', ')}`); continue; }
     const notOpen = issueNotOpen(n, repo, run);
     if (notOpen) { lines.push(notOpen); continue; }
+    // The newest MERGED_WINDOW merged PRs, read once and matched to each key here, never by a GitHub
+    // search, whose limit is far tighter than ordinary reads. gh lists them newest-created first.
+    let merged;
     const named = linking.map((t) => t.key).sort().map((key) => {
-      const r = run('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--search', key, '--json', 'number,title,headRefName', '--limit', '30']);
-      const prs = (r.ok ? parse(r) : null);
+      if (merged === undefined) {
+        const r = run('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)]);
+        merged = r.ok ? parse(r) : null;
+      }
+      const prs = merged;
       if (!Array.isArray(prs)) return `${key} (merged PRs not read)`;
       const names = new RegExp(keyPattern(key));
       const ns = prs.filter((p) => names.test(`${p?.title ?? ''} ${p?.headRefName ?? ''}`)).map((p) => p.number).sort((a, b) => a - b);

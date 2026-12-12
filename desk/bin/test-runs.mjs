@@ -22,6 +22,7 @@
 // deadline (minutes)", else RUN_DEFAULT_MS. Nothing here ever stops a run: the deadlines are read.
 import { mkdirSync, readFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { cutText } from './cut-text.mjs';
 import { alive, writeJsonAtomic } from './dir-lock.mjs';
 import { SLOTS, leaseDir, logFile } from './leases.mjs';
 
@@ -97,7 +98,7 @@ export function queued({ pid, cls, pool = null, ticket = null, worktree = null, 
   const was = openOf(pid, start, dir, now);
   if (was) return was;
   return write(openFile(pid, dir), {
-    id: `${pid}-${now}`, ticket, worktree, cls, pool: pool ?? SLOTS[cls] ?? null, cmd: String(cmd).slice(0, 160), wrapper: pid, wrapper_start: start, pid, start,
+    id: `${pid}-${now}`, ticket, worktree, cls, pool: pool ?? SLOTS[cls] ?? null, cmd: cutText(String(cmd), 160), wrapper: pid, wrapper_start: start, pid, start,
     state: 'queued', queued_at: iso(now), queue_deadline: iso(now + ms),
   });
 }
@@ -125,7 +126,7 @@ export function running({ wrapper, pid, start = null, cls, pool = null, ticket =
   const was = openOf(wrapper, pid === wrapper ? start : null, dir, now);
   return write(openFile(wrapper, dir), {
     ...(was ?? { id: `${wrapper}-${now}`, wrapper, wrapper_start: pid === wrapper ? start : null, queued_at: null, queue_deadline: null }),
-    ticket: was?.ticket ?? ticket, worktree: was?.worktree ?? worktree, cls: was?.cls ?? cls, pool: pool ?? was?.pool ?? SLOTS[was?.cls ?? cls] ?? null, cmd: String(was?.cmd ?? cmd).slice(0, 160),
+    ticket: was?.ticket ?? ticket, worktree: was?.worktree ?? worktree, cls: was?.cls ?? cls, pool: pool ?? was?.pool ?? SLOTS[was?.cls ?? cls] ?? null, cmd: cutText(String(was?.cmd ?? cmd), 160),
     pid, start, state: 'running', started_at: iso(now), run_deadline: iso(now + ms),
   });
 }

@@ -24,6 +24,8 @@ HOME = os.path.expanduser("~")
 CONFIG_ROOT = os.path.expanduser(os.environ.get("DESK_CONFIG_ROOT", os.path.join(HOME, ".config", "desk")))
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _IDS_LINE = re.compile(r'^(get|perm)\s+(\S+)\s+->\s+§[^=]*?=\s(.*)$')
+# The variables that pin a child to this repo, as desk-env.mjs otherRepoEnv drops them.
+REPO_PIN = re.compile(r"(DESK_REPO|DESK_SLUG$|DESK_CONFIG(_FILE)?$|JIRA_|GIT_DIR$|GIT_WORK_TREE$|GIT_CONFIG_(COUNT$|KEY_|VALUE_))")
 
 SCOPE_LABELS = {
     "this": "This check-out",
@@ -55,7 +57,7 @@ def desk_script(name):
 def desk_env_cmd():
     """argv prefix that runs desk-env, or None."""
     exe = shutil.which("desk-env")
-    return desk_script("desk-env.mjs") or ([exe] if exe else None)
+    return desk_script("desk-env-cli.mjs") or ([exe] if exe else None)
 
 
 def run_for(repo, script, *args, timeout=60):
@@ -209,15 +211,18 @@ def under(path, roots):
 
 
 def repo_for_path(cwd, repos, current):
-    """The configured repo a directory belongs to, or None."""
+    """The configured repo a directory belongs to, or None. Where one repo's root holds another's,
+    the deepest root containing it wins, whatever order the slugs sort in."""
     if not cwd:
         return None
     real = os.path.realpath(cwd)
+    best, depth = None, -1
     for r in repos:
         roots = r.roots + ((getattr(r, "_toplevel", None),) if getattr(r, "_toplevel", None) else ())
-        if roots and under(real, roots):
-            return r
-    return None
+        for root in roots:
+            if root and under(real, (root,)) and len(root) > depth:
+                best, depth = r, len(root)
+    return best
 
 
 def scope_for_repo_name(gh_repo, repos):

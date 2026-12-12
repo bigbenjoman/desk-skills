@@ -5,8 +5,12 @@
 //   toolOutcomes(text) -> [{ line, session, tool, input, denied, exit, text }]
 //   bashCalls(text)    -> [{ line, session, command, exit }], every Bash call with a result, 0 when it
 //                         did not error, null when it was refused
-//   codexCalls(text)   -> bashCalls narrowed to the review's desk-codex finder and refuter calls
+//   codexCalls(text)   -> bashCalls narrowed to the review's Codex seat calls: desk-codex finder and
+//                         refuter, and codex-exec.mjs review
+//   codexReviews(text) -> [{ seat, vendor, login, n }], each Codex review call, desk-codex's or codex-exec.mjs review's
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
+//   deskReads(text)    -> [{ session, bytes }], per start, the desk skill file bytes Read before its first edit
+//   shellCommands(cmd) -> [[word, …]], one shell command's simple commands
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
 export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('\n') : '');
@@ -33,7 +37,7 @@ export function toolResults(text) {
 // event, or a tool result. `line` is the 1-based line it is on, `session` the start that line is in,
 // `body` the result's text (null for a permission_denied event), `error` whether it errored and
 // `denied` whether it was refused.
-function outcomes(text) {
+export function outcomes(text) {
   const out = [];
   const calls = new Map();
   const seen = new Set();
@@ -82,6 +86,90 @@ export function bashCalls(text) {
   });
 }
 
+// The tools that write files.
+export const WRITE_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+
+// Per start (one per init event, in order), the bytes of desk skill files (a path under a
+// `skills/desk-<name>/` directory outside the start's own working directory, so a desk-skills
+// worktree's sources do not count) the worker Read before its first write, counted from each Read's
+// result text: [{ session, bytes }].
+const DESK_SKILL_FILE = /\/skills\/desk-[^/]+\//;
+const isDeskSkillFile = (path, cwd) => DESK_SKILL_FILE.test(path) && !(cwd && path.startsWith(`${cwd.replace(/\/$/, '')}/`));
+export function deskReads(text) {
+  const out = [];
+  const reads = new Map();
+  let cur = null;
+  for (const raw of String(text ?? '').split('\n')) {
+    let d;
+    try { d = JSON.parse(raw); } catch { continue; }
+    if (d?.type === 'system' && d.subtype === 'init') { cur = { session: d.session_id ?? null, cwd: d.cwd ?? null, bytes: 0, edited: false }; out.push(cur); continue; }
+    if (!cur || cur.edited) continue;
+    if (d?.type === 'assistant') {
+      for (const c of d.message?.content ?? []) {
+        if (c?.type !== 'tool_use') continue;
+        if (WRITE_TOOLS.includes(c.name)) { cur.edited = true; break; }
+        if (c.name === 'Read' && isDeskSkillFile(String(c.input?.file_path ?? ''), cur.cwd)) reads.set(c.id, cur);
+      }
+    } else {
+      for (const { id, failed, text: body } of resultsIn(d)) {
+        if (reads.get(id) === cur && !failed) cur.bytes += Buffer.byteLength(body);
+      }
+    }
+  }
+  return out.map(({ session, bytes }) => ({ session, bytes }));
+}
+
+// A shell command as its simple commands, each a list of words with the quotes taken off, cut at each
+// unquoted ;, &, |, parenthesis and newline. Enough to find a call in one; not a shell: a redirection, a
+// substitution and a comment stay among the words. `strict` follows or refuses them instead, for a caller
+// that must know everything the command does: it leaves out comments and redirections to /dev/null or
+// another descriptor, keeps the file after a `<` as a word, and answers null for a substitution, a
+// subshell, a heredoc, a background job, an unclosed quote or any other redirection.
+export function shellCommands(src, { strict = false } = {}) {
+  const commands = [];
+  let words = [];
+  let word = null;
+  const endWord = () => { if (word != null) words.push(word); word = null; };
+  const endCommand = () => { endWord(); if (words.length) commands.push(words); words = []; };
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (c === "'" || c === '"') {
+      word ??= '';
+      for (i += 1; i < src.length && src[i] !== c; i++) {
+        if (c === '"') {
+          if (strict && (src[i] === '`' || (src[i] === '$' && src[i + 1] === '('))) return null;
+          if (src[i] === '\\' && /["\\$`]/.test(src[i + 1] ?? '')) i += 1;
+        }
+        word += src[i];
+      }
+      if (strict && i >= src.length) return null;
+    } else if (c === '\\') {
+      i += 1;
+      if (src[i] !== '\n') word = (word ?? '') + (src[i] ?? '');
+    } else if (strict && '`()'.includes(c)) return null;
+    else if (strict && (c === '>' || (c === '&' && src[i + 1] === '>'))) {
+      const to = /&?>{1,2}[ \t]*(?:\/dev\/null|&\d)(?![^ \t\n;&|()<>])/y;
+      to.lastIndex = i;
+      if (!to.test(src)) return null;
+      if (/^\d$/.test(word ?? '')) word = null;
+      endWord();
+      i = to.lastIndex - 1;
+    } else if (strict && c === '<') {
+      if (src[i + 1] === '<' || src[i + 1] === '(') return null;
+      endWord();
+    } else if (strict && c === '&') {
+      if (src[i + 1] !== '&') return null;
+      endCommand();
+      i += 1;
+    } else if (strict && c === '#' && word == null) i = (src.indexOf('\n', i) + 1 || src.length + 1) - 2;
+    else if ('\n;&|()'.includes(c)) endCommand();
+    else if (c === ' ' || c === '\t') endWord();
+    else word = (word ?? '') + c;
+  }
+  endCommand();
+  return commands;
+}
+
 // The calls a worker spends waiting on its own suite or the test lock, so a report can count them per
 // session: `desk-wait` (desk-wait.mjs, any path before it), `ps` or `tail` (a Bash call that
 // starts with one), or `TaskStop` (the tool, or the KillShell and KillBash it replaced). In order, once
@@ -104,6 +192,25 @@ export function waitCalls(text) {
   return out;
 }
 
-// A review's call through desk-codex for a finder or a refutation, any path before it.
-const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?:\s|$)/;
-export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command));
+// A review's Codex seat call, any path before it: through desk-codex for a finder or a refutation
+// (the codex lever on), or through codex-exec.mjs review (off), so both arms count their dead seats.
+const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?=\s|$)/;
+const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
+export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command) || CODEX_EXEC_REVIEW.test(c.command));
+
+// Every Codex review call a log shows, through desk-codex (the codex lever) or codex-exec.mjs review
+// (any path before either), in order: its seat (`finder` or `refuter`; a codex-exec call is a refuter
+// when its prompt asks to refute a finding); the vendor that ran it (desk-codex's `vendor <claude|
+// opencode-go>` where a Claude login or a Go subscription reviewed, else `codex`); the Codex login it
+// ran on where its output names one (`on Codex login <name>`), else null; and the number of the
+// subscription it ran on where its output names one (`on subscription #<n> …`, codex-login.mjs
+// reviewerLabel), else null.  -> [{ seat, vendor, login, n }]
+const CODEX_LOGIN = /desk-codex: .*?\bon Codex login (\S+)/;
+const CODEX_VENDOR = /desk-codex: vendor (\S+)/;
+const CODEX_SUB = /desk-codex: .*?\bon subscription #(\d+)\b/;
+export const codexReviews = (text) => outcomes(text).filter((o) => o.tool === 'Bash').flatMap(({ input, body }) => {
+  const cmd = String(input?.command ?? '');
+  const seat = CODEX_CALL.exec(cmd)?.[0].trim().split(/\s+/).at(-1) ?? (CODEX_EXEC_REVIEW.test(cmd) ? (/Refute this/.test(cmd) ? 'refuter' : 'finder') : null);
+  const n = CODEX_SUB.exec(body ?? '')?.[1];
+  return seat ? [{ seat, vendor: CODEX_VENDOR.exec(body ?? '')?.[1] ?? 'codex', login: CODEX_LOGIN.exec(body ?? '')?.[1] ?? null, n: n == null ? null : Number(n) }] : [];
+});

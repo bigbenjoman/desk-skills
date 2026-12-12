@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, restoreBinaries } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -129,6 +129,17 @@ t('DS-382 AC4 matchStories: a title match takes the Default story', `${matched[0
 t('DS-382 AC4 matchStories: title and name pick the story', `${matched[1].story.id} ${matched[1].by}`, 'checkout-ordersummary--empty story');
 t('DS-382 AC4 matchStories: the title\'s last segment and the name', matched[2].story?.id, 'press-kit-hero--wide');
 t('DS-382 AC5 matchStories: a board no story matches', `${matched[3].story} ${matched[3].by}`, 'null null');
+// DS-1478: a per-width board's name ends in its width; the name without it finds the story.
+t('DS-1478 widthSuffix: a separator then a number', ['Hero 390', 'Hero-1440', 'Hero_768', 'Hero @ 1024px', 'Hero 2 390'].map((n) => { const w = widthSuffix(n); return `${w.base}:${w.width}`; }).join(' '), 'Hero:390 Hero:1440 Hero:768 Hero:1024 Hero 2:390');
+t('DS-1478 widthSuffix: none without a separator, a number or a name before it', ['Hero1440', 'Hero', '390', '- 390'].map((n) => String(widthSuffix(n))).join(' '), 'null null null null');
+const perWidth = matchStories([['Order summary 390', 390], ['Order summary-768', 768], ['Order summary @ 1024px', 1024], ['Order summary_1440', 1440], ['Order summary', 390], ['Footer 390', 390]].map(([name, width]) => ({ name, width })), STORIES);
+t('DS-1478 AC1 matchStories: each per-width board finds its story', perWidth.slice(0, 4).map((m) => m.story?.id).join(' '),
+  'checkout-ordersummary--default checkout-ordersummary--default checkout-ordersummary--default checkout-ordersummary--default');
+t('DS-1478 AC4 matchStories: an unsuffixed board matches as before', `${perWidth[4].story.id} ${perWidth[4].by}`, 'checkout-ordersummary--default title');
+t('DS-1478 matchStories: a suffixed board with no story under either name', `${perWidth[5].story} ${perWidth[5].by}`, 'null null');
+const STEP = storyEntries({ entries: { 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } });
+t('DS-1478 matchStories: a trailing number that is not the board\'s width is part of its name', matchStories([{ name: 'Step 2', width: 390 }, { name: 'Card 0', width: 390 }, { name: 'Step 390', width: 390 }], STEP).map((m) => String(m.story?.id ?? null)).join(' '), 'null null step--default');
+t('DS-1478 matchStories: the full name wins over the name without its width', matchStories([{ name: 'Step 2', width: 390 }], storyEntries({ entries: { 'step-2--default': { id: 'step-2--default', title: 'Step 2', name: 'Default' }, 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } }))[0].story.id, 'step-2--default');
 t('v3 save: README lists every board', read(join(rv3, DIR, 'PM-2/README.md')).includes('| Landscape | 390px | project/Landscape.dc.html |'), true);
 // Nothing loads from another host, so the boards render offline.
 t('DS-658 AC3 save: README says a canvas loading nothing remote renders offline', read(join(rv3, DIR, 'PM-2/README.md')).includes('Open any board\'s HTML from `project/`: it renders offline with the files saved beside it.'), true);
@@ -223,6 +234,39 @@ const c = save(s4, { root: r1, dir: DIR, tickets: [{ key: 'DS-51', boards: [] }]
 t('re-save: reports the version it replaced', `${c.previous}->${c.source.version}`, '7->8');
 t('re-save: a file the new version dropped is removed', existsSync(join(r1, DIR, 'DS-50/project/styles/fonts.css')), false);
 t('re-save: other tickets kept', c.source.tickets.map((x) => x.key).join(' '), 'DS-51 DS-53');
+
+// DS-1547: the fonts and images save copied stay out of the commit; the text files go in.
+const r1547 = repo('r1547');
+const s1547 = snapshot(join(T, 's1547'));
+put(join(s1547, 'project/admin-1280.dc.html'), '<script src="support.js"></script><img src="img/logo.png"><dc-import src="admin-390.dc.html"></dc-import>');
+mkdirSync(join(s1547, 'project/img'), { recursive: true });
+writeFileSync(join(s1547, 'project/img/logo.png'), Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex'));
+const sv1547 = save(s1547, { root: r1547, dir: DIR, tickets: [{ key: 'DS-1547', boards: [] }], url: URL1, version: '1' });
+t('DS-1547 AC1 save: the font and the PNG are the files left untracked', sv1547.untracked.join(' '), 'project/fonts/Inter.woff2 project/img/logo.png');
+const git1547 = (...a) => execFileSync('git', ['-C', r1547, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+git1547('add', '--', sv1547.path); git1547('commit', '-q', '-m', 'canvas');
+const committed1547 = git1547('ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n').map((f) => f.slice(sv1547.path.length));
+t('DS-1547 AC4 commit: no binary file is in the commit', committed1547.filter((f) => /\.(?:woff2|png)$/.test(f)).join(' '), '');
+t('DS-1547 AC2 commit: the text files are', committed1547.join(' '),
+  '.gitignore README.md project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/styles/fonts.css project/support.js source.json');
+t('DS-1547 AC4 status: the binaries are ignored, nothing else is left over', git1547('status', '--porcelain', '--ignored').trim(),
+  `!! ${sv1547.path}project/fonts/\n!! ${sv1547.path}project/img/`);
+t('DS-1547 save: a re-save that copies no binary removes the .gitignore it wrote', `${c.untracked.length} ${existsSync(join(r1, DIR, 'DS-50/.gitignore'))}`, '0 false');
+// Another checkout of the commit lacks the binaries: render and compare copy them back from the snapshot.
+const clone1547 = join(T, 'r1547-clone');
+execFileSync('git', ['clone', '-q', r1547, clone1547]);
+const cloned1547 = join(clone1547, sv1547.path);
+t('DS-1547 clone: the binaries are not in another checkout', ['project/fonts/Inter.woff2', 'project/img/logo.png'].map((f) => existsSync(join(cloned1547, f))).join(' '), 'false false');
+const st1547 = join(T, 'st1547');
+const lacks1547 = (e) => `${e.code}:${e.message.includes('which save keeps out of the commit')}`;
+t('DS-1547 render: restores before it launches a browser', await render(cloned1547, { chromium: null, state: st1547, bps: [] }).then(() => 'no error', lacks1547), '4:true');
+t('DS-1547 compare: restores before it reads the build', await compare(cloned1547, { chromium: null, state: st1547, storybook: join(T, 'nothing'), out: join(T, 'shots-1547') }).then(() => 'no error', lacks1547), '4:true');
+t('DS-1547 restore: no snapshot of the saved version exits 4 naming the files', throws(() => restoreBinaries(cloned1547, { state: st1547 })).startsWith(`4:${cloned1547} lacks project/fonts/Inter.woff2, project/img/logo.png, which save keeps out of the commit`), true);
+cpSync(s1547, join(st1547, 'designs/DS-1547'), { recursive: true });
+put(join(st1547, 'designs/DS-1547/source.json'), JSON.stringify({ url: URL1, version: '1' }));
+t('DS-1547 restore: copied back from the snapshot of that version', restoreBinaries(cloned1547, { state: st1547 }).join(' '), 'project/fonts/Inter.woff2 project/img/logo.png');
+t('DS-1547 restore: the bytes are the snapshot\'s, and git still leaves them out', `${read(join(cloned1547, 'project/fonts/Inter.woff2'))} ${execFileSync('git', ['-C', clone1547, 'status', '--porcelain'], { encoding: 'utf8' }).trim() || 'clean'}`, 'FONT clean');
+t('DS-1547 restore: nothing to do once they are there', restoreBinaries(cloned1547, { state: st1547 }).length, 0);
 
 // ---- check (the lint finding) ----
 // checkTicket reads the base from the environment, so pin it: a runner inside a feature batch
@@ -757,6 +801,19 @@ for (const it of items) { const i = document.createElement('img'); i.src = it.sr
   t('v3 file://: support.js and the asset load from disk', shown, 'true true');
   t('v3 file://: no request leaves the folder', off.join(' '), '');
 
+  // A saved /_blob/ stylesheet has no extension: served for a <link rel=stylesheet>, it applies.
+  const cs = join(T, 'blob-css');
+  put(join(cs, 'project/b.html'), `<!doctype html><link rel="stylesheet" href="../assets/${B1}"><main>x</main>`);
+  put(join(cs, `assets/${B1}`), 'main { background: rgb(1, 2, 3); }');
+  const { server: csServer, origin: csOrigin } = await serve(cs);
+  const csBrowser = await chromium.launch();
+  const csPage = await csBrowser.newPage();
+  await csPage.goto(`${csOrigin}project/b.html`, { waitUntil: 'networkidle' });
+  const bg = await csPage.evaluate(() => getComputedStyle(document.querySelector('main')).backgroundColor);
+  await csBrowser.close();
+  csServer.close();
+  t('render: an extensionless stylesheet asset applies', bg, 'rgb(1, 2, 3)');
+
   // DS-382 AC2: a board that still asks claude.ai for a file fails the render, and the request is
   // refused before it leaves the machine.
   const home = canvasAt('rh');
@@ -791,6 +848,22 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   const errC = await compare(good, { chromium, storybook: sb, out: join(T, 'shots-err'), widths: [390] }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('DS-382 compare: a story on the error screen fails with exit 4, writing nothing', `${errC.startsWith('4:not compared: story pages-broken--test-390')} ${existsSync(join(T, 'shots-err'))}`, 'true false');
   t('DS-382 compare: no Storybook index exits 3', spawnSync('node', [BIN, 'compare', good, '--storybook', join(T, 'nothing'), '--out', join(T, 'x')], { encoding: 'utf8' }).status, 3);
+
+  // DS-1478 AC2/AC3: four boards for one story, one per width: all four are compared, each at its
+  // own width, against the story at that width.
+  const pw4 = join(T, 'rpw');
+  put(join(pw4, 'project/canvas.json'), JSON.stringify({ boards: [390, 768, 1024, 1440].map((w) => ({ title: `Hero ${w}`, width: w, file: `hero-${w}.dc.html` })) }));
+  for (const w of [390, 768, 1024, 1440]) put(join(pw4, `project/hero-${w}.dc.html`), `<!doctype html><main style="height:300px;background:#234;color:#fff">Hero ${w}</main>`);
+  const pw4r = repo('rpw-repo');
+  const pw4dir = join(pw4r, save(pw4, { root: pw4r, dir: DIR, tickets: [{ key: 'DS-53', boards: [] }], url: URL1, version: '1' }).path);
+  put(join(sb, 'index.json'), JSON.stringify({ v: 5, entries: { 'pages-hero--default': { id: 'pages-hero--default', title: 'Pages/Hero', name: 'Default', type: 'story' } } }));
+  const cmp4 = await compare(pw4dir, { chromium, storybook: sb, out: join(T, 'shots-pw'), widths: [] }).then((r) => r, (e) => e);
+  t('DS-1478 AC3 compare: four per-width boards, four compared', `${cmp4.pairs?.length ?? cmp4.message} ${cmp4.unmatched?.length}`, '4 0');
+  t('DS-1478 AC2 compare: each board beside the story at its own width', cmp4.pairs?.map((p) => `${p.story.id}:${p.shots.map((s) => `${s.width}${s.drawn ? 'd' : ''}`).join(',')}`).join(' '),
+    'pages-hero--default:390d pages-hero--default:768d pages-hero--default:1024d pages-hero--default:1440d');
+  t('DS-1478 AC2 compare: the canvas image is shot at that width', readFileSync(join(T, 'shots-pw/canvas-hero-1440-1440.png')).readUInt32BE(16), 1440);
+  const cliPw = spawnSync('node', [BIN, 'compare', pw4dir, '--storybook', sb, '--out', join(T, 'shots-pw-cli')], { env: { ...process.env, DESK_CONFIG: join(T, 'bp-390.md') }, encoding: 'utf8' });
+  t('DS-1478 AC3 cli compare: reports four of four boards compared', cliPw.stdout.includes('compared: 4 of 4 boards'), true);
 
   // AC2/AC3: the saved deck's index.html opened from file://, with the network refused.
   const deckBrowser = await chromium.launch();

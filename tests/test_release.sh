@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite: auto-release (a pass installs desk-skills main once it passed its tests check)
+# suite: auto-release (a pass installs desk-skills main once it passed its tests check and the macOS lane)
 # layer: L2
 # maintenance.mjs step on a fixed clock (DESK_MAINT_NOW), against a fake desk-skills checkout cloned
 # from a scratch origin, a stubbed check-status command, an install.sh that records each run and
@@ -8,13 +8,13 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-release.XXXXXX")" && pwd -P)"
 trap 'kill "$(cat "$T/holder" 2>/dev/null)" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/desk" "$T/state"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
-  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD
+  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD DESK_RELEASE_MACOS_CMD DESK_RELEASE_RERUN_CMD DESK_RELEASE_MACOS_SHARD
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -54,22 +54,55 @@ upstream(){ if [ -n "${2:-}" ]; then echo x > "$T/seed/$2"; git -C "$T/seed" add
 originhead(){ git -C "$T/seed" rev-parse HEAD; }
 srchead(){ git -C "$T/desk-src" rev-parse HEAD; }
 
-# The check: prints $T/check.<commit> where there is one, else $T/check.state, and records the commit
-# asked about.
-printf '#!/bin/sh\necho "$1" >> "%s/check.calls"\nif [ -f "%s/check.$1" ]; then cat "%s/check.$1"; else cat "%s/check.state"; fi\n' "$T" "$T" "$T" "$T" > "$T/check.sh"
-echo pending > "$T/check.state"
+# stub <name> <state>: $T/<name>.sh prints $T/<name>.<commit> where there is one, else
+# $T/<name>.state, and records the commit asked about. One for the tests check, one for the macOS
+# lane (every commit passes it until the macOS cases below say otherwise).
+stub(){ printf '#!/bin/sh\necho "$1" >> "%s/%s.calls"\nif [ -f "%s/%s.$1" ]; then cat "%s/%s.$1"; else cat "%s/%s.state"; fi\n' \
+  "$T" "$1" "$T" "$1" "$T" "$1" "$T" "$1" > "$T/$1.sh"; echo "$2" > "$T/$1.state"; }
+stub check pending
+stub macos success
+# The re-run of a cancelled tests run (rerunTests): none to re-run, until the DS-1494 cases say otherwise.
+stub rerun none
 
 # The session registry (claude agents --json) and PR states (gh pr view <n> ... --json state,...) the
 # Stage 7 wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else
 # OPEN. A Stage 7 row runs in session s-live, whose pid is this shell's, unless a case says otherwise.
 mkdir -p "$T/bin" "$HOME/.claude"
 printf '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 1\n[ -f "%s/registry.down" ] && exit 1\ncat "%s/agents.json"\n' "$T" "$T" > "$T/bin/claude"
-printf '#!/bin/sh\n[ "$1 $2" = "pr view" ] || exit 1\ns=$(cat "%s/pr.$3" 2>/dev/null || echo OPEN)\nprintf '"'"'{"state":"%%s"}\\n'"'"' "$s"\n' "$T" > "$T/bin/gh"
+# gh api's check-runs read (releaseCheck without DESK_RELEASE_CHECK_CMD) answers with $T/runs.<commit>,
+# else no check runs at all, through the real jq expression, and records the commit in check.calls.
+cat > "$T/bin/gh" <<EOF
+#!/bin/sh
+if [ "\$1" = api ]; then
+  sha=\$(printf '%s\n' "\$2" | sed -n 's|.*/commits/\([0-9a-f]*\)/check-runs.*|\1|p')
+  echo "\$sha" >> "$T/check.calls"
+  [ "\$3" = --jq ] || exit 1
+  if [ -f "$T/runs.\$sha" ]; then jq -r "\$4" "$T/runs.\$sha"; else echo '{"check_runs":[]}' | jq -r "\$4"; fi
+  exit
+fi
+# The macOS lane's read (macosCheck without DESK_RELEASE_MACOS_CMD): its successful runs from
+# $T/macos-runs.json, its finished runs from $T/macos-done.json (none without it), and each run's jobs
+# from $T/jobs.<id> through the real jq expression. With GH_DEBUG set (desk's gh wrapper sets it for a
+# run view), a run view echoes the git commands gh runs on stderr, as gh does, and records its run in
+# ghdebug.calls; $T/stdout.noise, where there is one, is printed on stdout after its answer.
+if [ "\$1 \$2 \$8" = "run list completed" ]; then echo "run list completed" >> "$T/ghrun.calls"; cat "$T/macos-done.json" 2>/dev/null || echo '[]'; exit; fi
+if [ "\$1 \$2" = "run list" ]; then echo "run list" >> "$T/ghrun.calls"; cat "$T/macos-runs.json"; exit; fi
+if [ "\$1 \$2" = "run view" ]; then
+  echo "run view \$3" >> "$T/ghrun.calls"
+  if [ -n "\${GH_DEBUG:-}" ]; then echo "\$3" >> "$T/ghdebug.calls"; printf '%s\n' '[git remote -v]' '[git config --get-regexp ^remote\..*\.gh-resolved\$]' >&2; fi
+  jq -r "\$7" "$T/jobs.\$3"; [ -f "$T/stdout.noise" ] && cat "$T/stdout.noise"; exit 0
+fi
+# A dispatch of the lane records its arguments in dispatch.calls, and fails while $T/dispatch.down exists.
+if [ "\$1 \$2" = "workflow run" ]; then [ -f "$T/dispatch.down" ] && exit 1; echo "\$*" >> "$T/dispatch.calls"; exit 0; fi
+[ "\$1 \$2" = "pr view" ] || exit 1
+s=\$(cat "$T/pr.\$3" 2>/dev/null || echo OPEN)
+printf '{"state":"%s"}\n' "\$s"
+EOF
 chmod +x "$T/bin/claude" "$T/bin/gh"; export PATH="$T/bin:$PATH"
 printf '[{"sessionId":"s-live","pid":%s}]\n' "$$" > "$T/agents.json"
 
 export DESK_CONFIG="$T/config.md" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json" \
-  DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_MAINT_DIR="$T/maint"
+  DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_RELEASE_MACOS_CMD="sh $T/macos.sh" DESK_RELEASE_RERUN_CMD="sh $T/rerun.sh" DESK_MAINT_DIR="$T/maint"
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
 cd "$T/repo" || exit 1
 calls(){ if [ -f "$T/$1.calls" ]; then wc -l < "$T/$1.calls" | tr -d ' '; else echo 0; fi; }
@@ -79,6 +112,8 @@ installed(){ node -e 'console.log(JSON.parse(require("fs").readFileSync(process.
 pushes(){ node -e 'console.log(JSON.parse(process.argv[1]).push.length)' "$out"; }
 # waiting <field>: release.json's wait on Stage 7 sessions (passes: the most any one repo counted).
 waiting(){ node -e 'try { const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).waiting; console.log(w == null ? "" : process.argv[2] === "passes" ? Math.max(...Object.values(w.passes)) : w[process.argv[2]]) } catch { console.log("") }' "$T/maint/release.json" "$1"; }
+# mwait: release.json's wait on macOS, as "<installed> <run> <shard>: <why>" ("<installed> none" with no fault).
+mwait(){ node -e 'try { const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).macos_wait; console.log(w ? `${w.base} ${w.fault ? `${w.fault.run} ${w.fault.shards.map((x) => `${x.name}: ${x.why}`).join(", ")}` : "none"}` : "") } catch { console.log("") }' "$T/maint/release.json"; }
 # unwait: forgets the wait, so a case that holds the install starts its count afresh.
 unwait(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); delete s.waiting; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"; }
 # refetch: forgets when origin was last fetched, so the next step fetches whatever its time.
@@ -335,6 +370,122 @@ check "DS-1126 AC4 a head failing after main passed again starts a new spell, un
 upstream r6; r6=$(originhead); : > "$T/check.$r6"
 upstream r7; r7=$(originhead); echo failure > "$T/check.$r7"; refetch; step 2026-10-27T10:58:55Z
 check "DS-1126 AC4 a head failing past an unread check above the notified one starts a new spell" '[ "$(pushes)" = 1 ] && [ "$(pushof key)" = "release-failed-$r7" ]'
+
+# ---- DS-1359 AC3: commits whose waiting tests run a newer push replaced ----------------------------
+# Pushes to main share one concurrency group, so a waiting run a newer push replaces is cancelled before
+# any job starts: its commit has no tests check (or, at most, a cancelled one). Read through gh api and
+# the real jq: the head's run is in progress, the two before it were replaced, and the one before passed.
+upstream s1; s1=$(originhead); upstream x1; x1=$(originhead); upstream x2; x2=$(originhead); upstream hd; hd=$(originhead)
+printf '{"check_runs":[{"name":"tests","status":"completed","conclusion":"success","started_at":"2026-12-04T09:00:00Z"}]}\n' > "$T/runs.$s1"
+printf '{"check_runs":[{"name":"tests","status":"completed","conclusion":"cancelled","started_at":null}]}\n' > "$T/runs.$x2"
+printf '{"check_runs":[{"name":"tests","status":"in_progress","conclusion":null,"started_at":"2026-12-04T09:20:00Z"}]}\n' > "$T/runs.$hd"
+: > "$T/check.calls"; refetch
+out=$(DESK_RELEASE_CHECK_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1359 AC3 replaced commits are passed over and the newest first-parent commit whose tests check passed is installed" \
+  '[ "$(installed)" = "$s1" ] && grep -q -- "-> ${s1:0:12} (.*) installed, .*main.s head ${hd:0:12} was not installed: its tests check is still running (pending)" <<< "$out"'
+check "DS-1359 AC3 each commit is read through gh api, newest first, stopping at the one that passed" '[ "$(tr "\n" " " < "$T/check.calls")" = "$hd $x2 $x1 $s1 " ]'
+inst=$(calls install)
+
+# ---- DS-1309: only a commit the macOS lane passed is installed ------------------------------------
+# lane <commit>: the macOS lane passed it; every other commit reads $T/macos.state, none from here.
+lane(){ echo success > "$T/macos.$1"; }
+echo none > "$T/macos.state"; echo success > "$T/check.state"; was=$(installed)
+upstream k1; k1=$(originhead); lane "$k1"; upstream k2; upstream k3; k3=$(originhead)
+refetch; step 2026-10-27T10:59:10Z
+check "DS-1309 AC1 a head the lane has not passed installs the newest commit it has, and says which" \
+  '[ "$(installed)" = "$k1" ] && grep -q "${was:0:12} -> ${k1:0:12} (.*) installed, main.s tests check passed on it; main.s head ${k3:0:12} was not installed: the macOS lane has not passed it, and ${k1:0:12} is the newest commit it has passed" <<< "$out"'
+step 2026-10-27T10:59:20Z
+check "DS-1309 AC2 no commit since the last release passed the lane: nothing installed, waiting on macOS" \
+  '[ "$(installed)" = "$k1" ] && grep -q "release: desk-skills main ${k3:0:12} is ahead of the installed ${k1:0:12}; waiting on macOS: the macOS lane has passed no commit since the installed one, so the installed version stays at ${k1:0:12}" <<< "$out"'
+lane "$k3"
+step 2026-10-27T10:59:30Z
+check "DS-1309 AC3 the lane green on a newer commit installs that commit" \
+  '[ "$(installed)" = "$k3" ] && grep -q "${k1:0:12} -> ${k3:0:12} (2 merge(s) to main) installed, main.s tests check passed on it\"" <<< "$out"'
+# A head whose tests check did not pass, the newest commit whose did not passed by the lane, and below
+# it one the lane passed whose tests check failed: the commit below that, passed by both, is installed.
+upstream n0; n0=$(originhead); lane "$n0"; upstream n1; n1=$(originhead); lane "$n1"; echo failure > "$T/check.$n1"
+upstream n2; n2=$(originhead); upstream n3; n3=$(originhead); echo cancelled > "$T/check.$n3"
+refetch; step 2026-10-27T10:59:40Z
+check "DS-1309 AC1 past the tests check's pick, a commit is installed only where both passed" \
+  '[ "$(installed)" = "$n0" ] && grep -q "${k3:0:12} -> ${n0:0:12} (1 merge(s) to main) installed, main.s tests check passed on it; main.s head ${n3:0:12} was not installed: its tests check was cancelled, and is read again next pass (cancelled); nor was ${n2:0:12}: the macOS lane has not passed it, and ${n0:0:12} is the newest commit it has passed" <<< "$out"'
+# Through gh and the real jq: a run whose shards all passed counts; a plan-only success does not.
+upstream q1; q1=$(originhead); upstream q2; q2=$(originhead); upstream q3; q3=$(originhead)
+printf '[{"databaseId":502,"headSha":"%s"},{"databaseId":501,"headSha":"%s"},{"databaseId":400,"headSha":"%s"}]\n' "$q2" "$q1" "$k1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success"},{"name":"macOS shard 1/2","conclusion":"success"},{"name":"macOS shard 2/2","conclusion":"success"}]}\n' > "$T/jobs.501"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success"},{"name":"macOS shard ${{ matrix.shard }}/${{ matrix.of }}","conclusion":"skipped"}]}\n' > "$T/jobs.502"
+: > "$T/ghrun.calls"; refetch
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:50Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1309 a plan-only success is passed over, and the commit whose shards all passed is installed" \
+  '[ "$(installed)" = "$q1" ] && grep -q "main.s head ${q3:0:12} was not installed: the macOS lane has not passed it, and ${q1:0:12} is the newest commit it has passed" <<< "$out"'
+check "DS-1309 the runs are listed once a step, and only the runs on commits walked have their jobs read" '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 502 run view 501 " ]'
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:55Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1309 a run's verdict is kept, so the next pass reads no jobs again, and waits on macOS" \
+  '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 502 run view 501 run list run list completed " ] && grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(installed)" = "$q1" ]'
+
+# ---- DS-1429 AC2: a macOS run with a shard that timed out is the lane failing, that shard named ----
+# Newest first: a run replaced while waiting (no shard ran), then one on q3 whose shard 1 was cancelled
+# at its 40 minutes while shard 2 passed, and one on q2 that failed outright, older.
+printf '[{"databaseId":703,"headSha":"%s","conclusion":"cancelled"},{"databaseId":702,"headSha":"%s","conclusion":"cancelled"},{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q3" "$q3" "$q2" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success","startedAt":"2026-12-08T12:27:52Z","completedAt":"2026-12-08T12:28:02Z"},{"name":"macOS shard ${{ matrix.shard }}/${{ matrix.of }}","conclusion":"cancelled","startedAt":null,"completedAt":null}]}\n' > "$T/jobs.703"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success","startedAt":"2026-12-08T12:27:52Z","completedAt":"2026-12-08T12:28:02Z"},{"name":"macOS shard 1/2","conclusion":"cancelled","startedAt":"2026-12-08T12:29:46Z","completedAt":"2026-12-08T13:10:11Z"},{"name":"macOS shard 2/2","conclusion":"success","startedAt":"2026-12-08T12:30:07Z","completedAt":"2026-12-08T13:05:03Z"}]}\n' > "$T/jobs.702"
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:56Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a run cancelled by a shard's timeout is reported as the lane failing, with that shard named, not as pending" \
+  'grep -q "release: desk-skills main ${q3:0:12} is ahead of the installed ${q1:0:12}; waiting on macOS: the macOS lane failed: macOS shard 1/2 timed out at 40 min in run 702 on ${q3:0:12}, and it has passed no commit since the installed one, so the installed version stays at ${q1:0:12}" <<< "$out" && [ "$(installed)" = "$q1" ]'
+check "DS-1429 AC2 the release step records which shard timed out, in release.json and the maintenance log" \
+  '[ "$(mwait)" = "$q1 702 macOS shard 1/2: timed out at 40 min" ] && grep -q "release: ${q3:0:12} not installed: the macOS lane failed: macOS shard 1/2 timed out at 40 min in run 702" <<< "$(mlog)"'
+check "DS-1429 AC2 the replaced run is passed over, and the older failure is not read" '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run list completed run view 703 run view 702 " ]'
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:57Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a read run's shards are kept, so the next pass reads no jobs again and says the same" \
+  '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run list completed " ] && grep -q "the macOS lane failed: macOS shard 1/2 timed out at 40 min in run 702" <<< "$out" && [ "$(grep -c "macOS lane failed" <<< "$(mlog)")" = 1 ]'
+printf '{"jobs":[{"name":"macOS shard 1/2","conclusion":"failure","startedAt":"2026-12-08T12:29:46Z","completedAt":"2026-12-08T12:39:11Z"},{"name":"macOS shard 2/2","conclusion":"cancelled","startedAt":"2026-12-08T12:30:07Z","completedAt":"2026-12-08T12:31:03Z"}]}\n' > "$T/jobs.701"
+printf '[{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q2" > "$T/macos-done.json"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a shard that failed is named as failed, and one cancelled short of the timeout is not named" \
+  'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 701 on ${q2:0:12}, and it has" <<< "$out"'
+# A newer run on q3 that succeeded plan-only (its shards skipped): it ran no shard, so it neither clears
+# nor masks the older run's failed shard, which is still named.
+printf '[{"databaseId":704,"headSha":"%s","conclusion":"success"},{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q3" "$q2" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success","startedAt":"2026-12-08T12:27:52Z","completedAt":"2026-12-08T12:28:02Z"},{"name":"macOS shard ${{ matrix.shard }}/${{ matrix.of }}","conclusion":"skipped","startedAt":null,"completedAt":null}]}\n' > "$T/jobs.704"
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.150Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a newer plan-only success that ran no shard does not mask an older run's failed shard" \
+  'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 701 on ${q2:0:12}, and it has" <<< "$out" && [ "$(mwait)" = "$q1 701 macOS shard 1/2: failed" ] && [ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run list completed run view 704 " ]'
+# A newer run on q3 whose shards ran and passed: only the lane's newest run with shards names one, so
+# the older failure is dropped.
+printf '[{"databaseId":705,"headSha":"%s","conclusion":"success"},{"databaseId":704,"headSha":"%s","conclusion":"success"},{"databaseId":701,"headSha":"%s","conclusion":"failure"}]\n' "$q3" "$q3" "$q2" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2","conclusion":"success","startedAt":"2026-12-08T18:29:46Z","completedAt":"2026-12-08T19:01:11Z"},{"name":"macOS shard 2/2","conclusion":"success","startedAt":"2026-12-08T18:30:07Z","completedAt":"2026-12-08T19:03:03Z"}]}\n' > "$T/jobs.705"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.300Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 only the lane's newest run with shards names one: one whose shards passed since drops the older failure" \
+  'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ]'
+# Since DS-1494 a run tests the commit its shard jobs' names end with, not always its head. A newer run
+# on q3 whose shards tested the installed q1 and failed: that failure is not what holds q2 and q3, so it
+# is passed over and the run whose shards passed still stands.
+printf '[{"databaseId":706,"headSha":"%s","conclusion":"failure"},{"databaseId":705,"headSha":"%s","conclusion":"success"}]\n' "$q3" "$q3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","conclusion":"failure","startedAt":"2026-12-09T00:29:46Z","completedAt":"2026-12-09T00:39:11Z"},{"name":"macOS shard 2/2 on %s","conclusion":"success","startedAt":"2026-12-09T00:30:07Z","completedAt":"2026-12-09T01:03:03Z"}]}\n' "$q1" "$q1" > "$T/jobs.706"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.400Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a newer run whose shards tested the installed commit names no shard, whatever its head" \
+  'grep -q "waiting on macOS: the macOS lane has passed no commit since the installed one" <<< "$out" && [ "$(mwait)" = "$q1 none" ]'
+# One on q3 whose shards tested q2 and failed is named with q2, the commit it tested, not its head.
+printf '[{"databaseId":707,"headSha":"%s","conclusion":"failure"},{"databaseId":706,"headSha":"%s","conclusion":"failure"},{"databaseId":705,"headSha":"%s","conclusion":"success"}]\n' "$q3" "$q3" "$q3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","conclusion":"failure","startedAt":"2026-12-09T06:29:46Z","completedAt":"2026-12-09T06:39:11Z"},{"name":"macOS shard 2/2 on %s","conclusion":"success","startedAt":"2026-12-09T06:30:07Z","completedAt":"2026-12-09T07:03:03Z"}]}\n' "$q2" "$q2" > "$T/jobs.707"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.500Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC2 a shard is named with the commit it tested, not the run's head" \
+  'grep -q "the macOS lane failed: macOS shard 1/2 failed in run 707 on ${q2:0:12}, and it has" <<< "$out" && [ "$(mwait)" = "$q1 707 macOS shard 1/2: failed" ]'
+# main's check holds the release (nothing after the installed commit passed it), so macOS no longer does.
+echo cancelled > "$T/check.state"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:58.600Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1429 AC3 a pass that finds something other than macOS holding the release ends the wait on macOS" \
+  'grep -q "no commit since the installed one passed it" <<< "$out" && [ -z "$(mwait)" ] && [ "$(installed)" = "$q1" ]'
+echo success > "$T/check.state"
+lane "$q3"; echo success > "$T/macos.state"
+refetch; step 2026-10-27T10:59:59Z
+check "DS-1429 AC3 the release that installs a newer commit ends the wait on macOS" '[ "$(installed)" = "$q3" ] && [ -z "$(mwait)" ]'
+# A wait left naming the installed commit, with main at that commit: nothing to release, so no wait.
+node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_wait = { base: process.argv[2], head: process.argv[2], since: "2026-10-26T00:00:00.000Z", fault: null }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$q3"
+step 2026-10-27T10:59:59.500Z
+check "DS-1429 AC3 a pass with nothing to release ends a wait on macOS left behind" '[ "$(installed)" = "$q3" ] && [ -z "$(mwait)" ]'
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------
@@ -343,6 +494,188 @@ printf '{"week":"x","phase":"draining","since":"2026-10-27T10:59:00.000Z","windo
 printf '{"version":1,"batch":"r","tickets":{"R-2":{"key":"R-2","state":"running","stage":"3/9"}}}\n' > "$T/queue.json"
 step 2026-10-27T11:00:00Z
 check "AC8 an open window: the auto-release does nothing"   '[ "$(calls install)" = "$inst" ] && ! grep -q "release:" <<< "$out" && grep -q "maintenance: draining" <<< "$out"'
+
+# ---- DS-1494: the macOS lane passed a commit whose tests run on main was cancelled ----------------
+# d1 the lane passed, its tests run cancelled by a later push; p1 above it passed tests but not the
+# lane; the head is still pending. Nothing passed both, so nothing installs until d1's tests re-run.
+rm -f "$T/maint/maintenance.json"; printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
+echo none > "$T/macos.state"; echo pending > "$T/check.state"; echo busy > "$T/rerun.state"; was=$(installed)
+upstream d1; d1=$(originhead); lane "$d1"; echo cancelled > "$T/check.$d1"
+upstream p1; p1=$(originhead); pass "$p1"; upstream hd2; hd2=$(originhead)
+: > "$T/rerun.calls"; refetch; step 2026-10-28T08:50:00Z
+check "DS-1494 AC1 while a tests run on main is queued or running, the re-run waits and is not counted" \
+  '[ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: main.s tests run on ${d1:0:12}, .* is re-run once no tests run on main is queued or running" <<< "$out"'
+: > "$T/rerun.calls"; echo rerun > "$T/rerun.state"
+step 2026-10-28T09:00:00Z
+check "DS-1494 AC1 the cancelled tests run of a commit the lane passed is re-run" \
+  '[ "$(installed)" = "$was" ] && [ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: re-ran main.s tests run on ${d1:0:12}, which the macOS lane passed, and whose tests check has not passed (cancelled), once; it installs once that passes" <<< "$out"'
+step 2026-10-28T09:10:00Z
+check "DS-1494 AC1 it is re-run once" '[ "$(calls rerun)" = 1 ] && ! grep -q "re-ran" <<< "$out"'
+step 2026-10-28T20:49:00Z
+# fyi: the needs-you state folder the item and finding land in (release-watch.mjs fyiState: this repo's batch here).
+fyi(){ find "$HOME/.desk-autopilot" -name "$1" 2>/dev/null | head -1; }
+check "DS-1494 AC3 DS-1594 AC2 under 12 hours stalled: nothing is raised" '! grep -q "raised" <<< "$out" && [ -z "$(fyi findings.jsonl)" ]'
+step 2026-10-28T20:50:00Z
+check "DS-1494 AC3 DS-1594 AC2 12 hours with nothing installable raises a serious finding and a needs-you item naming what each candidate lacks" \
+  'grep -q "release: raised a serious desk finding and a needs-you item: desk-skills main ${hd2:0:12} has been ahead of the installed ${was:0:12} for 12h 0m with no commit that passed both .*: ${p1:0:12}, the newest commit whose tests check passed, lacks the macOS lane; ${d1:0:12}, passed by the macOS lane, lacks a passing tests check (cancelled, re-run once)" <<< "$out"'
+check "DS-1594 AC2 the stall names the cause release.json records: the wait on macOS" \
+  'grep -q "release.json records the wait on macOS since .*: the macOS lane has passed no commit since" <<< "$out"'
+check "DS-1494 AC3 the finding is serious and the item is on the needs-you list" \
+  'grep -q "serious: releases stopped" "$(fyi findings.jsonl)" && grep -q "lacks the macOS lane" "$(fyi asks.json)" && grep -q "release.json records the wait on macOS" "$(fyi asks.json)"'
+step 2026-10-29T09:10:00Z
+check "DS-1494 AC3 raised once" '! grep -q "raised" <<< "$out" && [ "$(wc -l < "$(fyi findings.jsonl)" | tr -d " ")" = 1 ]'
+pass "$d1"; step 2026-10-29T09:20:00Z
+check "DS-1494 AC1 once the re-run passes, that commit is installed" '[ "$(installed)" = "$d1" ] && ! grep -q "\"stall\"" "$T/maint/release.json"'
+
+# DS-1494 AC2 through gh and the real jq: a scheduled run on main's head e2 tested e1, the newest commit
+# whose tests check passed, and its shard jobs' names say so.
+upstream e1; e1=$(originhead); pass "$e1"; upstream e2; e2=$(originhead)
+printf '[{"databaseId":601,"headSha":"%s"}]\n' "$e2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success"},{"name":"macOS shard 1/2 on %s","conclusion":"success"},{"name":"macOS shard 2/2 on %s","conclusion":"success"}]}\n' "$e1" "$e1" > "$T/jobs.601"
+: > "$T/ghrun.calls"; refetch
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:30:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1494 AC2 a lane run on a newer head that tested an older commit passes the commit it tested" \
+  '[ "$(installed)" = "$e1" ] && [ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 601 " ]'
+
+# ---- DS-1522: a macOS run re-run under the same id is read again ---------------------------------
+# kept <id>: release.json's macos_runs verdict for run <id> ("none" when nothing is kept for it).
+kept(){ node -e 'const r = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).macos_runs ?? {}; const v = r[process.argv[2]]; console.log(v == null ? "none" : String(v.pass))' "$T/maint/release.json" "$1"; }
+upstream r1; r1=$(originhead); pass "$r1"
+# Attempt 1 failed a shard: its verdict, not passed, is kept.
+printf '[{"databaseId":801,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T01:40:00Z"}]\n' "$r1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"failure"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r1" "$r1" > "$T/jobs.801"
+: > "$T/ghrun.calls"; refetch
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:40:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 a failed attempt 1 is cached as not passed, and nothing is installed" '[ "$(installed)" = "$e1" ] && [ "$(kept 801)" = false ]'
+# Attempt 2 under way, a shard still running: nothing is kept for the run, and it is read again next pass.
+printf '[{"databaseId":801,"headSha":"%s","attempt":2,"updatedAt":"2026-12-10T02:10:00Z"}]\n' "$r1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS shard 1/2 on %s","status":"in_progress","conclusion":""},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r1" "$r1" > "$T/jobs.801"
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:41:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC1 a new attempt has its jobs read again" '[ "$(grep -c "run view 801" "$T/ghrun.calls")" = 1 ]'
+check "DS-1522 AC2 a run with a job still running caches nothing, passed or failed" '[ "$(installed)" = "$e1" ] && [ "$(kept 801)" = none ]'
+: > "$T/ghrun.calls"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:42:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC2 the running run is read again next pass" '[ "$(grep -c "run view 801" "$T/ghrun.calls")" = 1 ] && [ "$(kept 801)" = none ]'
+# Attempt 2 passed with every shard green: the next release check installs its commit (the recurrence check).
+printf '[{"databaseId":801,"headSha":"%s","attempt":2,"updatedAt":"2026-12-10T02:50:00Z"}]\n' "$r1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r1" "$r1" > "$T/jobs.801"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:43:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC3 a failed attempt 1 cached, then a passing attempt 2: the next release check installs that commit" '[ "$(installed)" = "$r1" ] && [ "$(kept 801)" = "$r1" ]'
+# A verdict cached at attempt 1 with attempt 2 passing, and no read in between, is replaced too.
+upstream r2; r2=$(originhead); pass "$r2"
+printf '[{"databaseId":802,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T07:40:00Z"}]\n' "$r2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"failure"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r2" "$r2" > "$T/jobs.802"
+refetch; out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:50:00Z node "$B/maintenance.mjs" step 2>&1)
+printf '[{"databaseId":802,"headSha":"%s","attempt":2,"updatedAt":"2026-12-10T08:50:00Z"}]\n' "$r2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$r2" "$r2" > "$T/jobs.802"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:51:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC1 a cached failed verdict whose run passed a later attempt is replaced, and the commit installed" '[ "$(installed)" = "$r2" ] && [ "$(kept 802)" = "$r2" ]'
+
+# The failure kept for a run (macos_faults) is read again at its next attempt too.
+upstream r3; r3=$(originhead); pass "$r3"; echo '[]' > "$T/macos-runs.json"
+printf '[{"databaseId":903,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-10T13:40:00Z"}]\n' "$r3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"failure","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:10:00Z"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:30:00Z"}]}\n' "$r3" "$r3" > "$T/jobs.903"
+refetch; out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:00:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 a failed attempt 1 is named as the lane failing" '[ "$(mwait)" = "$r2 903 macOS shard 1/2: failed" ]'
+printf '[{"databaseId":903,"headSha":"%s","conclusion":"success","attempt":2,"updatedAt":"2026-12-10T14:40:00Z"}]\n' "$r3" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T14:00:00Z","completedAt":"2026-12-10T14:10:00Z"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:30:00Z"}]}\n' "$r3" "$r3" > "$T/jobs.903"
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:01:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1522 AC1 the failure kept for a run is replaced once a later attempt passes" '[ "$(mwait)" = "$r2 none" ]'
+
+# ---- DS-1525: gh's GH_DEBUG git echoes through desk's gh wrapper never become a verdict ----------
+# viawrapper <time>: one step with desk's gh wrapper first on PATH, running the stub gh as the real one.
+viawrapper(){ out=$(PATH="$B/gh-shim:$PATH" DESK_REAL_GH="$T/bin/gh" DESK_GH_LOG_DIR="$T/ghlog" DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
+echo '[]' > "$T/macos-done.json"
+upstream g1; g1=$(originhead); pass "$g1"
+printf '[{"databaseId":1001,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T08:30:00Z"}]\n' "$g1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g1" "$g1" > "$T/jobs.1001"
+refetch; viawrapper 2026-10-29T10:10:00Z
+check "DS-1525 AC4 a gh run view through the wrapper, gh echoing its git commands under GH_DEBUG, caches the tested commit and installs it (the recurrence check)" \
+  '[ "$(calls ghdebug)" = 1 ] && [ "$(kept 1001)" = "$g1" ] && [ "$(installed)" = "$g1" ]'
+# A line on stdout that is not a commit, head, skipped or pending is unread: nothing kept, read again next pass.
+upstream g2; g2=$(originhead); pass "$g2"
+printf '[{"databaseId":1002,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T09:30:00Z"}]\n' "$g2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g2" > "$T/jobs.1002"
+echo '[git config --get-regexp ^remote\..*\.gh-resolved$]' > "$T/stdout.noise"
+refetch; viawrapper 2026-10-29T10:20:00Z
+check "DS-1525 AC2 a run view whose stdout is not a commit caches nothing and installs nothing" '[ "$(kept 1002)" = none ] && [ "$(installed)" = "$g1" ]'
+# A verdict an older desk cached from that line is read again, not trusted.
+node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, 1002: { stamp: "picked:1@2026-12-10T09:30:00Z", pass: "[git config --get-regexp ^remote\\..*\\.gh-resolved$]" } }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json"
+rm "$T/stdout.noise"; viawrapper 2026-10-29T10:21:00Z
+check "DS-1525 AC2 a kept verdict that is not a commit is read again, and the commit installed" '[ "$(kept 1002)" = "$g2" ] && [ "$(installed)" = "$g2" ]'
+# With no wrapper to strip them (GH_DEBUG set for gh directly), the echoes reach the release's stderr: only stdout is read.
+upstream g3; g3=$(originhead); pass "$g3"
+printf '[{"databaseId":1003,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T10:30:00Z"}]\n' "$g3" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$g3" "$g3" > "$T/jobs.1003"
+dbg=$(calls ghdebug); refetch
+out=$(GH_DEBUG=1 DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T10:30:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1525 AC2 with the git echoes on gh's stderr, the release reads stdout only, caches the tested commit and installs it" \
+  '[ "$(calls ghdebug)" = $((dbg+1)) ] && [ "$(kept 1003)" = "$g3" ] && [ "$(installed)" = "$g3" ]'
+
+# ---- DS-1565: a run that tested a commit other than its head, and what an older desk kept of it --------
+# remember <id> <JSON>: release.json's macos_runs keeps that for run <id>.
+remember(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_runs = { ...s.macos_runs, [process.argv[2]]: JSON.parse(process.argv[3]) }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1" "$2"; }
+release(){ out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
+upstream h1; h1=$(originhead); pass "$h1"; upstream h2; h2=$(originhead); pass "$h2"
+printf '[{"databaseId":1101,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T11:30:00Z"}]\n' "$h2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS picked shard 1/2 on %s","status":"completed","conclusion":"success"},{"name":"macOS picked shard 2/2 on %s","status":"completed","conclusion":"success"}]}\n' "$h1" "$h1" > "$T/jobs.1101"
+remember 1101 true
+refetch; release 2026-10-29T10:40:00Z
+check "DS-1565 AC2 AC3 AC4 the pick a run tested is installed, not its head, though a desk from before the pick kept the run as its head's pass" \
+  '[ "$(installed)" = "$h1" ] && [ "$(kept 1101)" = "$h1" ]'
+upstream h3; h3=$(originhead); pass "$h3"
+printf '[{"databaseId":1102,"headSha":"%s","attempt":1,"updatedAt":"2026-12-10T12:30:00Z"}]\n' "$h3" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"success"}]}\n' "$h2" > "$T/jobs.1102"
+remember 1102 '{"stamp":"1@2026-12-10T12:30:00Z","pass":false}'
+refetch; release 2026-10-29T10:50:00Z
+check "DS-1565 AC2 a verdict kept by a desk that did not know the picked shards is read again" '[ "$(installed)" = "$h2" ]'
+# The lane failing on a pick: its picked shard is named, with the pick and not the run's head.
+upstream h4; h4=$(originhead); pass "$h4"; echo '[]' > "$T/macos-runs.json"
+printf '[{"databaseId":1103,"headSha":"%s","conclusion":"failure","attempt":1,"updatedAt":"2026-12-10T13:30:00Z"}]\n' "$h4" > "$T/macos-done.json"
+printf '{"jobs":[{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"failure","startedAt":"2026-12-10T13:00:00Z","completedAt":"2026-12-10T13:10:00Z"}]}\n' "$h3" > "$T/jobs.1103"
+refetch; release 2026-10-29T10:51:00Z
+check "DS-1565 AC2 a picked shard that failed is named as the lane failing, on the pick" \
+  '[ "$(mwait)" = "$h2 1103 macOS picked shard 1/1: failed" ] && grep -q "macOS picked shard 1/1 failed in run 1103 on ${h3:0:12}" <<< "$out"'
+
+# ---- DS-1594: an installed desk older than a job-name change dispatches the lane on main's head ------
+# DESK_RELEASE_MACOS_SHARD stands in for the shard names an older desk knows: one from before
+# `macOS picked shard` counts `macOS shard` only. Run 1201 on k1 tested the pick h3 and passed, which
+# that desk cannot count, so it waits on macOS with nothing to install.
+old_desk(){ out=$(DESK_RELEASE_MACOS_SHARD='^macOS shard' DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW="$1" node "$B/maintenance.mjs" step 2>&1); }
+# since <time>: release.json's wait on macOS began then.
+since(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_wait = { ...s.macos_wait, since: process.argv[2] }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1"; }
+dispatched(){ node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).macos_dispatch; console.log(d ? d.sha : "")' "$T/maint/release.json"; }
+echo '[]' > "$T/macos-done.json"; inst=$(installed)
+upstream k1; k1=$(originhead); echo pending > "$T/check.$k1"
+printf '[{"databaseId":1201,"headSha":"%s","attempt":1,"updatedAt":"2026-12-11T18:50:00Z"}]\n' "$k1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","status":"completed","conclusion":"success"},{"name":"macOS picked shard 1/1 on %s","status":"completed","conclusion":"success"}]}\n' "$h3" > "$T/jobs.1201"
+refetch; old_desk 2026-10-29T10:52:00Z; since 2026-10-29T05:00:00Z
+old_desk 2026-10-29T10:59:00Z
+check "DS-1594 AC1 under 6 hours on macOS: no dispatch" '[ "$(calls dispatch)" = 0 ] && [ "$(installed)" = "$inst" ] && grep -q "waiting on macOS" <<< "$out"'
+old_desk 2026-10-29T11:01:00Z
+check "DS-1594 AC1 past 6 hours with main's head still waiting on its tests check: no dispatch, and it says it waits for that check" \
+  '[ "$(calls dispatch)" = 0 ] && grep -q "dispatches the macOS lane on main once main.s head ${k1:0:12} passes its tests check (pending)" <<< "$out"'
+pass "$k1"; old_desk 2026-10-29T11:02:00Z
+check "DS-1594 AC1 AC3 an older desk that cannot count a passed picked-shard run dispatches the lane on main's head, whose tests check passed, and logs it" \
+  '[ "$(cat "$T/dispatch.calls")" = "workflow run nightly-macos.yml --ref main" ] && [ "$(dispatched)" = "$k1" ] && [ "$(installed)" = "$inst" ] && mlog | grep -q "release: dispatched the macOS lane (nightly-macos.yml) on main.s head ${k1:0:12}, whose tests check passed"'
+old_desk 2026-10-29T11:12:00Z
+check "DS-1594 AC1 once per commit" '[ "$(calls dispatch)" = 1 ] && ! grep -q "dispatched" <<< "$out"'
+upstream k2; k2=$(originhead); pass "$k2"; touch "$T/dispatch.down"; refetch; old_desk 2026-10-29T11:20:00Z
+check "DS-1594 AC1 a dispatch that fails is said, and not recorded" '[ "$(calls dispatch)" = 1 ] && [ "$(dispatched)" = "$k1" ] && grep -q "could not dispatch the macOS lane" <<< "$out"'
+rm "$T/dispatch.down"; old_desk 2026-10-29T11:21:00Z
+check "DS-1594 AC1 a new head is dispatched once more" '[ "$(calls dispatch)" = 2 ] && [ "$(dispatched)" = "$k2" ]'
+# stalled <since> [base]: the stall began then and is raised again; with a base, the lane's dispatch was behind that one.
+stalled(){ node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.stall = { ...s.stall, since: process.argv[2] }; delete s.stall.raised; if (process.argv[3]) s.macos_dispatch.base = process.argv[3]; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$1" "${2:-}"; }
+stalled 2026-10-28T23:00:00Z; old_desk 2026-10-29T11:21:30Z
+check "DS-1594 AC2 the stall names the lane's dispatch behind the installed base" \
+  'grep -q "has been ahead of the installed ${inst:0:12} .*The release dispatched the macOS lane on ${k2:0:12} at " <<< "$out"'
+stalled 2026-10-28T23:00:00Z 0000000000000000000000000000000000000000; old_desk 2026-10-29T11:21:40Z
+check "DS-1594 AC2 a dispatch behind another installed base is not named as the cause" \
+  'grep -q "has been ahead of the installed ${inst:0:12}" <<< "$out" && ! grep -q "The release dispatched" <<< "$out"'
+# This desk counts the picked shard (its verdict kept as an older desk kept one, so read again) and installs the pick.
+remember 1201 true; release 2026-10-29T11:22:00Z
+check "DS-1594 this desk counts the picked shard and installs the pick, with no dispatch" '[ "$(installed)" = "$h3" ] && [ "$(calls dispatch)" = 2 ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

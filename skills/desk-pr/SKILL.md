@@ -239,7 +239,7 @@ about immediately, not at the bottom of a finished PR description.
 | "Close #N after …" in a step for later | GitHub closes #N at merge. Name the issue first: "#N can be closed after …" |
 | A one-off script in the diff | Run it from the branch, delete it, don't merge it |
 | An infra PR with no ping drafted | Draft the note to the §4 infra owner; never send it |
-| `gh pr edit --body-file` from your local draft | It wipes what CI and bots added. Fetch the live body and change only what sits between desk's markers |
+| `gh pr edit --body-file` from your local draft | It wipes what CI and bots added. Swap only what sits between desk's markers into the live body with `pr-body.mjs swap`, then `pr-body.mjs write` |
 | Placeholder rows left in the merged body | Script: check its exit code. By hand: say "delete these rows" |
 | Uploading when §3 says `ask`, because it was fine last time | `ask` means every run. Standing permission is a §3 `yes`, never an inference |
 | Filling cells by hand after exit 4 or 7 | Run the script again (after a 7, not before the time it printed): `<dir>.tags.json` keeps every link, so nothing is uploaded twice |

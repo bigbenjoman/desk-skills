@@ -10,7 +10,7 @@
 # Scratch HOME only; nothing reads or writes your config.
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-readme.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
 README="${README_FILE:-$SRC/README.md}"
 PASS=0; FAIL=0

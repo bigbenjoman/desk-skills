@@ -1,7 +1,10 @@
 #!/usr/bin/env node
 // The levers controller's hard trips: every pass, in a repo whose levers row reads `auto`, a lever
-// that did visible harm on one of its tickets is reverted there at once, with no statistics. Each trip
-// is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
+// that did visible harm on one of its tickets is looked for, with no statistics. One event is too thin to
+// turn a lever off on, so such a trip holds the lever and raises one needs_you item (`trip_held`) naming
+// it; only a confirmed P0, a blind audit's (levers-audit.mjs, trip `audit-p0`), and a trip the registry
+// declares `hard` for its lever (start-text's post-merge revert) revert at once. Each
+// trip is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
 //
 //   skipped-preflight-failure  a start that skipped its preflight on a matching fingerprint was refused
 //                              a tool or permission the preflight checks (a write in its own worktree,
@@ -20,7 +23,7 @@
 //                              another of the lever's trips counts as a rate (codex's dead seats) is
 //                              left to that trip
 //   codex-dead-seats           more than the trip's rate of the last `calls` desk-codex finder and
-//                              refuter calls across the lever's on-arm tickets died (exit 124 or 75),
+//                              refuter calls across the lever's on-arm tickets died (exit 124, 75 or 77),
 //                              cited at the latest of them
 //
 // A trip counts only for a ticket on the lever's arm in its current state: drawn `on` under the trial
@@ -42,23 +45,25 @@
 //   node levers-trips.mjs record-skip --state <dir> --ticket <KEY> --worktree <dir> [--probe <cmd>]... [--jira 1] [--codex 1]
 //   node levers-trips.mjs record-step --state <dir> --ticket <KEY> --lever <name> --step <step> --exit <n> [--session <id>] [--error <text>]
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REGISTRY, KEPT_STATES, armOn } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
-import { leverStatesIn, trialId } from './levers-auto.mjs';
+import { leverStatesIn, inTrialRun } from './levers-auto.mjs';
 import { runsPath } from './findings.mjs';
 import { postMergePath } from './post-merge.mjs';
 import { readLogFile } from './harvest.mjs';
 import { logRound, workerLogs } from './worker-cost.mjs';
 import { WAITING_CLASSES } from './failure-class.mjs';
-import { toolOutcomes, codexCalls } from './log-tool-calls.mjs';
+import { toolOutcomes, codexCalls, WRITE_TOOLS } from './log-tool-calls.mjs';
 import { priorRevertsOf, revertTarget, frozenText } from './levers-evaluate.mjs';
 import { answerEntriesSince } from './handoff.mjs';
 import { recordLeverDecision } from './lever-changes.mjs';
 import { batchPaths } from './desk-env.mjs';
 import { everyTicket, owesReopen } from './queue-store.mjs';
 import { blockersOf } from './queue-states.mjs';
+import { shellParts } from './shell-parts.mjs';
 
 export const ACTOR = 'trip';
 // The states a trip reverts from.
@@ -66,7 +71,6 @@ export const REVERTIBLE = Object.freeze(['trial', 'adopted', 'settled']);
 const HOUR_MS = 3_600_000;
 // The exit a shell gives a command it cannot find.
 const NOT_FOUND = 127;
-const WRITE_TOOLS = Object.freeze(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const AGENT_TOOLS = Object.freeze(['Agent', 'Task']);
 const snake = (k) => k.replace(/-/g, '_');
 
@@ -127,7 +131,7 @@ export function onArm(t, lever, s, slug, events, registry = REGISTRY) {
   if (!pin || typeof pin !== 'object' || Array.isArray(pin)) return false;
   // A lever with more than two arms is on its arm on any value but its baseline.
   const on = armOn(registry[lever], pin.arms?.[lever]);
-  if (s.state === 'trial') return on && pin.trial_ids?.[lever] === trialId(slug, lever, s);
+  if (s.state === 'trial') return on && inTrialRun(pin.trial_ids?.[lever], slug, lever, s);
   if (KEPT_STATES.includes(s.state)) {
     if (!(pin.set ?? []).includes(lever)) return false;
     const since = liveSince(events, lever, registry);
@@ -201,23 +205,8 @@ export function stepPattern(step) {
 // Whether Bash command `cmd` is one command, so its exit is that command's: no `;`, `&&`, `||`, `|`,
 // `&`, newline or subshell outside quotes and `$( )`. A redirection's `&` (`2>&1`, `&>`) is not a separator.
 export function oneCommand(cmd) {
-  const s = String(cmd ?? '').trim();
-  let quote = null;
-  let depth = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quote === "'") { if (c === "'") quote = null; continue; }
-    if (c === '\\') { i++; continue; }
-    if (quote === '"') { if (c === '"') quote = null; continue; }
-    if (c === "'" || c === '"') { quote = c; continue; }
-    // `$( )` is a value inside the command; a bare `( )` at the top is a subshell of commands.
-    if (c === '(') { if (!depth && s[i - 1] !== '$') return false; depth++; continue; }
-    if (c === ')') { depth = Math.max(0, depth - 1); continue; }
-    if (depth) continue;
-    if (c === ';' || c === '|' || c === '\n' || c === '\r') return false;
-    if (c === '&' && s[i - 1] !== '>' && s[i - 1] !== '<' && s[i + 1] !== '>') return false;
-  }
-  return true;
+  const { parts, last, subshell } = shellParts(String(cmd ?? '').trim());
+  return parts.length < 2 && !last && !subshell;
 }
 
 // Whether Bash command `cmd` runs the step `re` matches as its own program, alone: one command whose
@@ -255,7 +244,7 @@ export const DETECTORS = Object.freeze({
     const re = stepPattern(trip.step);
     const called = re ? logOutcomes(state, t.key, t.levers?.at, cache).filter((o) => o.tool === 'Bash' && !o.denied && counts(o.exit) && runsStep(re, o.input?.command))
       .map((o) => {
-        const error = `${trip.step} exited ${o.exit}${o.text ? `: ${o.text.slice(0, 200)}` : ''}`;
+        const error = `${trip.step} exited ${o.exit}${o.text ? `: ${cutText(o.text, 200)}` : ''}`;
         return { file: o.file, line: o.line, error, why: error };
       }) : [];
     return [...recorded, ...called];
@@ -273,7 +262,7 @@ export const DETECTORS = Object.freeze({
     return logOutcomes(state, t.key, t.levers?.at, cache).flatMap((o) => {
       const skip = skipped.find((s) => s.session === o.session);
       if (!skip || !preflightChecks(o, skip.rec)) return [];
-      const what = o.tool === 'Bash' ? `\`${bare(o.input?.command).slice(0, 120)}\`` : o.tool;
+      const what = o.tool === 'Bash' ? `\`${cutText(bare(o.input?.command), 120)}\`` : o.tool;
       return [{ file: o.file, line: o.line, why: `its start skipped the preflight and ${o.denied ? 'was refused' : 'could not find the binary of'} ${what}, which the preflight checks` }];
     });
   },
@@ -341,7 +330,10 @@ export const RATE_DETECTORS = Object.freeze({
 export function findTrips({ slug, state, queue, states, events, now = Date.now(), registry = REGISTRY }) {
   const byLever = leverStatesIn(events, registry);
   // One record can trip each lever its ticket was on, so a citation is per lever.
-  const cited = new Set(events.filter((e) => e.kind === 'trip').map((e) => `${e.lever}|${e.evidence_file}|${e.evidence_line}`));
+  // A trip event cites its record for every trip; a held one only for the trip type it held, so a held rate
+  // trip does not hide another trip type that cites the same call.
+  const cited = new Set(events.filter((e) => e.kind === 'trip' || (e.kind === 'needs_you' && e.reason_code === 'trip_held')).map((e) => `${e.lever}|${e.kind === 'trip' ? '' : e.trip}|${e.evidence_file}|${e.evidence_line}`));
+  const isCited = (lever, trip, r) => cited.has(`${lever}||${r.file}|${r.line}`) || cited.has(`${lever}|${trip}|${r.file}|${r.line}`);
   const found = [];
   const cache = new Map();
   for (const [lever, reg] of Object.entries(registry)) {
@@ -358,7 +350,9 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
       if (!detect || hit) continue;
       let r = null;
       try { r = detect({ state, tickets, trip, cache }); } catch { r = null; }
-      if (r && !cited.has(`${lever}|${r.file}|${r.line}`)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
+      // A rate already held for this run of the state is no hit: it would take the lever's one hit each pass
+      // and keep the per-ticket trips below from being read.
+      if (r && !isCited(lever, trip.id, r) && !rateAsked(events, lever, trip.id, s.id)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
     }
     for (const t of hit ? [] : tickets) {
       for (const trip of reg.trips) {
@@ -366,7 +360,7 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
         if (!detect) continue;
         let recs = [];
         try { recs = detect({ state, t, queue, lever, trip, now, cache, registry }); } catch { recs = []; }
-        const r = recs.find((x) => !cited.has(`${lever}|${x.file}|${x.line}`));
+        const r = recs.find((x) => !isCited(lever, trip.id, x));
         if (r) { hit = { lever, trip: trip.id, ticket: t.key, from: s.state, from_id: s.id, ...r }; break; }
       }
       if (hit) break;
@@ -390,10 +384,16 @@ export function applyTrips({ slug, name = slug, repo = null, decisionsState = ba
     });
     if (!lines) continue;
     written.push(...lines);
+    if (lines[0].kind !== 'trip') continue; // a held trip changed nothing, so there is no call to list
     recordLeverDecision([lines[0]], { slug, repo, state: decisionsState });
   }
   return written;
 }
+
+// A rate trip `trip` on `lever` already held for Ben's call in the run of its state with id `fromId`.
+const rateAsked = (events, lever, trip, fromId) => events.some((y) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && (y.from_id ?? null) === (fromId ?? null));
+
+const heldCites = (y, lever, trip, file, line) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && y.evidence_file === file && y.evidence_line === line;
 
 // The events trip `x` writes on the lever log `events` (read under its lock): the trip, then its
 // needs_you where it froze the lever or names an error or a defect. None while the lever is no longer in
@@ -409,6 +409,21 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // Stamped no earlier than what the log already holds (lever-log.mjs stampAfter): a trip read before a
   // levers undo restored the lever, and written after it, would otherwise replay before the restore.
   at = stampAfter(events, at);
+  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`), or a trip the
+  // registry declares `hard` for this lever (start-text's post-merge revert), turns a lever off on one
+  // event. Any other single trip holds the lever and asks Ben, once for each record it cites.
+  const hard = x.trip === AUDIT_P0.id || (registry[x.lever]?.trips ?? []).some((y) => y.id === x.trip && y.hard);
+  if (!hard) {
+    if (events.some((y) => heldCites(y, x.lever, x.trip, x.file, x.line))) return [];
+    // A rate trip cites the newest call in its window, so each new call would ask again: one ask for each
+    // run of the state it was read in.
+    if (RATE_DETECTORS[x.trip] && rateAsked(events, x.lever, x.trip, x.from_id)) return [];
+    return [{
+      kind: 'needs_you', lever: x.lever, actor: ACTOR, reason_code: 'trip_held', at, ticket: x.ticket, trip: x.trip, from_id: x.from_id ?? null,
+      evidence_file: x.file, evidence_line: x.line, ...(x.error ? { error: x.error } : {}),
+      reason: `${x.lever} was not turned off in ${name}: one event, ${x.trip} on ${x.ticket ?? 'its tickets'} (${x.error ?? x.defect ?? x.why}), is too thin to revert on (${x.file}:${x.line}). It stays ${s.state}, with its evidence, until you turn it off.`,
+    }];
+  }
   const e = {
     kind: 'trip', lever: x.lever, from: s.state, to: revertTarget(priorRevertsOf(events, x.lever)), actor: ACTOR, reason_code: snake(x.trip), at,
     reason: `${x.trip} on ${x.ticket}: ${x.why} (${x.file}:${x.line})`, trip: x.trip, ticket: x.ticket,
@@ -438,7 +453,12 @@ export function runTrips({ slug, name = slug, repo = null, state, queue, states,
   const trips = findTrips({ slug, state, queue, states, events: log.events, now, registry });
   const events = applyTrips({ slug, name, repo, trips, registry, now });
   const changed = events.filter((e) => e.kind === 'trip');
-  return { events, line: changed.length ? `levers trips: ${changed.map((e) => `${e.lever} ${e.from} → ${e.to} (${e.trip} on ${e.ticket})`).join(', ')}` : null };
+  const held = events.filter((e) => e.kind === 'needs_you' && e.reason_code === 'trip_held');
+  const parts = [
+    ...(changed.length ? [`levers trips: ${changed.map((e) => `${e.lever} ${e.from} → ${e.to} (${e.trip} on ${e.ticket})`).join(', ')}`] : []),
+    ...(held.length ? [`levers trips held: ${held.map((e) => `${e.lever} (${e.trip} on ${e.ticket})`).join(', ')}`] : []),
+  ];
+  return { events, line: parts.length ? parts.join('; ') : null };
 }
 
 // ---- the command line ---------------------------------------------------------------------------------

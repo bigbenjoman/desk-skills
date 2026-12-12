@@ -97,7 +97,7 @@ t('a dry run says what it would do and changes nothing',
   t('#1532 a repair closed on its changes being on the base writes no closed_green', (of(onBase, 'write')[0]?.fields ?? []).some((f) => f.startsWith('closed_green')), false);
 }
 {
-  // The decider alone: what the push-fix step answers is stubbed; pushRepairFix (pass.mjs) runs in test_pass_spawns.sh.
+  // The decider alone: what the push-fix step answers is stubbed; pushRepairFix (pass.mjs) runs in test_pass_spawns_recovery.sh.
   const left = { key: 'base-red-main-20261126175511', state: 'done', branch: 'fix/base-red-main-20261126175511', worktree: '/w/x', result: { pr: null, summary: 'its worker finished' } };
   const live = { repairKey: left.key };
   const as = drive(snap([left], live), { 'push-fix': { pr: '3813' } });

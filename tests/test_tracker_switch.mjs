@@ -47,7 +47,7 @@ t('AC1 an issue ticket no batch holds whose GitHub issue is closed is refused', 
 t('AC2 a new slug is refused under Tracker jira: new work comes from Jira', kind('brand-new-thing'), 'refused');
 t('AC2 the refusal says what an issue or slug ticket needs under a tracker', /already in one of this repo's batches/.test(E.ticketKind('brand-new-thing').error), true);
 {
-  const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'ticket-kind', 'issue-12'], { encoding: 'utf8', env: process.env });
+  const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'ticket-kind', 'issue-12'], { encoding: 'utf8', env: process.env });
   t('AC1 desk-env ticket-kind says issue from the command line too', `${r.status} ${r.stdout.trim()}`, '0 issue');
 }
 
@@ -77,9 +77,9 @@ t('AC2 the refusal says what an issue or slug ticket needs under a tracker', /al
   t('AC3 an unchanged row says nothing', E.trackerChangeLines('jira', 'jira', inflight).length, 0);
   t('AC3 a change with no ticket of the old kind in flight says nothing', E.trackerChangeLines('none', 'jira', { issue: [], slug: [], tracker: ['DS-5'], other: [] }).length, 0);
   t('AC3 jira -> none names the Jira keys still in flight', /^1 ticket in flight is a jira key \(DS-5\)/.test(E.trackerChangeLines('jira', 'none', inflight)[0] ?? ''), true);
-  const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'tracker-change', 'none', 'jira'], { encoding: 'utf8', env: process.env });
+  const r = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'tracker-change', 'none', 'jira'], { encoding: 'utf8', env: process.env });
   t('AC3 desk-env tracker-change prints the line', r.status === 0 && r.stdout.startsWith('2 tickets in flight'), true);
-  const bad = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env.mjs'), 'tracker-change', 'none'], { encoding: 'utf8', env: process.env });
+  const bad = spawnSync('node', [join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs'), 'tracker-change', 'none'], { encoding: 'utf8', env: process.env });
   t('AC3 desk-env tracker-change wants both rows', bad.status, 2);
 }
 

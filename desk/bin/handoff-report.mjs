@@ -6,7 +6,9 @@
 // else the one the hook stamped in its per-session state (<DESK_HOME>/handoff/<session>.json: `arm`, or
 // the §2 rows `pct`/`pct_1m` it read at the session's first check, on the window its model and peak
 // context give), else that of the session whose handoff it resumed; a session with none is `unknown`,
-// shown and never recommended. An arm whose threshold, in tokens, is below the mean resume overhead
+// shown and never recommended. A session whose state says its window could not be read
+// (`window_unknown`: no model at launch or in its transcript) is `T%, window unknown` whatever its
+// injection names, shown on no window and never recommended. An arm whose threshold, in tokens, is below the mean resume overhead
 // measured on its window is flagged as below start-up cost, one whose sessions hand off in a loop, and
 // never recommended. Per arm: sessions, handoffs per
 // session (compactions, and sessions that start from a .handoffs/*.md file), the resume overhead of
@@ -66,6 +68,7 @@ import { FINISHED, STATES } from './queue-states.mjs';
 import { prOutcomes } from './pr-outcomes.mjs';
 import { WATCH_DAYS } from './post-merge.mjs';
 import { marksStage } from './harvest.mjs';
+import { shellCommands } from './log-tool-calls.mjs';
 import { hookState } from './handoff.mjs';
 import { LARGE_WINDOW, SMALL_WINDOW, default1m } from './model-windows.mjs';
 
@@ -124,30 +127,6 @@ const HANDOFF_FILE = /\.handoffs\/[A-Za-z0-9._-]+\.md/;
 const inputOf = (r) => r.uncached + r.w5m + r.w1h + r.read;
 const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => (typeof x === 'string' ? x : x?.text ?? '')).join('\n') : '');
 
-// A shell command as its simple commands, each a list of words with the quotes removed, split on
-// unquoted ;, &, |, parentheses and newlines. Enough to find gh and git calls; not a shell.
-function commandsIn(cmd) {
-  const out = [];
-  let words = [];
-  let w = null;
-  let q = null;
-  const end = () => { if (w != null) words.push(w); w = null; };
-  const cut = () => { end(); if (words.length) out.push(words); words = []; };
-  for (let i = 0; i < cmd.length; i += 1) {
-    const c = cmd[i];
-    if (q) {
-      if (c === q) q = null;
-      else w += c === '\\' && q === '"' && i + 1 < cmd.length ? cmd[++i] : c;
-    } else if (c === "'" || c === '"') { q = c; w ??= ''; }
-    else if (c === '\\' && i + 1 < cmd.length) w = (w ?? '') + cmd[++i];
-    else if (c === ' ' || c === '\t') end();
-    else if ('\n;&|()'.includes(c)) cut();
-    else w = (w ?? '') + c;
-  }
-  cut();
-  return out;
-}
-
 // gh flags that take a value, so the word after one is not a positional.
 const GH_VALUED = new Set(['-t', '--title', '-H', '--head', '-R', '--repo', '-b', '--body', '-B', '--base', '-F', '--body-file',
   '--subject', '-A', '--author-email', '--match-head-commit', '-l', '--label', '-a', '--assignee', '-r', '--reviewer', '-m', '--milestone', '-p', '--project', '-T', '--template']);
@@ -159,7 +138,7 @@ const MERGED = /merged pull request \S*?#(\d+) \((.+)\)/i;
 function workIn(command, output) {
   const prs = [];
   const pushed = [];
-  for (let words of commandsIn(command)) {
+  for (let words of shellCommands(command)) {
     while (words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'rtk')) words = words.slice(1);
     // A redirection (`2>`, `>out`, the file after a bare `>`) and a bare variable (`$1`) are not
     // arguments we can read; a quoted body holding `$(cat <<EOF ...)` is.
@@ -202,7 +181,7 @@ function workIn(command, output) {
   }
   return { prs, pushed };
 }
-const label = (a) => (a ? `${a.pct}% of ${a.window.toLocaleString('en-US')}` : 'unknown');
+const label = (a) => (!a ? 'unknown' : a.window ? `${a.pct}% of ${a.window.toLocaleString('en-US')}` : `${a.pct}%, window unknown`);
 const rowName = (window) => (window >= 1_000_000 ? 'Handoff at context % on a 1M window' : 'Handoff at context %');
 
 // One transcript's session: its arm, handoffs, resume overheads, dollars and active hours.
@@ -306,6 +285,14 @@ function stampedArm(state, s) {
   const window = s.peak > SMALL_WINDOW || default1m(state.model ?? s.model) || /\[1m\]/i.test(String(state.model ?? '')) ? LARGE_WINDOW : SMALL_WINDOW;
   const pct = window >= LARGE_WINDOW && typeof state.pct_1m === 'number' ? state.pct_1m : state.pct;
   return pct > 0 ? { pct, window } : null;
+}
+
+// A session whose window the hook could not read (its state's `window_unknown`: no model at
+// launch or in its transcript): its threshold on no window, with why, never read as 200k, which is
+// only the hook's fallback. Null with no threshold armed.
+function unknownArm(state) {
+  const pct = Number(state.arm?.pct ?? state.pct);
+  return pct > 0 ? { pct, window: null, unknown: String(state.window_unknown) } : null;
 }
 
 // Claude Code's project folder name for a directory.
@@ -628,7 +615,10 @@ if (isMain) {
     let text = '';
     try { text = readFileSync(f, 'utf8'); } catch { continue; }
     const s = sessionOf(f, text);
-    s.arm ??= stampedArm(hookState(stateDir, s.id), s);
+    const state = hookState(stateDir, s.id);
+    // An injection names the 200k the hook fell back to; the state says that window was not known.
+    if (state?.window_unknown) s.arm = unknownArm(state);
+    else s.arm ??= stampedArm(state, s);
     sessions.push(s);
   }
   // A resumed session with no injection of its own ran under the arm of the session that named its handoff.

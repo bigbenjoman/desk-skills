@@ -10,9 +10,11 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { spawnAsync } from './build-memo.mjs';
+import { cutText } from './cut-text.mjs';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
-import { CHECK_TIMEOUT_MS, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
+import { CHECK_TIMEOUT_MS, claudeDefaultSubscription, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
 import { WORKER_LOG } from './worker-cost.mjs';
 
 // A login for a folder no subscriptions row names.
@@ -21,11 +23,12 @@ const envLogin = (dir) => login({ tool: 'claude', name: basename(dir), folder: d
 // The Claude logins the subscriptions file lists, then the folders under ~/.claude-logins it does not
 // (on standby with a file, no rule without one), each once by folder. The default folder comes first
 // and is always read, as is the caller's own CLAUDE_CONFIG_DIR, so a session or worker started under
-// a folder the file does not name is never missed. Only folders that exist.
+// a folder the file does not name is never missed. Only folders that exist, and of those under
+// ~/.claude-logins only the ones that are logins (logins.mjs notALogin) or that `keep` names.
 //   -> [login]
-export function claudeLogins(env = process.env) {
+export function claudeLogins(env = process.env, { keep = [] } = {}) {
   const extra = env.CLAUDE_CONFIG_DIR ? [envLogin(resolve(env.CLAUDE_CONFIG_DIR))] : [];
-  return toolLogins('claude', readSubscriptions(subscriptionsPath()), extra).filter((l) => !l.configDir || isDir(l.dir));
+  return toolLogins('claude', readSubscriptions(subscriptionsPath()), extra, { keep }).filter((l) => !l.configDir || isDir(l.dir));
 }
 
 // The logins work may be running on: every login above, then each removed one whose folder exists, as
@@ -53,10 +56,12 @@ export const probeLogins = () => claudeLogins().filter(inUse);
 
 // The folders of the logins work runs on: the Claude default, and the login each subscription `of`
 // picks from the subscriptions file resolves to (repoSubscription's results), by default every
-// configured repo's from its own row. A subscription no repo runs on is not among them.   -> Set of dirs
+// configured repo's from its own row. A subscription no repo runs on is not among them. The Claude
+// default stays one while an OpenCode Go subscription is the coding default: a Go repo's calls run on it.
+//   -> Set of dirs
 export function workLoginDirs(of = (subs) => repoSubscriptions({ repoSubscription }, subs)) {
   const subs = readSubscriptions(subscriptionsPath());
-  return new Set([repoSubscription(subs, { value: 'default' }), ...of(subs)].map((r) => r.login?.dir).filter(Boolean));
+  return new Set([claudeDefaultSubscription(subs), ...of(subs)].map((r) => r.login?.dir).filter(Boolean));
 }
 
 // The login a config folder is, or a login for that folder when no reader knows it. Null or empty is
@@ -74,12 +79,22 @@ export const loginKey = (l) => (l?.configDir ? String(l.name).replace(/[^A-Za-z0
 // look like "nothing is running".
 //   -> { ok: true, live: [{ ...agent, login, configDir }] } | { ok: false, live: null, why }
 export function readRegistry({ env = process.env } = {}) {
+  return registryOf(runningLogins(env), (l) => spawnSync('claude', ['agents', '--json'], { env: loginEnv(l, env), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] }));
+}
+// readRegistry's answer, every login's `claude agents --json` running at once, none blocking.
+export async function readRegistryAsync({ env = process.env } = {}) {
+  const logins = runningLogins(env);
+  const runs = await Promise.all(logins.map((l) => spawnAsync('claude', ['agents', '--json'], { env: loginEnv(l, env), timeout: CHECK_TIMEOUT_MS })));
+  return registryOf(logins, (l, i) => runs[i]);
+}
+// The registry from each login's run, runOf(login, index), in the logins' order.
+function registryOf(logins, runOf) {
   const live = [];
-  for (const l of runningLogins(env)) {
-    const r = spawnSync('claude', ['agents', '--json'], { env: loginEnv(l, env), encoding: 'utf8', timeout: CHECK_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const [i, l] of logins.entries()) {
+    const r = runOf(l, i);
     const at = `the registry of claude login ${l.name} (${l.folder})`;
     if (r.error || r.signal) return { ok: false, live: null, why: `${at}: ${r.error?.code === 'ETIMEDOUT' || r.signal ? `no answer within ${CHECK_TIMEOUT_MS / 1000}s` : r.error.message}` };
-    if (r.status !== 0) return { ok: false, live: null, why: `${at}: exited ${r.status}${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n').pop().slice(0, 200)}` : ''}` };
+    if (r.status !== 0) return { ok: false, live: null, why: `${at}: exited ${r.status}${(r.stderr ?? '').trim() ? `: ${cutText(r.stderr.trim().split('\n').pop(), 200)}` : ''}` };
     let list;
     try { list = JSON.parse(r.stdout || '[]'); } catch { return { ok: false, live: null, why: `${at}: not JSON` }; }
     if (!Array.isArray(list)) return { ok: false, live: null, why: `${at}: not a list` };

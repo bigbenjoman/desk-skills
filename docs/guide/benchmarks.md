@@ -24,6 +24,24 @@ node ~/.claude/desk/bin/skill-eval.mjs --skill <name|dir> --tasks <tasks.json> -
 
 `evals/desk-pr.json` is desk-pr's task set; its last report is `docs/evals/desk-pr/report.md`.
 
+**`skill-eval.mjs --finders`** is the gate for a finder model change. It replays reviewed PRs at their
+recorded heads through review seats, each on a model and effort you name, and scores each seat's
+recall of the PRs' known P0 and P1 findings and its false positives after refutation, each with a 95%
+interval, against the pass rule the eval file under `evals/finders/` records (`evals/finders/README.md`;
+an eval file with no rule is refused). A seat is `<agent>=<model>[:<effort>]` (a Claude seat, at high
+effort when none is named), `<agent>=<provider>/<model>[:<effort>]` (the same seat on an endpoint from
+the bench's providers file) or `codex` (`desk-codex finder` at config §3b Codex review's finder row).
+Each runs its Phase 3 prompt in a worktree at the PR's head with the review agents file. The report
+lists each seat's effort, its result against the rule (none for a seat with a run not finished), the
+finds no other seat made, and the misses slice apart; the same `--seed` picks the same PRs in the same
+order. A run claude stops at `--max-budget-usd` is reported as not run:
+
+```
+node ~/.claude/desk/bin/skill-eval.mjs --finders --eval evals/finders/<set>.json --repo <checkout> \
+  --seat lena-code-reviewer=opus --seat lena-code-reviewer=sonnet --seat codex --max-budget-usd 2 \
+  [--total-budget-usd 20] [--seed <s>] [--sample <n>] [--out <dir>] [--timeout 1200] [--refuter-model opus]
+```
+
 **`bench.mjs`** runs named arms over frozen tasks taken from real merged tickets. Each run gets a
 throwaway checkout of the task's repo at the commit the ticket started from: a repository of its
 own with no remote and no later history, so the merged fix is not there to read and there is
@@ -68,7 +86,8 @@ weekly window, when less than the reserve is left, or when the reading is missin
 minutes or cannot be parsed. A missing reading is never read as zero. The whole rise in weekly use
 during a run's session, other work on that account included, is that run's `quota.points` in its
 `result.json`; the reading is taken again once the session ends, before the hidden tests are scored,
-so a long wait for the test lock is not counted, and is kept per computer in `<usage dir>/bench-quota.jsonl`. The points are printed at
+so a long wait for the test lock is not counted, and is kept per computer in `<usage dir>/bench-quota.jsonl`, with every window
+of each reading by its key in `windows_before` and `windows_after`. The points are printed at
 every stop and in the report. Run it again once the window resets and it picks up at the first task
 and arm not yet scored. The cap and reserve are per computer, set as the machine profile's Sizing rows
 `bench-cap-points` and `bench-reserve-percent` (unset: 10 points and 25%), which `/desk-setup` asks
@@ -85,9 +104,16 @@ window on the row serving the model. The 5-hour window is 20% of that limit, the
 month 100%, and the cap and reserve apply to each window. A run's `quota.points` is its share of the
 weekly window, and `quota.windows` holds its share of each window. Every stop line and report row
 for Go says it counts the bench's own use only, since use of the plan outside the bench is invisible
-to it. The bench stops before the next run on that model, naming the model and the reason, when a
-response's allowance is missing, is not a finite non-negative number or has a shape it does not know,
-or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
+to it. A response that carries no allowance does not stop the bench: the run counts what its other
+responses carried, and its ledger line says how many carried none (`missing`). Where none carried one,
+or the run ended on an upstream error (the proxy records each error response by its status; an error
+the client retried past counts nothing), the run is
+read from Go's usage meter instead: the rise in its monthly `percent` across the run, read as the run
+starts and ends, times the model's monthly limit, never less than what its responses did report. That
+line says `method: "meter"`. The bench stops before the next run on that model, naming the model and
+the reason, when the meter cannot be read either (the stop names the meter's error and the `settle`
+command below), when a response's allowance is not a finite non-negative number or has a shape it does
+not know, or when no plan table row gives the model a monthly limit. A run whose allowance was never recorded
 holds that model's runs until the run is 30 days old, or until it is settled with
 `node bench-quota.mjs settle <run id, or a unique part of it> <usd> [why]`, which appends the run's
 line with those dollars as its allowance and the reason given. State what the run counted, from the
@@ -125,6 +151,42 @@ fresh empty folder, checked again just before it starts, so the run cannot bill 
 tokens come from the session's own log. Its USD figure is claude's pricing at Anthropic's rates, so it
 is kept as `claude_priced_usd`, its `cost` is null, and it spends none of `--total-budget-usd`. On
 OpenCode Go, the proxy also records each response's `usage.opencode.allowance` for the guard.
+
+**Calibrating quota weights.** `quota-calib.mjs` measures how much of one Claude login's weekly
+allowance a token of each type costs on each model, so a cheaper model's saving can be counted in
+quota rather than dollars:
+
+```
+node quota-calib.mjs run --login <name> --arm <name>=<model> [--arm …] [--rounds <n>] [--calls <n>] [--gap-s <s>] [--drift <points>]
+node quota-calib.mjs fit <run file>
+```
+
+Each round runs three chunks per arm, each of `--calls` (default 4) `claude -p` calls on the login:
+`output` (about 20k tokens written), `input` (about 90k tokens of fresh input) and `cached` (the same
+90k tokens again, read from the cache). Each chunk is a run under the bench guard above: a fresh probe
+before and after it, its line in `bench-quota.jsonl`, and a stop before any chunk that would pass the
+cap or go under the reserve (it expects the most an earlier chunk of that arm and kind took, else of
+that arm, and never less than one point), or whose reading is missing or past the 30-minute freshness
+window. The stop names the guard: `cap`, `reserve`, `freshness` or `reading`, and fits the chunks so
+far only once the idle-drift check below passes. The weekly reading moves in whole steps,
+so set the cap for the run: every chunk should move the reading, or the fit has only rounding to go
+on.
+
+It refuses a login anything else is using, naming each: a ticket running on it in any batch (a worker
+here or a cloud session), a base fix, or a live session in that login's agent registry. Between
+chunks it waits `--gap-s` (default 60) seconds, and the reading before the next chunk, and one more
+after the last, is the idle-drift check: a rise of more than `--drift` points (default 0) while none
+of its chunks ran aborts the run with no weights written. So does a failed chunk or a weekly reset
+mid-run. Only a person starts it: it refuses inside an autopilot worker, a pass the supervisor started,
+or a cloud or scheduled Claude session.
+
+Each chunk's tokens by model and type, and the readings around it, go to
+`<usage dir>/quota-calib/<run>.jsonl`. The fit is least squares on the rise since the run's first
+reading, with a constant per chunk for the probes' own use, and the weights (weekly percent per
+million tokens) go to `<usage dir>/quota-weights.json` under the login's name, with `fitted_at`, each
+weight's standard error, and `loose`: the weights whose 95% interval is wider than 5% of them, usually
+fresh input, which claude mostly caches. A type no chunk used is `null`. A fit that cannot tell two
+weights apart, or that puts one below zero, writes nothing.
 
 **`bench-build.mjs`** writes that task set from merged PRs. For each one it records the base and
 merge commits and the ticket its title or branch names. It keeps the ticket's key, size, summary and
@@ -262,6 +324,22 @@ node ~/.claude/desk/bin/bench-replay.mjs --out <dir> [--state <dir>]… [--days 
   [--max-budget-usd 0.5] [--total-budget-usd 5] [--seed <s>] [--no-haiku]
 ```
 
+With `--reuse-opportunity` it asks something else: how often the tool result a worker had just read
+already gave its next step, so that step needed no model turn. It reads the worker logs (subagents'
+turns included), prints a table and stops: it runs no tool, calls no model and writes no file. A turn
+is eligible when it made one tool call that only reads, every call of the turn before it is known to
+have succeeded with nothing on stderr, and one of those results gives the exact command, or another
+tool's whole input as JSON. A call that writes, uses the network or runs a program desk does not know
+to only read is not eligible. Nor is any turn after a shell command: Claude Code logs a command's stderr
+as part of its output, so no log shows that it wrote nothing there. Those turns have rows of their own.
+The last row is an upper bound: the results hold every argument value, whatever chose the call, after a
+shell command or not. Each row gives its turns and cost, and their share of all turns and cost. Cost is
+at API list prices, with each turn's output estimated, since a log records output only per run:
+
+```
+node ~/.claude/desk/bin/bench-replay.mjs --reuse-opportunity [--state <dir>]… [--days 7]
+```
+
 **`bench-arm1.mjs`** runs arm 1: each task twice, as `filed` (the ticket text alone) and as `packet`
 (the ticket text with its task packet after it), both on opus at medium effort, with nothing else
 different. A task's packet is `<set dir>/packets/<task id>.md`, written from the ticket and the base
@@ -305,6 +383,55 @@ lists that stage's skill files instead:
 node ~/.claude/desk/bin/skill-ride.mjs [--days 14] [--logs <dir>]… [--skills <dir>]… [--files <stage>]
 ```
 
+**`test-output-replay.mjs`** measures how much of what a worker started at Stage 4b reads is test and
+build output, and how much of it each of two treatments would cover. It reads saved worker logs and
+runs nothing they name. `compact` is desk's own filter: it leaves out lines about passing tests and
+keeps every other line word for word. `rtk` is [RTK](https://github.com/rtk-ai/rtk)'s `rtk pipe`,
+used only where `rtk` is already on PATH; otherwise its columns read "unavailable", and the report
+gives only the share of bytes held by commands its filters name. The table ranks the commands by the
+bytes the model was shown, reads of a background run's output file included, with each treatment's
+share and the estimated bytes after it. What a treatment does not cover is listed with why (a piped
+command, output it does not recognise). The sample is fixed: the first run saves the newest
+`--sessions` finished start-4b sessions to `--sample`, each with a hash of its log, and later runs read
+only those, naming any whose log is gone or has changed:
+
+```
+node ~/.claude/desk/bin/test-output-replay.mjs --sample <file.json> [--sessions 20] [--logs <dir>]…
+```
+
+**`bench-test-output.mjs`** asks whether either treatment lowers cost or quota per accepted task. The
+first `--limit` tasks (default 12) run as the baseline, `compact` and `rtk`, all on one model at medium
+effort and scored by the same hidden tests. It spends under the bench's budgets, cap and reserve, and
+stored baseline runs are reused as in `bench-arm-pack.mjs`. In a treated run, a hook in that run's own
+settings sends each plain test or build command (one command of plain words and simple quotes, with no
+variable, pipe or redirect) through `test-output.mjs`, which runs it once, keeps its whole output in a
+log the model can read, and returns its exit status. A failed command's test names and output are kept
+word for word; past 24,000 characters the lines naming a failure are kept before any other, one too
+long to leave room for the others cut short, and the result names the log line the first missing one is
+at. Output a filter cannot read is shown unchanged and recorded as a fallback. The rtk arm is stopped
+before any run, saying why, where rtk is missing or has no filter for any command the tasks' repos
+configure: it has none for `tests/run.sh`, so on the DS-535 set it does not run.
+
+The printed report gives each arm's acceptance, failed attempts (earlier ones included), Claude quota
+points and API-equivalent cost per accepted task over every attempt, input tokens, elapsed time,
+retries (a command run again with no edit since), reads of the full log, fallbacks and unsupported
+commands. A missing cost or quota reading is said, never counted as zero. It then holds each treatment
+to a bar: at least 20% less median input over 12 paired tasks, no diagnostic line of a failed command
+lost and no fewer tasks accepted. A line is lost when the model was not shown it word for word as a line
+of its own, as often as it was printed: one past the 24,000 characters is, and so is one `rtk` rewrites.
+Each treatment reads met, not met, or insufficient evidence (fewer than 12 pairs, nothing treated, no
+failing command among them, a failed command in a format whose lost lines cannot be counted, or a pair
+whose sessions did not both name the same model: an alias such as `opus` can change meaning between a
+stored baseline and a new run, so name the full model in `--model`). Nothing is adopted from it. The
+tasks are whole implementation tasks, not Stage 4b sessions, so only the replay speaks for Stage 4b.
+`report` prints it again without running anything:
+
+```
+node ~/.claude/desk/bin/bench-test-output.mjs --tasks <tasks.json> --max-budget-usd <usd> [--total-budget-usd 5] \
+  [--out <dir>] [--timeout 1800] [--seed <n>] [--limit 12] [--baseline-arm opus] [--model opus]
+node ~/.claude/desk/bin/bench-test-output.mjs report --tasks <tasks.json> [--out <dir>] [--baseline-arm opus]
+```
+
 **`bench-arm2.mjs`** runs arm 2, a shadow Codex review seat against the current Opus finder seat, on
 the frozen tasks with real defects put back. `seed` takes a CSV of review findings (`repo`, `pr`, `file`,
 `line`, `acted_commit`, any other columns kept) and reverts, onto each task's merged tree, the hunk of
@@ -334,7 +461,20 @@ only there. It runs on the Codex login whose weekly reading the quota guard take
 and spends none of the USD budget. Its tokens come from its own session log, kept as
 `codex-session.jsonl`. Every tool call the sandbox refused is listed under `refusals` in its
 `result.json`, and the run is still scored on its hidden tests. The report gives the Claude and Codex
-allowances separate rows.
+allowances separate rows. A caller's Codex arm with `system` text gets it at the head of its prompt,
+kept as `system.md` as a Claude arm's is. A stored result for any arm with `system` text whose folder
+has no `system.md` ran without it: the bench marks it void and runs it again, and the report counts a
+void run as not run.
+
+Every Codex bench run, arm 2's seat included, and the blind judge run in a throwaway home under the
+desk usage dir, so they load none of your skills or user-level instructions, as a Claude side loads
+none. The quota guard's one-line usage probe, which scores nothing, runs in your own home. The
+throwaway home links to everything in your own but `~/.agents`, `~/.claude` and `~/.codex`, and to
+everything in the Codex login's folder but its `AGENTS.md`, `AGENTS.override.md`, `skills`, `plugins`, `memories` and
+`hooks.json`, so the login and its config still work. It is removed when the run ends, and
+`result.json` records it under `isolation`. A stored Codex result with no `isolation` is not
+comparable: the report lists it as not run, it gets no blind sheet, any blind score it has counts
+nowhere, and the next bench runs it again. Score that new run on sheets exported to a new `--dest`.
 
 `--fable` adds a fifth side, `fable`, on Claude Fable. Before you use it, confirm usage credits are
 switched off in the settings of every Claude account desk signs in with. A headless request that

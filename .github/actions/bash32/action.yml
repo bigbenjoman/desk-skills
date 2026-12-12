@@ -5,7 +5,7 @@ description: >-
 inputs:
   on-path:
     description: >-
-      'false' only builds and caches it, leaving PATH alone: tests.yml's bash 3.2 job does, so the
+      'false' only builds and caches it, leaving PATH alone: tests.yml's plan job does, so the
       shards that need it restore one build rather than each building their own.
     default: 'true'
 runs:

@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-worker-settings.XXXXXX")"; mkdir -p "$T/home" "$T/state"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -63,12 +63,12 @@ check "bash <repo script>: exact command allowed"         'allows "Bash(bash tes
 check "bash <repo script>: probed with bash --version"    '[[ "$out" == *"TOOLCHAIN_PROBE: bash --version"* ]] && allows "Bash(bash --version)"'
 check "bash <repo script>: no wholesale bash rule"        '! allows "Bash(bash:*)"'
 check "desk-env machine write denied, reads allowed"      'allows "Bash(desk-env:*)" && jq -e ".permissions.deny | index(\"Bash(desk-env machine write:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env machine set denied"                       'jq -e ".permissions.deny | index(\"Bash(desk-env machine set:*)\") and index(\"Bash(node $B/desk-env.mjs machine set:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env costs write denied"                      'jq -e ".permissions.deny | index(\"Bash(desk-env costs write:*)\") and index(\"Bash(node $B/desk-env.mjs costs write:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env logins set denied"                        'jq -e ".permissions.deny | index(\"Bash(desk-env logins set:*)\") and index(\"Bash(node $B/desk-env.mjs logins set:*)\")" "$T/ws.json" >/dev/null'
-check "DS-618 AC10 desk-env logins default denied"        'jq -e ".permissions.deny | index(\"Bash(desk-env logins default:*)\") and index(\"Bash(node $B/desk-env.mjs logins default:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env logins remove denied"                   'jq -e ".permissions.deny | index(\"Bash(desk-env logins remove:*)\") and index(\"Bash(node $B/desk-env.mjs logins remove:*)\")" "$T/ws.json" >/dev/null'
-check "DS-619 AC12 desk-env subscription set denied"     'jq -e ".permissions.deny | index(\"Bash(desk-env subscription set:*)\") and index(\"Bash(node $B/desk-env.mjs subscription set:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env machine set denied"                       'jq -e ".permissions.deny | index(\"Bash(desk-env machine set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs machine set:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env costs write denied"                      'jq -e ".permissions.deny | index(\"Bash(desk-env costs write:*)\") and index(\"Bash(node $B/desk-env-cli.mjs costs write:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env logins set denied"                        'jq -e ".permissions.deny | index(\"Bash(desk-env logins set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins set:*)\")" "$T/ws.json" >/dev/null'
+check "DS-618 AC10 desk-env logins default denied"        'jq -e ".permissions.deny | index(\"Bash(desk-env logins default:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins default:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env logins remove denied"                   'jq -e ".permissions.deny | index(\"Bash(desk-env logins remove:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins remove:*)\")" "$T/ws.json" >/dev/null'
+check "DS-619 AC12 desk-env subscription set denied"     'jq -e ".permissions.deny | index(\"Bash(desk-env subscription set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs subscription set:*)\")" "$T/ws.json" >/dev/null'
 check "desk-design save, status, check and copies allowed, not write" 'allows "Bash(node $B/desk-design.mjs save:*)" && allows "Bash(node $B/desk-design.mjs check:*)" && allows "Bash(node $B/desk-design.mjs status:*)" && allows "Bash(node $B/desk-design.mjs copies:*)" && ! allows "Bash(node $B/desk-design.mjs write:*)" && ! allows "Bash(node $B/desk-design.mjs:*)"'
 check "DS-1133 fix-tries.mjs --verify allowed, and nothing else of it" 'allows "Bash(node $B/fix-tries.mjs --verify:*)" && ! allows "Bash(node $B/fix-tries.mjs:*)"'
 check "DS-593 handoff.mjs write allowed bare, for this ticket only, outside the node .. deny" 'allows "Bash($B/handoff.mjs write fix-thing *)" && ! allows "Bash(node $B/handoff.mjs write fix-thing *)" && ! jq -e ".permissions.allow[] | select(test(\"handoff.mjs write (?!fix-thing )\"))" "$T/ws.json" >/dev/null && ! jq -e ".permissions.deny[] | select(startswith(\"Bash($B/handoff.mjs\") or . == \"Bash(*..*)\")" "$T/ws.json" >/dev/null'
@@ -88,6 +88,15 @@ check "DS-1089 AC3 no rule runs any command under the test lock" \
   '! jq -e ".permissions.allow[] | select(test(\"with-lock\\\\.sh test( --cwd [^ ]+)?( --)?( \\\\*|:\\\\*|\\\\*)\\\\)$\"))" "$T/ws.json" >/dev/null'
 check "desk-review verdict.mjs allowed by path, not node"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/verdict.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/verdict.mjs:*)" && ! allows "Bash(node:*)"'
 check "desk-review review-range.mjs allowed by path"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/review-range.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/review-range.mjs:*)"'
+# runs <command>: some allow rule would let the worker run it, read as Claude Code reads a rule
+# (`:*` and `*` match any rest), so a wider rule than the exact one counts too.
+runs(){ jq -e --arg c "$1" '[.permissions.allow[] | select(startswith("Bash(") and endswith(")")) | .[5:-1]
+  | sub(":\\*$"; "*") | gsub("(?<x>[.+?^${}()|\\[\\]\\\\])"; "\\\(.x)") | gsub("\\*"; ".*")
+  | . as $p | select($c | test("^" + $p + "$"))] | length > 0' "$T/ws.json" >/dev/null; }
+check "DS-1420 AC2 a worker may run review-range.mjs from desk-review's bin, both spellings" \
+  'runs "node $HOME/.agents/skills/desk-review/bin/review-range.mjs HEAD~3" && runs "node ~/.agents/skills/desk-review/bin/review-range.mjs HEAD~3"'
+check "DS-1420 AC2 and is still refused other scripts in that bin and the skills folder" \
+  '! runs "node $HOME/.agents/skills/desk-review/bin/other.mjs" && ! runs "node ~/.agents/skills/desk-review/bin/other.mjs" && ! runs "node $HOME/.agents/skills/desk-ticket/bin/review-range.mjs"'
 
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Storybook | `apps/web: pnpm build-storybook` |'
 check "DS-382 AC3 a Storybook item in a package directory runs under the browser lock" \
@@ -107,6 +116,24 @@ check "pre-push rule is exact, not a prefix"              '! allows "Bash(bash s
 check "PR-description check: allowed with a body file"    'allows "Bash(node scripts/check-pr-body.mjs:*)"'
 settings '`bash tests/run.sh`' '| Pre-push checks | `none` |'
 check "pre-push none: no pre-push rule"                   '[ $rc -eq 0 ] && ! allows "Bash(bash scripts/desk/pre-push.sh --head)"'
+# DS-1604: every with-lock.sh command the Stage 4 contract names before a push, read from its paragraph
+# with the installed bin spelled as this test's and each placeholder filled from the rows below.
+STAGE4="$SRC/skills/desk-autopilot/references/worker-contract-stage-4.md"
+contract_cmds(){ awk '/^\*\*Before you push, run the pre-push checks/,/^$/' "$STAGE4" | tr '\n' ' ' \
+  | grep -oE '`~/\.claude/desk/bin/with-lock\.sh [^`]*`' | tr -d '`' \
+  | sed -e "s#^~/\.claude/desk/bin#$B#" -e 's#<DIR>#.#' -e 's#<typecheck CMD>#pnpm typecheck#' -e 's#<lint CMD>#pnpm lint#'; }
+all_run(){ local n=0 c; while IFS= read -r c; do [ -n "$c" ] || continue; runs "$c" || { out="refused: $c"; return 1; }; n=$((n+1)); done; [ "$n" -ge "$1" ]; }
+PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` |
+| Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
+check "DS-1604 AC1 the pre-push script runs under the tsc lock, exactly, and bare" \
+  '[ $rc -eq 0 ] && allows "Bash($B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head)" && allows "Bash($B/with-lock.sh tsc bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash($B/with-lock.sh tsc --cwd . -- bash scripts/desk/pre-push.sh --head)" \
+     && allows "Bash(bash scripts/desk/pre-push.sh --head)" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/pre-push.sh --head; true" && ! runs "$B/with-lock.sh tsc -- bash scripts/desk/other.sh"'
+check "DS-1604 AC3 every command the Stage 4 contract runs before a push is allowed, with the row set" \
+  'all_run 3 < <(contract_cmds)'
+PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Typecheck | `pnpm typecheck` |' '| Lint | `pnpm lint` |'
+check "DS-1604 AC2 AC4 with the row blank, the contract's typecheck then lint run under the tsc lock" \
+  '[ $rc -eq 0 ] && all_run 2 < <(contract_cmds | grep -v "scripts/desk/pre-push.sh")'
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Pre-push checks | `pnpm format:check` `web: pnpm typecheck` |' '| Lint | `pnpm lint` |'
 check "DS-398 AC3 each pre-push item allowed exactly as written" \
   '[ $rc -eq 0 ] && allows "Bash(pnpm format:check:*)" && allows "Bash($B/with-lock.sh tsc --cwd web -- pnpm typecheck:*)" && ! allows "Bash(pnpm typecheck:*)"'
@@ -785,6 +812,20 @@ check "DS-576 AC8 a GH_CONFIG_DIR or gh token prefix is still refused" \
 settings '`bash tests/run.sh`' '' "$(rows3 pr-self-review-comment=no)"
 check "DS-576 AC8 review-post.mjs is refused where §3 pr-self-review-comment is not yes" 'no "node $B/review-post.mjs $RP" "$B/review-post.mjs $RP"'
 
+# DS-1548: a worker refreshes its PR body through pr-body.mjs, under §3 pr-edit: the swap writes the
+# live body to a file with no shell redirect, and every step after it is already allowed.
+PB="$T/repo/pr-body.md"
+settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=yes)"
+check "DS-1548 AC2 pr-body.mjs swap and write are allowed where §3 pr-edit is yes" \
+  'ok "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB --repo acme/widgets" "node $B/pr-body.mjs write 42 $PB --repo acme/widgets"'
+check "DS-1548 AC5 the edit's other steps are allowed too" 'ok "node $B/closing-keywords.mjs $PB" "gh pr view 42 --repo acme/widgets --json body"'
+settings '`bash tests/run.sh`' '' "$(rows3 pr-edit=no)"
+check "DS-1548 AC2 pr-body.mjs is refused where §3 pr-edit is not yes" 'no "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB" "node $B/pr-body.mjs write 42 $PB"'
+# pr-body.mjs runs gh pr edit itself, so a §4 Worker read-only repo is refused on its command line too.
+settings '`bash tests/run.sh`' '| Worker read-only repos | `studia/web` |' "$(rows3 pr-edit=yes)"
+check "DS-1548 pr-body.mjs naming a §4 Worker read-only repo is refused, and this repo's own still runs" \
+  'no "node $B/pr-body.mjs write 42 $PB --repo studia/web" "node $B/pr-body.mjs swap 42 $T/repo/desk-section.md $PB --repo studia/web" "node $B/pr-body.mjs write --repo studia/web 42 $PB" && ok "node $B/pr-body.mjs write 42 $PB --repo acme/widgets"'
+
 # issue-1559: desk-review's desk-script calls read `node <desk bin>/<script>`, and a worker resolves
 # <desk bin> to the desk bin path (no CLAUDE_PLUGIN_ROOT in a worker). Each call so resolved is allowed
 # where its row is granted. The `${CLAUDE_PLUGIN_ROOT:-…}` spelling never is: Claude Code refuses a
@@ -809,5 +850,20 @@ settings '`bash tests/run.sh`' '' "$(attr5 '`TODO` (`forbidden` or `allowed`)')"
 check "DS-610 AC3 TODO: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
 settings '`bash tests/run.sh`'
 check "DS-610 AC3 unset: no attribution key" '[ $rc -eq 0 ] && [ "$(jq -c .attribution "$T/ws.json")" = null ]'
+
+# DS-1503 AC2 (fix try 5): where a base merge has fixes to run (config-schema.mjs mergeFixRows), a
+# ticket's worker may not bring the base in with gh pr update-branch, whatever §3 pr-update-branch says.
+upd3(){ printf '\n## 3. Permissions\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `pr-update-branch` | Update branch | `yes` | `yes` |\n'; }
+denies(){ jq -e --arg r "$1" '.permissions.deny | index($r)' "$T/ws.json" >/dev/null 2>&1; }
+settings '`bash tests/run.sh`' '' "$(upd3)"
+check "DS-1503 no fix rows set: §3 pr-update-branch yes still grants gh pr update-branch" '[ $rc -eq 0 ] && allows "Bash(gh pr update-branch:*)"'
+settings '`bash tests/run.sh`' '| Format | `node fmt.mjs --fix` |' "$(upd3)"
+check "DS-1503 AC2 §4 Format set: gh pr update-branch denied though §3 says yes, and no CONFIG_DENIED line for it" \
+  '[ $rc -eq 0 ] && ! allows "Bash(gh pr update-branch:*)" && denies "Bash(gh pr update-branch:*)" && [[ "$out" != *"CONFIG_DENIED: "*"update-branch"* ]]'
+settings '`bash tests/run.sh`' '| Codegen | `node gen.mjs` |
+| Checks a format or codegen run fixes | `Static checks: codegen` |' "$(upd3)"
+check "DS-1503 AC2 §4 Codegen set and a check mapped to codegen: gh pr update-branch denied" '[ $rc -eq 0 ] && ! allows "Bash(gh pr update-branch:*)" && denies "Bash(gh pr update-branch:*)"'
+settings '`bash tests/run.sh`' '| Codegen | `node gen.mjs` |' "$(upd3)"
+check "DS-1503 §4 Codegen set but no check mapped to codegen: gh pr update-branch still granted" '[ $rc -eq 0 ] && allows "Bash(gh pr update-branch:*)"'
 
 echo "worker-settings: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

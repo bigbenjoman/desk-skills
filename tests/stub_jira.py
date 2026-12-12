@@ -5,7 +5,7 @@ DELAY = float(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else 0
 # "page_size": n, "link_readback": "normal"|"drop", "remotelinks": {KEY: [...]}, "remotelink_fail": [KEY],
 # "page_fault": {KEY: "repeat"|"missing"|"endless"}, "edit_drop": [field], "fields": [field list GET /field
 # answers], "unlink_readback": "normal"|"keep", "projects": {KEY: id}, "create_seq": n,
-# "create_fail": [summary], "create_drop": {summary: [field]} (fields a create leaves empty: [] for a list, else null), "search": [KEY] (what any search but `parent =` or `key in (...)` returns; `key in` answers its own keys)}. Issue links posted are kept in memory, on both
+# "changelogs": {KEY: [history]} (with it, GET changelog and comment answer), "create_fail": [summary],"create_drop": {summary: [field]} (fields a create leaves empty: [] for a list, else null), "search": [KEY] (what any search but `parent =` or `key in (...)` returns; `key in` answers its own keys)}. Issue links posted are kept in memory, on both
 # issues, the way Jira shows them: the other side, from each issue's point of view. A DELETE of a
 # link id removes it from both.
 FIX = {"issues": {}, "children": {}}
@@ -92,6 +92,9 @@ class H(BaseHTTPRequestHandler):
             if not authed or m.group(1) in FIX.get("remotelink_fail", []):
                 return self._send(500, {"errorMessages": ["remote links unavailable"]})
             return self._send(200, FIX.get("remotelinks", {}).get(m.group(1), []))
+        m = re.match(r"/rest/api/3/issue/([A-Z][A-Z0-9]*-[0-9]+)/(changelog|comment)$", path)
+        if m and self.command == "GET" and "changelogs" in FIX:
+            return self._send(200, {"values": FIX["changelogs"].get(m.group(1), []), "isLast": True, "comments": []})
         m = re.match(r"/rest/api/[23]/issue/([A-Z][A-Z0-9]*-[0-9]+)/assignee$", path)
         if m and self.command == "PUT":
             # Kept so a read-back sees it, unless the key is in "assign_drop" (an assignment that does

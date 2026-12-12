@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: epics (expansion, Jira links, held tickets)
 # layer: L3
+# budget: 280 DS-1418 (233 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # Epics as autopilot batches (docs/design-epic-batches.md): desk-jira children/link/parent against a
 # local stub, expand-parent.mjs, ticket-facts.mjs, plan-batch.mjs dependency handling, the held-ticket
 # idle rule, answer.mjs on a held ticket, and worker-settings for `link`. Scratch HOME only.
@@ -8,7 +9,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-epic.XXXXXX")"; mkdir -p "$T/home" "$T/state"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" DESK_ENV_MJS="$B/desk-env.mjs"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -139,7 +140,7 @@ trap 'kill $STUB $DROP 2>/dev/null; stop_drivers "$T"; rm -rf "$T"' EXIT
 # A repo whose desk config points at the stub.
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 git -C "$T/repo" remote add origin "git@github.com:acme/epic.git"
-SLUG=$(cd "$T/repo" && node "$DESK_ENV_MJS" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
+SLUG=$(cd "$T/repo" && node "$B/desk-env-cli.mjs" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
 CD="$DESK_CONFIG_ROOT/repos/$SLUG"; mkdir -p "$CD"
 mkcfg(){  # site edit-perm [acceptance-specs value]
   cat > "$CD/config.md" <<EOF
@@ -608,9 +609,11 @@ check "AC2: every other child is held behind the spine" \
   '[ "$(qg KAN-1001 .held_by)" = KAN-1050 ] && [ "$(qg KAN-1002 .held_by)" = KAN-1050 ] && [ "$(qg KAN-1003 .held_by)" = "KAN-1002|KAN-1050" ] && [[ "$(qg KAN-1001 .park.question)" == "held by orchestrator: blocked by KAN-1050 (feature spine)"* ]]'
 check "a criterion agreed for the close-out is not asked again" '! printf "%s" "$out" | grep -q "close-out check?" && printf "%s\n" "$out" | grep -q "^  DoD3 .*close-out "'
 # DS-124: at worker location cloud the spine and a spec owner run locally, where their specs are checked.
-printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `cloud` |\n' >> "$CD/config.md"
+# A contributor runs in the repo's own environment, on a CLI whose --help lists --environment (DS-1480).
+printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Worker location | `local` | `cloud` |\n| Cloud environment | `none` | `widgets (env_01Widgets)` |\n' >> "$CD/config.md"
+mkdir -p "$T/envcli"; printf '#!/bin/sh\n[ "$1" = --help ] && echo "  --environment <environment_id>  Create a cloud session in this environment"\n' > "$T/envcli/claude"; chmod +x "$T/envcli/claude"
 for k in KAN-1001 KAN-1002 KAN-1050; do r "$k" A '[]' '"renders":false,"needs_db":false,"needs_local":null'; done
-P KAN-1001 KAN-1002 KAN-1003 KAN-1050
+PATH="$T/envcli:$PATH" P KAN-1001 KAN-1002 KAN-1003 KAN-1050
 check "DS-124 AC3 at cloud the feature spine runs locally, and the plan says why" \
   'printf "%s\n" "$out" | grep -A3 "^KAN-1050 " | grep -q "^  runs: local — it is the feature spine"'
 check "DS-124 AC3 so does a child owning acceptance specs, while a contributor goes to the cloud" \
@@ -778,6 +781,9 @@ for k in KAN-801 KAN-802 KAN-803; do node "$B/queue.mjs" add $k Task A >/dev/nul
 node "$B/queue.mjs" hold KAN-803 KAN-801 >/dev/null; node "$B/queue.mjs" hold KAN-803 KAN-802 >/dev/null
 check "hold records every blocker (unioned) with the release prefix" \
   '[ "$(qg KAN-803 .held_by)" = "KAN-801|KAN-802" ] && [[ "$(qg KAN-803 .park.question)" == "held by orchestrator"* ]]'
+node "$B/queue.mjs" set KAN-803 'overlap_held=KAN-801|KAN-802' >/dev/null; node "$B/queue.mjs" hold KAN-803 KAN-802 >/dev/null
+check "DS-1161: a key hold names is the person's, so it leaves overlap_held and no file-claim release lifts it" \
+  '[ "$(qg KAN-803 .overlap_held)" = KAN-801 ] && [ "$(qg KAN-803 .held_by)" = "KAN-801|KAN-802" ]'
 node "$B/queue.mjs" park KAN-802 "lane C — needs a plan" >/dev/null
 out=$(node "$B/queue.mjs" hold KAN-802 KAN-801 2>&1); rc=$?
 check "DS-714: hold keeps a lane park, its blocker in held_by beside it" '[ $rc -eq 0 ] && [[ "$(qg KAN-802 .park.question)" == "lane C"* ]] && [ "$(qg KAN-802 .held_by)" = KAN-801 ]'
@@ -907,7 +913,8 @@ if [ "$1 $2" = "pr list" ]; then
     : > "$FAKE_DIR/admitted"
     node "$FAKE_Q" add KAN-802 Task A >/dev/null; node "$FAKE_Q" set KAN-802 branch=feat/KAN-802 >/dev/null
   fi
-  echo '[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me"}}]'
+  prs='[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me","id":"U_me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me","id":"U_me"}}]'
+  echo "$prs"
   exit 0
 fi
 echo '{}'

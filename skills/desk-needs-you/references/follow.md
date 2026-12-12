@@ -14,7 +14,8 @@ read beyond the script:
   read it with `gh pr view <n> --repo <owner/name> --json body,statusCheckRollup`. Where it names no
   PR number, no step is covered by the PR.
 - **You can run it**: where its row is `yes`, or it names no row and the step only reads (a page
-  loads, a record exists), run it with the tools this session has (the signed-in browser, `gh`, the
+  loads, a record exists), past desk's own setup for the read (installing a desk release, starting a
+  session or a pass), run it with the tools this session has (the signed-in browser, `gh`, the
   repo's own scripts) and note what it showed.
 - **Anything else stays the user's**: a row short of `yes` is never run, and a step that failed when
   you ran it is theirs too, with what you saw.
@@ -33,8 +34,11 @@ settles a step another holds.
 Before you start running steps, take the item on, so desk-q shows it as `checking (<session>)` and
 leaves it out of the user's count meanwhile: `node ~/.claude/desk/bin/needs-you.mjs claim <repo>
 <item> --by <your session id>`. The claim ends with `done`, or once your session has been idle past
-§3b Release idle claims after (hours). Claim only an item you are about to run: while the claim lasts
-it is off the user's list, so a step you then leave to them is asked in this session.
+§3b Release idle claims after (hours). On a check the batch's archive waits on, it also ends once it
+has held that wait for those hours, however active your session is. Your own `needs-you.mjs list`
+shows such a claim first, under `Claimed by you, holding <what waits>`, with how long it has waited.
+Claim only an item you are about to run: while the claim lasts it is off the user's list, so a step
+you then leave to them is asked in this session.
 
 When every step ran clean, `record` the item `done` without asking, and say what each run showed.
 Otherwise ask, and say in the question which steps you settled and how. Where the PR's evidence

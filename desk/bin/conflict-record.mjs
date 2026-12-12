@@ -107,6 +107,26 @@ export function conflictTimes(entries) {
   return by;
 }
 
+// The files batch base `key`'s sync (its entries' ticket) conflicted on at REPEAT_HEADS or more base heads
+// within REPEAT_WINDOW_MS ending at `now`. A sync stuck on one conflict records it again at each
+// default-branch commit, all at the one base head, so only a new base head is a new conflict.
+//   -> [{ file, heads, last }], `heads` how many, `last` the latest entry's time, by file name
+export const REPEAT_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
+export const REPEAT_HEADS = 2;
+export function repeatBaseConflicts(entries, key, now) {
+  const by = new Map();
+  for (const e of entries ?? []) {
+    const at = Date.parse(e.at);
+    if (!fromBaseSync(e) || e.ticket !== key || !e.head || !(at <= now && now - at < REPEAT_WINDOW_MS)) continue;
+    const f = by.get(e.file) ?? { heads: new Set(), last: e.at };
+    f.heads.add(e.head);
+    if (Date.parse(f.last) < at) f.last = e.at;
+    by.set(e.file, f);
+  }
+  return [...by].filter(([, f]) => f.heads.size >= REPEAT_HEADS).sort(([a], [b]) => a.localeCompare(b))
+    .map(([file, f]) => ({ file, heads: f.heads.size, last: f.last }));
+}
+
 // The conflicts on a file within the window ending at `now`.
 export const recentCount = (times, now) => times.filter((x) => x <= now && now - x < CONFLICT_WINDOW_MS).length;
 

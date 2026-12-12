@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: supervisor (launchd and systemd passes, the merge driver, notifications)
 # layer: L2
+# budget: 425 DS-1418 (350 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # supervisor.mjs with a fake pass.mjs, a fake merge driver, a fake launchctl and a fake osascript, as
 # on macOS (DESK_PLATFORM=darwin), then a fake systemctl and a fake notify-send, as on Linux:
 # install writes a RunAtLoad agent with the interval, a tick runs one pass for a handed-over batch and
@@ -12,7 +13,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
 # Resolved, as node resolves the script's own path: macOS temp dirs sit behind /private.
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-supervisor.XXXXXX")" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 # The fake drivers a tick starts, detached, run until stopped.
@@ -20,7 +21,7 @@ trap 'stop_drivers "$T"; rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/bin" "$T/fakes" "$T/repo" "$T/state"
 export HOME="$T/home"
 unset DESK_CONFIG DESK_REPO_DIR DESK_REPO_ROOT DESK_SLUG DESK_STATE DESK_DEFAULT_BRANCH DESK_GH_REPO \
-  AUTOPILOT_DRY_RUN AUTOPILOT_BASE_PUSH_APPROVED
+  AUTOPILOT_DRY_RUN AUTOPILOT_BASE_PUSH_APPROVED DESK_AUTOPILOT_WORKER
 export DESK_CONFIG_ROOT="$T/cfg" DESK_REPO_OVERRIDE=acme/widgets DESK_HOME="$T/desk" \
   DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json" DESK_SKILLS_DIR="$T/no-skills" DESK_PLATFORM=darwin
 PASS=0; FAIL=0; out=""
@@ -74,7 +75,11 @@ if (existsSync('$T/exit.burst')) {
   const more = "const fs = require('fs'); let i = 1; const t = setInterval(() => { i += 1; fs.writeFileSync(process.argv[1] + '/A.b' + i + '.json', '{}'); if (i === 10) clearInterval(t); }, 100);";
   spawn(process.execPath, ['-e', more, E.exitsDir()], { detached: true, stdio: 'ignore' }).unref();
 }
+// pass.leaves: the pass leaves what a real one does, its heartbeat and the release check's record.
+if (existsSync('$T/pass.leaves')) for (const f of [\`\${E.stateDir()}/orchestrators/beat.json\`, \`\${process.env.HOME}/.desk-autopilot/maintenance/release.json\`]) writeFileSync(f, '{}\\n');
 appendFileSync('$T/pass.args', \`\${process.argv.slice(2).join(' ')}\\n\`);
+// The hard limit the supervisor gives the pass, from which it works out its soft deadline.
+appendFileSync('$T/pass.limit', \`\${process.env.DESK_PASS_LIMIT_MS ?? '-'}\\n\`);
 // Whether the keep-awake was held as this pass began (DS-1202 AC4).
 appendFileSync('$T/pass.awake', \`\${existsSync('$T/state/keep-awake.json') ? 'held' : 'none'}\\n\`);
 appendFileSync('$T/pass.woken', \`\${process.env.DESK_BATCH ?? '-'} \${process.argv.includes('--woken')}\\n\`);
@@ -205,6 +210,7 @@ check "a tick exits 0" '[ $rc -eq 0 ]'
 check "AC1: a pass runs" '[ "$(count "$T/pass.calls")" = 1 ]'
 check "AC1: its report is appended to the supervisor log" 'grep -q "pass: exit 10 (nothing_yet)" "$LOG" && grep -q "^no change this pass$" "$LOG"'
 check "DS-185 AC6 and DS-221 AC4: the pass is named the supervisor's, and records the next tick, one interval away, as its next pass" 'grep -qx -- "--json --by supervisor --next +300" "$T/pass.args"'
+check "pass soft deadline: the supervisor gives the pass the 20-minute limit it kills it at, in DESK_PASS_LIMIT_MS" '[ "$(tail -1 "$T/pass.limit")" = 1200000 ]'
 waitlines "$T/driver.calls" 1
 check "AC3: the merge driver starts, the repo's one driver for all its batches" '[ "$(started)" = 1 ] && grep -qx -- "--all-batches --log" "$T/driver.calls"'
 
@@ -287,6 +293,14 @@ queue true '{}' "$RUNNING"
 config yes yes
 
 # ---- AC5: a pass still running, the supervisor's own or one run by hand ------------------------
+# The tick record (DS-1462 AC5): what kept the last finished tick of a batch from running a pass, `null`
+# where nothing did, and `none` with no record; ticked_age is how many seconds old it is.
+ticked(){ node -e 'try { console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).held)); } catch { console.log("none"); }' "${1:-$T/state}/supervisor.ticked"; }
+ticked_age(){ node -e 'console.log(Math.round((Date.now() - Date.parse(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).at)) / 1000))' "${1:-$T/state}/supervisor.ticked"; }
+check "DS-1462 AC5: a tick that ran its pass records that it ticked, with nothing holding it" '[ "$(ticked)" = null ] && [ "$(ticked_age)" -lt 60 ]'
+# ticked_next: seconds from the tick to the next tick it recorded as due (the installed interval).
+ticked_next(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(Math.round((Date.parse(t.next) - Date.parse(t.at)) / 1000))' "${1:-$T/state}/supervisor.ticked"; }
+check "DS-1462 AC5: the tick record carries when its next tick is due, one interval on, so a long interval never reads as silent" '[ "$(ticked_next)" -ge 60 ]'
 for lock in supervisor.lock orchestrator.lock; do
   sleep 30 & HOLDER=$!
   printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$T/state/$lock"
@@ -294,6 +308,7 @@ for lock in supervisor.lock orchestrator.lock; do
   out=$(tick)
   check "AC5: no second pass while $lock is held" '[ "$(count "$T/pass.calls")" = "$before" ]'
   check "AC5: the log records the skip ($lock)" 'grep -q "skipped: a pass is still running (pid $HOLDER)" "$LOG"'
+  check "DS-1462 AC5: the tick record names the run holding the lock ($lock)" '[ "$(ticked)" = "{\"by\":\"lock\",\"pid\":$HOLDER}" ]'
   kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null
   out=$(tick)
   check "a dead holder's $lock does not stop the next pass" '[ "$(count "$T/pass.calls")" = $((before + 1)) ]'
@@ -404,6 +419,18 @@ verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[
 check "DS-1157 AC4: so green at that head is its one push" '[ "$(count "$T/notify.calls")" = 5 ] && tail -1 "$T/notify.calls" | grep -q "J: PR #5 is green at def"'
 verdict "$NOTHING"; out=$(tick)
 
+# ---- DS-209: an expedited ticket intake or a push hands to the digest is pushed at once ----------
+# handed_reg <at>: intake's register with X-1 handed on expedited, with its summary, and N-1 handed on plain.
+handed_reg(){ printf '{"last_run":null,"tickets":{"X-1":{"at":"%s","outcome":"handed","text":"lane C: needs a plan","expedited":true,"summary":"Checkout 500s on retry"},"N-1":{"at":"%s","outcome":"handed","text":"size XL: it needs splitting"}}}\n' "$1" "$1" > "$T/state/intake.json"; }
+handed_reg 2026-12-04T09:00:00.000Z; out=$(tick)
+check "DS-209 AC1: an expedited ticket handed on is one notification naming it, its summary and why" '[ "$(count "$T/notify.calls")" = 6 ] && tail -1 "$T/notify.calls" | grep -q "|desk: acme__widgets|X-1 \"Checkout 500s on retry\" is expedited but cannot run unattended, so it was handed to the digest: lane C: needs a plan|$" && grep -q "^intake: notification: sent for X-1$" "$LOG"'
+check "DS-209 AC3: a ticket handed on that is not expedited sends nothing" '! grep -q "N-1" "$T/notify.calls"'
+check "DS-209 AC1: the item is still in the register the digest lists" 'node --input-type=module -e "import { handedByIntake } from \"$B/intake.mjs\"; process.exit(handedByIntake(\"$T/state\").some((h) => h.ticket === \"X-1\" && h.expedited) ? 0 : 1)"'
+out=$(tick)
+handed_reg 2026-12-04T10:00:00.000Z; out=$(tick)
+check "DS-209 AC2: the same ticket handed on again by a later run sends no second notification" '[ "$(count "$T/notify.calls")" = 6 ]'
+rm -f "$T/state/intake.json"; verdict "$NOTHING"; out=$(tick)
+
 # ---- AC8: only the approvals recorded with the batch are passed on -----------------------------
 config ask yes; verdict "$NOTHING"; : > "$T/pass.calls"
 out=$(AUTOPILOT_USER_APPROVED=1 tick)
@@ -421,13 +448,19 @@ out=$(tick); rc=$?
 check "DS-872 AC1: a refused row runs no pass and starts no driver that tick" '[ $rc -eq 0 ] && [ "$(count "$T/pass.calls")" = "$calls" ] && [ "$(started)" = "$n" ] && grep -q "config check: no pass run, no worker spawned" "$LOG"'
 check "DS-872 AC2: one push names the row, the items and the form expected" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -qF "config check: no pass runs until this row is fixed: INVALID  §4 Evidence workflow mixes \`none\` with other items (none | pr-evidence.yml)" && tail -1 "$T/notify.calls" | grep -qF "\`none\` must stand alone"'
 check "DS-872 AC2: the log records the same line" 'grep -qF "config check: no pass runs until this row is fixed: INVALID  §4 Evidence workflow mixes \`none\` with other items (none | pr-evidence.yml)" "$LOG" && grep -q "^notification: sent for this row$" "$LOG"'
+# DS-1462 AC5: such a tick writes no heartbeat, so its record says the supervisor ticked, which row kept
+# it from a pass, and that the row's push was shown: a stall check then names the row, never a supervisor
+# that stopped (test_repo_stall.mjs reads the same record).
+check "DS-1462 AC5: a refused row's tick records that it ticked, the row, and that its push was shown" '[ "$(ticked_age)" -lt 60 ] && ticked | grep -qF "{\"by\":\"config\",\"rows\":[\"INVALID  §4 Evidence workflow mixes \`none\` with other items (none | pr-evidence.yml)" && ticked | grep -q "\"told\":true}$"'
 out=$(tick)
 check "DS-872 AC3: a second tick with the row unchanged sends no second push and still runs no pass" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && [ "$(count "$T/pass.calls")" = "$calls" ] && grep -q "^notification: not sent, the last one already named this row$" "$LOG"'
+check "DS-1462 AC5: that tick keeps the row told, its push not sent again" 'ticked | grep -q "\"by\":\"config\".*\"told\":true}$"'
 out=$(DESK_CONFIG_PREFLIGHT=off tick)
 check "DS-872 AC6: with DESK_CONFIG_PREFLIGHT=off the pass runs as today, and the log says the check is off" '[ "$(count "$T/pass.calls")" = $((calls + 1)) ] && grep -q "config check: off (DESK_CONFIG_PREFLIGHT=off)" "$LOG" && [ "$(count "$T/notify.calls")" = $((notified + 1)) ]'
 SECTION4='| Evidence workflow | `pr-evidence.yml` |'; config yes yes
 out=$(tick)
 check "DS-872 AC4: once the row is fixed the pass runs as normal" '[ "$(count "$T/pass.calls")" = $((calls + 2)) ] && [ "$(count "$T/notify.calls")" = $((notified + 1)) ]'
+check "DS-1462 AC5: and the tick record holds nothing" '[ "$(ticked)" = null ]'
 SECTION4='| Local services | `Typesense on port 8108` |'; config yes yes
 out=$(tick)
 check "DS-872 AC5: a row that only warns today (Local services written in words) never blocks: the pass runs, nothing is pushed" '[ "$(count "$T/pass.calls")" = $((calls + 3)) ] && [ "$(count "$T/notify.calls")" = $((notified + 1)) ]'
@@ -668,6 +701,18 @@ check "DS-1237 AC4 turning both off ends the idle once more, and then the batch 
 node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")); delete s.idle_slots; fs.writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json"
 out=$(tick)
 check "DS-1237 AC3 an idle recorded before the rows were kept, with both off, runs no pass" '[ "$(count "$T/pass.calls")" = 6 ]'
+# DS-1406 AC4: with both rows off, the person's own tickets the last listing named wake a pass on the
+# same interval, so it times their wait (candidates.mjs ownWaitLines); none named, none runs.
+printf '{"at":"2026-01-01T00:00:00Z","own_only":true,"lines":[],"own":["J-1"]}\n' > "$T/state/candidates.json"
+# Undo the earlier backdate, so only the interval passing can end the idle.
+backdate -1900; out=$(tick)
+check "DS-1406 AC4 with both rows off and the person's own ticket listed, no pass runs before the interval" '[ "$(count "$T/pass.calls")" = 6 ]'
+backdate 1900; out=$(tick)
+check "DS-1406 AC4 with both rows off and the person's own ticket listed, the idle batch runs a pass once the interval has passed" '[ "$(count "$T/pass.calls")" = 7 ]'
+printf '{"at":"2026-01-01T00:00:00Z","own_only":true,"lines":[],"own":[]}\n' > "$T/state/candidates.json"
+out=$(tick); backdate 1900; out=$(tick)
+check "DS-1406 AC4 with none of theirs listed, it stays idle" '[ "$(count "$T/pass.calls")" = 7 ]'
+rm -f "$T/state/candidates.json"
 SECTION3B=""; config yes yes
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
 
@@ -677,7 +722,8 @@ out=$(tick); waitlines "$T/driver.calls" "$(started)"
 check "DS-1121 AC1 an idle batch recording a fenced PR no ticket owns starts the merge driver for it" '[ "$(started)" = $((n + 1)) ] && grep -q "is idle: a merge driver only for #11, which no ticket owns" "$LOG"'
 n=$(started); tl_queue b1121b '"ticketless_prs":[{"pr":12,"title":"t","branch":"fix/z","since":null,"fence":false}],'
 out=$(tick)
-check "DS-1121 AC2 one with no desk fence starts none" '[ "$(started)" = "$n" ]'
+waitlines "$T/driver.calls" "$(started)"
+check "DS-1460 AC2 one with no desk fence starts the merge driver too: desk adopts it" '[ "$(started)" = $((n + 1)) ]'
 config yes ask; n=$(started); tl_queue b1121c '"ticketless_prs":[{"pr":13,"title":"t","branch":"fix/w","since":null}],'
 sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
 out=$(tick)
@@ -773,6 +819,7 @@ out=$(tick); notified=$(count "$T/notify.calls")
 verdict '{"status":"error","code":2,"message":"REFUSED: something else"}'
 out=$(tick)
 check "DS-276 AC3: a refused pass is still notified" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "the pass refused or failed: REFUSED: something else"'
+check "DS-1462 AC5: a refused pass may write no heartbeat, so the tick record says why and that it was told" '[ "$(ticked)" = "{\"by\":\"pass\",\"why\":\"REFUSED: something else\",\"told\":true}" ]'
 verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$REL]}"
 out=$(tick)
 check "DS-276 AC3: the next pass does not push a key sent before the refused one again" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -q "notification: not sent, the last one already named release-failed-abc" "$LOG"'
@@ -783,6 +830,17 @@ out=$(tick)
 verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$REL]}"
 out=$(tick)
 check "DS-1126 AC4: a not-installed push sent once is not sent again when it drops out and comes back" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -rqF "release-failed-abc" --include=once-pushed.json "$T"'
+
+# DS-1517 AC4: the release watch's rollback push is sent once ever too: dropped and brought back, it is not sent again.
+RB='{"key":"release-rollback-abc123def456","text":"desk release abc123def456 rolled back on fix-tries"}'
+notified=$(count "$T/notify.calls")
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$RB]}"
+out=$(tick)
+verdict '{"status":"show_person","code":11,"message":"x","waiting":[],"parked":[],"notify":true,"push":[]}'
+out=$(tick)
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$RB]}"
+out=$(tick)
+check "DS-1517 AC4: the rollback push is sent once, and not again when it drops out and comes back" '[ "$(grep -c "release abc123def456 rolled back" "$T/notify.calls")" = 1 ] && grep -rqF "release-rollback-abc123def456" --include=once-pushed.json "$T"'
 
 # ---- DS-224: the agent's version, --reload, and what runs old code ------------------------------
 mkdir -p "$DESK_HOME"; printf '{"commit":"new1"}\n' > "$DESK_HOME/installed.json"
@@ -870,6 +928,8 @@ export const prOpen = () => true;
 export const handedByIntake = () => [];
 export const takePushed = () => [];
 export const pushWaiting = () => false;
+export const coveredAnswers = () => [];
+export const coveredDrops = () => [];
 if (process.argv[2] === 'run') {
   appendFileSync('$T/intake.calls', 'run\n');
   if (existsSync('$T/intake.admits') && process.env.DESK_QUEUE) renameSync('$T/intake.admits', process.env.DESK_QUEUE);
@@ -970,6 +1030,7 @@ check "DS-872: a refused row is pushed once across the batches that tick" '[ "$(
 bq "$YQ" Y-1 true "$XRUN"
 out=$(mtick)
 check "DS-872: a batch not run when the row was pushed does not push it again when it runs" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && [ ! -s "$T/pass.batches" ] && grep -q "^notification: not sent, the last one already named this row$" "$YS/supervisor.log"'
+check "DS-1462 AC5: each batch the row holds records its own tick, the row told for the repo" 'ticked "$XS" | grep -q "\"by\":\"config\".*\"told\":true}$" && ticked "$YS" | grep -q "\"by\":\"config\".*\"told\":true}$"'
 SECTION4=""; config yes yes; bq "$YQ" Y-1 false "$XRUN"; out=$(mtick)
 check "DS-872: a clean check forgets the repo's record of pushed rows" 'grep -q "\"keys\": \[\]" "$SS/config-pushed.json"'
 # An exit landing during the standing batch's pass: the round it adds runs every batch again, though
@@ -1108,7 +1169,7 @@ rm -rf "$T/state/merge-driver/repo.lock.d"; rm -f "$KA"
 queue true '{}' "$RUNNING"; verdict "$NOTHING"
 out=$(tick); kawait; P1=$(ka pid)
 check "DS-1199 AC1: with a worker running, the tick holds idle system sleep off with a caffeinate that lapses by itself" '[ -n "$P1" ] && kill -0 "$P1" 2>/dev/null && grep -q "^$P1 -i -t [0-9][0-9]*$" "$T/caffeinate.calls" && grep -q "keep-awake: holding idle system sleep off while work runs (caffeinate pid $P1)" "$LOG"'
-check "DS-1199: it outlasts two intervals and a pass at its limit" '[ "$(grep "^$P1 " "$T/caffeinate.calls" | cut -d" " -f4)" -ge $((2 * 300 + 600)) ]'
+check "DS-1199: it outlasts two intervals and a pass at its limit" '[ "$(grep "^$P1 " "$T/caffeinate.calls" | cut -d" " -f4)" -ge $((2 * 300 + 1200)) ]'
 n=$(count "$T/caffeinate.calls"); out=$(tick)
 check "DS-1199: a tick within the interval keeps the one it holds" '[ "$(ka pid)" = "$P1" ] && [ "$(count "$T/caffeinate.calls")" = "$n" ]'
 # Its time moved to one interval from running out: the next tick starts its successor and stops it.
@@ -1244,6 +1305,9 @@ out=$(sup status); rc=$?
 check "#735 AC2: status names the timer as loaded, with its interval" '[ $rc -eq 0 ] && grep -q "installed (every 300s), loaded" <<< "$out"'
 out=$(DESK_CONFIG_PREFLIGHT=off sup install --interval 300)
 check "DS-872 AC7: DESK_CONFIG_PREFLIGHT=off at install is carried into the systemd service's environment" 'grep -qxF "Environment=\"DESK_CONFIG_PREFLIGHT=off\"" "$SV"'
+out=$(PATH="$T/desk/releases/r1/bin/gh-shim:$T/desk/bin/gh-shim:$PATH" sup install --interval 300)
+check "DS-1525 AC3: a release folder on PATH at install is written through ~/.claude/desk/bin, once" \
+  'grep -q "^Environment=\"PATH=$T/desk/bin/gh-shim:" "$SV" && ! grep -qF "$T/desk/releases/" "$SV" && [ "$(grep -o "$T/desk/bin/gh-shim" "$SV" | wc -l | tr -d " ")" = 1 ]'
 out=$(sup install --interval 300)
 agent(){ node --input-type=module -e "import { supervisorAgent } from '$T/bin/run-by.mjs'; console.log(JSON.stringify(supervisorAgent('acme__widgets')))"; }
 out=$(agent)
@@ -1275,16 +1339,33 @@ out=$(tick)
 check "DS-1199 AC3: on Linux a tick with a worker running changes nothing about sleep" '[ "$(count "$T/caffeinate.calls")" = "$ka0" ] && [ ! -e "$T/lstate/keep-awake.json" ] && ! grep -q "keep-awake" "$LLOG"'
 check "#735 AC3: on Linux the push goes out through notify-send, naming the repo" 'grep -q "desk: acme__widgets|Check-in 09:00: 1 question(s)|$" "$T/notify-send.calls" && grep -q "^notification: sent for digest:2026-11-18T09:00$" "$LLOG"'
 check "#735 AC3: and not through osascript" '[ "$(count "$T/notify.calls")" = "$n" ]'
-# A notify-send that cannot show one (no notification daemon) keeps failing: with nothing else to try,
-# the log is the record, so the push counts as told and the batch can go idle.
+# A notify-send that cannot show one (no notification daemon), and the fake powershell.exe failing too:
+# nothing is shown. The batch can still go idle, but the push is not marked sent (DS-1462 AC3): each
+# idle tick tries it again until a notifier shows it.
 printf '#!/bin/sh\necho "Cannot autolaunch D-Bus without X11 \\$DISPLAY" >&2; exit 1\n' > "$T/fakes/notify-send"
 NOPATH="$(printf %s "$PATH" | tr : '\n' | grep -v '^/mnt/' | paste -sd: -)"
-if PATH="$NOPATH" command -v powershell.exe >/dev/null 2>&1; then echo "SKIP #735 AC3 failing notifier: this computer has powershell.exe outside /mnt"
-else
-  verdict '{"status":"idle","code":0,"message":"idle","waiting":[],"parked":[],"notify":true,"push":[{"key":"digest:2026-11-18T20:00","text":"Check-in 20:00"}]}'
-  out=$(PATH="$NOPATH" tick)
-  check "#735 AC3: a notify-send that fails is logged as not shown, with its error, and the batch still goes idle" 'grep -q "^notification: none shown, no notifier here could show one (notify-send: Cannot autolaunch D-Bus.*) for digest:2026-11-18T20:00$" "$LLOG" && grep -q "^supervisor: batch b1 is idle" "$LLOG"'
-fi
+verdict '{"status":"idle","code":0,"message":"idle","waiting":[],"parked":[],"notify":true,"push":[{"key":"digest:2026-11-18T20:00","text":"Check-in 20:00"}]}'
+out=$(PATH="$NOPATH" tick)
+check "#735 AC3: a notify-send that fails is logged as not shown, with its error, and the batch still goes idle" 'grep -q "^notification: none shown, no notifier here could show one (notify-send: Cannot autolaunch D-Bus.*); the next tick tries again for digest:2026-11-18T20:00$" "$LLOG" && grep -q "^supervisor: batch b1 is idle" "$LLOG"'
+check "DS-1462 AC3: a push no notifier showed is not recorded as sent" '! node -e "process.exit(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).notified.includes(\"digest:2026-11-18T20:00\") ? 0 : 1)" "$T/lstate/supervisor.json"'
+out=$(PATH="$NOPATH" tick)
+check "DS-1462 AC3: the next (idle) tick tries it again" '[ "$(grep -c "idle retry: notification none shown, no notifier here could show one .* for digest:2026-11-18T20:00$" "$LLOG")" = 1 ]'
+printf '#!/bin/sh\nprintf "%%s|" "$@" >> "%s/notify-send.calls"; echo >> "%s/notify-send.calls"\n' "$T" "$T" > "$T/fakes/notify-send"
+out=$(PATH="$NOPATH" tick)
+check "DS-1462 AC3: once a notifier shows it, it is sent and recorded" 'grep -q "idle retry: notification sent for digest:2026-11-18T20:00$" "$LLOG" && grep -q "desk: acme__widgets|Check-in 20:00|$" "$T/notify-send.calls" && node -e "process.exit(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).notified.includes(\"digest:2026-11-18T20:00\") ? 0 : 1)" "$T/lstate/supervisor.json"'
+out=$(PATH="$NOPATH" tick)
+check "DS-1462 AC3: and is not sent again" '[ "$(grep -c "Check-in 20:00" "$T/notify-send.calls")" = 1 ]'
+# ---- DS-1462 AC5: another repo, its database check holding every spawn for 20 minutes, is pushed by this
+# repo's tick, once, with the needs-you item's words; a key its own supervisor sent is not sent again.
+mkdir -p "$DESK_HOME/repos/acme__other" "$HOME/.desk-autopilot/acme__other"
+printf '{"supervised":true,"tickets":{"O-1":{"state":"triaged","lane":"A"}}}\n' > "$DESK_HOME/repos/acme__other/queue.json"
+node -e 'const ago = (m) => new Date(Date.now() - m * 60000).toISOString(); require("fs").writeFileSync(process.argv[1], JSON.stringify({ at: ago(0), failing: ["database"], holding: ["database"], since: { database: ago(20) }, results: { database: { ok: false, why: "docker not found" } }, fixes: { database: "start Docker" } }))' "$HOME/.desk-autopilot/acme__other/health.json"
+n0=$(grep -c "acme__other" "$T/notify-send.calls")
+out=$(PATH="$NOPATH" tick)
+check "DS-1462 AC5: another repo held on its health check is pushed by this tick" '[ "$(grep -c "acme__other: the local database health check has failed since .* (docker not found), so no new worker starts there.*Fix: start Docker" "$T/notify-send.calls")" = $((n0 + 1)) ] && grep -q "stalled repos: notification: sent for health:acme__other:database" "$LLOG"'
+out=$(PATH="$NOPATH" tick)
+check "DS-1462 AC5: and only once" '[ "$(grep -c "acme__other" "$T/notify-send.calls")" = $((n0 + 1)) ]'
+rm -rf "$DESK_HOME/repos/acme__other" "$HOME/.desk-autopilot/acme__other"
 waitlines "$T/driver.calls" "$(started)"
 
 out=$(sup uninstall); rc=$?
@@ -1350,6 +1431,77 @@ rm -f "$DESK_HOME/current"
   [ "$FAIL" -eq "$f0" ]
 ) || FAIL=$((FAIL + 1))
 config yes yes
+
+# ---- DS-1395 AC3/AC4: a tick reads no PR the queue records merged or closed, and still reads an open one ----
+# A logging gh first on PATH. The tick runs the batch's pass (the fake) and then its merge-set check.
+(
+  export DESK_AUTOPILOT_STATE="$T/s1395" DESK_QUEUE="$T/q1395.json"
+  mkdir -p "$T/gh1395"
+  printf '#!/bin/sh\necho "$*" >> "%s/gh1395.calls"\necho OPEN\n' "$T" > "$T/gh1395/gh"; chmod +x "$T/gh1395/gh"
+  export PATH="$T/gh1395:$PATH"
+  f0=$FAIL
+  DONE='"A":{"key":"A","state":"done","result":{"pr":20},"merged_at":"2026-10-30T11:00:00Z"},"B":{"key":"B","state":"done","result":{"pr":22},"pr_status":{"pr":22,"state":"CLOSED"}}'
+  queue true '{}' "{$DONE}" e1; verdict "$NOTHING"
+  tick >/dev/null
+  check "DS-1395 AC3: a tick on a batch whose PRs are all recorded merged or closed makes no gh call" '[ ! -s "$T/gh1395.calls" ]'
+  queue true '{}' "{$DONE,\"C\":{\"key\":\"C\",\"state\":\"done\",\"result\":{\"pr\":24},\"pr_status\":{\"pr\":24,\"state\":\"OPEN\"}}}" e2
+  tick >/dev/null
+  out=$(cat "$T/gh1395.calls" 2>/dev/null)
+  check "DS-1395 AC4: a tick still reads the PR recorded open, and only that one" 'grep -q "^pr view 24 " <<< "$out" && ! grep -qE "^pr view (20|22) " <<< "$out"'
+  [ "$FAIL" -eq "$f0" ]
+) || FAIL=$((FAIL + 1))
+
+# ---- DS-1463 AC3/AC4: a tick runs graduation's daily run, logs it, and puts each flip PR it opened in the
+# decision log, which the check-in digest lists. A fake graduation.mjs stands in for the daily run.
+rm -f "$T/bin/graduation.mjs"
+cat > "$T/bin/graduation.mjs" <<EOF
+import { existsSync, appendFileSync } from 'node:fs';
+export const dailyDone = () => existsSync('$T/grad.done');
+if (process.argv[2] === 'daily') {
+  appendFileSync('$T/grad.calls', process.argv.slice(2).join(' ') + '\\n');
+  console.log(JSON.stringify({ ran: true, day: '2026-12-08', channel: 'early', lines: ['1 new setting on here: job-tokens', 'GRADUATE job-tokens: opened https://github.com/acme/desk-skills/pull/42'],
+    opened: [{ name: 'job-tokens', url: 'https://github.com/acme/desk-skills/pull/42', since: '2026-12-01', days: 7 }] }));
+}
+EOF
+queue true '{}' '{}' g1; verdict "$NOTHING"
+out=$(tick)
+check "DS-1463 AC3: a tick runs graduation's daily run" '[ "$(cat "$T/grad.calls" 2>/dev/null)" = "daily --json" ]'
+GS="$DESK_AUTOPILOT_STATE"
+check "DS-1463 AC3: and logs its lines in the standing batch's log" 'grep -q "graduation:" "$GS/supervisor.log" && grep -q "GRADUATE job-tokens: opened https://github.com/acme/desk-skills/pull/42" "$GS/supervisor.log"'
+check "DS-1463 AC4: the flip PR it opened is a taken call in the decision log, with its PR" 'grep -q "\"pr\":\"https://github.com/acme/desk-skills/pull/42\"" "$GS/decisions.jsonl" && grep -q "\"source\":\"graduation\"" "$GS/decisions.jsonl"'
+touch "$T/grad.done"; out=$(tick)
+check "DS-1463 AC3: once the day's run has gone, a tick does not run it again" '[ "$(count "$T/grad.calls")" = 1 ]'
+rm -f "$T/bin/graduation.mjs"
+
+# ---- DS-1569: the hourly promises check reads what the tick's own passes leave -------------------
+# Every flow's evidence is days old, as after the computer slept, until the pass ($T/pass.leaves) writes it.
+# A home of its own, with no queue or state named: a tick pinned to one batch does not run the check.
+link_bin "$B" "$T/bin"
+SECTION3B='| Batches run by | `supervisor` | `supervisor` |'; config yes yes
+OLD_HOME="$HOME"; OLD_DESK="$DESK_HOME"; OLD_STATE="$DESK_AUTOPILOT_STATE"; OLD_QUEUE="$DESK_QUEUE"
+unset DESK_AUTOPILOT_STATE DESK_QUEUE
+export HOME="$T/h1569" DESK_HOME="$T/d1569"
+GS="$HOME/.desk-autopilot/acme__widgets"
+W="$GS/promises-watch.json"; BEAT="$GS/orchestrators/beat.json"; REL="$HOME/.desk-autopilot/maintenance/release.json"
+opened(){ node -e 'for (const f of process.argv.slice(1)) try { console.log(Object.keys(JSON.parse(require("fs").readFileSync(f, "utf8")).open).join("\n")); } catch { /* none */ }' "$W" "$HOME/.desk-autopilot/promises/promises-watch.json"; }
+asked(){ node -e 'try { console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).asks.map((a) => a.flow ?? "").join("\n")); } catch { /* none */ }' "$1/asks.json"; }
+slept(){ rm -rf "$W" "$HOME/.desk-autopilot/promises" "$GS/asks.json"; mkdir -p "$(dirname "$BEAT")" "$(dirname "$REL")"; touch -t 202001010000 "$BEAT" "$REL"; }
+bq "$DESK_HOME/repos/acme__widgets/queue.json" p1 true "$RUNNING"; verdict "$NOTHING"
+slept; touch "$T/pass.leaves"; out=$(tick; opened)
+check "DS-1569 AC1: the first tick after the computer slept raises no flow its own pass refreshes" '[ -f "$W" ] && ! grep -qxE "supervisor-tick|release-check|supervisor-pass|supervisor-code" <<< "$out"'
+rm -f "$T/pass.leaves"; slept; out=$(tick; opened)
+check "DS-1569 AC1: one whose pass leaves nothing is still raised" 'grep -qx supervisor-tick <<< "$out" && grep -qx release-check <<< "$out"'
+out="$(cd "$T/repo" && DESK_AUTOPILOT_STATE="$T/state2" node "$T/bin/desk-env.mjs" promises --watch 2>&1; asked "$T/state2")"
+check "DS-1569 AC7: a second repo's check raises its own stopped flow, and none the first raised for the machine" 'asked "$GS" | grep -qx release-check && grep -qx supervisor-tick <<< "$out" && ! grep -qxE "release-check|checkin-digest" <<< "$out"'
+slept; sleep 30 & HOLDER=$!
+printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$GS/supervisor.lock"
+out=$(tick)
+check "DS-1569 AC1: a tick whose pass another run holds leaves the check to a later one" '[ ! -f "$W" ]'
+kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -f "$GS/supervisor.lock"
+out=$(tick)
+check "DS-1569 AC1: which runs it" '[ -f "$W" ]'
+SECTION3B=""; config yes yes
+export HOME="$OLD_HOME" DESK_HOME="$OLD_DESK" DESK_AUTOPILOT_STATE="$OLD_STATE" DESK_QUEUE="$OLD_QUEUE"
 
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"

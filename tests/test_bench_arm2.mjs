@@ -1,5 +1,6 @@
 // suite: bench arm 2 (a shadow Codex review seat against the current seat on seeded defects)
 // layer: L2
+// budget: 40 DS-1418 (30 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/bench-arm2.mjs desk/bin/bench-arm3.mjs desk/bin/bench.mjs
 // A scratch repo whose PR has two acted-on findings, one revertible and one overwritten by a later
 // commit. Stub claude and codex binaries on PATH log what each seat could see, then answer from the
@@ -308,6 +309,7 @@ t('AC2 a Codex seat that left no session log is failed', `${results(noLog)['one.
 const seatRun = (arm, status) => ({ arm, status, result: status === 'reviewed' ? { seeds: [{ id: 's', file: 'a', line: 1, end: 2 }], findings: [], effort: 'high' } : null });
 const crossed = renderReport({ out: 'x', marks: {}, run: { leftOut: [], tasks: [{ task: 'a', runs: [seatRun('current', 'failed'), seatRun('codex', 'reviewed')] }, { task: 'b', runs: [seatRun('current', 'reviewed'), seatRun('codex', 'failed')] }] } });
 t('equal seed counts over different tasks still say so', crossed.includes('did not review the same seeds'), true);
+t('DS-1558 AC2 a seat run that is not comparable is named with why', renderReport({ out: 'x', marks: {}, run: { leftOut: [], tasks: [{ task: 'a', runs: [{ arm: 'codex', status: 'not run', why: 'not comparable: no isolated home' }] }] } }).includes('## Runs not run\n\n- a (codex): not comparable: no isolated home'), true);
 
 // With config §3 codex-review no, nothing goes to Codex.
 const refusedRoot = join(dir, 'config-refused');

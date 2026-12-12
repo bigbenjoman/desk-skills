@@ -26,7 +26,8 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR
   'DESK_AUTOPILOT_STATE', 'DESK_CONFIG', 'DESK_SUBSCRIPTION', 'COLORFGBG', 'COLORTERM', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER', 'AUTOPILOT_MIN_AVAIL_GB']) delete process.env[k];
 Object.assign(process.env, env);
 for (const d of [env.DESK_LOCK_DIR, env.DESK_USAGE_DIR, join(H, '.claude')]) mkdirSync(d, { recursive: true });
-const machine = (cap) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`2 / ${cap}\` | x |\n`);
+// Every lease kind on trial, as before DS-919 made an unnamed kind on: the lease trial's ask below needs one in shadow.
+const machine = (cap) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`2 / ${cap}\` | x |\n| lease-kinds | \`port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow\` | x |\n`);
 machine(7);
 
 const NOW = Date.now();
@@ -95,11 +96,13 @@ repo('screens', {
     'stuck-intervals.jsonl': jsonl([...range(37, (i) => stuck(`X-${i}`, 'suite starts this pass', 3)), ...range(9, (i) => stuck(`Y-${i}`, 'collision', 2)), ...range(4, (i) => stuck(`Z-${i}`, 'park: question', 5))]),
   },
 });
-// held: the last pass held every spawn on a memory harm signal, so its cap is the one worker running.
+// held: the last pass ran under a cap of 5, held every spawn on a memory harm signal with one worker running,
+// and recorded M-2 held on memory (DS-1533: the ready row names the hold its held_by gives).
 repo('held', {
   conc: '2 / 7',
   pass: { hold: { cause: 'harm', scope: 'machine', numbers: null, holders: [], tickets: [], action: null, detail: 'memory harm: VMMEM-HIGH within the last 10m (VMMEM-HIGH: vmmem 17.0G over 15.0G)' } },
   tickets: { 'M-1': { state: 'running', stage: '5/9' }, 'M-2': { state: 'triaged' } },
+  files: { 'passes.jsonl': jsonl([{ at: iso(NOW - 2 * MIN), held_by: { 'M-2': 'memory' }, cap: { config: 7, effective: 5, why: 'memory reservations' } }]) },
 });
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
@@ -152,9 +155,10 @@ for (const w of WIDTHS) {
   const needsAt = q.findIndex((l) => l === `  Needs you · ${you}`), afterAt = q.findIndex((l) => l === '  For a session · 1');
   t(`AC1 at ${w}: the counts line counts what needs you and names the check for a session apart, as the groups do`, [you != null, needsAt > 0, afterAt > needsAt], [true, true, true]);
   t(`AC1 at ${w}: the check is under For a session and reads ▹ check`, /▹ check/.test(q[afterAt + 1] ?? ''), true);
-  // ---- AC2: a cap the last pass's hold lowered says both and why; a narrow screen shortens the reason
-  t(`AC2 at ${w}: the cap a memory harm signal lowered reads with the cap set and its reason`,
-    headOf(held[w].Queue).some((l) => (w >= 175 ? /cap 1 \(set 7; memory: vmmem 17\.0G over 15\.0G\)/ : /cap 1 \(set 7; memory: vmmem/).test(l)), true);
+  // ---- AC2: the cap is the one the last pass ran under, with the cap set and why, and no hold
+  // on every spawn since lowers it
+  t(`AC2 at ${w}: the last pass's cap reads with the cap set and its reason, not the memory hold's 1`,
+    headOf(held[w].Queue).some((l) => l.includes('cap 5 (set 7; memory reservations)')), true);
   t(`AC2 at ${w}: and the ready ticket there names that hold`, /○ ready\s+held with every spawn by memory: vmmem/.test(rowOf(held[w].Queue, 'M-2')), true);
   // ---- AC4: a ready ticket with a free slot starts at the next pass; the hit rate's two figures differ
   const next = new Date(NOW + 8 * MIN), at = `${String(next.getHours()).padStart(2, '0')}:${String(next.getMinutes()).padStart(2, '0')}`;
@@ -183,8 +187,9 @@ t('AC3 the ticket page gives the whole hold: the file and its places; a gone clo
   [lead('S-4').includes('waits for S-1 (collides on desk/bin/x.mjs, 1 of 1 place taken)'), lead('S-5').includes('archive cloud session')], [true, false]);
 t('AC7 the workers on a login split into the local one and the cloud session', Q.runningOn(shown, { configDir: null }, { split: true }), { local: 1, cloud: 1 });
 // The default login runs held's worker and screens' local one and cloud session; screens' row has its own two.
+// The login's row opens with its subscription number (DS-1280's # column).
 t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on the repo',
-  [screens[175].Usage.some((l) => /^. default\s.*\s2 · ☁ 1$/.test(l)), screens[175].Usage.some((l) => /^ {2}screens\s.*\s1 · ☁ 1\s+5$/.test(l))], [true, true]);
+  [screens[175].Usage.some((l) => /^. \d+\s+default\s.*\s2 · ☁ 1$/.test(l)), screens[175].Usage.some((l) => /^ {2}screens\s.*\s1 · ☁ 1\s+5$/.test(l))], [true, true]);
 
 // ---- AC3: home counts as having no free slot only the ready tickets a slot alone holds
 const home = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n');
@@ -213,6 +218,7 @@ repo('borrow', {
     'B-9': { state: 'done', result: { pr: 919 }, pr_status: { pr: 919, state: 'OPEN', isDraft: true, checks: [{ name: 'Review gate', status: 'in_progress', started_at: iso(NOW - 5 * MIN) }] },
       undraft: { call: 'wait', why: 'checks still running (Review gate)' }, hold_read: { pr: 919, head: 'abc', files: ['.github/workflows/ci.yml'], asked: [], asks: [] } },
   },
+  files: { 'passes.jsonl': jsonl([{ at: iso(NOW - 2 * MIN), cap: { config: 7, effective: 7, why: null } }]) },
 });
 writeFileSync(join(env.DESK_HOME, 'repos', 'acme__borrow', 'queue.archive.json'),
   JSON.stringify({ tickets: { 'B-6': { key: 'B-6', state: 'done', result: { pr: 816 }, merged_at: iso(NOW), pr_status: { pr: 816, state: 'MERGED' } } } }));
@@ -377,7 +383,7 @@ const H2 = home1783(['pairone', 'pairtwo']);
 t('issue-1783 AC3 two repos with one item each: the header counts 2', /^◆ 2 tickets need you\b/.test(H2.header), true);
 t('issue-1783 AC3 each cell 1, and the key line 2', [H2.cell('pairone'), H2.cell('pairtwo'), H2.key], ['1', '1', 'all 2']);
 t('issue-1783 AC2 and the audit finds no needs break', `${H2.json} ${H2.audit}`, '2 ');
-// A lease trial past its days, every kind in shadow (no lease-kinds row), asks one more question, in
+// A lease trial past its days, every kind in shadow (the profile's lease-kinds row), asks one more question, in
 // the first row home shows: live, it counts there in every figure, the ships tabs' header too.
 mkdirSync(join(H, '.desk-autopilot', 'machine'), { recursive: true });
 writeFileSync(join(H, '.desk-autopilot', 'machine', 'leases.log.jsonl'), `${JSON.stringify({ at: iso(NOW - 8 * 24 * HOUR), event: 'grant', kind: 'port' })}\n`);

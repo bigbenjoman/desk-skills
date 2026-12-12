@@ -1,5 +1,6 @@
 // suite: ask ledger (each ask put to the person or the decider, raised, presented, answered and acted on, in the ticket ledger)
 // layer: L2
+// budget: 45 DS-1418 (34 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/ask-ledger.mjs desk/bin/ticket-ledger.mjs desk/bin/queue-ledger.mjs desk/bin/answer.mjs
 // The writers in process against fixture queues whose ledgers sit beside them, with the ledger lever on
 // and off; queue.mjs rebuild and answer.mjs as processes in the same scratch state.

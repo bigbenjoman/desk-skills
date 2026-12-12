@@ -55,6 +55,13 @@ const named = shipped.filter((a) => review.includes(`\`${a}\``)).sort();
 t('AC1 desk-review names some agents', named.length >= 7, true);
 t('AC1 every agent desk-review names is passed', JSON.stringify(named.filter((a) => !REVIEW_AGENTS.includes(a))), '[]');
 t('AC1 every passed agent ships with desk', JSON.stringify(REVIEW_AGENTS.filter((a) => !shipped.includes(a))), '[]');
+// DS-1437 AC4: the file holds only the agents a worker may launch: the ones desk-review dispatches and
+// the ones the worker contract names, and no other shipped agent.
+const refs = join(ROOT, 'skills', 'desk-autopilot', 'references');
+const contract = readdirSync(refs).filter((f) => f === 'autopilot-worker-contract.md' || /^worker-contract-.*\.md$/.test(f)).map((f) => readFileSync(join(refs, f), 'utf8')).join('\n');
+const reviewAll = `${review}\n${readFileSync(join(ROOT, 'skills', 'desk-review', 'SKILL.md'), 'utf8')}`;
+const launchable = shipped.filter((a) => reviewAll.includes(a) || contract.includes(a)).sort();
+t('DS-1437 AC4 the agents file holds exactly the agents a worker may launch', JSON.stringify([...REVIEW_AGENTS].sort()), JSON.stringify(launchable));
 
 // ---- AC2: a missing seat refuses the spawn, naming it
 rmSync(join(userDir, 'nadia-security-auditor.md'));

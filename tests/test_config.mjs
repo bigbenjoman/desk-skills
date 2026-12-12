@@ -1,12 +1,15 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
+// budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+// covers: desk/bin/ci-commands.mjs
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType } from '../desk/bin/config-schema.mjs';
+import { ciCheckLine, requiredCommands, uncoveredCommands } from '../desk/bin/ci-commands.mjs';
+import { ROWS, coverage, TYPES, parseRow, checkRow, ownCellPerm, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -49,7 +52,8 @@ t('#770 an unclosed run is plain text', items('`A` (a stray ``` here)'), 'A');
 
 // End to end: `desk-env list` on a §4 row that carries a note.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
+const MODULE = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
 const T = scratch('desk-config-');
 const cfg = join(T, 'config.md');
 writeFileSync(cfg, '## 4. Tracker\n\n| Field | Value |\n|---|---|\n'
@@ -105,7 +109,7 @@ t('DS-844 AC1 the template Evidence workflow cell answered none lists none alone
 const marked = join(T, 'answered-marker.md');
 writeFileSync(marked, readFileSync(join(ROOT, 'desk-config.md'), 'utf8').replaceAll('`TODO`', '`DS844ANSWER`'));
 const readRows = (file, script) => execFileSync('node', ['--input-type=module', '-e', `
-  import { CONFIG_ROWS, configValue, configValues } from ${JSON.stringify(BIN)};
+  import { CONFIG_ROWS, configValue, configValues } from ${JSON.stringify(MODULE)};
   ${script}`], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: file, DESK_MACHINE: join(T, 'none.md'), HOME: T } }).trim();
 const todoRows = readRows(marked, `console.log(Object.keys(CONFIG_ROWS).filter((id) => !CONFIG_ROWS[id].table && configValue(id) === 'DS844ANSWER').join(' '));`).split(' ').filter(Boolean);
 const todoCells = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').filter((l) => /^\|.*`TODO`/.test(l)).length;
@@ -155,7 +159,7 @@ let o = outside([BIN, 'perm', 'jira-comment']);
 t('AC1 perm outside a repo exits 3', o.code, 3);
 t('AC1 and says no repo config was found', /no repo config found/.test(o.err), true);
 t('AC1 and prints neither yes nor no', o.out, '');
-o = outside(['--input-type=module', '-e', `import { permission } from ${JSON.stringify(BIN)}; console.log(permission('jira-comment'));`]);
+o = outside(['--input-type=module', '-e', `import { permission } from ${JSON.stringify(MODULE)}; console.log(permission('jira-comment'));`]);
 t('AC4 permission() with no config throws', o.code !== 0 && o.out === '', true);
 t('AC4 and names the missing config', /no repo config found/.test(o.err), true);
 rmSync(away, { recursive: true, force: true });
@@ -430,7 +434,22 @@ d = drift(`${conf()}| Dev server | \`pnpm dev\` |\n| Lint | \`none\` \`pnpm lint
 t('DS-871 a worker command row with none beside a command is INVALID, not an abort, with a Dev server set', `${d.code} ${d.out}`,
   '1 INVALID  §4 Lint: `none` must stand alone, not beside other items (none | pnpm lint)');
 t('DS-871 a §3 value that is no permission is INVALID', drift(conf({ perms: { 'git-push': 'maybe' } })).out.startsWith('INVALID  §3 git-push: "maybe" is not'), true);
-t('DS-871 AC5 every row unset or fitting its type is no drift', drift(`${conf({ b3rows: '| Worker effort | `none` | `0=medium 4b=high` |\n| Phase 0 levers | `none` | `codex` `effort` |\n| Promotion slice size (children) | `8` | `TODO` |\n' })}| Local services | \`search: 8108\` \`mailpit :8025\` |\n| Evidence workflow | \`pr-evidence.yml\` |\n| Merge method | \`squash\` |\n`).out, 'no drift');
+// DS-1452: §3 opencode-go, one span per model as `<model> <eu|us> zero-retention`.
+const goParse = (...items) => { const r = parseRow(ROWS.find((e) => e.id === 'opencode-go'), items); return r.error ?? JSON.stringify(r.value); };
+t('DS-1452 AC2 a span names a model, its region and the zero-retention mark', goParse('kimi-k3.1-pro eu zero-retention', 'opencode-go/glm-5.3 US zero-retention'),
+  '[{"model":"kimi-k3.1-pro","region":"eu"},{"model":"glm-5.3","region":"us"}]');
+t('DS-1452 AC1 `no` names no model', goParse('no'), '[]');
+t('DS-1452 AC4 a region other than eu or us is refused, naming the span', goParse('kimi-k3.1-pro eu zero-retention', 'glm-5.3 asia zero-retention'),
+  'desk: config §3 opencode-go span `glm-5.3 asia zero-retention` has region `asia`, and only eu or us is allowed; — want `no`, or one span per model as `<model> <eu|us> zero-retention`, e.g. `kimi-k3.1-pro eu zero-retention`. Refusing to guess.');
+t('DS-1452 AC5 a span without the zero-retention mark is refused, naming the span', /^desk: config §3 opencode-go span `kimi-k3\.1-pro eu` has no `zero-retention` mark/.test(goParse('kimi-k3.1-pro eu')), true);
+t('DS-1452 a span with no region is refused, naming it', /^desk: config §3 opencode-go span `kimi-k3\.1-pro zero-retention` is not one model, its region and the mark/.test(goParse('kimi-k3.1-pro zero-retention')), true);
+t('DS-1452 a bare `yes` is refused: the row names models', /span `yes` has no `zero-retention` mark/.test(goParse('yes')), true);
+d = drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 asia zero-retention' } }));
+t('DS-1452 AC4 drift names the refused span of a set row, whichever span it is', `${d.code} ${d.out.startsWith('INVALID  §3 opencode-go')} ${d.out.includes('span `glm-5.3 asia zero-retention` has region `asia`')}`, '1 true true');
+t('DS-1452 AC5 drift names a span without the mark', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu' } })).out.includes('span `kimi-k3.1-pro eu` has no `zero-retention` mark'), true);
+t('DS-1452 AC2 a row of good spans is no drift', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 us zero-retention' } })).out, 'no drift');
+t('DS-1452 AC1 the row at no is no drift', drift(conf({ perms: { 'opencode-go': 'no' } })).out, 'no drift');
+t('DS-871 AC5 every row unset or fitting its type is no drift',drift(`${conf({ b3rows: '| Worker effort | `none` | `0=medium 4b=high` |\n| Phase 0 levers | `none` | `codex` `effort` |\n| Promotion slice size (children) | `8` | `TODO` |\n' })}| Local services | \`search: 8108\` \`mailpit :8025\` |\n| Evidence workflow | \`pr-evidence.yml\` |\n| Merge method | \`squash\` |\n`).out, 'no drift');
 
 // An app directory other command rows name, with a dev script and no Dev server item, is named NODEV.
 mkdirSync(join(repoDir, 'apps/portal/apps/web'), { recursive: true });
@@ -641,6 +660,124 @@ t('DS-567 AC4 an item named after a step its job shares a name with is keyed to 
 t('DS-567 AC4 a row of none is not drift', drift(pre('`none`')).out, 'no drift');
 rmSync(join(repoDir, '.github'), { recursive: true, force: true });
 
+// A command a required check runs that no §4 row workers run covers is named CICHECK, proposed for §4 Lint.
+{
+  const wf = (...lines) => { mkdirSync(join(repoDir, '.github/workflows'), { recursive: true }); writeFileSync(join(repoDir, '.github/workflows/tests.yml'), `${lines.join('\n')}\n`); };
+  const job = (id, steps, ...keys) => [`  ${id}:`, ...keys.map((k) => `    ${k}`), '    runs-on: ubuntu-latest', '    steps:', '      - uses: actions/checkout@v4', ...steps.map((s) => `      ${s}`)];
+  const head = ['name: tests', 'on: [pull_request]', 'jobs:'];
+  const rows = (lint, check = 'plan', more = '') => `${conf()}| Required checks | \`${check}\` |\n| Lint | ${lint} |\n${more}`;
+  const line = (cmd, step, jobName = 'plan', check = 'plan', tail = '') => `CICHECK  required check "${check}" runs \`${cmd}\` (step "${step}" of job "${jobName}"), which no §4 Lint, Typecheck, Unit tests or Pre-push checks item runs, so a worker can push code that fails it: add \`${cmd}\` to §4 Lint${tail}`;
+  const STATIC = ['- name: Static checks', '  run: node tests/static_checks.mjs'];
+  wf(...head, ...job('plan', STATIC));
+  d = drift(rows('`none`'));
+  t('DS-1546 AC3 a required check\'s command with Lint none is proposed for Lint, naming its step', d.out, line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC3 and exits 1', d.code, 1);
+  t('DS-1546 AC3 with Lint that command it is not', drift(rows('`node tests/static_checks.mjs`')).out, 'no drift');
+  // The lines drift prints, read in this process.
+  const lines = (...args) => { const c = join(T, 'cicheck.md'); writeFileSync(c, rows(...args)); return uncoveredCommands(parseConfigFile(c), repoDir).map(ciCheckLine).join('\n') || 'none'; };
+  for (const row of ['Typecheck', 'Unit tests', 'Pre-push checks']) {
+    t(`DS-1546 AC1 ${row} running it covers it`, lines('`none`', 'plan', `| ${row} | \`node tests/static_checks.mjs\` |\n`), 'none');
+  }
+  t('DS-1546 AC1 a row that is not one workers run before a push does not', lines('`none`', 'plan', '| Build | `node tests/static_checks.mjs` |\n'), line('node tests/static_checks.mjs', 'Static checks'));
+  t('DS-1546 AC1 a check that is not required is not read', lines('`none`', 'other'), 'none');
+  t('DS-1546 AC1 the same command in another directory is not covered', lines('`apps/api: node tests/static_checks.mjs`'), line('node tests/static_checks.mjs', 'Static checks'));
+  wf(...head, ...job('plan', STATIC), ...job('tests', ['- run: echo ok'], 'needs: [plan]'));
+  t('DS-1546 AC1 a job the required one needs counts as its', lines('`none`', 'tests'), line('node tests/static_checks.mjs', 'Static checks', 'plan', 'tests'));
+  wf(...head, ...job('plan', ['- run: pnpm install', '- name: Two', '  run: |', '    # both', '    pnpm lint', '    echo done >> $GITHUB_STEP_SUMMARY', '    pnpm format:check', '- name: Api', '  working-directory: ./apps/api', '  run: uv run ruff check .', '- name: Npx', '  run: npx eslint .']));
+  t('DS-1546 each plain command is named, in its directory, and one workers are refused says so', lines('`none`'), [
+    line('pnpm lint', 'Two'), line('pnpm format:check', 'Two'), line('apps/api: uv run ruff check .', 'Api'),
+    line('npx eslint .', 'Npx', 'plan', 'plan', ', as a script run as `bash <path>.sh`, since it starts with npx, which is never allow-listed'),
+  ].join('\n'));
+  t('DS-1546 a row running it through another runner covers it', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `pnpm exec eslint .`'), 'none');
+  writeFileSync(join(repoDir, 'lint.sh'), 'set -euo pipefail\ncd "$(dirname "$0")"\nnpx eslint .\n');
+  t('DS-1546 a row\'s shell script covers what it runs', lines('`pnpm lint` `pnpm format:check` `apps/api: uv run ruff check .` `bash lint.sh`'), 'none');
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  wf(...head, ...job('plan', ['- name: Web', '  run: cd apps/web && pnpm lint', '- name: Back', '  run: |', '    cd apps', '    cd ..', '    pnpm types', '- name: Away', '  run: cd "$RUNNER_TEMP" && pnpm away', '- name: Choice', '  run: |', '    echo "first; then"', '    pnpm first', '    if [ -f x ]; then', '    pnpm choice', '    fi', '- name: Quoted', '  run: |', '    node -e "', '    pnpm quoted', '    "', '- run: echo "a && pnpm echoed"']));
+  t('DS-1546 a cd is followed, and no command that may not run is read', lines('`none`'), [line('apps/web: pnpm lint', 'Web'), line('pnpm types', 'Back'), line('pnpm first', 'Choice')].join('\n'));
+  // A quoted `&&` chain is text handed to the command holding it: none of its pieces is a command of the step's.
+  const asScript = ', as a script run as `bash <path>.sh`, since it is a compound or env-prefixed shell command';
+  const NIX = 'nix develop --command bash -c "cd apps/web && pnpm lint && pnpm test"';
+  const SINGLE = "sh -c 'cd apps/api && pnpm a && pnpm b && pnpm c'";
+  wf(...head, ...job('plan', ['- name: Nix', `  run: ${NIX}`, '- name: Single', `  run: ${SINGLE}`, '- run: echo "run a && pnpm b && c"', '- run: echo "never closed && pnpm open && c',
+    '- name: Outside', '  run: cd apps/web && node x.mjs --when "a && b && c" && pnpm after']));
+  t('DS-1546 a quoted chain of three or more commands stays whole, and a chain outside quotes is still split', lines('`none`'), [
+    line(NIX, 'Nix', 'plan', 'plan', asScript), line(SINGLE, 'Single', 'plan', 'plan', asScript),
+    line('apps/web: node x.mjs --when "a && b && c"', 'Outside', 'plan', 'plan', asScript), line('apps/web: pnpm after', 'Outside'),
+  ].join('\n'));
+  t('DS-1546 a row running a command a quoted chain holds does not cover the chain', lines('`pnpm lint` `apps/web: pnpm lint` `pnpm a` `pnpm b`').split('\n').slice(0, 2).join('\n'),
+    [line(NIX, 'Nix', 'plan', 'plan', asScript), line(SINGLE, 'Single', 'plan', 'plan', asScript)].join('\n'));
+  wf(...head, ...job('plan', ['- name: Root', '  run: eslint .']));
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'bash -c "cd apps/web && eslint . && node x.mjs"' } }));
+  t('DS-1546 a row\'s package.json script running a quoted chain does not cover a command inside it', lines('`npm run check`'), line('eslint .', 'Root'));
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  writeFileSync(join(repoDir, 'lint.sh'), 'bash -c "cd apps/web && eslint . && node x.mjs"\necho "never closed && eslint . && c\n');
+  t('DS-1546 nor does a row\'s shell script running one', lines('`bash lint.sh`'), line('eslint .', 'Root'));
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  wf(...head, ...job('plan', ['- name: Scan for secrets', '  run: pnpm lint:secrets']));
+  t('DS-1546 a step that only names secrets is read', lines('`none`'), line('pnpm lint:secrets', 'Scan for secrets'));
+  wf(...head, ...job('plan', ['- name: Make', '  run: make ci', '- name: Migrations', '  run: pnpm run check:migrations']));
+  t('DS-1546 a target or script named like a setup word is still named', lines('`none`'), [line('make ci', 'Make'), line('pnpm run check:migrations', 'Migrations')].join('\n'));
+  for (const [row, cmd] of [['tsc --noEmit', 'tsc --noEmit -p tsconfig.test.json'], ['eslint .', 'eslint . --max-warnings 0'], ['pnpm vitest run', 'pnpm vitest run --coverage']]) {
+    wf(...head, ...job('plan', ['- name: Check', `  run: ${cmd}`]));
+    t(`DS-1546 AC1 a row running ${row} does not cover ${cmd}`, lines(`\`${row}\``), line(cmd, 'Check'));
+    t(`DS-1546 AC1 a row running ${cmd} does`, lines(`\`${cmd}\``), 'none');
+  }
+  wf(...head, ...job('plan', ['- run: eslint . --format stylish --color', '- run: CI=true FORCE_COLOR=1 ruff check . --output-format=github']));
+  t('DS-1546 AC1 an option or variable that only changes how it runs or prints does not count', lines('`eslint .` `ruff check .`'), 'none');
+  wf(...head, ...job('plan', ['- name: Env','  run: NODE_ENV=test node x.mjs', '- name: Quoted', '  run: env A="b c" D=e node y.mjs', '- run: NODE_ENV=production pnpm install', '- run: NODE_ENV=test']));
+  t('DS-1546 AC1 a command with variables set before it is named, and one only setting up is not', lines('`none`'),
+    [line('NODE_ENV=test node x.mjs', 'Env', 'plan', 'plan', asScript), line('env A="b c" D=e node y.mjs', 'Quoted', 'plan', 'plan', asScript.replace(/is a compound.*$/, 'starts with env, which is never allow-listed'))].join('\n'));
+  t('DS-1546 AC1 a row running it without them does not cover it', lines('`node x.mjs` `node y.mjs`').split('\n').length, 2);
+  writeFileSync(join(repoDir, 'lint.sh'), 'NODE_ENV=test node x.mjs\nA="b c" D=e node y.mjs\n');
+  t('DS-1546 AC1 the script a row runs with them does', lines('`bash lint.sh`'), 'none');
+  rmSync(join(repoDir, 'lint.sh'), { force: true });
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'eslint . && node x.mjs' } }));
+  wf(...head, ...job('plan', ['- run: NODE_ENV=test npm run check']));
+  t('DS-1546 AC1 a script\'s commands run with the variables set before it', lines('`eslint .` `node x.mjs`').includes('CICHECK'), true);
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  wf(...head, ...job('plan', ['- run: NODE_ENV=test pnpm test:db --bail']));
+  t('DS-1546 AC1 an Integration tests command needs services whatever CI adds to it', lines('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n'), 'none');
+  wf(...head, ...job('plan', ['- run: pnpm vitest run']));
+  t('DS-1546 a row running it with a worker cap covers it', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --maxWorkers=2` |\n'), 'none');
+  t('DS-1546 a row running it with options of its own does not', lines('`none`', 'plan', '| Unit tests | `pnpm vitest run --project web --coverage` |\n').includes('CICHECK'), true);
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ scripts: { check: 'node tests/static_checks.mjs && pnpm run types', types: 'tsc -p .' } }));
+  wf(...head, ...job('plan', [...STATIC, '- run: npm run types']));
+  t('DS-1546 a row\'s package.json script covers what it runs', lines('`npm run check`'), 'none');
+  rmSync(join(repoDir, 'package.json'), { force: true });
+  for (const cond of ['success() || failure()', '${{ !cancelled() }}', "(github.event_name == 'push' || github.event_name == 'pull_request') && always()"]) {
+    wf(...head, ...job('plan', [...STATIC, `  if: ${cond}`]));
+    t(`DS-1546 AC1 a step run on a pull request is read: ${cond}`, lines('`none`'), line('node tests/static_checks.mjs', 'Static checks'));
+  }
+  const quiet = (what, ...body) => { wf(...head, ...body); t(`DS-1546 AC1 ${what} is not proposed`, lines('`none`'), 'none'); };
+  for (const cond of ["github.event_name != 'pull_request'", "github.ref_name == 'main'", "startsWith(github.ref, 'refs/tags/')", 'false', "${{ (success() || always()) && github.event_name == 'push' }}"]) {
+    quiet(`a step with ${cond}`, ...job('plan', [...STATIC, `  if: ${cond}`]));
+  }
+  quiet('a step handed a secret', ...job('plan', [...STATIC, '  env:', '    TOKEN: ${{ secrets.NPM_TOKEN }}']));
+  quiet('a step in a job handed one', ...job('plan', STATIC, 'env:', '  TOKEN: ${{ secrets.NPM_TOKEN }}'));
+  quiet('a step handed a value of the run\'s', ...job('plan', [...STATIC, '  env:', '    EVENT: ${{ github.event_name }}']));
+  quiet('a step in a job with services', ...job('plan', STATIC, 'services:', '  db:', '    image: postgres:16'));
+  quiet('a step after one that starts services', ...job('plan', ['- run: docker compose up -d', ...STATIC]));
+  quiet('a step that needs a database or a browser', ...job('plan', ['- run: pnpm prisma migrate deploy', '- run: pnpm playwright test']));
+  quiet('a command reading a variable, an expression or a merge commit\'s parent', ...job('plan', ['- run: node a.mjs "$RUNNER_TEMP"', '- run: node b.mjs ${{ matrix.x }}', '- run: node c.mjs --base HEAD^1']));
+  quiet('setting the job up', ...job('plan', ['- run: npm ci', '- run: yarn --frozen-lockfile', '- run: python -m pip install ruff', '- run: node --version', '- run: git fetch origin']));
+  quiet('a step that cannot fail the check', ...job('plan', [...STATIC, '  continue-on-error: true', '- if: failure()', '  run: node why.mjs']));
+  quiet('a step no pull request runs', ...job('plan', ["- if: github.event_name == 'push'", '  run: node record.mjs']));
+  wf('name: nightly', 'on:', '  schedule:', "    - cron: '0 0 * * *'", 'jobs:', ...job('plan', STATIC));
+  t('DS-1546 AC1 a workflow no pull request or push runs is not read', lines('`none`'), 'none');
+  wf('name: deploy', 'on:', '  push:', '    branches: [main]', 'jobs:', ...job('plan', STATIC));
+  t('DS-1546 AC1 a workflow only a push to main runs is not read', lines('`none`'), 'none');
+  wf(...head, ...job('plan', ['- run: pnpm test:db']));
+  t('DS-1546 AC1 an Integration tests command needs services', lines('`none`', 'plan', '| Integration tests | `pnpm test:db` |\n'), 'none');
+  wf(...head, '  call:', '    uses: ./.github/workflows/lint.yml', ...job('plan', ['- run: echo ok'], 'needs: call'));
+  writeFileSync(join(repoDir, '.github/workflows/lint.yml'), `${['on: workflow_call', 'defaults:', '  run:', '    working-directory: apps/web', 'jobs:', ...job('eslint', ['- name: Lint', '  run: pnpm lint']), ...job('slow', ['- name: Slow', '  run: pnpm slow'])].join('\n')}\n`);
+  const called = (check) => [line('apps/web: pnpm lint', 'Lint', 'eslint', check), line('apps/web: pnpm slow', 'Slow', 'slow', check)];
+  t('DS-1546 AC1 a workflow a needed job calls is read, in its default directory', lines('`none`'), called('plan').join('\n'));
+  t('DS-1546 AC1 a required check named after a called job reads that job alone', lines('`none`', 'call / eslint'), called('call / eslint')[0]);
+  rmSync(join(repoDir, '.github'), { recursive: true, force: true });
+  t('DS-1546 desk\'s own required check has its static checks read from the job it needs',
+    requiredCommands(['tests'], join(dirname(fileURLToPath(import.meta.url)), '..')).map((c) => c.cmd).join(' | '), 'node tests/static_checks.mjs');
+}
+
 // --all: every repo under DESK_CONFIG_ROOT, by slug.
 const croot = join(T, 'cfgroot');
 for (const [slug, body] of [['acme__clean', conf()], ['acme__stale', conf({ omit: ['git-push'] })]]) {
@@ -702,6 +839,123 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
 }
 
+// DS-1532: a §3 row whose schema names its own cell parser (opencode-go's model spans) is read by
+// `show --rows` and `get --json`, and written by add-row, as that parser reads it, never as yes/ask/no.
+// Every such key needs a valid multi-value sample here, so a new one is walked too.
+{
+  const SAMPLES = {
+    'opencode-go': { valid: ['kimi-k3.1-pro eu zero-retention', 'minimax-m4 eu zero-retention', 'glm-5.4 us zero-retention'], bad: 'kimi-k3.1-pro eu' },
+  };
+  const own = ROWS.filter(ownCellPerm);
+  t('DS-1532 AC3 opencode-go is a §3 row with its own cell parser', own.some((e) => e.id === 'opencode-go'), true);
+  t('DS-1532 AC3 every such row has a multi-value sample here', own.filter((e) => !(SAMPLES[e.id]?.valid.length > 1)).map((e) => e.id).join(', '), '');
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const c = join(T, 'own-cell.md');
+  const env = driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const run = (...args) => { const r = spawnSync('node', [BIN, ...args], { encoding: 'utf8', env }); return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() }; };
+  for (const e of own) {
+    const { valid, bad } = SAMPLES[e.id] ?? { valid: [] };
+    const fresh = () => writeFileSync(c, tplText.split('\n').filter((l) => !l.startsWith(`| \`${e.id}\` |`)).join('\n'));
+    const enforced = checkRow(e, valid);
+    t(`DS-1532 AC3 ${e.id}: the enforcing reader takes the sample`, `${enforced.errors.length} ${Array.isArray(enforced.value)}`, '0 true');
+    fresh();
+    const w = run('add-row', '3', e.id, ...valid, '--note', 'set by you');
+    const shown = `§3 ${e.label} (${e.id}) = ${valid.join(' · ')}`;
+    t(`DS-1532 AC2 ${e.id}: add-row writes every value, one span each, and reads every span back`, `${w.code}\n${w.out}`,
+      `0\nADDED §3 ${e.label}: ${tplText.split('\n').find((l) => l.startsWith(`| \`${e.id}\` |`)).replace(/`TODO` \|$/, `${valid.map((x) => `\`${x}\``).join(' ')} (set by you) |`)}\n${shown}`);
+    t(`DS-1532 AC1 ${e.id}: show --rows prints each span, not the yes/ask/no fallback`, run('show', '--rows', e.id).out, shown);
+    const row = JSON.parse(run('get', '--json', e.id).out).rows[e.id];
+    t(`DS-1532 AC3 ${e.id}: get --json agrees with the enforcing reader`, JSON.stringify({ value: row.value, items: row.items, parsed: row.parsed, errors: row.errors }),
+      JSON.stringify({ value: valid[0], items: valid, parsed: enforced.value, errors: [] }));
+    fresh();
+    const r = run('add-row', '3', e.id, valid[0], bad);
+    const said = checkRow(e, [bad]).errors[0]?.error.replace(/^desk(-env)?: /, '');
+    t(`DS-1532 AC2 ${e.id}: a value its parser refuses is refused with that parser's message, and nothing is written`,
+      `${r.code} ${!!said && r.err.includes(said)} ${/takes yes, ask or no|takes one value/.test(r.err)} ${readFileSync(c, 'utf8').includes(`| \`${e.id}\` |`)}`, '4 true false false');
+    // `row set` (DS-1502) checks and writes the row by the same parser, on a row the config has.
+    const seeded = run('add-row', '3', e.id, valid[0]).code;
+    const s = run('row', 'set', e.id, ...valid);
+    t(`DS-1532 ${e.id}: row set writes every value its parser takes, one span each, over the row the config has`,
+      `${seeded} ${s.code} ${s.out.endsWith(`: \`${valid[0]}\` -> ${valid.map((x) => `\`${x}\``).join(' ')} (previous copy: ${c}.bak)`)} ${run('show', '--rows', e.id).out}`, `0 0 true ${shown}`);
+    const before = readFileSync(c, 'utf8');
+    const sb = run('row', 'set', e.id, valid[0], bad);
+    t(`DS-1532 ${e.id}: row set refuses a value its parser refuses with that parser's message, and writes nothing`,
+      `${sb.code} ${!!said && sb.err.includes(said)} ${/is not `yes`/.test(sb.err)} ${readFileSync(c, 'utf8') === before}`, '4 true false true');
+  }
+}
+
+// DS-1502 AC3: `desk-env row set` changes a row the config has, checked against the row's form first and
+// keeping the previous copy, and adds one the config lacks from the template.
+{
+  const f = join(T, 'set.md');
+  const set = (env, ...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'row', 'set', ...args], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: f, ...env }), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const perm = (id) => execFileSync('node', [BIN, 'perm', id], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: f }) }).trim();
+  writeFileSync(f, conf({ omit: ['pr-ready'] }));
+  const was = readFileSync(f, 'utf8');
+  let s = set({}, 'git-push', 'ask');
+  t('DS-1502 AC3 row set changes a §3 row and prints the value read back from the file, with the backup',
+    `${s.code} ${/^SET §3 git-push: `\w+` -> `ask` \(previous copy: .*set\.md\.bak\)$/.test(s.out)} ${perm('git-push')}`, '0 true ask');
+  t('DS-1502 AC3 the previous copy is the config as it was', readFileSync(`${f}.bak`, 'utf8') === was, true);
+  const now = readFileSync(f, 'utf8');
+  s = set({}, 'git-push', 'maybe');
+  t('DS-1502 AC3 a value the row\'s form refuses is refused naming the form, and nothing is written',
+    `${s.code} ${/nothing written: §3 git-push: "maybe" is not `yes`.* or `no`/.test(s.err)} ${readFileSync(f, 'utf8') === now}`, '4 true true');
+  s = set({}, 'git-push', 'ask');
+  t('DS-1502 AC3 the value the row already holds writes nothing', `${s.code} ${s.out}`, '0 UNCHANGED §3 git-push: already `ask`. Nothing written.');
+  s = set({}, 'pr-ready', 'yes');
+  t('DS-1502 AC3 a row the config lacks is added from the template, and read back',
+    `${s.code} ${/^SET §3 pr-ready: \(no row\) -> `yes`/.test(s.out)} ${perm('pr-ready')} ${readFileSync(`${f}.bak`, 'utf8') === now}`, '0 true yes true');
+  s = set({}, 'default-branch', 'main', 'trunk');
+  t('DS-1502 AC3 a value row given two values is refused', `${s.code} ${/takes one value, not 2/.test(s.err)}`, '4 true');
+  s = set({}, 'handoff-pct', 'lots');
+  t('DS-1502 AC3 a whole-number row refuses a word', `${s.code} ${/nothing written: §2 Handoff at context %: "lots" is not/.test(s.err)}`, '4 true');
+  s = set({}, 'no-such-row', 'x');
+  t('DS-1502 AC3 a row desk does not know is refused', `${s.code} ${/no config row "no-such-row"/.test(s.err)}`, '4 true');
+  s = set({ DESK_AUTOPILOT_WORKER: '1' }, 'git-push', 'yes');
+  t('DS-1502 a worker is refused row set, and nothing is written', `${s.code} ${/refused in an autopilot worker/.test(s.err)} ${perm('git-push')}`, '4 true ask');
+}
+
+// DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
+// table's other rows left out, before the next template heading the config has.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const cut = (text, heading) => { const ls = text.split('\n'); const s = ls.indexOf(heading); const e = ls.findIndex((l, i) => i > s && /^##/.test(l)); return [...ls.slice(0, s), ...ls.slice(e)].join('\n'); };
+  const between = (text, from, to) => { const ls = text.split('\n'); return ls.slice(ls.indexOf(from), ls.indexOf(to)).join('\n'); };
+  const c = join(T, 'standing.md');
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const driftOut = () => { try { return execFileSync('node', [BIN, 'drift'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }); } catch (e) { return String(e.stdout); } };
+  const heads = () => readFileSync(c, 'utf8').split('\n').filter((l) => l === '### Standing answers').length;
+  const at = (key) => readFileSync(c, 'utf8').split('\n').findIndex((l) => l.startsWith(`| \`${key}\` |`));
+  // The template's subsection with only standing-merge left in its table, set to yes (x).
+  const want = between(tplText, '### Standing answers', '### Local and shared state').split('\n')
+    .filter((l) => !/^\| `standing-/.test(l) || l.startsWith('| `standing-merge` |'))
+    .map((l) => (l.startsWith('| `standing-merge` |') ? l.replace(/`TODO` \|$/, '`yes` (x) |') : l)).join('\n');
+  t('DS-1381 the fixture template has a Standing answers table with a TODO standing-merge', want.includes('| `ask` | `yes` (x) |'), true);
+  writeFileSync(c, cut(tplText, '### Standing answers'));
+  t('DS-1381 the fixture config has no Standing answers heading', heads(), 0);
+  const w = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC1 add-row exits 0 and prints ADDED', `${w.code} ${(w.out ?? w.err).split('\n')[0].startsWith('ADDED §3 standing-merge: ')}`, '0 true');
+  t('DS-1381 AC1 the config holds the template\'s heading, intro, header and trailing prose with that one row, before Local and shared state',
+    between(readFileSync(c, 'utf8'), '### Standing answers', '### Local and shared state'), want);
+  t('DS-1381 AC1 desk-env perm reads it back', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+  const d = driftOut();
+  t('DS-1381 AC3 drift names no line for standing-merge', d.includes('standing-merge'), false);
+  t('DS-1381 AC3 drift still names each standing row not yet added', ['undraft', 'base-push', 'ci-rerun', 'upload', 'prod-deploy', 'prod-migration'].every((k) => d.includes(`MISSING  §3 standing-${k}:`)), true);
+  const u = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 AC2 the next row goes in the same table, after standing-merge', `${u.code} ${at('standing-undraft') - at('standing-merge')}`, '0 1');
+  t('DS-1381 AC2 the config still has exactly one Standing answers heading', heads(), 1);
+  const rest = [['base-push', 'yes'], ['ci-rerun', 'yes'], ['upload', 'yes'], ['prod-deploy', 'ask'], ['prod-migration', 'ask']].map(([k, v]) => run('3', `standing-${k}`, v).code);
+  t('DS-1381 with all seven standing rows answered, drift prints no drift', `${rest.join(' ')} ${heads()} ${driftOut().trim()}`, '0 0 0 0 0 1 no drift');
+  // AC4: with the template's next heading missing too, it goes before the one after that, not at the end.
+  writeFileSync(c, cut(cut(tplText, '### Standing answers'), '### Local and shared state'));
+  const n = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC4 with no Local and shared state heading it goes before Not configurable', `${n.code} ${between(readFileSync(c, 'utf8'), '### Standing answers', '### Not configurable')}`, `0 ${want}`);
+  writeFileSync(c, readFileSync(c, 'utf8').replace(/### Standing answers[^]*?(?=### Not configurable)/, '### Standing answers\n\n'));
+  const e = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 a config with the heading but no row of its table is refused, never given a second heading', `${e.code} ${heads()}`, '4 1');
+}
+
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
 // /desk-setup asks for it (its step 1 says to, writing none when given none), and none reads as no labels.
 {
@@ -715,17 +969,17 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-568 AC4 /desk-setup asks for the row, writing none when given none', /\*\*Person-step labels\.\*\* Ask [^]*?with none named, or with Tracker `none`, write `none`/.test(setup), true);
   const w = execFileSync('node', [BIN, 'add-row', '4', 'Person-step labels', 'none'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' });
   t('DS-568 AC4 an answer of none is written as the row', `${w.startsWith('ADDED §4')} ${readFileSync(c, 'utf8').includes('| Person-step labels | `none` |')}`, 'true true');
-  const read = execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const read = execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
   t('DS-568 AC3 a row of none names no labels', read, '[]');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-step labels | \`ben-step\` \`Operator-Task\` |\n`);
-  t('DS-568 AC1 each label is read, lowercased', execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim(), '["ben-step","operator-task"]');
+  t('DS-568 AC1 each label is read, lowercased', execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim(), '["ben-step","operator-task"]');
 }
 
 // A config with no §4 Person-input labels row has it named MISSING, an answer of none is written as
 // the row, and none reads as no labels.
 {
   const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
-  const inputs = (c) => execFileSync('node', ['--input-type=module', '-e', `import { personInputLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personInputLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const inputs = (c) => execFileSync('node', ['--input-type=module', '-e', `import { personInputLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personInputLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
   const c = join(T, 'inputs.md');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-step labels | \`ben-step\` |\n`);
   let out = '';
@@ -736,6 +990,22 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-682 AC10 an answer of none is written as the row, and reads as no labels', `${w.startsWith('ADDED §4')} ${readFileSync(c, 'utf8').includes('| Person-input labels | `none` |')} ${inputs(c)}`, 'true true []');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-input labels | \`Ben-Input\` |\n`);
   t('DS-682 AC2 each input label is read, lowercased', inputs(c), '["ben-input"]');
+}
+
+// DS-1317: §4 Priorities only you set of none names no priority (a Jira value called None is not one),
+// as desk-jira's cfg_list reads it; each value is read lowercased.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const top = (c) => execFileSync('node', ['--input-type=module', '-e', `import { userOnlyPriorities } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(userOnlyPriorities()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const c = join(T, 'user-only.md');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`none\` |\n`);
+  t('DS-1317 a Priorities only you set row of none names no priority', top(c), '[]');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`P0\` \`Highest\` |\n`);
+  t('DS-1317 each priority only the person sets is read, lowercased', top(c), '["p0","highest"]');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`none\` \`P2\` |\n`);
+  let refused = '';
+  try { top(c); } catch (e) { refused = String(e.stderr); }
+  t('DS-1317 a row that cannot be read throws, never reading as no priority', /mixes `none` with other items/.test(refused), true);
 }
 
 // DS-689 AC5: a config with no §4 Append-only paths row has it named MISSING, /desk-setup asks for it
@@ -959,6 +1229,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'slot-candidates|3b|Propose candidates for a free slot', // #1394
     'admit-candidates|3b|Admit candidates for a free slot', // #1710
     'checkout-worklogs|3b|Check-out work logs', // #1646
+    'checkout-still-running|3b|Check-out: still running (minutes)', // DS-1509
+    'checkout-section-share|3b|Check-out section share (%)', // DS-1511
     'light-lock-slots|3b|Light lock slots',
     'test-signin-permissions|4|Test sign-in permissions', // DS-1026
     'cloud-sessions|3b|Cloud sessions at once', // #1564
@@ -981,14 +1253,22 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'promotion-owner|3b|Promotion owner', // DS-1151
+    'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
+    'promotion-merge|3b|Promotion merge', // DS-1152
     'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'triage-rules-first|3b|Triage rules first', // DS-1136
+    "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
+    'related-large-runs|4|Large related runs',
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
+    'shadow-hold-limit|3b|Shadow review hold limit', // DS-1516
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ask-gate|3b|Ask gate', // DS-1101
     'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
     'sentry-anomaly-rule|3b|Sentry anomaly rule', // DS-210
@@ -998,6 +1278,9 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'sentry-projects|4|Sentry projects', // DS-210
     'sentry-environment|4|Sentry environment', // DS-210
     'sentry-token-file|4|Sentry token file', // DS-210
+    ...['auto-reconcile|3b|Reconcile typed waits', 'reconcile-done-merged|3b|Reconcile: Done and merged', 'reconcile-person-step|3b|Reconcile: your finished steps',
+      'reconcile-landed-hold|3b|Reconcile: landed blockers', 'reconcile-typed-clears|3b|Reconcile: prose waits on one ticket', 'reconcile-retry|3b|Reconcile: retry failed tickets'], // DS-1106
+    'reconcile-put-off-cleared|3b|Reconcile: cleared put-offs', // DS-1111
     'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
     'promotion-cmd|4|Promotion command', // DS-1164
@@ -1006,9 +1289,31 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'smoke-tier|4|Smoke tier', // DS-1176
     'local-gate|4|Local gate attestation',
+    'feature-main-first|3b|Feature main first', // DS-1194
+    'refactor-labels|4|Refactor labels', // DS-1194
+    'aws-watch-home|4|AWS fallback watch home',
+    'gate-advance|3b|Phase gate advance', // DS-1189
+    'settle-release-landed|3b|Settle: release landed holds', 'settle-close-superseded|3b|Settle: close superseded PRs',
+    'settle-drop-worktree|3b|Settle: remove finished worktrees', // DS-1116
+    'triage-semantic-checker|4|Triage semantic checker', // DS-1175
+    'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
+    'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
+    'settle-base-format|3b|Settle: format and codegen on a red base', 'format-cmd|4|Format', 'fix-checks|4|Checks a format or codegen run fixes', // DS-1117
+    'wait-graph-dead-roots|3b|Wait graph: dead roots', // DS-1140
+    'reconcile-keyed-waits|3b|Reconcile: waits on landed work', // DS-1109
+    'settle-adopt-pr|3b|Settle: adopt the containing PR', // DS-1119
+    'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
+    'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
+    'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
+    'infra-owner|4|Infra and security owner', 'designer|4|Designer', // DS-1458: route-step.mjs reads them
+    'push-notify|3b|Push notification when a batch needs you', // DS-1517: release-watch.mjs rollbackPush reads it
+    'deploy-workflow|4|Deploy workflow', // DS-1507: desk-checkout's GitHub collector reads it
+    'recheck-base|4|Re-check on a newer base', // DS-1527: the merge driver's re-check reads it
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
-    'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration']; // DS-1158
+    'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
+    'pr-close-superseded', 'opencode-go', // DS-1452
+    'ask-peer-sessions']; // DS-1510
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));
@@ -1050,19 +1355,21 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
-    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
-    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false],
+    ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['related-large-runs', 'ci', 'remote', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
+    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
     ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
+    ['opencode-go', 'kimi-k3.1-pro us zero-retention', 'kimi-k3.1-pro us', true], // DS-1452
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
+    ['fix-check', 'Codegen drift: codegen', 'Format: lint', false], // DS-1117
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
     ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
   ];
@@ -1090,6 +1397,17 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   t('DS-868 AC3 the service-port error names the form <service> [:<port>]', svc.error?.includes('`<service> [:<port>]`'), true);
   t('DS-868 AC3 the decision: a service with no port parses', JSON.stringify(TYPES['service-port'].parse('mailpit').value), '{"service":"mailpit","port":null}');
   t('DS-868 AC4 Worker location "remote" is a fatal error, as its reader throws on it', TYPES['worker-location'].parse('remote').fatal, true);
+  // DS-1456: `cloud local=<n>%` reads as cloud with a local share of n.
+  const loc = (raw) => { try { return `${parseWorkerLocation(raw)} ${parseLocalShare(raw)}`; } catch (e) { return e.message; } };
+  t('DS-1456 AC1 `cloud local=25%` reads as cloud with a local share of 25', loc('cloud local=25%'), 'cloud 25');
+  t('DS-1456 AC1 the row type takes it', TYPES['worker-location'].parse('cloud local=25%').value, 'cloud');
+  t('DS-1456 AC3 `cloud` and `local` carry no share', [loc('cloud'), loc('local')].join(), 'cloud 0,local 0');
+  for (const bad of ['cloud local=0%', 'cloud local=100%', 'cloud local=x', 'local local=25%', 'cloud local=25']) {
+    const m = loc(bad);
+    t(`DS-1456 AC2 \`${bad}\` is refused, naming the row and the accepted forms`,
+      m.includes('config §3b "Worker location"') && m.includes('`local`, `cloud`, or `cloud local=<1 to 99>%`'), true);
+    t(`DS-1456 AC2 \`${bad}\` is a fatal row error`, TYPES['worker-location'].parse(bad).fatal, true);
+  }
   t('DS-868 AC4 the service-port error is not fatal, as its reader warns', svc.fatal, false);
   const list = ROWS.find((e) => e.id === 'evidence-workflow');
   t('DS-868 none beside another item in a list row is fatal, as configValues refuses it', parseRow(list, ['none', 'pr-evidence.yml']).fatal, true);

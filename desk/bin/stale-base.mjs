@@ -13,8 +13,13 @@
 // the base unread, or an update at this head refused or long past); exit 2 on a usage error.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { makeBaseReads } from './base-reads.mjs';
+import {
+  makeBaseReads,
+  openBaseDisk,
+} from './base-reads.mjs';
+import { cacheDir, repoStateOf, stateDir } from './desk-env.mjs';
 import { staleCall } from './fix-tries.mjs';
+import { readWorkflows, workflowsCache } from './gate.mjs';
 
 const [repo, branch, key, head] = process.argv.slice(2);
 if (!repo || !branch || !key || !/^[0-9a-f]{40}$/.test(head ?? '')) {
@@ -27,9 +32,16 @@ let t = { key };
 try { t = JSON.parse(readFileSync(process.env.DESK_QUEUE ?? '', 'utf8')).tickets?.[key] ?? t; } catch { /* no hold to read */ }
 const gh = (args) => {
   try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; }
-  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
+  catch (e) { return { ok: false, code: e.status, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
 };
-const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch }).forHead(head), { base: branch });
+// The repo's disk of base reads, which the pass shares; none outside a state folder.
+let repoState = null;
+try { repoState = repoStateOf(stateDir()); } catch { /* no state dir: nothing kept */ }
+const disk = openBaseDisk(repoState);
+process.on('exit', () => disk.save());
+// The base's workflow files, for which `<caller> / <job>` checks run the base's own jobs (calledJob).
+const workflows = () => readWorkflows({ repo, ref: branch, run: (args) => { const r = gh(args); if (!r.ok) throw new Error(r.out); return r.out; }, cache: workflowsCache(cacheDir) });
+const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch, disk, workflows }).forHead(head), { base: branch });
 if (c?.call === 'wait') { console.log(c.why); process.exit(3); }
 if (c?.call !== 'refresh') process.exit(1);
 for (const n of c.checks) console.log(n);

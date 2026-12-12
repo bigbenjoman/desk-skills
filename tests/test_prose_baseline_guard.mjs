@@ -55,7 +55,11 @@ t('only on a pull request, and nothing lets it fail quietly: no continue-on-erro
   [step.if?.value, Object.keys(step).sort(), 'continue-on-error' in job('plan').keys], ["github.event_name == 'pull_request'", ['if', 'name', 'run'], false]);
 t('before the suites are chosen, so a scope that runs nothing still runs it', gi >= 0 && gi < steps.findIndex((s) => text(s.run).includes('scope_sections.mjs')), true);
 const pr = mapping(wf.on.block).pull_request;
-t('every pull request triggers the workflow: pull_request carries no paths, branches or other filter', [pr?.value, pr?.block.filter((l) => !l.blank).length], ['', 0]);
+// DS-1367: a types list adds ready_for_review to GitHub's three defaults, so a PR marked ready runs it too.
+const prKeys = mapping(pr?.block ?? []);
+t('every pull request triggers the workflow: pull_request carries no paths, branches or other filter, only the default types and ready_for_review',
+  [pr?.value, Object.keys(prKeys), String(prKeys.types?.value ?? '').replace(/[[\]\s]/g, '').split(',').sort().join(' ')],
+  ['', ['types'], 'opened ready_for_review reopened synchronize']);
 t('the required tests job needs the plan job', /\bplan\b/.test(job('tests').keys.needs?.value ?? ''), true);
 
 console.log(fails ? `${fails} FAILED` : 'all ok');

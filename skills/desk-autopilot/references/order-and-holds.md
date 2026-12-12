@@ -93,6 +93,32 @@ wait limit (hours)" (unset 6, `0` never) the sweep stops waiting for the tickets
 starts at its next free slot, and the pass says so once, naming them and the hours waited. The stall
 sentinel's release does not cut that wait short. A ticket it blocks still lends it its priority.
 
+**Desk's own fixes, then PRs that only need finishing, go first.** In desk's own repo
+(`bigbenjoman/desk-skills`), a ticket whose Jira components (the triage record's `components`) name
+release, merge-driver or health, or a P0 or P1 whose summary names the release or merge path, starts
+ahead of every other ready ticket in the repo, an expedited one included: the repo's slots shared among
+its batches go first to a batch with one ready. Next, ahead of every resume, handoff and new start, an
+expedited one or a start fronted for a free slot included, comes a ticket whose own open PR waits on a
+fix try (a conflict, checks or review fix): its work is out and needs only finishing. An expedited
+ticket's extra slot stays its own. Each of
+those two kinds starts highest §4 Priority first, whatever "Queue order: priority" says, and a ticket in
+neither never holds one in them by priority. Among those of one kind at one priority, an expedited
+ticket, a fronted start held for a slot, then a resume or handoff still go ahead of a new start, so a
+killed fix try waiting to resume is checked against its PR before a fix try not yet started takes the
+slot. The re-sort lays them first too, and desk-q marks them
+`unblocks desk` or `finishes its PR`. A ticket whose PR has been in conflict or failing checks for 2
+hours while its fix try waits to start, or to carry on after its worker stopped, is named on desk-q's
+home tab with that wait.
+
+**The sync try of the PR next to merge goes ahead of all of those.** With §4 Format set the merge driver
+asks the pass for a worker to bring the base into a PR (the ticket's `base_sync`, whose `next` is
+whether the PR is next in merge order), and nothing merges until that worker runs. Such a try starts
+ahead of every other ticket but a red base's repair, in the next free slot: it waits for no count of
+passes held at the front, no priority hold, no file at its per-file budget and no shadow review short of
+its hold limit, and takes a pending resume's slot under the person-use floor. desk-q marks it `next to
+merge`. One that has waited 15 minutes to start is the pass's merge-stall line, naming the try and what
+holds it: the workers in the slots, or a hold on every spawn. The mark goes when its PR loses the turn.
+
 **An expedited ticket goes first.** Where §3b "Expedite label" names a label, a ticket carrying it
 when intake, `/desk-admit` or a push admits it (`queue.mjs admit`) is recorded `expedited` and laid
 first among the unfinished tickets, ahead of one the user placed, behind only the tickets expedited
@@ -103,7 +129,22 @@ gate, the usage pace and every other hold on spawning leave room (`desk/bin/pass
 Nothing running is stopped for it. The report says it started in the extra slot, or names the gate
 that held it. desk-q and the status table mark it `expedited`. `queue.mjs move` on it is the user's
 own call: it becomes an ordinary placed ticket. A `front` or `move` of any other ticket lands
-behind the expedited ones. Unset or `none`, nothing is expedited.
+behind the expedited ones. One intake or a push hands to the digest instead, or one whose worker
+parks on a step that is the person's, is pushed at once rather than left for the next check-in (*The
+check-in digest*). Unset or
+`none`, nothing is expedited.
+
+**A red base's repair goes before everything.** The merge driver merges nothing into a red base until
+its repair lands, so the pass admits the repair expedited whatever §3b "Expedite label" says, laid
+ahead of every other ticket, the expedited and the placed ones included. The re-sort never moves it,
+and the pass starts it first. With no slot left by the batch's own number, the §3b cap, the machine's
+or the repo's budgets, a higher Batch priority's claim or the person-use floor, it takes one slot
+above them all, its own alone; a cloud-able one goes to the cloud while a session is free and takes
+that local slot when none is. The maintenance window, the memory gate, the usage pace and any other
+hold on every spawn still hold it. While it waits to start, the pass keeps why on the batch's red
+record (`base_red.repair_wait`); once it has waited past the pass interval, desk-q draws a red line
+and needs-you lists an item at the top, each naming the repair, how long the base has been red and
+why it has not started.
 
 ### Dependencies from Jira links
 
@@ -123,6 +164,21 @@ behind the expedited ones. Unset or `none`, nothing is expedited.
 | outside the batch, not done, queued in another epic's live batch (a sibling epic), on the successor's own link, with §3b "Epic sibling sync" `yes` (`desk-env get epic-sibling-sync`), and not a `none` call starting without it | the successor joins that batch when the queue is seeded (`queue.mjs transfer <KEY> <epic> --sibling`), held there behind the blocker on that epic's base, and every ticket in the plan held behind it goes with it. One that cannot go (parked for its own reason, asked a question by the plan, a child of a batch in feature mode, blocked from two such batches, on a cycle, or held behind or merging only after a ticket that stays here, in the plan or queued outside it: either way each epic's promotion would wait on the other's; a merge after the person's step is not one, since it lifts once the step is Done in Jira, and goes with the ticket, unless the step is known only by its label and triage also called it `merge`: once Done its labels are no longer read, and that call gates it on landing) is held as the rows above say, the plan naming why it stayed; one whose move is refused as the queue is seeded is held so too, parked asking whether to move it by hand, and what was to go with it stays behind it. The moved ticket's row records `moved_from.sibling`, so its new batch plans it while its own epic's batch still runs |
 | the same with "Epic sibling sync" `no` (the default) | held as the outside rows above say, the hold or question naming the row: the blocker reaches this base only through the default branch |
 
+**A refactor planned into a batch on a base lands on the default branch first**, under §3b "Feature
+main first" (`desk-env get feature-main-first`; unset is `off`). `plan-batch` reads it from the
+triage record and scope alone (`desk/bin/main-first.mjs`): an admitted ticket other than the spine
+that is a sweep (§3b "Sweep: files in scope"), carries one of §4 Refactor labels (unset is
+`refactor`), or moves code out of a file an open standing-batch ticket also lists (its scope names a
+file `origin/<default>` lacks beside one it has). At `on` it joins the standing batch when the queue
+is seeded (`queue.mjs transfer <KEY> standing --main-first`, which a child of a running feature batch
+may make; its row records `moved_from.main_first`), and nothing goes with it: a ticket in the plan
+with a Jira link to it stays, held until it is Done and on the base, as an outside `build` blocker is,
+and one with no link of its own is asked about. One that cannot move (parked, asked a question,
+running, with a PR here, on a cycle, held behind a ticket that stays, owning a criterion's spec in
+the feature plan, or with no standing batch running on the default branch to join) stays, held behind the spine
+like any child, the plan naming why; a move refused at seeding parks it asking whether to move it by
+hand. At `shadow` the plan says what would move and moves nothing.
+
 Triage gives every open blocker one of the three calls, and refuses a record missing one. A record
 written before the calls reads a boolean `needs` as `build` (true) or `none` (false). A blocker that is
 also the person's step (a §4 Person-step or Person-input label) holds as whichever of the step and the
@@ -131,6 +187,23 @@ of it, so a step in the batch that triage calls `build` holds the build, not onl
 `/desk-admit` act on the same call the same way (`batch-state.mjs` `blockerHold`). A ticket moved
 (`queue.mjs transfer`) into a batch holding that blocker keeps the merge-only gate while Jira reads the
 blocker Done, so the gate lifts only once the blocker's code is on the base.
+
+A blocker in no batch whose code merged into another running batch's base, and not into this one,
+is one the outside rows above would wait on until that base is promoted. With §3b "Auto-unblock" and
+"Unblock: move to the blocker's base" both `on` (`desk-env get auto-unblock`, `unblock-base-move`),
+the pass moves the waiting ticket into that batch (`desk/bin/pass/unblock.mjs`, through `queue.mjs transfer`),
+where its hold lifts once that batch's pass reads the blocker landed. This covers a held ticket
+(`held_outside`) and a built one whose open PR's merge waits on it (`merge_after`). The built one
+moves with `--retarget`: it stays done, its PR is moved onto that base pinned to its recorded head,
+its worktree is kept, and its blockers there hold its merge (`merge_order`, `merge_after`). Only a PR
+desk opened moves; one adopted, on another branch or by another account is left alone, and the
+report says so. A move the transfer refuses (a worktree holding work origin lacks, a hold that
+cannot go, a PR whose head carries its feature base's own commits, with a note to rebase it first)
+is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
+A child of the feature batch's own epic stays in its epic's batch: the report names the move it
+would have made, every pass, and makes none. Nothing moves a ticket under a `hold --until`
+condition, or one whose blockers sit on two other bases, which no single batch brings together. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
+most once every 30 minutes (`base_move.read`).
 
 A ticket parked for its lane (C, D), its size (L, XL) or its design is planned like any other: its
 blockers go in `held_by` (and `held_outside`) **beside its park**, and the plan reads `HELD (blocked

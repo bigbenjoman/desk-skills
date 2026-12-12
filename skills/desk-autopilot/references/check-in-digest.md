@@ -124,8 +124,11 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   or the loop (`digest.mjs checkin`), runs the check-in on its own while its tickets stay parked.
 - **What it lists.** Per repo: every open question (each parked ticket's question, a hold is not
   one, and each triaged or held ticket's unknowns), every call taken and every question settled by checking
-  since the last digest, and, under `Put off`, each question the user put off whose inputs have not
-  changed, once, with the date and an `ask-again` command; a put-off question is never pushed. A question
+  since the last digest, and, under `Put off`, everything the user put off whose inputs have not
+  changed, of every kind desk-q counts as put off: each parked question once, with the date, how long
+  ago and an `ask-again` command, and each other needs-you item by its key and kind. Each says how
+  many held tickets wait behind it; the ten holding most are listed, most held first, then longest
+  put off, and a `+N more` line counts the rest. A put-off is never pushed. A question
   still open at the next check-in is listed again, and the batch carries on meanwhile with every
   ticket it does not block. It is pushed only when something is new (a question the last page did
   not list, or a call taken since); otherwise the page is written and nothing is pushed. A question
@@ -148,6 +151,13 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   lost. A batch with no stop row in either week has none. Listed, never pushed.
   `stop-review.mjs [--since <n>d|<n>h]` prints the same for this repo at any time, archived batches
   listed apart.
+- **The weekly settle counts.** The same page carries, per repo on its standing batch, `Settles:
+  this week against the week before`, each a separate count over every batch of the repo the page
+  lists and the standing batch's archived ones: the code settles (the reconcile step's, from the
+  decision log), the decider settles with a state change, the decider sessions with no state change,
+  the repeat parks (a park asking what the park its last requeue cleared asked), and all decider
+  sessions. The decider's come from `<state>/decider.jsonl` (decider.mjs settleCounts). A repo with
+  none in either week has none. Listed, never pushed.
 - **Collision warnings.** Each pass appends one JSON line to `<state>/passes.jsonl` (running,
   eligible, held by reason, spawned, duration, queue-write failures). After 10 passes in a row each
   holding a ticket on a collision while fewer than 25% of the batch's concurrency run, that pass's
@@ -200,6 +210,12 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   one, but never one this page listed first, and on neither between 22:00 and 08:00 (one handed on
   then is pushed once they end, unless this page lists it first). A production-broken park is pushed
   at any hour on every arm. Whichever way an ask is raised first, the ledger records its arm.
+  An expedited ticket (§3b Expedite label) is pushed the same way: its park at once, at any hour
+  and on every arm (`urgent:<slug>:<TICKET>`), once the park is the person's (a park a pass settles
+  on its own, waiting on CI or a blocker's PR, waits until a note or its age makes it theirs), and, where intake or a push hands it to the
+  digest because it cannot run unattended, one notification naming the ticket, its summary and why
+  (`expedited:<slug>:<TICKET>`, sent once per ticket and recorded for the repo in
+  `expedite-pushed.json`). The page still lists both.
 - **Remembered keys (Stage 6b).** A pass's `push` entry is sent only when its `key` is not among the
   keys you remember, and you then remember every key of that pass's `push`, sent or not. A key that
   stays listed, such as `release-failed-<sha>` on every pass while main sits at that commit, is not

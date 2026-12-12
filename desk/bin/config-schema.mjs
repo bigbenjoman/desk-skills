@@ -195,6 +195,7 @@ export function parseBudget(raw, label) {
 const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]*$/;
 export const ALIAS = /^[a-z]+$/;
 export const EXTRA_MODELS = ['finder', 'text'];
+/** @returns {{ off?: boolean, standard?: string, high?: string, finder?: string, text?: string }} */
 export function parseWorkerModels(raw) {
   const words = String(raw ?? '').trim().split(/\s+/);
   const off = /^default$/i.test(words[0]);
@@ -213,28 +214,50 @@ export function parseWorkerModels(raw) {
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };
 }
 
-// Config §3b "Worker location": `local` (also when the row is unset) or `cloud`, where plan-batch
-// sends each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs). Anything
+// Config §3b "Worker location": `local` (also when the row is unset), `cloud`, where plan-batch sends
+// each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs), or
+// `cloud local=<n>%`, which keeps n% of those (1 to 99) on this computer (parseLocalShare). Anything
 // else is refused rather than read as local.
 //   -> 'local' | 'cloud', or throws DeskConfigError
 export function parseWorkerLocation(raw) {
+  return workerLocationOf(raw).location;
+}
+// The share of a `cloud local=<n>%` row: n, a whole number from 1 to 99; 0 for `local` or `cloud`.
+//   -> number, or throws DeskConfigError
+export function parseLocalShare(raw) {
+  return workerLocationOf(raw).share;
+}
+// The pin reason (queue.mjs local --reason, a ticket's `pinned`) of a ticket in the local share, and why
+// it runs on this computer, as the plan and the pass say it.
+export const LOCAL_SHARE = 'local-share';
+export const LOCAL_SHARE_WHY = 'in the local share (config §3b Worker location)';
+const LOCAL_SHARE_FORM =/^cloud\s+local\s*=\s*(\d+)\s*%$/;
+function workerLocationOf(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
-  if (v === 'local' || v === 'cloud') return v;
-  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\` or \`cloud\`. Refusing to guess.`);
+  if (v === 'local' || v === 'cloud') return { location: v, share: 0 };
+  const m = LOCAL_SHARE_FORM.exec(v);
+  const n = m ? Number(m[1]) : NaN;
+  if (n >= 1 && n <= 99) return { location: 'cloud', share: n };
+  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
-// Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
-// provides, `<name>` or `<name>: <provides>`, each provided thing `db`, `browser` or
-// `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none` or unset is no
-// environment: placement keeps every ticket that needs any of them local.
-//   -> { name, db, browser, services: [name] } | null, or throws DeskConfigError
+// Config §3b "Cloud environment": the claude.ai/code environment this repo's cloud sessions run in and
+// what it provides, `<name> (<id>): <provides>`, the id and the provides each optional: `<id>` is the
+// environment's `env_…` id, which `claude --cloud --environment` takes, and each provided thing is `db`,
+// `browser` or `services:<name>[,<name>…]` (§4 Local services by their compose service name). `none`
+// or unset is no environment: placement keeps every ticket that needs any of them local, and with no
+// id every ticket (cloud-worker.mjs placement), so no session runs in an environment another repo shares.
+//   -> { name, id, db, browser, services: [name] } | null (id null where the row names none), or throws DeskConfigError
+export const CLOUD_ENV_ID = /^env_[A-Za-z0-9_-]+$/;
 export function parseCloudEnv(raw) {
   const v = String(raw ?? '').trim();
   if (!v || isNone(v) || /^todo$/i.test(v)) return null;
-  const m = /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
-  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name>: db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const bad = (why) => new DeskConfigError(`desk: config §3b "Cloud environment" is "${raw}" — ${why}; want \`<environment name> (<env_… id>): db browser services:<name>,<name>\`, any of the three, or \`none\`. Refusing to guess.`);
+  const withId = /^([^:()]+?)\s*\(([^()]*)\)(?::\s+(.*))?$/.exec(v);
+  if (withId && !CLOUD_ENV_ID.test(withId[2].trim())) throw bad(`\`(${withId[2]})\` is not an environment id`);
+  const m = withId ? [null, withId[1], withId[3]] : /^([^:\s][^:]*?)(?::\s+(.*))?$/.exec(v);
   if (!m) throw bad('it names no environment');
-  const env = { name: m[1].trim(), db: false, browser: false, services: [] };
+  const env = { name: m[1].trim(), id: withId ? withId[2].trim() : null, db: false, browser: false, services: [] };
   for (const word of (m[2] ?? '').split(/\s+/).filter(Boolean)) {
     const s = /^services:(.+)$/i.exec(word);
     if (/^db$/i.test(word)) env.db = true;
@@ -251,26 +274,48 @@ export function parseCloudEnv(raw) {
 // an unset row and no config at all read as `none`: off is the side that changes nothing. `none` beside
 // any other name is invalid, and reads as `none`. A name desk does not know is kept in `unknown`, for
 // the caller to name, and is never on.
-//   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
+//   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], arms: { <lever>: [arm] }, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'command-chaining', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'meter', 'preflight', 'progress-budget', 'question-handling', 'rereview-seats', 'review-reuse', 'start-text', 'text-model', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
-// The model a model lever's on arm meant while it had two arms, by lever: a log event or a ticket's pin
-// written then names `on` (or `off`, the baseline), never a value, and reads as this model.
-export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet' });
+// The value a valued lever's on arm meant while it had two arms, by lever (a model, for a model lever):
+// a log event or a ticket's pin written then names `on` (or `off`, the baseline), never a value, and
+// reads as this value. Each such lever's baseline is `config`, which `off` reads as.
+export const MODEL_LEGACY_ON = Object.freeze({ 'finder-model': 'sonnet', preflight: 'fingerprint' });
 export const legacyModelValue = (lever, v) => (Object.hasOwn(MODEL_LEGACY_ON, lever) ? (v === 'on' ? MODEL_LEGACY_ON[lever] : v === 'off' ? MODEL_BASELINE : v) : v);
 export const LEVERS_AUTO = 'auto';
-export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/[\s,]+/)).filter(Boolean))];
+export const leverWords = (items) => [...new Set((items ?? []).flatMap((x) => String(x).toLowerCase().split(/\s+/).flatMap(spanWords)).filter(Boolean))];
+// `trial:<lever>` beside `auto` enrols a quality-risk lever in this repo's trials (levers-auto.mjs): with
+// `auto` alone none is drawn or weighed. It pins nothing, and without `auto` it does nothing.
+export const LEVER_TRIAL_PREFIX = 'trial:';
+// `trial:<lever>=<arm>[,<arm>]` names the arms a valued lever's trial draws beside its baseline, kept
+// whole as one word with the comma-separated words after it that are no lever, `auto`, `none` or
+// `trial:`; lever-registry.mjs trialArms checks them against the lever's values.
+const TRIAL_ARMS = /^trial:[^=,\s]+=/;
+const armWord = (w) => !LEVERS.includes(w) && w !== LEVERS_AUTO && !isNone(w) && !w.startsWith(LEVER_TRIAL_PREFIX);
+const spanWords = (w) => w.split(',').reduce((out, p) => {
+  if (out.length && TRIAL_ARMS.test(out.at(-1)) && armWord(p)) out[out.length - 1] += `,${p}`;
+  else out.push(p);
+  return out;
+}, []);
 export function leverRow(items) {
   const words = leverWords(items);
-  const names = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
-  const unknown = names.filter((n) => !LEVERS.includes(n));
+  const named = words.filter((x) => !isNone(x) && x !== LEVERS_AUTO);
+  const trialWords = named.filter((x) => x.startsWith(LEVER_TRIAL_PREFIX)).map((x) => x.slice(LEVER_TRIAL_PREFIX.length).split('=')[0]);
+  const names = named.filter((x) => !x.startsWith(LEVER_TRIAL_PREFIX));
+  const unknown = [...names, ...trialWords].filter((n) => !LEVERS.includes(n));
   if (words.some((x) => isNone(x)) && words.length > 1) {
-    return { on: [], unknown, auto: false, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
+    return { on: [], unknown, auto: false, trial: [], arms: {}, invalid: `\`none\` cannot sit beside another name ("${(items ?? []).join(' ')}"); every lever is read as off` };
   }
-  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto: words.includes(LEVERS_AUTO), invalid: null };
+  const auto = words.includes(LEVERS_AUTO);
+  const arms = {};
+  for (const w of named.filter((x) => TRIAL_ARMS.test(x))) {
+    const [name, list] = w.slice(LEVER_TRIAL_PREFIX.length).split(/=(.*)/s);
+    if (auto && LEVERS.includes(name)) arms[name] = list.split(',').filter(Boolean);
+  }
+  return { on: names.filter((n) => LEVERS.includes(n)), unknown, auto, trial: auto ? [...new Set(trialWords.filter((n) => LEVERS.includes(n)))] : [], arms, invalid: null };
 }
 export function parseLevers(items) {
   const { on, unknown } = leverRow(items);
@@ -303,10 +348,11 @@ export function parseWorkerEffort(items) {
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
 // the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
 // is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+// A model of `default` is null: codex is passed no model and runs at its login's own default.
 //   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
-export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
+export const CODEX_DEFAULTS = Object.freeze({ finder: { model: null, effort: 'medium' }, refuter: { model: null, effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
@@ -331,10 +377,32 @@ export function parseCodexReview(items) {
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
-    out[key] = { model, effort };
+    out[key] = { model: model === 'default' ? null : model, effort };
   }
   out.risky ??= out.finder.effort;
   return out;
+}
+
+// Config §3 "opencode-go": the OpenCode Go models that may be sent repo content, one span each as
+// `<model> <eu|us> zero-retention`, the model as OpenCode names it (an `opencode-go/` prefix is taken).
+// Unset or `no` names none, so every OpenCode Go start is refused. A span in another region, or without
+// the zero-retention mark, is refused, naming it.
+//   -> [{ model, region }], or throws DeskConfigError
+const GO_REGIONS = Object.freeze(['eu', 'us']);
+const ZERO_RETENTION = 'zero-retention';
+export function parseOpencodeGo(items) {
+  const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);
+  if (!spans.length || (spans.length === 1 && /^no$/i.test(spans[0]))) return [];
+  const bad = (span, why) => new DeskConfigError(`desk: config §3 opencode-go span \`${span}\` ${why} — want \`no\`, or one span per model as \`<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}\`, e.g. \`kimi-k3.1-pro eu ${ZERO_RETENTION}\`. Refusing to guess.`);
+  return spans.map((span) => {
+    const words = span.split(/\s+/);
+    if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
+    const [named, region, mark] = words;
+    const model = named.replace(/^opencode-go\//, '');
+    if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
+    if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
+    return { model, region: region.toLowerCase() };
+  });
 }
 
 // The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
@@ -455,7 +523,7 @@ export function parseFlaky(items) {
     if (!x || /^none$/i.test(x.trim())) continue;
     const gt = x.indexOf(' > ');
     if (gt >= 0) {
-      const head = x.slice(0, gt);
+      const head = x.slice(0, gt); // cut-ok: to a position
       const j = head.lastIndexOf(': ');
       const name = j < 0 ? '' : head.slice(0, j).trim();
       const file = j < 0 ? '' : head.slice(j + 2).trim();
@@ -522,6 +590,39 @@ export function parseOperatorChecks(items) {
   return { checks, errors };
 }
 
+// §4 Checks a format or codegen run fixes: `<check>: format` or `<check>: codegen`, the check named
+// exactly as GitHub shows it, split at its last `: ` so a check name may hold one. Each fix is the §4 row
+// of that name (Format, Codegen) whose commands the pass runs on a batch base red only on such checks
+// (base-format.mjs). -> { checks: [{ name, fix }], errors: [item] }
+const FIX_KINDS = Object.freeze(['format', 'codegen']);
+export function parseFixChecks(items) {
+  const checks = [];
+  const errors = [];
+  for (const x of items || []) {
+    if (!x || /^none$/i.test(x.trim())) continue;
+    const i = x.lastIndexOf(': ');
+    const name = i < 0 ? '' : x.slice(0, i).trim();
+    const fix = i < 0 ? '' : x.slice(i + 2).trim().toLowerCase();
+    if (!name || !FIX_KINDS.includes(fix) || checks.some((c) => c.name === name)) errors.push(`\`${x}\``);
+    else checks.push({ name, fix });
+  }
+  return { checks, errors };
+}
+
+// The §4 command rows whose fixes a base merge into a ticket's branch must run, and commit, before its
+// push (DS-1503 AC2): §4 Format where it names a command, and §4 Codegen where it names one and §4
+// "Checks a format or codegen run fixes" maps a check to `codegen`. `read(id)` gives a row's items (any
+// of null, `none` or a list). Where this is non-empty desk never brings the base in with gh pr
+// update-branch, which merges on GitHub with no fix run before it. -> ['format-cmd'?, 'codegen-cmd'?]
+const setItems = (v) => [].concat(v ?? []).map((x) => String(x ?? '').trim()).filter((x) => x && !/^none\b/i.test(x));
+export function mergeFixRows(read) {
+  const get = (id) => { try { return setItems(read(id)); } catch { return []; } };
+  const rows = [];
+  if (get('format-cmd').length) rows.push('format-cmd');
+  if (get('codegen-cmd').length && parseFixChecks(get('fix-checks')).checks.some((c) => c.fix === 'codegen')) rows.push('codegen-cmd');
+  return rows;
+}
+
 // §4 Live reads items: `<name>: <command>`, as parseOperatorChecks reads them, where the name is a file
 // name too, so it holds no path. A paid call carries both its £ caps after the name, as
 // `<name> [£0.10/call, £2/day]: <command>`; a bracket without both, or a name given twice in any case,
@@ -581,10 +682,10 @@ export function parseHolds(items, registry = REGISTRY) {
     const chk = why.indexOf(CHECK_MARK);
     if (cmd >= 0) {
       refused = `\`${x.trim()}\` carries command text, which desk does not run: name a merge hold check desk ships, as ${HOLD_FORM} (/desk-update proposes the rewrite)`;
-      why = why.slice(0, cmd).trim() || NO_REASON;
+      why = why.slice(0, cmd).trim() || NO_REASON; // cut-ok: to a mark's position
     } else if (chk >= 0) {
       const id = why.slice(chk + CHECK_MARK.length).trim();
-      why = why.slice(0, chk).trim() || NO_REASON;
+      why = why.slice(0, chk).trim() || NO_REASON; // cut-ok: to a mark's position
       const ids = holdCheckIds(registry);
       if (registry.get(id)?.hold) handler = id;
       else refused = `\`${x.trim()}\` names \`${id}\`, which is no merge hold check desk ships${ids.length ? ` (it ships ${ids.join(', ')})` : ' (it ships none yet)'}`;
@@ -617,12 +718,14 @@ export const TYPES = Object.freeze({
   tracker: oneOf('jira', 'none'),
   'merge-method': oneOf('squash', 'merge', 'rebase'),
   'suite-weight': oneOf('heavy', 'light'),
+  'related-large-runs': oneOf('local', 'ci'),
   'status-table': oneOf('full', 'quiet'),
   'queue-priority': oneOf('strict', 'soft', 'off'),
   'placed-order': oneOf('keep', 'move-and-say'),
   'overlap-holds': oneOf('merge', 'start'),
   'done-when': oneOf('merge', 'production'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
+  'off-dry-on': oneOf('off', 'dry', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'batch-priority': oneOf('normal', 'high'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
@@ -646,6 +749,7 @@ export const TYPES = Object.freeze({
   'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
   'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
+  'opencode-go': cell(refusing(parseOpencodeGo)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -653,6 +757,7 @@ export const TYPES = Object.freeze({
   'flaky-check': itemsOf(parseFlaky, 'flaky', '`<check>: <glob> [<glob>…]` or `<check>: <file> > <test>`'),
   'state-check': itemsOf(parseStateChecks, 'checks', `\`<check>\`, \`<check>: ${STATE_KINDS.join('|')}\` or \`<check>: external <login>\``),
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
+  'fix-check': itemsOf(parseFixChecks, 'checks', `\`<check>: ${FIX_KINDS.join('|')}\`, each check once`),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
@@ -663,6 +768,9 @@ export const TYPES = Object.freeze({
 // Whether a row's reader is configValues, the list reader, which refuses `none` beside other items: a
 // list row, a cell type's, and a value row marked listRead.
 export const readsAsList = (entry) => entry.kind === 'list' || !!entry.listRead || !!TYPES[entry.type]?.cell;
+// A §3 row whose value form is its own cell parser (opencode-go's model spans), not yes/ask/no: its
+// value is every span as that parser reads them, and it is written and checked by that parser alone.
+export const ownCellPerm = (entry) => entry?.kind === 'perm' && readsAsList(entry);
 
 // A row's items checked by its entry's type: -> { value, errors: [{ item, error, fatal }] }, value null
 // unless errors is empty; never throws. A cell type parses every item together, as its reader reads
@@ -752,7 +860,8 @@ export const ROWS = Object.freeze([
   l('autopilot-state', '2', 'Autopilot state', 'text', ['~/.desk-autopilot/<slug>/', '~/.claude/desk/'], unread),
   // §3 Permissions: Reading
   p('read-own-work'), p('read-local-git'), p('read-others'), p('read-slack-public'), p('read-figma'),
-  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('sentry-read', noSentry),
+  p('read-vercel'), p('read-confluence'), p('read-transcripts'), p('read-calendar'), p('read-slack-own'), p('ask-peer-sessions'),
+  p('sentry-read', noSentry),
   // §3 Jira
   p('jira-assign-self', noTracker), p('jira-comment', noTracker), p('jira-create', noTracker), p('jira-edit', noTracker),
   p('jira-transition', noTracker), p('jira-close-own-merged', noTracker), p('jira-close', noTracker), p('jira-route', noTracker),
@@ -761,8 +870,9 @@ export const ROWS = Object.freeze([
   p('git-commit'), p('git-push'), p('git-force-with-lease'), p('pr-open'), p('pr-edit'), p('pr-images'),
   p('pr-self-review-comment'), p('pr-review-others'), p('pr-reply'), p('pr-request-review'), p('pr-ready'),
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
-  p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'),
-  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'), p('ci-protection'),
+  p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'), p('pr-close-superseded'),
+  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'),
+  p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }), p('ci-protection'),
   p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
@@ -802,7 +912,7 @@ export const ROWS = Object.freeze([
   v('worker-location', '3b', 'Worker location', 'worker-location', 'local', dflt('local')),
   v('cloud-sessions', '3b', 'Cloud sessions at once', 'whole', '4', dflt('4')),
   v('pushed-cloud', '3b', 'Cloud for pushed handoffs and fix tries', 'on-off', 'off', behaviour('pushed-cloud')),
-  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets: db browser services:redis', dflt('none')),
+  v('cloud-env', '3b', 'Cloud environment', 'cloud-env', 'widgets (env_01Widgets): db browser services:redis', dflt('none')),
   v('cloud-auto-mode', '3b', 'Cloud sessions start in Auto', 'on-off', 'on', behaviour('cloud-auto-mode')),
   v('cloud-idle-nudge', '3b', 'Nudge an idle cloud session after (minutes)', 'whole', '20', dflt('20')),
   v('batches-run-by', '3b', 'Batches run by', 'batches-run-by', 'supervisor', dflt('session')),
@@ -816,6 +926,7 @@ export const ROWS = Object.freeze([
   v('promotion-slice', '3b', 'Promotion slice size (children)', 'promotion-slice', '8', dflt('8')),
   v('claim-release', '3b', 'Release idle claims after (hours)', 'number', '12', dflt('12')),
   v('plan-first-wait', '3b', 'Plan-first wait before needs-you (hours)', 'number', '4', dflt('4')),
+  v('file-claim-release-hours', '3b', "Release a parked ticket's file claims after (hours)", 'number', '12', dflt('12')),
   v('clears-when-max-hours', '3b', 'Show a park a pass checks after (hours)', 'number', '24', dflt('24')),
   v('usage-pacing', '3b', 'Usage pacing headroom (points)', 'number-or-off', '5', dflt('5')),
   v('subscription', '3b', 'Subscription', 'text', 'default', dflt('default')),
@@ -824,10 +935,10 @@ export const ROWS = Object.freeze([
   v('maintenance-drain', '3b', 'Maintenance drain limit (minutes)', 'whole', '60', dflt('60')),
   v('stage-reports', '3b', 'Report every stage transition on long runs', 'yes-no', 'yes', unread),
   v('status-table', '3b', 'Orchestrator status table', 'status-table', 'full', dflt('full')),
-  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', unread),
+  v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', dflt('yes')),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
-  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=default:medium refuter=default:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),
@@ -842,13 +953,43 @@ export const ROWS = Object.freeze([
   v('sweep-files', '3b', 'Sweep: files in scope', 'whole', '25', dflt('25')),
   v('sweep-wait-max-h', '3b', 'Sweep: wait limit (hours)', 'number', '6', dflt('6')),
   l('checkout-worklogs', '3b', 'Check-out work logs', 'text', ['~/notes/worklog.md', '~/notes/daily/*.md'], dflt(['none'])),
+  v('checkout-still-running', '3b', 'Check-out: still running (minutes)', 'whole', '15', dflt('15')),
+  v('checkout-section-share', '3b', 'Check-out section share (%)', 'whole', '30', dflt('30')),
   v('placed-order', '3b', 'Queue order: placed tickets', 'placed-order', 'keep', dflt('keep')),
   v('move-threshold', '3b', 'Queue order: move threshold', 'whole', '30', dflt('30')),
   v('revert-first', '3b', 'Revert first on a red post-merge lane', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-sentinel', '3b', 'Stall sentinel', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-hours', '3b', 'Stall hours', 'number', '3', dflt('3')),
+  v('triage-rules-first', '3b', 'Triage rules first', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('auto-reconcile', '3b', 'Reconcile typed waits', 'off-shadow-on', 'shadow', dflt('off')),
+  v('reconcile-done-merged', '3b', 'Reconcile: Done and merged', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-person-step', '3b', 'Reconcile: your finished steps', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-landed-hold', '3b', 'Reconcile: landed blockers', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-typed-clears', '3b', 'Reconcile: prose waits on one ticket', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-retry', '3b', 'Reconcile: retry failed tickets', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-keyed-waits', '3b', 'Reconcile: waits on landed work', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-put-off-cleared', '3b', 'Reconcile: cleared put-offs', 'off-shadow-on', 'on', dflt('on')),
+  v('decider-judgement-only', '3b', 'Decider: judgement items only', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('settle-release-landed', '3b', 'Settle: release landed holds', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-close-superseded', '3b', 'Settle: close superseded PRs', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-drop-worktree', '3b', 'Settle: remove finished worktrees', 'off-shadow-on', 'shadow', dflt('off')),
+  v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
+  v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
+  v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-base-format', '3b', 'Settle: format and codegen on a red base', 'off-shadow-on', 'shadow', dflt('off')),
+  v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
+  v('apply-recorded-answers', '3b', 'Apply recorded answers', 'off-shadow-on', 'shadow', dflt('off')),
+  v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
+  v('promotion-merge', '3b', 'Promotion merge', 'yes-no', 'no', dflt('no')),
+  v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
+  v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
+  v('shadow-hold-limit', '3b', 'Shadow review hold limit', 'number', '30', dflt('30')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
   v('jira-site', '4', 'Jira site', 'text', 'yourteam.atlassian.net'),
@@ -872,17 +1013,19 @@ export const ROWS = Object.freeze([
   l('person-step-labels', '4', 'Person-step labels', 'text', ['ben-step', 'operator-task'], dflt(['none'])),
   l('proposal-labels', '4', 'Priority proposal labels', 'regex', ['lp-proposed-(p[0-9])'], dflt(['none'])),
   l('person-input-labels', '4', 'Person-input labels', 'text', ['ben-input'], dflt(['none'])),
+  l('refactor-labels', '4', 'Refactor labels', 'text', ['refactor'], dflt(['refactor'])),
   v('desk-jira-setup', '4', 'desk-jira set up?', 'yes-no', 'yes', unread),
   // §4 GitHub and CI
   v('branch-protection', '4', 'Branch protection', 'text', '1 approval; CHANGES_REQUESTED blocks; up to date required'),
   l('required-checks', '4', 'Required checks', 'text', ['Lint', 'Unit tests']),
   l('advisory-checks', '4', 'Advisory checks', 'text', ['Lighthouse']),
-  l('merge-extra-checks', '4', 'Merge extra checks', 'text', ['macOS related suites'], dflt(['none'])),
+  l('merge-extra-checks', '4', 'Merge extra checks', 'text', ['Playwright e2e'], dflt(['none'])),
   l('base-checks', '4', 'Base checks', 'text', ['base tests / tests'], dflt(['none'])),
   l('flaky-checks', '4', 'Known flaky checks', 'flaky-check', ['Run e2e tests: e2e/** playwright.config.ts']),
   l('state-checks', '4', 'State checks', 'state-check', ['🔐 Review gate: approval', '🏁 CI gate']),
   l('operator-checks', '4', "Checks workers can't fix", 'operator-check', ['Flows image missing: build it: ensure-flows-image.sh']),
   l('check-builds', '4', 'Check builds', 'operator-check', ['Flows image: ./scripts/ensure-flows-image.sh']),
+  l('fix-checks', '4', 'Checks a format or codegen run fixes', 'fix-check', ['Format: format', 'Codegen drift: codegen'], dflt(['none'])),
   l('live-reads', '4', 'Live reads', 'live-read', ['gateway-models: ./scripts/fetch-gateway-models.sh staging']),
   l('host-actions', '4', 'Host actions', 'host-action', ['none'], dflt(['none'])),
   l('smoke-tier', '4', 'Smoke tier', 'text', ['anthropic/claude-haiku-5-5'], dflt(['none'])),
@@ -895,6 +1038,7 @@ export const ROWS = Object.freeze([
   l('incidental-paths', '4', 'Incidental paths', 'text', ['pnpm-lock.yaml', 'docs/**']),
   l('append-only-paths', '4', 'Append-only paths', 'text', ['messages/*.json'], dflt(['none'])),
   l('stale-check-paths', '4', 'Stale-check paths', 'text', ['pnpm-lock.yaml', 'prisma/schema.prisma']),
+  v('recheck-base', '4', 'Re-check on a newer base', 'text', 'node tests/scope_sections.mjs --json', dflt('any')),
   v('merge-method', '4', 'Merge method', 'merge-method', 'squash'),
   v('repo-merge-settings', '4', 'Repo merge settings', 'text', 'auto-merge allowed; delete_branch_on_merge on'),
   v('gh-token-scopes', '4', 'gh token scopes', 'text', 'repo, workflow', unread),
@@ -906,6 +1050,7 @@ export const ROWS = Object.freeze([
   v('review-bar', '4', 'Review bar', 'text', 'default'),
   l('review-experts', '4', 'Review domain experts', 'text', ['apps/api/pricing/**: energy-trader']),
   l('agents-sync', '4', 'Project subagents sync', 'command', ['pnpm agents:sync']),
+  v('aws-watch-home', '4', 'AWS fallback watch home', 'text', 'acme/ops', dflt('bigbenjoman/desk-skills')),
   // §4 Toolchain
   v('package-manager', '4', 'Package manager', 'text', 'pnpm', listRead),
   v('command-prefix', '4', 'Command prefix', 'text', 'mise exec --'),
@@ -918,16 +1063,19 @@ export const ROWS = Object.freeze([
   l('related-test-cmd', '4', 'Related tests', 'command', ['pnpm vitest related --run --passWithNoTests', 'apps/api: uv run pytest --testmon']),
   v('suite-weight', '4', 'Suite weight', 'suite-weight', 'light', dflt('heavy')),
   v('test-run-deadline', '4', 'Test run deadline (minutes)', 'whole', '90', dflt('45')),
+  v('related-large-runs', '4', 'Large related runs', 'related-large-runs', 'ci', dflt('local')),
   l('e2e-cmd', '4', 'E2E tests', 'command', ['pnpm e2e']),
   l('storybook-cmd', '4', 'Storybook', 'command', ['apps/web: pnpm build-storybook']),
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),
   l('acceptance-specs', '4', 'Acceptance specs', 'text', ['tests/acceptance/', 'pnpm vitest run tests/acceptance -t "{ids}"']),
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
+  l('format-cmd', '4', 'Format', 'command', ['pnpm prettier --write .']),
   l('codegen-cmd', '4', 'Codegen', 'command', ['pnpm prisma generate']),
   l('pre-push-checks', '4', 'Pre-push checks', 'command', ['pnpm prisma generate', 'pnpm lint', 'pnpm typecheck']),
   l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
   l('merged-tree-check-cmd', '4', 'Merged-tree check', 'command', ['apps/api: uv run python scripts/check_alembic_heads.py']),
   l('pr-description-checks', '4', 'PR-description checks', 'command', ['node scripts/check-pr-body.mjs']),
+  v('triage-semantic-checker', '4', 'Triage semantic checker', 'command', 'node ~/.claude/desk/bin/triage-checker-claude.mjs', dflt('off')),
   l('env-files', '4', 'Env files', 'text', ['frontend/.env.local', 'portal/.env.local']),
   l('test-signin', '4', 'Test sign-in', 'test-signin', ['dev-user@example.test', 'apps/portal: portal-dev@example.test']),
   l('test-signin-permissions', '4', 'Test sign-in permissions', 'signin-permissions', ['apps/portal/apps/web: HELP_ARTICLES, ADMIN'], dflt(['none'])),
@@ -943,6 +1091,7 @@ export const ROWS = Object.freeze([
   l('staging', '4', 'Staging', 'text', ['web: https://staging.example.com']),
   v('staging-bypass', '4', 'Staging bypass token location', 'text', '~/.config/desk/repos/<slug>/vercel-staging-bypass'),
   v('production', '4', 'Production', 'text', 'https://example.com, deployed by Vercel from main'),
+  v('deploy-workflow', '4', 'Deploy workflow', 'text', 'deploy.yml', dflt('none')),
   v('main-deploys-prod', '4', 'Main deploys production', 'yes-no', 'yes'),
   v('dependabot-merge', '4', 'Dependabot merge', 'dependabot-merge', 'patch', dflt('none')),
   v('promotion-ref', '4', 'Promotion ref', 'text', 'origin/production'),
@@ -958,9 +1107,9 @@ export const ROWS = Object.freeze([
   v('sentry-token-file', '4', 'Sentry token file', 'text', '~/.config/desk/repos/<slug>/sentry-token'),
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
-  v('infra-owner', '4', 'Infra and security owner', 'text', 'you', unread),
+  v('infra-owner', '4', 'Infra and security owner', 'text', 'you'),
   v('product-owner', '4', 'Product owner', 'text', 'you'),
-  v('designer', '4', 'Designer', 'text', 'none', unread),
+  v('designer', '4', 'Designer', 'text', 'none'),
   v('qa-filers', '4', 'QA filers', 'text', 'none', unread),
   v('ticket-deleters', '4', 'Deletes tickets', 'text', 'you', unread),
   v('former-members', '4', 'No longer on the team', 'text', 'none', unread),

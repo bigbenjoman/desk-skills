@@ -7,6 +7,10 @@
 # DESK_REQUIRE_PLAYWRIGHT CI's switch that makes test_stitch.mjs and test_design.mjs fail without desk's
 # Playwright, and DESK_COMPOSER_SMOKE opts test_pr_composer.mjs in to its live smoke test.
 # Every AUTOPILOT_* (a worker's AUTOPILOT_TASK, ...) goes too; the three switches below are set again.
+# An autopilot worker (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches as well, so its
+# run fails where shellcheck or desk's Playwright is missing rather than skip and pass; a hand run
+# keeps the skip.
+if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ]; then export DESK_REQUIRE_SHELLCHECK=1 DESK_REQUIRE_PLAYWRIGHT=1; fi
 keep_env=" DESK_REQUIRE_SHELLCHECK DESK_REQUIRE_PLAYWRIGHT DESK_COMPOSER_SMOKE "
 for v in $(compgen -e); do
   case "$v" in
@@ -24,6 +28,9 @@ export AUTOPILOT_PERSON_USE=off
 # And its worker-cap reading (worker-cap.mjs), which reads this machine's real memory and rewrites the
 # machine profile: test_worker_cap.mjs tests it on fixtures.
 export AUTOPILOT_WORKER_CAP=off
+# And a base that is only behind main syncs on every pass, as the suites' passes move main between
+# them: tests/test_pass_batch_base.mjs tests the sync interval on its decision.
+export AUTOPILOT_BASE_SYNC_HOURS=0
 # Every bash suite runs under the bash running the caller, so `/bin/bash tests/run.sh` tests 3.2.
 # shellcheck disable=SC2034  # read by the caller
 SH="${BASH:-bash}"

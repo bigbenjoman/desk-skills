@@ -1,0 +1,166 @@
+// suite: interactive usage (interactive requests by skill, session and wake trigger, from session transcripts)
+// layer: L2
+// covers: desk/bin/interactive-usage.mjs desk/bin/cache-report.mjs
+// interactive-usage.mjs on fixture transcripts in a scratch HOME: a session that switches skill by the
+// Skill tool and by a slash command, one woken by each trigger, one that launches subagents (joined by
+// the Agent call's tool use id, one by the result's agent id and one by the line's parent id), a /loop
+// session with two prompts, requests with nothing to attribute them to, and a headless session left out.
+import { mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { interactiveUsage, reportText, UNATTRIBUTED } from '../desk/bin/interactive-usage.mjs';
+import { cacheReport, rangeWindow } from '../desk/bin/cache-report.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const BIN = fileURLToPath(new URL('../desk/bin/', import.meta.url));
+
+const T = scratch('desk-iusage-');
+const HOME = join(T, 'home');
+const P = join(HOME, '.claude', 'projects', '-repo');
+mkdirSync(P, { recursive: true });
+const SUBS = join(T, 'subs.md');
+writeFileSync(SUBS, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `a` | `~/.claude` | `in rotation` |\n');
+const CONFIG = join(T, 'config');
+mkdirSync(CONFIG, { recursive: true });
+
+let clock = 0;
+const at = () => new Date(2026, 10, 3, 10, 0, clock++).toISOString();
+const line = (sid, x) => ({ sessionId: sid, cwd: '/x/repo', entrypoint: 'cli', timestamp: at(), ...x });
+const user = (sid, content, x = {}) => line(sid, { type: 'user', message: { role: 'user', content }, ...x });
+const result = (sid, id, text, x = {}) => user(sid, [{ type: 'tool_result', tool_use_id: id, content: text }], x);
+const req = (sid, id, { input = 10, output = 1, tools = [], ...x } = {}) => line(sid, {
+  type: 'assistant', requestId: id, ...x,
+  message: { model: 'claude-opus-5-5', content: tools.map(([name, tid, inp]) => ({ type: 'tool_use', id: tid, name, input: inp })),
+    usage: { input_tokens: input, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: output } },
+});
+const write = (path, lines) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, `${lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n')}\n`); };
+const base = (sid, skill) => user(sid, `Base directory for this skill: /h/.agents/skills/${skill}\n\n# ${skill}`, { isMeta: true });
+
+// AC1: a skill switch mid-session, by the Skill tool then by a slash command.
+write(join(P, 'S1.jsonl'), [
+  user('S1', 'fix the login bug'), req('S1', 'a1'),
+  req('S1', 'a2', { tools: [['Skill', 'k1', { skill: 'desk-ticket' }]] }), result('S1', 'k1', 'Launching skill: desk-ticket'), base('S1', 'desk-ticket'),
+  req('S1', 'a3'),
+  user('S1', '<command-message>desk-review</command-message>\n<command-name>/desk-review</command-name>'), base('S1', 'desk-review'),
+  req('S1', 'a4'), '{not json',
+]);
+// AC7: a subagent with nothing to join it to, in S1's session folder.
+write(join(P, 'S1', 'subagents', 'agent-zz.jsonl'), [req('S1', 'z1', { isSidechain: true, agentId: 'zz' })]);
+
+// AC2 and AC6: one session woken by every trigger, compacted once.
+write(join(P, 'S2.jsonl'), [
+  user('S2', 'watch the deploy'), req('S2', 'b1', { input: 100, tools: [['Monitor', 'm1', { command: 'tail -f log' }]] }),
+  result('S2', 'm1', 'Monitor started. Task ID: mon-1', { toolUseResult: { taskId: 'mon-1' } }),
+  req('S2', 'b2', { input: 200, tools: [['Bash', 'x1', { command: 'npm test', run_in_background: true }], ['CronCreate', 'c1', { cron: '*/5 * * * *', prompt: 'check the queue', recurring: true }]] }),
+  result('S2', 'x1', 'Command running in background with ID: bg-1'), result('S2', 'c1', 'Scheduled'),
+  user('S2', '<task-notification>\n<task-id>mon-1</task-id>\n<event>ERROR in build</event>\n</task-notification>'), req('S2', 'b3', { input: 300 }),
+  user('S2', '<task-notification>\n<task-id>bg-1</task-id>\n<status>completed</status>\n</task-notification>'), req('S2', 'b4', { input: 400 }),
+  user('S2', 'check the queue'), req('S2', 'b5', { input: 500 }),
+  user('S2', 'Another Claude session sent a message: the base is green'), req('S2', 'b6', { input: 900 }),
+  line('S2', { type: 'system', subtype: 'compact_boundary' }),
+  user('S2', 'This session is being continued from a previous conversation.', { isCompactSummary: true }),
+  req('S2', 'b7', { input: 50, tools: [['Bash', 'x2', { command: 'ls' }]] }), result('S2', 'x2', 'a b'), req('S2', 'b8', { input: 60 }),
+  user('S2', 'Caveat: the messages below were generated by the user while running local commands.', { isMeta: true }),
+  user('S2', '<local-command-stdout>ok</local-command-stdout>'), req('S2', 'b9', { input: 70 }),
+]);
+
+// AC4: subagents joined through the Agent call's tool use id.
+write(join(P, 'S3.jsonl'), [
+  user('S3', 'review my branch'), req('S3', 'c1', { tools: [['Skill', 'k3', { skill: 'desk-review' }]] }), base('S3', 'desk-review'),
+  req('S3', 'c2', { tools: [['Agent', 'toolu_A', { prompt: 'find bugs' }], ['Agent', 'toolu_B', { prompt: 'find more' }]] }),
+  // Older transcripts carry a subagent's lines inline as well: the same request counts once.
+  req('S3', 's2', { input: 7, isSidechain: true, agentId: 'ag1' }),
+  result('S3', 'toolu_A', 'found 2', { toolUseResult: { agentId: 'ag1' } }), result('S3', 'toolu_B', 'found 0'),
+  user('S3', 'thanks, now something else'), req('S3', 'c3'),
+]);
+write(join(P, 'S3', 'subagents', 'agent-ag1.jsonl'), [
+  user('S3', 'find bugs', { isSidechain: true, agentId: 'ag1' }),
+  req('S3', 's1', { input: 5, output: 2, isSidechain: true, agentId: 'ag1' }), req('S3', 's1', { input: 5, output: 9, isSidechain: true, agentId: 'ag1' }),
+  req('S3', 's2', { input: 7, isSidechain: true, agentId: 'ag1' }),
+]);
+write(join(P, 'S3', 'subagents', 'agent-ag2.jsonl'), [req('S3', 's3', { input: 3, isSidechain: true, agentId: 'ag2', parentToolUseID: 'toolu_B' })]);
+
+// AC5 and AC6: a coordinator's /loop running two prompts, one a slash command.
+write(join(P, 'S4.jsonl'), [
+  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>10m /desk-autopilot pass</command-args>'),
+  user('S4', 'Base directory for this skill: /h/.agents/skills/loop\n\nARGUMENTS: 10m /desk-autopilot pass', { isMeta: true }), req('S4', 'd1', { tools: [['ScheduleWakeup', 'w1', { delaySeconds: 600, prompt: 'summarise the open PRs' }]] }), result('S4', 'w1', 'ok'),
+  user('S4', '<command-message>desk-autopilot</command-message>\n<command-name>/desk-autopilot</command-name>\n<command-args>pass</command-args>'),
+  base('S4', 'desk-autopilot'), req('S4', 'd2', { tools: [['Bash', 'x4', { command: 'node ~/.claude/desk/bin/pass.mjs --json' }]] }), result('S4', 'x4', '{}'), req('S4', 'd3'),
+  user('S4', 'summarise the open PRs'), req('S4', 'd4'),
+  user('S4', '<command-message>desk-autopilot</command-message>\n<command-name>/desk-autopilot</command-name>\n<command-args>pass</command-args>'), req('S4', 'd5'),
+  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>10m /desk-autopilot pass</command-args>'), req('S4', 'd6', { tools: [['ScheduleWakeup', 'w2', { delaySeconds: 60, prompt: '/loop check CI' }]] }), result('S4', 'w2', 'ok'),
+  // A dynamic /loop's tick re-enters /loop with the input it scheduled.
+  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>check CI</command-args>'), req('S4', 'd7'),
+]);
+
+// AC7: a request before anything woke the session (its prompt lost to a resume).
+write(join(P, 'S5.jsonl'), [line('S5', { type: 'summary', summary: 'old' }), req('S5', 'e1'), user('S5', 'go on'), req('S5', 'e2')]);
+// A headless session is not interactive use.
+write(join(P, 'H1.jsonl'), [user('H1', 'do a thing', { entrypoint: 'sdk-cli', cwd: '/elsewhere' }), req('H1', 'h1')]);
+
+const WINDOW = rangeWindow('window', '2026-11-01..2026-11-14');
+const DIRS = [join(HOME, '.claude', 'projects')];
+const rep = interactiveUsage({ dirs: DIRS, window: WINDOW, worktrees: [] });
+const S = Object.fromEntries(rep.sessions.map((x) => [x.id, x]));
+const reqs = (m, k) => m.get(k)?.requests ?? 0;
+const keys = (m) => Object.fromEntries([...m].map(([k, v]) => [k, v.requests]));
+
+t('only the interactive sessions are listed', rep.sessions.map((x) => x.id).sort(), ['S1', 'S2', 'S3', 'S4', 'S5']);
+
+// ---- AC1
+t('AC1 each request under the skill active when it was made', keys(S.S1.skills), { [UNATTRIBUTED]: 3, 'desk-ticket': 1, 'desk-review': 1 });
+
+// ---- AC2
+t('AC2 each request under its trigger', keys(S.S2.triggers), { 'prompt or command': 2, monitor: 1, 'background task': 1, 'loop: check the queue': 1, 'peer message': 1, compaction: 3 });
+t('AC2 a typed command is a prompt or command', reqs(S.S1.triggers, 'prompt or command'), 4);
+
+// ---- AC3
+const sums = rep.sessions.map((x) => {
+  const tr = [...x.triggers.values()];
+  return [x.id, tr.reduce((n, r) => n + r.requests, 0) === x.total.requests && tr.reduce((n, r) => n + r.input, 0) === x.total.input && tr.reduce((n, r) => n + r.output, 0) === x.total.output];
+});
+t('AC3 every session\'s trigger totals sum to its total', sums.every(([, ok]) => ok) && sums.length, 5);
+t('AC3 and its skill totals too', rep.sessions.every((x) => [...x.skills.values()].reduce((n, r) => n + r.requests, 0) === x.total.requests), true);
+
+// ---- AC4
+t('AC4 the subagents\' requests join their parent session: 3 own, 3 subagent', S.S3.total.requests, 6);
+t('AC4 under the skill and trigger of the Agent call that launched them', [reqs(S.S3.skills, 'desk-review'), reqs(S.S3.triggers, 'prompt or command')], [5, 6]);
+t('AC4 a request in both the parent and the subagent file, and one logged twice, count once', [rep.sidechain, S.S3.total.input, S.S3.total.output], [4, 45, 14]);
+
+// ---- AC5
+t('AC5 the loop\'s use is split by prompt', [reqs(S.S4.triggers, 'loop: /desk-autopilot pass'), reqs(S.S4.triggers, 'loop: summarise the open PRs'), reqs(S.S4.triggers, 'prompt or command')], [3, 1, 2]);
+t('AC5 a dynamic /loop\'s tick is a loop tick, a typed /loop is not', reqs(S.S4.triggers, 'loop: /loop check CI'), 1);
+
+// ---- AC6
+t('AC6 peak context and compactions', [S.S2.peak, S.S2.compactions, S.S1.compactions], [900, 1, 0]);
+t('AC6 the session running a batch loop is a coordinator, the rest not', rep.sessions.filter((x) => x.coordinator).map((x) => x.id), ['S4']);
+const text = reportText(rep, WINDOW);
+const [, coord, rest] = /Coordinator sessions[^\n]*\n([\s\S]*?)\nOther sessions\n([\s\S]*?)\n {2}\(/.exec(text) ?? [];
+t('AC6 coordinators are listed apart from the rest', [/^ {2}S4 -repo /m.test(coord ?? ''), /^ {2}S4 /m.test(rest ?? ''), /^ {2}S2 -repo .* 900 +1$/m.test(rest ?? '')], [true, false, true]);
+t('AC6 the column heads', /session\s+started \(UTC\)\s+requests\s+input\s+output\s+\$\s+peak context\s+compactions/.test(text), true);
+
+// ---- AC7
+t('AC7 a request before any wake is unattributed, not dropped', [S.S5.total.requests, reqs(S.S5.triggers, UNATTRIBUTED), reqs(S.S5.skills, UNATTRIBUTED)], [2, 1, 2]);
+t('AC7 a subagent with no Agent call to join is unattributed, in its session', [reqs(S.S1.triggers, UNATTRIBUTED), S.S1.total.requests], [1, 5]);
+t('AC7 unattributed rows print', /^ {2}unattributed /m.test(text), true);
+
+// The session totals are cache-report's interactive row, plus the subagents it counts apart.
+const cache = cacheReport({ dirs: DIRS, windows: [WINDOW], worktrees: [] }).windows[0].rows;
+t('main-thread requests match cache-report\'s interactive row', [rep.main, rep.sidechain], [cache.interactive.requests, cache.subagent.requests]);
+t('the footnote says so', /\(25 main-thread request\(s\), as cache-report's interactive row counts them, and 4 subagent request\(s\); skipped 1 line\(s\)/.test(text), true);
+
+// ---- AC8: the CLI prints the report and writes nothing
+const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [`${join(dir, e.name)} ${statSync(join(dir, e.name)).mtimeMs}`])).sort();
+const before = files(T);
+const cli = (args) => spawnSync('node', [join(BIN, 'interactive-usage.mjs'), ...args], { env: { ...process.env, HOME, DESK_SUBSCRIPTIONS: SUBS, CLAUDE_CONFIG_DIR: '', DESK_CONFIG_ROOT: CONFIG }, encoding: 'utf8' });
+const out = cli(['--since', '2026-11-01', '--until', '2026-11-14']);
+t('AC8 the CLI prints every section', [out.status, ...['By skill', 'By trigger', 'Coordinator sessions', 'Other sessions'].map((h) => out.stdout.includes(h))], [0, true, true, true, true]);
+t('AC8 and writes nothing', files(T), before);
+t('a window that does not parse is a usage error', cli(['--since', 'last week']).status, 2);
+t('a before and after window is not this report\'s', cli(['--before', '2026-11-01..2026-11-02', '--after', '2026-11-03..2026-11-04']).status, 2);
+
+console.log(fails ? `${fails} failed` : 'all passed');
+process.exit(fails ? 1 : 0);

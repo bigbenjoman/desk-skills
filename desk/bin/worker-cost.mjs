@@ -56,6 +56,15 @@ export const codexPrices = (model) => {
 const PREFLIGHT_EVENT = 'desk_preflight';
 export const preflightLine = ({ usd, turns }, at = new Date()) =>
   `${JSON.stringify({ type: PREFLIGHT_EVENT, total_cost_usd: usd, num_turns: turns, at: at.toISOString() })}\n`;
+// Whether log text `text` holds anything but the preflight lines pass.mjs writes before a spawn: the
+// spawn's own start line (spawn-worker.sh's desk_spawn), or a session's output, a line of stderr
+// included: a worker that ran and died. A fresh round's log
+// moved aside before the spawn holds none until spawn-worker.sh reaches its launch (pass/shared.mjs
+// neverStarted).
+export const workerWrote = (text) => String(text ?? '').split('\n').some((line) => {
+  if (!line.trim()) return false;
+  try { return JSON.parse(line)?.type !== PREFLIGHT_EVENT; } catch { return true; }
+});
 
 // spawn-worker.sh writes one of these into the log before each launch: what the session starts as, on
 // which model and at which effort, `default` where it passes neither. Timed by `at` for the same reason.
@@ -134,7 +143,7 @@ function spawnStarts(logText) {
 }
 
 // The preflights in one log: how many, the cost of those that reported one, and how many did not.
-function preflightUsage(logText) {
+export function preflightUsage(logText) {
   const p = { n: 0, cost: 0, unknown: 0 };
   for (const line of logText.split('\n')) {
     if (!line.includes(PREFLIGHT_EVENT)) continue;
@@ -237,7 +246,15 @@ export const tokenTotal = (t) => TOKEN_KINDS.reduce((n, k) => n + t[k], 0);
 export const NO_RUN_WHY = 'no worker has run for it';
 export const NO_RESULT_WHY = 'a run left no result event in its log';
 export const noTokens = (why) => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why });
-const MODEL_USAGE_KINDS = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'];
+const MODEL_USAGE_KEYS = { input: 'inputTokens', output: 'outputTokens', cache_read: 'cacheReadInputTokens', cache_write: 'cacheCreationInputTokens' };
+const MODEL_USAGE_KINDS = Object.values(MODEL_USAGE_KEYS);
+// One log's tokens by model and kind, from its last result event's modelUsage, or null when it has none.
+//   -> { <model id>: { input, output, cache_read, cache_write } } | null
+export function modelTokens(logText) {
+  const last = lastResult(String(logText ?? ''));
+  if (!last?.modelUsage || !Object.keys(last.modelUsage).length) return null;
+  return Object.fromEntries(Object.entries(last.modelUsage).map(([m, u]) => [m, Object.fromEntries(TOKEN_KINDS.map((k) => [k, Number(u?.[MODEL_USAGE_KEYS[k]]) || 0]))]));
+}
 // One log's token use from its last result event, with each model's tokens, or null when it has none.
 //   -> { input, output, cache_read, cache_write, models: { <model id>: tokens } }
 export function logTokenUse(logText) {
@@ -295,13 +312,6 @@ export function workerLogs(stateDir, key, since = null) {
     .filter((f) => { try { return Number.isNaN(from) || statSync(f).mtimeMs >= from; } catch { return false; } });
 }
 
-// A log holding nothing but preflights: the spawn after them was refused, so no worker ran in it. A
-// line of stderr is a worker that ran and died, so it is a run.
-const preflightOnly = (text) => text.split('\n').every((l) => {
-  if (!l.trim()) return true;
-  try { return JSON.parse(l)?.type === PREFLIGHT_EVENT; } catch { return false; }
-});
-
 // -> { key, runs, unknown, usage, preflight, first, stages, sessions, tokens } for a queue ticket with a
 // log, or null for one no worker ran. `tokens` is tokenRecord's, every run's added up. `unknown` counts the runs with no result event; any at all leaves `usage`
 // null. `preflight` is every preflight's `{ n, cost, unknown }`, apart from `usage`. `first` and `stages`
@@ -352,7 +362,8 @@ function localCost(stateDir, ticket) {
     try { text = readLogFile(f); } catch { /* unreadable: unknown */ }
     const p = preflightUsage(text);
     for (const k of Object.keys(preflight)) preflight[k] += p[k];
-    if (p.n && preflightOnly(text)) continue;
+    // Nothing but preflights: the spawn after them was refused, so no worker ran in it.
+    if (p.n && !workerWrote(text)) continue;
     runs += 1;
     const s = stageUsage(text);
     if (!s) stagesKnown = false;

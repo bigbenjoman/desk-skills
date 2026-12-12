@@ -2,15 +2,51 @@
 // layer: L2
 // covers: desk/bin/candidates.mjs
 // listCandidates with stubbed Jira, GitHub and git reads; slotLines' keeping between passes; admitRun's
-// one admission a run with a stubbed admit, and desk-q's line for it; the command with no Jira
+// one admission a run with a stubbed admit, and desk-q's line for it; ownWaitLines' one needs-you item
+// for the person's own ticket listed a day with nothing admitting it; the command with no Jira
 // tracker. Scratch directories only.
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS } from '../desk/bin/candidates.mjs';
+import {
+  ADMIT_RETRY_MS,
+  CANDIDATES_EVERY_MS,
+  OWN_GAP_MS,
+  OWN_WAIT_MS,
+  OWN_WAIT_PREFIX,
+  admitCandidatesOn,
+  admitRefusal,
+  admitRun,
+  candidatesJqls,
+  defaultReads,
+  leftOut,
+  listCandidates,
+  missingSections,
+  namedFiles,
+  onMain,
+  overlapOf,
+  ownAssignee,
+  ownWaitLines,
+  ownWaitText,
+  personOf,
+  priorityOf,
+  rankOf,
+  renderLines,
+  slotCandidatesOn,
+  slotLines,
+  slotOwn,
+} from '../desk/bin/candidates.mjs';
+import { repositoryOf } from '../desk/bin/desk-q-eta.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
+import { spawnSync } from 'node:child_process';
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
+import {
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -113,6 +149,40 @@ t('AC1 a value written with its option id is searched and ranked by its name', p
   t('VERIFY a policy-question Task is listed under left out, not offered', [got.offered.map((c) => c.key), renderLines(got, { project: 'ACME' }).find((l) => l.startsWith('left out'))],
     [['ACME-46'], 'left out: ACME-47 (a decision or work outside the repo ("Should we" in its summary))']);
 }
+
+// DS-1545: an OUTSIDE word in the summary leaves out only a ticket naming no repo file and no Repository
+// field naming this repo.
+{
+  const titled = (k, s, assignee = null) => ({ ...issue(k, 'Task', 'P2'), fields: { ...issue(k, 'Task', 'P2').fields, summary: s, assignee: assignee ? { accountId: assignee } : null } });
+  const tickets = [titled('SV-5570', '[Legal] Take ModSquad out of the privacy policy', ME), titled('SV-5571', 'Decide whether to adopt X', ME),
+    titled('SV-5572', 'Remove the support team\'s access banner'), titled('SV-5573', 'Update the keys policy page'), titled('SV-5574', 'Rotate the policy keys')];
+  const desc = {
+    'SV-5570': `${CLEAN}\nh2. Files\n* packages/studia-web/src/content/legal/privacy-policy.tsx`,
+    'SV-5571': CLEAN,
+    'SV-5572': `${CLEAN}\nThe banner is in src/support/AccessBanner.tsx.`,
+    'SV-5573': CLEAN,
+    'SV-5574': `${CLEAN}\nSee docs/keys/rotation.md.`,
+  };
+  const fields = { 'SV-5570': 'studia-web', 'SV-5573': 'acme/studia-web', 'SV-5574': 'acme/other' };
+  const base = readsOf({ issues: tickets, desc });
+  const reads = { ...base, description: (k) => ({ ...base.description(k), repository: fields[k] ?? null }),
+    repoFiles: () => ['packages/studia-web/src/content/legal/privacy-policy.tsx', 'src/support/AccessBanner.tsx'], ownRepo: (r) => /^(acme\/)?studia-web$/.test(r) };
+  const got = list(reads);
+  t('DS-1545 AC3 SV-5570\'s shape (a privacy policy summary, repo files, a Repository field) is listed', got.offered.find((c) => c.key === 'SV-5570')?.own, true);
+  t('DS-1545 AC3 "Decide whether to adopt X" with no repo files is still left out, marked for routing', got.left.find((l) => l.key === 'SV-5571'),
+    { key: 'SV-5571', why: 'a decision or work outside the repo ("Decide" in its summary)', own: true, summary: 'Decide whether to adopt X' });
+  t('DS-1545 AC1 a description naming a repo file is enough, a Repository field naming this repo alone too', ['SV-5572', 'SV-5573'].map((k) => got.offered.some((c) => c.key === k)), [true, true]);
+  t('DS-1545 AC1 a file not in the repo and a Repository field naming another repo leave it out', got.left.find((l) => l.key === 'SV-5574')?.why, 'a decision or work outside the repo ("Rotate" in its summary)');
+  const unread = list({ ...reads, repoFiles: () => null });
+  t('DS-1545 with the repo\'s files unread, any file the description names counts', unread.left.map((l) => l.key), ['SV-5571']);
+  const once = [];
+  list({ ...reads, description: (k) => { once.push(k); return reads.description(k); } });
+  t('DS-1545 a description read for the word is not read again for the offer', once.filter((k) => k === 'SV-5570').length, 1);
+  const named = (v) => ({ names: { customfield_1: 'Repository ' }, fields: { customfield_1: v } });
+  t('DS-1545 the Repository field is read by its name, a select or a multi-select as text, empty or absent as null',
+    [repositoryOf(named({ value: 'studia-web' })), repositoryOf(named([{ value: 'a' }, { name: 'b' }])), repositoryOf(named([])), repositoryOf({ names: {}, fields: {} })],
+    ['studia-web', 'a, b', null, null]);
+}
 t('AC1 a row naming no field ranks Jira\'s own priority by its own names', rankOf({ fields: { priority: { name: 'High' } } }, priorityOf(['none'])), 1);
 t('AC1 the field is read from the row', priorityOf(PRIORITY), { field: 'customfield_10300', names: ['P0', 'P1', 'P2'], order: ['p0', 'p1', 'p2'] });
 t('AC1 a Task with an open blocker is left out', leftOut(issue('ACME-5', 'Task', 'P1', { issuelinks: [blockedBy('ACME-9', 'indeterminate')] })), 'blocked by ACME-9');
@@ -140,6 +210,17 @@ t('AC1 a ticket already in a batch is left out', leftOut(issue('ACME-8', 'Bug', 
   t('AC2 the listing says already on main (PR #n)', lines.filter((l) => l.includes('already on main')), ['  ACME-10  already on main (PR #98)', '  ACME-11  already on main (PR #105)', '  ACME-12  already on main (commit def5678)']);
 }
 t('AC2 a key inside another word is not named', onMain('ACME-1', { prs: [{ number: 1, title: 'XACME-1 and ACME-12' }] }), null);
+// A commit that names a key only as where work moved to, or to point at, is not that key's.
+{
+  const split = [{ sha: '6722f7b95', subject: 'chore(merge-driver): #DS-1468 split the stuck-PR fix-try criterion to DS-1515' }];
+  t('DS-1602 AC1 a commit naming a key after "to", behind its own key, does not land it', onMain('DS-1515', { commits: split }), null);
+  t('DS-1602 AC1 that commit still lands its own key', onMain('DS-1468', { commits: split }), { commit: '6722f7b95' });
+  t('DS-1602 AC1 a key after "to", "see" or "split" with no key before it is cited, not landed',
+    ['chore: move the criterion to DS-1515', 'docs: tidy the notes, see #DS-1515', 'chore: split DS-1515 out'].map((subject) => onMain('DS-1515', { commits: [{ sha: 'a1', subject }] })), [null, null, null]);
+  t('DS-1602 AC1 a commit whose own key opens its subject lands it', onMain('DS-1515', { commits: [{ sha: 'b2', subject: 'fix(DS-1515): stuck PRs get fix tries' }] }), { commit: 'b2' });
+  t('DS-1602 AC2 a merged PR whose title carries the key still lands it',
+    onMain('DS-1515', { prs: [{ number: 2600, title: 'fix: #DS-1515 stuck PRs get fix tries', headRefName: 'fix/stuck-prs' }], commits: split }), { pr: 2600 });
+}
 {
   const r = readsOf({ issues: [issue('ACME-14', 'Bug', 'P0')], desc: { 'ACME-14': CLEAN } });
   r.mergedPrs = () => null;
@@ -265,6 +346,24 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   t('#1484 the unassigned heading says when only the person\'s own are offered', renderLines(list(readsOf({ issues: [mine('ACME-68', 'Bug', 'P0')], desc: { 'ACME-68': CLEAN } })), { project: 'ACME' })[2], 'no unassigned candidates for a free slot from ACME');
 }
 {
+  // DS-1386: the person's own child of an epic whose feature batch is live, and not in it, is offered
+  // for the free-slot admit, which places it into that batch (intake.mjs admit); one already in it, or
+  // not the person's, is left out as before.
+  const kid = (key, who = ME) => issue(key, 'Task', 'P1', { parent: { key: 'SV-4153' }, ...(who ? { assignee: { accountId: who } } : {}) });
+  t('DS-1386 AC1 the person\'s own child of a live epic is a candidate', leftOut(kid('SV-4159'), { liveEpics: new Set(['SV-4153']) }, { own: true }), null);
+  t('DS-1386 AC2 one already in the feature batch is left out', leftOut(kid('SV-4159'), { queued: new Set(['SV-4159']), liveEpics: new Set(['SV-4153']) }, { own: true }), 'in a batch already');
+  t('DS-1386 AC3 one not the person\'s is left out, as today', leftOut(kid('SV-4170', null), { liveEpics: new Set(['SV-4153']) }), 'a child of epic SV-4153, whose feature batch is running');
+  const issues = [kid('SV-4159'), kid('SV-4161'), kid('SV-4162'), kid('SV-4170', null), kid('SV-4171', 'acct-someone-else')];
+  const got = list(readsOf({ issues, desc: Object.fromEntries(issues.map((x) => [x.key, CLEAN])), liveEpics: ['SV-4153'], queued: ['SV-4162'] }));
+  t('DS-1386 AC1 the person\'s own children not in the batch are offered, naming the epic, with no flag', got.offered.map((c) => [c.key, c.own, c.epic, c.flags]),
+    [['SV-4159', true, 'SV-4153', []], ['SV-4161', true, 'SV-4153', []]]);
+  t('DS-1386 AC2 AC3 the one in the batch and the unassigned one are left out; someone else\'s is never searched', got.left,
+    [{ key: 'SV-4162', why: 'in a batch already' }, { key: 'SV-4170', why: 'a child of epic SV-4153, whose feature batch is running' }]);
+  t('DS-1386 the listing says it joins the epic\'s feature batch', renderLines(got, { project: 'SV' }).find((l) => l.includes('SV-4161')),
+    '  2. SV-4161  P1  Task  SV-4161 summary — joins epic SV-4153\'s feature batch');
+  t('DS-1386 one whose epic has no live batch names no epic', list(readsOf({ issues: [kid('SV-4159')], desc: { 'SV-4159': CLEAN } })).offered.map((c) => c.epic ?? null), [null]);
+}
+{
   // #1501: an open PR naming a candidate's key, by anyone but §1 GitHub handle, leaves it out; the
   // person's own keeps it offered, flagged for the batch to adopt; closed PRs change nothing.
   const issues = [issue('ACME-70', 'Bug', 'P0'), issue('ACME-71', 'Bug', 'P1'), issue('ACME-72', 'Task', 'P1'), mine('ACME-73', 'Task', 'P2'), issue('ACME-74', 'Task', 'P2')];
@@ -380,6 +479,16 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     t('#1710 a dry run admits nothing and keeps nothing', [dry.calls.admit, dry.lines, dry.kept], [[], ['free slot: would admit ACME-42'], null]);
   }
   {
+    // DS-1386: the supervisor's idle free-slot pass admits the person's own child of a live epic, through
+    // the admit that places it into the epic's feature batch.
+    // The entry listCandidates offers, so the case fails with the child left out or flagged.
+    const S = scratch('candidates-admit-epic-child-');
+    const kid = issue('SV-4159', 'Task', 'P1', { parent: { key: 'SV-4153' }, assignee: { accountId: ME } });
+    const offered = list(readsOf({ issues: [kid], desc: { 'SV-4159': CLEAN }, liveEpics: ['SV-4153'] })).offered;
+    const r = runWith(S, offered);
+    t('DS-1386 AC1 the free-slot pass admits the person\'s own child of a live epic', [r.calls.admit, r.lines], [['SV-4159'], ['free slot: admitted SV-4159']]);
+  }
+  {
     const S = scratch('candidates-admit-off-');
     const off = runWith(S, [cand('ACME-50')], { on: false });
     t('#1710 AC4 with the row off nothing is listed, admitted or kept', [off.lines, off.calls, off.kept], [[], { admit: [], list: 0 }, null]);
@@ -399,6 +508,65 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   t('no Jira tracker is exit 3, saying why', [r.status, r.stdout.trim()], [3, 'no candidates: config §4 Tracker is not jira, and candidates come from a Jira project']);
   r = spawnSync(process.execPath, [bin, '--bogus'], { encoding: 'utf8', env, cwd: S });
   t('an unknown argument is exit 2', r.status, 2);
+}
+
+// DS-1334 AC3: the real merged-PR reads list by base and state against a recorded gh list and match the
+// key and merge time here, never with a GitHub search; the PRs naming a key are listed once for every key.
+{
+  const S = scratch('candidates-gh-');
+  const log = join(S, 'gh.log');
+  const list = [
+    { number: 1, title: 'fix(x): DS-1 the fix', headRefName: 'fix/DS-1-x', mergedAt: '2026-12-03T10:00:00Z', files: [{ path: 'a.mjs' }] },
+    { number: 2, title: 'feat: DS-10 other', headRefName: 'feat/DS-10', mergedAt: '2026-11-01T10:00:00Z', files: [{ path: 'b.mjs' }] },
+  ];
+  writeFileSync(join(S, 'list.json'), JSON.stringify(list));
+  writeFileSync(join(S, 'gh'), `#!/bin/sh\necho "$*" >> '${log}'\ncase "$*" in *--search*|*--author*) echo 'API rate limit exceeded for search' >&2; exit 1 ;; esac\ncat '${join(S, 'list.json')}'\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${S}:${path}`;
+  const reads = defaultReads({ repo: 'acme/widgets', root: S, base: 'main' });
+  t('DS-1334 AC3 a candidate\'s merged PRs are matched to its key here', [reads.mergedPrs('DS-1')?.map((p) => p.number), reads.mergedPrs('DS-10')?.map((p) => p.number)], [[1], [2]]);
+  t('DS-1334 AC3 the recently merged PRs are matched to their merge time here', reads.recent(new Date('2026-12-01T00:00:00Z'))?.map((p) => p.number), [1]);
+  process.env.PATH = path;
+  const calls = readFileSync(log, 'utf8').trim().split('\n');
+  t('DS-1334 AC3 the merged PRs are listed by base and state, once for both keys, with no search',
+    [calls.length, calls.every((c) => /--state merged --base main /.test(c) && !/--search|--author/.test(c))], [2, true]);
+}
+
+// DS-1406 AC4: the person's own ticket listed under "free slot:" a day with admit-candidates off puts
+// one needs-you item naming it, offering the row on or /desk-admit, asked once.
+{
+  const S = scratch('candidates-own-');
+  const now = Date.parse('2026-12-05T00:51:00Z');
+  const list = () => ({ lines: ['your unstarted assigned tickets in DS, ready to admit:', '  1. DS-1370  P1  Bug  x'], result: { ok: true, offered: [{ key: 'DS-1370', own: true }, { key: 'DS-9', own: false }] } });
+  slotLines({ state: S, now, list, ownOnly: true });
+  t('DS-1406 AC4 the kept listing names the person\'s own tickets', slotOwn(S), ['DS-1370']);
+  const store = [];
+  const asks = { add: (text, keys) => { store.push({ id: store.length + 1, text, keys }); return { added: true }; }, list: () => store, remove: (id) => { store.splice(store.findIndex((a) => a.id === id), 1); } };
+  const pass = (at, extra = {}) => ownWaitLines({ state: S, own: slotOwn(S), now: at, admits: false, proposeOn: false, asks, ...extra });
+  const step = OWN_GAP_MS / 2;
+  let at = now;
+  for (; at < now + OWN_WAIT_MS; at += step) pass(at);
+  t('DS-1406 AC4 under a day listed, nothing is asked', store.length, 0);
+  const said = pass(now + OWN_WAIT_MS);
+  t('DS-1406 AC4 at a day, one needs-you item names it', store.map((a) => [a.text, a.keys]), [[ownWaitText(['DS-1370'], { proposeOn: false }), ['DS-1370']]]);
+  t('DS-1406 AC4 it offers turning admit-candidates on or admitting it', /"Admit candidates for a free slot".*Turn both on.*\/desk-admit DS-1370/.test(store[0].text), true);
+  t('DS-1406 AC4 the pass says so', said, ['free slot: needs-you: DS-1370 listed for over 24 hours with nothing to admit it']);
+  pass(now + OWN_WAIT_MS + step);
+  t('DS-1406 AC4 it is asked once, not every pass', store.length, 1);
+  store.length = 0;
+  pass(now + OWN_WAIT_MS + 2 * step);
+  t('DS-1406 AC4 an item the person took off is not put back for the same ticket', store.length, 0);
+  // A gap with no listing starts the clock again; admit-candidates on asks nothing.
+  const S2 = scratch('candidates-own-');
+  const st2 = [];
+  const asks2 = { add: (text, keys) => { st2.push({ text, keys }); return { added: true }; }, list: () => [], remove: () => {} };
+  ownWaitLines({ state: S2, own: ['DS-1'], now, admits: false, proposeOn: true, asks: asks2 });
+  ownWaitLines({ state: S2, own: ['DS-1'], now: now + OWN_WAIT_MS, admits: false, proposeOn: true, asks: asks2 });
+  t('DS-1406 AC4 a ticket not listed for OWN_GAP_MS is timed afresh', st2.length, 0);
+  const S3 = scratch('candidates-own-');
+  for (let a = now; a <= now + OWN_WAIT_MS; a += step) ownWaitLines({ state: S3, own: ['DS-1'], now: a, admits: true, proposeOn: true, asks: asks2 });
+  t('DS-1406 AC4 with admit-candidates on, nothing is asked', st2.length, 0);
+  t('DS-1406 AC4 the text names the one row when Propose is on', ownWaitText(['DS-1', 'DS-2'], { proposeOn: true }).startsWith(`${OWN_WAIT_PREFIX} DS-1, DS-2, your own assigned tickets, have been listed`), true);
 }
 
 process.exit(fails ? 1 : 0);

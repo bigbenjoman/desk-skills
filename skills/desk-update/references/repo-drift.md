@@ -23,7 +23,8 @@ grants, and each ticket that needs it parks naming it (needs-you lists those par
   ```
 
   It copies the template's row into the config's own table, beside the row above it in the
-  template, with the answer as its setting; it prints `ADDED §3 <key>: <the line>` and
+  template, with the answer as its setting (where the config has no row of that table, the
+  template's whole subsection comes with it, its other rows left out); it prints `ADDED §3 <key>: <the line>` and
   `perm <key> = <answer>`. It refuses a row the config already has (that is `/desk-setup`'s to
   change) and a §3 answer that is not `yes`, `ask` or `no` where the row takes one.
 - **A row the user skips is left out**, not written as `no`: it stays `MISSING`, so the next run asks
@@ -34,7 +35,8 @@ grants, and each ticket that needs it parks naming it (needs-you lists those par
 - **No `MISSING  §3` line, no permission question.** A config with every template row asks none.
 - `MISSING` rows in §2, §3b, §4 and §5 are detected facts, not grants: report them on one ROW line and
   offer `/desk-setup` (a re-run asks exactly those). `INVALID`, `CONFLICT`, `STALLS`, `GRANT`, `UNLISTED`, `UNBOUND`, `NODEV`, `JOBKEY` and `DONTASK` lines are
-  `/desk-setup`'s too: report them, change nothing.
+  `/desk-setup`'s too: report them, change nothing. Report a `CICHECK` line with its command as the
+  §4 Lint value, and offer `/desk-setup` to write it.
 
 If any parked ticket names a row answered here, say that `/desk-needs-you` (its `unset:<key>` item,
 `done`) requeues them.

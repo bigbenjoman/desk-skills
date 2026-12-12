@@ -81,7 +81,7 @@ const softHold = (reason, line) => (reason === 'slots' ? slotsDisagree(line) : !
 const bypassOf = (reason, row) => (reason === 'slots' ? `the batch's local slot reservation under ${row}` : row);
 
 // A pass with work ready to start (eligible, or kept only by a hold), and no spawn or merge.
-const ready = (l) => (Number(l?.eligible) || 0) > 0 || Object.keys(l?.held_by ?? {}).length > 0;
+export const ready = (l) => (Number(l?.eligible) || 0) > 0 || Object.keys(l?.held_by ?? {}).length > 0;
 const stalledLine = (l) => ready(l) && !(Number(l?.spawned) > 0) && !(Number(l?.merged) > 0);
 
 // The run of stalled passes ending at the last line, oldest first: { since, lines }, or null where the

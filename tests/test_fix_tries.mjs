@@ -1,14 +1,16 @@
 // suite: fix tries (a red or conflicted ready PR goes back to a worker, twice)
 // layer: L1
 import { readFileSync } from 'node:fs';
-import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
+import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageSource, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
+import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
+import { answerEntry } from '../desk/bin/decisions-change.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
 import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt } from '../desk/bin/diagnose.mjs';
+import { diagnose, diagnosisPrompt, grounded, namedSuite } from '../desk/bin/diagnose.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
@@ -507,6 +509,34 @@ t('#1434 grant: nor does desk\'s own reply under the handle', grantedPost(accT()
 const UNNAMED = `- PERSON'S CALL · the export button — only a live run can check it. Recommended: accept it as built`;
 t('#1434 grant negative: a gap with no label or quoted criterion, which no comment could name, is left to the person', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([UNNAMED]) }] }), accOpts), null);
 t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its worker', `${grantedPost(accT(), grantPr([], { state: 'CLOSED' }), accOpts)} ${grantedPost(accT({ fix: { kind: 'review' } }), grantPr([]), accOpts)}`, 'null null');
+// DS-1460: config §3 accept-review-gaps unset, so desk settles an accepting gap itself where it names
+// nothing only the person has, and leaves the rest to them.
+{
+  const agent = grantedPost(accT(), grantPr([]), { ...accOpts, agent: true });
+  t('DS-1460 AC1 unset, a gap recommended for acceptance that names nothing only the person has is posted, marked as desk settling it',
+    `${agent?.agent} ${JSON.stringify(agent?.gaps)} ${agent?.body.endsWith(AGENT_SETTLED)} ${agent?.body.includes(GRANTED)}`, `true ${JSON.stringify([ACC_GAP.slice(2)])} true false`);
+  t('DS-1460 AC1 what it posts reads as the handle\'s acceptance, so the same pass requeues the ticket', acceptedFix(accT(), grantPr([said('me', '2026-11-20T11:00:00Z', agent?.body ?? '')]), accOpts)?.fix.kind, 'gaps');
+  t('DS-1460 AC1 and once posted, from any account, it is not posted again', grantedPost(accT(), grantPr([said('other-login', '2026-11-20T11:00:00Z', agent?.body ?? '')]), { ...accOpts, agent: true }), null);
+  const named = (what) => `- PERSON'S CALL · AC3: "the pass requeues it" — ${what}. Recommended: accept AC3 as built`;
+  for (const [what, gap] of [['a payment', named('it needs a Stripe payment to check')], ['a live key', named('it needs the production API key')], ['a legal call', named('the privacy policy wording is a legal call')],
+    ['a product call', named('whether the link stays is a product decision')], ['access', named('checking it needs access to the vendor dashboard')]]) {
+    t(`DS-1460 AC3 unset, a gap naming ${what} stays the person's: nothing is posted`, grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([gap]) }] }), { ...accOpts, agent: true }), null);
+    t(`DS-1460 AC3 and agentSettles reads ${what} as the person's`, agentSettles(gap.slice(2), askCategoryIn), false);
+  }
+  t('DS-1460 AC3 beside a gap only the person can settle, none is posted: the PR goes to them whole',
+    grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, named('whether the link stays is a product decision').replace('AC3', 'AC4')]) }] }), { ...accOpts, agent: true }), null);
+  // A gap recommending anything but acceptance is never filtered out before the veto: the set goes to the person whole.
+  t('DS-1460 AC3 beside a gap recommending anything but acceptance, none is posted: the PR goes to them whole',
+    grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the link stays" — open. Recommended: rename it to batch_name`]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 AC3 nor beside a tagged gap no comment can name', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, UNNAMED]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 the grant still posts the accepting gap beside one recommending something else', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the link stays" — open. Recommended: rename it to batch_name`]) }] }), accOpts)?.gaps.length, 1);
+  // The Decisions entry settles scope whatever names the gap: its label, or only its quoted criterion.
+  const quoted = `PERSON'S CALL · "the export button shows" — only a live run checks it. Recommended: accept it as built`;
+  t('DS-1460 AC1 the Decisions entry text names the gap by its label, else its quoted criterion, and always reads as a scope ruling',
+    `${gapName(ACC_GAP.slice(2))}|${gapName(quoted)}|${Boolean(answerEntry({ text: agentRuling([quoted], 7), who: 'desk', today: '2026-12-09' }))}|${agentRuling([quoted], 7).includes('"the export button shows" accepted as built on PR #7')}`, 'AC3|"the export button shows"|true|true');
+  t('DS-1460 AC1 agentSettles takes an accepting gap that names nothing only the person has, and never a non-accepting one', `${agentSettles(ACC_GAP.slice(2), askCategoryIn)} ${agentSettles(REC_GAP.slice(2), askCategoryIn)}`, 'true false');
+  t('DS-1460 the grant (accept-review-gaps yes) still posts any accepting gap, marked GRANTED', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([named('whether the link stays is a product decision')]) }] }), accOpts)?.body.endsWith(GRANTED), true);
+}
 t('#1434 AC3 negative: not one stuck on a gap the person settles another way, nor a merged PR', `${awaitsAcceptance(accT({ stuck: { why: `review gaps only you can settle: ${PERSON_GAP.slice(2)}` } }))} ${awaitsAcceptance(accT({ pr_status: { state: 'MERGED' } }))}`, 'false false');
 t('DS-585 recommendedOf reads the last Recommended: and drops a trailing full stop', `${recommendedOf(`${REC_GAP}.`)}|${recommendedOf(PERSON_GAP)}`, `${REC}|null`);
 t('DS-585 recommendedOf keeps the option as written, dropping only emphasis around it', JSON.stringify(['Recommended: rename it to batch_name', 'Recommended: **keep `__init__`**.', '**Recommended:** _the batch name_'].map(recommendedOf)), JSON.stringify(['rename it to batch_name', 'keep `__init__`', 'the batch name']));
@@ -525,6 +555,7 @@ t('DS-833 AC1 the gaps brief asks for the accepted re-verdict at the same head, 
 t('DS-833 AC1 each accepted gap names who accepted it and the link, in the same round', briefAc.includes("lower its `gaps` count by one and add an `accepted` entry (`gap`, `by`, `at`, `url`): who accepted it, the date and the link to the person's comment on the PR. Keep its `round` and `since`, run desk-review's verdict.mjs on it"), true);
 t('DS-833 AC3 it reads the round\'s results file from the worktree or the ticket\'s state folder', briefAc.includes('at your worktree root, or kept under `$DESK_STATE/reviews/T-1/`'), true);
 t('DS-833 the same file kept in both places is one round, and the accepted copy never overwrites the original', briefAc.includes('A file of the same name in both places is one round.') && briefAc.includes('as `desk-review-results-<run>-accepted.json` (`<run>` its own), never over the original'), true);
+t('DS-1278 AC6 the accepted re-verdict renders the saved round and its copy with --reverdict', briefAc.includes('Run verdict.mjs with `--reverdict` on the saved round and on your copy'), true);
 t('DS-833 AC4 the round is the one whose verdict is the newest posted at the head, even with one file', briefAc.includes('The round is the one whose verdict.mjs output is the newest verdict marker posted at the head, even where only one file has that `sha`: where none is, treat it as missing'), true);
 t('DS-833 AC1 the re-verdict is confirmed by the count rising by one, not by a single marker', briefAc.includes("confirm it landed by Phase 7's count before and after, one higher, not by finding exactly one marker"), true);
 t('DS-833 AC4 with no results file for the head it parks, naming it, and never re-counts', briefAc.includes('With no results file for that head, post nothing: park (AUTOPILOT_PARK) naming the file you looked for') && briefAc.includes('Never count a verdict by hand'), true);
@@ -1062,6 +1093,24 @@ t('DS-1212 AC3 a draft red on it says the same', `${kDraft?.call} ${/^PR title �
 t('DS-1212 AC2 a ready PR stuck on a missing key names the check for the pass\'s label backstop', JSON.stringify(kNone?.waiver), '["PR title"]');
 t('DS-1212 AC2 so does a draft', JSON.stringify(kDraft?.waiver), '["PR title"]');
 t('DS-1212 AC2 a title gate red on anything else carries none', fixCall(tk(), pr([ok('tests'), readRed({ errors: ['No release type found in pull request title'], log_errors: [] })]), readCtx({ ticketlessLabel: null }))?.waiver, undefined);
+// DS-1595: a review gate (a §4 State check with a kind) that also wants a key in the title, red for want
+// of one, is stuck on the key and carries the waiver for the pass's label backstop, not routed to the review.
+const gateRed = (lines) => ({ ...red('🔐 Review gate', '78'), jobId: '7801', errors: lines, log_errors: [] });
+for (const kind of [{ kind: 'external', login: 'pullbot' }, { kind: 'verdict' }, { kind: 'approval' }]) {
+  const st = [{ name: '🔐 Review gate', ...kind }];
+  const c = fixCall(tk(), pr([ok('tests'), gateRed([KEY_LINE])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' }));
+  t(`DS-1595 AC2 a ${kind.kind} review gate red on a missing key is stuck naming the key gate and the label, not the review`,
+    `${c?.call} ${c?.why} ${JSON.stringify(c?.waiver)}`,
+    'stuck red on "🔐 Review gate", a PR-title gate wanting a ticket key or a waiver label, with §4 Ticketless PR label no-jira: add it to the PR where it is missing (§3 pr-edit), then push a new head or re-trigger the gate, since a re-run replays the old payload ["🔐 Review gate"]');
+  t(`DS-1595 a ${kind.kind} review gate red on anything else keeps its own route`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot has not reviewed this head'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
+  t(`DS-1595 a ${kind.kind} review gate's "missing API key" is not read as a title key`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot: missing API key'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
+  t(`DS-1595 nor is a ${kind.kind} review gate's "missing Jira API key"`, fixCall(tk(), pr([ok('tests'), gateRed(['PullBot: missing Jira API key'])]), readCtx({ stateChecks: st, ticketlessLabel: 'no-jira' })), null);
+  const d = draftChecksFix(tk(), { pr: 701, head: HEAD, failing: [gateRed([KEY_LINE])], checks: [ok('tests'), gateRed([KEY_LINE])] }, readCtx({ stateChecks: st, ticketlessLabel: null }));
+  t(`DS-1595 AC2 a draft red on a ${kind.kind} review gate wanting a key says so too`, `${d?.call} ${/^🔐 Review gate · a PR-title gate wanting a ticket key or a waiver label, and §4 Ticketless PR label is none/.test(d?.why ?? '')} ${JSON.stringify(d?.waiver)}`, 'stuck true ["🔐 Review gate"]');
+}
+const both1595 = fixCall(tk(), pr([ok('tests'), gateRed([KEY_LINE]), red('desk-review verdict', '79')]), readCtx({ stateChecks: [{ name: '🔐 Review gate', kind: 'external', login: 'pullbot' }, { name: 'desk-review verdict', kind: 'verdict' }], ticketlessLabel: 'no-jira' }));
+t('DS-1595 beside it, another red review gate is named with its own cause, and only the key gate carries the waiver',
+  `${/red on "🔐 Review gate", a PR-title gate .*; red on "desk-review verdict", a §4 State check, which reads the review verdict at the head/.test(both1595?.why ?? '')} ${JSON.stringify(both1595?.waiver)}`, 'true ["🔐 Review gate"]');
 const quoted1435 = fixCall(tk(), pr([ok('tests'), readRed({ log_errors: ['No release type found in pull request title "Fix HTTP 502 on upload"'] })]), readCtx());
 t('#1435 AC3 so is one whose quoted title reads like a read error', `${quoted1435?.call} ${quoted1435?.why}`, `${own1435?.call} ${own1435?.why}`);
 // A draft's: beside a red code check whose tries are spent, the read-error state check is re-run first.
@@ -1167,7 +1216,10 @@ t('#925 with no review of the bot\'s at the head it waits, naming the bot', `${w
   const huge = verdictTry(tk(), extRed, extCtx(extPl([bot(HEAD, `p0=1 ${'x'.repeat(25000)}`)])));
   t('a body past any review\'s length is cut, and the brief says where to read it', [huge?.fix.threads.at(-1).text.endsWith(' …'), fixBrief(tk({ fix: huge.fix })).includes('read it in full with gh pr view 697 --json reviews')].join(), 'true,true');
   const spentLong = verdictTry(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback' }] }), extRed, extCtx(extPl([bot(HEAD, 'p0=1\n- P0 src/a.ts:1 one')])));
-  t('out of tries, the stuck reason names the body, not its text', /agent-pullbot's review body: P0 src\/a\.ts:1 one; agent-pullbot's review body$/.test(spentLong?.why ?? ''), true);
+  t('out of tries, the stuck reason names the body\'s findings, and not the body by its label (DS-1521)', / — agent-pullbot's review body: P0 src\/a\.ts:1 one$/.test(spentLong?.why ?? ''), true);
+  // DS-1521 AC1: a body listing no finding is quoted, never named by its label alone.
+  const spentWait = verdictTry(tk({ fix_tries: [{ try: 1, head: HEAD, kind: 'feedback' }] }), extRed, extCtx(extPl([bot(HEAD, 'p0=1\nWaiting on @carol\'s full review round before this can merge.')])));
+  t('DS-1521 AC1 out of tries, a body with no finding listed is quoted in the stuck reason', spentWait?.why, 'review feedback still open after 1 fix try: agent-pullbot\'s review body — "p0=1 Waiting on @carol\'s full review round before this can merge."');
 }
 t('#737 the try is marked for the outside reviewer', JSON.stringify(ex737?.fix.external), JSON.stringify({ login: 'agent-pullbot', check: '🔐 Review gate' }));
 t('#737 its brief names that reviewer and asks for no desk review', fixBrief(tk({ fix: ex737.fix })).includes("Post no desk review on this PR: agent-pullbot's next review of the head you push is what the check reads."), true);
@@ -1662,6 +1714,61 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('outage: a UUID request id does not split one line', outageLine('Blocked (request 3f2a1b4c-b222-4e5f-9a0b-0123456789ab)'), outageLine('Blocked (request 7e8d9c0b-c222-4f1e-8d2c-ba9876543210)'));
   t('outage: the line drops ids, numbers and URLs', outageLine('Build 4812 failed: see https://x.dev/r/9 (id 0a1b2c3d4e) in 3s'), 'build <n> failed: see <url> (id <sha>) in #s');
   t('outage: a description is a platform status\'s line', outageText({ name: 'Vercel', conclusion: 'failure', runId: null, description: 'Deployment has failed' }), 'Deployment has failed');
+  // DS-1543: the 10 Dec logs of #2457 and #2487, whose aggregate `tests` job failed on its plan job's
+  // different static checks, and whose `tests` logs echo the same summary script.
+  {
+    const REC = JSON.parse(readFileSync(new URL('./fixtures/ds-1543-aggregate-logs.json', import.meta.url), 'utf8')).prs;
+    // The pass's record of a check (pass/pr-status.mjs statusOfView): its times as `started` and `completed`.
+    const job = (j, name) => ({ name, status: 'completed', conclusion: 'failure', runId: j.runId, jobId: j.jobId, started: j.startedAt, completed: j.completedAt, errors: [], log_errors: errorLinesIn(j.log) });
+    const recorded = (n) => ({ s: { pr: Number(n), checks: [job(REC[n].plan, 'plan'), job(REC[n].tests, 'tests')] } });
+    const both = [recorded('2457'), recorded('2487')];
+    t('DS-1543 AC2 the echoed script line is never the aggregate\'s error line', ['2457', '2487'].map((n) => errorLinesIn(REC[n].tests.log).join('|')).join(' / '), 'plan: failure / plan: failure');
+    t('DS-1543 AC2 a step\'s first line, after its byte-order mark, still opens the echo block', errorLinesIn(REC['2457'].tests.log).some((l) => /sed -n|\[36;1m/.test(l)), false);
+    t('DS-1543 AC2 lines in the runner\'s command colour are left out outside the block too', errorLinesIn('job\tRun\t2026-12-10T00:00:00.0Z ^[[36;1mfailed=$(x)^[[0m\njob\tRun\t2026-12-10T00:00:01.0Z \x1b[36;1mfailed=$(y)\x1b[0m\njob\tRun\t2026-12-10T00:00:02.0Z Error: boom').join('|'), 'Error: boom');
+    t('DS-1543 AC1 #2457 compares its plan job\'s first error line, not the aggregate\'s', outageText(outageSource(both[0].s.checks[1], both[0].s.checks)), 'static checks: imports (2) failed, in 5.7s');
+    t('DS-1543 AC1 #2487 compares its own plan job, which names no line the same', `${outageSource(both[1].s.checks[1], both[1].s.checks).name} ${outageText(outageSource(both[1].s.checks[1], both[1].s.checks))}`, 'plan null');
+    t('DS-1543 AC3 no outage is reported for the two PRs', outageChecks(both, { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC3 #2487\'s own failure is named: its plan job\'s log names the guide its promise guard failed on', pathsIn(REC['2487'].plan.log).includes('docs/guide/desk-q.md'), true);
+    t('DS-1543 AC1 negative: a job that failed in its run after the check started is not what it reports', outageSource({ ...job(REC['2457'].tests, 'tests'), started: '2026-12-10T11:46:40Z' }, both[0].s.checks).name, 'tests');
+    const rollup = (x) => { const { started, completed, ...rest } = x; return { ...rest, startedAt: started, completedAt: completed }; };
+    t('DS-1543 AC1 the rollup\'s startedAt and completedAt are read too', outageSource(rollup(both[0].s.checks[1]), both[0].s.checks.map(rollup)).name, 'plan');
+    // A red check whose own lines name no earlier failure of its run reports itself, not that failure.
+    const deploy = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'lint'), log_errors: [`Error: lint failed on PR ${pr}`] }, { ...job(REC[n].tests, 'deploy'), log_errors: ['Error: the platform is unavailable, retry later'] }] } });
+    // tests.yml labels its `types` job `type check`: a line that is only a job's result still reports it.
+    const typed = (n, pr, err) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'types'), log_errors: [err] }, { ...job(REC[n].tests, 'tests'), log_errors: ['type check: failure'] }] } });
+    t('DS-1543 AC1 an aggregate labelling its job otherwise compares that job, so different type errors are no outage', outageChecks([typed('2457', 2457, 'error TS2322: Type string is not assignable'), typed('2487', 2487, 'error TS2304: Cannot find name foo')], { required: ['tests'], advisory: [] }).size, 0);
+    // A shard that flaked on the same run prints a flake line beside the result: it names no failure.
+    const flaky = (n, pr, err) => { const r = typed(n, pr, err); r.s.checks[1].log_errors = ['shard 2/6 flaked (failed, then passed its retry): tests/test_x.mjs', 'type check: failure']; return r; };
+    t('DS-1543 AC1 a flake line beside the result still compares the job it labels', outageSource(flaky('2457', 2457, 'error TS2322: x').s.checks[1], flaky('2457', 2457, 'error TS2322: x').s.checks).name, 'types');
+    t('DS-1543 AC1 so different type errors on a run with a flaked shard are no outage', outageChecks([flaky('2457', 2457, 'error TS2322: Type string is not assignable'), flaky('2487', 2487, 'error TS2304: Cannot find name foo')], { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 negative: a job its lines do not name is not what a check reports, so its own outage still shows', JSON.stringify(outageChecks([deploy('2457', 2457), deploy('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')?.prs), '[2457,2487]');
+    // The same plan error on both PRs is still one: a platform failing in the job the aggregate reports.
+    const same = (n, pr) => ({ s: { pr, checks: [{ ...job(REC[n].plan, 'plan'), log_errors: ['Error: the platform is unavailable, retry later'] }, job(REC[n].tests, 'tests')] } });
+    t('DS-1543 AC1 the plan job\'s same platform line on both PRs is still an outage of the aggregate', JSON.stringify(outageChecks([same('2457', 2457), same('2487', 2487)], { required: ['tests'], advisory: [] }).get('tests')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');
+    // The plan's bash 3.2 check is `continue-on-error`, so the plan job passes and only `tests` fails, on
+    // the one line tests.yml prints for it (test_run_jobs.sh DS-1362 AC4 holds that line to these words).
+    const BASH32 = 'bash 3.2 check (the plan\'s "Shell scripts under bash 3.2" step): failure';
+    const summary = (...lines) => errorLinesIn([...lines, '##[error]Process completed with exit code 1.'].map((l, i) => `tests\tEvery shard passed\t2026-12-10T11:46:55.218${i}000Z ${l}`).join('\n'));
+    const passed = (j, name) => ({ name, status: 'completed', conclusion: 'success', runId: j.runId, jobId: `${j.jobId}1`, started: j.startedAt, completed: j.completedAt });
+    const shell = (n, pr, o = {}) => ({ s: { pr, checks: [passed(REC[n].plan, 'plan'), passed(REC[n].plan, 'types'), { ...job(REC[n].tests, 'tests'), log_errors: summary(BASH32, 'shard 1/2 passed', 'shard 2/2 passed', 'bash 3.2 shards: skipped, the change touches no shell script'), ...o }] } });
+    const shells = [shell('2457', 2457), shell('2487', 2487)];
+    t('DS-1543 AC1 a failed bash 3.2 check leaves the aggregate one error line, the result tests.yml prints', shells[0].s.checks[2].log_errors.join('|'), BASH32);
+    t('DS-1543 AC1 a result passed on from a step of a job that passed is compared by nothing', outageText(outageSource(shells[0].s.checks[2], shells[0].s.checks)), null);
+    t('DS-1543 AC1 so two PRs failing only the bash 3.2 check are no outage of the aggregate', outageChecks(shells, { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 nor where the result is its annotation too', outageChecks(shells.map((p, i) => shell(['2457', '2487'][i], p.s.pr, { errors: [BASH32] })), { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 nor where the aggregate\'s record has no start time', outageText(outageSource({ ...shells[0].s.checks[2], started: undefined }, shells[0].s.checks)), null);
+    t('DS-1543 AC1 nor beside a flake line, which is no failure of its own', outageChecks(['2457', '2487'].map((n) => shell(n, Number(n), { log_errors: summary('shard 1/2 flaked (failed, then passed its retry): tests/test_x.mjs', BASH32) })), { required: ['tests'], advisory: [] }).size, 0);
+    t('DS-1543 AC1 a flake line alone is compared by nothing', outageText(outageSource({ ...shells[0].s.checks[2], log_errors: ['shard 1/2 flaked (failed, then passed its retry): tests/test_x.mjs'] }, shells[0].s.checks)), null);
+    // Beside a job that did fail, the result lines still report that job.
+    const typesToo = shell('2457', 2457, { log_errors: summary(BASH32, 'type check: failure') });
+    typesToo.s.checks[1] = { ...job(REC['2457'].plan, 'types'), log_errors: ['error TS2322: Type string is not assignable'] };
+    t('DS-1543 AC1 a failed job beside the bash 3.2 result is still the one compared', outageSource(typesToo.s.checks[2], typesToo.s.checks).name, 'types');
+    // A check with a line of its own beside a result line is compared by its own line, never the result.
+    const mixed = (n, pr) => ({ s: { pr, checks: [passed(REC[n].plan, 'build'), { ...job(REC[n].tests, 'deploy'), log_errors: ['smoke test: failure', 'Error: the platform is unavailable, retry later'] }] } });
+    t('DS-1543 AC1 negative: a line of its own beside a result line is still what a check is compared by', JSON.stringify(outageChecks([mixed('2457', 2457), mixed('2487', 2487)], { required: ['deploy'], advisory: [] }).get('deploy')), '{"line":"error: the platform is unavailable, retry later","text":"Error: the platform is unavailable, retry later","prs":[2457,2487]}');
+    const plain = deploy('2457', 2457).s.checks[1];
+    t('DS-1543 AC1 negative: a check with no line that only reports is read as it is', outageSource(plain, [plain]) === plain, true);
+  }
   const octx = (o = {}) => ctx({ required: lists.required, outage: new Map([...many].map(([k, v]) => [k, { ...v, runnable: false }])), ...o });
   const held = fixCall(tk(), pr([ok('tests'), red('Vercel Preview')], { pr: 701 }), octx());
   t('outage: a PR red only on it is held, with no fix try', `${held?.call} ${held?.label}`, 'held OUTAGE');
@@ -1970,6 +2077,51 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const got = diagnose(fCheck.fix, '/wt', { run: (cmd, args) => { called = args; return { status: 0, stdout: 'root cause\n' }; } });
   t('issue-1924 AC2 it runs codex-exec.mjs\'s read-only review form in the worktree', `${called[0].endsWith('codex-exec.mjs')} ${called.slice(1, 4).join(' ')} ${got.text}`, 'true review --cd /wt root cause');
   t('issue-1924 AC2 a failed run gives why', diagnose(fCheck.fix, '/wt', { run: () => ({ status: 124, stdout: '', stderr: 'codex-exec: timed out after 600s\n' }) }).why, 'codex-exec: timed out after 600s');
+  // DS-1479: the diagnose run is grounded in the failing steps' error lines, from their failed logs.
+  const BIN = 'error: cannot diff binary files: assets/logo.png';
+  const logRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }, red('lint', '902')]);
+  const gCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), logRed, cx());
+  t('DS-1479 AC1 a Fable red-check try carries its failed log\'s error lines', `${gCheck?.fix.escalate} ${JSON.stringify(gCheck?.fix.lines)}`, `fable ${JSON.stringify([{ name: 'tests', line: BIN }])}`);
+  const gPrompt = diagnosisPrompt(gCheck.fix);
+  t('DS-1479 AC1 the diagnose prompt lists those error lines', gPrompt.includes(`gh run view --log-failed`) && gPrompt.includes(`  tests: ${BIN}`), true);
+  t('DS-1479 AC2 and asks for one quoted verbatim', gPrompt.includes('quote at least one of them verbatim'), true);
+  const gDraft = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), { pr: 702, head: HEAD, failing: [red('tests', '901')], checks: [{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }] }, { repo: 'acme/widgets', operator });
+  t('DS-1479 AC1 so does a draft\'s Fable red-check try', gDraft?.fix.lines?.[0]?.line, BIN);
+  const annotated = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: ['Process completed with exit code 1.'], log_errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 a job that annotated its errors still gives its failed log\'s lines', JSON.stringify(annotated?.fix.lines), JSON.stringify([{ name: 'tests', line: BIN }]));
+  const unread = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 and one whose failed log was not read gives its annotated lines', unread?.fix.lines?.[0]?.line, BIN);
+  const said = (out) => diagnose(gCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  const okText = `The log says \`${BIN}\`: .gitattributes marks png as text.`;
+  t('DS-1479 AC4 a diagnosis quoting a failing error line is accepted', said(okText).text, okText);
+  t('DS-1479 AC2 whitespace runs in the quote read as one space', said(`Cause:\n  error: cannot diff  binary files:\n assets/logo.png`).text?.startsWith('Cause:'), true);
+  const offText = 'The cached flag read in src/flags.ts:12 returns a stale value.';
+  const off = said(offText);
+  t('DS-1479 AC3 AC4 a diagnosis quoting none of them is rejected', `${off.text} ${off.why}`, 'undefined its diagnosis quoted none of the failing steps\' error lines, so it was set aside');
+  t('DS-1479 AC3 and the next try\'s brief does not pass it on', ((b) => !b.includes(offText) && b.includes('gave none (its diagnosis quoted none'))(fixBrief(tk({ fix: { ...gCheck.fix, diagnosis: off } }))), true);
+  t('DS-1479 a review try carries no error lines, so its diagnosis is not held to them', grounded(fReview.fix, 'anything'), true);
+  // DS-1537: the diagnose run is given the failing suites' lines and must name one of them first.
+  const TZ = 'FAIL DS-9 AC1 midnight rolls over: got 23 (want 0)';
+  const suiteRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [TZ], log_suites: ['timezone', 'test_tz.sh'], log_fail_lines: [TZ, 'failed suites: test_tz.sh'] }, red('lint', '902')]);
+  const sCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), suiteRed, cx());
+  // Values holding a FAIL line are compared as booleans: tests/run.sh fails a suite printing one.
+  t('DS-1537 AC1 a Fable red-check try carries its failed log\'s failing suites and the lines naming them', JSON.stringify(sCheck?.fix.fails) === JSON.stringify([{ name: 'tests', suites: ['timezone', 'test_tz.sh'], lines: [TZ, 'failed suites: test_tz.sh'] }]), true);
+  const sPrompt = diagnosisPrompt(sCheck.fix);
+  t('DS-1537 AC1 the diagnose prompt lists the failing lines and the failing suites', [`  tests: ${TZ}`, '  tests: failed suites: test_tz.sh', 'Only these suites failed: timezone, test_tz.sh'].every((x) => sPrompt.includes(x)), true);
+  t('DS-1537 AC1 and asks for the failing suite before a cause', sPrompt.includes('Start your answer with one line `Failing suite: <suite>`'), true);
+  t('DS-1537 a try whose log names no failing suite carries none, and its prompt asks for none', `${gCheck.fix.fails} ${diagnosisPrompt(gCheck.fix).includes('Failing suite:')}`, 'undefined false');
+  const sSaid = (out) => diagnose(sCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  const tzText = `Failing suite: test_tz.sh\nThe log says \`${TZ}\`: src/clock.ts:8 reads local time.`;
+  t('DS-1537 AC1 a diagnosis naming a failing suite first, and quoting its line, is kept', sSaid(tzText).text === tzText, true);
+  t('DS-1537 the suite may be named with its folder, in backticks or bold', sSaid(`**Failing suite:** \`tests/test_tz.sh\`\n${TZ}`).text?.startsWith('**Failing suite:**'), true);
+  t('DS-1537 or by its tests/run.sh heading', Boolean(sSaid(`Failing suite: timezone\n${TZ}`).text), true);
+  const ownSpec = sSaid(`Failing suite: tests/test_new_spec.mjs\nThe PR's own spec is pulled into the timezone job: ${TZ}`);
+  t('DS-1537 AC1 a diagnosis naming a suite not among the failing ones is dropped', `${ownSpec.text} ${ownSpec.why}`, 'undefined its diagnosis named tests/test_new_spec.mjs, which is not among the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 AC1 and so is one naming no suite', sSaid(`The PR's spec breaks it: ${TZ}`).why, 'its diagnosis did not open by naming one of the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 AC1 and one giving a cause before the failing suite', sSaid(`The PR's spec breaks it: ${TZ}\nFailing suite: test_tz.sh`).why, 'its diagnosis did not open by naming one of the failing suites (timezone, test_tz.sh), so it was set aside');
+  t('DS-1537 blank lines before the suite line are not a cause', Boolean(sSaid(`\n\nFailing suite: test_tz.sh\n${TZ}`).text), true);
+  t('DS-1537 the next try\'s brief does not pass a dropped one on', ((b) => !b.includes('pulled into the timezone job') && b.includes('gave none (its diagnosis named tests/test_new_spec.mjs'))(fixBrief(tk({ fix: { ...sCheck.fix, diagnosis: ownSpec } }))), true);
+  t('DS-1537 a review try carries no suites, so its diagnosis is not held to one', namedSuite(fReview.fix, 'anything').ok, true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
@@ -1997,7 +2149,7 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   t('issue-1924 AC1 the pass lands a finished rebuild try with that push, before it marks the try finished', [/'fix-finished': \(a\) => \{\n\s+const t = qNow\.tickets\[a\.key\];\n[^\n]*\n\s+if \(landRebuild\(t\)\) return;/,/const p = rebuildPush\(t\);/, /landingRefusal\(f, \{ perm: \(k\) => E\.permission\(k\)/, /const slot = previewSlot\(t, t\.branch\);/, /const push = git\(p\.push\);/, /keepSlot\(slot, f\.pr\)/, /freeSlot\(slot\)/, /const git = \(args\) => shOut\('git'/].every((r) => r.test(readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8'))), true);
   // The pass makes the diagnosis as a Fable try's worker starts: diagnose is imported, and a throw is said as why.
   const passSrc = readFileSync(new URL('../desk/bin/pass.mjs', import.meta.url), 'utf8');
-  t('issue-1924 AC2 the pass imports diagnose and runs it, guarded, for a Fable try, and stamps the PR\'s base on an escalation try', [/^import \{ diagnose \} from '\.\/diagnose\.mjs';$/m, /diagnosed\(fable, wt\)/, /try \{ return diagnose\(f, wt\); \} catch \(e\) \{ return \{ why: e\.message \}; \}/, /AUTOPILOT_EFFORT: fable\.effort/, /c\.fix\.escalate && !c\.fix\.base \? \{ base: t\.pr_status\?\.base \?\? DEFAULT_BRANCH \}/].every((r) => r.test(passSrc)), true);
+  t('issue-1924 AC2 the pass imports diagnose and runs it, guarded, for a Fable try', [/^import \{ diagnose \} from '\.\/diagnose\.mjs';$/m, /diagnosed\(fable, wt\)/, /try \{ return diagnose\(f, wt\); \} catch \(e\) \{ return \{ why: e\.message \}; \}/, /AUTOPILOT_EFFORT: fable\.effort/].every((r) => r.test(passSrc)), true);
   // AC4: a park the budget does not make itself still names every step made, once one is.
   const afterSteps = [chk(B, ['tests'], { escalate: 'fable' })];
   const capPark = conflictFix(tk({ ...ON, fix_tries: [...afterSteps.slice(0, 1), { try: 2, head: C, kind: 'conflict' }, { try: 3, head: 'd'.repeat(40), kind: 'conflict' }] }), { pr: 702, head: HEAD, base: 'main', files: null });

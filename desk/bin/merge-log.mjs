@@ -157,7 +157,7 @@ export function recordMerged({ repo, pr, sha, g, by = outsideMerger(g.login), ti
   return { who, at, moved, note };
 }
 // The line naming a head GitHub merged other than the one checked.
-export const movedLine = (got, sha) => `at ${got.slice(0, 9)}, not the head checked, ${sha.slice(0, 9)}: something merged unchecked`;
+export const movedLine = (got, sha) => `at ${got.slice(0, 9)}, not the head checked, ${sha.slice(0, 9)}: something merged unchecked`; // cut-ok: a sha
 
 // A PR GitHub already shows merged, before this merger merged it: someone else merged it, so the line
 // names them (outsideMerger) at the head GitHub merged. `read(repo, pr)` is GitHub's PR, as ghMerged

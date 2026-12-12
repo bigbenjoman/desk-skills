@@ -146,6 +146,7 @@ together).
 If glyphs or emoji render as monochrome tofu in headless Chromium: on WSL (config §2), copy the
 Windows emoji font once — `cp /mnt/c/Windows/Fonts/seguiemj.ttf ~/.local/share/fonts/ && fc-cache -f`;
 elsewhere install a colour emoji font such as Noto Color Emoji.
+If `/etc/wsl.conf` sets `[automount] root`, the Windows drive is under that root, not `/mnt/c`.
 
 Then delete the Playwright script and artefacts from the repo and confirm `git status` is clean.
 

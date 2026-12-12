@@ -19,7 +19,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
 const NOW = Date.parse('2026-12-03T12:00:00.000Z');
-const LATER = Date.parse('2026-12-20T12:00:00.000Z');
+const LATER = Date.parse('2026-12-20T12:00:00.000Z'); // fixture-date-ok: a snapshot time passed as now, never read on the real clock
 const EVIDENCE = { verified_at: '2026-12-01T00:00:00.000Z', expires_at: '2026-12-10T00:00:00.000Z' };
 const cand = (over = {}) => ({ provider: 'claude', model: 'claude-opus-5-5', harness: 'claude-code', effort: 'high',
   tools: ['bash', 'edit'], data_handling: 'no-training', evidence: EVIDENCE, ...over });
@@ -57,7 +57,7 @@ for (const [name, b, want] of [
   ['a model part holding a slash', block({ candidates: [cand({ model: 'opencode-go/glm-5', provider: 'opencode-go' })] }), 'candidates'],
   ['an evidence date that does not parse', block({ candidates: [cand({ evidence: { verified_at: 'soon', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
   ['evidence verified at the moment it expires', block({ candidates: [cand({ evidence: { verified_at: EVIDENCE.expires_at, expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
-  ['evidence verified after it expires', block({ candidates: [cand({ evidence: { verified_at: '2026-12-11T00:00:00.000Z', expires_at: EVIDENCE.expires_at } })] }), 'candidates'],
+  ['evidence verified after it expires', block({ candidates: [cand({ evidence: { verified_at: '2026-12-11T00:00:00.000Z', expires_at: EVIDENCE.expires_at } })] }), 'candidates'], // fixture-date-ok: a load-time shape check, read on no clock
   ['a repeated route', block({ candidates: [cand(), cand()], rules: [] }), 'candidate_repeated'],
   ['a rule preferring a route no candidate names', block({ rules: [{ id: 'r', when: { complexity: ['low'] }, prefer: 'claude/x@claude-code:low' }] }), 'rules'],
   ['a rule with no conditions', block({ rules: [{ id: 'r', when: {}, prefer: OPUS }] }), 'rules'],
@@ -160,7 +160,9 @@ t('AC2 a candidate the snapshot did not read is excluded', eligibility(P.policy,
   t('~/.claude is read from its own probe log', standing({ login: { tool: 'claude', name: 'default', dir: '/home/.claude', configDir: null } }).allowance, 'ok');
   const none = standing({ missing: 'not signed in' });
   t('no login here to run on is no_login, saying why', `${none.allowance} ${none.why}`, 'no_login not signed in');
-  const p = load(block({ candidates: [cand()], rules: [] }));
+  // Read on the real clock, so its evidence is dated from that clock, not EVIDENCE's fixed expiry.
+  const fresh = { verified_at: new Date(now - 86_400_000).toISOString(), expires_at: new Date(now + 30 * 86_400_000).toISOString() };
+  const p = load(block({ candidates: [cand({ evidence: fresh })], rules: [] }));
   const noLogin = takeSnapshot(p, { now, readings: { claude: () => ({ missing: 'not signed in' }), codex: () => null } });
   t('AC2 a Claude route with no login here to run on is excluded, not merely unread', eligibility(p.policy, noLogin)[0].excluded.join(), 'login_missing');
 }
@@ -228,7 +230,7 @@ t('Verification: removing the assessment leaves the control unchanged', JSON.str
 // --- AC6: a newer snapshot -------------------------------------------------------------------------
 const newer = snap(P, LATER);
 const later = run(P, newer, jev('low', 0.9));
-t('AC6 each decision names its own snapshot', `${easy.snapshot.id !== later.snapshot.id} ${later.snapshot.at}`, 'true 2026-12-20T12:00:00.000Z');
+t('AC6 each decision names its own snapshot', `${easy.snapshot.id !== later.snapshot.id} ${later.snapshot.at}`, 'true 2026-12-20T12:00:00.000Z'); // fixture-date-ok: LATER as text
 t('AC6 the evidence that was fresh is stale in the newer snapshot, so no route is eligible', `${later.control.reason} ${later.eligibility[0].excluded.join()}`, 'none_eligible evidence_expired');
 t('AC6 the decision id changes with the snapshot', easy.decision_id !== later.decision_id, true);
 const exhausted = takeSnapshot(P, { now: NOW + 1000, standing: (c) => (c.route === OPUS ? { allowance: 'exhausted', bench: 'passed', why: 'full' } : unread()) });

@@ -1,5 +1,6 @@
 // suite: desk-q eta history (spawn to merge, per merged ticket) and ship forecast
 // layer: L2
+// budget: 75 DS-1418 (60 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // The eta history against a fixture queue, fixture worker logs and a temporary state directory, with
 // a fake gh on PATH; then the forecast against fixture repos under a temporary HOME and DESK_HOME.
 // Nothing touches your real queue, state or GitHub.
@@ -141,7 +142,8 @@ const zenv = { HOME: join(Z, 'home'), DESK_HOME: join(Z, 'deskhome'), DESK_CONFI
 // A machine cap the fixture repos' workers together never fill, so each batch's own slots decide;
 // person-use on, so desk-q shows the mode a batch recorded (it never does on a machine that has not opted in).
 const SIZING = '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 100` | x |\n';
-writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n`);
+const PERSON_ON = `${SIZING}| person-use | \`on\` | x |\n| person-use-floor | \`1\` | x |\n`;
+writeFileSync(zenv.DESK_MACHINE, PERSON_ON);
 const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 
 // One repo: its config, queue, triage sizes and history. `history` is [size, hours] per merged
@@ -165,6 +167,7 @@ function repo(name, port, { workers = 2, tickets, sizes = {}, epics = {}, histor
     mkdirSync(join(state, 'orchestrators'), { recursive: true });
     writeFileSync(join(state, 'orchestrators', 'q.json'), JSON.stringify({ queue: qp, batch: batch ?? name, pid: 1, at: new Date(pass).toISOString(),
       ...(next == null ? {} : { next: new Date(next).toISOString() }) }));
+    writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ at: new Date(pass).toISOString(), cap: { config: 3, effective: 3, why: null } })}\n`);
   }
   writeFileSync(join(state, 'eta-history.jsonl'), history.map(([size, hours], i) => {
     const merged = at - (i + 1) * HOUR;
@@ -490,6 +493,18 @@ const modeOf = (s) => s.split('\n').find((l) => l.startsWith('you\'re using this
 t('DS-1064 AC3 with no cloud-able ticket waiting, the mode line does not say cloud first',
   modeOf(Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 })), 'you\'re using this computer: local cap 1 · since 09:05');
 t('DS-1064 AC4 with a cloud-able ticket waiting, it does', modeOf(inUse), 'you\'re using this computer: local cap 1, cloud first · since 09:05');
+// DS-1504 AC5: person-use-floor raised mid-episode shows at once, though the record still holds floor 1.
+writeFileSync(zenv.DESK_MACHINE, `${SIZING}| person-use | \`on\` | x |\n| person-use-floor | \`2\` | x |\n`);
+{
+  const s = Q.repoScreen(repoAt('inuselocal'), { now: FIXED, width: 200 });
+  t('DS-1504 AC5 the mode line shows the floor the pass applies now, not the one recorded', modeOf(s), 'you\'re using this computer: local cap 2 · since 09:05');
+  // The floor is not in the cap shown, which is the last pass's alone.
+  t('DS-1580 AC1 the Queue shows the last pass\'s cap, not that floor', / · cap 3 [·│]/.test(s), true);
+  const home = Q.homeJson(Q.loadRepos(FIXED), { all: true, now: FIXED });
+  t('DS-1580 AC1 so does its home row', (({ workers: w }) => [w.cap_now, w.cap_why])(home.repos.find((x) => x.name === 'inuselocal')), [3, null]);
+  t('DS-1580 the forecast still starts workers up to the floor', Q.capNow(repoAt('inuselocal')), 2);
+}
+writeFileSync(zenv.DESK_MACHINE, PERSON_ON);
 {
   // A batch still holding an "on" record from before its machine's row went off (its pass has not
   // run since) shows nothing on a machine with no person-use row, or with it off.
@@ -787,7 +802,8 @@ repo('listed', 4830, { tickets: { 'L-1': { state: 'triaged' } }, sizes: { 'L-1':
 repo('listed', 4830, { batch: 'feat', tickets: { 'L-2': { state: 'triaged' } }, sizes: { 'L-2': 'M' }, epics: { 'L-2': { key: 'EP-9', summary: 'Listed epic' } }, history: hist12 });
 readAt('listed', null, ['L-1'], Date.now() - 2 * HOUR);
 readAt('listed', 'feat', ['L-2'], Date.now() - HOUR);
-// A repo whose second batch has too little history to date anything, and holds a child of a dated epic.
+// A repo whose second batch has too little history of its own, and holds a child of a dated epic: the
+// repo's history dates it (DS-1422 AC4).
 const EP10 = ep('EP-10', 'Thin epic', [['N-1'], ['N-2']]);
 repo('thin', 4840, { tickets: { 'N-1': { state: 'triaged' } }, sizes: { 'N-1': 'M' }, epics: { 'N-1': EP10 }, history: hist12 });
 repo('thin', 4840, { batch: 'new', tickets: { 'N-2': { state: 'triaged' } }, sizes: { 'N-2': 'M' }, epics: { 'N-2': EP10 }, history: range(3, (i) => ['M', 2 + i]) });
@@ -802,8 +818,8 @@ const twinRaw = (await homeEpics(true)).filter((l) => /^[ ›] {1,2}twin\s+EP-7\
 t('DS-504 AC2: the bar draws the other batch\'s queued children as queued, so no square is the not-queued grey', [twinRaw.length, twinRaw.some((l) => /\x1b\[38;5;247m■/.test(l))], [1, false]);
 t('DS-504 AC2: a newer read without the children list does not set the counts; the read that has it does, with the other batch\'s child queued',
   epicRows(home, 'EP-9').map((l) => [l.split(' | ').slice(0, 2).join(' '), l.split(' | ')[4], l.split(' | ').at(-1)]), [['listed EP-9', '0/3', 'provisional: 1 not queued']]);
-t('DS-504 AC4: a batch with too little history leaves the row undated, with its reason',
-  epicRows(home, 'EP-10').map((l) => [l.split(' | ').slice(0, 2).join(' '), l.split(' | ')[4], /^No date: thin · new.* has 3 of the 10 merged tickets dates need$/.test(l.split(' | ').at(-1))]), [['thin EP-10', '0/2', true]]);
+t('DS-504 AC4 (DS-1422 AC4): a batch with too little history of its own is dated from its repo\'s, so the row has a date',
+  epicRows(home, 'EP-10').map((l) => [l.split(' | ').slice(0, 2).join(' '), l.split(' | ')[4], /No date/.test(l), Q.forecastOf(byId('acme__thin:new'), { now: FIXED }).T['N-2'] != null]), [['thin EP-10', '0/2', false, true]]);
 const twinShips = Math.max(...['acme__twin', 'acme__twin:feat'].map((id) => Q.forecastOf(byId(id), { now: FIXED }).E['EP-7'].likely));
 t('DS-504 AC3: SHIPS is the later of the two batches\' dates', [twinRows[0]?.split(' | ')[5], Q.forecastOf(byId('acme__twin'), { now: FIXED }).E['EP-7'].likely !== Q.forecastOf(byId('acme__twin:feat'), { now: FIXED }).E['EP-7'].likely],
   [when(twinShips, FIXED), true]);
@@ -847,7 +863,8 @@ t('DS-516 AC3: the Timeline has one bar per epic across both batches', ['Split e
 const epicKeys = splitEpics.filter((l) => /^[ ›] EP-\d+\s/.test(l)).map((l) => l.slice(2).split(/\s/)[0]);
 const openedEp20 = await placeView({ kind: 'repo', slug: 'acme__split' }, '4', ...Array(epicKeys.indexOf('EP-20')).fill('\x1b[B'), '\r');
 t('DS-516 AC2: enter on a split epic opens the batch that holds its unfinished child', [openedEp20.some((l) => l.includes('has no unfinished tickets')), openedEp20.some((l) => /\sS-4\s/.test(l))], [false, true]);
-repo('young', 4860, { tickets: { 'Y-1': { state: 'triaged' } }, sizes: { 'Y-1': 'M' }, epics: { 'Y-1': ep('EP-30', 'Dated epic', [['Y-1']]) }, history: hist12 });
+// A repo too young to date: a named batch draws on its standing batch's history too (DS-1422 AC4).
+repo('young', 4860, { tickets: { 'Y-1': { state: 'triaged' } }, sizes: { 'Y-1': 'M' }, epics: { 'Y-1': ep('EP-30', 'Dated epic', [['Y-1']]) }, history: range(3, (i) => ['M', 2 + i]) });
 repo('young', 4860, { batch: 'new', tickets: { 'Y-2': { state: 'triaged' } }, sizes: { 'Y-2': 'M' }, epics: { 'Y-2': ep('EP-31', 'Young epic', [['Y-2']]) }, history: range(3, (i) => ['M', 2 + i]) });
 const youngEpics = await repoView('young', '4');
 t('DS-516 AC1: an epic held only by a batch too young to date has its row, with the reason', [rowOf(youngEpics, 'EP-30').length, rowOf(youngEpics, 'EP-31').length, /has 3 of the 10 merged tickets dates need/.test(rowOf(youngEpics, 'EP-31')[0] ?? '')], [1, 1, true]);
@@ -1092,6 +1109,24 @@ t('issue-1747 AC5 a ticket requeued since its first estimate passed is not overd
 const stepLines = readFileSync(join(stateOf('stepped'), 'eta.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 t('issue-1747 AC5 the step\'s first estimate is saved with its step, and the hit rate still scores the first',
   [stepLines.length, stepLines[1]?.step, readEstimates(stateOf('stepped')).get('P-1').ships], [2, iso(FIXED - 30 * MIN), iso(FIXED - 2 * HOUR)]);
+
+// DS-1422 AC4: a feature batch with no merges of its own is dated from its repo's history, so its
+// running ticket has STARTS and SHIPS as a standing-batch ticket does, and the repo's ALL DONE BY a date.
+repo('featx', 4900, { tickets: { 'X-1': { state: 'triaged' } }, sizes: { 'X-1': 'M' }, history: hist12 });
+repo('featx', 4900, { batch: 'feat', tickets: { 'X-2': { state: 'running', stage: '6/9' } }, sizes: { 'X-2': 'M' }, history: [] });
+{
+  const feat = byId('acme__featx:feat'), F1422 = Q.forecastOf(feat, { now: FIXED });
+  const x2 = Q.run(['ships', 'featx', '--plain'], { now: FIXED }).split('\n').find((l) => l.startsWith('  X-2 ')) ?? '';
+  t('DS-1422 AC4 the feature batch\'s running ticket starts running and has a ship date',
+    [F1422.none ?? false, F1422.T['X-2'] != null, /^ {2}X-2\s+● running\s+running\s+\S/.test(x2), x2.includes('—')], [false, true, true, false]);
+  const done = (Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30 }).split('\n').find((l) => /^ {2}featx /.test(l)) ?? '');
+  t('DS-1422 AC4 and the repo\'s ALL DONE BY is a date, not "no date yet"', [done !== '', /no date yet|no history/.test(done)], [true, false]);
+}
+// DS-1422 AC4: the "need your answer" note shows only where a ticket waits on the person: an item that
+// is no ticket (a step, a check) leaves no ticket undated.
+t('DS-1422 AC4 the undated note follows tickets waiting on the person, not other items',
+  [Q.ticketWaitsOnYou({ shown: 1, rows: [], stepRows: [], items: [{}] }), Q.ticketWaitsOnYou({ shown: 1, rows: [{}], stepRows: [] }), Q.ticketWaitsOnYou({ shown: 0, rows: [], stepRows: [{}] }), Q.ticketWaitsOnYou(null)],
+  [false, true, true, false]);
 
 function recentHistoryOf(name) { return readFileSync(join(stateOf(name), 'eta-history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); }
 

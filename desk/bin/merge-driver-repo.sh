@@ -8,15 +8,19 @@
 #     archived; a named batch it leaves out is logged, with why, once until that changes. The list is
 #     read afresh each sweep, so a batch made before the driver started and one made while it runs are
 #     covered alike;
-#   - reads the open PRs on every base in one `gh pr list` and keeps the author's, into
-#     <state>/merge-driver/open-prs.json;
+#   - reads the open PRs on every base in one `gh pr list`, without their checks, keeps the author's, and
+#     reads only those PRs' checks (pr-states.mjs), into <state>/merge-driver/open-prs.json. A list
+#     that fails is logged with gh's error and its run of failures (list_failed), and the sweep's batches
+#     then list their own PRs, unless GitHub's rate limit is spent. It is not asked for again until a wait
+#     of 120s, doubled for each failure in a row up to 600s, has passed (list_wait), the batches listing
+#     their own meanwhile; the first list that answers starts the wait over;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
 #   - then, where no one batch is named and §3's own grant stands, runs a light loop
 #     (merge-driver.sh --base <base>) for each base of those PRs that no live batch owns, §0 Default
 #     branch and a production branch aside: under the standing batch's state, whose lock it points for
-#     it, it merges the desk-fenced PRs no ticket owns into that base when green and lists the rest.
+#     it, it merges the author's PRs no ticket owns into that base when green and clean-reviewed (DS-1460).
 #     With no batch to cover, the PRs are still read for these, and the bases are kept in
 #     <state>/merge-driver/light-bases, from which the supervisor starts this driver after a reboot.
 # Then it waits 30s after any merge, 120s while any batch has ready PRs waiting, backing off to 600s
@@ -98,13 +102,12 @@ unpoint(){ if [ "$(cat "$1/merge-driver.lock.d/pid" 2>/dev/null)" = "$$" ]; then
 # of a production branch, which a batch never merges into. An open PR into any other base gets the light loop.
 batches(){
   node --input-type=module - "$R_BIN" <<'NODE'
-import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [bin] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const E = await at('desk-env.mjs');
-const { runBatches, batchPinned } = await at('batches.mjs');
+const { runBatches, batchPinned, liveBase, sweepSkip } = await at('batches.mjs');
 const { readQueue } = await at('batch-state.mjs');
 const home = E.defaultBranch();
 const live = new Set([home]);
@@ -116,13 +119,9 @@ for (const b of runBatches()) {
   try { q = readQueue(b.queue); } catch (e) { out(b, `its queue could not be read (${String(e?.message ?? e).split('\n')[0]})`); continue; }
   if (b.name == null) standing = q;
   const keys = Object.keys(q.tickets ?? {});
-  const archived = existsSync(join(b.state, 'archive-driver-stopped.json'));
-  if (keys.length && !archived) live.add(typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home);
-  const grant = E.mergeGrant(q);
-  if (q.supervised !== true) out(b, 'not handed over (queue.mjs set-batch supervised=true)');
-  else if (!keys.length && b.name) out(b, 'no tickets');
-  else if (archived) out(b, 'left to be archived');
-  else if (!grant.by) out(b, `no merge grant: ${grant.why}`);
+  live.add(liveBase(b, q, home) ?? home);
+  const skip = sweepSkip(b, q, E.mergeGrant(q));
+  if (skip) out(b, skip);
   else console.log([b.name ?? ':', b.state, keys.join(' ')].join('\t'));
 }
 if (!batchPinned() && E.mergeGrant(standing).by === 'config') console.log(['@light', '-', [...live].join(' '), E.PRODUCTION_BRANCH.source].join('\t'));
@@ -156,6 +155,42 @@ say(){
   SAID_NOW="$SAID_NOW$*$NL"
   case "$NL$SAID_LAST" in *"$NL$*$NL"*) return 0 ;; esac
   log "$*"
+}
+
+# The sweep's PR list failing: each failure is logged with gh's error and how many in a row since when,
+# never folded away by say(), and kept in the repo's <state>/merge-list-failing.json ({ repo, since,
+# failures, error, at }), which health.mjs (mergeListItem) tells the person once it has failed for
+# 30 minutes in a row. The first list that answers clears it.
+# A driver restarted mid-run (each new install restarts it) carries the run on from the record, while
+# it was written in the last 15 minutes (health.mjs MERGE_LIST_STALE_MS); an older one is a run that
+# ended with a stopped driver, so it is dropped rather than counted on.
+LIST_RECORD="${R_STATE%/batches/*}/merge-list-failing.json"
+LIST_FAILS=$(jq -r 'select(now - (.at | fromdateiso8601) < 900) | .failures // 0 | floor' "$LIST_RECORD" 2>/dev/null) || LIST_FAILS=0
+case "$LIST_FAILS" in ''|*[!0-9]*) LIST_FAILS=0 ;; esac
+[ "$LIST_FAILS" -gt 0 ] || rm -f "$LIST_RECORD"
+LIST_SINCE=""; [ "$LIST_FAILS" -eq 0 ] || LIST_SINCE=$(jq -r '.since // empty' "$LIST_RECORD" 2>/dev/null)
+# The list is not asked for again until LIST_NEXT (epoch seconds, `next` in the record, so a restart keeps
+# it): list_wait's 120s, doubled for each failure in a row up to 600s. Until then each batch lists its own
+# PRs, so the backoff holds back only the one list that fails, never a batch's merges. A list refused for
+# the rate limit sets none: that sweep pauses its 120s and tries again, as before.
+LIST_NEXT=0; [ "$LIST_FAILS" -eq 0 ] || LIST_NEXT=$(jq -r '.next // 0 | floor' "$LIST_RECORD" 2>/dev/null)
+case "$LIST_NEXT" in ''|*[!0-9]*) LIST_NEXT=0 ;; esac
+# list_failed <gh's error> [rate]: one more failure in a row, logged and recorded; with `rate`, no backoff.
+list_failed(){
+  local now wait_s=0 more=""; now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  LIST_FAILS=$((LIST_FAILS + 1)); [ -n "$LIST_SINCE" ] || LIST_SINCE="$now"
+  if [ "${2:-}" = rate ]; then LIST_NEXT=0
+  else wait_s=$(list_wait "$LIST_FAILS"); LIST_NEXT=$(( $(date +%s) + wait_s )); fi
+  [ "$wait_s" -eq 0 ] || more="; tried again in ${wait_s}s, each batch listing its own until then"
+  log "could not list the open PRs ($LIST_FAILS in a row since $LIST_SINCE; gh: $1)$more"
+  if jq -cn --arg repo "$R_REPO" --arg since "$LIST_SINCE" --argjson n "$LIST_FAILS" --arg error "$1" --arg at "$now" --argjson next "$LIST_NEXT" \
+    '{repo: $repo, since: $since, failures: $n, error: $error, at: $at, next: $next}' > "$LIST_RECORD.tmp" 2>/dev/null; then
+    mv -f "$LIST_RECORD.tmp" "$LIST_RECORD"
+  else rm -f "$LIST_RECORD.tmp"; fi
+}
+list_ok(){
+  [ "$LIST_FAILS" -eq 0 ] || log "the open PR list answered again, after $LIST_FAILS failure(s) in a row since $LIST_SINCE"
+  LIST_FAILS=0; LIST_SINCE=""; LIST_NEXT=0; rm -f "$LIST_RECORD"
 }
 
 log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
@@ -211,26 +246,48 @@ EOF_P
   [ -z "$COVER" ] || say "batches: $(printf '%s' "$COVER" | cut -f1 | sed 's/^:$/standing/' | paste -sd ' ' -)"
 
   # Every author's open PRs, the author's kept here: gh's --author is a GitHub search, refused while
-  # searches are though ordinary reads still work. With each PR's checks and review decision, so a loop
-  # reuses an unchanged PR's verdict.
-  raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
-      --json "number,title,headRefName,baseRefName,isDraft,author,$PR_STATE_FIELDS" 2>"$GH_ERR"); rc=$?
-  if [ "$rc" -ne 0 ]; then
-    if signed_out "$rc" "$GH_ERR"; then
-      log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
+  # searches are though ordinary reads still work. Listed without their checks, which is cheap however
+  # many PRs are open: asked with them, GitHub's GraphQL times the list out (HTTP 502/504) once many PRs
+  # are open. Then only the author's are read for their checks and
+  # review decision (pr-states.mjs, a few to a query), so a loop reuses an unchanged PR's verdict.
+  shared="$OPEN_PRS"; kept_bases=""; now_s=$(date +%s)
+  if [ "$LIST_FAILS" -gt 0 ] && [ "$now_s" -lt "$LIST_NEXT" ]; then
+    # Backing off after a failed list (list_failed): not asked for this sweep.
+    log "the open PR list is not tried again for $((LIST_NEXT - now_s))s more, after $LIST_FAILS failure(s) in a row; each batch lists its own"
+    rc=-1
+  else
+    raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
+        --json "number,title,headRefName,baseRefName,isDraft,author" 2>"$GH_ERR"); rc=$?
+    if [ "$rc" -eq 0 ] && ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>"$GH_ERR"; then
+      rc=1; printf 'its answer was not a PR list\n' >> "$GH_ERR"
     fi
-    say "could not list PRs"; pause 120; continue
   fi
-  if ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>/dev/null; then
-    say "could not list PRs"; pause 120; continue
-  fi
-  shared="$OPEN_PRS"; kept_bases=""
-  if [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
-    say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep, and the light loops' bases last recorded are kept"
-    shared=""
-    # Every author's PRs fill the list, so the author's older ones may be past its end: a base recorded
-    # last sweep stays rather than dropping with them.
-    kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -gt 0 ]; then
+      if signed_out "$rc" "$GH_ERR"; then
+        log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1
+      fi
+      # Held or refused for the GitHub budget: wait until the hold ends (budget_wait), not 120s.
+      budget_wait && continue
+      # The GraphQL budget spent: every narrower list fails too until it resets, so none is tried.
+      if grep -qiE 'rate limit' "$GH_ERR" 2>/dev/null; then list_failed "$(gh_err_line "$GH_ERR")" rate; pause 120; continue; fi
+      list_failed "$(gh_err_line "$GH_ERR")"
+    fi
+    # Otherwise each batch lists its own PRs, on its base alone, so one failing list never holds them all.
+    shared=""; printf '[]' > "$OPEN_PRS"; kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
+  else
+    list_ok
+    if [ "$(printf '%s' "$raw" | jq length 2>/dev/null || echo 0)" -ge "$LIST_LIMIT" ]; then
+      say "the open PR list reached its limit of $LIST_LIMIT, so each batch lists its own this sweep, and the light loops' bases last recorded are kept"
+      shared=""
+      # Every author's PRs fill the list, so the author's older ones may be past its end: a base recorded
+      # last sweep stays rather than dropping with them.
+      kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
+    elif full=$(node "$DESK_ENV_DIR/pr-states.mjs" --repo "$R_REPO" < "$OPEN_PRS" 2>"$GH_ERR.states"); [ -n "$full" ]; then
+      # A PR whose checks could not be read is listed without them, and its loop gates it afresh.
+      printf '%s' "$full" > "$OPEN_PRS"
+      [ ! -s "$GH_ERR.states" ] || say "could not read the checks of every one of the author's open PRs (gh: $(gh_err_line "$GH_ERR.states")); each one unread is gated afresh"
+    fi
   fi
 
   # The bases of the author's open PRs that no live batch owns, each run by a light loop under the standing

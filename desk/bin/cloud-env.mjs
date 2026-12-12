@@ -2,8 +2,10 @@
 // The cloud environment a repo at Worker location `cloud` runs in, set up and smoke-tested before the
 // row turns to `cloud` (desk-setup's *Cloud environment* step). claude.ai has no API to create or edit
 // an environment, so this writes and prints what the person pastes, and checks what they made:
-//   cloud-env.mjs script [--write]   the repo's setup script, from what the checkout holds; --write also
-//                                    writes it to cloud-setup.sh in the repo config's folder
+//   cloud-env.mjs script [--write]   the repo's setup script, from what the checkout holds, with the cloud
+//                                    usage hook keyed to this computer's installer key (made on first use,
+//                                    cloud-worker.mjs ensureUsageKey); --write also writes it to
+//                                    cloud-setup.sh in the repo config's folder
 //   cloud-env.mjs hosts              the hosts the repo's env files point at, and the variable names
 //                                    (never values) the dev server and tests read, with §4 Database URL
 //                                    variable's where config §3b "Cloud environment" provides `db`, and
@@ -12,20 +14,26 @@
 //                                    a line; a multi-line quoted value's lines are its own, not names
 //   cloud-env.mjs default-env        whether each login desk starts cloud sessions on (the Subscription
 //                                    login, and the fallback login for a default one) saved a default environment with
-//                                    /remote-env; exit 1 naming any that did not, as its sessions run in Default
-//   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login
+//                                    /remote-env, and its id, which config §3b "Cloud environment" records; exit 1
+//                                    naming any that did not
+//   cloud-env.mjs first-start        the first `claude --cloud` start, under the repo's Subscription login, in the
+//                                    environment config §3b "Cloud environment" names
 //   cloud-env.mjs review [--pr]      whether the default branch's committed .claude/settings.json enables
 //                                    the desk plugin, so cloud sessions self-review; --pr opens a PR that
 //                                    enables it, on a branch of its own, never pushing the default branch
-//   cloud-env.mjs smoke [--timeout <minutes>]
+//   cloud-env.mjs smoke [--timeout <minutes>] [--model <model>] [--effort <level>]
 //                                    the cloud smoke, also `node ~/.claude/desk/bin/cloud-smoke.mjs`: a
 //                                    smoke session under that login, its results read from a scratch
-//                                    branch that is then deleted; exit 0 only when every check passed
+//                                    branch that is then deleted; exit 0 only when every check passed.
+//                                    It also reports whether the session took --model and --effort, and
+//                                    its probe: variable names, ~/.claude, usage windows, and whether a
+//                                    refs/desk-usage/ push started any automation. The result is kept as
+//                                    JSON in the repo's state folder
 //
-// The script is repo-agnostic: `claude --cloud` cannot name a hosted environment, so each login saves the
-// environment as its default with /remote-env (default-env checks it), and one environment may still
-// serve several desk repos. So each repo's part is a block between guard lines, self-contained, and
-// several repos' blocks are joined one after another. A block finds its
+// Each desk repo has a claude.ai/code environment of its own, holding only its variables, and every
+// session desk starts for it names that environment (`claude --cloud --environment <id>`, the id from
+// config §3b "Cloud environment"): one environment shared by several repos let each repo's sessions read
+// the others' secrets. So the script holds this repo's block alone, between guard lines. A block finds its
 // checkout by searching for a clone whose origin names the repo: the setup script does not run in the
 // checkout, and CLAUDE_PROJECT_DIR does not point at it. Toolchains are installed directly (n, the bun
 // installer, uv), not through mise, which did not install the pins in the container. Each step is
@@ -33,11 +41,12 @@
 // fails says so and the script goes on: a failing setup script stops the session from starting at all,
 // and the smoke session names what is missing.
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { HOOK_PATH, KEYS_DIR } from './cloud-usage-hook.mjs';
 import { lockfileManager } from './test-scope.mjs';
-import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
+import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
 export const REGISTRY_MIRROR = 'https://mirror.gcr.io';
 export const SMOKE_FILE = '.desk-cloud-smoke.json';
@@ -228,26 +237,30 @@ export function repoBlock(ghRepo, steps) {
   ].join('\n');
 }
 
-// What sharing one environment costs: its variables are not scoped to a repo. Said wherever the person
-// sets the environment up (the script's header, `hosts`), so the single environment is taken knowingly.
-export const SHARED_VARS_NOTE = "Every variable set in this environment reaches every desk repo's sessions in it, not only this repo's.";
+// An environment's variables reach every session started in it, so each repo's environment is its own.
+// Said wherever the person sets the environment up (the script's header, `hosts`).
+export const OWN_VARS_NOTE = "Set only this repo's variables in this environment, and use it for no other desk repo: every variable set here reaches every session started in it.";
 
-// The repo the desk plugin is built from in a cloud container: public, so the setup script clones it
-// with no token.
-export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
 // The block that builds CLOUD_REVIEW_PLUGIN's marketplace at CLOUD_MARKETPLACE_DIR, the `directory`
 // source a repo's `.claude/settings.json` names (cloud-worker.mjs deskReviewSettings). The same for every
-// repo, under its own guards, so an environment that serves several holds it once. A failed clone or
-// build is said and the script goes on: the session then starts without desk-review.
+// repo, under its own guards. A failed clone or
+// build is said and the script goes on: the session then starts without desk-review. `commit` is the
+// installed release's (installed.json): with a full one the block fetches and builds that commit, so the
+// environment installs the release this computer runs; without one, the default branch's tip.
 export const REVIEW_GUARD = `desk plugin ${CLOUD_REVIEW_PLUGIN}`;
-export function reviewBlock() {
+export function reviewBlock(commit = null) {
   const dir = q(CLOUD_MARKETPLACE_DIR);
+  const url = q(`https://github.com/${DESK_SOURCE_REPO}.git`);
+  const pinned = /^[0-9a-f]{40}$/.test(String(commit ?? ''));
+  const get = pinned
+    ? `  { git init --quiet "$src/desk-skills" && git -C "$src/desk-skills" fetch --quiet --depth 1 ${url} ${commit} && git -C "$src/desk-skills" checkout --quiet FETCH_HEAD; } || { echo "desk setup: FAILED: could not fetch ${DESK_SOURCE_REPO} at ${commit.slice(0, 12)}, so no desk-review" >&2; return 0; }`
+    : `  git clone --quiet --depth 1 ${url} "$src/desk-skills" || { echo "desk setup: FAILED: could not clone ${DESK_SOURCE_REPO}, so no desk-review" >&2; return 0; }`;
   return [
     guardOpen(REVIEW_GUARD),
-    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review.`,
+    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review${pinned ? `, from the installed desk release ${commit.slice(0, 12)}: each session desk starts rebuilds it from the release installed then, so this block need not be pasted again` : ''}.`,
     'desk_review_plugin() {',
     '  local src; src="$(mktemp -d)" || return 0',
-    `  git clone --quiet --depth 1 ${q(`https://github.com/${DESK_SOURCE_REPO}.git`)} "$src/desk-skills" || { echo "desk setup: FAILED: could not clone ${DESK_SOURCE_REPO}, so no desk-review" >&2; return 0; }`,
+    get,
     `  node "$src/desk-skills/desk/bin/plugin-build.mjs" ${dir} && echo "desk setup: desk plugin built at ${CLOUD_MARKETPLACE_DIR}" || echo "desk setup: FAILED: the desk plugin build, so no desk-review" >&2`,
     '}',
     '( desk_review_plugin )',
@@ -255,9 +268,39 @@ export function reviewBlock() {
   ].join('\n');
 }
 
-// The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's.
-export function setupScript(root, ghRepo, { review = false } = {}) {
-  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock()}\n` : ''}`;
+// The block that installs the cloud usage hook (cloud-usage-hook.mjs): the hook's own source at
+// HOOK_PATH, installer `installer`'s public key `pub` under KEYS_DIR, and a user-level Stop hook in
+// $HOME/.claude/settings.json that runs it, added once. Under its installer's own guards, so the blocks of
+// several people sharing one environment sit side by side: each session's brief names whose key its
+// usage goes to. A step that fails is said and the script goes on: the session's usage is then missing.
+export const usageGuard = (installer) => `desk usage hook ${installer}`;
+const HOOK_SOURCE = join(dirname(fileURLToPath(import.meta.url)), 'cloud-usage-hook.mjs');
+export function usageBlock({ installer, pub }, source = readFileSync(HOOK_SOURCE, 'utf8')) {
+  const cmd = `node ${HOOK_PATH}`;
+  const merge = `const fs=require("fs"),f=process.argv[1],c=${JSON.stringify(cmd)};let s={};try{s=JSON.parse(fs.readFileSync(f,"utf8"))}catch{}`
+    + 's.hooks=s.hooks||{};const st=s.hooks.Stop=s.hooks.Stop||[];'
+    + 'if(!st.some((g)=>(g.hooks||[]).some((h)=>h.command===c)))st.push({hooks:[{type:"command",command:c,timeout:60}]});'
+    + 'fs.mkdirSync(require("path").dirname(f),{recursive:true});fs.writeFileSync(f,JSON.stringify(s,null,2)+"\\n")';
+  return [
+    guardOpen(usageGuard(installer)),
+    `# Installs desk's cloud usage hook: each desk session's usage, encrypted to installer ${installer}'s key, is pushed to refs/desk-usage/${installer}/ when it stops.`,
+    'desk_usage_hook() {',
+    `  mkdir -p ${q(KEYS_DIR)} || { echo "desk setup: FAILED: could not make ${KEYS_DIR}, so no usage capture" >&2; return 0; }`,
+    `  cat > ${q(HOOK_PATH)} <<'DESK_USAGE_HOOK_EOF'`,
+    source.replace(/\n?$/, ''),
+    'DESK_USAGE_HOOK_EOF',
+    `  printf '%s\\n' ${q(JSON.stringify({ installer, public: pub }))} > ${q(`${KEYS_DIR}/${installer}.json`)}`,
+    `  node -e ${q(merge)} "$HOME/.claude/settings.json" && echo "desk setup: cloud usage hook for installer ${installer}" || echo "desk setup: FAILED: the cloud usage hook in $HOME/.claude/settings.json, so no usage capture" >&2`,
+    '}',
+    '( desk_usage_hook )',
+    guardClose(usageGuard(installer)),
+  ].join('\n');
+}
+
+// The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's,
+// built from `desk`, the installed release's commit; `usage` ({ installer, pub }) adds usageBlock.
+export function setupScript(root, ghRepo, { review = false, desk = null, usage = null } = {}) {
+  return `#!/bin/bash\n# desk cloud environment setup for ${ghRepo}: paste it whole as the setup script of ${ghRepo}'s own environment; on a re-run replace each block between its guard lines, keeping another person's desk usage hook block.\n# ${OWN_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}${usage ? `${usageBlock(usage)}\n` : ''}`;
 }
 
 // Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
@@ -280,10 +323,11 @@ export function reviewCheck(ghRepo, settingsText, openPr = null) {
 }
 
 // ---- each login's default environment -------------------------------------------------------------
-// `claude --cloud` starts in the environment `/remote-env` saved, `remote.defaultEnvironmentId` in the
-// login's user settings.json; with none it runs in the Anthropic-hosted Default environment, which has
-// none of the setup script. The claude.ai/code picker does not set it, and `--environment` refuses a
-// hosted `env_` id, so each login desk starts cloud sessions on saves its own.
+// `claude --cloud` with no `--environment` starts in the environment `/remote-env` saved,
+// `remote.defaultEnvironmentId` in the login's user settings.json; with none it runs in the
+// Anthropic-hosted Default environment, which has none of the setup script. The claude.ai/code picker
+// does not set it. desk names the repo's own environment on every start, so this is where the person
+// reads that environment's id for config §3b "Cloud environment": picked with /remote-env, it is saved here.
 export const defaultEnvironmentOf = (settingsText) => {
   let s;
   try { s = JSON.parse(settingsText ?? 'null'); } catch { return null; }
@@ -338,7 +382,11 @@ const closeAt = (s, q, from) => {
 // An env file's assignments, in order: each `NAME=` (or `export NAME=`) line's name and raw value. A
 // quoted value left open at the end of its line runs on to the line that closes it, and those lines
 // are the value's (a PEM key's body, say), never names of their own. -> [{ name, raw }]
-export function envEntries(text) {
+// `dotted` also takes a name with dots or hyphens (`stripe.secret`), as dotenv readers and
+// env-secrets.mjs do.
+export function envEntries(text, { dotted = false } = {}) {
+  const name = dotted ? '[A-Za-z_][A-Za-z0-9_.-]*' : '[A-Za-z_][A-Za-z0-9_]*';
+  const assign = new RegExp(`^\\s*(?:export\\s+)?(${name})\\s*=\\s*(.*)$`);
   const out = [];
   let open = null;
   for (const line of String(text ?? '').split(/\r?\n/)) {
@@ -347,7 +395,7 @@ export function envEntries(text) {
       if (closeAt(line, open.q, 0) >= 0) open = null;
       continue;
     }
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    const m = assign.exec(line);
     if (!m) continue;
     const entry = { name: m[1], raw: m[2] };
     out.push(entry);
@@ -411,18 +459,132 @@ export function smokeChecks(rows, toolchain = []) {
   return out;
 }
 
-// The smoke session's whole brief: it reads nothing from this computer.
-export function smokePrompt({ repo, base, branch, checks }) {
+// The ref the smoke's probe pushes, to see whether a push there starts any of the repo's automation.
+export const USAGE_REF_PREFIX = 'refs/desk-usage/';
+
+// The probe the session runs before its checks, as the prompt asks for it: `ref` is the one ref it may
+// push besides the results branch.
+export function probeSteps({ base, ref }) {
+  return [
+    'Before the checks, run this probe, and record what it finds under "probe" in the results. Never write a variable\'s value anywhere.',
+    `- \`ref\`: make a commit that is on no branch, with \`git commit-tree "origin/${base}^{tree}" -p "origin/${base}" -m "desk usage ref probe"\`, and push it with \`git push origin <that commit>:${ref}\`. Record {"sha": "<the commit>", "pushed": true | false, "detail": "<the push's error in a line, if it failed>"}. Do not delete the ref.`,
+    '- `env`: the names of every environment variable set in this session, as a sorted list of names only.',
+    '- `claude_home`: {"exists": true | false, "settings": [<the name of each file directly in $HOME/.claude whose name starts with `settings`>]}.',
+    '- `usage_windows`: run `claude -p "Reply with: ok" --model haiku --output-format stream-json --verbose` and list every key of `rate_limit_info.unifiedWindows`, and every `rate_limit_info.rateLimitType`, in its `rate_limit_event` lines. With none, record an empty list and "usage_detail": "<why, in a line>".',
+  ];
+}
+
+// The smoke session's whole brief: it reads nothing from this computer. `ref` adds the probe.
+export function smokePrompt({ repo, base, branch, checks, ref = null }) {
   return [
     `Smoke-test this cloud environment for ${repo}. Change no code and open no pull request. Nobody reads this session.`,
     '',
+    ...(ref ? [...probeSteps({ base, ref }), ''] : []),
     'Run each check below in order, going on after one fails. For each, record a status: `pass` if it worked, otherwise `fail` with the error in a line.',
     '',
     ...checks.map((c, i) => `${i + 1}. \`${c.name}\`: ${c.how}`),
     '',
-    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"mode": "<permission mode>", "checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"]. "mode" is the permission mode this session runs in, as your instructions or claude.ai/code show it: \`auto\`, \`acceptEdits\`, \`plan\` or \`default\`, or \`unknown\` if you cannot tell.`,
-    `Commit only that file on a new branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin. Push nothing else.`,
+    `Then write the results to \`${SMOKE_FILE}\` at the checkout's root, as JSON: {"mode": "<permission mode>", "model": "<model id>",${ref ? ' "probe": {"ref": {…}, "env": […], "claude_home": {…}, "usage_windows": […]},' : ''} "checks": [{"name": "<check>", "status": "pass" | "fail", "detail": "<one line>"}]}, one entry per check above; the \`environment\` entry also has "setup": ["<each desk setup: line>"]. "mode" is the permission mode this session runs in, as your instructions or claude.ai/code show it: \`auto\`, \`acceptEdits\`, \`plan\` or \`default\`, or \`unknown\` if you cannot tell. "model" is the model id this session runs on, as your instructions name it, or \`unknown\`.`,
+    `Commit only that file on a new branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin. Push nothing else${ref ? ` but the probe's ${ref}` : ''}.`,
   ].join('\n');
+}
+
+// What the session wrote that the smoke reports besides its checks, read defensively: only names are
+// kept (an env entry written as NAME=value keeps NAME), so no value reaches the result.
+//   -> { model, env: [name], claude_home: { exists, settings: [file] }, usage_windows: [key], usage_detail, ref: { sha, pushed, detail } }
+const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const WORD = /^[\w.-]+$/;
+export function readProbe(text) {
+  let got = null;
+  try { got = JSON.parse(text); } catch { /* reported by smokeVerdict */ }
+  const p = got?.probe && typeof got.probe === 'object' ? got.probe : {};
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const names = (v, re, f = (x) => x) => [...new Set(list(v).map((x) => f(String(x)).trim()).filter((x) => re.test(x)))].sort();
+  const line = (v) => (v == null || v === '' ? null : String(v).split('\n')[0]);
+  const model = typeof got?.model === 'string' && got.model.trim() && got.model.trim() !== 'unknown' ? got.model.trim() : null;
+  const r = p.ref && typeof p.ref === 'object' ? p.ref : {};
+  return {
+    model,
+    env: names(p.env, NAME, (x) => x.split('=')[0]),
+    claude_home: { exists: p.claude_home?.exists === true, settings: names(p.claude_home?.settings, WORD) },
+    usage_windows: names(p.usage_windows, WORD),
+    usage_detail: line(p.usage_detail),
+    ref: { sha: /^[0-9a-f]{40}$/.test(String(r.sha ?? '')) ? r.sha : null, pushed: r.pushed === true, detail: line(r.detail) },
+  };
+}
+
+// Each flag asked of the start, accepted or refused with the CLI's message, from startCloud's result.
+//   asked: [[flag, value]] -> [{ flag, value, accepted, message }]
+export function flagResults(asked, got) {
+  return asked.filter(([, v]) => v).map(([flag, value]) => {
+    const no = (got?.refused ?? []).find((x) => x.flag === flag);
+    return { flag, value: String(value), accepted: !no && !got?.error, message: no?.message ?? (got?.error ? got.error : null) };
+  });
+}
+
+// The probe ref on origin after the session pushed it: the workflow runs and deployments its commit
+// has (the commit is on no branch, so any it has came from that push), then the ref deleted from
+// origin. Only `ref`, the name the smoke chose, is ever deleted. `sha` is the session's word for the
+// commit, used where origin no longer has the ref.
+//   -> { name, sha, on_origin, runs: [{ workflow, event, url }], deployments: [{ environment, url }],
+//        started: true | false | null (unread), read_error, deleted: true | false | null (nothing to delete), delete_error, delete_with }
+export function usageRefCheck({ repo, ref, sha = null, cwd, env = process.env }) {
+  const run = (cmd, a) => spawnSync(cmd, a, { cwd, env, encoding: 'utf8' });
+  const onOrigin = () => { const r = run('git', ['ls-remote', 'origin', ref]); return r.status === 0 ? r.stdout.trim().split(/\s+/)[0] || null : undefined; };
+  const at = onOrigin();
+  const head = at || sha;
+  const out = { name: ref, sha: head ?? null, on_origin: !!at, runs: [], deployments: [], started: null, read_error: null, deleted: null, delete_error: null, delete_with: `git push origin --delete ${ref}` };
+  if (head) {
+    const json = (r, what) => { if (r.status !== 0) throw new Error(`${what}: ${(r.stderr || r.stdout || '').trim().split('\n')[0]}`); return JSON.parse(r.stdout || '[]'); };
+    try {
+      out.runs = json(run('gh', ['run', 'list', '--repo', repo, '--commit', head, '--limit', '100', '--json', 'workflowName,event,url']), 'gh run list')
+        .map((x) => ({ workflow: x.workflowName ?? null, event: x.event ?? null, url: x.url ?? null }));
+      out.deployments = json(run('gh', ['api', `repos/${repo}/deployments?sha=${head}`]), 'gh api deployments')
+        .map((x) => ({ environment: x.environment ?? null, url: x.url ?? null }));
+      out.started = out.runs.length + out.deployments.length > 0;
+    } catch (e) { out.read_error = e.message; }
+  }
+  if (at) {
+    const del = run('git', ['push', '--quiet', 'origin', '--delete', ref]);
+    out.deleted = onOrigin() === null;
+    if (!out.deleted) out.delete_error = (del.stderr || del.stdout || '').trim().split('\n').filter(Boolean).at(-1) ?? 'the ref is still on origin';
+  } else if (at === undefined) {
+    out.deleted = false;
+    out.delete_error = 'could not read origin to see whether the ref is there';
+  }
+  return out;
+}
+
+// The ref check the smoke prints: one on origin, one the session says it pushed, or one it could not delete.
+export const shownRef = (check, pushed = false) => (check.on_origin || pushed || check.deleted === false ? check : null);
+
+// The smoke's lines on the flags, the model, the probe and the ref, from flagResults, readProbe and
+// usageRefCheck (null where the session pushed nothing). `probe` is null where the session wrote no
+// results, and then only the flags and the ref are reported. None of them fails the smoke.
+export function probeLines({ flags = [], probe = null, ref = null }) {
+  const out = [];
+  const model = probe?.model ?? 'unknown (it did not say)';
+  for (const f of flags) {
+    out.push(f.accepted ? `ok   ${f.flag} ${f.value}: claude --cloud accepted it${f.flag === '--model' && probe ? `; the session reports running on ${model}` : ''}`
+      : `NOTE ${f.flag} ${f.value}: claude --cloud refused it, so the session started without it: ${f.message}`);
+  }
+  if (probe) {
+    if (!flags.some((f) => f.flag === '--model' && f.accepted)) out.push(`NOTE model: the session reports running on ${model}`);
+    out.push(`PROBE env: ${probe.env.length} variable names: ${probe.env.join(' ') || '(none reported)'}`);
+    out.push(`PROBE ~/.claude: ${probe.claude_home.exists ? `present, settings files: ${probe.claude_home.settings.join(' ') || '(none)'}` : 'absent'}`);
+    out.push(`PROBE usage windows: ${probe.usage_windows.length ? probe.usage_windows.join(' ') : `none reported${probe.usage_detail ? ` (${probe.usage_detail})` : ''}`}`);
+  }
+  if (!ref) {
+    if (probe) out.push(`NOTE ${USAGE_REF_PREFIX}: the session pushed no probe ref${probe.ref.detail ? ` (${probe.ref.detail})` : ''}`);
+    return out;
+  }
+  const started = ref.started === null ? `could not read its workflow runs or deployments (${ref.read_error ?? 'origin has no commit for it'})`
+    : ref.started ? `it started ${ref.runs.length} workflow run(s) and ${ref.deployments.length} deployment(s): ${[...ref.runs, ...ref.deployments].map((x) => x.url).filter(Boolean).join(' ')}`
+      : 'it started no workflow run or deployment';
+  out.push(`${ref.started === false ? 'ok  ' : 'NOTE'} ${ref.name}: ${started}`);
+  if (ref.deleted === false) out.push(`NOTE ${ref.name} could not be deleted (${ref.delete_error}): delete it with \`${ref.delete_with}\``);
+  else if (ref.deleted) out.push(`ok   ${ref.name} deleted from origin`);
+  return out;
 }
 
 // The `environment` check with no "desk setup:" line in its `setup` list or its detail: the setup script
@@ -471,6 +633,7 @@ async function repoContext() {
 async function repoSubscription(E) {
   const L = await import('./logins.mjs');
   const r = E.thisRepoSubscription(L, L.readSubscriptions(E.subscriptionsPath()));
+  if (r.go) throw new Error(`cloud-env: this repo codes on OpenCode Go subscription ${r.go.name}, and no cloud session runs on OpenCode Go: its tickets run on this computer`);
   if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
   return { L, r };
 }
@@ -494,11 +657,17 @@ export function cloudLoginsOf(r, L) {
 }
 
 const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { return []; } };
+// The environment id config §3b "Cloud environment" names, which the setup starts pass as --environment,
+// or null where it names none or does not parse.
+const ownEnvId = (E) => { try { return E.cloudEnvironment()?.id ?? null; } catch { return null; } };
 
 async function main(cmd, args) {
   if (cmd === 'script') {
     const { ghRepo, root, folder } = await repoContext();
-    const text = setupScript(root, ghRepo, { review: true });
+    const { readInstalled } = await import('./installed.mjs');
+    const { ensureUsageKey } = await import('./cloud-worker.mjs');
+    const k = ensureUsageKey();
+    const text = setupScript(root, ghRepo, { review: true, desk: readInstalled()?.commit ?? null, usage: { installer: k.installer, pub: k.public } });
     if (args.includes('--write')) {
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, 'cloud-setup.sh'), text);
@@ -524,7 +693,7 @@ async function main(cmd, args) {
     for (const h of found.hosts) console.log(`HOST ${h.host}\t${h.vars.join(' ')}`);
     if (set) console.log(`SET ${set}`);
     console.log(`VARS ${names.length ? names.join(' ') : '(none)'}`);
-    console.log(`NOTE ${SHARED_VARS_NOTE}`);
+    console.log(`NOTE ${OWN_VARS_NOTE}`);
     return 0;
   }
   if (cmd === 'first-start') {
@@ -533,12 +702,24 @@ async function main(cmd, args) {
     const W = await import('./cloud-worker.mjs');
     const prompt = `desk-setup's first cloud start for ${ghRepo}: reply "ok" and stop. Change nothing.`;
     const name = `${ghRepo.split('/').pop()}-desk-first-start`;
-    console.log(`starting claude --cloud as ${who}`);
-    if (process.stdin.isTTY) return spawnSync('claude', ['--cloud', prompt, '--name', name], { stdio: 'inherit', env }).status ?? 1;
-    const got = W.startCloud(prompt, { env, name });
+    const id = ownEnvId(E);
+    const envArgs = id ? ['--environment', id] : [];
+    console.log(`starting claude --cloud as ${who}${id ? ` in environment ${id}` : ''}`);
+    // In Auto unless config §3b "Cloud sessions start in Auto" is off, as a ticket's session starts.
+    const mode = W.cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
+    const modeArgs = mode ? ['--permission-mode', mode] : [];
+    const refusedHint = `this Claude Code will not start a cloud session with --permission-mode ${mode}: update it (claude update), then run this again`;
+    if (process.stdin.isTTY) {
+      // Its output goes to the terminal, unread here, so a failed start names the one refusal that has a fix.
+      const status = spawnSync('claude', ['--cloud', prompt, '--name', name, ...envArgs, ...modeArgs], { stdio: 'inherit', env }).status ?? 1;
+      if (status && mode) console.log(`the start did not finish. If it refused ${modeArgs.join(' ')}, ${refusedHint}`);
+      return status;
+    }
+    const got = W.startCloud(prompt, { env, name, mode, environment: id });
     if (got.error) {
       console.log(`the start did not finish: ${got.error}`);
-      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}`);
+      if (got.modeRefused) { console.log(refusedHint); return 1; }
+      console.log(`run it in your own terminal and answer what it asks:\n  ${configDir ? `CLAUDE_CONFIG_DIR=${q(configDir)} ` : ''}claude --cloud ${q(prompt)}${id ? ` --environment ${q(id)}` : ''}${modeArgs.map((a) => ` ${a}`).join('')}`);
       return 1;
     }
     console.log(`started: ${got.url}`);
@@ -553,7 +734,7 @@ async function main(cmd, args) {
   }
   if (cmd === 'review') return runReview(args);
   if (cmd === 'smoke') return runSmoke(args);
-  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>]');
+  console.error('usage: cloud-env.mjs script [--write] | hosts | names <file>... | default-env | first-start | review [--pr] | smoke [--timeout <minutes>] [--model <model>] [--effort <level>]');
   return 2;
 }
 
@@ -564,10 +745,13 @@ export async function runSmoke(args = []) {
   const { E, ghRepo, root } = await repoContext();
   const { env, who } = await loginEnv(E);
   const W = await import('./cloud-worker.mjs');
-  const at = args.indexOf('--timeout');
-  const minutes = at >= 0 ? Number(args[at + 1]) : 45;
+  const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] ?? null : null; };
+  const minutes = opt('--timeout') != null ? Number(opt('--timeout')) : 45;
+  const asked = [['--model', opt('--model')], ['--effort', opt('--effort')]];
   const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
-  const branch = `desk/cloud-smoke-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`;
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '');
+  const branch = `desk/cloud-smoke-${stamp}`;
+  const ref = `${USAGE_REF_PREFIX}smoke-${stamp}`;
   const d = detect(root);
   const checks = smokeChecks({
     services: rowValues(E, 'local-services'), migrate: rowValues(E, 'db-migrate-cmd'), seed: rowValues(E, 'seed-cmd'),
@@ -575,14 +759,26 @@ export async function runSmoke(args = []) {
   }, [...d.toolchain, ...d.other]);
   // Always started in Auto, whatever §3b "Cloud sessions start in Auto" says, so the smoke shows whether
   // claude --cloud honours the flag before the row is relied on.
-  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE });
-  if (got.error) { console.log(`FAIL the smoke session did not start: ${got.error}`); return 1; }
-  if (got.modeRefused) console.log(`NOTE permission-mode: claude --cloud refused --permission-mode ${W.CLOUD_AUTO_MODE}, so the session started without it: ${MODE_DROPDOWN}`);
+  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks, ref }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE, flags: asked, environment: ownEnvId(E) });
+  if (got.error) { console.log(`FAIL the smoke session did not start${got.environmentRefused ? `: claude --cloud refused --environment ${ownEnvId(E)}, so the pass will keep every ticket on this computer` : ''}: ${got.error}`); return 1; }
+  const flags = flagResults(asked, got);
   console.log(`smoke session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
   const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
   const until = Date.now() + minutes * 60_000;
+  const keep = (result) => {
+    const file = smokeResultPath(E, stamp);
+    try { mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, `${JSON.stringify(result, null, 2)}\n`); console.log(`result ${file}`); } catch (e) { console.log(`NOTE could not write the result file ${file}: ${e.message}`); }
+  };
+  const record = { at: new Date().toISOString(), repo: ghRepo, session: got.url, branch, flags };
   while (!git('ls-remote', '--heads', 'origin', branch).stdout.trim()) {
-    if (Date.now() > until) { console.log(`FAIL no ${branch} on origin after ${minutes} min: see ${got.url}`); return 1; }
+    if (Date.now() > until) {
+      console.log(`FAIL no ${branch} on origin after ${minutes} min: see ${got.url}`);
+      // The probe ref may be there even with no results: it is checked and deleted all the same.
+      const refCheck = usageRefCheck({ repo: ghRepo, ref, cwd: root });
+      for (const l of probeLines({ flags, ref: shownRef(refCheck) })) console.log(l);
+      keep({ ...record, ok: false, checks: [`FAIL no ${branch} on origin after ${minutes} min`], ref: refCheck });
+      return 1;
+    }
     spawnSync('sleep', ['20']);
   }
   const fetched = git('fetch', '--quiet', 'origin', branch);
@@ -590,11 +786,18 @@ export async function runSmoke(args = []) {
   const del = git('push', '--quiet', 'origin', '--delete', branch);
   if (del.status !== 0) console.log(`could not delete ${branch} on origin: ${del.stderr.trim()}`);
   const v = smokeVerdict(text || 'null', checks.map((c) => c.name));
+  const probe = readProbe(text || 'null');
+  const refCheck = usageRefCheck({ repo: ghRepo, ref, sha: probe.ref.sha, cwd: root });
   for (const l of v.lines) console.log(l);
   console.log(v.modeLine);
+  for (const l of probeLines({ flags, probe, ref: shownRef(refCheck, probe.ref.pushed) })) console.log(l);
+  keep({ ...record, ok: v.ok, mode: v.mode, checks: v.lines, model: probe.model, probe: { env: probe.env, claude_home: probe.claude_home, usage_windows: probe.usage_windows, usage_detail: probe.usage_detail, push: probe.ref }, ref: refCheck });
   console.log(v.ok ? 'cloud smoke passed' : `cloud smoke failed: see ${got.url}`);
   return v.ok ? 0 : 1;
 }
+
+// Where a smoke's result is kept: one JSON file a run, in the repo's state folder.
+export const smokeResultPath = (E, stamp) => join(E.repoStateOf(E.stateDir()), 'cloud-smoke', `${stamp}.json`);
 
 // The branch `review --pr` commits the settings on.
 export const REVIEW_BRANCH = 'desk/enable-cloud-self-review';
@@ -643,6 +846,11 @@ async function runReview(args) {
 
 export const runMain = (fn) => fn().then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(1); });
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+// A `node -e` caller's argv[1] is its first argument, not a path: realpathSync throws on it, so an
+// importer (decider.mjs reaches this module through codex-publish.mjs) would crash on load.
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
   runMain(() => main(process.argv[2], process.argv.slice(3)));
 }

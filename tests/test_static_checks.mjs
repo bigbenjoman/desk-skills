@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { CAUSES } from '../desk/bin/pass/causes.mjs';
 import { parseWorkflow, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { BASELINE_PATH as DEAD_BASELINE, deadCases, deadCheck } from './dead_code.mjs';
+import { DAY_MS, datesProblems, expiring, futureStamps } from './fixture_dates.mjs';
 import { baselineEntries, check } from './prose_check.mjs';
 import { scratch } from './scratch.mjs';
 import { SPLITS } from './split_cases.mjs';
@@ -23,6 +24,7 @@ import {
   sizeCheck,
   splitCheck,
 } from './static_checks.mjs';
+import { bareCuts, cutsCheck } from './text_cuts.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -219,6 +221,72 @@ put(G, DEAD_BASELINE, JSON.stringify([...held.filter((e) => e !== exp), { ...exp
 const swapped = guard();
 t('or one that swaps an entry for the same export of another file', [swapped.status, swapped.stdout.split('\n')[0]], [1, `${DEAD_BASELINE} gains an entry: export desk/bin/new.mjs ${exp.value}`]);
 
+// ---- dates: fixed future timestamps in suites that read the real clock (DS-1519) ----------------
+// Read at a fixed T0 in 2020, so every timestamp here is long past on the real clock.
+const T0 = Date.parse('2020-01-01T00:00:00Z');
+const F = scratch('desk-static-dates-');
+put(F, 'tests/test_clock.mjs', [
+  'const now = Date.now();',
+  "const EVIDENCE = { expires_at: '2020-01-15T00:00:00.000Z' };",
+  "const SLOT = '2020-01-20T09:30';",
+  "const DONE = '2019-12-31T00:00:00Z';",
+  "const LATER = '2020-01-25T00:00:00Z'; // fixture-date-ok: passed as the clock",
+  "const NEXT = '2020-03-01T00:00:00Z'; // fixture-date-ok: a label",
+  "const FAR = '2025-03-01T00:00:00Z';",
+  "const FARTHER = '2099-01-01T00:00:00Z';",
+  "const DAY = '2020-01-15';",
+].join('\n'));
+put(F, 'tests/test_new_date.sh', "node -e 'console.log(new Date().toISOString())'\nexp='2020-02-01T00:00:00+0100'\n");
+put(F, 'tests/test_fixed.mjs', "const NOW = Date.parse('2019-12-01T00:00:00Z');\nconst at = new Date(NOW);\nconst EXP = '2020-01-15T00:00:00Z';\n");
+put(F, 'tests/helper.mjs', "const now = Date.now();\nconst EXP = '2020-01-15T00:00:00Z';\n");
+const stamps = futureStamps(F, T0);
+t('DS-1519 AC1 each timestamp still to come in a suite that calls Date.now() or new Date(), with its line', stamps.map((x) => `${x.file}:${x.line} ${x.ts} ${x.reasoned}`), [
+  'tests/test_clock.mjs:2 2020-01-15T00:00:00.000Z false', 'tests/test_clock.mjs:3 2020-01-20T09:30 false',
+  'tests/test_clock.mjs:5 2020-01-25T00:00:00Z true', 'tests/test_clock.mjs:6 2020-03-01T00:00:00Z true',
+  'tests/test_clock.mjs:7 2025-03-01T00:00:00Z false', 'tests/test_clock.mjs:8 2099-01-01T00:00:00Z false',
+  'tests/test_new_date.sh:2 2020-02-01T00:00:00+0100 false']);
+t('DS-1519 AC1 a timestamp with no zone is read as UTC, and +hhmm as +hh:mm', [stamps[1].ms, stamps[6].ms], [Date.parse('2020-01-20T09:30:00Z'), Date.parse('2020-01-31T23:00:00Z')]);
+t('DS-1519 AC1 it fails each unreasoned one less than five years ahead, naming the file and line', datesProblems(stamps, T0).map((p) => p.split(' is ')[0]), [
+  'tests/test_clock.mjs:2: 2020-01-15T00:00:00.000Z', 'tests/test_clock.mjs:3: 2020-01-20T09:30', 'tests/test_new_date.sh:2: 2020-02-01T00:00:00+0100']);
+t('DS-1519 AC1 saying how far ahead and why it matters', datesProblems(stamps, T0)[0], 'tests/test_clock.mjs:2: 2020-01-15T00:00:00.000Z is 14 days ahead, and the file reads the real clock (Date.now() or new Date()): the day it passes, a block on that clock that shares it fails on main');
+t('DS-1519 AC1 a suite reading only its fixed clock, and a file that is no suite, are not read', stamps.some((x) => /test_fixed|helper/.test(x.file)), false);
+t('DS-1519 AC2 once it has passed, a timestamp is no problem', datesProblems(futureStamps(F, Date.parse('2020-02-02T00:00:00Z')), Date.parse('2020-02-02T00:00:00Z')), []);
+const soon = expiring(stamps, T0);
+t('DS-1519 AC3 a reasoned timestamp within 30 days is named for the daily issue, one further out is not', soon.map((x) => `${x.line} ${x.at}`), ['5 2020-01-25']);
+// FAR comes inside five years at 18:00 on 2020-02-29 (five years of 365.25 days before it): read on 15 February.
+const nearFive = expiring(futureStamps(F, T0 + 45 * DAY_MS), T0 + 45 * DAY_MS).filter((x) => x.line === 7);
+t('DS-1519 AC3 a far one within 30 days of coming inside five years is named with the day the check starts failing it', nearFive.map((x) => x.what), ['comes within five years on 2020-02-29, and the dates check fails it from then']);
+t('DS-1519 AC3 and not before', expiring(stamps, T0).some((x) => x.line === 7), false);
+// The command line reads the real clock: a timestamp 10 days from now, written out when the suite runs.
+const DC = scratch('desk-static-dates-cli-');
+put(DC, 'tests/test_soon.mjs', `const now = Date.now();\nconst EXP = '${new Date(Date.now() + 10 * DAY_MS).toISOString()}';\n`);
+const dated = stage('--only', 'dates', '--root', DC);
+t('DS-1519 AC1 the command exits 1 naming the file and line, with how to fix it', [dated.status, /^dates: tests\/test_soon\.mjs:2: /m.test(dated.stdout), /^dates: Date the block's fixture from its own clock/m.test(dated.stdout)], [1, true, true]);
+
+// ---- cuts: text shortened with a bare slice (DS-1591) --------------------------------------------
+t('DS-1591 AC3 a text cut to a length, however it is written, is found', bareCuts([
+  'const a = s.slice(0, 200);', 'const b = s.substring(0, 2_000);', 'const c = s.slice(0, LINE_MAX);', 'const d = `${s.slice(0, n - 1)}…`;',
+  "const e = x.split('\\n')[0].slice(0, 120);", 'const f = s?.slice(0, 300);', 'const g = s.slice(0, 40);', 'const h = s.slice(0, cap);',
+  'const i = s.slice(0, opts.max);', 'const j = s.slice(0, lineWidth - 2);', 'const k = text.slice(at, at + 200);',
+  'const l = summary.slice(0, room);', 'const m = s.slice(0, Math.min(max, 300));', 'const o = s.slice(0, keep(f(x)));',
+  'const p = summary.slice(0, 16);', 'const q = String(r.question).slice(0, 3);', 'const r = text.slice(at, at + 5);'].join('\n')),
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+t('DS-1591 AC3 a hash, a date, a position, a list and a line with a reason are not', bareCuts([
+  "sha.slice(0, 12); iso.slice(0, 19); String(r.head ?? '').slice(0, 9); new Date(t).toISOString().slice(0, 10); x.createdAt.slice(0, 16);", 's.slice(0, i);', 'xs.slice(0, SHOWN).map(f);', 'for (const x of xs.slice(0, SHOWN)) f(x);',
+  '[...xs.slice(0, n - 1), y];', 'const ys = xs.slice(0, SHOWN); // cut-ok: a list', '// s.slice(0, 200)', 'cutText(s, 200);',
+  "s.slice(0, s.indexOf(':')); s.slice(0, -1); s.slice(0, -'.json'.length);", 's.slice(0, i + 1); s.slice(0, m.index); s.slice(0, cutAt);'].join('\n')), []);
+const K = scratch('desk-static-cuts-');
+put(K, 'desk/bin/cut-text.mjs', 's.slice(0, 200);\n');
+put(K, 'desk/bin/pass/x.mjs', "import { cutText } from '../cut-text.mjs';\ncutText(s, 200);\n");
+t('DS-1591 AC3 a tree that cuts only through the helper passes', cutsCheck(K), []);
+put(K, 'desk/bin/pass/x.mjs', '\nq(`result.summary=${summary.slice(0, 200)}`);\n');
+const cut = stage('--only', 'cuts', '--root', K);
+t('DS-1591 AC3 a new bare cut fails the command, naming the file and line, with how to fix it', [cut.status, cut.stdout.split('\n')[0], /^cuts: Shorten text with cutText/m.test(cut.stdout)],
+  [1, 'cuts: desk/bin/pass/x.mjs:2: cuts text with a bare slice, which can end in half an emoji', true]);
+put(K, 'desk/bin/pass/x.mjs', 'cutText(s, 200);\n');
+put(K, 'desk/bin/x.sh', "node - <<'END'\nconsole.log(s.slice(0, 200));\nEND\n");
+t('DS-1591 AC3 and so does one in the JavaScript a desk/bin script runs', cutsCheck(K), ['desk/bin/x.sh:2: cuts text with a bare slice, which can end in half an emoji']);
+
 // ---- the command line -------------------------------------------------------------------------
 t('an unknown check is a usage error', stage('--only', 'nope').status, 2);
 
@@ -234,7 +302,8 @@ t('AC1 on every event, and nothing lets it fail quietly', [step.if, Object.keys(
 t('AC1 before the suites are chosen and the shards planned', si >= 0 && si < steps.findIndex((s) => text(s.run).includes('scope_sections.mjs')), true);
 t('AC1 the shards need the plan job, so none starts until the stage passes', /\bplan\b/.test(job('shard').keys.needs?.value ?? ''), true);
 t('AC1 and the required tests job needs it, so its failure fails `tests`', /\bplan\b/.test(job('tests').keys.needs?.value ?? ''), true);
-t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 10, true);
+// 20, not 10, since the plan also builds bash 3.2 for its shards (up to 8 minutes, DS-1362).
+t('AC1 the plan job is bounded well under the shards', Number(job('plan').keys['timeout-minutes']?.value) <= 20, true);
 const gs = steps.find((s) => text(s.run).includes('dead_code_guard.mjs')) ?? {};
 t('the plan job runs the dead-code baseline guard against the base on every pull request', [gs.run?.value, gs.if?.value, Object.keys(gs).sort()],
   ['node tests/dead_code_guard.mjs --base HEAD^1', "github.event_name == 'pull_request'", ['if', 'name', 'run']]);

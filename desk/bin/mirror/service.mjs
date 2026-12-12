@@ -24,7 +24,7 @@ const THROTTLE_S = 30;
 // ~/.claude/desk/bin, so a restart loads the release current then.
 export function serviceJob(env = process.env) {
   const bin = E.runBin() === dirname(HERE) ? E.binDir() : dirname(HERE);
-  const vars = { PATH: env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin' };
+  const vars = { PATH: E.stablePath(env.PATH ?? '/usr/bin:/bin:/usr/sbin:/sbin') };
   for (const k of PASS_ON) if (env[k]) vars[k] = env[k];
   return { script: join(bin, 'mirror', 'mirror.mjs'), env: vars, log: join(mirrorRoot(env), 'mirror.log') };
 }

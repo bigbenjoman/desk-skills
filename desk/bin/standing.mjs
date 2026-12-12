@@ -91,7 +91,8 @@ export function readTaken(state) {
 }
 
 // ---- the merge class's pinned approval -------------------------------------------------------------
-const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[0-9a-f]{40}$/i.test(a) && a.toLowerCase() === String(b).toLowerCase();
+// A full 40-hex head equal to another, in any case (promotion-owner.mjs's approval compares heads so too).
+export const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[0-9a-f]{40}$/i.test(a) && a.toLowerCase() === String(b).toLowerCase();
 // Whether queue `q`'s tap approved PR `pr` at head `sha` into `target`. -> { ok, why }.
 export function approvalCovers(q, pr, sha, target) {
   const a = q?.approved?.merge;
@@ -101,7 +102,7 @@ export function approvalCovers(q, pr, sha, target) {
   if (a.target !== target) return { ok: false, why: `the approval is for merges into ${a.target ?? 'no branch'}, not ${target}` };
   const was = a.heads?.[String(pr)];
   if (was == null) return { ok: false, why: `#${pr} was not among the PRs approved` };
-  if (!sameSha(was, sha)) return { ok: false, why: `#${pr}'s head moved from ${String(was).slice(0, 9)}, the head approved, to ${String(sha).slice(0, 9)}` };
+  if (!sameSha(was, sha)) return { ok: false, why: `#${pr}'s head moved from ${String(was).slice(0, 9)}, the head approved, to ${String(sha).slice(0, 9)}` }; // cut-ok: a sha
   return { ok: true, why: `approved at ${String(sha).slice(0, 9)} into ${target}` };
 }
 // The PRs `merge_tap` holds that the approval does not cover, as the item shows them: [{ pr, sha }].

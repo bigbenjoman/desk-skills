@@ -33,10 +33,16 @@ reported" and nothing ever merges.
 **`pass.mjs` keeps the base current; do not merge into it by hand.** Every pass makes sure the base
 has its own worktree, `<§2 Worktrees directory>/base-<branch>` (a plain `git worktree add`, no
 database or env files), on a detached HEAD at origin's base, so the primary checkout or another
-worktree having the branch checked out is left as it is and blocks nothing. Before a pass that will spawn, and on every pass that finds the base behind
-§0 Default branch whether it spawns or not, it merges §0 Default branch into the base there as a merge
-commit (never a rebase, so running workers' bases stay valid) and pushes it, and the report says how
-many commits came in. A park recorded as `base contains <§0 Default branch>` is checked after that
+worktree having the branch checked out is left as it is and blocks nothing. Before a pass that will
+spawn, a pass that opens the promotion or epic PR (the next slice's too, once the last has merged),
+while a child PR's required check waits on the base or the epic PR is open, and while a conflict fix
+is recorded or a sync that did not land waits to be tried again, it merges §0 Default
+branch into the base there as a merge commit (never a rebase, so running workers' bases stay valid)
+and pushes it, and the report says how many commits came in. A base that is only behind §0 Default
+branch syncs at most every 4 hours (`AUTOPILOT_BASE_SYNC_HOURS` overrides the number; 0 syncs it on
+every pass), or at once once it is more commits behind than it may lag (below); until then the
+report's base line says the sync is deferred and when it next syncs. The base gate syncs the base
+itself before it checks it. A park recorded as `base contains <§0 Default branch>` is checked after that
 sync, so the pass that syncs the base requeues it (and lifts any not-now on it); one whose sync could
 not run stays parked, its line under `clears-when:` saying why. A push refused as non-fast-forward (the merge
 driver just merged into the base) is fetched, merged again and retried once. A base missing on
@@ -55,6 +61,14 @@ far behind the base is; tickets already running carry on, and spawns resume once
 lag the pass cannot count (a base ref never fetched) holds nothing and is reported as not read. A
 sync left to a conflict fix try holds the same way. Feature mode here is the decision `plan-batch`
 recorded on the queue when it seeded (`feature`), not whatever `feature.json` names.
+
+**Under §3b "Feature main first"** (unset is `off`), in any mode,
+a base still more than those 20 commits behind after the pass's sync step (the base gate ran, or the
+sync waits for the preview-build slot) starts no new ticket until it syncs, at `on`; and each file
+the base's sync conflicted on at two base heads within 14 days (`conflicts.jsonl`, `desk/bin/conflict-record.mjs`
+`repeatBaseConflicts`) is one `WAITING ON YOU` item naming it and recommending that the batch's change
+to it land on §0 Default branch first. At `shadow` the item is said and the hold is only reported.
+`plan-batch`'s side of the row is in `order-and-holds.md`.
 
 **A conflict goes to a conflict fix worker before it comes to you** (`base-fix.mjs`), where §3
 `pr-conflict-unreviewed` is `yes`: the base is merged work no reviewer has read as one change. The

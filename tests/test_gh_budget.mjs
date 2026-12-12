@@ -231,7 +231,7 @@ echo "stub: $*"; exit 3
   const cli = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'gh-budget.mjs'), 'report', '--no-refresh'], { encoding: 'utf8', env: { ...process.env, DESK_MIRROR_DIR: root } });
   t('AC3 `gh-budget.mjs report` prints it', [cli.status, cli.stdout.includes('GitHub budget on this computer'), cli.stdout.includes(ID), cli.stdout.includes('no mirror daemon is running')], [0, true, true, true]);
   const bad = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'gh-budget.mjs'), 'nope'], { encoding: 'utf8' });
-  t('AC3 an unknown command prints the usage', [bad.status, bad.stderr.trim()], [2, 'usage: gh-budget.mjs report [--no-refresh] | refresh <resource>']);
+  t('AC3 an unknown command prints the usage', [bad.status, bad.stderr.trim()], [2, 'usage: gh-budget.mjs report [--no-refresh] | refresh <resource> | hold-left']);
 }
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

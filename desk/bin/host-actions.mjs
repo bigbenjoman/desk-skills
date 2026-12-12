@@ -26,6 +26,7 @@
 //     -> exit 0 once the check passed; otherwise exit 1 with why on stdout. What it printed is in
 //        <run dir>/output.
 import { spawnSync } from 'node:child_process';
+import { cutText } from './cut-text.mjs';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -107,7 +108,7 @@ export const parseSmokeTier = (items) => (items || []).map((x) => String(x ?? ''
 // whether one of its acceptance criteria is about live behaviour (a criterion with the word "live" that
 // does not rule it out, as "no live calls" does). `criteriaOf(text)` gives the criteria lines
 // (ticket-refresh.mjs criteria). Only the ticket's own text counts: what follows the `## Comments` line
-// desk appends to it (pass.mjs cloudTicketText, ticket-refresh.mjs issueText) is anyone's comment.
+// desk appends to it (pass/start-cloud.mjs cloudTicketText, ticket-refresh.mjs issueText) is anyone's comment.
 // -> { model, live }
 export function ticketCallFacts(text, criteriaOf) {
   const all = String(text ?? '').split('\n');
@@ -128,12 +129,20 @@ export function liveClauses(criterion) {
   return String(criterion ?? '').split(/[,;:.]|\s+(?:then|but)\s+/i).filter((c) => /\blive\b/i.test(c) && !NEGATOR.test(c));
 }
 
+// Why a call to capped-call handler `def` always asks you, whatever the budgets say, or null: a class
+// in ALWAYS_ASK, or a provider with no priced run. paidCallCheck and the ask gate (ask-gate.mjs) share it.
+export function alwaysAsks(def) {
+  if (ALWAYS_ASK.includes(def.class)) return `host action ${def.id} is a ${def.class} call, which always asks you, whatever the budgets say`;
+  if (!def.priced) return `host action ${def.id} calls a provider with no priced run, which always asks you, whatever the budgets say`;
+  return null;
+}
+
 // Paid call `params` from handler `def`, checked against the ticket's facts (ticketCallFacts) and the
 // smoke tier: -> { ask } for a class that always asks, { error } for one refused, or { params, capped }
 // with max_tokens capped at SMOKE_MAX_TOKENS where the ticket names no model.
 export function paidCallCheck(def, params, { ticket = {}, smokeTier = [] } = {}) {
-  if (ALWAYS_ASK.includes(def.class)) return { ask: `host action ${def.id} is a ${def.class} call, which always asks you, whatever the budgets say` };
-  if (!def.priced) return { ask: `host action ${def.id} calls a provider with no priced run, which always asks you, whatever the budgets say` };
+  const always = alwaysAsks(def);
+  if (always) return { ask: always };
   if (!FIXTURE_PURPOSES.includes(params.purpose) && params.purpose !== LIVE_PURPOSE) {
     return { error: `host action ${def.id} refused: its purpose ${JSON.stringify(params.purpose)} is none of ${[...FIXTURE_PURPOSES, LIVE_PURPOSE].map((p) => `"${p}"`).join(', ')}` };
   }
@@ -190,7 +199,7 @@ export function awsSecret(id) {
   const env = { PATH: SYSTEM_PATH.join(':'), HOME: process.env.HOME ?? '', ...Object.fromEntries(AWS_VARS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
   const r = spawnSync(bin, ['secretsmanager', 'get-secret-value', '--secret-id', id, '--query', 'SecretString', '--output', 'text'],
     { env, shell: false, encoding: 'utf8', timeout: SECRET_TIMEOUT_MS, maxBuffer: MAX_BYTES, stdio: ['ignore', 'pipe', 'pipe'] });
-  if (r.error || r.status !== 0) return { error: (r.error?.message ?? (r.stderr ?? '').trim().split('\n').pop() ?? '').slice(0, 300) || `aws exited ${r.status}` };
+  if (r.error || r.status !== 0) return { error: cutText(r.error?.message ?? (r.stderr ?? '').trim().split('\n').pop() ?? '', 300) || `aws exited ${r.status}` };
   const value = (r.stdout ?? '').replace(/\r?\n$/, '');
   return value ? { value } : { error: 'it has no string value' };
 }
@@ -491,7 +500,7 @@ export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecr
   if (r.error?.code === 'ETIMEDOUT') return { code: null, out, err, error: `handler ${def.id} ran past its ${def.timeoutMs / 1000}s limit`, started: true };
   // A spawn error (ENOENT and the like) means no process ran, so a paid call's reservation is settled at nothing.
   if (r.error) return { code: null, out, err, error: redact(`handler ${def.id} could not start: ${r.error.message}`, secrets) };
-  const last = (err.trim().split('\n').pop() || out.trim().split('\n').pop() || '').slice(0, 300);
+  const last = cutText(err.trim().split('\n').pop() || out.trim().split('\n').pop() || '', 300);
   return { code: r.status, out, err, error: r.status === 0 ? null : `handler ${def.id} exited ${r.status ?? r.signal}${last ? `: ${last}` : ''}`, started: true };
 }
 
@@ -610,6 +619,6 @@ if (isMain) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'output'), `${r.out}${r.err}`);
   if (r.code === 0 && !r.error) process.exit(0);
-  console.log(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' ').slice(0, 300));
+  console.log(cutText(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' '), 300));
   process.exit(1);
 }

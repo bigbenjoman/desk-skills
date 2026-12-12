@@ -71,7 +71,7 @@ function markersOf(changes, keys, range, tz) {
   }
   const all = [...groups.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([k, cs]) => {
     const items = [...cs].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-    return { [key]: k, count: items.length, at: items[0].at, kinds: [...new Set(items.map((i) => i.kind))].sort(), items: items.slice(0, MAX_MARKERS) };
+    return { [key]: k, count: items.length, at: items[0].at, kinds: [...new Set(items.map((i) => i.kind))].sort(), items: items.slice(0, MAX_MARKERS) }; // cut-ok: a list
   });
   return { markers: all.slice(-MAX_MARKERS), left_out: Math.max(0, all.length - MAX_MARKERS) };
 }
@@ -181,7 +181,7 @@ const NOT_COUNTED = 'not recorded by the latest evaluation';
 const COUNTS = ['on', 'off', 'n', 'min'];
 function tableCell(c) {
   const cell = {
-    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'next', 'guardrail_chip']),
+    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'next', 'guardrail_chip', 'share_only']),
     ...(c.sample ? pick(c.sample, COUNTS) : {}),
     ...(c.effect ? { effect: pick(c.effect, ['metric', 'unit', 'est', 'lo90', 'hi90', 'verdict', 'label']) } : {}),
     ...(c.cost ? { cost: pick(c.cost, ['ratio', 'lo90', 'hi90', 'margin', 'verdict', 'label', 'saving_usd']) } : {}),
@@ -198,7 +198,7 @@ export function overviewSlice(view) {
   return {
     ...head(view, 'overview'),
     status: view.panels.status, line: view.line, verdict: verdictOf(view), cost: view.panels.cost,
-    trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null },
+    trends: { ...panelHead(trends), first_recorded: trends.first_recorded ?? null, measured: trends.measured ?? null },
     tiles: Object.fromEntries(Object.entries(metrics).map(([k, m]) => [k, tileOf(m)])),
     chart: metrics.cost ? { metric: 'cost', ...overviewChart(view, metrics.cost) } : null,
     change_log: { ...panelHead(log), total: (log.entries ?? []).length, entries: [...(log.entries ?? [])].reverse().slice(0, LAST_CHANGES).map(changeEntry) },
@@ -236,9 +236,13 @@ export function leverSlice(view, lever) {
 
 export function trendsSlice(view) {
   const trends = view.panels.trends;
+  const hold = view.panels.hold_hours;
+  const quota = view.panels.quota;
   return {
     ...head(view, 'trends'), ...panelHead(trends), first_recorded: trends.first_recorded ?? null,
     metrics: Object.fromEntries(Object.entries(trends.metrics ?? {}).map(([k, m]) => [k, chartOf(view, m)])),
+    ...(hold ? { hold_hours: hold } : {}),
+    ...(quota ? { quota } : {}),
   };
 }
 

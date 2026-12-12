@@ -1,7 +1,7 @@
 name: macOS test runner setup
 description: >-
   Node 24, Python, jq and the system /bin/bash (3.2.57) first on PATH, as every macOS job that runs
-  desk's suites needs them (nightly-macos.yml and macos-pr.yml).
+  desk's suites needs them (nightly-macos.yml).
 runs:
   using: composite
   steps:

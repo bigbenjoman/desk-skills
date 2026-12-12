@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-env-sh.XXXXXX")"; T="$(cd "$T" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME" "$T/stub"
 : > "$GIT_CONFIG_GLOBAL"
@@ -19,7 +19,7 @@ REAL_NODE="$(node -p process.execPath)"
 printf '#!/bin/sh\necho "$*" >> "%s"\nexec "%s" "$@"\n' "$T/node.log" "$REAL_NODE" > "$T/stub/node"
 chmod +x "$T/stub/node"
 export PATH="$T/stub:$PATH"
-runs(){ grep -c 'desk-env.mjs' "$T/node.log" 2>/dev/null || true; }
+runs(){ grep -c 'desk-env-cli\.mjs' "$T/node.log" 2>/dev/null || true; }
 
 git init -q -b main "$T/repo"; cd "$T/repo" || exit 1
 config(){ # config <ci-rerun> <done state>
@@ -51,8 +51,8 @@ EOF
 }
 config yes "It's \$HOME \`x\`"
 export DESK_CONFIG="$T/config.md"
-want_done="$(node "$B/desk-env.mjs" get done-state)"; want_budget="$(node "$B/desk-env.mjs" budget worker)"
-want_checks="$(node "$B/desk-env.mjs" list required-checks)"; want_env="$(node "$B/desk-env.mjs" list env-files)"
+want_done="$(node "$B/desk-env-cli.mjs" get done-state)"; want_budget="$(node "$B/desk-env-cli.mjs" budget worker)"
+want_checks="$(node "$B/desk-env-cli.mjs" list required-checks)"; want_env="$(node "$B/desk-env-cli.mjs" list env-files)"
 
 # shellcheck source=../desk/bin/desk-env.sh
 . "$B/desk-env.sh"

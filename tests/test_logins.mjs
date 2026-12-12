@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   readSubscriptions, parseSubscriptions, renderSubscriptions, checkLogins, checkLines, loginJson, setRule, removeLogin, loginEnv, normRule, multiAccount, toolLogins, needsPinMigration, codexAccount, repoSubscription, fallbackOf,
 } from '../desk/bin/logins.mjs';
+import * as L from '../desk/bin/logins.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { defaultFull, fallbackCall } from '../desk/bin/fallback-login.mjs';
 import { scratch } from './scratch.mjs';
@@ -97,6 +98,7 @@ const row = (re) => out.split('\n').some((l) => re.test(l));
 t('AC2 each Claude login: name, folder, account, plan and rule', row(/^claude\s+login-2\s+~\/\.claude-logins\/login-2\s+signed in\s+work@example\.com\s+Max 5x\s+in rotation$/), true);
 t('AC3 the default login\'s plan is planDisplayName from ~/.claude.json', by('claude', 'default').plan, 'Ultra');
 t('AC3 printed as Ultra', row(/^claude\s+default\s+~\/\.claude\s+signed in\s+ben@example\.com\s+Ultra\s+in rotation$/), true);
+t('DS-1450 AC3 without pins, a worker login on the interactive login\'s account is named with it', r.shared.map((s) => `${s.tool}:${s.name}:${s.account}`).join(), 'claude:login-4:ben@example.com');
 t('AC4 a signed-out login is marked signed out', by('claude', 'login-3').state, 'signed out');
 t('AC4 with the command that signs it in', out.includes('sign it in, in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then /login'), true);
 t('AC17 the second name on one account is not set up, not pinnable, and nothing is duplicate', `${by('claude', 'login-4').state} ${by('claude', 'login-4').pinnable} ${r.logins.some((l) => l.state === 'duplicate')}`, 'not set up false false');
@@ -128,7 +130,7 @@ t('AC13 printed as found, no rule', checkLines(noFile, join(T, 'no-such.md')).so
 const SUBS = join(T, 'config', 'subscriptions.md');
 const env = { ...process.env, PATH: `${FB}:${process.env.PATH}`, HOME: H, DESK_CONFIG_ROOT: join(T, 'config') };
 for (const k of ['DESK_CONFIG', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_MACHINE', 'DESK_SUBSCRIPTIONS', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER']) delete env[k];
-const cli = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', ...a], { env, cwd: T, encoding: 'utf8' },
+const cli = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', ...a], { env, cwd: T, encoding: 'utf8' },
   (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout + stderr })));
 mkdirSync(join(T, 'config'), { recursive: true });
 writeFileSync(SUBS, FILE);
@@ -152,6 +154,44 @@ t('issue-1780 AC3 check --json: each Claude login\'s untrusted repos', JSON.stri
 c = await cli('check');
 t('issue-1780 AC3 check names a login that trusts every repo', c.out.split('\n').includes('claude login-2 trusts every configured repo'), true);
 t('issue-1780 AC3 and one that does not, with the command for each', c.out.includes(`claude login-9 has not trusted o__alpha; run once in a terminal:\n  o__alpha: cd ${CKA} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-9 claude, then choose "Yes, I trust this folder", and exit`), true);
+// DS-1459: a folder under the logins folder with no sign-in, or named *.lock, *.tmp or *.bak, is no login.
+// Beside them: `empty` (no sign-in) and login-9 (signed in), both found above.
+const CL = join(H, '.claude-logins'), XL = join(H, '.codex-logins');
+mkdirSync(join(CL, 'gmail.lock'), { recursive: true });
+writeFileSync(join(CL, 'gmail.lock', '.claude.json'), '{"numStartups":1}');
+claudeIn(join(CL, 'signed.bak'), 'bak@example.com', 'Pro');
+mkdirSync(join(CL, 'keyed'), { recursive: true });
+writeFileSync(join(CL, 'keyed', '.credentials.json'), '{}');
+mkdirSync(join(XL, 'labelled'), { recursive: true });
+writeFileSync(join(XL, 'labelled', 'desk-label'), 'new\n');
+mkdirSync(join(XL, 'authed'), { recursive: true });
+writeFileSync(join(XL, 'authed', 'auth.json'), '{}');
+const fileSubs = parseSubscriptions(FILE);
+const foundOf = (tool, opts) => toolLogins(tool, fileSubs, [], opts).filter((l) => l.source === 'found').map((l) => `${l.name}:${l.rule}`).join();
+t('DS-1459 AC1 AC2 AC4 only a signed-in folder with an ordinary name is found, on standby', foundOf('claude'), 'keyed:standby,login-9:standby');
+t('DS-1459 AC1 a Codex folder is found only once it holds auth.json', foundOf('codex'), 'authed:standby');
+t('DS-1459 a folder the add flow keeps is listed while it waits on its sign-in', foundOf('codex', { keep: [join(XL, 'labelled')] }), 'authed:standby,labelled:standby');
+writeFileSync(CALLS, '');
+const skipCheck = checkLogins(fileSubs, fakes);
+t('DS-1459 AC1 the check neither lists nor calls claude on a folder that is no login', `${skipCheck.logins.map((l) => l.name).filter((n) => /lock|bak|empty/.test(n))} ${/gmail\.lock|signed\.bak|empty/.test(readFileSync(CALLS, 'utf8'))}`, ' false');
+t('DS-1459 AC3 each skipped folder with why', L.skippedFolders('claude', fileSubs.logins, fileSubs.removed).map((s) => `${s.name}: ${s.why}`).join('; '),
+  'empty: it holds no sign-in; gmail.lock: its name ends in .lock; signed.bak: its name ends in .bak');
+// list migrates this older-rules file and keeps a dated copy; both are undone below for the checks after.
+const subsBefore = readFileSync(SUBS, 'utf8');
+c = await cli('list');
+t('DS-1459 AC3 desk-env logins list prints one line per skipped folder', c.out.split('\n').filter((l) => l.startsWith('skipped ')).join('\n'), [
+  'skipped claude folder ~/.claude-logins/empty: it holds no sign-in, so it is not a subscription',
+  'skipped claude folder ~/.claude-logins/gmail.lock: its name ends in .lock, so it is not a subscription',
+  'skipped claude folder ~/.claude-logins/signed.bak: its name ends in .bak, so it is not a subscription',
+  'skipped codex folder ~/.codex-logins/labelled: it holds no sign-in, so it is not a subscription',
+].join('\n'));
+c = await cli('check');
+t('DS-1459 AC3 and so does check, with no note asking to sign in to one', `${c.out.includes('skipped claude folder ~/.claude-logins/gmail.lock: ')} ${/gmail\.lock (is|has)|signed\.bak (is|has)|\bempty is/.test(c.out)}`, 'true false');
+c = await cli('check', '--json');
+t('DS-1459 AC3 check --json names them under skipped', JSON.parse(c.out).skipped.map((s) => `${s.tool}:${s.name}`).join(), 'claude:empty,claude:gmail.lock,claude:signed.bak,codex:labelled');
+for (const d of [join(CL, 'gmail.lock'), join(CL, 'signed.bak'), join(CL, 'keyed'), join(XL, 'labelled'), join(XL, 'authed')]) rmSync(d, { recursive: true });
+for (const n of readdirSync(dirname(SUBS)).filter((x) => x.startsWith('subscriptions.md.bak-'))) rmSync(join(dirname(SUBS), n));
+writeFileSync(SUBS, subsBefore);
 // DS-532 AC8: a Codex auth.json with an id_token, an access token and a refresh token; the check's JSON
 // carries the id_token's email and plan, and neither other token's text.
 const ACCESS = ['access', 'fixture0token0never0shown'].join('-'), REFRESH = ['refresh', 'fixture0token0never0shown'].join('-');
@@ -358,6 +398,26 @@ const tw = checkLogins(twice, fakes);
 t('two rows pinned to one email: the first keeps it', `${stOf(tw, 'login-2').state} ${stOf(tw, 'login-3').state} ${stOf(tw, 'login-3').pinnable}`, 'signed in not set up false');
 t('and the second says whose it is', stOf(tw, 'login-3').why, 'pinned to the same account as login-2');
 t('loginJson carries the account fields and no duplicateOf', JSON.stringify(loginJson(stOf(pc, 'login-4'))).includes('"pinnable":true') && !('duplicateOf' in loginJson(stOf(pc, 'login-4'))) && loginJson(stOf(pc, 'login-4')).liveEmail === 'c@x.io', true);
+// ---- DS-1450: a worker login on the interactive login's account (~/.claude, ben@example.com here)
+t('DS-1450 AC4 logins on other accounts: no shared account', `${pc.interactive.email} ${pc.shared.length}`, 'ben@example.com 0');
+t('DS-1450 AC4 and the check says so', checkLines(pc, join(T, 'subscriptions.md')).includes('no worker login shares an account with the interactive login (ben@example.com)'), true);
+claudeIn(L3, 'Ben@Example.com', 'Ultra');
+const sharing = checkLogins(parseSubscriptions(PINNED.replace('`B@x.io`', '`ben@example.com`')), fakes);
+t('DS-1450 AC3 in multi-account mode, the worker login on the interactive account is named with that account', sharing.shared.map((s) => `${s.name}:${s.account}`).join(), 'login-3:ben@example.com');
+t('DS-1450 AC3 the check prints it', checkLines(sharing, join(T, 'subscriptions.md')).includes('claude login-3 shares ben@example.com with the interactive login (~/.claude): work on either spends that one account\'s limits'), true);
+t('DS-1450 AC3 a login turned off is no worker login', checkLogins(parseSubscriptions(PINNED.replace('`B@x.io` | `standby`', '`ben@example.com` | `off`')), fakes).shared.length, 0);
+writeFileSync(join(H, '.claude.json'), '{}');
+const blind = checkLogins(parseSubscriptions(PINNED.replace('`B@x.io`', '`ben@example.com`')), fakes);
+t('DS-1450 an interactive account that cannot be read shares none, and says so', `${blind.shared.length} ${checkLines(blind, join(T, 'subscriptions.md')).includes('the interactive login\'s account (~/.claude) could not be read, so no worker login was checked against it')}`, '0 true');
+claudeIn(join(H, '.claude'), 'ben@example.com', 'Ultra', { claudeJson: join(H, '.claude.json') });
+claudeIn(L3, 'b@x.io', 'Pro');
+// ---- DS-1450: grouping by account
+const acct = (l, e) => L.loginAccount(l, e);
+t('DS-1450 AC1 an account is its email, lower-cased', acct({ tool: 'claude', name: 'a', dir: '/a' }, ' Ben@Example.com ').key, 'ben@example.com');
+t('DS-1450 AC5 a login with no readable account stands alone, marked account unknown', JSON.stringify(acct({ tool: 'claude', name: 'login-9', dir: '/l9' }, null)),
+  '{"key":"claude:/l9","email":null,"unknown":true,"label":"login-9 (account unknown)"}');
+const groups = L.groupByAccount([['a', 'X@y.io'], ['b', null], ['c', 'x@Y.io'], ['d', null]], ([n, e]) => acct({ tool: 'claude', name: n, dir: `/${n}` }, e));
+t('DS-1450 AC1/AC5 two logins on one account group as one; each unknown stands alone', groups.map((g) => `${g.label}=${g.items.map(([n]) => n).join('+')}`).join(' '), 'x@y.io=a+c b (account unknown)=b d (account unknown)=d');
 for (const d of [L2, L3, L4]) rmSync(d, { recursive: true, force: true });
 
 // ---- pin and migrate (DS-530), each scenario in a fresh HOME and config folder
@@ -374,7 +434,7 @@ function scenario(file, signed = {}) {
   const path = join(cfg, 'subscriptions.md');
   if (file !== null) writeFileSync(path, file);
   const e = { ...env, HOME: home, DESK_CONFIG_ROOT: cfg };
-  const run = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', ...a], { env: e, cwd: T, encoding: 'utf8' },
+  const run = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', ...a], { env: e, cwd: T, encoding: 'utf8' },
     (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout, err: stderr })));
   const read = () => { process.env.HOME = home; const r = readSubscriptions(path); process.env.HOME = H; return r; };
   return { home, path, run, read, text: () => readFileSync(path, 'utf8'), has: () => existsSync(path) };
@@ -555,7 +615,7 @@ t('a login a repo\'s Subscription row runs on cannot be turned off', /acme__widg
 const workerEnv = { ...env, DESK_AUTOPILOT_WORKER: '1' };
 let held;
 writeFileSync(SUBS, OLD);
-c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', 'list'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ rc: err ? 1 : 0, out: stdout })));
+c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'list'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ rc: err ? 1 : 0, out: stdout })));
 t('migrate a worker is shown the migrated rules and writes nothing', `${c.rc} ${/^claude\s+login-2\s.*default$/m.test(c.out)} ${readFileSync(SUBS, 'utf8') === OLD}`, '0 true true');
 
 // A login set off beside a default is kept off: only the older rules migrate.
@@ -582,7 +642,7 @@ held = readFileSync(SUBS, 'utf8');
 c = await cli('remove', 'claude', 'login-3');
 t('default AC9 removing the default is refused', `${c.rc} ${/make another subscription the default first/.test(c.out)}`, '1 true');
 t('default AC9 and the file is unchanged', readFileSync(SUBS, 'utf8'), held);
-c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', 'default', 'claude', 'login-2'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout + stderr })));
+c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'default', 'claude', 'login-2'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout + stderr })));
 t('default AC10 refused to a worker as set is', `${c.rc} ${readFileSync(SUBS, 'utf8') === held}`, '4 true');
 for (const rule of ['off', 'unused']) {
   c = await cli('set', 'claude', 'login-3', rule);
@@ -612,7 +672,7 @@ c = await cli('check');
 t('default AC11 a found folder is listed as unused', `${/^claude\s+login-9\s.*unused$/m.test(c.out)} ${/standby/.test(c.out)}`, 'true false');
 // AC12: no file and one Claude login: ~/.claude is the default, and nothing is written.
 const empty = join(T, 'empty-config');
-c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', 'list'], { env: { ...env, DESK_CONFIG_ROOT: empty }, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ out: stdout })));
+c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'list'], { env: { ...env, DESK_CONFIG_ROOT: empty }, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ out: stdout })));
 t('default AC12 no file: ~/.claude is the Claude default', /^claude\s+default\s+~\/\.claude\s+default$/m.test(c.out), true);
 t('default AC12 and no file is written', existsSync(join(empty, 'subscriptions.md')), false);
 
@@ -667,6 +727,25 @@ t('a fallback that cannot take work holds as before', `${fc.on} ${fc.held} ${fc.
 fc = fallbackCall({ def: DEF, fallback: null, full: FULL, now: NOW });
 t('AC4 no fallback: the default, nothing said', `${fc.on} ${fc.line} ${fc.record}`, 'default null undefined');
 t('AC4 no fallback any more: a stale record is cleared', fallbackCall({ def: DEF, fallback: null, full: FULL, record: { login: 'login-4' } }).record, null);
+
+// ---- DS-1275: OpenCode Go rows, the Repos table and the numbers
+const GO_FILE = ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',
+  '| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |', '| `codex` | `default` | `~/.codex` | `default` |', '',
+  '## OpenCode Go', '', '| Name | Account | Plan | Model |', '|---|---|---|---|', '| `gmail` | `Ben@X.io` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |', '',
+  '## Repos', '', '| Repo | Coding | Reviews |', '|---|---|---|', '| `acme__web` | `claude default` | `-` |', '| `acme__api` | `b@x.io` | `codex default` |', ''].join('\n');
+const gs = parseSubscriptions(GO_FILE);
+t('DS-1275 a Go row is a subscription, not a login', `${gs.errors.length} ${gs.logins.map((l) => l.tool).join(',')} ${gs.go.map((g) => `${g.name}:${g.account}:${g.plan}:${g.model}`).join(',')}`, '0 claude,codex gmail:ben@x.io:Go Plus:opencode-go/kimi-k3.1-pro');
+t('DS-1275 the numbers follow the file, across kinds', L.numbered(gs).map((s) => `${s.n}:${s.tool}`).join(' '), '1:claude 2:opencode-go 3:codex');
+t('DS-1275 the Repos table is read, by name and by email', `${gs.pinsMigrated} ${gs.repos.map((r) => `${r.slug}=${L.pinWord(r.coding)}/${L.pinWord(r.reviews)}`).join(' ')}`, 'true acme__web=claude default/- acme__api=b@x.io/codex default');
+const gsText = renderSubscriptions(gs.logins, gs.removed, L.restOf(gs));
+t('DS-1275 the file round-trips with its Go rows, in place, and its Repos table', renderSubscriptions(parseSubscriptions(gsText).logins, [], L.restOf(parseSubscriptions(gsText))), gsText);
+t('DS-1275 the Go row keeps its place in the Logins table', /`default` \| `~\/\.claude`[^\n]*\n\| `opencode-go`[^\n]*\n\| `codex`/.test(gsText), true);
+t('DS-1275 a pin naming no kind is named and left out', parseSubscriptions(GO_FILE.replace('`claude default` | `-`', '`someone` | `-`')).errors[0], 'line 17: acme__web: a pin is <kind> <name> (claude, codex, opencode-go), a Claude account\'s email, or -');
+t('DS-1275 a file with no Repos table has its pins in the repos\' rows', parseSubscriptions(ROWS([])).pinsMigrated, false);
+t('DS-1275 an empty Repos table still holds the pins, so no list migrates again', parseSubscriptions(renderSubscriptions(gs.logins, [], { pinsMigrated: true })).pinsMigrated, true);
+const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |',
+  '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
+t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
 console.log(fails ? `${fails} FAILED` : 'all logins checks passed');
 process.exit(fails ? 1 : 0);

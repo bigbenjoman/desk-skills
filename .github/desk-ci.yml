@@ -1,0 +1,5 @@
+# desk-skills' AWS runners (skills/desk-ci/SKILL.md, "A repo's AWS runners"). tests.yml and
+# base-tests.yml overflow onto this label while GitHub-hosted jobs queue (ci-overflow.yml, which runs
+# on it too); every other workflow stays on GitHub-hosted runners.
+aws-runner-labels: [studia-linux-arm64-4cpu]
+hosted-workflows: [aws-fallback-watch.yml, behaviour-change.yml, ci-main-red.yml, nightly-macos.yml]

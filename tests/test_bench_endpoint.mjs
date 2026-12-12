@@ -9,7 +9,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseUrlProblem, endpointArms, endpointEnv, loginReach, readKey } from '../desk/bin/bench-endpoint.mjs';
-import { bodyAllowance, withKey } from '../desk/bin/endpoint-proxy.mjs';
+import { bodyAllowance, responseValue, withKey } from '../desk/bin/endpoint-proxy.mjs';
 import { armSettings } from '../desk/bin/bench.mjs';
 import { HOME } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
@@ -43,7 +43,8 @@ git('remote', 'add', 'origin', 'git@github.com:acme/widgets.git');
 
 const configRoot = join(dir, 'config');
 mkdirSync(join(configRoot, 'repos', 'acme__widgets'), { recursive: true });
-writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Repo
+// Its §3 opencode-go row names the Go model the bench's Go arm runs on.
+const widgetsConfig = (goCell) => writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Repo
 | Field | Value |
 |---|---|
 | GitHub repo | \`acme/widgets\` |
@@ -54,6 +55,11 @@ writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Re
 |---|---|
 | Primary repo root | \`${repo}\` |
 | Worktrees directory | \`${join(dir, 'wt')}\` |
+
+## 3. Permissions
+| Key | What | Recommended | Your setting |
+|---|---|---|---|
+| \`opencode-go\` | models | \`no\` | ${goCell} |
 
 ## 4. Toolchain
 | Field | Value |
@@ -68,6 +74,7 @@ writeFileSync(join(configRoot, 'repos', 'acme__widgets', 'config.md'), `## 0. Re
 | Database migrate | \`none\` |
 | Unit tests | \`sh run-tests.sh\` |
 `);
+widgetsConfig('`kimi-k3.1-pro eu zero-retention`');
 
 const setDir = join(dir, 'set');
 mkdirSync(join(setDir, 'hidden', 'tests'), { recursive: true });
@@ -171,7 +178,9 @@ const run = (args, env = {}) => {
   rmSync(upstreamLog, { force: true });
   return spawnSync(process.execPath, [SCRIPT, '--tasks', setFile, '--max-budget-usd', '1', '--seed', '1', '--providers', providersFile, '--plans', plansFile, ...args], { cwd: dir, encoding: 'utf8', env: {
     ...gitEnv, PATH: `${bin}:${process.env.PATH}`, STUB_LOG: stubLog, DESK_CONFIG_ROOT: configRoot, DESK_LOCK_DIR: join(dir, 'locks'), DESK_USAGE_DIR: usage, DESK_MACHINE: machine,
-    CLAUDE_CODE_OAUTH_TOKEN: 'oauth-inherited', ANTHROPIC_API_KEY: 'api-key-inherited', CLAUDE_CONFIG_DIR: inherited, ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ...env,
+    CLAUDE_CODE_OAUTH_TOKEN: 'oauth-inherited', ANTHROPIC_API_KEY: 'api-key-inherited', CLAUDE_CONFIG_DIR: inherited, ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    // The guard reads Go's usage meter as each Go run starts: nothing listens here, so no run reaches OpenCode.
+    DESK_OPENCODE_USAGE_URL: 'http://127.0.0.1:9/', ...env,
   } });
 };
 const resultOf = (out) => { const d = readdirSync(join(out, 'runs'))[0]; return JSON.parse(readFileSync(join(out, 'runs', d, 'result.json'), 'utf8')); };
@@ -244,6 +253,17 @@ refusedRun('AC3 an Anthropic base URL', () => providers({ base_url: 'https://api
 providers();
 refusedRun('a provider with no entry', () => writeFileSync(providersFile, JSON.stringify({ providers: {} })), /arm go-kimi is on opencode-go, and the providers file .* has no entry for it/);
 providers();
+// DS-1452: the task's repo's config §3 opencode-go row, refused the same way.
+refusedRun('DS-1452 AC1 the task repo\'s row unset', () => widgetsConfig('`TODO`'),
+  /refusing to start: arm go-kimi would send task fix from acme\/widgets to OpenCode Go, and that repo's config §3 opencode-go names no OpenCode Go model/);
+refusedRun('DS-1452 AC1 the row no', () => widgetsConfig('`no`'), /that repo's config §3 opencode-go names no OpenCode Go model/);
+refusedRun('DS-1452 AC3 a row naming another model', () => widgetsConfig('`glm-5.3 us zero-retention`'),
+  /that repo's config §3 opencode-go does not name kimi-k3\.1-pro \(it names glm-5\.3\), so no repo content may be sent to it/);
+refusedRun('DS-1452 AC5 a row span without the mark', () => widgetsConfig('`kimi-k3.1-pro eu`'), /config §3 opencode-go span `kimi-k3\.1-pro eu` has no `zero-retention` mark/);
+widgetsConfig('`no`');
+r = run(['--arm', 'kimi=kimi/kimi-k3.1-pro', '--out', join(dir, 'out-direct-2')]);
+t('DS-1452 the row `no` does not hold back an arm on another provider', r.status, 0);
+widgetsConfig('`kimi-k3.1-pro eu zero-retention`');
 
 // The checks on their own.
 t('AC2 a key file open to its owner only is read', readKey(keyFile).key, KEY);
@@ -290,6 +310,10 @@ t('a stream\'s last allowance', bodyAllowance('data: {"type":"message_start","me
 t('the old place, opencode beside usage, is still read', `${bodyAllowance(JSON.stringify(fx.legacy), 'application/json')} ${bodyAllowance('data: {"type":"message_delta","opencode":{"allowance":0.4}}\n', 'text/event-stream')}`, '0.3 0.4');
 t('usage with no opencode carries none', bodyAllowance('data: {"type":"message_delta","usage":{"output_tokens":3}}\n', 'text/event-stream'), undefined);
 t('a stream with none', bodyAllowance('data: {"type":"message_stop"}\n', 'text/event-stream; charset=utf-8'), undefined);
+// DS-1495: an upstream error is recorded by its status alone, so the guard knows the run was cut short.
+const upstream502 = JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'Upstream response was invalid' } });
+t('DS-1495 a 502 is recorded as an upstream error, its body unread', JSON.stringify(responseValue(502, upstream502, 'application/json')), '{"error":502}');
+t('DS-1495 a 2xx with no allowance is still null', `${responseValue(200, JSON.stringify(fx.missing), 'application/json')} ${responseValue(200, JSON.stringify(fx.good), 'application/json')}`, 'null 0.3');
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
 process.exit(fails ? 1 : 0);

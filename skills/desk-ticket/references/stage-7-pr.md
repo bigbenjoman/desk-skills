@@ -78,7 +78,7 @@ also needs `pr-merge-green`), and §4 Repo merge settings (`desk-env get repo-me
 Stage 4b post (the method is §4 Merge method, `desk-env get merge-method`):
 
 ```bash
-gh pr ready <n> && node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
+gh pr ready <n> && node ~/.claude/desk/bin/gate.mjs may-arm <n> && gh pr merge <n> --auto --<§4 Merge method> --match-head-commit <headRefOid>
 ```
 
 **Never arm auto-merge while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a
@@ -89,6 +89,11 @@ for, and leave the merge to the merge driver; with no driver running, merge it y
 `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` prints `.gate.state` `pass`, and quote its
 `.gate.reasons` while it does not. Its `autoMergeHold` field says the same: when it is not null, never
 arm.
+
+**Never arm auto-merge on a batch's promotion or epic PR while its children are not all through.**
+GitHub would merge the half-finished epic into the default branch once its required checks pass.
+`gate.mjs may-arm <n>` refuses then too (exit 3, naming the open children), reading the batch's queue;
+leave that PR to the merge driver and the batch, which disarms any auto-merge armed on it.
 
 **Every merge is claimed and recorded** in the machine-wide merge log, so the merge driver and
 another session never race one PR and who merged it is on record. Before merging or arming:

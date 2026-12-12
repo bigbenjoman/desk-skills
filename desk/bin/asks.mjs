@@ -7,6 +7,9 @@ import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { CONTRACT_KEYS } from './needs-you-contract.mjs';
 
 const asksPath = (stateDir) => join(stateDir, 'asks.json');
+// An `until` entry naming a PR of the repo, `#<n>`, rather than a ticket: the reconcile step
+// (pass/reconcile.mjs) closes the ask once every PR and ticket it names has merged.
+export const PR_UNTIL = /^#\d+$/;
 
 // The file's asks, [] when there is none. An unreadable file reads as none here; changing it refuses.
 export function readAsks(stateDir) {
@@ -31,7 +34,8 @@ function update(stateDir, change) {
 
 // Adds `text`, or finds it already there: { id, added, until }. Ids never repeat, so a put-off one stays its own.
 // `until`: the tickets the ask waits on, when it is a wait on them (needs-you.mjs ask --until), which
-// pruneAsks drops once every one is finished; an ask with none stays until the person says done. Asked
+// pruneAsks drops once every one is finished; an ask with none stays until the person says done. An
+// entry `#<n>` (PR_UNTIL) is a PR it waits on instead, which only the reconcile step reads. Asked
 // again with an `until`, that list replaces the one kept; asked again with none, the kept one stands.
 // `until` in the result is what is kept, so a caller says what a pass will act on. `settles: 'admit'`
 // marks an ask its tickets' admission settles too (intake.mjs admit's ask to start a session), which
@@ -48,7 +52,10 @@ function update(stateDir, change) {
 // `invariant` (the one it broke) is kept on a new ask, and needs-you lists it with both.
 // `contract` ({ blocked, why_you, recommendation, if_silent, reversible }, needs-you-contract.mjs) is kept
 // on the ask; asked again with one, it replaces the one kept.
-export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, choice = null, kind = null, invariant = null, contract = null } = {}) {
+// `settles: 'promise'` with `flow` marks the promises check's ask that a flow stopped (promises.mjs
+// watchTick): raised again for that flow within `window` ms of the one kept, it takes the new text under
+// the kept id rather than adding a second ask for the same finding.
+export function addAsk(stateDir, text, now = Date.now(), { until = [], settles = null, rows = null, login = null, flow = null, window = 0, choice = null, kind = null, invariant = null, contract = null } = {}) {
   const keys = [...new Set(until)];
   const told = contract ? Object.fromEntries(Object.entries(contract).filter(([, v]) => v)) : null;
   const pick = choice?.options?.length >= 2 ? Object.fromEntries(Object.entries({ options: [...choice.options], recommended: choice.recommended ?? null,
@@ -64,10 +71,12 @@ export function addAsk(stateDir, text, now = Date.now(), { until = [], settles =
     }
     // A reviewer's ask, or the tmpfs one, kept up to date takes the new text and keeps its id, so a not-now on it holds.
     const kept = settles === 'reviewer' && login ? f.asks.find((a) => a.settles === 'reviewer' && a.login === login)
-      : settles === 'tmpfs' ? f.asks.find((a) => a.settles === 'tmpfs') : null;
+      : settles === 'tmpfs' ? f.asks.find((a) => a.settles === 'tmpfs')
+        : settles === 'promise' && flow ? f.asks.find((a) => a.settles === 'promise' && a.flow === flow && now - Date.parse(a.at) < window) : null;
     if (kept) { kept.text = text; return { id: kept.id, added: false, until: [], ask: { ...kept } }; }
     const id = f.next ?? Math.max(0, ...f.asks.map((a) => a.id)) + 1;
-    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles } : null;
+    const drift = settles === 'drift' && rows?.length ? { settles, rows: [...rows] } : settles === 'reviewer' && login ? { settles, login } : settles === 'tmpfs' ? { settles }
+      : settles === 'promise' && flow ? { settles, flow } : null;
     const a = { id, text, at: new Date(now).toISOString(), ...(keys.length ? { until: keys, ...(settles ? { settles } : {}) } : drift ?? {}), ...(pick ?? {}),
       ...(kind ? { kind } : {}), ...(kind && invariant ? { invariant } : {}), ...(told ?? {}) };
     f.asks.push(a);
@@ -85,6 +94,9 @@ export function answerAsk(stateDir, id, { chose, by = 'person', at = Date.now(),
   return update(stateDir, (f) => {
     const a = f.asks.find((x) => x.id === id);
     if (!a || (due && !isDue(a, at))) return null;
+    // A choice ask is answered only by one of its options: its readers (dependabot.mjs tap, intake.mjs
+    // coveredAnswers) map `chose` to an option, so free text there would read as a choice nobody made.
+    if (a.options?.length >= 2 && !a.options.includes(chose)) throw new Error(`"${chose}" is not one of its options (${a.options.join(', ')})`);
     f.asks = f.asks.filter((x) => x.id !== id);
     // One applied by default is `logged: false` until its decision is in the log (markLogged), so a pass
     // whose log write failed retries it (unlogged).
@@ -109,11 +121,13 @@ export function answeredAsks(stateDir) {
   try { return JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).answered ?? []; } catch { return []; }
 }
 
-// Removes ask `id`; whether it was there.
-export function removeAsk(stateDir, id) {
+// Removes ask `id`; whether it was there. With `until`, only while the ask still waits on exactly those,
+// decided under the lock: one asked again meanwhile with another `until` is kept.
+export function removeAsk(stateDir, id, { until = null } = {}) {
+  const same = (a) => until == null || [...(a.until ?? [])].map(String).sort().join() === [...until].map(String).sort().join();
   return update(stateDir, (f) => {
     const n = f.asks.length;
-    f.asks = f.asks.filter((a) => a.id !== id);
+    f.asks = f.asks.filter((a) => a.id !== id || !same(a));
     return f.asks.length < n;
   });
 }

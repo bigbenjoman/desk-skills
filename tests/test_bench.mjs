@@ -1,6 +1,6 @@
 // suite: bench (frozen tasks in throwaway checkouts, scored by hidden tests)
 // layer: L2
-// budget: 45 DS-943 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 32-34 s on CI)
+// budget: 95 DS-1418 (whole bench runs: a checkout, a stub session and the hidden tests per task and arm; 76 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, readdirSync, realpathSync, utimesSync } from 'node:fs';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';

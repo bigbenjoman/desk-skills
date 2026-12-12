@@ -138,9 +138,9 @@ const SHA = /^[0-9a-f]{40}$/;
 const MAIN_REF = 'refs/remotes/origin/main';
 function movedFrom(git, from, v) {
   if (!SHA.test(from ?? '') || !SHA.test(v.commit) || from === v.commit) return {};
-  const skip = (why) => ({ why: `the move ${from.slice(0, 12)} -> ${v.commit.slice(0, 12)} is not recorded for the release watch: ${why}` });
+  const skip = (why) => ({ why: `the move ${from.slice(0, 12)} -> ${v.commit.slice(0, 12)} is not recorded for the release watch: ${why}` }); // cut-ok: a sha
   if (v.dirty) return skip('the checkout has uncommitted changes');
-  if (git('merge-base', '--is-ancestor', from, v.commit).status !== 0) return skip(`${from.slice(0, 12)} is not an ancestor of it`);
+  if (git('merge-base', '--is-ancestor', from, v.commit).status !== 0) return skip(`${from.slice(0, 12)} is not an ancestor of it`); // cut-ok: a sha
   if (git('merge-base', '--is-ancestor', v.commit, MAIN_REF).status !== 0) return skip(`it is not on ${MAIN_REF.replace('refs/remotes/', '')}`);
   const n = git('rev-list', '--first-parent', '--count', `${from}..${v.commit}`);
   const merges = Number(n.stdout.trim());
@@ -470,7 +470,7 @@ if (isMain()) {
       console.log(`${v.commit}${v.dirty ? ' (with uncommitted changes)' : ''}${v.dirty === null ? ' (not a git checkout)' : ''}`);
       if (why) console.error(`installed: ${why}`);
       // Not awaited: release-watch.mjs imports this module, which must finish evaluating first.
-      if (move) recordMove(move).catch((e) => console.error(`installed: the release ${move.from.slice(0, 12)} -> ${move.to.slice(0, 12)} was not recorded for the release watch: ${e.message}`));
+      if (move) recordMove(move).catch((e) => console.error(`installed: the release ${move.from.slice(0, 12)} -> ${move.to.slice(0, 12)} was not recorded for the release watch: ${e.message}`)); // cut-ok: a sha
     }
     else if (cmd === 'version') { const v = readInstalled(); if (v) console.log(v.commit); }
     else if (cmd === 'running') { const v = runningVersion(); if (v) console.log(v); }

@@ -72,7 +72,7 @@ export function dispatchCall({ argv, items, repo, defaultBranch: def, batchBase:
     if (rest[i] !== '-f') return { refused: `"${rest[i]}" is not -f: inputs are given as -f key=value, and nothing else` };
     const pair = rest[i + 1] ?? '';
     const eq = pair.indexOf('=');
-    const key = eq > 0 ? pair.slice(0, eq) : '';
+    const key = eq > 0 ? pair.slice(0, eq) : ''; // cut-ok: to an '=''s position
     if (!KEY.test(key)) return { refused: `"${pair}" is not key=value` };
     if (given.some(([k]) => k === key)) return { refused: `input ${key} is given twice` };
     const value = pair.slice(eq + 1);

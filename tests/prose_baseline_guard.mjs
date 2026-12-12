@@ -31,7 +31,7 @@ const parse = (text) => JSON.parse(text || '[]');
 
 // <path> as it is at <ref>, or '' where the ref or the file is missing.
 export function fileAtRef(ref, path) {
-  try { return execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
+  try { return execFileSync('git', ['show', `${ref}:${path}`], { encoding: 'utf8', maxBuffer: 64 << 20, stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return ''; }
 }
 
 // The <ref> of `<script> --base <ref>`, the only arguments a base guard takes; anything else exits 2.

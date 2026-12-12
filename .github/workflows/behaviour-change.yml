@@ -3,9 +3,10 @@ name: behaviour change
 # A pull request that adds, changes or removes a row of the behaviour registry (desk/bin/behaviours.mjs)
 # carries the behaviour-change label and a one-line CHANGELOG.md entry (desk/bin/behaviour-change.mjs).
 # Its own workflow, so adding or removing a label reruns this check alone and not the suites.
+# A draft PR skips it, as tests.yml does; marking it ready runs it on its head.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
 
 permissions:
   contents: read
@@ -17,6 +18,7 @@ concurrency:
 jobs:
   behaviour-change:
     name: behaviour change
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

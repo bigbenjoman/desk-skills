@@ -9,6 +9,8 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { stablePath } from '../desk/bin/desk-env.mjs';
+import { plist } from '../desk/bin/installed.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -34,6 +36,7 @@ const fail = join(dir, sub + '.exit');
 if (sub === 'install') {
   const i = args.indexOf('--interval');
   writeFileSync(join(dir, 'every'), i < 0 ? '180' : args[i + 1]);
+  writeFileSync(join(dir, 'install.path'), process.env.PATH ?? '');
   if (existsSync(fail)) { writeFileSync(file, 'installed'); console.error('supervisor: launchctl bootstrap failed: Bootstrap failed: 5: Input/output error'); process.exit(Number(readFileSync(fail, 'utf8'))); }
   writeFileSync(file, 'loaded');
   console.log('supervisor: installed com.desk-skills.supervisor.acme__repo: a pass every 180s');
@@ -71,7 +74,7 @@ const run = (cmd, platform = 'darwin') => {
   rmSync(join(T, 'calls'), { force: true });
   const p = spawnSync(process.execPath, [BIN, cmd], { cwd: ROOT, encoding: 'utf8',
     env: { PATH: `${FAKES}:${process.env.PATH}`, HOME: join(T, 'home'), DESK_CONFIG: CFG, DESK_MACHINE: join(T, 'none.md'), DESK_REPO_DIR: ROOT,
-      DESK_SUPERVISOR_MJS: FAKE, DESK_MIRROR_MJS: MIRROR, DESK_PLATFORM: platform } });
+      DESK_REPO_OVERRIDE: 'acme/repo', DESK_SUPERVISOR_MJS: FAKE, DESK_MIRROR_MJS: MIRROR, DESK_PLATFORM: platform } });
   let out = null;
   try { out = JSON.parse(p.stdout); } catch { out = { raw: p.stdout, err: p.stderr }; }
   return { code: p.status, out, calls: calls() };
@@ -115,6 +118,24 @@ r = run('ensure');
 t('DS-1249 AC8 a supervisor that fails to install installs no mirror', `${r.code} ${r.out.mirror} ${mirrorCalls()}`, '11 undefined ');
 failing('install', null);
 
+// DS-1525 AC3: a loaded agent whose plist PATH names a release folder is rewritten, its PATH through
+// ~/.claude/desk/bin; one whose PATH names none is left as it is.
+const DESK = join(T, 'home', '.claude', 'desk');
+const slug = 'acme__repo';
+const PLIST = join(T, 'home', 'Library', 'LaunchAgents', `com.desk-skills.supervisor.${slug}.plist`);
+mkdirSync(dirname(PLIST), { recursive: true });
+const agentPlist = (path) => writeFileSync(PLIST, plist({ Label: `com.desk-skills.supervisor.${slug}`, WorkingDirectory: ROOT, EnvironmentVariables: { PATH: path, DESK_REPO_DIR: ROOT } }));
+agentPlist(`${DESK}/releases/r1/bin/gh-shim:/usr/bin:/bin`); setState('loaded', '300');
+r = run('ensure');
+t('DS-1525 AC3 ensure rewrites a loaded agent whose PATH names a release folder, keeping its interval', `${r.code} ${r.out.ok} ${r.out.rewritten} ${r.calls}`, '0 true true status install --reload --interval 300');
+t('DS-1525 AC3 the rewrite\'s PATH names ~/.claude/desk/bin, not the release folder', readFileSync(join(T, 'install.path'), 'utf8'), `${DESK}/bin/gh-shim:/usr/bin:/bin`);
+agentPlist(`${DESK}/bin/gh-shim:/usr/bin:/bin`);
+r = run('ensure');
+t('DS-1525 AC3 a loaded agent whose PATH names no release folder is left as it is', `${r.code} ${r.out.rewritten} ${r.calls}`, '0 undefined status');
+rmSync(PLIST);
+t('DS-1525 AC3 stablePath names each release folder through the stable bin, once, and leaves the rest',
+  stablePath('/h/releases/r1/bin/gh-shim:/h/bin/gh-shim:/h/releases/r2/bin:/h/releases/r1/lib:/usr/bin', '/h'), '/h/bin/gh-shim:/h/bin:/h/releases/r1/lib:/usr/bin');
+
 // AC4: supervisor row, already loaded: handed over, nothing installed.
 setState('loaded');
 r = run('stage4');
@@ -156,14 +177,34 @@ for (const s of ['loaded', 'none']) {
   t(`AC7 ${s}: touches no supervisor`, r.calls, '');
 }
 
-// AC8: no row (or TODO) behaves as session and says /desk-setup can set it.
+// DS-1440 AC1: no row (or TODO) where a supervisor can run hands the batch to it, installing it if
+// it is not, and says the row is unset and /desk-setup can set it.
 for (const [name, v] of [['no row', null], ['TODO', '`TODO`']]) {
   config(v);
   setState('loaded');
   r = run('stage4');
-  t(`AC8 ${name}: runs in the session`, `${r.code} ${r.out.by}`, '0 session');
-  t(`AC8 ${name}: says /desk-setup can set it`, /not set.*\/desk-setup can set it/.test(r.out.note ?? ''), true);
-  t(`AC8 ${name}: touches no supervisor`, r.calls, '');
+  t(`DS-1440 AC1 ${name} on macOS, loaded: handed to the supervisor`, `${r.code} ${r.out.by} ${r.out.installed} ${r.calls}`, '0 supervisor false status');
+  t(`DS-1440 AC1 ${name}: says the row is unset and /desk-setup can set it`, /not set.*supervisor runs this batch.*\/desk-setup can set it/.test(r.out.note ?? ''), true);
+  setState('none');
+  r = run('stage4');
+  t(`DS-1440 AC1 ${name} on macOS, not installed: installed, then handed over`, `${r.code} ${r.out.by} ${r.out.installed} ${r.calls}`, '0 supervisor true status install status');
+  t(`DS-1440 AC1 ${name}: the note says both`, /not set.*; the supervisor was not installed/.test(r.out.note ?? ''), true);
+}
+config(null);
+systemd(true); setState('none');
+r = run('stage4', 'linux');
+t('DS-1440 AC1 no row on Linux with systemd: installed, then handed over', `${r.code} ${r.out.by} ${r.out.installed} ${r.calls}`, '0 supervisor true status install status');
+failing('install', 1); setState('none');
+r = run('stage4');
+t('DS-1440 AC1 no row, install fails: the session runs it, exit 11 with the retry', `${r.code} ${r.out.by} ${!!r.out.retry}`, '11 session true');
+failing('install', null);
+
+// DS-1440 AC2: no row where no supervisor can run: the session, with the reason, touching no supervisor.
+systemd(false); setState('none');
+for (const [platform, why] of [['win32', /not set, but the supervisor needs macOS launchd or Linux systemd/], ['linux', /not set, but systemctl --user does not answer/]]) {
+  r = run('stage4', platform);
+  t(`DS-1440 AC2 no row on ${platform}: runs in the session`, `${r.code} ${r.out.by} ${r.calls}`, '0 session ');
+  t(`DS-1440 AC2 no row on ${platform}: says why the supervisor cannot run`, why.test(r.out.note ?? ''), true);
 }
 
 // An unreadable row is said and read as session; a supervisor row off macOS reads as session too.
@@ -181,6 +222,16 @@ t('#735 Linux with systemd: handed to the supervisor, installed', `${r.code} ${r
 systemd(false); setState('none');
 r = run('stage4', 'linux');
 t('#735 Linux without systemd: runs in the session and says why', `${r.code} ${r.out.by} ${/systemctl --user/.test(r.out.note ?? '')} ${r.calls}`, '0 session true ');
+
+// DS-1440: runByValue, what intake, the supervisor's takeover and desk-q read the row as: unset is the
+// supervisor where one can run, a set row is itself.
+const valueOf = (raw, platform) => spawnSync(process.execPath, ['--input-type=module', '-e',
+  `import { runByValue } from ${JSON.stringify(BIN)}; console.log(runByValue(${JSON.stringify(raw)}))`],
+{ cwd: ROOT, encoding: 'utf8', env: { PATH: `${FAKES}:${process.env.PATH}`, HOME: join(T, 'home'), DESK_CONFIG: CFG, DESK_MACHINE: join(T, 'none.md'), DESK_REPO_DIR: ROOT, DESK_PLATFORM: platform } }).stdout.trim();
+systemd(false);
+t('DS-1440 runByValue: unset is supervisor on macOS and on Linux with systemd, session elsewhere; a set row is itself',
+  [valueOf('', 'darwin'), valueOf('', 'win32'), valueOf('', 'linux'), (systemd(true), valueOf('', 'linux')), valueOf('session', 'darwin'), valueOf('supervisor', 'win32')].join(' '),
+  'supervisor session session supervisor session supervisor');
 
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }

@@ -1,4 +1,4 @@
-// suite: desk-q supervisor on, off and status (command and s key)
+// suite: desk-q supervisor on, off, install and status (command and s key), and a repo's config rows (set)
 // layer: L2
 // desk-q's supervisor command against fixture repos under a temporary HOME, DESK_HOME and
 // DESK_CONFIG_ROOT, with a fake supervisor.mjs (DESK_SUPERVISOR_MJS) that keeps each repo's agent
@@ -113,7 +113,7 @@ t('AC3 a repo with no batch has a status too', run(['forewatt', 'supervisor']).o
 setState('pr-ninja', 'installed');
 t('AC3 installed but not loaded says so', /^pr-ninja: the supervisor is installed but not loaded, so no passes run\./.test(run(['pr-ninja', 'supervisor']).out), true);
 setState('pr-ninja', 'none');
-t('anything but on or off is refused', /On, off or its status\?/.test(run(['voicepa', 'supervisor', 'maybe']).err), true);
+t('anything but on, off or install is refused', /On, off, install or its status\?/.test(run(['voicepa', 'supervisor', 'maybe']).err), true);
 
 // ---- AC7: an install that fails
 writeFileSync(join(SUP, 'install.exit'), '1');
@@ -159,6 +159,70 @@ t('AC9 the config is unchanged', readFileSync(cfgPath('pr-ninja'), 'utf8') === c
 t('AC9 the queue, and its approvals, are unchanged', readFileSync(qPath('pr-ninja'), 'utf8') === qBefore, true);
 setState('pr-ninja', 'none');
 
+// ---- DS-1502 AC2: install runs run-by.mjs ensure in the repo's checkout: the supervisor, then this
+// computer's GitHub mirror (a fake, DESK_MIRROR_MJS, failing while MIRROR_FAIL is set).
+const MIRROR = join(T, 'mirror.mjs');
+writeFileSync(MIRROR, "console.log(JSON.stringify(process.env.MIRROR_FAIL ? { ok: false, error: 'systemctl --user enable failed' } : { ok: true, installed: true }));\n");
+env.DESK_MIRROR_MJS = MIRROR;
+clearCalls();
+const inst = run(['forewatt', 'supervisor', 'install']);
+t('DS-1502 AC2 install installs and loads the supervisor, in the repo\'s checkout with its state',
+  `${inst.code} ${stateOf('forewatt')} ${calls().includes(`install ${root('forewatt')} ${root('forewatt')} ${join(env.HOME, '.desk-autopilot', 'acme__forewatt')}`)}`, '0 loaded true');
+t('DS-1502 AC2 and shows the result, the mirror\'s too', inst.out, "forewatt: supervisor installed and loaded. This computer's GitHub mirror is installed now.");
+t('DS-1502 AC2 with it loaded, it says so, and a mirror that fails gives its error and the retry',
+  run(['forewatt', 'supervisor', 'install'], { MIRROR_FAIL: '1' }).out,
+  "forewatt: the supervisor was already installed and loaded, so nothing changed there. This computer's GitHub mirror could not be installed: systemctl --user enable failed. Retry: desk-q forewatt supervisor install");
+setState('forewatt', 'none');
+writeFileSync(join(SUP, 'install.exit'), '1');
+const instBad = run(['forewatt', 'supervisor', 'install']);
+t('DS-1502 AC2 a failed install shows its error and the command to retry',
+  `${instBad.code !== 0} ${/^forewatt: the supervisor could not be installed: .*Bootstrap failed: 5.*\. Retry: \S/.test(instBad.err)}`, 'true true');
+rmSync(join(SUP, 'install.exit'));
+setState('forewatt', 'none');
+
+// ---- DS-1502 AC3: <repo> set changes a config row through desk-env row set, run in the repo's checkout,
+// which names its config by its origin remote.
+spawnSync('git', ['init', '-q', root('forewatt')]);
+spawnSync('git', ['-C', root('forewatt'), 'remote', 'add', 'origin', 'https://github.com/acme/forewatt.git']);
+const cfgWas = readFileSync(cfgPath('forewatt'), 'utf8');
+const setOk = run(['forewatt', 'set', 'pr-merge-green', 'no']);
+t('DS-1502 AC3 set writes the row, keeping the previous copy, and shows it read back',
+  `${setOk.code} ${setOk.out} ${readFileSync(`${cfgPath('forewatt')}.bak`, 'utf8') === cfgWas}`, `0 forewatt: SET §3 pr-merge-green: \`ask\` -> \`no\` (previous copy: ${cfgPath('forewatt')}.bak) true`);
+const cfgNow = readFileSync(cfgPath('forewatt'), 'utf8');
+const setBad = run(['forewatt', 'set', 'pr-merge-green', 'sometimes']);
+t('DS-1502 AC3 a value the row does not take is refused naming the form, and nothing is written',
+  `${setBad.code !== 0} ${setBad.err} ${readFileSync(cfgPath('forewatt'), 'utf8') === cfgNow}`, 'true forewatt: nothing written: §3 pr-merge-green: "sometimes" is not `yes`, `ask` or `no` true');
+t('DS-1502 AC3 a value row given words for one value says to quote it',
+  /takes one value, not 2\. Put a value with spaces in double quotes\.$/.test(run(['forewatt', 'set', 'repo-description', 'a', 'shop']).err), true);
+t('DS-1502 AC3 a quoted value with spaces is one value', run(['forewatt', 'set', 'repo-description', '"a', 'shop"']).out.startsWith('forewatt: SET §0 One-line description: (no row) -> `a shop`'), true);
+t('DS-1502 AC3 set and machine set without a value say what they take',
+  `${run(['forewatt', 'set']).err.startsWith('Which row, and what value?')} ${run(['machine', 'set']).err.startsWith('Which value?')}`, 'true true');
+
+// ---- DS-1502 AC2: ensure rewrites a loaded agent whose PATH names a release folder. install says so,
+// and a rewrite that fails is a failure with its error and the retry, though ensure still answers ok.
+// The agent file is written by hand, with the keys installed.mjs's readPlist reads: importing that
+// module here would load desk-env.mjs before this suite's HOME is set.
+const PLIST = join(env.HOME, 'Library', 'LaunchAgents', 'com.desk-skills.supervisor.acme__forewatt.plist');
+mkdirSync(dirname(PLIST), { recursive: true });
+writeFileSync(PLIST, '<plist version="1.0">\n<dict>\n\t<key>Label</key>\n\t<string>com.desk-skills.supervisor.acme__forewatt</string>\n'
+  + `\t<key>WorkingDirectory</key>\n\t<string>${root('forewatt')}</string>\n\t<key>EnvironmentVariables</key>\n\t<dict>\n`
+  + `\t\t<key>PATH</key>\n\t\t<string>${env.DESK_HOME}/releases/r1/bin:/usr/bin:/bin</string>\n`
+  + `\t\t<key>DESK_REPO_DIR</key>\n\t\t<string>${root('forewatt')}</string>\n\t</dict>\n</dict>\n</plist>\n`);
+setState('forewatt', 'loaded');
+clearCalls();
+const instStale = run(['forewatt', 'supervisor', 'install']);
+t('DS-1502 AC2 a loaded agent whose PATH names a release folder is rewritten, and install says so',
+  `${instStale.code} ${calls().some((c) => c.startsWith('install '))} ${instStale.out}`,
+  "0 true forewatt: the supervisor was already installed, and its agent was rewritten and reloaded with its PATH through desk's own bin folder. This computer's GitHub mirror is installed now.");
+setState('forewatt', 'loaded');
+writeFileSync(join(SUP, 'install.exit'), '1');
+const instStaleBad = run(['forewatt', 'supervisor', 'install']);
+t('DS-1502 AC2 a rewrite that fails shows its error and the command to retry, not "nothing changed"',
+  `${instStaleBad.code !== 0} ${instStaleBad.out === ''} ${/^forewatt: the supervisor is installed, but its PATH names a release folder, and rewriting it failed: .*Bootstrap failed: 5.*\. This computer's GitHub mirror is installed now\. Retry: \S/.test(instStaleBad.err)}`, 'true true true');
+rmSync(join(SUP, 'install.exit'));
+rmSync(PLIST);
+setState('forewatt', 'none');
+
 // ---- the full screen: AC4, AC5, AC6 and AC10, in-process. desk-env reads HOME when first imported.
 Object.assign(process.env, env);
 const Q = await import(BIN);
@@ -201,6 +265,12 @@ t('pr-ninja is selected', /^› pr-ninja\s/.test(frame().find((l) => l.startsWit
 await press('s');
 t('AC6 s on a repo with none loaded turns it on with no question', `${stateOf('pr-ninja')} ${frame().some((l) => l.startsWith('Turn off'))}`, 'loaded false');
 t('AC6 and says so', frame().some((l) => l.startsWith('pr-ninja: supervisor on.')), true);
+// DS-1502 AC2: on a repo's Queue, s installs the supervisor through run-by.mjs ensure and shows the result.
+await press('\r');
+setState('pr-ninja', 'none');
+await press('s');
+t('DS-1502 AC2 s on a repo\'s Queue installs it and shows the result', `${stateOf('pr-ninja')} ${frame().some((l) => l.startsWith("pr-ninja: supervisor installed and loaded. This computer's GitHub mirror is installed now."))}`, 'loaded true');
+await press('\x1b');
 process.env.DESK_PLATFORM = 'win32';
 await press('s');
 t('AC8 s on a computer that is neither macOS nor Linux says it needs launchd or systemd', frame().some((l) => l.startsWith('The supervisor needs macOS launchd or Linux systemd')), true);

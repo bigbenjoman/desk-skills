@@ -16,6 +16,7 @@ import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { firstLine } from './ship-times.mjs';
 import { prodTake } from './merge-lease.mjs';
 import { release as releaseLease } from './leases.mjs';
+import { END as DESK_PR_END } from './pr-body.mjs';
 
 // The prod lease a promotion holds while §4 Promotion command runs: the prod-deploy class, refused at
 // `no` (a `yes` config refuses reads as `no`), and the person's go is its approval. The command runs
@@ -74,7 +75,7 @@ export function personSteps(body) {
   if (from < 0) return [];
   const steps = [];
   for (const l of lines.slice(from + 1)) {
-    if (/^#{1,3}\s/.test(l.trim()) || l.trim() === '<!-- desk-pr: end -->') break;
+    if (/^#{1,3}\s/.test(l.trim()) || l.trim() === DESK_PR_END) break;
     const m = /^\s*[-*]\s+\[ \]\s+(.+)$/.exec(l);
     if (m) steps.push(m[1].trim());
   }
@@ -93,7 +94,7 @@ export function renderStagingPage({ slug, ref, range, prs, loose = [], staging }
   const nothing = prs.filter((p) => !p.unread && !p.steps.length);
   const unread = prs.filter((p) => p.unread);
   const lines = [`# Staging check: ${slug}`, '',
-    `${prs.length} PR(s)${loose.length ? ` and ${loose.length} commit(s) with no PR` : ''} merged since \`${ref}\`, \`${range.from.slice(0, 7)}..${range.to.slice(0, 7)}\`. ` +
+    `${prs.length} PR(s)${loose.length ? ` and ${loose.length} commit(s) with no PR` : ''} merged since \`${ref}\`, \`${range.from.slice(0, 7)}..${range.to.slice(0, 7)}\`. ` + // cut-ok: a sha
     `Check them on ${where ? where.map((s) => `\`${s}\``).join(', ') : 'staging (config §4 "Staging" is unset)'}.`, ''];
   if (look.length) {
     lines.push('## To look at', '');
@@ -185,7 +186,7 @@ export function promotionQuestion({ slug, p, dir, name }) {
   const page = join(dir, `${name}-${slug}-staging.md`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(page, p.page);
-  const range = `${p.range.from.slice(0, 12)}..${p.range.to.slice(0, 12)}`;
+  const range = `${p.range.from.slice(0, 12)}..${p.range.to.slice(0, 12)}`; // cut-ok: a sha
   return { key: `promotion:${slug}:${p.range.to}`, range, page, count: p.prs.length + p.loose.length };
 }
 

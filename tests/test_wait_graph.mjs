@@ -277,5 +277,70 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1141 a hold cycle across two batches is listed', j(acrossTwo.cycles.map((c) => c.ids)), j([['/s/r1\tR-1', '/s/r2\tR-2']]));
 }
 
+// ---- DS-1140: the break a dead root's rule recommends, the shadow line, and the reads admit and reconcile make
+{
+  const { breakOf, deadLines, deadRootsMode, personMoves } = await import('../desk/bin/wait-graph.mjs');
+  const g = buildGraph([
+    batch('r', '/s/r', {
+      P: { state: 'parked', park: { question: 'later' } }, Q: { state: 'parked', park: { question: 'which copy?' } }, F: { state: 'failed' }, R: { state: 'running' },
+      'H-1': held('P'), 'H-2': held('H-1'), 'H-3': held('O-1', { held_outside: 'O-1' }), 'H-4': held('Q'),
+    }, {
+      triage: { P: { priority: 'Post-launch' }, 'H-3': { blockers: [{ key: 'O-1', category: 'new', priority: 'Post-launch', assignee: 'Pat Person' }] } },
+    }),
+  ], { person: 'Pat Person' });
+  const root = (k) => g.roots.find((r) => r.key === k);
+  t('DS-1140 AC1 a post-launch root\'s rule recommends releasing what waits on it', breakOf(root('P')).verb, 'release');
+  t('DS-1140 AC1 a put-off root\'s rule recommends answering it', breakOf({ key: 'B', dead: { why: 'put off', by: 'Ben' } }).verb, 'answer');
+  t('DS-1140 the break names the root', /from P\b/.test(breakOf(root('P')).text), true);
+  t('DS-1140 at shadow the pass says, once per dead root holding its tickets, what needs-you would list',
+    j(deadLines(g, '/s/r', 'shadow').map((l) => l.split('; its break')[0])),
+    j(['WAIT-GRAPH DEAD ROOT (shadow wait-graph-dead-roots): needs-you would list P once, holding 2 ticket(s), post-launch (priority Post-launch)',
+      'WAIT-GRAPH DEAD ROOT (shadow wait-graph-dead-roots): needs-you would list O-1 once, holding 1 ticket(s), post-launch (priority Post-launch)']));
+  t('DS-1140 negative control: at off and on the pass says nothing', deadLines(g, '/s/r', 'on').length + deadLines(g, '/s/r', 'off').length, 0);
+  {
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const file = `${mkdtempSync(`${tmpdir()}/dead-lines-`)}/said.json`;
+    const said = (gr, o = {}) => deadLines(gr, '/s/r', 'shadow', { file, ...o }).length;
+    t('DS-1140 with its file, a dry run says each root and remembers none', `${said(g, { dry: true })} ${said(g, { dry: true })}`, '2 2');
+    t('DS-1140 with its file, each dead root is said once, not on every pass', `${said(g)} ${said(g)}`, '2 0');
+    const gone = buildGraph([batch('r', '/s/r', { 'H-3': held('O-1', { held_outside: 'O-1' }) }, { triage: { 'H-3': { blockers: [{ key: 'O-1', category: 'new', priority: 'Post-launch' }] } } })]);
+    t('DS-1140 a root that cleared is said again once it is dead again', `${said(gone)} ${said(g)}`, '0 1');
+  }
+  t('DS-1140 the row reads off, shadow or on, anything else off', j(['on', ' Shadow ', 'yes', null].map(deadRootsMode)), j(['on', 'shadow', 'off', 'off']));
+
+  // A ticket not yet admitted: its blockers, through a chain, end at a dead root; its own record names an outside one post-launch.
+  t('DS-1140 AC2 a blocker whose chain ends at a dead root is found before admit', j(g.deadFrom('/s/r', ['H-2']).map((r) => `${r.key} ${r.dead.why}`)), j(['P post-launch']));
+  t('DS-1140 AC2 an outside blocker its own record gives a post-launch priority is a dead root', j(g.deadFrom('/s/r', ['NEW-9'], [{ key: 'NEW-9', priority: 'Post-launch' }]).map((r) => r.key)), j(['NEW-9']));
+  t('DS-1140 AC2 negative control: a blocker ending at a live root is no dead root', j(g.deadFrom('/s/r', ['H-4', 'F'])), j([]));
+  {
+    // A post-launch blocker of the same batch whose merge is recorded, its Jira still open: through, so no wait.
+    const m = buildGraph([batch('r', '/s/r', {
+      M: { state: 'done', merged_at: '2026-12-07T00:00:00Z' }, N: { state: 'queued' }, 'H-5': held('M'),
+    }, { triage: { M: { priority: 'Post-launch' }, N: { priority: 'Post-launch' } } })]);
+    t('DS-1140 AC2 a merged same-batch blocker is no dead root at admit, as buildGraph drops its edge', j(m.deadFrom('/s/r', ['M'])), j([]));
+    t('DS-1140 AC2 a merged same-batch blocker behind a chain is no dead root either', j(m.deadFrom('/s/r', ['H-5'])), j([]));
+    t('DS-1140 AC2 negative control: an unmerged post-launch same-batch blocker is still a dead root', j(m.deadFrom('/s/r', ['N']).map((r) => r.key)), j(['N']));
+  }
+  {
+    // H-6 held on outside O-2, post-launch: an edge `lifts` drops is no wait at any hop, the joining ticket's or H-6's.
+    const l = buildGraph([batch('r', '/s/r', { 'H-6': held('O-2', { held_outside: 'O-2' }) },
+      { triage: { 'H-6': { blockers: [{ key: 'O-2', category: 'new', priority: 'Post-launch' }] } } })]);
+    const asked = [];
+    const lifts = (from, to, owner) => { asked.push(`${from?.key ?? '-'}>${to.key} ${owner().outside}`); return to.key === 'O-2'; };
+    t('DS-1140 AC2 an edge lifted behind a held ticket is no wait: no dead root', j(l.deadFrom('/s/r', ['H-6'], [], { lifts })), j([]));
+    t('DS-1140 AC2 lifts is asked at the first hop and at each later edge, with the node\'s owner', j(asked), j(['->H-6 false', 'H-6>O-2 true']));
+    t('DS-1140 AC2 negative control: with no lifts the same chain ends at the dead root', j(l.deadFrom('/s/r', ['H-6']).map((r) => r.key)), j(['O-2']));
+    t('DS-1140 AC2 an outside blocker lifted at the first hop is no wait either', j(l.deadFrom('/s/r', ['O-2'], [], { lifts })), j([]));
+  }
+  t('DS-1140 the person moves next only on a node of theirs in a batch',
+    j([{ owner: 'person', outside: false }, { owner: 'person', outside: true }, { owner: 'desk', outside: false }].map(personMoves)), j([true, false, false]));
+
+  // Who moves next on a blocker, as reconcile asks it of an edge.
+  t('DS-1140 AC4 a blocker parked on the person is the person\'s edge', j(g.ownerFrom('/s/r', 'Q')), j({ owner: 'person', outside: false }));
+  t('DS-1140 AC3 a blocker desk moves is desk\'s edge', j(g.ownerFrom('/s/r', 'R')), j({ owner: 'desk', outside: false }));
+  t('DS-1140 an outside blocker assigned to the person reads as outside', j(g.ownerFrom('/s/r', 'O-1')), j({ owner: 'person', outside: true }));
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

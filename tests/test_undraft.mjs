@@ -408,7 +408,7 @@ t('DS-327 AC5 setup step 1 proposes §4 Check builds, not prose only', /\*\*Chec
 t('DS-327 AC5 the config template has the row', /^\| Check builds \| /m.test(doc('../desk-config.md')), true);
 const cbDir = scratch('desk-check-builds-');
 writeFileSync(join(cbDir, 'config.md'), '## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Check builds | `Flows image: ./scripts/ensure-flows-image.sh` |\n');
-const cbList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env.mjs', import.meta.url)), 'list', 'check-builds'],
+const cbList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env-cli.mjs', import.meta.url)), 'list', 'check-builds'],
   { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(cbDir, 'config.md'), DESK_MACHINE: join(cbDir, 'none.md'), HOME: cbDir } });
 t('DS-327 AC5 desk-env reads the row as check-builds', `${cbList.status} ${cbList.stdout.trim()}`, '0 Flows image: ./scripts/ensure-flows-image.sh');
 rmSync(cbDir, { recursive: true, force: true });
@@ -796,7 +796,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('EV the config template has the row', /^\| Evidence workflow \| /m.test(doc('../desk-config.md')), true);
   const evCfg = scratch('desk-evidence-cfg-');
   writeFileSync(join(evCfg, 'config.md'), '## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Evidence workflow | `pr-evidence.yml` |\n');
-  const evList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env.mjs', import.meta.url)), 'list', 'evidence-workflow'],
+  const evList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env-cli.mjs', import.meta.url)), 'list', 'evidence-workflow'],
     { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(evCfg, 'config.md'), DESK_MACHINE: join(evCfg, 'none.md'), HOME: evCfg } });
   t('EV desk-env reads the row as evidence-workflow', `${evList.status} ${evList.stdout.trim()}`, '0 pr-evidence.yml');
   rmSync(evCfg, { recursive: true, force: true });
@@ -1091,7 +1091,7 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   const ra = scratch('desk-review-account-');
   const logins = (row) => {
     writeFileSync(join(ra, 'config.md'), `## 4. Tracker\n\n| Field | Value |\n|---|---|\n${row ? `| Review account | ${row} |\n` : ''}`);
-    const r = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env.mjs', import.meta.url)), 'verdict-logins'],
+    const r = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env-cli.mjs', import.meta.url)), 'verdict-logins'],
       { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(ra, 'config.md'), DESK_MACHINE: join(ra, 'none.md'), HOME: ra, DESK_GITHUB_HANDLE: 'ben' } });
     return `${r.status} ${r.stdout.trim()}`;
   };

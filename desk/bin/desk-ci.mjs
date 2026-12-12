@@ -37,12 +37,13 @@ import { parseVerdict as gateVerdict } from '../templates/scripts/desk/review-ga
 // The workflow YAML scanner every rule here reads lines with.
 import { parseWorkflow, checkNameOf, keyOf, blockAfter, mapping, unquote } from './workflow-yaml.mjs';
 import { quantile } from './quantile.mjs';
+import { repoRunnerFile, runListPath, storedRunList, storeRunList } from './run-lists.mjs';
 export { parseWorkflow, checkNameOf };
 
 // ---- the rules --------------------------------------------------------------------------------
 
 const all = (k) => (k ? [k.line, ...k.block] : []);
-const textOf = (k) => (k ? [k.value, ...k.block.map((l) => l.text)].join('\n') : '');
+export const textOf = (k) => (k ? [k.value, ...k.block.map((l) => l.text)].join('\n') : '');
 
 // Every secret but GITHUB_TOKEN a set of lines hands over, one hit per line.
 function secretHits(lines, why = '') {
@@ -230,7 +231,7 @@ function dependabotBranch(text, aws) {
   return new RegExp(ACTOR('[!=]=')).test(text) ? 'not-hosted' : 'missing';
 }
 
-const tokens = (s) => s.split(/[\s,[\]"'{}]+/).filter((t) => t && t !== '-' && !/^[\w-]+:$/.test(t));
+export const tokens = (s) => s.split(/[\s,[\]"'{}]+/).filter((t) => t && t !== '-' && !/^[\w-]+:$/.test(t));
 
 // A YAML flow sequence's items, split at top-level commas: a `${{ }}` or a quoted item may hold one.
 function flowItems(s) {
@@ -956,7 +957,7 @@ export function measure({ runs: listed, jobs = new Map(), prs = [], since, until
   }
   for (const p of prs) {
     const d = p.merged_at?.slice(0, 10);
-    if (d && d >= coveredSince && d <= until) month(d.slice(0, 7)).merged++;
+    if (d && d >= coveredSince && d <= until) month(d.slice(0, 7)).merged++; // cut-ok: a date
   }
 
   const prAttempts = new Map();
@@ -1027,7 +1028,7 @@ function ghApi(path) {
 
 // Every job of a run, every attempt included, or null when a page could not be read (the budget ran
 // out, or the call failed).
-function readJobs(get, repo, id) {
+export function readJobs(get, repo, id) {
   const js = [];
   for (let p = 1; ; p++) {
     let page;
@@ -1397,7 +1398,7 @@ export function fullReasons(job, wf) {
 export function checkIsJob(check, name) {
   const expr = name.indexOf('${{');
   return [check, check.replace(/^.+? \/ /, '')].some((c) => (expr > 0
-    ? c.startsWith(name.slice(0, expr))
+    ? c.startsWith(name.slice(0, expr)) // cut-ok: to an expression's position
     : c === name || c.startsWith(`${name} (`) || c.startsWith(`${name} / `)));
 }
 
@@ -1443,6 +1444,32 @@ export function branchEvents(on) {
     return e;
   });
   return { called: 'workflow_call' in m || items.includes('workflow_call'), events };
+}
+
+// Each job of a repo's workflows that calls another of them which runs on pushes, the base's own
+// (`uses: ./.github/workflows/<file>`), by the check name it reports under, with the check names of the
+// called workflow's jobs, as written (a matrix or `${{ }}` name unexpanded: checkIsJob matches them).
+// GitHub names a called job's check `<caller> / <job>` (base-tests.yml's job `base tests` calls
+// tests.yml, which runs on pushes to main, so `base tests / tests` and `base tests / shard 2/4` are
+// main's `tests` and `shard 2/4`). A call to a workflow only ever called, or to a file not among them,
+// adds nothing. workflows: [{ file, text }] (gate.mjs readWorkflows, workflow-yaml.mjs localWorkflows).
+// -> Map caller -> [job name].
+export function workflowCallers(workflows) {
+  const files = new Map();
+  for (const w of workflows ?? []) {
+    try { files.set(String(w.file).replace(/^\.\//, ''), parseWorkflow(String(w.text ?? ''))); } catch { /* unread: calls nothing */ }
+  }
+  const out = new Map();
+  for (const wf of files.values()) {
+    for (const job of wf.jobs) {
+      const uses = unquote(job.keys.uses?.value ?? '');
+      const called = uses.startsWith('./') ? files.get(uses.slice(2).replace(/@.*$/, '')) : null;
+      if (!branchEvents(called?.on)?.events.some((e) => e.event === 'push')) continue;
+      const name = checkNameOf(job);
+      out.set(name, [...(out.get(name) ?? []), ...called.jobs.map(checkNameOf)]);
+    }
+  }
+  return out;
 }
 
 // The PR trigger: whether the workflow runs on pull requests, and the base branches it is limited to.
@@ -1689,11 +1716,18 @@ function checkRunsOn(api, repo, ref) {
 }
 
 // The GitHub Actions app id, read from a real check run: the default branch's head, else the latest
-// completed Actions run's commit.
-export function readChecks(api, repo, branch) {
+// completed Actions run's commit. That run list is the one stored in `listFile` (the repo's runner.json)
+// under 10 minutes ago where there is one, else read and stored there (run-lists.mjs).
+export function readChecks(api, repo, branch, { listFile = null, now = Date.now() } = {}) {
   let runs = checkRunsOn(api, repo, branch);
   if (!runs.some((c) => c.appSlug === ACTIONS_SLUG)) {
-    const sha = api(`repos/${repo}/actions/runs?status=completed&per_page=1`)?.workflow_runs?.[0]?.head_sha;
+    const stored = storedRunList(listFile, 'completed', { now, perPage: 1 });
+    let list = stored?.runs;
+    if (!list) {
+      list = api(runListPath(repo, 'completed', 1))?.workflow_runs ?? [];
+      storeRunList(listFile, 'completed', list, { now, perPage: 1 });
+    }
+    const sha = list[0]?.head_sha;
     if (sha) runs = [...runs, ...checkRunsOn(api, repo, sha)];
   }
   const actions = runs.find((c) => c.appSlug === ACTIONS_SLUG);
@@ -1717,10 +1751,12 @@ export function requiredChecks(branch, rulesets = [], apps = new Map()) {
   return out;
 }
 
-export function snapshot({ repo, branches, api = ghCall, takenAt = new Date().toISOString() }) {
+// `listFile` is the runner.json a run list is stored in: the repo's own state folder's for the real
+// API, none for any other `api`.
+export function snapshot({ repo, branches, api = ghCall, takenAt = new Date().toISOString(), listFile = api === ghCall ? repoRunnerFile(repo) : null }) {
   const def = api(`repos/${repo}`).default_branch;
   const names = [...new Set(branches?.length ? branches : [def, 'production'])];
-  const checks = readChecks(api, repo, def);
+  const checks = readChecks(api, repo, def, { listFile });
   const apps = new Map(checks.runs.filter((c) => c.appId != null).map((c) => [c.appId, c.appSlug]));
   const rulesets = readRulesets(api, repo);
   const out = {

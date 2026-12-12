@@ -67,6 +67,26 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   t('and its record reads ready', JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call, 'ready');
 }
 
+// DS-1514: a draft red on its checks keeps the gate's code-red checks on its record, by name, which
+// desk-q-model.mjs draftNeed reads to tell a draft held only on its base's red from one red on its own.
+{
+  const rollup = [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }, { name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }];
+  const run = (undraft) => drive(decideUndraft, undraftSnap([{ t: ticket('A', undraft ? { undraft } : {}), s: status() }], { fixRowErrors: ['x'] }), { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: rollup }) }).actions;
+  const rec = (as) => JSON.parse(sets(as).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
+  const first = rec(run());
+  t('DS-1514 AC1 a checks call keeps its red checks on the record, once each by name', `${first.call} ${j(first.failing)}`, `checks ${j([{ name: 'lint' }])}`);
+  const { at: _at, ...kept } = first;
+  t('DS-1514 the next pass, the same checks red, writes nothing new', sets(run(kept)).some((f) => f.startsWith('undraft=')), false);
+  const { failing: _f, ...older } = kept;
+  t('DS-1514 a record kept before failing was gains it on the next pass', j(rec(run(older)).failing), j([{ name: 'lint' }]));
+  // A red §4 State check beside them that a person clears is on the record too, so a draft held
+  // on its base's red still asks for it; one a review clears is not.
+  const snap = undraftSnap([{ t: ticket('A'), s: status() }], { fixRowErrors: ['x'] });
+  snap.cfg.stateChecks = [{ name: 'PR title' }, { name: 'verdict', kind: 'verdict' }];
+  const stated = drive(decideUndraft, snap, { 'pr-view': view([review(marker(ALL_ZERO))], { statusCheckRollup: [...rollup, ...['PR title', 'verdict'].map((name) => ({ name, status: 'COMPLETED', conclusion: 'FAILURE' }))] }) }).actions;
+  t('DS-1567 AC5 a red state check a person clears is kept with them, one a review clears is not', j(rec(stated).failing), j([{ name: 'lint' }, { name: 'PR title' }]));
+}
+
 // DS-1124: a non-UI draft whose screenshot upload crashed on both tries leaves draft, keeps the upload as
 // a follow-on step under §3 pr-edit, and raises one machine push; a UI one, or a repo with §4 Evidence
 // workflow set, stays draft.
@@ -242,7 +262,8 @@ const acts = (as) => as.filter((a) => ACTS.has(a.type)).map((a) => a.type);
   const held = ticket('A', { undraft: { call: 'ready', pr: 701 } });
   const { actions } = drive(decideUndraft, undraftSnap([{ t: held, s: status() }]), { 'pr-view': view([review(marker(ALL_ZERO))]) });
   t('AC3 a draft a person put back gets no act', j(acts(actions)), '[]');
-  t('AC3 and its events are not read, the record settles it', types(actions).includes('events'), false);
+  // DS-1490: its events are read even so, for a reason posted with the redraft; with none, the record's hold stands.
+  t('AC3 its events are read for a reason posted with the redraft, and with none the record\'s hold stands', types(actions).includes('events') && JSON.parse(sets(actions).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}').call === 'held', true);
   t('AC3 and a HELD line', /^A: HELD — PR #701 stays draft: it was put back to draft after the pass undrafted it\. Undraft #701 to release it/.test(waits(actions)[0] ?? ''), true);
   const byEvent = drive(decideUndraft, undraftSnap([{ t: ticket('A'), s: status() }]), {
     'pr-view': view([review(marker(ALL_ZERO.replace('p1=0', 'p1=1')))]),

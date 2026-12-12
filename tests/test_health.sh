@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: health (the watchdog holds spawns while a sign-in or free disk fails)
 # layer: L3
+# budget: 375 DS-1418 (312 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # pass.mjs runs health.mjs's checks before it spawns: fake gh, desk-jira, claude and codex on PATH, a
 # fake saved GitHub login for the browser profile and a fake free-disk figure. All passing spawns as
 # usual; a failing required check holds new spawns, leaves running workers alone, names the check and
@@ -13,14 +14,17 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-health.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
+# Run directly on WSL, PATH still holds the real automount root's directories: drop them (DS-1520).
+# shellcheck source=lib/automount_path.sh
+. "$S/lib/automount_path.sh"; drop_automount_path "$SRC/desk/bin/wsl-tools.mjs"
 mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
   CLAUDE_CODE_SESSION_ID AUTOPILOT_DRY_RUN AUTOPILOT_RERUN AUTOPILOT_PORT_FLOOR DESK_UPLOAD_APPROVED AUTOPILOT_BATCH_BUDGET_USD \
-  AUTOPILOT_HEALTH_CHECKS DESK_HEALTH_TIMEOUT_MS AUTOPILOT_USER_APPROVED AUTOPILOT_BASE_PUSH_APPROVED DESK_PG_CONTAINER
+  AUTOPILOT_HEALTH_CHECKS DESK_HEALTH_TIMEOUT_MS AUTOPILOT_USER_APPROVED AUTOPILOT_BASE_PUSH_APPROVED DESK_PG_CONTAINER DESK_AUTOPILOT_WORKER
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -155,6 +159,8 @@ signin "$(( $(date +%s) + 31536000 ))"
 export PATH="$T/stub:$PATH" DESK_CONFIG="$T/config.md" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" \
   DESK_QUEUE="$T/queue.json" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_ORCHESTRATOR=test \
   DESK_BROWSER_PROFILE="$T/profile" DESK_FREE_DISK_GB=100 DESK_HEALTH_RETRY_MS=0
+# A display for the sign-in window, whatever machine this runs on.
+export DESK_WSL=0 DISPLAY=:0
 # As tests/run.sh does, so this suite run on its own reads no real test lock queue; DS-994's check
 # turns it on against its own listing.
 export AUTOPILOT_LOCK_QUEUE=off
@@ -164,7 +170,9 @@ field(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1
 pushes(){ node -e 'const v = JSON.parse(process.argv[1]); console.log(v.push.map((p) => p.key).filter((k) => k.startsWith("health:")).join(" "))' "$json"; }
 # Make the last results 16 minutes old, so the next pass runs the checks again but still knows what
 # failed last time (the 15-minute reuse is AC9's own case).
-stale(){ [ -f "$T/state/health.json" ] && node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = new Date(Date.now() - 16 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"; }
+# It also ages the GitHub login check past its hour and drops the day of the reviewer login read, so
+# every check runs again.
+stale(){ [ -f "$T/state/health.json" ] && node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = new Date(Date.now() - 16 * 60000).toISOString(); if (h.gh_at) h.gh_at = new Date(Date.now() - 61 * 60000).toISOString(); if (h.reviewer) delete h.reviewer.read_day; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"; }
 # One pass: $json is its verdict, $out its report.
 pj(){ stale; json=$(node "$B/pass.mjs" --json 2>/dev/null); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json"); }
 calls(){ if [ -f "$T/calls.$1" ]; then wc -l < "$T/calls.$1" | tr -d ' '; else echo 0; fi; }
@@ -321,6 +329,10 @@ check "DS-675 AC1 told at once as one machine item, naming the sign-in command" 
 json=$(DESK_AUTOPILOT_STATE="$T/state2" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health(); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs"); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json")
 check "DS-675 AC1 a second slot raises no second item"        '[ -z "$(pushes)" ] && ! grep -q "browser profile failed" <<< "$out" && grep -q "told once for the machine by" <<< "$out"'
 rm -rf "$T/state2"
+# A WSL with no WSLg: the sign-in could open no window, so its display comes first.
+printf '[automount]\nroot = %s/win\n' "$T" > "$T/nox.conf"
+DESK_PLATFORM=linux DESK_WSL=1 DESK_WSL_CONF="$T/nox.conf" DESK_PROC_MOUNTS=/dev/null DESK_X11_DIR="$T/nox" pj
+check "DS-1541 AC3 with no X display the item names the display fix, not the sign-in" 'grep -qF "fix: the sign-in window has no X display (WSLg is not running (no X0 socket in $T/win/wslg/.X11-unix)), so first run wsl --shutdown" <<< "$out" && grep -q "so first run wsl --shutdown" <<< "$json" && ! grep -q github-signin <<< "$json"'
 mode codex out
 pj
 check "a local check is told on its first failing run"     '[[ "$(pushes)" =~ ^health:browser-signin:[0-9a-f]{12}$ ]] && grep -q "rechecking before telling you: codex" <<< "$out"'
@@ -421,6 +433,11 @@ check "a test pass can turn the checks off"                 'out=$(AUTOPILOT_HEA
 # The real supervisor and its notifier, running the real pass, as on macOS: its notifier is the stub osascript.
 q set-batch supervised=true
 q add H-5; q set H-5 state=triaged branch=fix/H-5
+# The rate-limit cases above had GitHub refuse gh through desk's wrapper, which holds the identity's
+# background reads until the hour turns (gh-budget.mjs holdFromRefusal, DS-1394), and the supervisor's
+# gh is a background read: under that hold its sign-in check reads as the limit, not a sign-out.
+check "DS-1394 the rate-limit cases above left a refusal hold" '[ -f "$T/desk/state/github/budget-hold.json" ]'
+rm -f "$T/desk/state/github/budget-hold.json"
 rm -f "$T/state/health.json" "$T/notify.calls"
 mode gh out
 sup(){ DESK_PLATFORM=darwin node "$B/supervisor.mjs" tick --foreground >/dev/null 2>&1; }
@@ -549,6 +566,8 @@ echo "\$@" >> "$T/calls.docker"
 [ "\$1 \$2" = "context show" ] && { cat "$T/ctx.docker" 2>/dev/null || echo orbstack; exit 0; }
 m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
 [ "\$m" = hang ] && { sleep 30; exit 0; }
+[ "\$m" = nodaemon ] && { echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1; }
+[ "\$1" = compose ] && { echo ok > "$T/mode.docker"; exit 0; }
 [ "\$1" = ps ] && exit 0
 [ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
 case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
@@ -631,9 +650,105 @@ check "DS-1128 a dry-run pass starts nothing"                     '[ "$(starts)"
 rm -f "$T/state/health.json"
 mode docker stuck; pj; pj
 check "DS-1128 started but not answering: still held"            '[ "$(starts)" = 4 ] && [ "$(field H-42 state)" = triaged ] && grep -qF "started the container acme-pg, restart 1 of 2 today; it is not answering yet" <<< "$out"'
+check "DS-1462 AC2 the restart is named in what desk tried"     'grep -qF "Desk tried: desk started the container acme-pg (docker start), and pg_isready still failed." <<< "$out"'
 mode docker ok; pj
 q set H-42 state=done
 rm -f "$T/state/health.json" "$T/state/db-restarts.json"
+
+# ---- DS-1462 AC1: a remedy first. On WSL, docker not answering (no daemon) starts Docker Desktop through
+# interop, found under the automount root wsl.conf moved, not on PATH; with the engine up and the
+# database still down, the §4 Local services are started. What it tried is named and recorded.
+: > "$T/calls.docker"
+mkdir -p "$T/win/c/Program Files/Docker/Docker"
+printf '[boot]\nsystemd=true\n[automount]\nroot = %s/win\n' "$T" > "$T/wsl.conf"
+DD="$T/win/c/Program Files/Docker/Docker/Docker Desktop.exe"
+printf '#!/bin/sh\necho "started $*" >> "%s/calls.desktop"\necho down > "%s/mode.docker"\n' "$T" "$T" > "$DD"; chmod +x "$DD"
+# Windows' process list (tasklist.exe, under the same root) without Docker Desktop in it.
+mkdir -p "$T/win/c/Windows/System32"; TL="$T/win/c/Windows/System32/tasklist.exe"
+printf '#!/bin/sh\necho "INFO: No tasks are running which match the specified criteria."\n' > "$TL"; chmod +x "$TL"
+printf 'services: {}\n' > "$T/repo/compose.yaml"
+EXTRA='| Local services | `search :8108` |' DBROW="postgres container acme-pg" config yes yes
+# DS-1520 AC1: only the installed release's pass starts a Windows program. This checkout's pass is not
+# it: Docker Desktop is not started, the pass says why, and the machine log records the refusal.
+q add H-47; q set H-47 state=triaged branch=fix/H-47
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1520 AC1 a pass not run from the installed release does not start Docker Desktop, and says why" '[ "$(calls desktop)" = 0 ] && [ "$(field H-47 state)" = triaged ] && grep -qF "desk did not start Docker Desktop ($DD): desk'"'"'s code here ($B) is not an installed release" <<< "$out"'
+check "DS-1520 AC3 the refusal is in the machine log" 'grep -qF "\"caller\":\"health.mjs startEngine\"" "$T/desk/windows-launches.jsonl" && grep -qF "\"started\":false" "$T/desk/windows-launches.jsonl"'
+q set H-47 state=done
+rm -f "$T/state/health.json" "$T/state/engine-starts.json"
+# The installed release desk's own pass runs from: <DESK_HOME>/releases/r1, which `current` names.
+# A copy of this suite's desk bin (this checkout's scripts and its stub worktree setup and spawn).
+mkdir -p "$T/desk/releases/r1"; cp -R "$SRC/desk/bin" "$SRC/desk/templates" "$T/desk/releases/r1/"; cp -RL "$T/desk/bin/." "$T/desk/releases/r1/bin/"; ln -sfn releases/r1 "$T/desk/current"
+RB="$T/desk/releases/r1/bin"
+pjr(){ stale; json=$(node "$RB/pass.mjs" --json 2>/dev/null); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json"); }
+q add H-43; q set H-43 state=triaged branch=fix/H-43
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
+check "DS-1462 AC1/AC4 Docker Desktop is started through interop, under the moved automount root" '[ "$(calls desktop)" = 1 ]'
+check "DS-1462 AC1 then the §4 Local services, from the main checkout compose file" 'grep -qxF "compose -f $T/repo/compose.yaml up -d --no-recreate --no-deps search" "$T/calls.docker"'
+check "DS-1462 AC1 the remedy works: the ticket spawns that pass" '[ "$(field H-43 state)" = running ] && grep -q "health: all checks pass" <<< "$out"'
+check "DS-1462 AC1 the health line records what desk tried and how it went" 'grep -qF "Desk tried: docker did not answer (Cannot connect to the Docker daemon" <<< "$out" && grep -qF "so desk started Docker Desktop ($DD) in the tray (-Autostart) through Windows interop, and docker answered after " <<< "$out" && grep -qF " check(s); desk started the §4 Local services (search)" <<< "$out"'
+check "DS-1497 AC3 Docker Desktop is started in the tray (-Autostart), no dashboard brought forward" '[ "$(cat "$T/calls.desktop")" = "started -Autostart" ]'
+check "DS-1462 AC1 and health.json keeps it" 'grep -qF "desk started the §4 Local services (search)" "$T/state/health.json"'
+check "DS-1520 AC3 the start is in the machine log: the program, the caller, the reason" 'node -e "const l = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\").trim().split(\"\n\").pop()); process.exit(l.started && l.program === process.argv[2] && l.caller === \"health.mjs startEngine\" && /docker did not answer/.test(l.reason) && l.script === process.argv[3] ? 0 : 1)" "$T/desk/windows-launches.jsonl" "$DD" "$RB/pass.mjs"'
+q set H-43 state=done
+# DS-1497 AC2: Windows' process list (tasklist.exe, under the same root) shows Docker Desktop running:
+# desk does not start it again, waits for its daemon, and says so in what it tried.
+rm -f "$T/state/health.json" "$T/state/engine-starts.json"
+cat > "$TL" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/calls.tasklist"
+printf '\r\n"Docker Desktop.exe","4242","Console","1","312,000 K"\r\n'
+echo down > "$T/mode.docker"
+EOF
+chmod +x "$TL"
+q add H-45; q set H-45 state=triaged branch=fix/H-45
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
+check "DS-1497 AC2 tasklist.exe is asked for Docker Desktop.exe" 'grep -qxF "/FI IMAGENAME eq Docker Desktop.exe /FO CSV /NH" "$T/calls.tasklist"'
+check "DS-1497 AC2 already running: Docker Desktop is not started again, and the ticket spawns once docker answers" '[ "$(calls desktop)" = 1 ] && [ "$(field H-45 state)" = running ]'
+check "DS-1497 AC2 what desk tried says it waited for the daemon instead" 'grep -qF "so Docker Desktop ($DD) was already running (tasklist.exe shows it), so desk did not start it again and waited for its daemon, and docker answered after " <<< "$out"'
+q set H-45 state=done
+# Not in the list (tasklist's no-match message, in any wording): it is started, in the tray.
+printf '#!/bin/sh\necho "INFO: No tasks are running which match the specified criteria."\n' > "$TL"
+rm -f "$T/state/health.json"
+q add H-46; q set H-46 state=triaged branch=fix/H-46
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
+check "DS-1497 AC2 not running: Docker Desktop is started, in the tray" '[ "$(calls desktop)" = 2 ] && [ "$(tail -n 1 "$T/calls.desktop")" = "started -Autostart" ] && [ "$(field H-46 state)" = running ]'
+q set H-46 state=done
+# DS-1520 AC2: where tasklist.exe cannot tell (not found), Docker Desktop is not started either: desk
+# says so and waits for its daemon.
+rm -f "$TL" "$T/state/health.json" "$T/state/engine-starts.json"
+q add H-48; q set H-48 state=triaged branch=fix/H-48
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pjr
+check "DS-1520 AC2 Windows' process list unreadable: Docker Desktop is not started, desk waits and says so" '[ "$(calls desktop)" = 2 ] && [ "$(field H-48 state)" = triaged ] && grep -qF "desk could not tell from Windows'"'"' process list (tasklist.exe not found or failing) whether Docker Desktop ($DD) runs, so it did not start it and waited for its daemon" <<< "$out"'
+mode docker ok; pj
+q set H-48 state=done
+rm -f "$T/state/engine-starts.json"
+rm -f "$DD" "$T/state/health.json"
+q add H-44; q set H-44 state=triaged branch=fix/H-44
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1462 AC1 no Docker Desktop to start: held, the item says what desk tried" '[ "$(field H-44 state)" = triaged ] && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Desk tried: docker did not answer"*"Docker Desktop.exe was not found under $T/win/c/ to start it"* ]]'
+check "DS-1462 AC2 the record holds since when it holds spawns, and its fix" 'node -e "const h = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); process.exit(h.holding.includes(\"database\") && h.since.database && /start Docker/.test(h.fixes.database) ? 0 : 1)" "$T/state/health.json"'
+first=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).since.database)' "$T/state/health.json")
+tried=$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).results.database.tried))' "$T/state/health.json")
+starts_desktop=$(calls desktop)
+DESK_WSL=0 pj
+check "DS-1462 AC2 a later failing pass keeps the time of the first failure" '[ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).since.database)" "$T/state/health.json")" = "$first" ]'
+check "DS-1462 AC1 off WSL, Docker Desktop is never tried: what desk tried stays the first pass's" '[ "$(calls desktop)" = "$starts_desktop" ] && [ "$(node -e "console.log(JSON.stringify(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).results.database.tried))" "$T/state/health.json")" = "$tried" ]'
+check "DS-1462 AC2 a later pass that tries nothing still names what desk tried" 'grep -qF "Docker Desktop.exe was not found under $T/win/c/ to start it" <<< "$out"'
+mode docker ok; pj
+q set H-44 state=done
+: > "$T/calls.docker"; rm -f "$T/state/health.json"
+mode docker down; AUTOPILOT_DRY_RUN=1 pj
+check "DS-1462 AC1 a dry-run pass starts no §4 Local services" '[ -s "$T/calls.docker" ] && ! grep -q "^compose" "$T/calls.docker"'
+mode docker ok; pj
+rm -f "$T/repo/compose.yaml" "$T/state/health.json" "$T/state/db-restarts.json" "$T/state/engine-starts.json"
+DBROW="postgres container acme-pg" config yes yes
 
 # AC3/AC4: health passes, then setup itself fails.
 q add H-8; q set H-8 state=triaged branch=fix/H-8
@@ -692,6 +807,8 @@ case "\$1 \$2" in
   "api user") echo "\${GH_CONFIG_DIR:-default}" >> "$T/calls.ghuser"; echo "\${GH_TOKEN-unset}" >> "$T/calls.ghtoken"
     [ "\$(cat "$T/mode.ghuser" 2>/dev/null || echo ok)" = out ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
     [ "\$(cat "$T/mode.ghuser" 2>/dev/null || echo ok)" = limit ] && { echo "gh: API rate limit exceeded for user ID 111733264. (HTTP 403)" >&2; exit 1; }
+    # Desk's gh wrapper holding the read for an empty bucket (DS-1246): exit 75, no GitHub words.
+    [ "\$(cat "$T/mode.ghuser" 2>/dev/null || echo ok)" = held ] && { echo "desk gh wrapper: this background read was not sent" >&2; exit 75; }
     cat "$T/ghuser"; exit 0 ;;
   # Each account's own core reset: the Review account's differs from gh as it stands.
   "api rate_limit") [ "\${GH_CONFIG_DIR:-}" = "$T/gh-pullbot" ] && echo 1795000000 || echo 1700000000; exit 0 ;;
@@ -744,6 +861,9 @@ check "DS-577 AC6 it names the sign-in error and its sign-in command"    'grep -
 mode ghuser limit
 hl
 check "DS-969 AC3 the reviewer's API limit used up is noted with its own reset, not told as a sign-in" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -q "gh auth login" <<< "$out" && grep -qF "reviewer: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding review or fix tries" <<< "$out"'
+mode ghuser held
+hl
+check "DS-1246 F1 a reviewer read desk's gh wrapper held (exit 75) is the limit, never a sign-in" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -q "gh auth login" <<< "$out" && grep -qF "reviewer: the GitHub API rate limit is used up, not a sign-in" <<< "$out"'
 mode ghuser ok
 EXTRA='| Gate reviewers | `agent pullbot` |' config yes yes
 hl
@@ -773,8 +893,9 @@ rm -f "$T/state/health.json"; pj
 check "DS-577 AC4 once the check passes the hold is lifted"               '[ "$(jf H-20 gate_hold)" = null ] && ! grep -q "H-20: GATE" <<< "$out"'
 
 # ---- DS-1129: the repo's self-hosted runners and deploy workflows, from a runners fixture --------
-# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off.
-export DESK_RUNNER_READ_TTL_MS=0
+# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off, and runs
+# the checks again while the runner check fails (DS-1399 AC7, below, tests its 10 minutes).
+export DESK_RUNNER_READ_TTL_MS=0 DESK_HEALTH_RUNNER_RERUN_MS=0
 # gh api answers the Actions reads from $T/actions.<queued|jobs|runners|deploys>.json, logging each
 # path, or refuses them all while $T/mode.actions holds out. Runs other than 77 read their jobs from
 # $T/actions.jobs.other.json while it exists.
@@ -791,6 +912,8 @@ case "\$2" in
 esac
 echo "\$2" >> "$T/calls.actions"
 [ -f "$T/actions.delay" ] && sleep "\$(cat "$T/actions.delay")"
+# Every jobs read failing while $T/jobs.out exists (DS-1383).
+[ "\$f" = jobs ] && [ -f "$T/jobs.out" ] && { echo "gh: HTTP 502" >&2; exit 1; }
 # Another batch's health check writing the repo-wide record while this one's read runs.
 [ "\$f" = runners ] && [ -f "$T/runner.during" ] && mv "$T/runner.during" "$T/state/runner.json"
 [ "\$(cat "$T/mode.actions" 2>/dev/null || echo ok)" = out ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
@@ -824,6 +947,14 @@ check "DS-1129 AC1 a job queued 40 min with its runner offline is one repo item 
 check "DS-1129 AC1 it is recorded for the merge driver, and holds no spawn"  '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && grep -q "^health: all checks pass" <<< "$out" && grep -qF "merges in this repo paused, not holding spawns" <<< "$out"'
 : > "$T/calls.actions"; ha
 check "DS-1129 a missing runner is read again on the next pass, not reused" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
+# health_ago <minutes> [deploy minutes]: the last run's time, and its deploy read's, that long ago.
+health_ago(){ node -e 'const f = process.argv[1], m = (n) => new Date(Date.now() - n * 60000).toISOString(); const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = m(process.argv[2]); if (process.argv[3]) h.deploy.checked = m(process.argv[3]); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json" "$@"; }
+unset DESK_HEALTH_RUNNER_RERUN_MS
+health_ago 9; : > "$T/calls.actions"; ha
+check "DS-1399 AC7 with the runner check failing, a pass 9 minutes after the last run does not run the checks again" '[ ! -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'
+health_ago 11; ha
+check "DS-1399 AC7 once the last run is over 10 minutes old the checks run again" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
+export DESK_HEALTH_RUNNER_RERUN_MS=0
 mode actions out; ha
 check "DS-1129 a read that fails keeps the last result, saying so" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "runner check could not read the repo'\''s Actions (gh api repos/acme/widgets/actions/runs failed: gh: Resource not accessible by integration (HTTP 403); exited 1); keeping its last result" <<< "$out"'
 mode actions ok
@@ -916,6 +1047,12 @@ check "DS-1129 AC3 the draft carries its summary, the second priority, the workf
 DEP_FIXED='{"workflow_id":5,"name":"Deploy production","path":".github/workflows/deploy.yml","event":"push","head_sha":"fff1234567890","conclusion":"success","created_at":"2026-11-30T11:00:00Z","html_url":"https://github.com/acme/widgets/actions/runs/950"}'
 rm -f "$T/state/health.json"; deploys "$DEP_FIXED,$DEP_FAIL,$CI_FAIL"; ha
 check "DS-1129 a later deploy run that passed leaves no item"                '! [[ "$keys" =~ :deploy: ]]'
+# DS-1399 AC6: when the checks run again, a deploy read under 10 minutes old is used rather than read.
+rm -f "$T/state/health.json"; deploys "$DEP_FAIL,$DEP_OLD,$CI_FAIL"; ha
+health_ago 16 9; : > "$T/calls.actions"; ha
+check "DS-1399 AC6 a deploy read 9 minutes old is used again while the rest of the checks run" '[ "$(grep -c "runs?branch=" "$T/calls.actions")" = 0 ] && grep -q "runs?status=queued" "$T/calls.actions" && [[ "$keys" =~ :deploy:5:abc1234567890 ]]'
+health_ago 16 11; : > "$T/calls.actions"; ha
+check "DS-1399 AC6 one over 10 minutes old is read again" '[ "$(grep -c "runs?branch=" "$T/calls.actions")" = 1 ]'
 rm -f "$T/state/health.json" "$T/actions.deploys.json" "$T/actions.runners.json" "$T/actions.jobs.json"
 
 # ---- DS-1349: one Actions read per repo per 10 minutes, shared by every batch ---------------------
@@ -967,7 +1104,7 @@ queued 40 '["self-hosted","linux","arm64"]'; runners online
 # AC5: a store that does not parse, or holds no read, is read live.
 echo '{"ok": tr' > "$T/state/runner.json"; rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC5 a runner.json that does not parse is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(jq -r ".read.runs | length" "$T/state/runner.json")" = 1 ]'
-jq 'del(.read)' "$T/state/runner.json" > "$T/runner.noread" && mv "$T/runner.noread" "$T/state/runner.json"
+jq 'del(.read, .lists)' "$T/state/runner.json" > "$T/runner.noread" && mv "$T/runner.noread" "$T/state/runner.json"
 rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC5 a runner.json with no stored read is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ]'
 # AC6: two passes that start together, each finding no fresh read, while GitHub answers slowly.
@@ -975,7 +1112,155 @@ rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches
 hb b1 & hb b2 & wait
 rm -f "$T/actions.delay"
 check "DS-1349 AC6 two passes at once make one read, the second using the first's" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = true ] && [ ! -e "$T/state/runner.json.reading" ]'
+
+# ---- DS-1383: each status's run list is read at most 6 times an hour, whatever fails after it -------
+# A job queued 40 minutes whose jobs read fails every time: no whole read is ever stored, so every pass
+# reads again, but the run lists it read stay stored for 10 minutes.
+queued 40 '["self-hosted","linux","arm64"]'; runners offline; : > "$T/jobs.out"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1383 a failed jobs read stores no whole read, but keeps each run list it read" '[ "$(jq -r ".read // empty" "$T/state/runner.json")" = "" ] && [ "$(jq -r "(.lists.queued.runs | length), (.lists.in_progress.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "1 0 " ]'
+rm -f "$T/state/batches/b2/health.json"; : > "$T/calls.actions"; hb b2 3
+check "DS-1383 AC2 a run list stored under 10 minutes ago is not read again for that status" '[ "$(reads "runs?status=")" = 0 ] && [ "$(reads "/jobs")" = 1 ]'
+# AC1: four batches over an hour, each pass every 5 minutes, their clocks a minute apart, each running
+# its runner check afresh (as a missing runner makes every pass do).
+rm -f "$T/state/runner.json"; : > "$T/calls.actions"
+for m in 0 5 10 15 20 25 30 35 40 45 50 55; do
+  for b in 1 2 3 4; do rm -f "$T/state/batches/b$b/health.json"; hb "b$b" "$((m + b - 1))"; done
+done
+check "DS-1383 AC1 an hour of passes in four batches reads each status's run list at most 6 times" '[ "$(reads "runs?status=queued")" -le 6 ] && [ "$(reads "runs?status=in_progress")" -le 6 ] && [ "$(reads "/jobs")" = 48 ]'
+rm -f "$T/jobs.out"
+# The whole read, once it answers, is dated by the run lists it used (stored at minute 50), so it is
+# read again when they are.
+rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1 59
+check "DS-1383 a whole read made from stored run lists is dated by the oldest" '[ "$(reads "runs?status=")" = 0 ] && [ "$(jq -r .read.at "$T/state/runner.json")" = "$(jq -r .lists.queued.at "$T/state/runner.json")" ]'
+# desk-ci's latest completed run (readChecks) is the stored completed list while under 10 minutes old.
+# Its paths go in the environment: desk-ci.mjs as argv[1] would run as its own command line.
+ci_reads=$(CI_BIN="$B/desk-ci.mjs" LIST_FILE="$T/state/runner.json" node --input-type=module -e '
+  const { readChecks } = await import(process.env.CI_BIN);
+  let n = 0;
+  const api = (p) => { if (/actions\/runs\?status=completed/.test(p)) { n++; return { workflow_runs: [{ id: 9, head_sha: "c0ffee" }] }; } return { check_runs: [] }; };
+  const file = process.env.LIST_FILE, now = Date.now();
+  readChecks(api, "acme/widgets", "main", { listFile: file, now });
+  readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 9 * 60000 });
+  const after = n;
+  readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 11 * 60000 });
+  console.log(after, n);')
+check "DS-1383 AC2 desk-ci reads the completed run list once in 10 minutes, then again" '[ "$ci_reads" = "1 2" ] && [ "$(jq -r .lists.completed.runs[0].head_sha "$T/state/runner.json")" = c0ffee ]'
 rm -f "$T/actions.queued.json" "$T/actions.jobs.json" "$T/actions.runners.json"
+
+# ---- DS-1268: the GitHub budget and the mirror's heartbeat come from the mirror -------------------
+# gh logs every call to $T/calls.g1268: `auth status` answers per $T/mode.gh (ok or limit), `api user`
+# with agent-pullbot and `api rate_limit` with a core reset of 1795000000. The machine profile and the
+# mirror's store are scratch files; the clock is today's local noon plus the minutes given to hm.
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/calls.g1268"
+case "\$1 \$2" in
+  "auth status") case "\$(cat "$T/mode.gh" 2>/dev/null || echo ok)" in
+      limit) echo "- Error: HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
+      out) echo "You are not logged into any GitHub hosts." >&2; exit 1 ;;
+      net) echo "error connecting to api.github.com" >&2; exit 1 ;;
+      missing) exit 127 ;;
+    esac; exit 0 ;;
+  "api user") echo agent-pullbot; exit 0 ;;
+  "api rate_limit") echo 1795000000; exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/gh"
+for c in claude codex desk-jira gh; do mode "$c" ok; done
+NOON=$(node -e 'const d = new Date(); d.setHours(12, 0, 0, 0); console.log(d.getTime())')
+# mirror <on|off>: the machine profile row github-mirror.
+mirror(){ printf '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `github-mirror` | `%s` | test |\n' "$1" > "$T/machine.md"; }
+# beat <minutes before noon>: the mirror's last heartbeat; `none` removes it.
+beat(){ mkdir -p "$T/mirror"; if [ "$1" = none ]; then rm -f "$T/mirror/mirror.json"; else node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ pid: 999999, started_at: new Date(0).toISOString(), cycle_at: new Date(Number(process.argv[2]) - Number(process.argv[3]) * 60000).toISOString(), on: true }))' "$T/mirror/mirror.json" "$NOON" "$1"; fi; }
+# figure <remaining>: the machine's core figure for the gh login, read at noon and resetting an hour on;
+# `none` leaves no figure.
+figure(){ mkdir -p "$T/mirror"; if [ "$1" = none ]; then rm -f "$T/mirror/budget.json"; else node -e 'const at = Number(process.argv[2]); require("fs").writeFileSync(process.argv[1], JSON.stringify({ "login t": { core: { readings: [{ limit: 5000, remaining: Number(process.argv[3]), used: 5000 - Number(process.argv[3]), reset: at / 1000 + 3600, at: new Date(at).toISOString(), source: "mirror" }] } } }))' "$T/mirror/budget.json" "$NOON" "$1"; fi; }
+FIGURE_RESET=$(node -e 'console.log(new Date(Number(process.argv[1]) + 3600000).toISOString())' "$NOON")
+# hm <minutes past noon>: one health run over the last run's record; $out its line, stalls and pushes.
+hm(){ json=$(DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/mirror" DESK_GH_IDENTITY="${GH_ID:-login t}" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health({ now: Number(process.argv[2]) + Number(process.argv[3]) * 60000 }); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs" "$NOON" "$1"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); }
+gcalls(){ grep -c "^$1" "$T/calls.g1268" 2>/dev/null || true; }
+fresh(){ rm -f "$T/state/health.json"; : > "$T/calls.g1268"; }
+config yes yes
+
+# AC6 / AC5: the mirror row off. No mirror check, and the limit's reset is read from GitHub as before.
+mirror off; beat 30; figure 0; mode gh limit; fresh; hm 0
+check "DS-1268 AC6 the mirror row off: no mirror check shown"   '! grep -q "GitHub mirror" <<< "$out" && ! [[ "$(pushes)" =~ :mirror ]]'
+check "DS-1268 AC5 the mirror row off: the rate limit is read as before" '[ "$(gcalls "api rate_limit")" = 1 ] && grep -qF "it resets at 2026-11-18T11:06:40.000Z" <<< "$out" && ! grep -q "GitHub budget" <<< "$out"'
+
+# AC1: the mirror on with a budget figure: remaining and reset from it, and no rate-limit read.
+mirror on; beat 1; fresh; hm 0
+check "DS-1268 AC1 the limit's reset comes from the mirror's figure, with no rate-limit read" '[ "$(gcalls "api rate_limit")" = 0 ] && grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at $FIGURE_RESET" <<< "$out"'
+check "DS-1268 AC1 the health line reports the figure's remaining and reset" 'grep -qF "GitHub budget: core 0 of 5000 left, resets at $FIGURE_RESET (from the mirror, 0s old)" <<< "$out"'
+check "DS-1268 AC4 a heartbeat a minute old is not red"          '! grep -q "GitHub mirror red" <<< "$out" && ! [[ "$(pushes)" =~ :mirror ]]'
+check "DS-1252 AC1 the budget hold row unset: the line names no hold" 'grep -qF "GitHub budget: core 0 of 5000 left" <<< "$out" && ! grep -q "GitHub budget holds" <<< "$out"'
+# With github-budget-hold on and core used up an hour from its reset, the line says it holds.
+printf '| `github-budget-hold` | `on` | test |\n' >> "$T/machine.md"; fresh; hm 0
+check "DS-1252 AC2 the hold on: the health line says it holds new spawns until the reset" 'grep -qF "the GitHub budget holds new spawns until its reset at $FIGURE_RESET: core has 0 of 5000 left, used up" <<< "$out"'
+hm 50
+check "DS-1252 AC2 10 minutes from the reset, it holds no longer"  'grep -qF "GitHub budget: core 0 of 5000 left" <<< "$out" && ! grep -q "GitHub budget holds" <<< "$out"'
+mirror on
+# AC5: the mirror on but no figure read: the rate limit is read as before.
+figure none; fresh; hm 0
+check "DS-1268 AC5 no figure from the mirror: the rate limit is read as before" '[ "$(gcalls "api rate_limit")" = 1 ] && grep -qF "it resets at 2026-11-18T11:06:40.000Z" <<< "$out" && ! grep -q "GitHub budget" <<< "$out"'
+
+# AC4: the mirror on, its heartbeat 11 minutes old, or none ever.
+mode gh ok; figure 4200; beat 11; fresh; hm 0
+check "DS-1268 AC4 a heartbeat over 10 minutes old is red, with its age" 'grep -q "^health: .*GitHub mirror red: the GitHub mirror.s last heartbeat was 11 min ago" <<< "$out" && [[ "$(pushes)" =~ health:[^\ ]+:mirror ]]'
+check "DS-1268 AC4 it holds nothing"                             'grep -qF "reads from the mirror stay stale until it beats again; nothing is held" <<< "$out"'
+beat none; fresh; hm 0
+check "DS-1268 AC4 a mirror that has never beaten is red"        'grep -qF "GitHub mirror red: the GitHub mirror has never beaten on this computer" <<< "$out"'
+beat 1
+
+# AC2: a login check under an hour old is not run again; one an hour old is.
+fresh; hm 0
+check "DS-1268 AC2 the first run checks the login"               '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub budget: core 4200 of 5000 left" <<< "$out"'
+hm 20
+check "DS-1268 AC2 20 minutes on, the login is not checked again" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
+hm 60
+check "DS-1268 AC2 an hour on, it is checked again"              '[ "$(gcalls "auth status")" = 2 ]'
+# A used-up limit is kept for the hour too; a sign-out, which holds spawns, never is.
+mode gh limit; fresh; hm 0; hm 20
+check "DS-1268 AC2 a used-up limit is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "the GitHub API rate limit is used up" <<< "$out"'
+mode gh ok; figure none; hm 70
+check "DS-1268 AC2 past the hour it is checked again, and passes" '[ "$(gcalls "auth status")" = 2 ] && grep -q "recovered: gh" <<< "$out"'
+mode gh out; fresh; hm 0; hm 20
+check "DS-1268 AC2 a first sign-out is checked again before it is told" '[ "$(gcalls "auth status")" = 2 ]'
+hm 30
+check "DS-1268 AC2 a confirmed sign-out is checked again on every run" '[ "$(gcalls "auth status")" = 3 ] && ! grep -q "GitHub login checked" <<< "$out"'
+mode gh ok; hm 40
+check "DS-1268 AC2 signing gh in again as the same login shows on the next run" '[ "$(gcalls "auth status")" = 4 ] && grep -q "recovered: gh" <<< "$out"'
+# 16 minutes on, past the 15-minute reuse of a passing run, still inside the login check's hour.
+GH_ID="login u" hm 56
+check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 5 ]'
+# A run that never reached GitHub checked nothing, so the next run checks again: no connection, no gh.
+mode gh net; fresh; hm 0; mode gh ok; hm 20
+check "DS-1268 AC2 a check that did not reach GitHub is run again"  '[ "$(gcalls "auth status")" = 3 ]'
+mode gh missing; fresh; hm 0; hm 20; hm 30
+check "DS-1268 AC2 a missing gh is never kept"                     '[ "$(gcalls "auth status")" = 3 ]'
+mode gh ok
+figure 4200
+
+# AC3: a reviewer login read today is not read again that day.
+EXTRA='| Gate reviewers | `agent-pullbot` |' config yes yes
+fresh; hm 0
+check "DS-1268 AC3 the first run reads the reviewer login"       '[ "$(gcalls "api user")" = 1 ]'
+hm 20
+check "DS-1268 AC3 later that day it is not read again"           '[ "$(gcalls "api user")" = 1 ] && grep -qF "reviewer login agent-pullbot read today, kept until tomorrow" <<< "$out" && ! [[ "$(pushes)" =~ :reviewer ]]'
+EXTRA='| Gate reviewers | `anya-bot` |' config yes yes
+hm 40
+check "DS-1268 AC3 a kept login is judged against the gate as it reads now" '[ "$(gcalls "api user")" = 1 ] && grep -qF "the review gate counts anya-bot; desk posts verdicts as agent-pullbot" <<< "$out"'
+# A mismatch holds review and fix tries, so it is never kept: the next run reads the login again.
+hm 56
+check "DS-1268 AC3 a login the gate does not count is read again on the next run" '[ "$(gcalls "api user")" = 2 ] && grep -qF "the review gate counts anya-bot" <<< "$out"'
+EXTRA='| Gate reviewers | `agent-pullbot` |' config yes yes
+hm 1440
+check "DS-1268 AC3 the next day it is read again"                '[ "$(gcalls "api user")" = 3 ]'
+# gh switched to another account: the kept login is not its, so it is read again at once.
+GH_ID="login u" hm 1460
+check "DS-1268 AC3 switching gh to another account reads the login again" '[ "$(gcalls "api user")" = 4 ]'
+config yes yes; rm -f "$T/machine.md"
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

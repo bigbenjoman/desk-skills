@@ -50,8 +50,8 @@ open an editor, `git commit --no-edit` first and `--continue` after it. Then:
   stopped, and each item `desk-env cmds merged-tree-check-cmd` prints: a failure there is yours to
   fix before you push, as a clean merge can still leave two migrations with one revision number.
 - **A fresh `desk-review` at the new head, before you push**, whenever you resolved a conflict:
-  the resolved hunks are in neither side's reviewed diff, even where you took both sides verbatim.
-  Its findings are handled as Stage 4b's are.
+  the resolved hunks are in neither side's reviewed diff. Its findings are handled as Stage 4b's
+  are; on an open PR, push first (Stage 4 file).
 - **Say it in the PR's Testing**: the files that conflicted, with whose ticket or PR, and how you
   resolved each.
 
@@ -69,7 +69,7 @@ the finding, saying the merge is left to the person. Record no ask yourself: the
 keeping the fix.
 
 **Every push goes through `push-retry.mjs`**, whatever command a skill or prompt names, in the same
-shape the Stage 3 file's §6 allows, with your Bash timeout at its 600000 maximum:
+shape the Stage 3 commands file's §6 allows, with your Bash timeout at its 600000 maximum:
 
 ```bash
 node ~/.claude/desk/bin/push-retry.mjs origin <branch>   # or -u, --set-upstream, or your lease flag before origin

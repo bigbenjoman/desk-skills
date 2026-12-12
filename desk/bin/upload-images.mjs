@@ -41,7 +41,8 @@
 //     stall's retry_after has not passed, so nothing was uploaded. The links uploaded so far are in the
 //     tags file and their cells are filled, and the line printed says when it may run again. Also
 //     GitHub's PR page changed: signed in, but no comment composer was found, or it took no file by
-//     any route, so nothing was uploaded; the line printed starts "GitHub's PR page changed".
+//     any route, so nothing was uploaded; the line printed starts "GitHub's PR page changed" and names
+//     the record of the selectors tried and the page snapshot saved in the state folder's upload-page/.
 //   8 paced: --max <n> was given and more images were left than that, so it uploaded n and stopped;
 //     their cells are filled and the rest wait for the next run.
 //
@@ -58,7 +59,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { runUpload, shotIndex, UploadStop } from './upload-batches.mjs';
 import { logUpload, uploadLogFile } from './upload-log.mjs';
-import { findComposer, EXIT_PAGE_CHANGED, NO_COMPOSER, NO_FILE_INPUT } from './pr-composer.mjs';
+import { findComposer, saveSnapshot, EXIT_PAGE_CHANGED, NO_COMPOSER, NO_FOCUS } from './pr-composer.mjs';
 import { classPerm, classKey, standingAnswer, stateDir, browserProfile, ghRepo, DeskConfigError, psRows } from './desk-env.mjs';
 import { logTaken } from './standing.mjs';
 import { runBatches } from './batches.mjs';
@@ -155,6 +156,7 @@ if (holders) { console.error(`[upload] the shared profile is in use — refusing
 // The comment box, opened only once there is something to upload.
 let ctx = null;
 let user = '';
+let opened = null;   // { page, tried } once the PR page is open: what a page change's snapshot saves
 async function openComposer() {
   ctx = await chromium.launchPersistentContext(PROFILE, { headless: true, viewport: { width: 1400, height: 1200 } });
   // The profile drops GitHub's session cookies on exit; github-signin.mjs saved them alongside it.
@@ -169,10 +171,24 @@ async function openComposer() {
   if (!user) throw new UploadStop(6, `the saved GitHub login has expired: GitHub no longer accepts ${saved}.\n[upload] sign in with: ${SIGNIN}`);
 
   // Signed in with no composer is GitHub changing its page, not a flake: said once, with no trace.
+  opened = { page, tried: [] };
   const composer = await findComposer(page);
-  if (!composer) throw new UploadStop(EXIT_PAGE_CHANGED, NO_COMPOSER);
-  if (!composer.setFiles) throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_INPUT);
+  opened.tried = composer.tried;
+  if (!composer.textarea) throw new UploadStop(EXIT_PAGE_CHANGED, NO_COMPOSER);
+  if (!composer.setFiles) throw new UploadStop(EXIT_PAGE_CHANGED, NO_FOCUS);
   return composer;
+}
+
+// A stop for GitHub's page changing, said with where the selectors tried and the page were saved
+// (saveSnapshot, in the batch's state folder), so the next fix needs no reproduction; any other stop as it is.
+async function withSnapshot(e) {
+  if (e.code !== EXIT_PAGE_CHANGED || !e.message.startsWith("GitHub's PR page changed") || !opened) return e.message;
+  try {
+    const saved = await saveSnapshot(opened.page, { dir: flags.state || stateDir(), pr, why: e.message, tried: opened.tried });
+    return `${e.message} (selectors tried and a page snapshot: ${saved})`;
+  } catch (s) {
+    return `${e.message} (no page snapshot saved: ${String(s?.message ?? s).split('\n')[0]})`;
+  }
 }
 async function openPage() {
   const { textarea: ta, setFiles } = await openComposer();
@@ -216,7 +232,7 @@ if (selftest) {
   } catch (e) {
     if (!(e instanceof UploadStop)) throw e;
     code = e.code;
-    console.error(`[upload] ${e.message}`);
+    console.error(`[upload] ${await withSnapshot(e)}`);
   } finally {
     if (ctx) await ctx.close();
   }
@@ -240,7 +256,7 @@ try {
   }
 } catch (e) {
   if (!(e instanceof UploadStop)) throw e;
-  result = { code: e.code, lines: [e.message] };
+  result = { code: e.code, lines: [await withSnapshot(e)] };
 } finally {
   if (ctx) await ctx.close();
 }

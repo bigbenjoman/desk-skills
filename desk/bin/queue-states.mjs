@@ -18,6 +18,22 @@ export const blockersOf = (t) => {
   return t.holds.filter((k) => typeof k === 'string' && k !== '');
 };
 
+// Whether ticket `t` is a red base's repair, admitted by the pass (pass.mjs admitRepairAs). The merge
+// driver merges nothing into the base until it lands, so it starts before every other ticket.
+export const isBaseRedRepair = (t) => t?.admitted_by === 'base-red';
+
+// The red line for a red base's repair waiting to start past the pass interval, from the batch's red
+// record (queue `base_red`, pass/base-gate.mjs: its `repair_wait` { key, since, why, every_ms }), or null.
+// desk-q and needs-you both draw it.
+const span = (ms) => (ms < 120 * 60_000 ? `${Math.max(1, Math.round(ms / 60_000))} min` : `${(ms / 3_600_000).toFixed(1)} h`);
+export function repairWaitLine(red, now = Date.now()) {
+  const w = red?.repair_wait;
+  const waited = now - Date.parse(w?.since ?? '');
+  if (!w?.key || !(waited > (Number(w.every_ms) || 0))) return null;
+  const redFor = now - Date.parse(red.since ?? '');
+  return `${w.key}, the repair of ${red.branch}, has not started in ${span(waited)}${Number.isFinite(redFor) ? `, and ${red.branch} has been red for ${span(redFor)}` : ''}. Why: ${w.why}.`;
+}
+
 // Queue `q` with each ticket that has a held_by given `holds`, the same blockers as a list. -> `q`.
 export function holdsLaid(q) {
   for (const t of Object.values(q?.tickets ?? {})) {

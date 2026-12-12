@@ -85,6 +85,51 @@ const evalRow = (lever, o = {}) => ({
 const cell = (v, lever, repo = 'desk-skills') => v.panels.board.levers.find((l) => l.lever === lever).cells.find((c) => c.repo === repo);
 const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } : r));
 
+// DS-1441 AC5: in an auto repo where preflight has no evaluation on record, its haiku value is not
+// drawn, and the lever says why; once a row weighs it, nothing is held.
+{
+  const none = cell(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } })), 'preflight');
+  t('DS-1441 AC5 with no evaluation on record, the preflight cell holds haiku back and says why', JSON.stringify(none.held), JSON.stringify({ values: ['haiku'], why: 'haiku is not drawn until preflight has an evaluation on record in desk-skills' }));
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const html = Object.values(renderPages(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } })))).join('\n');
+  t('DS-1441 AC5 and the Levers page shows it on the lever', html.includes('Haiku is not drawn until preflight has an evaluation on record in desk-skills.'), true);
+  const weighed = cell(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('preflight')]) } })), 'preflight');
+  t('DS-1441 with one, nothing is held', weighed.held ?? null, null);
+  const notEnrolled = cell(view(machine({ repos: REPOS, files: {} })), 'preflight');
+  t('DS-1441 a repo not set to auto draws nothing, so nothing is said held', notEnrolled.held ?? null, null);
+}
+
+// DS-1562: a quality-risk lever the row's trial: does not name reads eligible, not drawing, weighed or
+// not, and is not counted as being tested; one it names is.
+{
+  const repos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`progress-budget` `auto` `trial:finder-model=sonnet`' } : r));
+  const v = view(machine({ repos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('codex', { on: null, off: null }), evalRow('finder-model')]) } }));
+  t('DS-1562 an evaluated lever reads eligible, not drawing', j([cell(v, 'codex').state, cell(v, 'codex').status]), j(['eligible', 'eligible, not drawing']));
+  t('DS-1562 so does one never evaluated', cell(v, 'review-reuse').status, 'eligible, not drawing');
+  t('DS-1562 one the row names stays on trial', cell(v, 'finder-model').state, 'trial');
+  t('DS-1562 only that one counts as being tested', v.line.testing, 1);
+  const { renderPages } = await import('../desk/bin/levers-page.mjs');
+  const pages = renderPages(v);
+  t('DS-1562 AC2 the Levers page badges it', /data-lever="codex".*?>Eligible, not drawing<\/span>/.test(pages['levers.html']), true);
+  t('DS-1562 AC2 and its own page says why', pages['lever-codex.html'].includes('Eligible, not drawing in desk-skills: its levers row does not name trial:codex.'), true);
+
+  // Counts from an earlier trial carry the words too, and so does a repo beside one in another state.
+  const WEB = 'acme__studia-web';
+  const two = REPOS.map((r) => ([DS, WEB].includes(r.slug) ? { ...r, levers: r.slug === WEB ? '`auto`' : '`auto` `trial:codex`' } : r));
+  const web = (dsState) => renderPages(view(machine({ repos: two, files: {
+    [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('codex', { state: dsState })]),
+    ...(dsState === 'reverted' ? { [`${DS}/levers.jsonl`]: jsonl([{ v: 1, id: 'r1', at: iso(3 * HOUR), repo: DS, lever: 'codex', kind: 'transition', from: 'trial', to: 'reverted', actor: 'levers-evaluate', reason_code: 'x', reason: 'x' }]) } : {}),
+    [`${WEB}/lever-evals.jsonl`]: jsonl([{ ...evalRow('codex', { on: 18, off: 19 }), repo: WEB }]),
+  } })));
+  const tr = (p) => p['levers.html'].match(/<tr[^>]*data-lever="codex".*?<\/tr>/s)[0];
+  const tested = web('trial');
+  t('DS-1562 AC2 a lever tested in one repo says where it is not drawing', [/Being tested/.test(tr(tested)), tr(tested).includes('Eligible, not drawing in studia-web</span>'), tested['lever-codex.html'].includes('Eligible, not drawing in studia-web: its levers row does not name trial:codex.'), tested['lever-codex.html'].includes('studia-web <span class="note">eligible, not drawing</span>')].join(), 'true,true,true,true');
+  const off = web('reverted');
+  t('DS-1562 AC2 so does one turned off in another', [/Off · /.test(tr(off)), tr(off).includes('Eligible, not drawing in studia-web</span>')].join(), 'true,true');
+  const counts = renderPages(view(machine({ repos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('codex')]) } })));
+  t('DS-1562 AC2 the counts of an eligible lever do not say it went off', [tr(counts).includes('18 on · 19 off'), tr(counts).includes('<span class="note">eligible, not drawing</span>'), tr(counts).includes('until it went off')].join(), 'true,true,false');
+}
+
 // AC1: below the minimum sample, no verdict, the label says how far, and the interval is there.
 {
   const v = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers')]) } }));
@@ -147,9 +192,23 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   const c = cell(view(m), 'finder-model');
   t('DS-1000 AC4 the cell reads ineligible', c.state, 'ineligible');
   t('DS-1036 one line says that model would be the baseline', c.note, 'not tested in desk-skills: §3b Worker models already runs its finders on one of sonnet, haiku, so that value would be the baseline');
-  t('DS-1000 AC4 the other levers are unaffected', cell(view(m), 'codex').state, 'off');
+  t('DS-1000 AC4 the other levers are unaffected', cell(view(m), 'codex').state, 'eligible');
   w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker models | \`default\` | \`default finder=opus\` |\n`);
-  t('DS-1036 finder=opus, none of its models: finder-model reads off, as any lever with no evaluation yet', cell(view(m), 'finder-model').state, 'off');
+  t('DS-1036 finder=opus, none of its models: finder-model reads eligible, as any quality-risk lever the row does not name', cell(view(m), 'finder-model').state, 'eligible');
+}
+// DS-1456 AC12: a repo at `cloud local=<n>%` reads the levers needing local workers eligible, noting
+// they are for its local share only; at plain cloud they stay ineligible.
+{
+  const m = machine({ repos: autoRepos });
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud local=25%\` |\n`);
+  const c = cell(view(m), 'handoff-threshold');
+  t('DS-1456 AC12 at a local share the cell is not ineligible', c.state, 'off');
+  t('DS-1456 AC12 and notes the local share only', c.share_only, 'local share only');
+  t('DS-1456 AC12 a lever needing nothing local carries no note', cell(view(m), 'codex').share_only, undefined);
+  const table = (await import('../desk/bin/levers-slices.mjs')).leversSlice(view(m)).levers.find((l) => l.lever === 'handoff-threshold');
+  t('DS-1456 AC12 the Levers table keeps the note', table?.cells.find((x) => x.repo === 'desk-skills')?.share_only, 'local share only');
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud\` |\n`);
+  t('DS-1456 AC11 at plain cloud it reads ineligible', cell(view(m), 'handoff-threshold').state, 'ineligible');
 }
 // DS-1000 AC4: the daily evaluation still writes the ineligible lever a trial row; the view keeps
 // saying why rather than reading it as testing, and a kept lever keeps its result.
@@ -208,7 +267,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // AC9: a ticket whose cost is incomplete is counted out, and its cost never reads 0.
 {
   const ZD = 'acme__studia-zendesk';
-  const v = view(machine({ files: { ...evidence(ZD, [row('ZD-1', 2, { slug: ZD, cost: 0, complete: false })]), ...evidence(DS, [row('DS-1', 2)]) } }));
+  const v = view(machine({ repos: autoRepos, files: { ...evidence(ZD, [row('ZD-1', 2, { slug: ZD, cost: 0, complete: false })]), ...evidence(DS, [row('DS-1', 2)]) } }));
   t('AC9 counted in the exclusions', v.panels.data_quality.excluded.cost_incomplete, 1);
   const zd = v.panels.cost.per_repo.find((r) => r.repo === 'studia-zendesk');
   t('AC9 its repo\'s cost is unknown, not 0', zd.usd_per_admitted, null);
@@ -220,14 +279,14 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
     why(cost.per_repo.find((r) => r.repo === 'studia-zendesk')), why(cost.per_repo.find((r) => r.repo === 'ai-agents')), why(cost.weeks_before[0]), why(cost.this_week),
   ]), '["null:tickets admitted, none with their cost recorded","null:no tickets admitted","null:no tickets admitted","16.8:"]');
   // A week whose only ticket recorded its cost but is left out for a pin mismatch: its cost was recorded.
-  const pm = view(machine({ files: evidence(DS, [{ ...row('DS-1', 2, { cost: 20 }), pin_mismatch: true, excluded: 'pin_mismatch' }]) })).panels.cost.this_week;
+  const pm = view(machine({ repos: autoRepos, files: evidence(DS, [{ ...row('DS-1', 2, { cost: 20 }), pin_mismatch: true, excluded: 'pin_mismatch' }]) })).panels.cost.this_week;
   t('DS-1068 AC7 a week whose costed tickets were all left out says so, not that none recorded a cost', why(pm), 'null:tickets admitted, every one with a cost left out of the figures');
 }
 
 // Each repo's rework share this week, cost-weighted, with its data age.
 {
   const rw = (key, o) => ({ ...row(key, 2, o), rework_share: o.share, rework_cost: o.rework, rework_by_cause: o.causes, rework_by_class: o.classes });
-  const m = machine({ files: evidence(DS, [
+  const m = machine({ repos: autoRepos, files: evidence(DS, [
     rw('DS-1', { cost: 10, share: 0.4, rework: 4, causes: { 'review round': 3, 'CI red': 1 }, classes: { 'application defect': 4 } }),
     rw('DS-2', { cost: 6, share: 0, rework: 0, causes: {}, classes: {} }),
     rw('DS-3', { cost: 5, complete: false, share: null, rework: 0, causes: {}, classes: {} }),
@@ -260,7 +319,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // AC11 and AC12: each trend metric's series, baseline and callouts; no point before desk recorded.
 {
   const rows = Array.from({ length: 30 }, (_, i) => row(`DS-${i + 1}`, i + 1, { cost: 16 + (i % 3) * 0.5, denials: 6, starts: 3, fix: i % 5 === 0 ? 1 : 0 }));
-  const v = view(machine({ files: evidence(DS, rows) }));
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, rows) }));
   const m = v.panels.trends.metrics;
   t('AC11 five metrics, time beside cost and tokens', Object.keys(m).join(','), 'cost,tokens,time,prompts,fixes');
   for (const [k, x] of Object.entries(m)) {
@@ -277,9 +336,9 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC11 prompts per start yesterday', m.prompts.callouts.yesterday, 2);
   // 1 denial in 1,200 starts before levers, 1 in 1,250 last week: both round to 0.0008, but it is 4% fewer.
   const few = BASELINE.replace('374 in all', '1 in all').replace('114 start(s)', '1176 start(s)');
-  const small = view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
+  const small = view(machine({ repos: autoRepos, files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts: 1250 })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts;
   t('DS-1068 a small figure is compared with its baseline unrounded', `${small.baseline.value} ${small.callouts.last_week} ${small.callouts.last_week_vs_before_pct}`, '0.0008 0.0008 -4');
-  const vs = (starts) => view(machine({ files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts.callouts;
+  const vs = (starts) => view(machine({ repos: autoRepos, files: { ...evidence(DS, [row('DS-1', 9, { denials: 1, starts })]), [`${DS}/phase0-baseline-2026-11-13.txt`]: few } })).panels.trends.metrics.prompts.callouts;
   t('DS-1068 and both sides unrounded: the same rate is no change, a little more is more', `${vs(1200).last_week_vs_before_pct} ${vs(1190).last_week_vs_before_pct} ${vs(1190).to_date_vs_before_pct}`, '0 0.8 0.8');
   t('DS-1068 no point carries its unrounded figure', 'exact' in small.weekly.at(-1), false);
   t('AC11 yesterday\'s cost', m.cost.callouts.yesterday, 16);
@@ -288,7 +347,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('AC12 desk started recording 30 days ago', m.cost.first_recorded, '2026-10-16');
   t('AC12 months before it are null, never 0', j(m.cost.monthly.slice(0, 9).map((p) => p.value)), j(Array(9).fill(null)));
   t('AC12 October has a point', m.cost.monthly.at(-2).value != null, true);
-  const late = view(machine({ files: evidence(DS, [row('DS-1', 3), row('DS-2', 2)]) })).panels.trends.metrics.cost;
+  const late = view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3), row('DS-2', 2)]) })).panels.trends.metrics.cost;
   t('AC12 a day before the first record is null', late.daily[0].value, null);
   t('AC12 the series carries the first recorded date', late.first_recorded, '2026-11-12');
   t('AC12 a recorded day with no ticket is null too', late.daily.at(-1).value, null);
@@ -326,7 +385,8 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   ];
   // Last week is Monday 2 to Sunday 8 November.
   const rows = [row('DS-1', 10), row('DS-2', 11), row('DS-3', 12)];
-  const v = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } }));
+  const repos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto` `trial:codex`' } : r));
+  const v = view(machine({ repos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${DS}/levers.jsonl`]: jsonl(log), ...evidence(DS, rows) } }));
   const { state, cheaper_pct, kept, testing, needs_you } = v.line;
   t('AC15 line', j({ state, cheaper_pct, kept, testing, needs_you }), '{"state":"needs_you","cheaper_pct":4.1,"kept":3,"testing":2,"needs_you":1}');
   t('AC15 the answered item is not counted', v.panels.waiting.items.filter((i) => i.kind === 'lever').map((i) => i.text).join(), 'codex frozen after 2 reverts');
@@ -413,7 +473,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // The per accepted ticket trends read merged tickets only; the cost panel stays per admitted.
 {
   const rows = [row('DS-1', 10), row('DS-2', 11), row('DS-3', 12, { cost: 0, merged: null }), row('DS-4', 12, { cost: 2, merged: null, fix: 4 })];
-  const v = view(machine({ files: evidence(DS, rows) }));
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, rows) }));
   const m = v.panels.trends.metrics;
   t('merged only: last week\'s cost leaves out tickets not merged', m.cost.callouts.last_week, 16.8);
   t('merged only: and its fix tries', m.fixes.callouts.last_week, 0);
@@ -425,7 +485,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // out only a ticket-wide reason (a pin mismatch, an incomplete cost).
 {
   const rows = [row('DS-1', 2, { cost: 10 }), row('DS-2', 2, { cost: 20 }), row('DS-3', 2, { cost: 30 })];
-  const m = machine({ files: {
+  const m = machine({ repos: autoRepos, files: {
     ...evidence(DS, rows, 'evl_2026-11-14_a.jsonl'),
     // The last file by name, as a lever whose own code changed writes it: every ticket fp_reset.
     ...evidence(DS, rows.map((r) => ({ ...r, excluded: 'fp_reset' })), 'evl_2026-11-14_wrappers.jsonl'),
@@ -436,10 +496,10 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
   t('dedupe: a lever\'s fp_reset leaves no ticket out of the cost trend', c.to_date, 20);
   t('dedupe: nor out of the fix tries trend', v.panels.trends.metrics.fixes.callouts.to_date, 0);
   t('dedupe: a pin mismatch is still left out', v.panels.cost.this_week.usd_per_admitted, 20);
-  t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"other":0}');
+  t('dedupe: the data quality tally counts ticket-wide reasons only', j(v.panels.data_quality.excluded), '{"cost_incomplete":0,"pin_mismatch":1,"cloud usage missing":0,"other":0}');
   t('dedupe: each ticket once', v.panels.data_quality.tickets, 4);
   // An older evaluation's copy sorts after the newer one by name: the newer copy still wins.
-  const m2 = machine({ files: {
+  const m2 = machine({ repos: autoRepos, files: {
     ...evidence(DS, [row('DS-1', 2, { cost: 12 })], 'evl_new.jsonl'),
     ...evidence(DS, [row('DS-1', 2, { cost: 0, complete: false, merged: null })], 'evl_old.jsonl'),
   } });
@@ -453,7 +513,7 @@ const evidence = (slug, rows, name = 'evl_2026-11-15_x.jsonl') => ({ [`${slug}/l
 // the day it finished rather than pulling its admission day up after the fact.
 {
   const slow = { ...row('DS-1', 4, { cost: 40, fix: 2 }), merged_at: iso(1 * DAY) };
-  const v = view(machine({ files: evidence(DS, [slow, row('DS-2', 1, { cost: 10 })]) }));
+  const v = view(machine({ repos: autoRepos, files: evidence(DS, [slow, row('DS-2', 1, { cost: 10 })]) }));
   const m = v.panels.trends.metrics;
   t('merge day: yesterday counts the slow ticket that merged yesterday', m.cost.callouts.yesterday, 25);
   t('merge day: and its fix tries', m.fixes.callouts.yesterday, 1);
@@ -608,7 +668,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     // In the week of 2 Nov, which has a weekly point, so the weeks would mark them if they took them.
     const pr = { kind: 'pr', at: iso(9 * DAY), pr: 9, ticket: 'DS-9', title: 'x', sha: 'a', paths: [] };
     const cfg = { kind: 'config', at: iso(10 * DAY), row: 'Worker models', from: [], to: ['opus'] };
-    const mk = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
+    const mk = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3)]) }), { changeLogs: logs([pr, cfg]) })).metrics.cost.markers;
     t('DS-1068 AC2 the 30 days mark worker-facing PRs and settings changes too', mk.daily.map((x) => `${x.date}:${x.kinds.join()}`).join(), '2026-11-05:config,2026-11-06:pr');
     t('DS-1068 AC6 but the weeks and months do not', `${mk.weekly.length} ${mk.monthly.length}`, '0 0');
   }
@@ -638,7 +698,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const g = [{ name: 'fix_tries_ratio', scope: 'repo', est: 1.9, lo90: 1.3, hi90: 2.6, margin: 1.25, p_worse: 0.95 }];
     const b = S.verdictOf(view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl([evalRow('wrappers', { guardrails: g })]) } })));
     t('DS-1068 AC3 a breached guardrail is a problem too', j([b.problem?.kind, b.problem?.lever]), '["guardrail","wrappers"]');
-    t('DS-1068 AC3 nothing over its limit, no problem', S.verdictOf(view(machine({ files: evidence(DS, rows.map((r) => ({ ...r, fix_tries: 0 }))) }))).problem, null);
+    t('DS-1068 AC3 nothing over its limit, no problem', S.verdictOf(view(machine({ repos: autoRepos, files: evidence(DS, rows.map((r) => ({ ...r, fix_tries: 0 }))) }))).problem, null);
     const AI = 'acme__ai-agents';
     const old = view(machine({ repos: autoRepos, files: { [`${DS}/lever-evals.jsonl`]: jsonl(evals), [`${AI}/lever-evals.jsonl`]: jsonl([{ ...evalRow('memory', { on: 29, off: 29 }), repo: AI }]) } }));
     const ov = S.verdictOf(old);
@@ -670,7 +730,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
 
   // AC5 and AC7: daily, weekly and monthly points; before data starts, null with a reason, never 0.
   {
-    const v = view(machine({ files: evidence(DS, [row('DS-1', 7), row('DS-2', 3)]) }));
+    const v = view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 7), row('DS-2', 3)]) }));
     const m = S.trendsSlice(v).metrics.cost;
     t('DS-1068 AC5 30 days, 6 weeks, 12 months', `${m.daily.length} ${m.weekly.length} ${m.monthly.length}`, '30 6 12');
     t('DS-1068 AC5 a week before data starts is null with the reason', j(m.weekly[0]), '{"week":"2026-09-28","value":null,"reason":"no data before 8 Nov"}');
@@ -684,12 +744,12 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     const o = S.overviewSlice(view(machine(), { changeLogs: logs([e]) })).change_log.entries[0];
     t('DS-1068 AC7 a change with no cost recorded before it is null with a reason', j([o.before.median_usd, o.before.reasons?.median_usd, o.after.reasons?.median_usd ?? null]), '[null,"no merged ticket with its cost recorded",null]');
     t('DS-1068 AC7 and with no PR audited, its findings too', j([o.before.p0, o.before.reasons?.p0]), '[null,"no PR of these tickets audited"]');
-    const zero = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 3, { cost: 0 }), row('DS-2', 3, { cost: 10 }), row('DS-3', 5, { cost: 0 })]) }))).metrics.cost;
+    const zero = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 3, { cost: 0 }), row('DS-2', 3, { cost: 10 }), row('DS-3', 5, { cost: 0 })]) }))).metrics.cost;
     const at = (d) => zero.daily.find((p) => p.date === d);
     t('DS-1068 AC7 a merged ticket costing $0 is not averaged in as $0', at('2026-11-12').value, 10);
     t('DS-1068 AC7 a day whose tickets recorded no cost says so', j(at('2026-11-10')), '{"date":"2026-11-10","value":null,"reason":"tickets merged, none with this figure recorded"}');
     t('DS-1068 AC7 a change carries its file count, not its paths', j([o.files, 'paths' in o]), '[1,false]');
-    const out = S.trendsSlice(view(machine({ files: evidence(DS, [row('DS-1', 5), row('DS-2', 3, { cost: 0, complete: false })]) }))).metrics.cost;
+    const out = S.trendsSlice(view(machine({ repos: autoRepos, files: evidence(DS, [row('DS-1', 5), row('DS-2', 3, { cost: 0, complete: false })]) }))).metrics.cost;
     t('DS-1068 AC7 a day whose merged tickets were all left out says so, not that none merged', j(out.daily.find((p) => p.date === '2026-11-12')), '{"date":"2026-11-12","value":null,"reason":"tickets merged, every one left out of the figures"}');
   }
 
@@ -755,7 +815,7 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
     `${/finish 25% slower than before levers\.<\/h2>/.test(verdict)} ${/nothing (else )?(got|has got) worse|nothing worse/.test(verdict)}`, 'true false');
   const same = view(machine({ repos: autoRepos, files: { ...evidence(DS, rows), ...evals, [`${DS}/phase0-baseline-2026-11-13.txt`]: timed.replace('median 8.00', 'median 5.02') } }));
   t('DS-1070 AC6 about the same is not named', `${same.line.time} ${/finish \d+%/.test(renderPage(same))}`, 'same false');
-  const old = view(machine({ files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
+  const old = view(machine({ repos: autoRepos, files: evidence(DS, rows) })).panels.trends.metrics.time.baseline;
   t('DS-1070 AC3 a baseline with no start times is null with its reason', `${old.value} ${old.why}`, 'null this baseline report has no time per accepted ticket line: it predates start times being reported');
 }
 
@@ -981,6 +1041,61 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1068 AC2 a change at 00:15 on the first daily point, the day the clocks went back, is read', sinceOf(late, 'Europe/London') <= Date.parse('2026-10-24T23:15:00Z'), true);
   t('DS-1068 AC2 the first daily point starting at UTC+14 is read whole', sinceOf(Date.parse('2026-11-24T09:30:00Z'), 'Pacific/Kiritimati') <= Date.parse('2026-10-24T10:00:00Z'), true);
   t('DS-1068 AC2 the read starts no more than a day before the first daily point', sinceOf(late, 'Europe/London') >= Date.parse('2026-10-24T00:00:00Z'), true);
+}
+
+// DS-1445 AC8: the week's cloud sessions and the share whose usage capture is missing.
+{
+  const { recordEnded } = await import('../desk/bin/cloud-worker.mjs');
+  const root = scratch('levers-view-cloud-');
+  const now = Date.parse('2026-12-09T12:00:00Z');
+  const day = 86_400_000;
+  const unread = { input: null, output: null, cache_read: null, cache_write: null, model: null, why: 'x' };
+  const read = { input: 1, output: 2, cache_read: 3, cache_write: 4, model: 'm', why: null };
+  const rec = (session, daysAgo, usage, extra = {}) => ({ key: session.toUpperCase(), session, branch: `b-${session}`, at: new Date(now - daysAgo * day).toISOString(), via: 'archive', usage, ...extra });
+  mkdirSync(join(root, 'acme__a'), { recursive: true });
+  mkdirSync(join(root, 'acme__b'), { recursive: true });
+  recordEnded(join(root, 'acme__a'), [rec('s1', 1, read), rec('s2', 2, unread), rec('s3', 10, unread), rec('s4', 1, unread, { via: 'abandoned', writer: {} })], now);
+  recordEnded(join(root, 'acme__b'), [rec('s5', 3, read), rec('s6', 6, unread)], now);
+  const got = V.cloudCapture([{ slug: 'acme__a' }, { slug: 'acme__b' }, { slug: 'acme__none' }], root, now - 7 * day, now);
+  t('DS-1445 AC8 the week\'s cloud sessions across repos, the missing ones and their share', JSON.stringify(got), JSON.stringify({ sessions: 4, missing: 2, missing_share: 0.5 }));
+  t('DS-1445 AC8 a week with no cloud session has no share', JSON.stringify(V.cloudCapture([{ slug: 'acme__none' }], root, now - 7 * day, now)), JSON.stringify({ sessions: 0, missing: 0, missing_share: null }));
+}
+{
+  // The hold-hours panel: the shipped tickets' usage holds by cause, read from the repo's stuck intervals,
+  // and the Trends slice carries it for this computer only.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const interval = (key, cause, from, to) => JSON.stringify({ key, batch: null, cause, start: iso(from * HOUR), end: iso(to * HOUR), recorded: iso(to * HOUR) });
+  const m = machine({ files: { [`${DS}/stuck-intervals.jsonl`]: `${[interval('DS-1', 'usage: pacing', 50, 47), interval('DS-1', 'usage: model', 47, 46), interval('DS-2', 'usage: login', 30, 29)].join('\n')}\n` } });
+  const tickets = (slug) => (slug === DS ? [{ key: 'DS-1', added_at: iso(60 * HOUR), merged_at: iso(10 * HOUR) }, { key: 'DS-2', added_at: iso(40 * HOUR) }] : []);
+  const v = view(m, { holdInputs: { tickets, lines: [] } });
+  const h = v.panels.hold_hours;
+  const cause = (c) => h.causes.find((x) => x.cause === c);
+  t('DS-1447 AC1 the panel reads the shipped tickets only', j([h.state, h.shipped]), j(['ok', 1]));
+  t('DS-1447 AC1 pacing and a model-scoped limit, each its hours', j([cause('usage: pacing').hours, cause('usage: model').hours]), j([3, 1]));
+  t('DS-1447 AC4 a cause with no holds draws no data, not 0', j([cause('usage: login').hours, cause('usage: login').reason]), j([null, 'no shipped ticket held by it in the window']));
+  t('DS-1447 the Trends slice carries it', S.trendsSlice(v).hold_hours?.shipped, 1);
+  const empty = view(machine(), { holdInputs: { tickets: () => [], lines: [] } }).panels.hold_hours;
+  t('DS-1447 AC4 nothing shipped: the panel is empty, each cause no data', j([empty.state, empty.causes.every((c) => c.hours == null)]), j(['empty', true]));
+}
+
+{
+  // The quota panel: each shipped ticket's use of the limits, its band from the ticket's Size, and the
+  // Trends slice carries it for this computer only.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const Q = await import('../desk/bin/quota-per-ticket.mjs');
+  const M = 'claude-opus-test', A = 'a@example.com';
+  const out = (units) => ({ [M]: { input: 0, output: units * 20_000, cache_read: 0, cache_write: 0 } });
+  const quotaInputs = {
+    lines: [{ repo: DS, ticket: 'DS-1', account: A, models: out(2), tokens: out(2)[M] }], requests: [], weights: { logins: { bench: { fitted_at: '2026-12-01', models: { [M]: { output: 50 } } } } },
+    shipped: (slug) => (slug === DS ? [{ key: 'DS-1', merged_at: iso(10 * HOUR), band: 'L' }, { key: 'DS-2', merged_at: iso(5 * HOUR), band: 'XXL', location: 'cloud' }, { key: 'DS-3' }] : []),
+  };
+  const q = view(machine(), { quotaInputs }).panels.quota;
+  t('DS-1446 the panel reads the merged tickets only, each with its Size as its band', j([q.state, q.tickets.map((x) => [x.key, x.band])]), j(['ok', [['DS-1', 'L'], ['DS-2', Q.UNSIZED]]]));
+  t('DS-1446 AC7 a cloud ticket with no captured line reads incomplete', q.tickets.find((x) => x.key === 'DS-2').state, Q.INCOMPLETE);
+  t('DS-1446 AC1 with no readings, the ticket\'s use is not enough data, never 0', q.tickets[0].accounts[A].seven_day.reason, Q.NOT_ENOUGH);
+  t('DS-1446 the Trends slice carries it', S.trendsSlice(view(machine(), { quotaInputs })).quota?.tickets.length, 2);
+  t('DS-1446 with no weights on record the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, weights: {} } }).panels.quota.note, Q.NO_WEIGHTS);
+  t('DS-1446 transcripts still being read: the panel says so', view(machine(), { quotaInputs: { ...quotaInputs, pending: 2 } }).panels.quota.note, Q.READING);
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');

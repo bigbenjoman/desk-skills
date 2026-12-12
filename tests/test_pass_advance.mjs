@@ -3,10 +3,12 @@
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideAdvance, decideUsageLimit, logMarkers, REBOOT } from '../desk/bin/pass/advance.mjs';
 import { registryView, BUDGET_RESUME_USD, UPLOAD_STEP } from '../desk/bin/pass/shared.mjs';
-import { budgetStop } from '../desk/bin/harvest.mjs';
+import { workerLive } from '../desk/bin/desk-q-audit.mjs';
+import { budgetStop, startFailure } from '../desk/bin/harvest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
 import { workerProcs } from '../desk/bin/worker-stop.mjs';
+import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
@@ -44,10 +46,10 @@ const snap = (tk, log, { sessions = [], read = true, upload = true } = {}) => ({
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what the pass reads when nothing is there.
 const READS = {
-  'open-pr': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
-  'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null,
-  'refuse-lease': false, lifted: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
-  'pr-verdict': null, 'park-file': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
+  'open-pr': '', 'open-pr-naming': '', 'suite-wait': null, 'build-park': null, 'merge-park': null, shots: [], 'same-pairs': [], cells: null, 'open-question': null,
+  'settle-links': [], 'live-read': null, 'host-action': null, 'clears-when': { kind: 'none' }, register: { inputs: {}, status: 'new' }, recommends: null, 'ask-gate': null,
+  'refuse-lease': false, lifted: false, outage: false, 'exit-code': null, uncommitted: null, approval: { approve: null, missing: null }, 'pr-owner': null,
+  'pr-verdict': null, 'park-file': null, 'session-procs': null, progress: PROGRESS, 'pr-conflict': null, 'move-login': null, 'fall-back': null, 'step-label': null,
 };
 const WRITES = ['set', 'report', 'cloud', 'note', 'finding', 'hold', 'kill', 'park', 'upload', 'worker-head', 'done', 'park-links', 'keep-links', 'decisions', 'handoff', 'fail', 'keep-holds', 'usage-hold'];
 function drive(decide, s, answers = {}) {
@@ -76,6 +78,36 @@ const finishes = (as) => as.filter((a) => FINISHES.has(a.type) || (a.type === 's
 t('AC4 a running ticket with no log yet gets no action', j(advance(snap(ticket('A'), null))), '[]');
 t('a cloud session is advanced from its PR, not a log', j(advance(snap(ticket('A', { location: 'cloud', cloud: { started: 'x' } }), null))), j([{ type: 'cloud', key: 'A' }]));
 t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), is not read as the cloud session again', j(advance(snap(ticket('A', { location: 'cloud', cloud: { started: 'x', pr_at: 'y' }, result: null, fix: { kind: 'checks', started: 'z' } }), null))), j([]));
+
+// DS-1553: a start that never came up (no pid, no worker log, no registry entry or process for its
+// session, the pass lock held, its running write past FRESH_LOG_MS) goes back to triaged as an
+// environment start failure. Anything short of every one of those is left as before.
+{
+  const OLD = new Date(NOW - 10 * 60_000).toISOString();
+  const locked = (s) => ({ ...s, locked: true });
+  const never = ticket('NS', { running_at: OLD, port: 47701 });
+  const as = advance(locked(snap(never, null)), { 'session-procs': 0 });
+  t('DS-1553 AC1 a start that never came up goes back to triaged with its slot freed', j(sets(as)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true']));
+  t('DS-1553 AC1 and the report says why', lines(as, 'recovered').join(), `NS: its start never came up (running since ${OLD}, with no pid, no worker output in its log, and no process or registry entry for session sid-NS): recorded as an environment start failure, its worker slot freed, and queued to start again`);
+  t('DS-1553 its processes are read only once every other sign is missing', j(types(as)), j(['session-procs', 'set', 'report']));
+  const handedOff = advance(locked(snap(ticket('NS', { running_at: OLD, handoff_stage: '4b' }), null)), { 'session-procs': 0 });
+  t('DS-1553 a handoff that never came up waits for its stage again', j(sets(handedOff)), j(['state=triaged', 'session_id=null', 'port=null', 'running_at=null', 'spawn_failed=true', 'handoff=pending']));
+  const preflight = logOf('NS', '', [{ type: 'desk_preflight', total_cost_usd: 0.01, num_turns: 1, at: OLD }]);
+  t('DS-1553 a log holding only the preflight line is no worker log', sets(advance(locked(snap(never, preflight)), { 'session-procs': 0 }))[0], 'state=triaged');
+  t('DS-1553 a running write with no running_at, from before it was recorded, counts as old', sets(advance(locked(snap(ticket('NS'), null)), { 'session-procs': 0 }))[0], 'state=triaged');
+  const left = (name, s, answers = { 'session-procs': 0 }) => t(`DS-1553 ${name} is left as before`, j(finishes(advance(s, answers))), '[]');
+  left('a running write in the last two minutes', locked(snap(ticket('NS', { running_at: new Date(NOW - 60_000).toISOString() }), null)));
+  left('a session the registry lists', locked(snap(never, null, { sessions: [{ sessionId: 'sid-NS', pid: 9 }] })));
+  left('an unread registry', locked(snap(never, null, { read: false })));
+  left('a process running its session', locked(snap(never, null)), { 'session-procs': 1 });
+  left('an unreadable process table', locked(snap(never, null)), { 'session-procs': null });
+  left('a recorded pid', locked(snap(ticket('NS', { running_at: OLD, pid: 4242 }), null)));
+  left('no session recorded', locked(snap(ticket('NS', { running_at: OLD, session_id: null }), null)));
+  left('the pass lock not held', snap(never, null));
+  t('DS-1553 a log with a spawn line is a worker log, not read as never started', lines(advance(locked(snap(never, logOf('NS', '', [{ type: 'desk_spawn', session: 'sid-NS', at: OLD }]))), { 'session-procs': 0 }), 'recovered').length, 0);
+  // AC3: desk-q's audit counts no worker for it (the slot counts: test_borrow.mjs).
+  t('DS-1553 AC3 desk-q counts no worker for a start that never came up', workerLive(never, new Set(['other'])), false);
+}
 
 // AC1: with the session registry unread, nothing is marked finished or started again, whatever the logs say.
 {
@@ -120,6 +152,28 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const parkedLinks = advance(snap(ticket('D'), logOf('D', DONE, [said(DONE), RESULT])), { 'settle-links': [{ why: 'no grant', link: null }] });
   t('links a DONE worker asked for that were not made go to park-links', j(parkedLinks.at(-1)), j({ type: 'park-links', key: 'D', needs: [{ why: 'no grant', link: null }], pr: '12' }));
 }
+// DS-1468 AC2: a DONE that names no PR, or names it pr=#n, is still recorded on its PR.
+{
+  const bare = 'AUTOPILOT_DONE: jira=Done';
+  const onBranch = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': (a) => (a.branch === 'fix/D' ? '34' : '') });
+  t('DS-1468 AC2 a DONE naming no PR is recorded on the PR its branch has open', onBranch.find((a) => a.type === 'done')?.pr, '34');
+  const none = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '' });
+  t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', none.find((a) => a.type === 'done')?.pr, null);
+  const naming = (key, prs, owner = { pr: '36', branch: 'claude/other-head', author: 'me' }) => advance({ ...snap(ticket(key), logOf(key, bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '', 'open-pr-naming': (a) => (a.key === key ? prs : []), 'pr-owner': owner });
+  const byName = (owner) => naming('D-1', [{ number: 36, title: 'fix(D-1): the thing', headRefName: 'claude/other-head' }], owner);
+  t('DS-1468 AC2 the only open PR naming D, titled fix(E-1): follows D, is not recorded as D\'s', naming('D', [{ number: 37, title: 'fix(E-1): follows D', headRefName: 'claude/e-head' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 the only open PR naming D-1, titled fix(D-9): follows D-1, is not recorded as D-1\'s', naming('D-1', [{ number: 37, title: 'fix(D-9): follows D-1', headRefName: 'claude/d9-head' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 a PR merely mentioning the key does not stop the one naming it first being recorded', naming('D-1', [{ number: 37, title: 'fix(D-9): follows D-1', headRefName: 'claude/d9-head' }, { number: 36, title: 'fix(D-1): the thing', headRefName: 'claude/other-head' }]).find((a) => a.type === 'done')?.pr, '36');
+  t('DS-1468 AC2 two PRs naming the key first record neither', naming('D-1', [{ number: 36, title: 'fix(D-1): a', headRefName: 'x' }, { number: 38, title: 'fix(D-1): b', headRefName: 'y' }]).find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 with none on its branch it is recorded on the one open PR naming its key, on whatever head desk opened it', byName({ pr: '36', branch: 'claude/other-head', author: 'me' }).find((a) => a.type === 'done')?.pr, '36');
+  const notMine = byName({ pr: '36', branch: 'claude/other-head', author: 'alice' });
+  t('DS-1468 AC2 one naming its key that another account opened is not recorded, nor parked on', j([notMine.find((a) => a.type === 'done')?.pr, types(notMine).includes('park')]), j([null, false]));
+  t('DS-1468 AC2 one naming its key whose opener could not be read is not recorded', byName(null).find((a) => a.type === 'done')?.pr, null);
+  const theirs = advance({ ...snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '35', 'pr-owner': { pr: '35', branch: 'fix/D', author: 'alice' } });
+  t('DS-1468 AC2 another account\'s PR open on its branch is not recorded, nor parked on', j([theirs.find((a) => a.type === 'done')?.pr, types(theirs).includes('park')]), j([null, false]));
+  const hashed = 'AUTOPILOT_DONE: pr=#56 jira=Done';
+  t('DS-1468 AC2 a DONE naming pr=#n is recorded on #n', advance(snap(ticket('D'), logOf('D', hashed, [said(hashed), RESULT]))).find((a) => a.type === 'done')?.pr, '56');
+}
 
 // issue-1549: a follow_on= that is not the JSON array is repaired where it lists names, and recorded on
 // the ticket where it does not, never dropped without a word.
@@ -140,6 +194,11 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1124 and beside the worker\'s own steps, only its own PR\'s upload step is kept', j(doneSets(declared)), j([`follow_on=${j([up(12), { step: 'mine', row: null }])}`]));
   const silent = advance(snap(ticket('F-6', { follow_on: [up(9), { step: 'other', row: null }] }), logOf('F-6', '', [said('working'), RESULT])), { 'open-pr': '12' });
   t('DS-1124 and so with no marker, done on the PR GitHub shows', j(silent.find((a) => a.type === 'done')?.sets), j([`follow_on=${j([{ step: 'other', row: null }])}`]));
+  // DS-1274: a Codex build that said it failed is failed, though its branch has a PR still open (a
+  // rebuild requeued with its PR kept): that PR is an earlier worker's, never this build's done.
+  const cxFailed = advance(snap(ticket('F-7'), logOf('F-7', '', [{ type: 'system', subtype: 'codex_progress' }, { type: 'result', subtype: 'codex_failed', is_error: true, result: 'codex build failed: codex exited 1' }])), { 'open-pr': '12' });
+  t('DS-1274 a failed Codex build is failed, not done on an open PR', j([types(cxFailed).includes('done'), types(cxFailed).includes('open-pr'), cxFailed.find((a) => a.type === 'fail')?.subtype]), j([false, false, 'codex_failed']));
+  t('DS-1274 its failure says the Codex build failed', /^its Codex build failed \(/.test(cxFailed.find((a) => a.type === 'fail')?.why ?? ''), true);
   const obj = run('F-3', 'AUTOPILOT_DONE: pr=12 jira=none follow_on={} said=x');
   t('issue-1549 AC2 an object is recorded unreadable on the ticket, its raw text kept', j(doneSets(obj)),
     j([`result.done=${j({ said: 'x' })}`, `follow_on_unreadable=${j({ raw: '{}', error: 'not a JSON array', at: new Date(NOW).toISOString() })}`]));
@@ -472,6 +531,20 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     sets(advance(dead('K-2', {}, NOW - 48 * HOUR))).includes(`resume_why=${REBOOT}`), true);
   t('one whose log was written in the last 2 minutes is left running, not resumed',
     j(lines(advance(dead('K-3', {}, NOW - 30_000)), 'quiet')), j(['K-3: not in the session registry, but its log was written in the last 2 minutes — left running, checked again next pass']));
+  // DS-1315: a Codex build (its start login names a Codex subscription) is never resumed.
+  const CODEX = { login: { name: 'a', config_dir: null, email: null, codex: { n: 4, name: 'pro', folder: '/codex/pro', label: '#4 Codex Pro' } }, worktree: '/wt/CX-1' };
+  const gone = advance(dead('CX-1', CODEX));
+  const parked = gone.find((a) => a.type === 'park');
+  t('DS-1315 AC4 a Codex build gone with no exit record parks as interrupted, its worktree kept, never queued to resume',
+    j([!!parked?.killed, /Codex build on #4 Codex Pro was interrupted/.test(parked?.question), /worktree \/wt\/CX-1 is kept as it was for inspection/.test(parked?.question),
+      sets(gone).some((f) => /^(resume|state)=/.test(f)), gone.some((a) => a.type === 'fail')]), j([true, true, true, false, false]));
+  const exited = advance(dead('CX-2', CODEX), { 'exit-code': 1 });
+  t('DS-1315 AC4 one that left an exit code fails as any worker with no marker, never resumed',
+    j([exited.some((a) => a.type === 'fail'), sets(exited).some((f) => /^resume=/.test(f))]), j([true, false]));
+  const live = withCodexSessions({ live: [] }, () => [{ pid: 8, args: 'node /d/codex-worker.mjs run --ticket CX-3 --session-id sid-CX-3' }]);
+  const running = advance(snap(ticket('CX-3', CODEX), logOf('CX-3', '', [said('working')]), { sessions: live.live }));
+  t('DS-1315 AC3 after a supervisor restart, a running Codex build is read live from the process table and left running',
+    j(finishes(running).map((a) => a.type)), j([]));
   const spent = advance(dead('K-4', { resumes: 2 }));
   t('one resumed as often as §3b allows parks, naming the row', /^killed again .* the most config §3b "Resume a killed worker \(times\)" allows \(2\)/.test(spent.find((a) => a.type === 'park')?.question), true);
   const ended = (key) => snap(ticket(key), logOf(key, '', [said('working'), RESULT]));
@@ -551,7 +624,7 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const as = advance(s, { 'settle-links': [{ why: 'no grant', link: null }] });
   t('a park\'s question carries the links not made', as.find((a) => a.type === 'park')?.question, 'which colour?. Issue links not made: no grant');
   t('its reads and writes run in the pass\'s order', j(types(as).slice(types(as).indexOf('worker-head'))),
-    '["worker-head","settle-links","step-label","park","set","live-read","host-action","clears-when","register","recommends","approval","park-file","set","early-answer","keep-links","decisions","report"]');
+    '["worker-head","settle-links","step-label","park","set","live-read","host-action","clears-when","register","recommends","ask-gate","approval","park-file","set","early-answer","keep-links","decisions","report"]');
   t('#775 the text a park awaits approval of is read for the question the worker parked on', j(as.find((a) => a.type === 'approval')), j({ type: 'approval', key: 'Q-1', question: 'which colour?' }));
   t('and it is reported parked', j(lines(as, 'parked')), j(['Q-1: which colour?. Issue links not made: no grant']));
   const off = advance(s, { register: { inputs: {}, status: 'put_off', entry: { at: '2026-11-01T00:00:00Z' } } });
@@ -590,6 +663,15 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
     j(lines(bare, 'parked')), j([`A-1: ${Q} — incomplete: its park file carries no approve object`]));
   t('DS-839 AC4 and keeps no approve', sets(bare).some((f) => f.startsWith('park.approve=')), false);
   t('DS-839 a park with nothing to approve is reported as before', j(lines(advance(s, { approval: { approve: null, missing: null } }), 'parked')), j([`A-1: ${Q}`]));
+
+  // DS-1278 AC5: a review waiting on its reviews subscription is reported as that, naming the PR, the
+  // subscription and its reset, not as a generic question.
+  const RW = 'review waits for subscription #4 Codex Pro: the Codex default, codex-2, is at its limit until 2026-12-03T16:10:00.000Z';
+  const W = `AUTOPILOT_PARK: ${RW}`;
+  const ws = snap({ ...ticket('A-1'), fix: { kind: 'rereview', pr: 2167, try: 1, of: 2 } }, logOf('A-1', W, [said(W), RESULT]));
+  t('DS-1278 AC5 the pass report names the review wait, its PR, subscription and reset',
+    j(lines(advance(ws, { approval: { approve: null, missing: null } }), 'parked')),
+    j(['A-1: PR #2167\'s review waits for subscription #4 Codex Pro, at its limit until 2026-12-03T16:10:00.000Z; desk reviews it on no other subscription, and a pass requeues it at the reset']));
 }
 
 // DS-882: a park file field the park file does not declare is logged once, and the park is taken in as before.
@@ -809,6 +891,51 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   t('DS-1143 and says the pass runs it', lines(as).some((l) => l.includes('parked only on §4 Host actions fixture-echo')), true);
   const live = advance(snap(ticket('HA-2'), logOf('HA-2', 'AUTOPILOT_PARK: need gateway-models', [said('AUTOPILOT_PARK: need gateway-models'), RESULT])), { 'live-read': { reads: ['gateway-models'], head: HEAD }, 'host-action': () => { throw new Error('host action read for a live read park'); } });
   t('DS-1143 a live read park is not also read as a host action', JSON.parse(sets(live).find((f) => f.startsWith('park.clears_when=')).slice('park.clears_when='.length)).kind, 'live-read');
+}
+
+// DS-1427 AC1: a session whose claude refused to start (a preflight skipped on a fingerprint match, then
+// the start failing as every start on the computer does) is held as an environment outage where a probe
+// start fails the same way: put back where it stood, not resumed and not failed.
+{
+  const EIO = '/mnt/c/Program Files/ClaudeCode/managed-settings.json: Settings file could not be read: EIO: i/o error';
+  const pre = '[preflight] DS-7 cost=0.12\n';
+  const refusedLog = (key) => {
+    const text = `${pre}${JSON.stringify({ type: 'desk_launch' })}\n${EIO}\n`;
+    const raw = Buffer.from(text);
+    return { path: `/state/logs/${key}.log`, h: '', raw, text, size: raw.length, mtimeMs: NOW - HOUR };
+  };
+  t('DS-1427 the refusal is the line claude printed, with no session event', startFailure(`${JSON.stringify({ type: 'desk_launch' })}\n${EIO}\n`), EIO);
+  t('DS-1427 a round with a session event is no refusal', startFailure(`${JSON.stringify(said('working'))}\n${EIO}\n`), null);
+  t('DS-1427 an empty round is no refusal', startFailure(''), null);
+  let asked = null;
+  const outage = (a) => { asked = [a.key, a.said, a.stage]; return true; };
+  const fresh = advance(snap(ticket('DS-7', { log_bytes: pre.length }), refusedLog('DS-7')), { 'exit-code': 1, outage });
+  t('DS-1427 AC1 a fresh start claude refused asks whether it is an outage, naming its line', j(asked), j(['DS-7', EIO, null]));
+  t('DS-1427 AC1 held, it goes back to triaged with no session, not resumed or failed', j(finishes(fresh).filter((a) => a.type !== 'worker-head').map((a) => (a.type === 'set' ? a.fields : a.type))), j([['state=triaged', 'port=null', 'session_id=null']]));
+  asked = null;
+  const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
+  t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
+  t('DS-1427 AC3 and goes back to its pending handoff', j(sets(handed).filter((f) => /^(state|handoff|session_id)=/.test(f))), j(['state=triaged', 'session_id=null', 'handoff=pending']));
+  const notOutage = advance(snap(ticket('DS-9', { log_bytes: pre.length }), refusedLog('DS-9')), { 'exit-code': 1, outage: false });
+  t('DS-1427 AC1 where the probe start does not fail the same way, it is handled as before (queued to resume)', sets(notOutage).includes('resume=pending'), true);
+  // A resume claude refused to start goes back to wait to resume as it was, its session kept and its
+  // count as before, whatever it was resumed as (a usage limit's resume counts none).
+  asked = null;
+  const resumed = advance(snap(ticket('DS-10', { log_bytes: pre.length, resumes: 2, resumed_as: { resume: 'pending', resumes: 1, log_bytes: pre.length } }), refusedLog('DS-10')), { 'exit-code': 1, outage });
+  t('DS-1427 AC1 a resumed session claude refused to start asks too, with no handoff stage', j(asked), j(['DS-10', EIO, null]));
+  t('DS-1427 AC1 held, it waits to resume its own session as it was, the resume not counted', j(sets(resumed).filter((f) => /^(state|resume|resumes|resumed_as|session_id|port)=/.test(f))),
+    j(['state=triaged', 'port=null', 'resume=pending', 'resumes=1', 'resumed_as=null']));
+  asked = null;
+  const usage = advance(snap(ticket('DS-12', { log_bytes: pre.length, resumes: 0, resumed_as: { resume: 'usage', resumes: null, log_bytes: pre.length } }), refusedLog('DS-12')), { 'exit-code': 1, outage });
+  t('DS-1427 AC1 a usage limit\'s resume held keeps its session and goes back to resume=usage', j(sets(usage).filter((f) => /^(resume|resumes|session_id)=/.test(f))), j(['resume=usage', 'resumes=null']));
+  asked = null;
+  advance(snap(ticket('DS-13', { log_bytes: pre.length + 5, resumes: 2, resumed_as: { resume: 'pending', resumes: 1, log_bytes: pre.length } }), refusedLog('DS-13')), { 'exit-code': 1, outage });
+  t('DS-1427 a resume record from another round is not this one\'s', asked, null);
+  advance(snap(ticket('DS-14', { log_bytes: pre.length, resumes: 1 }), refusedLog('DS-14')), { 'exit-code': 1, outage });
+  t('DS-1427 nor a resumed session with no record of how it was resumed', asked, null);
+  asked = null;
+  advance(snap(ticket('DS-11', { log_bytes: pre.length }), refusedLog('DS-11')), { 'exit-code': null, outage });
+  t('DS-1427 nor one with no exit recorded', asked, null);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

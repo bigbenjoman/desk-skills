@@ -10,9 +10,11 @@
 //   - every operand that names a file, and the directory it runs in, resolves under one of the roots
 //     the checker was started with, walked one component at a time as the kernel walks it (a symlink
 //     resolved where it is met, `..` applied after it, never to the text): the repo, the
-//     state directories, ~/.desk-autopilot/maintenance; never the repo's credentials directory;
+//     state directories, ~/.desk-autopilot/maintenance, the machine's GitHub call log; never the repo's
+//     credentials directory;
 //   - no argument holds the value of one of the checker's environment variables (a token passed as a
-//     pattern would come back in an error message, and so in a PR comment).
+//     pattern would come back in an error message, and so in a PR comment), the account name and the
+//     names in the roots' and home directory's paths aside.
 //
 // The shell the Bash tool runs has already expanded quotes, globs and variables, so what is checked is
 // argv exactly as the command gets it. The command runs with no stdin, a bare environment (PATH and
@@ -124,8 +126,13 @@ function pathWhy(p, { roots, creds, cwd }) {
   return null;
 }
 
+// The variables naming who runs the checker, not secrets: the account name is in every path under home.
+const IDENTITY_ENV = ['USER', 'LOGNAME', 'USERNAME'];
+
 // Whether `argv` (<cmd> <args>…) may run, run from `cwd` with roots `ctx`: { ok: true, cmd, args }, the
-// command and the arguments to run it with, or { ok: false, why }.
+// command and the arguments to run it with, or { ok: false, why }. An argument holding an environment
+// variable's value is refused, except a value naming who runs it (IDENTITY_ENV) or one that is a whole
+// component of the home directory's path or a root's: those are already in every path the checker reads.
 export function readVerdict(argv, { roots, creds = null, cwd = process.cwd(), env = process.env }) {
   const [cmd, ...args] = argv;
   const spec = COMMANDS[cmd];
@@ -133,7 +140,8 @@ export function readVerdict(argv, { roots, creds = null, cwd = process.cwd(), en
   const ctx = { roots, creds, cwd: resolve(cwd) };
   const here = pathWhy('.', ctx);
   if (here) return refused(`the directory it would run in: ${here}`);
-  const secret = Object.entries(env).filter(([k, v]) => k !== ROOTS_ENV && typeof v === 'string' && v.length >= 8 && !v.startsWith('/')).map(([, v]) => v);
+  const named = new Set([env.HOME, homedir(), ...roots].flatMap((p) => String(p ?? '').split(sep)));
+  const secret = Object.entries(env).filter(([k, v]) => k !== ROOTS_ENV && !IDENTITY_ENV.includes(k) && typeof v === 'string' && v.length >= 8 && !v.startsWith('/') && !named.has(v)).map(([, v]) => v);
   for (const a of args) if (secret.some((v) => a.includes(v))) return refused('an argument holds the value of an environment variable');
   const isValue = (kind, v, flag) => {
     if (v === undefined) return `${cmd} ${flag} needs a value`;
