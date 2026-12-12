@@ -24,6 +24,8 @@ HOME = os.path.expanduser("~")
 CONFIG_ROOT = os.path.expanduser(os.environ.get("DESK_CONFIG_ROOT", os.path.join(HOME, ".config", "desk")))
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _IDS_LINE = re.compile(r'^(get|perm)\s+(\S+)\s+->\s+§[^=]*?=\s(.*)$')
+# The variables that pin a child to this repo, as desk-env.mjs otherRepoEnv drops them.
+REPO_PIN = re.compile(r"(DESK_REPO|DESK_SLUG$|DESK_CONFIG(_FILE)?$|JIRA_|GIT_DIR$|GIT_WORK_TREE$|GIT_CONFIG_(COUNT$|KEY_|VALUE_))")
 
 SCOPE_LABELS = {
     "this": "This check-out",
