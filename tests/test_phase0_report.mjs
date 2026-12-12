@@ -158,7 +158,8 @@ const put = (p, body) => { mkdirSync(dirname(join(TREE, p)), { recursive: true }
 const paths = [...new Set(Object.values(REGISTRY).flatMap((l) => l.code.map((c) => c.path)))];
 // A file a lever declares a part of carries that part's markers, as the real one does.
 const partsIn = (p) => [...new Set(Object.values(REGISTRY).flatMap((l) => l.code).filter((c) => c.path === p && c.part).map((c) => c.part))];
-for (const p of paths) put(p, [`${p} v1`, ...partsIn(p).flatMap((part) => [`# lever-part: ${part} start`, `${part} v1`, `# lever-part: ${part} end`])].join('\n') + '\n');
+const fileOf = (p, v = {}) => [`${p} v1`, ...partsIn(p).flatMap((part) => [`# lever-part: ${part} start`, `${part} ${v[part] ?? 'v1'}`, `# lever-part: ${part} end`])].join('\n') + '\n';
+for (const p of paths) put(p, fileOf(p));
 const inTree = (p) => join(TREE, p);
 const fpLine = (o = {}) => JSON.parse(spawnLine({ ticket: 'F-1', session: 's', installed: null, levers: { on: [], unknown: [] },
   claude: '2.1.0 (Claude Code)', fingerprints: leverFingerprints(REGISTRY, inTree), ...o }));
@@ -167,10 +168,10 @@ t('AC1: the spawn line carries the claude version', first.claude_version, '2.1.0
 t('AC1: one hash per lever the registry declares', JSON.stringify(Object.keys(first.lever_fp)), JSON.stringify(Object.keys(REGISTRY)));
 t('AC1: every hash is set when every file exists', Object.values(first.lever_fp).every((h) => /^[0-9a-f]{16}$/.test(h)), true);
 t('AC3: two starts on the same code hash the same', JSON.stringify(fpLine().lever_fp), JSON.stringify(first.lever_fp));
-put('hooks/desk-worker-hints.py', 'hooks/desk-worker-hints.py v2\n');
+put('hooks/desk-worker-hints.py', fileOf('hooks/desk-worker-hints.py', { wrappers: 'v2' }));
 const second = fpLine();
-t('AC2: a changed hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
-t('AC2: and no other lever\'s', Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
+t('AC2: a changed wrappers part of the hints hook changes the wrappers hash', second.lever_fp.wrappers !== first.lever_fp.wrappers, true);
+t('AC2: and no other lever\'s, the meter in the same file included',Object.keys(REGISTRY).filter((n) => n !== 'wrappers').every((n) => second.lever_fp[n] === first.lever_fp[n]), true);
 t('AC4: a failing claude --version is null', claudeVersion(() => ({ status: 1, stdout: '' })), null);
 t('AC4: a claude that cannot be run is null', claudeVersion(() => { throw new Error('ENOENT'); }), null);
 t('AC4: the version is the first line, trimmed', claudeVersion(() => ({ status: 0, stdout: ' 2.1.0 (Claude Code)\n' })), '2.1.0 (Claude Code)');
@@ -187,6 +188,10 @@ const savedDeskHome = process.env.DESK_HOME;
 process.env.DESK_HOME = join(T, 'desk-home');
 t('the installed copy is hashed: desk/ under DESK_HOME', installedPath('desk/bin/x.mjs'), join(T, 'desk-home', 'bin', 'x.mjs'));
 t('the installed copy is hashed: hooks/ under ~/.claude', installedPath('hooks/h.py'), join(HOME, '.claude', 'hooks', 'h.py'));
+const savedSkillsDir = process.env.DESK_SKILLS_DIR;
+process.env.DESK_SKILLS_DIR = join(T, 'skills-dir');
+t('DS-1599 the installed copy is hashed: skills/ under the skills folder', installedPath('skills/desk-x/references/r.md'), join(T, 'skills-dir', 'desk-x', 'references', 'r.md'));
+if (savedSkillsDir === undefined) delete process.env.DESK_SKILLS_DIR; else process.env.DESK_SKILLS_DIR = savedSkillsDir;
 if (savedDeskHome === undefined) delete process.env.DESK_HOME; else process.env.DESK_HOME = savedDeskHome;
 
 const ghCalls = [];

@@ -1,6 +1,6 @@
-// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; DS-1439: the 1-hour prompt cache it keeps; and DS-1436: the stage sections a task try starts with on each start-text arm)
+// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; DS-1439: the 1-hour prompt cache it keeps; DS-1436: the stage sections a task try starts with on each start-text arm; and DS-1599: the chaining section, only with its lever on)
 // layer: L2
-// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md skills/desk-autopilot/references/worker-contract-task.md skills/desk-autopilot/references/autopilot-worker-contract.md
+// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs skills/desk-autopilot/references/worker-contract-chaining.md desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md skills/desk-autopilot/references/worker-contract-task.md skills/desk-autopilot/references/autopilot-worker-contract.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
 // .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command
 // desk-review's Phase 3 names, run alone, and denies no form of it; desk-review says what to write when
@@ -180,6 +180,33 @@ const refused = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-
   { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, 'task-lean'), DESK_SKILLS_DIR: lean, ...TASK }, encoding: 'utf8', timeout: 60000 });
 t('DS-1436 AC4 a diet task try with a stage file the core names missing is refused, naming it',
   [refused.status !== 0, refused.stderr.includes(`FAIL: worker contract section missing at ${join(lean, 'desk-autopilot', 'references', 'worker-contract-stage-8.md')}`), existsSync(join(T, 'task-lean.0'))], [true, true, false]);
+
+// ---- The command-chaining lever. On, a worker's system prompt ends with the contract's chaining
+// section, on a task try too; off, or with no pin and no levers row, none of that section is in it.
+const CHAIN = readFileSync(join(REFS, 'worker-contract-chaining.md'), 'utf8').trimEnd();
+const chainPin = (on) => writeFileSync(join(T, 'queue.json'), JSON.stringify({ tickets: { 'fix-thing': { key: 'fix-thing', state: 'running',
+  levers: { set: on ? ['command-chaining'] : [], arms: { 'command-chaining': on ? 'on' : 'off' } } } } }));
+// The section's own lines, long enough that one found in the prompt came from it.
+const chainLines = CHAIN.split('\n').filter((l) => l.length > 40);
+const chainIn = (a) => { const text = `${systemOf(a)}\n${promptOf(a)}`; return chainLines.filter((l) => text.includes(l)).length; };
+chainPin(true);
+const chainOn = argsOf({}, 'chain-on');
+t('DS-1599 AC1 with the lever on, the worker\'s contract ends with the whole chaining section', systemOf(chainOn).trimEnd().endsWith(CHAIN), true);
+t('DS-1599 AC1 it has stage, commit and push run as one call joined with &&',
+  /one Bash call, joined with `&&`/.test(flat(CHAIN)) && CHAIN.includes('git add <files> && git commit -m "<message>" && node ~/.claude/desk/bin/push-retry.mjs origin <branch>'), true);
+t('DS-1599 AC2 and never chains a command that depends on reading the last one\'s output',
+  flat(CHAIN).includes('**Never chain a command that depends on reading the last one\'s output.**'), true);
+t('DS-1599 a task try on the lever gets it too', chainIn(argsOf(TASK, 'chain-task')), chainLines.length);
+chainPin(false);
+t('DS-1599 AC4 with the lever off, no line of the section is in the prompt', [chainLines.length > 5, chainIn(argsOf({}, 'chain-off')), chainIn(argsOf(TASK, 'chain-task-off'))], [true, 0, 0]);
+rmSync(join(T, 'queue.json'));
+t('DS-1599 AC4 nor with no pin and no levers row', chainIn(argsOf({}, 'chain-none')), 0);
+chainPin(true);
+rmSync(join(lean, 'desk-autopilot', 'references', 'worker-contract-chaining.md'));
+const noChain = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+  { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, 'chain-lean'), DESK_SKILLS_DIR: lean }, encoding: 'utf8', timeout: 60000 });
+t('DS-1599 with the lever on and the section missing, the spawn is refused, naming it',
+  [noChain.status !== 0, noChain.stderr.includes(`FAIL: worker contract section missing at ${join(lean, 'desk-autopilot', 'references', 'worker-contract-chaining.md')}`), existsSync(join(T, 'chain-lean.0'))], [true, true, false]);
 rmSync(join(T, 'queue.json'));
 const pre = argsOf({ AUTOPILOT_PREFLIGHT: '1' }, 'st-pre');
 const checked = (/^AGENTS=OK or AGENTS=BLOCKED[^\n]*: ([^\n]*)/m.exec(promptOf(pre))?.[1] ?? '').trim().split(/\s+/).filter(Boolean).sort();
