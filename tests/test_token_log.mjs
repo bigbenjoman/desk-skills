@@ -197,17 +197,18 @@ t('AC7 which says Vercel hasn\'t answered', /^Vercel hasn't answered since/.test
 t('a supplier whose last reading failed carries that reading\'s time', bills.stale.map((s) => typeof s.tried_at === 'string' && Date.parse(s.tried_at) <= FIXED), [true]);
 t('AC7 with no failed reading recorded there is no attempt time', Q.billsJson({ now: FIXED, cache: noFail }).stale.map((s) => s.tried_at), [null]);
 
-// ---- the Model split: each day's tokens by model group
-const mixed = [{ at: new Date(NOW - 3600e3).toISOString(), model: 'claude-opus-5-5', tokens: { cache_read: 10, cache_write: 0, input: 0, output: 0 } },
-  { at: new Date(NOW - 3000e3).toISOString(), model: 'claude-sonnet-5-5', tokens: { cache_read: 5, cache_write: 1, input: 1, output: 1 } },
-  { at: new Date(NOW - 2000e3).toISOString(), model: null, tokens: { cache_read: 2, cache_write: 0, input: 0, output: 0 } },
-  { at: new Date(NOW - 1000e3).toISOString(), model: 'claude-opus-5-5', tokens: null }].map((r) => ({ repo: SLUG, ticket: 'M-1', session: r.at, ...r }));
-const today = TL.tokensView({ rounds: mixed, repo: SLUG, days: 7, now: NOW }).by_day.at(-1);
+// ---- the Model split: each day's tokens by model group, on the fixed clock: within an hour of a real
+// midnight, rounds dated back from now are the day before's
+const mixed = [{ at: new Date(FIXED - 3600e3).toISOString(), model: 'claude-opus-5-5', tokens: { cache_read: 10, cache_write: 0, input: 0, output: 0 } },
+  { at: new Date(FIXED - 3000e3).toISOString(), model: 'claude-sonnet-5-5', tokens: { cache_read: 5, cache_write: 1, input: 1, output: 1 } },
+  { at: new Date(FIXED - 2000e3).toISOString(), model: null, tokens: { cache_read: 2, cache_write: 0, input: 0, output: 0 } },
+  { at: new Date(FIXED - 1000e3).toISOString(), model: 'claude-opus-5-5', tokens: null }].map((r) => ({ repo: SLUG, ticket: 'M-1', session: r.at, ...r }));
+const today = TL.tokensView({ rounds: mixed, repo: SLUG, days: 7, now: FIXED }).by_day.at(-1);
 t('AC2 a day\'s tokens by model group, a round with no model as other and an unknown one left out', today.models, { opus: 10, sonnet: 8, other: 2 });
 t('AC2 the models add up to the day\'s total', Object.values(today.models).reduce((n, v) => n + v, 0), today.total);
-const split = { at: new Date(NOW - 500e3).toISOString(), repo: SLUG, ticket: 'M-2', session: 's-split', model: 'claude-opus-5-5',
+const split = { at: new Date(FIXED - 500e3).toISOString(), repo: SLUG, ticket: 'M-2', session: 's-split', model: 'claude-opus-5-5',
   tokens: { cache_read: 6, cache_write: 0, input: 2, output: 2 }, models: { 'claude-opus-5-5': 7, 'claude-haiku-5-5': 3 } };
-t('AC2 a round that ran several models splits by each one\'s tokens', TL.tokensView({ rounds: [split], repo: SLUG, days: 7, now: NOW }).by_day.at(-1).models, { opus: 7, haiku: 3 });
+t('AC2 a round that ran several models splits by each one\'s tokens', TL.tokensView({ rounds: [split], repo: SLUG, days: 7, now: FIXED }).by_day.at(-1).models, { opus: 7, haiku: 3 });
 const result = JSON.stringify({ type: 'result', total_cost_usd: 1, duration_ms: 5, usage: {}, modelUsage: {
   'claude-opus-5-5': { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 0 },
   'claude-haiku-5-5': { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 2 } } });
