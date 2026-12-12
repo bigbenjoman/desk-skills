@@ -372,12 +372,12 @@
         "path": "skills/content-strategy"
       },
       "pin": {
-        "commit": "6d123b4fa",
-        "date": "2026-11-09"
+        "commit": "d9fcfab83",
+        "date": "2026-12-11"
       },
       "license": "MIT",
       "notes": "git blob of local SKILL.md == upstream blob at this commit (first commit introducing it; 14 versions checked); every local file in the skill dir is byte-identical upstream at this commit. upstream_newer_commits counts commits touching the skill dir after it (SKILL.md alone: 0). Installed via `npx sk",
-      "tree_sha256": "c60708a3a626b24c87fadde157908d6a77fd2668f0bb3a191c59bde78b764759"
+      "tree_sha256": "e1da9e876c5c4cda3c03813e09f52767d53f6574247e62bef22f973845cd32e9"
     },
     "data-engineer": {
       "source": {
