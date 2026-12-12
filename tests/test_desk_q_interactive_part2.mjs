@@ -345,8 +345,9 @@ function disagrees701({ json, plain }) {
     const rest = row.slice(row.indexOf(r.last_pass) + r.last_pass.length).replace(/⧗/g, ' ').trim().replace(/\s+/g, ' ');
     const want = [r.running, r.ready, r.merging, r.waiting, `${r.needs_you}${r.put_off ? ` (+${r.put_off} put off)` : ''}`, r.done].join(' ');
     if (!row.includes(r.last_pass) || !rest.startsWith(`${want} `)) bad.push(`${r.name} row "${rest}" vs ${want}`);
-    // The cap a pass ran under, where lower than config's, and why (issue-1747 capNow).
-    const cap = r.workers.cap_now < r.workers.cap ? `${r.workers.cap_now} (set ${r.workers.cap}; ${r.workers.cap_why})` : `${r.workers.cap}`;
+    // The cap the last pass ran under, and why (issue-1747 passCap), or unknown.
+    const { cap: set, cap_now: ran, cap_why: why } = r.workers;
+    const cap = ran === set ? `${set}` : `${ran ?? 'unknown'} (set ${set}${why ? `; ${why}` : ''})`;
     if (!row.includes(`${r.workers.running} of ${r.workers.allowed} · cap ${cap}`)) bad.push(`${r.name} workers`);
   }
   const n = json.needs_you.count;
@@ -645,13 +646,12 @@ try {
   const port = dir('port');
   const p1 = take(port, 'port', '4101', DAY, 'acme/voicepa vp-batch VPL-1');
   age(port, p1, 5 * 60);
-  const { dayAndTime } = await import(pathToFileURL(join(dirname(BIN), 'desk-q-eta.mjs')).href);
   const ticket = (d, key) => lines(run(d, { args: ['voicepa', 'show', key] }));
   const shown = ticket(port, 'VPL-1');
   const portAt = shown.findIndex((l) => l.startsWith('Port '));
   const held = JSON.parse(readFileSync(join(port, 'leases.json'), 'utf8')).leases[0];
   t('DS-959 AC8 a ticket whose worker holds a port has a Port row after its timing rows',
-    `${shown[portAt]} | ${/^(Starts|Ships|Based on| {10}\S)/.test(shown[portAt - 1] ?? '')}`, `Port      4101 · its dev server, held since ${new Date(held.acquired).toDateString() === new Date().toDateString() ? new Date(held.acquired).toTimeString().slice(0, 5) : dayAndTime(Date.parse(held.acquired))} | true`);
+    `${shown[portAt]} | ${/^(Starts|Ships|Based on| {10}\S)/.test(shown[portAt - 1] ?? '')}`, `Port      4101 · its dev server, held since ${new Date(held.acquired).toTimeString().slice(0, 5)} | true`);
   t('DS-959 AC8 a ticket with no port lease has no Port row', ticket(port, 'VPL-2').some((l) => l.startsWith('Port ')), false);
   age(port, p1, 0, LATE);
   const late = ticket(port, 'VPL-1');

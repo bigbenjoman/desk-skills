@@ -10,11 +10,12 @@
 //               ticket whose log was written in the last 2 minutes, as the pass reads it) plus the cloud
 //               sessions in use, leaving out a ticket whose worker said it finished, which desk-q shows
 //               finishing while its session exits; skipped when the registry cannot be read
-//   pass-running  the audited batch's local workers shown running equal its last pass's `running`
-//               (passes.jsonl), which counts every local ticket recorded running; a row that went
-//               finishing as the pass ran counts on both sides, and so does a worker stopped since
-//               the line. Skipped for a line without the field, and for a batch a pass (or queue.mjs
-//               stop) is under way on: its last line is then older than the count shown (olderPasses)
+//   pass-running  the audited batch's local workers shown running equal those its last pass's line names
+//               (passes.jsonl `workers`, counted by the same rule: passWorkers), or its `running` on a
+//               line from before that. Only the workers running as that pass ended count (ranAtPass): one
+//               started since is left out, and one ended since still counts. Skipped for a line without
+//               either field, and for a batch a pass (or queue.mjs stop) is under way on: its last line is
+//               then older than the count shown (olderPasses)
 //   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
 //               (passes.jsonl `held_by`); skipped for a line from before the field
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
@@ -37,10 +38,11 @@
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { cutText } from './cut-text.mjs';
+import { baseFixKey } from './desk-env.mjs';
 import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 import { addFindings, findingEntry, parseFinding } from './findings-log.mjs';
-import { endedNormally } from './harvest.mjs';
-import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
+import { endedNormally, logStage } from './harvest.mjs';
+import { FRESH_LOG_MS, runningHere, runsInCloud } from './pass/shared.mjs';
 import { capExceeded } from './pass-metrics.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
@@ -119,6 +121,39 @@ const cloudInUse =(t) => !t?.cloud?.abandoned_at;
 // the limit lifts (pass/advance.mjs decideUsageLimit).
 export const workerLive = (t, liveSids, fresh = false) => (runsInCloud(t) ? cloudInUse(t)
   : !t?.session_id || fresh || !!t.usage_paused || (liveSids ? liveSids.has(t.session_id) : null));
+// Whether running ticket `t`'s worker has gone before a pass records it, by workerLive. `sids()` gives the
+// registry's live session ids, read only for a ticket with a session to look up, so a build with none
+// never runs claude. With the registry unread, a local ticket is never gone, nor is one whose log in
+// `stateDir` is still being written (logFresh), which is read only once the registry says it has gone.
+export const workerGone = (t, sids, stateDir = null) => t?.state === 'running'
+  && workerLive(t, t.session_id ? sids() : null) === false && (runsInCloud(t) || !stateDir || !logFresh(stateDir, t.key));
+// The keys of the local workers running in queue `q` as a pass ends, for its line's `workers`, by the rule
+// desk-q shows one running by: no worker that said it finished or has gone, and the base conflict fix's.
+// `readSids()` reads the session ids live now, at most once: a read from the pass's start lacks those it
+// started.
+export function passWorkers(q, stateDir, readSids) {
+  let read;
+  const sids = () => (read === undefined ? (read = readSids()) : read);
+  const keys = Object.values(q.tickets ?? {}).filter((t) => runningHere(t)
+    && logStage(join(stateDir, 'logs', `${t.key}.log`))?.done !== true && !workerGone(t, sids, stateDir)).map((t) => t.key);
+  return q.base_fix?.running && baseFixLive(q, sids()) !== false ? [...keys, baseFixKey(q.base ?? 'base')] : keys;
+}
+// Whether ticket `t`, as desk-q reads it now, had a local worker running when the pass that wrote `line`
+// ended, so a worker started or ended since never sets the count shown apart from that pass's. `running`
+// and `finishing` are how its row shows, `done` whether its worker said it finished, and `loggedAt` when
+// a finishing one's log was last written.
+export function ranAtPass(t, line, { running = false, finishing = false, done = false, loggedAt = null } = {}) {
+  const at = Date.parse(line?.at ?? ''), wrote = at + (Number(line?.duration_ms) || 0);
+  const by = line?.workers ?? null;
+  // Named: it runs still, or ended since, which its ticket's last write dates.
+  if (by?.includes(t.key)) return runningHere(t) || Date.parse(t.updated_at ?? '') >= wrote;
+  if (by && Date.parse(t.running_at ?? '') >= wrote) return false;
+  // A line from before `workers` counted one that said it finished, or whose log was written as it ran.
+  if (runningHere(t)) return running || (!by && finishing && (done || (loggedAt ?? -Infinity) >= at - FRESH_LOG_MS));
+  // Not named by the line: a stop since, never of a cloud session, which held no local worker.
+  return t.state === 'parked' && t.park?.kind === 'stopped' && !runsInCloud(t)
+    && t.cloud?.abandoned_at !== t.park.since && Date.parse(t.park.since) >= wrote;
+}
 // When ticket `key`'s worker log in `stateDir` was last written, in ms, or null with no log.
 export const logWrittenAt = (stateDir, key) => { try { return statSync(join(stateDir, 'logs', `${key}.log`)).mtimeMs; } catch { return null; } };
 // Whether it was written in the last FRESH_LOG_MS and has not ended: workerLive's `fresh`. The pass
@@ -236,19 +271,18 @@ const checks = {
   }),
 
   // The pass is held to the cap it recorded, the one in force as it started (pass-metrics.mjs
-  // effectiveCap). A pass line from before a config change ran under another config, so it says nothing
-  // of the cap now. A screen may show a cap lower than the pass's, with why: the person using this
-  // computer and a hold on every spawn lower it on desk-q's screens alone (capNow), not a break.
+  // effectiveCap), and each screen to showing that cap, with config's beside it where they differ, or
+  // unknown where no pass recorded one.
   cap(v) {
     const p = v.passCap;
     const over = capExceeded(p) ? [`the last pass started ${p.started} worker(s) beside ${p.running} running, past the cap of ${p.effective} it ran under`] : [];
-    const want = Number.isInteger(p?.effective) && p.config === v.configCap ? p.effective : v.configCap;
+    const want = Number.isInteger(p?.effective) ? String(p.effective) : 'unknown';
     return [...over, ...(v.capLines ?? []).flatMap(({ view, line }) => {
-      const m = /\bcap (\d+)( \(([^)]*)\))?/.exec(line);
+      const m = /\bcap (\d+|unknown)( \(([^)]*)\))?/.exec(line);
       if (!m) return [`the cap is not on ${view}'s line: ${line}`];
-      const shown = Number(m[1]);
-      if (shown > want || (shown < want && !m[3])) return [`${view} shows cap ${shown}, but the last pass ran under ${want}`];
-      if (shown !== v.configCap && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
+      const shown = m[1];
+      if (shown !== want) return [`${view} shows cap ${shown}, but ${want === 'unknown' ? 'no pass recorded one' : `the last pass ran under ${want}`}`];
+      if (want !== 'unknown' && shown !== String(v.configCap) && !m[3]) return [`${view} shows cap ${shown} without why it differs from config's ${v.configCap}`];
       return [];
     })];
   },
