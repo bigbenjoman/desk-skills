@@ -6159,8 +6159,8 @@ function worktreeUnpushed(t) {
 // default. Nor does one start on a default past its switch share whose fallback could take no new work
 // (fallbackCall's `held`), since a cloud session cannot pause at the limit and resume as a local worker
 // does: those run here as well. A start the CLI refused the Auto permission mode on this pass
-// (CTX.cloudModeRefused, pass/start-cloud.mjs modeRefusedLocal) reads the same on any login. -> { why, fix } (fix null with
-// nothing to run), or null.
+// (CTX.cloudModeRefused, set by pass/start-cloud.mjs spawnCloud) reads the same on any login.
+// -> { why, fix } (fix null with nothing to run), or null.
 const CLOUD_GAPS = new Map();
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
