@@ -1,6 +1,6 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes, verdictPushes } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes, verdictPushes, promisesPass } from '../desk/bin/pass/report.mjs';
 import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
@@ -22,6 +22,19 @@ const NOW = Date.parse('2026-11-18T12:00:00.000Z');
 const byKey = (list) => Object.fromEntries(list.map((x) => [x.key, x]));
 const emptyReport = () => ({ advanced: [], parked: [], done: [], failed: [], spawned: [], waiting: [], quiet: [], stalled: [], personStalls: [], outOfScope: [], paused: [], unrecognised: [], putOff: [], clears: [], inputs: [], recovered: [] });
 const registry = (read, why = null) => ({ read, why, sessions: read ? [] : null, liveSids: read ? new Set() : null });
+
+// ---- what the report leaves to the next pass
+{
+  const says = [
+    'promotion PR #5: its checks could not be read; the next pass tries again',
+    'epic PR #7: review try 1 of 2 starts once a worker may (none may this pass: memory: 2.0G available)',
+    'epic PR #7: review try 1 of 2 waits on the base worktree',
+    'promotion PR #5: tests fails; check try 1 of 2 waits on the base gate running in the base worktree',
+    'BASE GATE: waits on the base sync, which waits for the preview-build slot (X-1); a later pass starts it',
+  ];
+  t('a failed read, or work that waits for a worker or the base worktree, is left to the next pass', j(says.map((l) => promisesPass(['x', l]))), j(says.map(() => true)));
+  t('what waits on a person or a merge is not', promisesPass(['EPIC PR: #7 stays draft: its review tries are spent. Review it yourself', 'epic PR #7: out of draft; the merge driver merges it once it is green', 'none may this pass']), false);
+}
 
 // ---- base drift
 {
