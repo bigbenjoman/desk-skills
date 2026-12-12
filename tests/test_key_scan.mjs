@@ -7,6 +7,7 @@
 // ask naming the session, the ticket and each key's prefix only. Scratch state directory only.
 import { writeFileSync, appendFileSync, existsSync, readFileSync, mkdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
 import { scanSession, scanWorker, transcriptKeys, transcriptSources, callLabel, keyScanPath, keysOf, exposureLog, fileRead } from '../desk/bin/pass/key-scan.mjs';
@@ -578,6 +579,61 @@ const trackedFiles = execFileSync('git', ['-C', ROOT, 'grep', '-lI', '-e', 'PRIV
 t('DS-1528 AC5 no file tracked in this repo holds a private key', [trackedFiles.length > 0,
   trackedFiles.filter((f) => keyPrefixesIn(readFileSync(join(ROOT, f), 'utf8')).some((p) => ACCOUNT.includes(p)))], [true, []]);
 
+// DS-1589: a placeholder is no key: too short, one unit over and over, characters in order, few different
+// ones, plain words, or a service account with no key in it.
+const abc = 'abcdefghijklmnopqrstuvwxyz';
+const placeholders = [
+  ['a short body', `sk-abc xoxb-1 sk_live_1`],
+  ['letters in order', `sk-${abc}`], ['letters in order after a label', `sk-proj-${abc.slice(0, 16)}1`],
+  ['digits in order', `xoxb-${'1234567890'.repeat(2)}`], ['one character repeated', `sk-${'x'.repeat(40)}`],
+  ['one character repeated, a GitHub token', `ghp_${'X'.repeat(36)}`],
+  ['two characters in turn, a GitHub token', `ghp_${'ab'.repeat(18)}`], ['a word over and over', `glpat-${'changeme'.repeat(4)}`],
+  ['letters in reverse order', `sk-${[...abc].reverse().join('')}`], ['digits counting down', `xoxb-${'9876543210'.repeat(3)}`],
+  ['groups of one digit, then one letter', `xoxb-${'0'.repeat(12)}-${'0'.repeat(12)}-${'x'.repeat(24)}`],
+  ['groups of digits in order, then letters in order', `xoxb-123456789012-1234567890123-${abc.slice(0, 24)}`],
+  ['groups of 12 of five characters', `xoxb-${['1', '2', '3', 'a', 'b'].map((c) => c.repeat(12)).join('-')}`],
+  ['plain words', 'xoxb-your-slack-bot-token-goes-here GROQ=gsk_YOUR_GROQ_API_KEY_GOES_HERE'],
+  ['a Slack webhook with one letter for its secret', `https://hooks.slack.com/services/T00000000/B00000000/${'X'.repeat(24)}`],
+  ['a Slack workflow webhook with one letter for its secret', `https://hooks.slack.com/workflows/T0123ABCD/A0123ABCD/123456789012345678/${'x'.repeat(24)}`],
+  ['a Discord webhook with one letter for its token', `https://discord.com/api/webhooks/123456789012345678/${'x'.repeat(68)}`],
+  ['a Doppler token of one letter', `dp.st.prd.${'x'.repeat(20)}`], ['an Airtable token of one digit', `pat${'X'.repeat(14)}.${'0'.repeat(64)}`],
+  ['a PEM body of one letter', pem('A'.repeat(64))], ['a PEM body of one letter, over lines', pem(Array(4).fill('A'.repeat(64)).join('\n'))],
+  ['a PEM body of five letters', pem(['a', 'b', 'c', 'd', 'e'].map((c) => c.repeat(14)).join(''))],
+  ['a short body before a written newline','sk-1\\nLOG_LEVEL=debug\\nPORT=3000'],
+  ['a service account with no private_key', '{"type": "service_account", "project_id": "p"}'],
+  ['a service account with a stub private_key', '{"type": "service_account", "private_key": "abc"}'],
+];
+for (const [name, text] of placeholders) t(`DS-1589 AC1 ${name} gives nothing`, keyPrefixesIn(text), []);
+t('DS-1589 AC1 a key joined to letters in order is still a key', keyPrefixesIn(`sk-${abc}${body}`), ['sk-']);
+t('DS-1589 AC1 a real secret beside placeholder ids or labels is still a key',
+  [`xoxb-${'0'.repeat(12)}-${'0'.repeat(12)}-${body}`, `dp.st.xxxx.${body}`, `https://hooks.slack.com/services/T00000000/B00000000/${body}`].map(keyPrefixesIn),
+  [['xoxb-'], ['dp.'], ['https://hooks.slack.com/']]);
+// Generated bodies, in the alphabets and lengths providers use, are never taken for placeholders.
+const missed = [];
+for (const [alphabet, n] of [['0123456789abcdef', 32], ['0123456789abcdef', 64], [`${abc}0123456789`, 24], [`${abc}${abc.toUpperCase()}0123456789`, 24]]) {
+  for (let k = 0; k < 2000; k++) {
+    const key = `glpat-${Array.from({ length: n }, () => alphabet[randomInt(alphabet.length)]).join('')}`;
+    if (keyPrefixesIn(key)[0] !== 'glpat-') missed.push(n);
+  }
+}
+t('DS-1589 AC1 8000 generated bodies are all still keys', missed, []);
+const account = JSON.stringify({ type: 'service_account', private_key_id: 'x', private_key: `${pem(bigBody)}\n` }, null, 2);
+t('DS-1589 AC1 a key before a written newline is still a key', keyPrefixesIn(`sk-${body}\\nLOG_LEVEL=debug`), ['sk-']);
+t('DS-1589 a service account holding its private key is still one, as a file, inside a JSON string and with its fields in the other order',
+  [keyPrefixesIn(account), keyPrefixesIn(JSON.stringify(account)), keyPrefixesIn(JSON.stringify({ private_key: pem(bigBody), type: 'service_account' }))],
+  Array(3).fill(['private key', 'service account']));
+t('DS-1589 a stub service account beside another private key is named by that key only',
+  keyPrefixesIn(`{"type": "service_account"}\n${pem(bigBody)}`), ['private key']);
+const scanner = new URL('./test_env_secrets.mjs', import.meta.url).pathname;
+const scannerText = readFileSync(scanner, 'utf8');
+const ownTests = join(state, 'AA-79.log');
+writeFileSync(ownTests, toolUse('toolu_o1', 'Read', { file_path: scanner })
+  + resultOf('toolu_o1', scannerText.split('\n').map((l, i) => `${i + 1}\t${l}`).join('\n'))
+  + toolUse('toolu_o2', 'Bash', { command: `cat ${scanner}` }) + resultOf('toolu_o2', scannerText));
+const asked = asks.length;
+t('DS-1589 AC2 a session that read tests/test_env_secrets.mjs raises no ask',
+  [transcriptKeys(readFileSync(ownTests, 'utf8')), scanSession({ stateDir: state, key: 'AA-79', session: 'own1', log: ownTests, ask }), asks.length], [[], null, asked]);
+
 // DS-1191: a key printed any way but a read of one file is looked for in the worktree's commit, then in the
 // pushed commits. `main` is the main checkout, `wt` a worktree of it.
 {
@@ -603,6 +659,8 @@ t('DS-1528 AC5 no file tracked in this repo holds a private key', [trackedFiles.
     [bash('grep -rn KEY tests', grepped), bash('grep -rn KEY tests | head -5', grepped), bash('grep -rn --color KEY tests', grepped.replace(FIXTURE, `\x1b[31m${FIXTURE}\x1b[m`))],
     [true, true, true]);
   t('DS-1191 and its ask says so', [asks.at(-1)?.includes('It is committed in the repo, not leaked to the worker'), asks.at(-1)?.includes('`, a key committed in the repo ("')], [true, true]);
+  t('DS-1589 a placeholder PEM body printed beside a committed key leaves it committed, filler alone or after a real-looking start',
+    [pem('A'.repeat(256)), pem(`MIIEvQIBADANBgkqhkiG9w0BAQEFAASC${'A'.repeat(200)}`)].map((p) => bash('grep -rn KEY tests; cat k.pem', `${grepped}\n${p}`)), [true, true]);
   t('DS-1191 a grep of the BEGIN line alone, with no END line after it, is judged by the key under it, not by what was printed next',
     bash('grep -A3 BEGIN k.pem; ls', `${pem(bigBody).split('\n-----END')[0]}\n--\nSomeOther1IdentifierPrintedByTheNextCommand\n`), true);
   writeFileSync(join(wt, 'tests', 'a.mjs'), `const KEY = '${FIXTURE}';\n// moved\n${source(bigBody)}`);

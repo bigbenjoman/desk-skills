@@ -875,11 +875,11 @@ codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
 codex_park C-4 src/c.txt
-codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
+codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1b7Qz9KmT4xW2pLc8%.0s' 1 2)"
 # C-15 puts a name like a key under a denied folder, beside a plain .env.
-codex_park C-15 src/c.txt .env; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1%.0s' $(seq 18))"
+codex_park C-15 src/c.txt .env; mkdir -p "$T/wt/C-15/.claude/aws"; : > "$T/wt/C-15/.claude/aws/gh""p_$(printf 'A1b7Qz9KmT4xW2pLc8%.0s' 1 2)"
 # C-16's ticket summary and criteria hold what looks like a key.
-codex_park C-16 src/c.txt; jq '("gh\("p_" + "A1" * 18)") as $k | .codex_patch.title = "feat: C-16 use \($k)" | .codex_patch.criteria += ["AC2: uses \($k)"]' "$T/state-rc/parks/C-16.json" > "$T/rc-c16" && mv "$T/rc-c16" "$T/state-rc/parks/C-16.json"
+codex_park C-16 src/c.txt; jq '("gh\("p_" + "A1b7Qz9KmT4xW2pLc8" * 2)") as $k | .codex_patch.title = "feat: C-16 use \($k)" | .codex_patch.criteria += ["AC2: uses \($k)"]' "$T/state-rc/parks/C-16.json" > "$T/rc-c16" && mv "$T/rc-c16" "$T/state-rc/parks/C-16.json"
 codex_park C-6 src/c.txt
 codex_park C-7 src/c.txt
 # C-8: a pass committed its patch and was cut off in its checks, which committed on top and left a file:
@@ -934,9 +934,9 @@ check "DS-1304 AC1 its draft PR is opened and the ticket recorded done on it, it
 check "DS-1304 AC4 its commit and PR body name the subscription by number and plan" \
   'git -C "$T/wt/C-1" log -1 --format=%B | grep -qF "Coded by Codex subscription #4 (plan: pro)" && head -1 "$T/state-rc/pr-bodies/C-1.md" | grep -qF "C-1, coded by Codex subscription #4 (plan: pro)"'
 check "DS-1304 its PR body lists the ticket's criteria, all withheld where they hold what looks like a key" \
-  'grep -qxF -- "- AC1: makes c" "$T/state-rc/pr-bodies/C-1.md" && grep -qxF -- "- (withheld: the ticket'"'"'s criteria hold what looks like a key)" "$T/state-rc/pr-bodies/C-16.md" && ! grep -qF A1A1A1 "$T/state-rc/pr-bodies/C-16.md"'
+  'grep -qxF -- "- AC1: makes c" "$T/state-rc/pr-bodies/C-1.md" && grep -qxF -- "- (withheld: the ticket'"'"'s criteria hold what looks like a key)" "$T/state-rc/pr-bodies/C-16.md" && ! grep -qF A1b7Qz "$T/state-rc/pr-bodies/C-16.md"'
 check "DS-1304 a ticket summary holding what looks like a key reaches neither the commit nor the PR's title" \
-  '[ "$(git -C "$T/wt/C-16" log -1 --format=%s)" = "feat: C-16 Codex build" ] && grep -qE "^pr create .*--head fix/C-16 --title feat: C-16 Codex build --body-file " "$T/rc-gh.log" && ! grep -qF A1A1A1 "$T/rc-gh.log"'
+  '[ "$(git -C "$T/wt/C-16" log -1 --format=%s)" = "feat: C-16 Codex build" ] && grep -qE "^pr create .*--head fix/C-16 --title feat: C-16 Codex build --body-file " "$T/rc-gh.log" && ! grep -qF A1b7Qz "$T/rc-gh.log"'
 check "DS-1304 AC2 a patch writing .env commits and pushes nothing, and parks naming the path" \
   '[ "$(git -C "$T/wt/C-2" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-2 >/dev/null && [ "$(field C-2 state)" = "\"parked\"" ] && field C-2 park.question | grep -qF ".env (an env file, which a worker may not read or write)"'
 check "DS-1304 AC3 an empty patch pushes nothing and parks with the worker's final message" \
@@ -947,7 +947,7 @@ check "DS-1304 the pre-push checks run without the pass's tokens (checksEnv)" '[
 check "DS-1304 an empty new file named like a key commits and pushes nothing, and parks" \
   '[ "$(git -C "$T/wt/C-5" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-5 >/dev/null && [ "$(field C-5 state)" = "\"parked\"" ] && field C-5 park.question | grep -qF "looks like a key (ghp_)"'
 check "DS-1304 a denied path named like a key is withheld from the question and the report, and the others named" \
-  '[ "$(field C-15 state)" = "\"parked\"" ] && field C-15 park.question | grep -qF "[a path withheld: its name holds what looks like a key, see the worktree] (the worktree'"'"'s .claude/ folder" && field C-15 park.question | grep -qF ".env (an env file" && echo "$out" | grep -qF "C-15: its Codex patch touches " && ! { field C-15 park.question; echo "$out"; } | grep -qF A1A1A1'
+  '[ "$(field C-15 state)" = "\"parked\"" ] && field C-15 park.question | grep -qF "[a path withheld: its name holds what looks like a key, see the worktree] (the worktree'"'"'s .claude/ folder" && field C-15 park.question | grep -qF ".env (an env file" && echo "$out" | grep -qF "C-15: its Codex patch touches " && ! { field C-15 park.question; echo "$out"; } | grep -qF A1b7Qz'
 check "DS-1304 a pre-push run killed with no exit status parks as failed, not deferred to the next pass" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-6 >/dev/null && [ "$(field C-6 state)" = "\"parked\"" ] && field C-6 park.question | grep -qF "killed with no exit status"'
 check "DS-1304 a commit the pre-push checks made after the checked one pushes nothing, and parks" \
@@ -1452,7 +1452,7 @@ q add MX-3; q set MX-3 state=triaged branch=fix/MX-3
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 ml=$(tail -n 1 "$T/state-mx/passes.jsonl" 2>/dev/null)
 check "DS-758 AC1 a pass appends one metrics line with its time, repo, batch, counts, spawns, duration and queue-write failures" \
-  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"priority\",\"usage\"]" >/dev/null'
+  '[ "$(wc -l < "$T/state-mx/passes.jsonl")" -eq 1 ] && echo "$ml" | jq -e ".at and (.repo | type == \"string\") and has(\"batch\") and .running == 1 and .workers == [\"MX-1\"] and .eligible == 1 and .spawned == 0 and (.duration_ms | type == \"number\") and .queue_write_failures == 0 and (.held | keys) == [\"collision\",\"lock\",\"memory\",\"priority\",\"usage\"]" >/dev/null'
 check "DS-758 AC2 a ticket held for memory counts under memory, not collision" \
   'echo "$ml" | jq -e ".held.memory == 1 and .held.collision == 1" >/dev/null'
 check "DS-758 the line names the held ticket, the running one holding it and the file" \

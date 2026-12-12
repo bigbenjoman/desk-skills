@@ -91,7 +91,7 @@ mkdirSync(other);
   const q = deniedQuestion('DS-9', c.denied);
   t('AC2 the park names each path and that nothing was pushed', [/^DS-9: its Codex patch touches paths a worker may not write, so nothing was committed or pushed: /.test(q), q.includes('to-other (a link to'), q.includes('.env (an env file'), /Not reached: the commit, push, PR, review and Jira steps$/.test(q)].join(' '), 'true true true true');
   t('AC2 the check commits nothing', git(wt, 'rev-list', '--count', 'HEAD').trim(), '1');
-  const key = `gh${'p_'}${'A1'.repeat(18)}`;
+  const key = `gh${'p_'}${'A1b7Qz9KmT4xW2pLc8'.repeat(2)}`;
   const shown = deniedShown(wt, [...c.denied, { path: `.claude/aws/${key}`, why: 'x' }, { path: 'to-key', why: `a link to /tmp/${key}, outside the worktree` }], { envFiles: ['config.secrets'] });
   t('a denied path that holds a key is withheld on its own, and every other one still named', j(shown.map((d) => d.path)), j([...c.denied.map((d) => d.path), '[a path withheld: its name holds what looks like a key, see the worktree]', 'to-key']));
   t('... and so is a reason that holds one', [shown.at(-1).why, deniedQuestion('DS-9', shown).includes(key)].join(' | '), 'its reason is withheld too | false');
@@ -162,7 +162,7 @@ mkdirSync(other);
 {
   const wt = tree('keys');
   writeFileSync(join(wt, '.env.local'), 'DB_PASSWORD="correct-horse-battery"\nPORT=3000\n');
-  const key = `gh${'p_'}${'A1'.repeat(18)}`;
+  const key = `gh${'p_'}${'A1b7Qz9KmT4xW2pLc8'.repeat(2)}`;
   t('a provider-shaped key in the added lines is found, by its prefix only', j(secretsIn(wt, { added: `+const k = '${key}';` })), j([{ where: 'the patch', what: 'ghp_' }]));
   t('a value from one of the worktree\'s env files is found', j(secretsIn(wt, { added: '+pw: correct-horse-battery' })), j([{ where: 'the patch', what: 'a value from an env file' }]));
   t('... in the final message too', secretsIn(wt, { final: `I used ${key}` })[0]?.where, "codex's final message");

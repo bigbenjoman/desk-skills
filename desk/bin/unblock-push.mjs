@@ -7,6 +7,7 @@
 // Nothing is read from GitHub: the list is built from the batches' own state.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { clipText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 import { collect, forInfo, itemTicket } from './needs-you.mjs';
 
@@ -43,7 +44,7 @@ export function unblockPush(i, now) {
   const holds = i.holdsAll ? 'every ticket waiting to spawn held behind it'
     : behind ? `${behind} ticket${behind === 1 ? '' : 's'} held behind it` : 'no ticket held behind it';
   const need = String(i.need ?? '').replace(/\s+/g, ' ').trim();
-  const cut = need.length > NEED_CHARS ? `${need.slice(0, NEED_CHARS - 1)}…` : need;
+  const cut = clipText(need, NEED_CHARS);
   const ticket = itemTicket(i);
   return {
     key: `unblock:${i.r.word}:${i.t.key}:${i.kind}:${since}`,

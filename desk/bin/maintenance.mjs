@@ -23,13 +23,14 @@
 // seconds), DESK_SOURCE_CHECKOUT (the desk-skills checkout), DESK_REBOOT_CHECK_CMD and DESK_RESTART_CMD
 // (each run with sh -c).
 import { readFileSync, writeFileSync, appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { spawnSync } from 'node:child_process';
 import { uptime } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
-import { withCodexSessions } from './codex-worker.mjs';
+import { readWorkers } from './codex-worker.mjs';
 import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
@@ -157,11 +158,6 @@ export function stopForWindow(t, { live, kill, setQueue, setBaseFix }) {
     : setQueue(t.key, ['state=triaged', 'resume=maintenance', 'resume_why=stopped for the maintenance window']);
   return r.ok ? { ok: true, pid: a?.pid } : { ok: false, why: `queue write refused: ${r.why}` };
 }
-
-// The live sessions the window's own step stops: the session registry's, and each Codex worker's from
-// the process table, which is in no Claude registry (codex-worker.mjs withCodexSessions). `read` is the
-// registry read, `rows` the process table.
-export const windowLive = ({ read = readRegistry, rows } = {}) => withCodexSessions(read(), rows).live;
 
 // ---- the steps' commands -----------------------------------------------------------------------
 const run = (cmd, args, opts = {}) => {
@@ -295,7 +291,7 @@ export function releaseCheck(dir, sha) {
     : run('gh', ['api', `repos/{owner}/{repo}/commits/${sha}/check-runs?check_name=${RELEASE_CHECK}`, '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
   const word = lastLine(r.stdout).trim().toLowerCase();
   if (!r.ok || !word) return { error: said(r) };
-  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${word.slice(0, 120)}` };
+  if (!CHECK_WORD.test(word)) return { error: `not a check conclusion: ${cutText(word, 120)}` };
   if (word === 'success') return { state: 'success', word };
   if (['pending', 'queued', 'in_progress', 'waiting', 'requested', 'cancelled'].includes(word)) return { state: 'pending', word };
   return { state: 'failure', word };
@@ -360,7 +356,7 @@ export function macosCheck(dir, sha, { runs, seen, near = null }) {
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.stdout).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
-      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${word.slice(0, 120)}, not a commit)` }; }
+      if (!MACOS_WORD.test(word)) { delete seen[id]; return { error: `the jobs of macOS run ${id} could not be read (gh printed ${cutText(word, 120)}, not a commit)` }; }
       if (word === 'pending') { delete seen[id]; (runs.pending ??= new Set()).add(id); continue; }
       seen[id] = { stamp: runStamp(x), pass: word === 'skipped' ? false : word === 'head' ? x.headSha : word };
     }
@@ -420,7 +416,7 @@ function macosFault(dir, line, faults) {
       const v = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const jobs = parsed(v.stdout);
       if (v.ok && v.stdout === 'pending') { delete faults[id]; continue; }
-      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${lastLine(v.stdout).slice(0, 120) || 'nothing'}, not its jobs` : said(v)})` }; }
+      if (!v.ok || !Array.isArray(jobs) || !jobs.every((j) => typeof j?.name === 'string')) { delete faults[id]; return { error: `the jobs of macOS run ${id} could not be read (${v.ok ? `gh printed ${cutText(lastLine(v.stdout), 120) || 'nothing'}, not its jobs` : said(v)})` }; }
       const shards = macosShardFaults(jobs);
       faults[id] = { stamp: runStamp(x), fault: shards.length || jobs.some((j) => j.conclusion === 'success') ? { sha: testedSha(jobs) ?? x.headSha, shards } : null };
     }
@@ -1042,7 +1038,7 @@ if (isMain) {
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {
-    if (live === undefined) live = windowLive();
+    if (live === undefined) live = readWorkers().live;
     return stopForWindow(t, {
       live,
       kill: (pid) => spawnSync('kill', [String(pid)]),

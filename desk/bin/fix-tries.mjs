@@ -43,6 +43,7 @@ import { evaluateGate, stateFailing, approvalFiles, staleVerdict, stepFailed, la
 import { baseSplit, heldReleased, runnerOrResource } from './failure-class.mjs';
 import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
 import { normaliseLine, readError, pathsIn } from './evidence.mjs';
+import { clipText, cutText } from './cut-text.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
 import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
@@ -326,13 +327,13 @@ function readErrorRerun(state, checks, r) {
   const gate = { ...rerun.gate, failedRuns: rerun.gate.failedRuns.filter((id) => !alone.some((f) => String(f.runId) === id)),
     failedJobs: alone.map((f) => ({ runId: String(f.runId), jobId: String(f.jobId), name: f.name, why: 'alone, so no other red job of its run is re-run with it' })) };
   const names = hit.map((f) => `"${f.name}"`).join(', '), one = hit.length === 1;
-  return { hit, call: { call: 'rerun', why: `its ${names} ${one ? 'state check' : 'state checks'} failed on a GitHub read error ("${hit[0].line.slice(0, LINE_CHARS)}"), not on what ${one ? 'it reads' : 'they read'}, so ${one ? 'its job is' : 'their jobs are'} re-run once at this head before the PR is called stuck`, gate } };
+  return { hit, call: { call: 'rerun', why: `its ${names} ${one ? 'state check' : 'state checks'} failed on a GitHub read error ("${cutText(hit[0].line, LINE_CHARS)}"), not on what ${one ? 'it reads' : 'they read'}, so ${one ? 'its job is' : 'their jobs are'} re-run once at this head before the PR is called stuck`, gate } };
 }
 // What clears a state check readErrorRerun found failing on a read error, once no re-run is left.
-const readClears = (f, note) => `${READ_STATE} ("${f.line.slice(0, LINE_CHARS)}"): ${note}; re-run it once GitHub answers again`;
+const readClears = (f, note) => `${READ_STATE} ("${cutText(f.line, LINE_CHARS)}"): ${note}; re-run it once GitHub answers again`;
 const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
-  return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
+  return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => cutText(l, LINE_CHARS)) }));
 };
 // A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
 // run is asked about them and must quote one (diagnose.mjs grounded): each check's failed-log lines
@@ -344,7 +345,7 @@ const withFailLines = (c, mine, checks) => {
   if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks') return c;
   const latest = latestPerCheck(checks ?? []);
   const of = (f) => latest.find((x) => x.name === f.name);
-  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: l.slice(0, LINE_CHARS) })));
+  const lines = c.fix.lines?.length ? c.fix.lines : mine.flatMap((f) => failLogLines(of(f)).slice(0, LINES_PER_CHECK).map((l) => ({ name: f.name, line: cutText(l, LINE_CHARS) })));
   const fails = c.fix.fails?.length ? c.fix.fails : mine.map((f) => ({ name: f.name, suites: of(f)?.log_suites ?? [], lines: of(f)?.log_fail_lines ?? [] })).filter((x) => x.suites.length);
   return lines.length || fails.length ? { ...c, fix: { ...c.fix, ...(lines.length ? { lines } : {}), ...(fails.length ? { fails } : {}) } } : c;
 };
@@ -444,7 +445,7 @@ export function matchFindings(before, after) {
   return out;
 }
 // A finding named in a report, short, with no ` — `, which a review stuck reason keeps for its items.
-const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${s.slice(0, 77)}...` : s; };
+const short = (f) => { const s = `${f.sev ? `${f.sev} ` : ''}${plain(f.text ?? f.claim ?? '')}`.replace(/ — /g, ' - '); return s.length > 80 ? `${cutText(s, 77)}...` : s; };
 // What a try changed, from the state it was sent at to the state after it: progress true (a strict drop
 // in either dimension compared), false (compared, no drop), or null (nothing comparable); `said` names
 // each dimension's counts and what was fixed, moved or new.
@@ -1059,7 +1060,7 @@ export function outageText(c) {
   // GitHub files an annotation with no file under `.github`, so that path names none.
   if (!c || c.error_paths?.some((p) => p !== '.github')) return null;
   const line = errorLines(c)[0] ?? (c.runId == null ? String(c.description ?? '') : null);
-  return line == null || FILE_AT.test(line) ? null : line.slice(0, LINE_CHARS);
+  return line == null || FILE_AT.test(line) ? null : cutText(line, LINE_CHARS);
 }
 // The line compared across PRs: evidence.mjs normaliseLine's, with URLs and every number taken out too
 // and in lower case, so a request id or a link in it does not split one outage into many.
@@ -2091,7 +2092,7 @@ const BODY_QUOTE_MAX = 240;
 export const BODY_LABEL = /^(?:(\S+)'s|the) review body: /;
 export const bodyQuote = (text) => {
   const s = String(text ?? '').replace(BODY_LABEL, '').replace(/\s+/g, ' ').trim();
-  return s ? `"${s.length > BODY_QUOTE_MAX ? `${s.slice(0, BODY_QUOTE_MAX - 1)}…` : s}"` : '';
+  return s ? `"${clipText(s, BODY_QUOTE_MAX)}"` : '';
 };
 
 // A ready PR the merge driver holds for review feedback under §3 merge-feedback-first (threads left
@@ -2111,7 +2112,7 @@ export function feedbackFix(t, { pr, head, decision, threads, external = null })
   const bodies = left.filter((x) => !x.id);
   // A finding item names its own file:line first (any later one is evidence it cites); the body's own
   // text, every one it names, unless it is a PullBot body's, which is context only (bodyItems).
-  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))];
+  const at = [...new Set(bodies.flatMap((x) => (x.open_only ? [] : (String(x.text).match(new RegExp(AT.source, 'g')) ?? []).slice(0, x.whole ? undefined : 1))))]; // cut-ok: a list of matches
   const body = bodies.length ? `${external?.login ? `${external.login}'s` : 'the'} review body${at.length ? ` (findings at ${at.slice(0, 3).join(', ')}${at.length > 3 ? ` and ${at.length - 3} more` : ''})` : ''}` : '';
   const what = [threadsN ? threadCount(threadsN) : '', body, changes ? 'changes requested' : ''].filter(Boolean).join(', ');
   const done = t.fix_tries ?? [];
@@ -2387,7 +2388,7 @@ function bodyItems(text, login) {
   const found = pullbot ?? reviewFindings(text, BODY_SEVS);
   const item = (said, o = {}) => ({ id: null, body: true, ...o, text: `${login}'s review body: ${said}` });
   const flat = text.replace(/\s+/g, ' ').trim();
-  const whole = item(flat.length > BODY_TEXT_MAX ? `${flat.slice(0, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
+  const whole = item(flat.length > BODY_TEXT_MAX ? `${cutText(flat, BODY_TEXT_MAX)} …` : flat, { whole: true, ...(pullbot ? { open_only: true } : {}) });
   const items = found.map((x) => { const line = x.text.replace(/^[-*]\s+/, ''); return item(line.startsWith(x.sev) ? line : `${x.sev}: ${line}`); });
   return [...items, whole];
 }
@@ -3089,7 +3090,7 @@ function acceptedReverdict(f, key) {
 function targetedBrief(x) {
   if (!x) return [];
   return ['### Targeted: review only what the base changed under the review', '',
-    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` +
+    `The desk-review posted on ${String(x.from).slice(0, 12)} was clean, and the PR's own diff is unchanged since. The base range \`${x.range}\` changed files that review rests on, and no lockfile, manifest or configuration file. ` + // cut-ok: a sha
       "So run desk-review's targeted round (its references/targeted.md) on these and nothing else, and carry the rest of that review:", '',
     `- Changed by the base: ${x.files.join(', ')}`,
     `- The PR's code that uses them: ${x.users?.length ? x.users.join(', ') : 'none of its changed files names one'}`, ''];

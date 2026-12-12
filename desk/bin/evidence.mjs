@@ -17,6 +17,7 @@ import { readFileSync, readdirSync, writeFileSync, mkdirSync, realpathSync } fro
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SCREENSHOT_FILE, expandHome, configValue, configValues, ghRepo, permission, stateDir, CODE_SPAN as SPAN } from './desk-env.mjs';
+import { clipText } from './cut-text.mjs';
 import { evidenceHold } from './preview-db.mjs';
 import { failureLines } from './gate.mjs';
 import { isPrNumber, ownOpenPrRefusal, readPrView } from './own-pr.mjs';
@@ -148,7 +149,7 @@ export function errorLinesIn(log) {
   const lines = failureLines(unechoed(logEntries(log)).map((l) => ({ annotation_level: 'failure', message: l.replace(/^##\[error\]\s*/, '').trim() })));
   const named = [...new Set(lines.filter(namesError))];
   const inRepo = (l) => (l.match(PATH_TOKEN) ?? []).some((m) => m.includes('/') && isPath(m));
-  return [...named.filter(inRepo), ...named.filter((l) => !inRepo(l))].slice(0, LOG_ERRORS_MAX);
+  return [...named.filter(inRepo), ...named.filter((l) => !inRepo(l))].slice(0, LOG_ERRORS_MAX); // cut-ok: a list
 }
 const namesError = (l) => (NAMES_CAUSE.test(l) || ERROR.test(l) || readError(l)) && !NO_CAUSE.test(l);
 // A log's lines (logEntries) less each `##[group]Run` block and each line in the runner's command colour:
@@ -186,7 +187,7 @@ export function pathsIn(log, { failing = false } = {}) {
       if (isPath(p)) (err ? first : rest).push(p);
     }
   }
-  return [...new Set([...first, ...rest])].slice(0, LOG_PATHS_MAX);
+  return [...new Set([...first, ...rest])].slice(0, LOG_PATHS_MAX); // cut-ok: a list
 }
 
 // The line with what differs between two runs of one failure taken out: timestamps, SHAs, run ids and
@@ -255,7 +256,7 @@ export function evidenceFixPlan(failures, fixes, fixState) {
 // { summary, body }. `repo` is owner/name, `base` the default branch.
 export function fixTicket({ workflow, line, run, url, prs }, { repo, base, today = new Date().toISOString().slice(0, 10) }) {
   const err = line ?? NO_ERROR_LINE;
-  const short = err.length > 90 ? `${err.slice(0, 89)}…` : err;
+  const short = clipText(err, 90);
   const list = prs.map((p) => `#${p.n} (${p.ticket})`).join(', ');
   const runRef = url ?? `run ${run}`;
   const summary = `evidence workflow ${workflow} fails on every PR: ${short}`;

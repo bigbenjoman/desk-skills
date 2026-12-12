@@ -2,6 +2,8 @@
 // as the §4 Clean review verdict phrase, and the lines that leave an item open, deferred or carried.
 // undraft.mjs reads a desk review this way for the undraft and the merge driver, and fix-tries.mjs an
 // outside reviewer's review body, so the two read the same text the same way.
+import { clipText } from './cut-text.mjs';
+
 const LEFT = '(?:defer(?:s|red|ring|rals?)?|carr(?:y|ies|ied|ying))';
 const LEFT_OVER = new RegExp(`\\b${LEFT}\\b`, 'i');
 // "nothing deferred or carried", "no items carried", "nothing to defer", "deferred: none", "carried 0",
@@ -14,7 +16,7 @@ export const plainLines = (body) => String(body ?? '').split(/\r?\n/).map((l) =>
 // The lines of a plain review that defer, carry or count an open item, cut to a readable length.
 export function leftOver(body) {
   return plainLines(body).filter((l) => LEFT_OVER.test(l.replace(NOTHING_LEFT, '')) || OPEN.test(l))
-    .map((l) => (l.length > 80 ? `${l.slice(0, 79)}…` : l));
+    .map((l) => clipText(l, 80));
 }
 
 // The line of `body` that opens with `phrase` as its outcome (the phrase, then `.`, `!` or the line's

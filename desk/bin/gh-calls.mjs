@@ -54,6 +54,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
+import { cutText } from './cut-text.mjs';
 import { httpHeader, splitHttp } from './http-answer.mjs';
 import { isClaudeProcess } from './leases.mjs';
 import { passThrough } from './lock-orphans.mjs';
@@ -159,7 +160,7 @@ function apiParts(rest) {
     if (a === '-i' || a === '--include') { include = true; continue; }
     if (a.startsWith('-') && a !== '-') {
       const eq = a.startsWith('--') ? a.indexOf('=') : -1;
-      const flag = eq > 0 ? a.slice(0, eq) : a;
+      const flag = eq > 0 ? a.slice(0, eq) : a; // cut-ok: to an '=''s position
       if (!API_VALUE_FLAGS.has(flag) || eq > 0) {
         if (eq > 0 && /^(-f|--raw-field|-F|--field)$/.test(flag) && a.slice(eq + 1).startsWith('query=')) query = a.slice(eq + 7);
         continue;
@@ -185,10 +186,10 @@ function redactQuery(path) {
   const params = path.slice(q + 1).split('&').map((p) => {
     const eq = p.indexOf('=');
     if (eq < 0) return p;
-    const name = p.slice(0, eq);
+    const name = p.slice(0, eq); // cut-ok: to an '=''s position
     return SECRET_PARAM.test(decoded(name)) || SECRET_VALUE.test(decoded(p.slice(eq + 1))) ? `${name}=${REDACTED}` : p;
   });
-  return `${path.slice(0, q)}?${params.join('&')}`;
+  return `${path.slice(0, q)}?${params.join('&')}`; // cut-ok: to a '?''s position
 }
 
 // The words naming the gh command, `pr view` or `api <path>` (its query string kept, credentials
@@ -277,7 +278,7 @@ export function refusal(args) {
       continue;
     }
     const eq = a.startsWith('--') ? a.indexOf('=') : -1;
-    const flag = eq > 0 ? a.slice(0, eq) : a;
+    const flag = eq > 0 ? a.slice(0, eq) : a; // cut-ok: to an '=''s position
     if (!(flag in FLAGS)) return `${flag} is not a read-only gh api flag`;
     if (!FLAGS[flag]) { if (eq > 0) return `${flag} takes no value`; continue; }
     const value = eq > 0 ? a.slice(eq + 1) : args[++i];
@@ -429,7 +430,7 @@ const LINE_MAX = 300;
 export function refusedLine(stderr) {
   const s = String(stderr ?? '');
   if (!REFUSED.test(s)) return null;
-  return (s.split('\n').find((l) => l.trim()) ?? '').trim().slice(0, LINE_MAX);
+  return cutText((s.split('\n').find((l) => l.trim()) ?? '').trim(), LINE_MAX);
 }
 
 // The calls that can make more than one request: a `gh api --paginate`, one a page, and `gh run view`,
@@ -628,7 +629,7 @@ function postBodies(args) {
     let flag, kind, rest = null;
     if (a.startsWith('--')) {
       const eq = a.indexOf('=');
-      flag = eq > 0 ? a.slice(0, eq) : a;
+      flag = eq > 0 ? a.slice(0, eq) : a; // cut-ok: to an '=''s position
       if (!Object.hasOwn(POST_LONG, flag)) continue;
       kind = POST_LONG[flag];
       if (eq > 0) { flag += '='; rest = a.slice(eq + 1); }
@@ -850,7 +851,7 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
       if (Number.isFinite(r.cost)) { c.cost += r.cost; c.costed++; }
       by.set(r.caller ?? 'unknown', c);
     }
-    const ranked = [...by].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).slice(0, top);
+    const ranked = [...by].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).slice(0, top); // cut-ok: a list
     const w = String(ranked[0][1].n).length;
     // A GraphQL caller whose queries reported their cost: the points those calls cost, in all.
     const costWords = (c) => (c.costed ? `query cost ${c.cost} over ${c.costed} call${c.costed === 1 ? '' : 's'}` : '');

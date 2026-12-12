@@ -209,9 +209,9 @@ function actTokens(stateDir, key, actedAt, { cloud = false, now = new Date() } =
   const r = rounds[best.ri];
   const rest = r.events.slice(best.i + 1);
   const next = rest.findIndex((d) => d?.type === 'desk_spawn');
-  const seg = next < 0 ? rest : rest.slice(0, next);
+  const seg = next < 0 ? rest : rest.slice(0, next); // cut-ok: a list, to a position
   const mark = seg.findIndex(marksStage);
-  if (mark >= 0) return { ...sumRequests(seg.slice(0, mark)), complete: true };
+  if (mark >= 0) return { ...sumRequests(seg.slice(0, mark)), complete: true }; // cut-ok: a list, to a position
   // Ended, moved aside or started again before any marker: what it spent is all there is to read.
   if (next >= 0 || !r.current || seg.some((d) => d.type === 'result') || best.ri < rounds.length - 1) return { ...sumRequests(seg), complete: false };
   return null;

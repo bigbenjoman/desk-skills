@@ -27,7 +27,10 @@ A run whose suites' seconds in `tests/suite_durations.json` total 300 or less as
 suite with no record, or every suite, makes it large. With config §4 Large related runs at `ci`
 (`local` when unset), a large run takes the always-run and changed suites, then those claiming a
 changed file directly, then the rest, shortest first in each group, up to 600 recorded seconds (a
-suite with no record counts as 30), and names the others as left for CI. Where the machine profile's `light-express-lane`
+suite with no record counts as 30), and names the others as left for CI. At `ci`,
+`desk-env test-scope` asks `related.sh --plan`, which runs nothing, how far the change reaches: past
+half the suites it says `scope=full-ci`, leaves them to CI, and names as the ones to run here the
+suites whose `covers:` line names a changed file, with any suite the branch changed. Where the machine profile's `light-express-lane`
 row is `on` (`desk-env machine set light-express-lane=on`; off when unset), a small run that finds
 every light slot it may take held starts at once in the light lock's express lane, one slot of its own
 outside `light-lock-max` (`desk-light.lock.express`), whatever the slot lease kind; its lease log grant

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { heldFile } from './build-memo.mjs';
+import { cutText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
@@ -38,9 +39,24 @@ export const sweptByTickets = (name, q) => name == null || Object.keys(q?.ticket
 export function sweepSkip(b, q, grant) {
   if (q?.supervised !== true) return 'not handed over (queue.mjs set-batch supervised=true)';
   if (!sweptByTickets(b.name, q)) return 'no tickets';
-  if (existsSync(join(b.state, 'archive-driver-stopped.json'))) return 'left to be archived';
+  if (beingArchived(b)) return 'left to be archived';
   if (!grant?.by) return `no merge grant: ${grant?.why}`;
   return null;
+}
+const beingArchived = (b) => existsSync(join(b.state, 'archive-driver-stopped.json'));
+// The base that batch `b` with queue `q` keeps from the driver's light loops, handed over or not, or null
+// where it keeps none: it has no tickets, or is being archived. `home` is the repo's default branch.
+export const liveBase = (b, q, home) => (Object.keys(q?.tickets ?? {}).length && !beingArchived(b)
+  ? (typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home) : null);
+// Whether the driver's sweep runs a light loop for `base`, given the repo's `batches` (listBatches), as
+// merge-driver-repo.sh decides it: not the default branch `home`, a production branch or a base a batch
+// keeps. A queue that cannot be read stops every light loop from merging (merge-driver.sh base_prs). The
+// caller reads the merge grant.
+export function lightLooped(base, batches, home) {
+  if (base === home || E.PRODUCTION_BRANCH.test(base)) return false;
+  try {
+    return batches.filter((b) => existsSync(b.queue)).every((b) => liveBase(b, readQueue(b.queue), home) !== base);
+  } catch { return false; }
 }
 
 // The archived named batches: batch.mjs moves a batch's queue folder and its state folder into
@@ -144,7 +160,7 @@ export function slotFor(q) {
     const epic = String(q.epic);
     return E.SAFE_ID.test(epic) && !epic.includes('..') ? { name: epic, by: 'epic' } : { why: `its epic "${epic}" is not a batch name (letters, digits, . _ - only; no ..)` };
   }
-  const name = String(q.base ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.').slice(0, 100).replace(/^[^A-Za-z0-9]+|[-.]+$/g, '');
+  const name = cutText(String(q.base ?? '').replace(/[^A-Za-z0-9._-]+/g, '-').replace(/\.{2,}/g, '.'), 100).replace(/^[^A-Za-z0-9]+|[-.]+$/g, '');
   return E.SAFE_ID.test(name) ? { name, by: 'branch' } : { why: `its queue names no epic, and its base "${q.base}" makes no batch name` };
 }
 
