@@ -30,6 +30,7 @@
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { cutText } from './cut-text.mjs';
 import * as E from './desk-env.mjs';
 import { runsState, FAILED, allCompleted, redOrCancelled } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
@@ -103,7 +104,7 @@ export function failingLines(log) {
   const out = [];
   for (const line of log.replace(ANSI, '').split('\n')) {
     const l = line.replace(STAMP, '').trim();
-    if (/\bFAIL\b/.test(l) && TEST_FILE.test(l) && !out.includes(l)) out.push(l.slice(0, 240));
+    if (/\bFAIL\b/.test(l) && TEST_FILE.test(l) && !out.includes(l)) out.push(cutText(l, 240));
     TEST_FILE.lastIndex = 0;
     if (out.length >= FAIL_LINES) break;
   }

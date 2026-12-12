@@ -26,6 +26,7 @@
 //     -> exit 0 once the check passed; otherwise exit 1 with why on stdout. What it printed is in
 //        <run dir>/output.
 import { spawnSync } from 'node:child_process';
+import { cutText } from './cut-text.mjs';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -198,7 +199,7 @@ export function awsSecret(id) {
   const env = { PATH: SYSTEM_PATH.join(':'), HOME: process.env.HOME ?? '', ...Object.fromEntries(AWS_VARS.filter((k) => process.env[k]).map((k) => [k, process.env[k]])) };
   const r = spawnSync(bin, ['secretsmanager', 'get-secret-value', '--secret-id', id, '--query', 'SecretString', '--output', 'text'],
     { env, shell: false, encoding: 'utf8', timeout: SECRET_TIMEOUT_MS, maxBuffer: MAX_BYTES, stdio: ['ignore', 'pipe', 'pipe'] });
-  if (r.error || r.status !== 0) return { error: (r.error?.message ?? (r.stderr ?? '').trim().split('\n').pop() ?? '').slice(0, 300) || `aws exited ${r.status}` };
+  if (r.error || r.status !== 0) return { error: cutText(r.error?.message ?? (r.stderr ?? '').trim().split('\n').pop() ?? '', 300) || `aws exited ${r.status}` };
   const value = (r.stdout ?? '').replace(/\r?\n$/, '');
   return value ? { value } : { error: 'it has no string value' };
 }
@@ -499,7 +500,7 @@ export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecr
   if (r.error?.code === 'ETIMEDOUT') return { code: null, out, err, error: `handler ${def.id} ran past its ${def.timeoutMs / 1000}s limit`, started: true };
   // A spawn error (ENOENT and the like) means no process ran, so a paid call's reservation is settled at nothing.
   if (r.error) return { code: null, out, err, error: redact(`handler ${def.id} could not start: ${r.error.message}`, secrets) };
-  const last = (err.trim().split('\n').pop() || out.trim().split('\n').pop() || '').slice(0, 300);
+  const last = cutText(err.trim().split('\n').pop() || out.trim().split('\n').pop() || '', 300);
   return { code: r.status, out, err, error: r.status === 0 ? null : `handler ${def.id} exited ${r.status ?? r.signal}${last ? `: ${last}` : ''}`, started: true };
 }
 
@@ -618,6 +619,6 @@ if (isMain) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'output'), `${r.out}${r.err}`);
   if (r.code === 0 && !r.error) process.exit(0);
-  console.log(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' ').slice(0, 300));
+  console.log(cutText(String(r.error ?? `handler ${id} failed`).replace(/\s+/g, ' '), 300));
   process.exit(1);
 }

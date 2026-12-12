@@ -172,7 +172,8 @@ const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/
 const POST_MERGE = ['gap', 'needs', 'step']
 const SETTLED = ['gap', 'entry']
 // A ticket's Decisions entry as desk-jira's template writes it, bullet dropped: date, who, then what.
-const DECISION_ENTRY = /^(\d{4}-\d{2}-\d{2})\s+([^:\r\n]*[^\s:])\s*:\s*(.+)$/
+// A time in parentheses in the who part, as `ben (14:32)`, belongs to it, colon and all.
+const DECISION_ENTRY = /^(\d{4}-\d{2}-\d{2})\s+((?:\([^()\r\n]*\d:\d[^()\r\n]*\)|[^:\r\n])+(?<=\S))\s*:\s*(.+)$/
 // A criterion's label, as the ticket numbers it: AC3, DoD2.
 const CRITERION = /\b(?:AC|DoD)\s?\d+\b/gi
 const label = (s) => String(s).replace(/\s+/g, '').toUpperCase()

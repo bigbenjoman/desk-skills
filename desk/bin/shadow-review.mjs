@@ -39,6 +39,7 @@
 //
 //   import { enroll, wanted, runShadows, summaryLines, shadowsRunning, trialFromLedger } from './shadow-review.mjs'
 import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { cutText } from './cut-text.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { batchPaths, expandHome, repoSlug } from './desk-env.mjs';
@@ -428,7 +429,7 @@ const SPAWNED = ['session', 'worktree', 'state_dir', 'out', 'started_at', 'ended
 // A review that cannot run again for good: round 1's place goes to the next cloud PR; a later round
 // leaves the hold standing, until the PR's head moves again or the person merges it.
 function giveUp(i, why) {
-  i.error = String(why).slice(0, 300);
+  i.error = cutText(String(why), 300);
   if ((i.round ?? 1) > 1) { i.state = 'logged'; if (i.hold) i.hold.stuck = i.head; } else i.state = 'failed';
 }
 
@@ -620,9 +621,9 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
           const f = q.items[idOf(item)]?.hold?.followup;
           if (!f || f.state !== 'due') return;
           delete f.filing_at;
-          if (r?.ok && r.asked) Object.assign(f, { state: 'asked', at: iso, ...(r.refused ? { refused: r.refused.slice(0, 300) } : {}) });
-          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso, ...(r.existing ? { existing: true } : {}), ...(r.unlinked ? { unlinked: r.unlinked.slice(0, 300) } : {}) });
-          else Object.assign(f, { tries: (f.tries ?? 0) + 1, why: why(r).slice(0, 300) });
+          if (r?.ok && r.asked) Object.assign(f, { state: 'asked', at: iso, ...(r.refused ? { refused: cutText(r.refused, 300) } : {}) });
+          else if (r?.ok) Object.assign(f, { state: 'filed', ref: r.ref ?? null, at: iso, ...(r.existing ? { existing: true } : {}), ...(r.unlinked ? { unlinked: cutText(r.unlinked, 300) } : {}) });
+          else Object.assign(f, { tries: (f.tries ?? 0) + 1, why: cutText(why(r), 300) });
           if (f.state !== 'due') delete f.why;
         });
         out.notes.push(!r?.ok ? `${item.ticket} PR #${item.pr} follow-up not filed yet, tried again next pass: ${why(r)}`
@@ -669,7 +670,7 @@ export async function runShadows({ slug, repo = slug, now = Date.now(), spawn, e
       if (s?.wait) { i.state = 'queued'; delete i.starting_at; out.failed.push(`${next.ticket} shadow review waits: ${s.why ?? s.wait}`); return; }
       if (!s || s.error || !s.session) {
         i.tries = (i.tries ?? 0) + 1;
-        const why = String(s?.error ?? 'the spawn returned no session').slice(0, 300);
+        const why = cutText(String(s?.error ?? 'the spawn returned no session'), 300);
         if (i.tries >= SPAWN_TRIES) giveUp(i, why); else { i.state = 'queued'; i.error = why; delete i.starting_at; }
         out.failed.push(`${next.ticket} shadow review not started (try ${i.tries} of ${SPAWN_TRIES}): ${why}`);
         return;

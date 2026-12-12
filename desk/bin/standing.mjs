@@ -102,7 +102,7 @@ export function approvalCovers(q, pr, sha, target) {
   if (a.target !== target) return { ok: false, why: `the approval is for merges into ${a.target ?? 'no branch'}, not ${target}` };
   const was = a.heads?.[String(pr)];
   if (was == null) return { ok: false, why: `#${pr} was not among the PRs approved` };
-  if (!sameSha(was, sha)) return { ok: false, why: `#${pr}'s head moved from ${String(was).slice(0, 9)}, the head approved, to ${String(sha).slice(0, 9)}` };
+  if (!sameSha(was, sha)) return { ok: false, why: `#${pr}'s head moved from ${String(was).slice(0, 9)}, the head approved, to ${String(sha).slice(0, 9)}` }; // cut-ok: a sha
   return { ok: true, why: `approved at ${String(sha).slice(0, 9)} into ${target}` };
 }
 // The PRs `merge_tap` holds that the approval does not cover, as the item shows them: [{ pr, sha }].

@@ -31,6 +31,8 @@ mkdirSync(bin, { recursive: true });
 mkdirSync(join(W, 'stub'), { recursive: true });
 mkdirSync(join(W, 'wt'), { recursive: true });
 mkdirSync(join(H, '.claude'), { recursive: true });
+// A cloud session starts only with a full commit installed.
+writeFileSync(join(process.env.DESK_HOME, 'installed.json'), JSON.stringify({ commit: 'd'.repeat(40), dirty: false, at: '2026-12-01T00:00:00.000Z', from: null }));
 for (const f of ['queue.mjs', 'harvest.mjs', 'desk-env.mjs', 'batch-state.mjs', 'briefing.mjs']) symlinkSync(join(BIN, f), join(bin, f));
 writeFileSync(join(bin, 'setup-worktree.sh'), 'mkdir -p "$WT_DIR/$2"; echo "[setup-worktree] worktree=$WT_DIR/$2"; echo "[setup-worktree] branch=$3"\n');
 // A folder listed in LIMITED, as `<folder> <reset epoch seconds | none>`, is at its usage limit: its
