@@ -50,6 +50,17 @@ t('AC1 it is listed by stage, in the order first reached', row('LC-1').cost_by_s
 
 t('AC1 a later admission of the ticket takes its own run, whose line names the same batch', costOf(rows.find((r) => r.key === 'LC-1' && r.batch === 'again')), [60, true, null]);
 t('AC1 a batch moved to another name keeps the runs its lines recorded under the old one', rowsWith({ batches: [{ ...batches[0], name: 'moved' }, again] }).filter((r) => r.key === 'LC-1').map((r) => r.cost), [7.75, 60]);
+// The later admission's batch, its queue entry dropped: its start record and line are left.
+const dropped = { name: 'dropped', queue: join(T, 'q', 'batches', 'dropped', 'queue.json'), state: join(state, 'batches', 'dropped') };
+for (const d of [join(T, 'q', 'batches', 'dropped'), join(dropped.state, 'workers')]) mkdirSync(d, { recursive: true });
+writeFileSync(dropped.queue, JSON.stringify({ version: 1, tickets: {} }));
+writeFileSync(join(dropped.state, 'workers', 'LC-1.runs.jsonl'), `${JSON.stringify({ at: '2026-11-24T09:00:00.020Z', ticket: 'LC-1', session: 's-x', stage: '0' })}\n`);
+t('AC5 runs of a later admission since dropped make the cost unknown, never part of it', costOf(row('LC-1', rowsWith({ batches: [batches[0], dropped] }))), [null, false, 'cost_incomplete']);
+const movedQueue = join(T, 'q', 'moved.json');
+const q = JSON.parse(readFileSync(queue, 'utf8'));
+q.tickets['LC-1'].moved_from = { batch: 'dropped' };
+writeFileSync(movedQueue, JSON.stringify(q));
+t('AC1 the runs a ticket made in the batch it was moved from are its own', costOf(row('LC-1', rowsWith({ batches: [{ ...batches[0], queue: movedQueue }, dropped] }))), [67.75, true, null]);
 t('the worker logs\' own sum stays beside it', [row('LC-1').log_cost, row('LC-1').log_cost_complete], [0, true]);
 
 // The use cache's reading of a run: its session's tokens, with no dollars field.

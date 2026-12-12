@@ -1260,24 +1260,27 @@ function withHandEdits(rows, ticketOf, { slug, ghRepo, gh, search }) {
 // the runs its logs hold. One with no line, or a run with no cost (a cloud session reports none), leaves
 // the ticket's cost null and incomplete. An admission's starts and lines are the ticket's from when it was
 // admitted until it was next admitted, whatever batch they name: a batch is moved, archived and its name
-// used again, and a ticket moves between batches, with its lines left as written. `ticketOf` gives a row's
-// queue entry.
+// used again, and a ticket moves between batches, with its lines left as written. A start among them
+// recorded by a batch the ticket is not in, nor was moved from, is an admission since dropped from its
+// queue, whose end nothing records: the cost is then not known. `ticketOf` gives a row's queue entry.
 export function withLedgerCost(rows, batches, ticketOf, { slug, entries = readUsageLog() }) {
   const lines = groupBy(entries.filter((l) => l.repo === slug), (l) => l.ticket);
-  const records = groupBy(batches.flatMap((b) => spawnRecords(b.state)), (s) => s.ticket);
+  const records = groupBy(batches.flatMap((b) => spawnRecords(b.state).map((s) => ({ ticket: s.ticket, session: s.session, at: s.at, batch: b }))), (s) => s.ticket);
   const admissions = groupBy(rows, (r) => r.key);
   return rows.map((r) => {
     const t = ticketOf(r);
     const from = Date.parse(r.admitted_at ?? '');
     const until = Math.min(...admissions.get(r.key).map((x) => Date.parse(x.admitted_at ?? '')).filter((at) => at > from));
     const mine = (iso) => { const at = Date.parse(iso ?? ''); return !(at < from || at >= until); };
+    const ours = (b) => (b.name ?? null) === (r.batch ?? null) || (!!t?.moved_from && (b.archived ?? b.name ?? null) === (t.moved_from.batch ?? null));
+    const recorded = (records.get(r.key) ?? []).filter((s) => mine(s.at));
     const starts = [
-      ...(records.get(r.key) ?? []).map((s) => ({ session: s.session, at: s.at })),
+      ...recorded,
       ...(t?.session_id ? [{ session: t.session_id, at: null }] : []),
       ...(t?.spawned_at ? [{ session: null, at: t.spawned_at }] : []),
     ].filter((s) => mine(s.at));
     const c = ticketRunCost((lines.get(r.key) ?? []).filter((l) => mine(l.started_at ?? l.ended_at)), { starts, runs: r.runs });
-    const whole = r.cost_complete === true && c.cost != null;
+    const whole = r.cost_complete === true && c.cost != null && recorded.every((s) => ours(s.batch));
     return { ...r, log_cost: r.cost, log_cost_complete: r.cost_complete, cost: whole ? c.cost : null, cost_complete: whole, cost_by_stage: c.by_stage };
   });
 }
