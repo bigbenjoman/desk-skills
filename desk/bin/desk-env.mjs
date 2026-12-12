@@ -19,41 +19,166 @@
 //
 // The command line (`desk-env <command>`, used by desk-env.sh, so there is one markdown parser, not
 // two) is desk-env-cli.mjs, which imports this module; its header lists every command.
-import { readFileSync, readdirSync, existsSync, realpathSync, writeFileSync, mkdirSync, copyFileSync, renameSync, statSync, utimesSync, unlinkSync, statfsSync, openSync, readSync, closeSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { gzipSync } from 'node:zlib';
+import * as B from './behaviours.mjs';
+import {
+  heldFile,
+  outOrNull,
+  remember,
+  runOnce,
+} from './build-memo.mjs';
+import {
+  ticketIssue,
+  withCloses,
+} from './closing-keywords.mjs';
+import {
+  ALIAS,
+  CODEX_DEFAULTS,
+  CODEX_EFFORTS,
+  CODEX_ROLES,
+  CONFIG_ROWS,
+  DECLARED_ROWS,
+  DeskConfigError,
+  EFFORTS,
+  EFFORT_STARTS,
+  EXTRA_MODELS,
+  LEVERS,
+  LEVERS_AUTO,
+  MACHINE_FALLBACK,
+  MODEL_BASELINE,
+  PERMISSION_KEYS,
+  RESUME_STAGES,
+  ROWS,
+  SERVICE_PORT_FORM,
+  TZ_ITEM_REFUSED,
+  checkRow,
+  fileBudget as fileBudgetOf,
+  forcedRows,
+  gateReviewersOf,
+  gitAuthorOf,
+  isNone,
+  legacyModelValue,
+  leverRow,
+  leverWords,
+  mixesNone,
+  norm,
+  notRepoGlobs,
+  ownCellPerm,
+  parseBudget,
+  parseCloudEnv,
+  parseCodexReview,
+  parseCodexRiskyPaths,
+  parseCommandItem,
+  parseLevers,
+  parseLocalShare,
+  parseOpencodeGo,
+  parseServicePort,
+  parseTzItem,
+  parseWorkerEffort,
+  parseWorkerLocation,
+  parseWorkerModels,
+  permMatch,
+  permRefused,
+  permValue,
+  permValues,
+  readsAsList,
+  requiredFieldsByType,
+  requiredFieldsIn,
+  reviewAccountOf,
+  sentryRuleOf,
+  signinPermissionsOf,
+  spawnGateOf,
+  testSigninOf,
+} from './config-schema.mjs';
+import {
+  clipText,
+  cutText,
+} from './cut-text.mjs';
+import {
+  dollars,
+  readSources,
+  repoName as spendRepoName,
+  sourcesFile,
+  spendRow,
+} from './desk-spend.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
+import {
+  capReach,
+  reachText,
+} from './jest-cap-reach.mjs';
 // Not from harvest.mjs: its CLI awaits desk-env at top level, so that import would never settle.
 import { toolResults } from './log-tool-calls.mjs';
-import { clipText, cutText } from './cut-text.mjs';
-import { writeJsonAtomic } from './dir-lock.mjs';
-import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
-import { fileURLToPath } from 'node:url';
-import { randomUUID, createHash } from 'node:crypto';
-import { platform, totalmem, freemem, release } from 'node:os';
-import { basename, dirname, join } from 'node:path';
-import net from 'node:net';
 import * as M from './machine.mjs';
-import * as B from './behaviours.mjs';
-import * as RC from './vmmem-reclaim.mjs';
-import { heldFile, remember, runOnce, outOrNull } from './build-memo.mjs';
-import { parsePs, psRows as readPs, runPs } from './ps-rows.mjs';
-import * as TS from './test-scope.mjs';
-import { bound as boundRun, unbounded as unboundedRun } from './run-bounds.mjs';
-import { windowsPath, deskHome, releaseDirOf } from './wsl-tools.mjs';
-import { capReach, reachText } from './jest-cap-reach.mjs';
-import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
-import { quantile } from './quantile.mjs';
-import { ticketIssue, withCloses } from './closing-keywords.mjs';
-import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
-  PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseLocalShare, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
-  EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, parseOpencodeGo, spawnGateOf,
-  fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, ownCellPerm, forcedRows,
-  signinPermissionsOf, testSigninOf, sentryRuleOf,
-} from './config-schema.mjs';
-
-import { HOME, benchGoKeyFile, benchedModels, expandHome } from './usage-files.mjs';
+  parsePs,
+  psRows as readPs,
+  runPs,
+} from './ps-rows.mjs';
+import { quantile } from './quantile.mjs';
+import {
+  bound as boundRun,
+  unbounded as unboundedRun,
+} from './run-bounds.mjs';
+import {
+  CLASSES as STANDING_CLASSES,
+  answerOf as standingAnswerOf,
+  permOf as standingPermOf,
+} from './standing.mjs';
+import * as TS from './test-scope.mjs';
+import {
+  KNOWN_UNTRACKED,
+  treeStatus,
+} from './untracked.mjs';
+import {
+  HOME,
+  benchGoKeyFile,
+  benchedModels,
+  expandHome,
+} from './usage-files.mjs';
+import * as RC from './vmmem-reclaim.mjs';
+import {
+  deskHome,
+  releaseDirOf,
+  windowsPath,
+} from './wsl-tools.mjs';
+import {
+  execFileSync,
+  spawnSync,
+} from 'node:child_process';
+import {
+  createHash,
+  randomUUID,
+} from 'node:crypto';
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  statfsSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
+import net from 'node:net';
+import {
+  freemem,
+  platform,
+  release,
+  totalmem,
+} from 'node:os';
+import {
+  basename,
+  dirname,
+  join,
+} from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 
 export { HOME, expandHome };
 // The bench's OpenCode Go key file (usage-files.mjs), or null.
@@ -161,7 +286,7 @@ export const configPathHint = () =>
 export { PERMISSION_KEYS, CONFIG_ROWS };
 // The row grammars live in the schema as its types; each is re-exported here under its own name.
 export {
-  DeskConfigError, isNone, parseCommandItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
+  DeskConfigError, isNone, parseCommandItem, parseTzItem, parseServicePort, permValues, parseBudget, EXTRA_MODELS, parseWorkerModels,
   parseWorkerLocation, parseLocalShare, LEVERS, LEVERS_AUTO, MODEL_BASELINE, leverRow, parseLevers, EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS,
   CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs,
 };
@@ -1038,6 +1163,11 @@ export function commandItemProblem(cmd) {
   const bin = cmd.split(/\s+/)[0];
   if (NO_EXACT.has(bin) && !SHELL_SCRIPT.test(cmd)) return `starts with ${bin}, which is never allow-listed`;
   return null;
+}
+// The same for a §4 Timezone tests item, read whole: its form and zone first, then its command.
+export function tzItemProblem(item) {
+  const tz = parseTzItem(item);
+  return tz ? commandItemProblem(tz.cmd) : TZ_ITEM_REFUSED;
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
@@ -2729,6 +2859,11 @@ export function configDrift({ config, template = templatePath(), root = null, ho
       const why = commandItemProblem(parseCommandItem(item).cmd);
       if (why) unlisted.push({ row: CONFIG_ROWS[id].row, item, why });
     }
+  }
+  const zones = driftValues(parsed, 'tz-test-cmd');
+  for (const item of zones && !isNone(zones) ? zones : []) {
+    const why = tzItemProblem(item);
+    if (why) unlisted.push({ row: CONFIG_ROWS['tz-test-cmd'].row, item, why });
   }
   // With §3 worker-local-services yes, a §4 Local services item the service-port type cannot read, which
   // worker-settings therefore does not allow-list.
