@@ -10516,7 +10516,7 @@ if (!DRY) {
 const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
-  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
+  parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, uploadFaultPending: CTX.uploadFaults.length > 0, spawned: report.spawned.length,
   clearsWhenMaxMs: clearsWhenMaxMs(),
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);

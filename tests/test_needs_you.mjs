@@ -2695,6 +2695,28 @@ if (PART === 1) {
   rmSync(join(rvState, 'not-now.jsonl'), { force: true });
   settleUploadFault(rvState, []);
   t('DS-1603 AC2 a pass with no fault drops it', `${faults('rv').length} ${N.needsCount(rvBatch()).shown - before}`, '0 0');
+  // A second batch of the repo: its outage is its own, and counts only while its passes run.
+  const bq = join(env.DESK_HOME, 'repos', 'acme__rv', 'batches', 'RV-B', 'queue.json');
+  const bs = join(rvState, 'batches', 'RV-B');
+  const beat = (m) => writeFileSync(join(bs, 'orchestrators', 'q.json'), JSON.stringify({ queue: bq, batch: 'rvb-batch', pid: 1, at: minsAgo(m) }));
+  mkdirSync(dirname(bq), { recursive: true });
+  mkdirSync(join(bs, 'orchestrators'), { recursive: true });
+  writeFileSync(bq, JSON.stringify({ version: 1, batch: 'rvb-batch', concurrency: 1, supervised: true, tickets: {} }));
+  beat(1);
+  const full = [{ key: null, pr: null, why: 'the machine\'s upload queue did not run: ENOSPC: no space left on device' }];
+  settleUploadFault(bs, full, { now: () => Date.now() - 3600_000 });
+  t('DS-1603 AC2 another batch\'s fault is listed for the repo', faults('rv').length, 1);
+  N.record({ word: 'rv', ticket: 'upload-fault', action: 'not-now' });
+  const bOff = faults('rv').length;
+  settleUploadFault(rvState, full);
+  t('DS-1603 AC2 put off for one batch, the same cause starting later in another is listed', `${bOff} ${faults('rv').length}`, '0 1');
+  settleUploadFault(rvState, []);
+  rmSync(join(rvState, 'not-now.jsonl'), { force: true });
+  const running = faults('rv').length;
+  beat(600);
+  t('DS-1603 AC2 a batch whose passes have stopped leaves no fault listed', `${running} ${faults('rv').length}`, '1 0');
+  rmSync(dirname(bq), { recursive: true, force: true });
+  rmSync(bs, { recursive: true, force: true });
 }
 
 // ---- DS-396: an idle batch the loaded supervisor runs is not stopped; one with no agent is
