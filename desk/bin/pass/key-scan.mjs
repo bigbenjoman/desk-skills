@@ -214,7 +214,8 @@ const linesAt = (dir, commit, material) => gitText(dir, ['grep', '-a', '-h', '-F
 // A private key's body can change under a BEGIN line that does not, so for one every change to such a file
 // is read. What a merge added by itself is in no such change: linesAt finds it in a commit that has it.
 // Never `--text`: it matches images and audio line by line, which took git to 36 GB on a repo of 11,000
-// commits. So a key only a binary file held, gone before the session, reads as leaked: an ask too many, never
+// commits. So a key only a binary file holds is found by linesAt alone: one it does not reach (gone before the
+// session, on another branch, or with the worktree gone) reads as leaked or unchecked, an ask too many, never
 // one too few.
 const HISTORY_MS = 60_000;
 function changesIn(dir, head, prefixes) {
