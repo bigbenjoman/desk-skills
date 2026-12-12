@@ -38,6 +38,7 @@ import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
+import { canonicalUrl, claudeDesignLinks, copiesOf, designDir as deskDesignDir, designSection, plainText, refsFor, trackedIn, tracksOn, usesNoBoard } from '../desk-design.mjs';
 import { lfsInUse } from '../lfs.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
@@ -64,7 +65,7 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
@@ -76,6 +77,44 @@ import { join } from 'node:path';
 export function cloudTicketText(ctx, key) {
   const { state: STATE, shOut } = ctx;
   return ticketText(STATE, key, (args) => shOut('desk-jira', args));
+}
+// The designs ticket <text> links that are published on design refs, as cloudPrompt's designStep takes
+// them: {designs: [{folder, ref, keep?}], dir}, none where the repo saves none or origin cannot be read.
+// A folder holding a design saved on the base <ref> (its source.json tracked) is left out: the session's
+// clone reads it from there, and unpacking over it would change tracked files. A folder tracking only
+// other files (a hand-written README.md) names them as `keep`, which the session's unpack leaves out.
+// <dir> is §2 Design canvases directory. `missing` lists each artifact the ticket links (bar a Design
+// section link it uses no board from) that neither a design ref nor a copy tracked on <ref> covers: a
+// snapshot or an untracked folder on this computer is no copy a cloud session can read. `error` is why
+// the links could not be read at all. Either keeps the ticket off the cloud (spawnCloud).
+export function publishedLinks(root, text, ref, { dir: given, key = null } = {}) {
+  let dir = given ?? null;
+  // A repo that saves no designs (§2 Design canvases directory `none`) has no copy to fetch, so nothing
+  // here keeps its tickets off the cloud.
+  if (!dir) { try { dir = deskDesignDir(); } catch { return { designs: [], dir: null, missing: [], error: null }; } }
+  try {
+    const refs = refsFor(text, root, dir);
+    const section = designSection(plainText(text));
+    const inSection = new Set(claudeDesignLinks(section).map(canonicalUrl));
+    const copies = copiesOf(text, { root, dir, ref, refs }).filter((c) => !(inSection.has(canonicalUrl(c.url)) && usesNoBoard(section, c.url, key)));
+    const onBase = (c) => !!c.copy && tracksOn(root, ref, posix.join(c.copy, 'source.json'));
+    const designs = copies.filter((c) => c.ref && !onBase(c))
+      .map((c) => {
+        const keep = trackedIn(root, ref, c.copy);
+        return { folder: c.ref.split('/').pop(), ref: c.ref, ...(keep.length ? { keep } : {}) };
+      });
+    const missing = [...new Set(copies.filter((c) => !c.ref && !onBase(c)).map((c) => c.url))];
+    return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir, missing, error: null };
+  } catch (e) { return { designs: [], dir, missing: [], error: e.message || String(e) }; }
+}
+// A ticket whose design a cloud session could not read goes back to waiting, placed on this computer,
+// where the local spawn unpacks its design or parks for it (spawn-loop.mjs).
+function designLocal(ctx, t, why) {
+  const { q, report } = ctx;
+  const at = new Date().toISOString();
+  q('set', t.key, 'state=triaged', 'stage=null', 'location=auto', `requeued_at=${at}`,
+    `start_place=${JSON.stringify({ where: 'local', why, at })}`);
+  report.advanced.push(`${t.key}: not started in the cloud, since ${why}. It runs on this computer instead`);
 }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
@@ -276,6 +315,11 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // A first session's screenshots arrive on shotsRef and go to the default screenshot directory
   // (fetchCloudShots), so what an earlier round recorded of its upload is cleared, as a local spawn
   // clears it. A fix try keeps its PR's: it is done on its push, with no screenshots fetched.
+  // A first session reads each design it links from a design ref or the base; one it could not read
+  // (only a snapshot here, or links unreadable) starts locally instead of building with no design.
+  const links = f ? { designs: [], dir: null, missing: [], error: null } : publishedLinks(MAIN, text, `origin/${DEFAULT_BRANCH}`, { key: t.key });
+  if (links.error) { designLocal(ctx, t, `the designs it links could not be read for a cloud session (${links.error})`); return; }
+  if (links.missing.length) { designLocal(ctx, t, `no design ref or copy on ${DEFAULT_BRANCH} holds ${links.missing.join(', ')}, which it links, so a cloud session could not read it`); return; }
   const running = ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, desk: desk.commit, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
     ...(handoff ? ['handoff=null'] : []),
     ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])];
@@ -286,9 +330,10 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const shots = shotsRef(t.branch, started);
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const lfs = lfsInUse(MAIN, `origin/${DEFAULT_BRANCH}`);
+  const { designs, dir: designDir } = links;
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, desk: desk.commit, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim, lfs, usage: readUsageKey()?.installer ?? null })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, usage: readUsageKey()?.installer ?? null });
+      desk: desk.commit, env: cloudEnvRow, needs, setup, shots, handoff: handedOn, lfs, designs, designDir, usage: readUsageKey()?.installer ?? null });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode, environment: cloudEnvRow.id });
   if (s.error) {

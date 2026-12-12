@@ -107,8 +107,12 @@ DESIGN_READ="A Claude Design artifact's boards are saved under $STATE/designs/$T
 if [ "$KIND" != issue ] && SNAPS="$(node "$DESK_RUN_BIN/desk-design.mjs" snapshots "$TICKET" 2>/dev/null)" && [ -n "$SNAPS" ]; then
   DESIGN_READ="This ticket's Design section links these Claude Design artifacts; read each where it says, never guess a design
   (\`canvas.json\` lists the boards and their widths):"
-  while IFS=$'\t' read -r url snap; do
-    if [ "$snap" = - ]; then
+  while IFS=$'\t' read -r url snap saved; do
+    if [ "$snap" = - ] && [ -n "$saved" ] && [ "$saved" != - ]; then
+      DESIGN_READ+=$'\n'"  - $url: saved as $saved, the folder a worker's worktree holds it in (on the base or published
+    to a design ref, which setup unpacks there before the worker starts). It is saved: raise no unknown, park or
+    lane reason saying it is missing, unsaved or not snapshotted."
+    elif [ "$snap" = - ]; then
       DESIGN_READ+=$'\n'"  - $url: no snapshot. Read it in the repo under the Design canvases directory if a ticket has
     committed it; otherwise it is unread, so say so in \`unknowns\`."
     else

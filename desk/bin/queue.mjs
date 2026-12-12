@@ -27,7 +27,7 @@ import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
   ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, workerLocalShare, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver, cliNamesEnvironment, LOCAL_SHARE } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, handOver, cliNamesEnvironment, designFetchSetting, LOCAL_SHARE } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
@@ -145,7 +145,7 @@ function placeOpts(q, key, location) {
   const cloud = location === 'cloud';
   const env = cloud ? cloudEnvironment() : null;
   return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    env, cli: env?.id ? cliNamesEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+    env, cli: env?.id ? cliNamesEnvironment() : null, designFetch: designFetchSetting(location), share: cloud ? workerLocalShare() : 0, key };
 }
 // Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the

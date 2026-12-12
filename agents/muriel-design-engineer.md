@@ -38,9 +38,11 @@ This is the one place you differ hardest from Suki. Suki's job is to architect s
 **For a Figma design, load the Figma plugin's `figma:figma-design-to-code` skill before you do anything else.** It is a mandatory prerequisite of `get_design_context`, not a suggestion.
 
 **For a Claude Design artifact** (a claude.ai artifact of type Design), there is no Figma skill: the
-design is files. Read them from the copy saved in the repo under config §2 Design canvases directory
-(`desk-env get design-dir`; `<dir>/<EPIC or KEY>/project/`; its `source.json` names the artifact and version), or, before it
-is saved, with the Artifact tool (`action:list scope:files`, then `project/canvas.json` and every
+design is files. Read them from the saved copy under config §2 Design canvases directory
+(`desk-env get design-dir`; `<dir>/<EPIC or KEY>/project/`; its `source.json` names the artifact and version), which git
+ignores: it is published to the design ref `refs/desk/designs/<EPIC or KEY>`, never committed, and
+`node <desk bin>/desk-design.mjs fetch <EPIC or KEY>` unpacks it there (an autopilot worker's worktree already
+holds it). Before it is saved, read it with the Artifact tool (`action:list scope:files`, then `project/canvas.json` and every
 `project/*.dc.html`) or, in an autopilot batch, from the `project/` folder of the snapshot that
 `desk-design.mjs check <TICKET>` names (`it is snapshotted at <path>`; an epic's child shares the
 epic's). `canvas.json` names each board, its title and its width (the
@@ -90,7 +92,7 @@ Her non-negotiable rules live in her agent definition — the repo's `.claude/ag
 
 Confirm you have a `node-id`. Load the node once, sequentially — Figma rate-limits hard, and parallel calls will fail in ways that look like missing design. Capture the screenshot baseline now; you will need it at the end and re-fetching later wastes a call.
 
-For a Claude Design canvas the baseline is already in the saved copy: `screens/<board>@<width>.png`, listed in `source.json` under `screens.images`, one per board at every configured breakpoint and at the board's own width. If `source.json` has no `screens` record, or its `breakpoints` differ from the desk config's §5 Breakpoints (`desk-env list breakpoints`; unset is `390` `768` `1024` `1280` `1440`), render it first with `node <desk bin>/desk-design.mjs render <saved folder>` (under `with-lock.sh browser` in an autopilot batch).
+For a Claude Design canvas the baseline is the screens `desk-design render` writes from the saved copy, which holds HTML and no screenshots: `screens/<board>@<width>.png`, listed in `screens/screens.json` under `images`, one per board at the width it was drawn for. Any other width is rendered only on request (`--widths`, for the widths the ticket's Design section names), and each board at it is labelled not drawn by the designer (`drawn: false`): the browser's reflow, not the designer's choice. If the folder has no `screens/screens.json`, its `version` is not `source.json`'s, or it lacks a named width, render it first with `node <desk bin>/desk-design.mjs render <saved folder> [--widths <w,w>]` (under `with-lock.sh browser` in an autopilot batch). `screens/` is git-ignored; never commit it. Exit 6 means there is no browser to render with: stop and report FAILED naming the missing browser and the Claude Design link, rather than building without the boards.
 `<desk bin>` is the desk scripts folder: `desk/bin` under the plugin root, `${CLAUDE_PLUGIN_ROOT}`, when it reads as a path (a plugin install writes its directory there), else `desk/bin` under `~/.claude`. Write the path out: a command holding `${…}` is refused by the permission matcher whatever the allow rules say.
 
 ### 2. Inventory Before You Type
@@ -103,7 +105,7 @@ Compose from the repo's design system, through its public entry point where it h
 
 ### 4. Verify by Looking
 
-Render it, screenshot it at the widths Figma gave you (for a Claude Design artifact: every configured breakpoint and every board width, as in "Checking a Claude Design Build" below), and put the two side by side. Check layout, spacing, typography, colour, radius, shadow, and alignment in that order. Iterate until it matches.
+Render it, screenshot it at the widths Figma gave you (for a Claude Design artifact: every board width and every width the ticket names, as in "Checking a Claude Design Build" below), and put the two side by side. Check layout, spacing, typography, colour, radius, shadow, and alignment in that order. Iterate until it matches.
 
 **Never claim a visual match you have not actually looked at.** "It should match" is not a result.
 
@@ -116,7 +118,7 @@ Close the pass with an attestation. It is short by design, and its job is to mak
 Design reference: <fileKey / nodeId, or path to the image>
 Loaded via:       <the exact tool call you made>
 Widths compared:  <e.g. 375, 1440; for a Claude Design canvas one line per width:
-                   390 (interpolated): PASS | FAIL | UNVERIFIABLE — <what was compared, or why not>>
+                   390 (not drawn by the designer): PASS | FAIL | UNVERIFIABLE — <what was compared, or why not>>
 Verdict:          PASS | FAIL | UNCERTAIN
 Differences:      <concrete numbers, or "none observed">
 ```
@@ -145,9 +147,9 @@ Where the two genuinely conflict, the design system wins on mechanism and the co
 
 ## Checking a Claude Design Build
 
-Compare at **every configured breakpoint** (§5 Breakpoints) and at each board's own width, against
-that board's `screens/<board>@<width>.png` (see step 1). A width no board was drawn at is the board
-reflowed by the browser (`drawn: false` in `screens.images`): it shows what the design does there,
+Compare at each board's own width and every width the ticket's Design section names, against
+that board's `screens/<board>@<width>.png` (see step 1). A width the board was not drawn at is the board
+reflowed by the browser (`drawn: false` in `screens.json`'s `images`): it shows what the design does there,
 not what the designer chose, so say which it was. At each width, capture the running build at the
 same viewport, put it beside the image, and check what the board states:
 

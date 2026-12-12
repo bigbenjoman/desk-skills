@@ -2,7 +2,7 @@
 // layer: L2
 import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, unreported } from '../desk/bin/gate.mjs';
 import { promotionHolds, promotionReadiness, unreadyWhy } from '../desk/bin/batch-state.mjs';
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { collectAnswers, capNotes, ANSWER_HEAD, SIBLING_HEAD, MAX_NOTES } from '../desk/bin/briefing.mjs';
@@ -990,7 +990,8 @@ rmSync(gtmp, { recursive: true, force: true });
 {
   // DS-1097: an unreadable PR file list is read again after each wait, then from git, and throws (no hold)
   // only when neither reads.
-  const { readPrFiles, nameStatusFiles, FILES_RETRY_MS } = await import('../desk/bin/gate.mjs');
+  const { readPrChanges, nameStatusChanges, changedFiles, FILES_RETRY_MS } = await import('../desk/bin/gate.mjs');
+  const readPrFiles = (o) => changedFiles(readPrChanges(o));
   const { execFileSync } = await import('node:child_process');
   const dir = scratch('gate-git-');
   const g = (args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -1006,7 +1007,7 @@ rmSync(gtmp, { recursive: true, force: true });
   g(['checkout', '-q', 'main']);
   writeFileSync(join(dir, 'main-only.txt'), 'm\n'); g(['add', '.']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'main moves']);
   g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
-  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return 'from-gh.ts\n'; } }; };
+  const ghFailing = (times) => { const calls = { gh: 0 }; return { calls, run: () => { if (++calls.gh <= times) throw new Error('HTTP 502'); return '["modified","from-gh.ts",""]\n'; } }; };
   // The scratch repo has no remote: its fetch answers as a reached origin would, with origin/main set above.
   const fetched = (args) => (args[0] === 'fetch' ? '' : g(args));
   const read = (gh, git = fetched) => { const waits = []; const files = (() => { try { return readPrFiles({ repo: 'a/b', n: '7', base: 'main', head, run: gh.run, git, sleep: (ms) => waits.push(ms) }); } catch { return null; } })(); return { files, waits, calls: gh.calls.gh }; };
@@ -1014,12 +1015,140 @@ rmSync(gtmp, { recursive: true, force: true });
   t('DS-1097 AC1 gh failing once then answering: the retry\'s list is used, after one 2s wait', JSON.stringify(read(ghFailing(1))), JSON.stringify({ files: ['from-gh.ts'], waits: [2000], calls: 2 }));
   t('DS-1097 AC2 gh failing three times: the files come from git\'s diff since the merge base, both sides of the rename, nothing main changed',
     JSON.stringify(read(ghFailing(3))), JSON.stringify({ files: ['keep.txt', 'new.txt', 'old.txt'], waits: [2000, 8000], calls: 3 }));
-  t('DS-1097 AC3 gh and git both failing: readPrFiles throws, so prHolds gives no files and no hold',
+  t('DS-1097 AC3 gh and git both failing: readPrChanges throws, so prHolds gives no files and no hold',
     JSON.stringify(read(ghFailing(3), () => { throw new Error('not a git repository'); })), JSON.stringify({ files: null, waits: [2000, 8000], calls: 3 }));
   t('DS-1097 a head git does not have is not read as no files', read(ghFailing(3), (args) => (args[0] === 'fetch' ? '' : g(args.map((a) => (a === head ? 'f'.repeat(40) : a))))).files, null);
   t('DS-1097 a fetch that fails is git failing: no diff against a base that may be stale', read(ghFailing(3), g).files, null);
-  t('DS-1097 nameStatusFiles keeps both sides of a rename or copy, NUL-separated paths whole',
-    JSON.stringify(nameStatusFiles('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0')), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
+  t('DS-1097 git\'s name-status as files keeps both sides of a rename or copy, NUL-separated paths whole',
+    JSON.stringify(changedFiles(nameStatusChanges('M\0a b.ts\0R087\0old/x.ts\0new/x.ts\0C100\0src.ts\0copy.ts\0D\0gone.ts\0'))), JSON.stringify(['a b.ts', 'new/x.ts', 'old/x.ts', 'copy.ts', 'src.ts', 'gone.ts']));
+}
+// ---- DS-1293: a diff adding or changing a file under §2 Design canvases directory is refused ---------
+{
+  const { designFiles, jsonChanges, nameStatusChanges, readPrChanges, localChanges, designRefusal, PR_CHANGES_JQ } = await import('../desk/bin/gate.mjs');
+  const { designDirOf } = await import('../desk/bin/config-schema.mjs');
+  t('DS-1293 the design dir: unset is docs/design, a trailing slash and ./ are dropped, none is null',
+    JSON.stringify([designDirOf(null), designDirOf(['docs/design/']), designDirOf('./design//'), designDirOf(['none']), designDirOf('TODO'), designDirOf('docs/./design'), designDirOf('none/design')]),
+    JSON.stringify(['docs/design', 'docs/design', 'design', null, 'docs/design', 'docs/design', 'none/design']));
+  t('DS-1293 the DESK_DESIGN_DIR override wins over the row, as desk-design saves there', JSON.stringify([designDirOf('docs/design/', 'art/boards/'), designDirOf('none', 'art')]), JSON.stringify(['art/boards', 'art']));
+  for (const bad of ['/abs/design', '../design', 'a/../../b', '.']) {
+    let threw = false; try { designDirOf(bad); } catch { threw = true; }
+    t(`DS-1293 a design dir outside the repo is refused: ${bad}`, threw, true);
+  }
+  const ch = (status, path, from = null) => ({ status, path, from });
+  const dir = 'docs/design';
+  t('DS-1293 AC2 an added and a changed file under the dir are refused, each named, sorted, nothing outside it',
+    JSON.stringify(designFiles([ch('modified', 'src/a.ts'), ch('modified', 'docs/design/T-1/source.json'), ch('added', 'docs/design/T-2/board.html')], dir)),
+    JSON.stringify(['docs/design/T-1/source.json', 'docs/design/T-2/board.html']));
+  t('DS-1293 AC2 a file renamed or copied into the dir is refused', JSON.stringify(designFiles([ch('renamed', 'docs/design/x.html', 'notes/x.html'), ch('copied', 'docs/design/y.html', 'y.html')], dir)),
+    JSON.stringify(['docs/design/x.html', 'docs/design/y.html']));
+  t('DS-1293 AC4 a delete-only diff passes, a rename out of the dir with it',
+    designFiles([ch('removed', 'docs/design/T-1/board.html'), ch('renamed', 'archive/board.html', 'docs/design/T-2/board.html')], dir).length, 0);
+  t('DS-1293 a sibling path that only starts with the dir name is not under it', designFiles([ch('added', 'docs/designs.md'), ch('added', 'docs/design-notes/a.md')], dir).length, 0);
+  t('DS-1293 with the dir none, nothing is refused', designFiles([ch('added', 'docs/design/a.html')], null).length, 0);
+  t('DS-1293 jsonChanges reads gh\'s status, file and previous file, a name with a backslash or tab whole',
+    JSON.stringify(jsonChanges('["added","docs/design/a b.html",""]\n["renamed","new.ts","old.ts"]\n["modified","infra/a\\\\b\\tc.tf",""]\n')),
+    JSON.stringify([ch('added', 'docs/design/a b.html'), ch('renamed', 'new.ts', 'old.ts'), ch('modified', 'infra/a\\b\tc.tf')]));
+  t('DS-1293 nameStatusChanges reads git\'s letters, a rename or copy as its new path from its old',
+    JSON.stringify(nameStatusChanges('A\0docs/design/a.html\0M\0b.ts\0D\0docs/design/c.html\0R087\0old.ts\0new.ts\0C100\0s.ts\0copy.ts\0')),
+    JSON.stringify([ch('added', 'docs/design/a.html'), ch('modified', 'b.ts'), ch('removed', 'docs/design/c.html'), ch('renamed', 'new.ts', 'old.ts'), ch('copied', 'copy.ts', 's.ts')]));
+  t('DS-1293 the refusal names each file and the dir', designRefusal(['docs/design/a.html', 'docs/design/b.html'], dir),
+    'adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/a.html, docs/design/b.html');
+  const { designCheck, readTrackedDesignFolders } = await import('../desk/bin/gate.mjs');
+  const legacyDiff = [ch('modified', 'docs/design/T-1/board.html'), ch('added', 'docs/design/T-1/notes.md'), ch('added', 'docs/design/T-2/board.html'),
+    ch('added', 'docs/design/T-3/board.html'), ch('removed', 'docs/design/T-4/board.html')];
+  const checked = designCheck(legacyDiff, dir, { tracked: new Set(['docs/design/T-1', 'docs/design/T-4']), published: new Set(['T-3']) });
+  t('DS-1293 AC5 files in a folder the default branch tracks are legacy, named by folder, and not refused',
+    JSON.stringify([checked.files, checked.legacy]), JSON.stringify([['docs/design/T-2/board.html', 'docs/design/T-3/board.html'], ['docs/design/T-1']]));
+  t('DS-1293 AC2 each refused folder gets its fix: publish then git rm for one committed on the branch, git rm -r --cached for a published one unpacked',
+    JSON.stringify(checked.fixes.map((f) => [f.folder, f.kind, f.fix])),
+    JSON.stringify([['docs/design/T-2', 'committed', 'desk-design publish docs/design/T-2, then git rm -r --cached docs/design/T-2'], ['docs/design/T-3', 'unpacked', 'git rm -r --cached docs/design/T-3']]));
+  t('DS-1293 AC2 the refusal names the files and each fix', designRefusal(checked.files, dir, checked.fixes),
+    'adds or changes 2 file(s) under docs/design/, where design canvases are not committed (they live on refs/desk/designs): docs/design/T-2/board.html, docs/design/T-3/board.html.'
+    + ' Fix: for docs/design/T-2/, committed on the branch, run `desk-design publish docs/design/T-2` then `git rm -r --cached docs/design/T-2` (a worker runs only the git rm: admission publishes the design); for docs/design/T-3/, an unpacked design, run `git rm -r --cached docs/design/T-3`');
+  let lazyCalls = 0;
+  designCheck(legacyDiff.slice(0, 2), dir, { tracked: new Set(['docs/design/T-1']), published: () => { lazyCalls++; return new Set(); } });
+  t('DS-1293 a lazy published list is not read when nothing is refused', lazyCalls, 0);
+  t('DS-1293 and is read when a folder is refused',
+    designCheck(legacyDiff, dir, { tracked: new Set(['docs/design/T-1']), published: () => { lazyCalls++; return new Set(['T-3']); } }).fixes.map((f) => f.kind).join(','), 'committed,unpacked');
+  t('DS-1293 once', lazyCalls, 1);
+  t('DS-1293 an unpacked folder with a space is quoted in its command',
+    designCheck([ch('added', 'docs/design/my board/a.html')], dir, { published: new Set(['my board']) }).fixes[0].fix, "git rm -r --cached 'docs/design/my board'");
+  t('DS-1293 AC5 a diff only in legacy folders refuses nothing',
+    designCheck(legacyDiff.slice(0, 2), dir, { tracked: new Set(['docs/design/T-1']) }).files.length, 0);
+  let contentsAsk = null;
+  t('DS-1293 the folders the default branch tracks come from gh\'s contents of the dir at that branch',
+    JSON.stringify([...readTrackedDesignFolders({ repo: 'a/b', dir, branch: 'main', run: (args) => { contentsAsk = args; return 'docs/design/T-1\ndocs/design/T-4\n'; }, git: () => { throw new Error('no git'); } })]),
+    JSON.stringify(['docs/design/T-1', 'docs/design/T-4']));
+  t('DS-1293 asked at the branch', contentsAsk[1], 'repos/a/b/contents/docs/design?ref=main');
+  const notFound = Object.assign(new Error('Command failed'), { stderr: 'gh: Not Found (HTTP 404)' });
+  t('DS-1293 a 404 is a dir the default branch does not track', readTrackedDesignFolders({ repo: 'a/b', dir, branch: 'main', run: () => { throw notFound; }, git: () => { throw new Error('no git'); } }).size, 0);
+  let threwRead = false;
+  try { readTrackedDesignFolders({ repo: 'a/b', dir, branch: 'main', run: () => { throw new Error('HTTP 502'); }, git: () => { throw new Error('no git'); } }); } catch { threwRead = true; }
+  t('DS-1293 gh failing and git unreadable throws, so the driver reads the PR as not evaluated', threwRead, true);
+  // gh asked with the status jq answers.
+  let asked = null;
+  t('DS-1293 readPrChanges asks gh for each file\'s status',
+    JSON.stringify(readPrChanges({ repo: 'a/b', n: '7', base: 'main', head: 'h', run: (args) => { asked = args; return '["removed","docs/design/a.html",""]\n'; }, sleep: () => {} })),
+    JSON.stringify([ch('removed', 'docs/design/a.html')]));
+  t('DS-1293 with the jq that gives them', asked.includes(PR_CHANGES_JQ) && asked.join(' ').includes('repos/a/b/pulls/7/files'), true);
+  // A real repo: the branch adds a canvas, changes one and deletes one, against a base that moved on.
+  const { execFileSync } = await import('node:child_process');
+  const repo = scratch('gate-design-');
+  const g = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const commit = (m) => { g(['add', '-A']); g(['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', m]); };
+  g(['init', '-q', '-b', 'main']);
+  mkdirSync(join(repo, 'docs/design/T-1'), { recursive: true }); mkdirSync(join(repo, 'docs/design/T-2'), { recursive: true });
+  writeFileSync(join(repo, 'docs/design/T-1/board.html'), 'one\n'); writeFileSync(join(repo, 'docs/design/T-2/board.html'), 'two\n');
+  commit('base'); g(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+  g(['checkout', '-q', '-b', 'delete-only']); g(['rm', '-q', '-r', 'docs/design/T-2']); commit('delete');
+  const fetched = (args) => (args[0] === 'fetch' ? '' : g(args));
+  t('DS-1293 AC4 a branch that only deletes canvases passes the local gate', designFiles(localChanges({ base: 'main', git: fetched }), dir).length, 0);
+  g(['checkout', '-q', '-b', 'adds']);
+  writeFileSync(join(repo, 'docs/design/T-1/board.html'), 'one, changed\n');
+  mkdirSync(join(repo, 'docs/design/T-3'), { recursive: true }); writeFileSync(join(repo, 'docs/design/T-3/board.html'), 'three\n');
+  commit('add and change');
+  g(['checkout', '-q', 'main']); mkdirSync(join(repo, 'docs/design/T-9'), { recursive: true }); writeFileSync(join(repo, 'docs/design/T-9/board.html'), 'base moved\n'); commit('main moves');
+  g(['update-ref', 'refs/remotes/origin/main', 'HEAD']); g(['checkout', '-q', 'adds']);
+  t('DS-1293 AC2 a branch adding and changing canvases is refused naming each, never a file only the base changed',
+    JSON.stringify(designFiles(localChanges({ base: 'main', git: fetched }), dir)), JSON.stringify(['docs/design/T-1/board.html', 'docs/design/T-3/board.html']));
+  // gh failing every time: the PR's changes come from git's diff since the merge base, after fetching its head.
+  const fetches = [];
+  const fromGit = readPrChanges({ repo: 'a/b', n: '7', base: 'main', head: g(['rev-parse', 'HEAD']).trim(), run: () => { throw new Error('HTTP 502'); }, sleep: () => {},
+    git: (args) => { if (args[0] === 'fetch') { fetches.push(args.join(' ')); return ''; } return g(args); } });
+  t('DS-1293 AC3 gh failing, the merge driver\'s read falls back to git and still names each canvas', JSON.stringify(designFiles(fromGit, dir)), JSON.stringify(['docs/design/T-1/board.html', 'docs/design/T-3/board.html']));
+  t('DS-1293 having fetched the base and the PR\'s head', fetches.join('|'), 'fetch -q origin main pull/7/head');
+  t('DS-1293 a fetch that fails still compares with the last fetch', designFiles(localChanges({ base: 'main', git: (args) => { if (args[0] === 'fetch') throw new Error('offline'); return g(args); } }), dir).length, 2);
+  // The command desk-pr runs before each push: exit 3 naming each file, exit 0 on a delete-only branch.
+  const cfg = join(repo, '..', `${repo.split('/').pop()}-config.md`);
+  let cliErr = '';
+  const cli = (row, base = 'main') => {
+    writeFileSync(cfg, `## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`a/b\` |\n| Default branch | \`main\` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n${row}\n`);
+    const env = { ...process.env, DESK_CONFIG: cfg }; delete env.DESK_DESIGN_DIR;
+    const r = spawnSync(process.execPath, [join(import.meta.dirname, '../desk/bin/gate.mjs'), 'design-files', '--local', '--base', base], { cwd: repo, encoding: 'utf8', env });
+    cliErr = r.stderr;
+    return `${r.status} ${r.stdout.trim().split('\n').join(',')}`;
+  };
+  t('DS-1293 a --base git would read as an option is refused before any git runs', cli('| Primary repo root | `/x` |', '--upload-pack=touch x'), '1 ');
+  t('DS-1293 with the usage naming why', cliErr.includes('--base --upload-pack=touch x is not a branch name'), true);
+  t('DS-1293 and git never ran the option', existsSync(join(repo, 'x')), false);
+  g(['branch', '-q', 'rel+1', 'main']); g(['update-ref', 'refs/remotes/origin/rel+1', 'main']);
+  t('DS-1293 a branch name git allows, + included, is a base, the folders main tracks legacy on it too', cli('| Primary repo root | `/x` |', 'rel+1'), '3 docs/design/T-3/board.html');
+  t('DS-1293 AC2 gate.mjs design-files --local refuses with exit 3, printing each file outside the folders main tracks', cli('| Primary repo root | `/x` |'), '3 docs/design/T-3/board.html');
+  t('DS-1293 AC2 and names the fix for a design committed on the branch', cliErr.includes('docs/design/T-3/board.html. Fix: for docs/design/T-3/, committed on the branch, run `desk-design publish docs/design/T-3` then `git rm -r --cached docs/design/T-3`'), true);
+  t('DS-1293 AC5 and names the legacy folder it lets through', cliErr.includes('changes 1 legacy design folder(s) the default branch still tracks, which stay editable: docs/design/T-1/'), true);
+  // T-3 published on refs/desk/designs: the folder in the tree was unpacked from it, so the fix untracks it.
+  g(['update-ref', 'refs/desk/designs/T-3', 'HEAD']);
+  t('DS-1293 AC2 an unpacked design is refused naming git rm -r --cached for its folder', cli('| Primary repo root | `/x` |') === '3 docs/design/T-3/board.html'
+    && cliErr.includes('Fix: for docs/design/T-3/, an unpacked design, run `git rm -r --cached docs/design/T-3`'), true);
+  g(['update-ref', '-d', 'refs/desk/designs/T-3']);
+  // A branch changing only the folder main tracks: it passes, naming the folder as legacy.
+  g(['checkout', '-q', '-b', 'legacy-only', 'main']);
+  writeFileSync(join(repo, 'docs/design/T-1/board.html'), 'one, revised\n'); writeFileSync(join(repo, 'docs/design/T-1/notes.md'), 'n\n'); commit('revise legacy');
+  t('DS-1293 AC5 a branch changing only a folder the default branch tracks passes', cli('| Primary repo root | `/x` |'), '0 ');
+  t('DS-1293 AC5 naming that folder as legacy', cliErr.includes('docs/design/T-1/') && cliErr.includes('legacy'), true);
+  t('DS-1293 with the row none it passes', cli('| Design canvases directory | `none` |'), '0 ');
+  g(['checkout', '-q', 'delete-only']);
+  t('DS-1293 AC4 on a delete-only branch it passes', cli('| Design canvases directory | `docs/design/` |'), '0 ');
 }
 // ---- DS-1213: a check queued on an offline self-hosted runner ---------------------------------------
 {

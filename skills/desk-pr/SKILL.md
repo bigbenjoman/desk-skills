@@ -175,6 +175,28 @@ time on the push that follows. A new commit runs them again.
 
 Fill the `pre-push` slot of the §1 block from the run.
 
+### Before opening the PR, and before every push to it: no design files
+
+Design canvases live on `refs/desk/designs` (`desk-design`), never on a branch, so a PR that adds or
+changes a file under §2 Design canvases directory (`desk-env get design-dir`) is refused here and by
+the merge driver alike. Run desk's gate on HEAD before opening the PR and before every push:
+
+```bash
+node ~/.claude/desk/bin/gate.mjs design-files --local --base <default>
+```
+
+- **Exit 3: do not push.** It prints each file under the directory the branch adds, changes, or
+  renames into it, in a folder the default branch does not track, and on stderr the fix for each
+  folder: `desk-design publish <folder>` then `git rm -r --cached <folder>` for a design committed on
+  the branch (a worker runs only the `git rm`: admission publishes the design), or `git rm -r --cached
+  <folder>` for a published design unpacked into the tree. Run it, commit, and run the check again. A
+  canvas the ticket needs is published with `desk-design`, not committed.
+- **A diff that only deletes files there passes**, as does a row set to `none`.
+- **A folder the default branch still tracks is legacy and passes**: one migrate left there stays
+  editable. The check names each such folder on stderr; the merge driver does not hold for it either.
+- **Exit 1** is the check failing to run (no `origin/<default>`, or not a git checkout): fix that,
+  never push past it.
+
 ### Before opening the PR, and before every push to it: the preview-build lease
 
 Where PRs deploy previews, opening the PR and every push to it start a preview build, and a Vercel
@@ -244,7 +266,7 @@ about immediately, not at the bottom of a finished PR description.
 | Uploading when §3 says `ask`, because it was fine last time | `ask` means every run. Standing permission is a §3 `yes`, never an inference |
 | Filling cells by hand after exit 4 or 7 | Run the script again (after a 7, not before the time it printed): `<dir>.tags.json` keeps every link, so nothing is uploaded twice |
 | Running the upload while another browser holds the profile | One `SingletonLock`. Never kill the holder; ask the user to free it |
-| A 12-row before/after table | Two or three widths that carry the change; the rest as numbers in Testing. A ticket with a saved canvas is the exception: every breakpoint, in one stitched image per board and theme |
+| A 12-row before/after table | Two or three widths that carry the change; the rest as numbers in Testing. A ticket with a saved canvas is the exception: each board's drawn width and the widths its Design section names, in one stitched image per board and theme |
 | Screenshots with a consent banner over the content | Seed its cookie before the first `goto` |
 | A before/after table on a change that renders identically | Omit the section and say why in one line |
 | Opening a non-draft PR | Draft first (unless §5 PR lifecycle says otherwise); images and self-review land before it goes ready |

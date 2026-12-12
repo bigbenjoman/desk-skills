@@ -85,6 +85,13 @@ t('AC8 the undeclared path; a declared one under any placeholder, and its folder
   lines('state-path.md'), '3 state-path no-such/<TICKET>.json, 6 state-path parks/<TICKET>.txt, 7 state-path not-now.jsonl/missing.md');
 t('AC8 the report names the path', found('state-path.md')[0].message, 'no-such/<TICKET>.json is not a declared state path');
 
+// ---- DS-1292 AC1: retired design-store wording ----------------------------------------------------
+t('DS-1292 AC1 a docs PR, desk-design propose in a fenced command and a docs(design) title are named; publish and an opted-out line pass',
+  lines('retired.md'), '4 retired docs PR, 7 retired desk-design.mjs propose, 10 retired docs(design)');
+t('DS-1292 AC1 the report says the design is published to its design ref', found('retired.md')[0].message,
+  'a design has no docs PR: it is published to its design ref (desk-design publish), never committed');
+t('DS-1292 AC1 no baseline holds retired wording', [verdict(found('retired.md'), baselineEntries(found('retired.md')), ['tests/fixtures/prose-code/retired.md']).code, baselineEntries(found('retired.md')).length].join(' '), '1 0');
+
 // ---- DS-885: a tagged JSON example is checked by its contract's validator -------------------------
 const { scan } = await import('./prose_scan.mjs');
 const tagged = found('contract.md');

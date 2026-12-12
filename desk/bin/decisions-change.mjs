@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { sections } from './desk-design.mjs';
+import { sections, withSectionLines } from './desk-design.mjs';
 import { skillsDir } from './desk-env.mjs';
 
 // desk-review's own reading of a Decisions entry (verdict.mjs settlingEntry), so the pass and the review
@@ -30,21 +30,8 @@ export function ticketDecisions(text) {
 // (desk-design.mjs `sections`), so the entries land where the restart and the review look for them. A
 // text in Jira wiki headings is read in that form alone, so a new heading matches it.
 export function withDecisions(text, extra) {
-  const body = String(text ?? '').split('\n');
-  if (!extra.length) return body.join('\n');
-  const secs = sections(text);
-  const at = secs.findIndex((s) => /^decisions$/i.test(s.name));
-  if (at < 0) {
-    while (body.length && !body.at(-1).trim()) body.pop();
-    body.push('', body.some((l) => /^\s*h[1-6]\.\s+/i.test(l)) ? 'h2. Decisions' : '## Decisions', ...extra);
-    return body.join('\n');
-  }
-  // Each section after the first opens with its heading line, so the Decisions heading's index is
-  // the lines of every section before it plus their headings.
-  const heading = secs.slice(0, at).reduce((sum, s) => sum + s.lines.length, 0) + at - 1;
-  const filled = secs[at].lines.filter((l) => l.text.trim()).pop();
-  body.splice(filled ? filled.n : heading + 1, 0, ...extra);
-  return body.join('\n');
+  const wiki = String(text ?? '').split('\n').some((l) => /^\s*h[1-6]\.\s+/i.test(l));
+  return withSectionLines(text, extra, { named: /^decisions$/i, heading: wiki ? 'h2. Decisions' : '## Decisions' });
 }
 
 // Who an answer.mjs entry names after its decider (`<yyyy-mm-dd> <who> (answer.mjs): <answer>`), which

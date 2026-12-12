@@ -25,6 +25,8 @@ export const SPLITS = [
     rewritten: [
       ['DS-460', 'the path with `/` turned into `-`', 1], // the folder name maps every non-alphanumeric character
       ['DS-875', 'Then **Read the `CONFIG` file**.', 1], // read by section through desk-env show, never whole
+      ['DS-1294', 'Only two steps change anything on disk: the sweep (the tracker) and worktrees.', 1], // finished design refs on origin are a third (3b)
+      ['DS-1294', 'CLEANUP PLAN — awaiting approval', 1], // the plan gained a design refs row
     ],
   },
   {
@@ -105,6 +107,12 @@ export const SPLITS = [
       ['DS-1164', 'the repo\'s own promotion steps are then the person\'s, since skills never', 1], // the standing promotion item runs a promotion itself
       ['DS-1157', 'the previous pass\'s `push` did not already list', 2], // a pass's push is checked against the remembered keys, and `push_keep` keeps a held PR's key
       ['DS-1157', '*The weekly maintenance window*). Empty otherwise', 1], // a held PR green at its recorded head is pushed
+      // a saved design is published to its design ref and unpacked into each worktree, never committed
+      ['DS-1292', '(a `blocking` line: no copy is saved in the repo yet)', 1],
+      ['DS-1292', 'ticket\'s branch, once per artifact.', 1],
+      ['DS-1292', 'only when its canvas is not saved on the base or snapshotted)', 1],
+      ['DS-1292', 'or D without its canvas saved on the base, is worked', 1],
+      ['DS-1292', 'A lane D ticket whose canvas is saved under §2 Design canvases directory on the base', 1],
     ],
   },
   {
@@ -158,6 +166,12 @@ export const SPLITS = [
       ['DS-1159', 'under "Nothing to look at". A fix for a live production', 1],
       // auto-merge is armed only through gate.mjs may-arm, never while a §4 Merge extra check is named
       ['DS-1307', "**Arm auto-merge only when GitHub's gate and ours coincide**", 1],
+      // a saved canvas is rendered once per board at its drawn width; other widths only when the ticket names them
+      ['DS-1301', '**Keep the table small.** Match the pairs to the change', 1],
+      ['DS-1301', '### A ticket with a saved canvas: every breakpoint, canvas beside build', 1],
+      ['DS-1301', "- **Rows**: one per width in §5 Breakpoints (`desk-env list breakpoints`; unset is desk-design's default", 1],
+      // a saved design is published to its design ref, and a reviewer fetches it from there
+      ['DS-1292', 'When the ticket builds from a Claude Design canvas saved in the repo', 1],
       // a later body edit goes through pr-body.mjs swap and write, which need no shell redirection
       ['DS-1548', 'Once the PR is open, the body on GitHub is no longer only yours', 1],
       ['DS-1548', 'Fetch the live body immediately before you edit', 1],
@@ -192,6 +206,7 @@ export const SPLITS = [
       ['handoff-1m-45', '- **Handoff at context % on a 1M window.** Propose `20`', 1], // proposes 45 on a 1M window too
       ['DS-1135', '**Then run `desk-env drift` and show its report', 1], // drift --rows, and its GRANT lines
       ['DS-1135', '`STALLS` or `DONTASK` line is offered as a change', 1], // a GRANT line is offered too
+      ['DS-1293', 'It is relative to the repo root and committed, so', 1], // canvases live on refs/desk/designs, the directory git-ignored
     ],
   },
   {
@@ -293,7 +308,13 @@ export const SPLITS = [
         "If the ticket type isn't obvious yet"].map((s) => ['#1308', s, 1]),
       ['#1771', '| 0 | Triage | Read the ticket fully', 1], // Stage 0 checks for existing coverage before the lane
       ['DS-1307', '```bash gh pr ready <n> && gh pr merge <n> --auto', 1], // armed only through gate.mjs may-arm
-      ['DS-1547', 'It writes `screens/<board>@<width>.png` for each width in §5 Breakpoints', 1], // the binaries save copied stay out of the commit
+      // render draws each board once at its drawn width; other widths only when the ticket names them
+      ['DS-1301', "In a batch the orchestrator's snapshot already records the URL and version", 1],
+      ['DS-1301', '```bash ~/.claude/desk/bin/with-lock.sh browser node ~/.claude/desk/bin/desk-design.mjs render <saved folder> ```', 1],
+      ['DS-1301', 'It writes `screens/<board>@<width>.png` for each width in §5 Breakpoints', 1],
+      // a saved design is published to its design ref, never committed on the ticket's branch
+      ['DS-1292', '**A Claude Design canvas is saved into the repo (Stages 0–1).**', 1],
+      ['DS-1292', 'Then, on the branch after Stage 1:', 1],
     ],
   },
   {

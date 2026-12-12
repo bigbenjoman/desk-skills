@@ -22,11 +22,15 @@ printf '}\n' >> "$T/prs.json"
 q init pr-refused
 for i in 1 2 3 4 5 6; do q add "T-9$i" Task A; q set "T-9$i" "branch=fix/T-9$i" state=done "result.pr=19$i"; done
 : > "$T/gh.log"; echo 3 > "$T/gh.refuse-from"
-out=$(DESK_MIRROR_DIR="$T/mirror" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" 2>&1); rc=$?
+# The hold's end is pinned (DESK_GH_REFUSAL_RESET, no jitter): with gh's refusal carrying no reset, it is
+# otherwise the next :05 plus up to a minute's random jitter, which the same-tree replay (DS-763 AC4)
+# reads as a difference between two runs of identical code.
+out=$(DESK_MIRROR_DIR="$T/mirror" DESK_GH_REFUSAL_RESET=4102444800 AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" 2>&1); rc=$?
 rm -f "$T/gh.refuse-from"
 reads=$(grep -c '^pr view 19[1-6] .*--json state,url,' "$T/gh.log")
 check "DS-1394 AC4: the third PR status read is refused, and the pass asks GitHub for no more" '[ "$reads" = 3 ]'
 check "DS-1394 AC1: the refusal the pass met wrote the machine's hold, through the gh wrapper" '[ -s "$T/mirror/budget-hold.json" ] && jq -e "[.[] | .until > (now * 1000)] | all and length == 1" "$T/mirror/budget-hold.json" >/dev/null'
+check "the hold ends at the pinned reset, with no jitter, so two runs print the same end" 'jq -e "[.[] | .until == 4102444800000] | all" "$T/mirror/budget-hold.json" >/dev/null'
 check "DS-1394 AC4: the refused PR and the three after it are unread, not failed, and the report says why" 'echo "$out" | grep -q "no more PRs were read this pass: 4 left unread, not failed"'
 check "DS-1394 AC4: the two read before it keep their status" '[ "$(qf T-91 .pr_status.pr)" = 191 ] && [ "$(qf T-92 .pr_status.pr)" = 192 ] && [ "$(qf T-93 .pr_status)" = null ]'
 

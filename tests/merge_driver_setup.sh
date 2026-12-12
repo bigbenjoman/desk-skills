@@ -228,15 +228,22 @@ if (a[0] === 'pr' && a[1] === 'list') {
   const ids = [...new Set((c.runs ?? []).map((r) => /\/actions\/runs\/(\d+)/.exec(r[3] ?? '')?.[1]).filter(Boolean))];
   process.stdout.write('HTTP/2.0 200 OK\r\n\r\n' + JSON.stringify({ total_count: ids.length, workflow_runs: ids.map((id) => ({ id: Number(id) })) }));
 } else if (a[0] === 'api' && a.join(' ').includes('/contents/')) {
-  // A file at a ref, from contents/<path>; one with no file there is GitHub's 404.
-  const f = '$T/contents/' + decodeURIComponent(/contents\/([^?]+)/.exec(a.join(' '))[1]);
+  // A file at a ref, from contents/<path>; one with no file there is GitHub's 404. A directory lists
+  // each entry's path, as gate.mjs's --jq reads it (readTrackedDesignFolders).
+  const p = decodeURIComponent(/contents\/([^?]+)/.exec(a.join(' '))[1]), f = '$T/contents/' + p;
   if (!fs.existsSync(f)) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }
-  process.stdout.write(fs.readFileSync(f, 'utf8'));
+  if (fs.statSync(f).isDirectory()) out(fs.readdirSync(f).sort().map((e) => p + '/' + e).join('\n'));
+  else process.stdout.write(fs.readFileSync(f, 'utf8'));
 } else if (a[0] === 'api') {
   const n = /pulls\/(\d+)\/files/.exec(a.join(' '))?.[1];
   // "files": "unreadable": a file list GitHub never returns.
   if (n && prs[n]?.files === 'unreadable') { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
-  out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
+  // Asked with each file's status (gate.mjs PR_CHANGES_JQ): "changes" ([[status, file, previous?]]), else
+  // every file in "files" modified.
+  if (a.some((x) => x.includes('@json'))) {
+    const ch = (n && prs[n]?.changes) || ((n && prs[n]?.files) || ['src/a.txt']).map((f) => ['modified', f]);
+    out(ch.map(([s, f, p]) => JSON.stringify([s, f, p ?? ''])).join('\n'));
+  } else out(((n && prs[n]?.files) || ['src/a.txt']).join('\n'));
 } else if (a[0] === 'pr' && (a[1] === 'comment' || a[1] === 'update-branch')) {
   // recorded in gh.log above
 } else if (a[0] === 'issue' && a[1] === 'view') {
