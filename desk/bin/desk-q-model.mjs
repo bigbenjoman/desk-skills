@@ -1813,14 +1813,15 @@ const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
 const hasBatch = (r) => r.q != null || r.error != null || r.asks?.length > 0;
 
-// Live batches first, freshest first; then quiet ones with something for the user (a ticket, a
+// Live batches first, freshest first; then quiet ones with a worker still running, which the header's
+// count and the machine cap include, or something for the user (a ticket, a
 // supervisor to turn back on or that cannot start, a session's loop that stopped, an idle one with a
 // ticket admitted since, failing passes, or an unfinished batch to hand over), most first.
 export function shownRepos(repos, all) {
   const b = repos.filter(hasBatch);
   const live = b.filter((r) => r.live).sort((a, c) => c.last - a.last);
   const you = new Map(b.map((r) => [r, r.live ? 0 : attention(r)]));
-  const quiet = b.filter((r) => !r.live && (all || r.error || you.get(r) > 0 || supervisorOff(r) || sessionStalled(r) || (idleStopped(r) && movable(r)) || r.stall?.cannotStart || r.stall?.errors || (handsOver(r) && unfinished(r))))
+  const quiet = b.filter((r) => !r.live && (all || r.error || workersRunning(r) > 0 || you.get(r) > 0 || supervisorOff(r) || sessionStalled(r) || (idleStopped(r) && movable(r)) || r.stall?.cannotStart || r.stall?.errors || (handsOver(r) && unfinished(r))))
     .sort((a, c) => you.get(c) - you.get(a));
   return [...live, ...quiet];
 }
@@ -3093,6 +3094,9 @@ const unslotted = (r) => (r.batches ? r.batches.reduce((a, b) => a + unslotted(b
 // Ready tickets nothing holds, with a slot free, while passes run: they start at the next pass.
 const nextPassReady = (r) => (r.batches ? r.batches.reduce((a, b) => a + nextPassReady(b), 0)
   : r.live ? r.rows.filter((x) => x.k === 'ready' && !startHold(r, x.t)).length : 0);
+// Ready tickets the last pass held on the test lock queue: they start as runs finish, whatever slot is free.
+const lockHeldReady = (r) => (r.batches ? r.batches.reduce((a, b) => a + lockHeldReady(b), 0)
+  : (r.rows ?? []).filter((x) => x.k === 'ready' && startHold(r, x.t)?.kind === 'test-lock').length);
 // When those tickets start, from the batches holding them only: "next pass at 04:55", "next pass of
 // each batch, from 04:55" where those batches' passes differ, or "next pass" with none recorded.
 const nextPassAt = (r) => {
@@ -3138,8 +3142,9 @@ function needsLine(list, now, count = needsCount) {
 }
 
 // The overview's second line: workers running, the machine cap, the GB their weights hold of the memory
-// ceiling (machineMemory's `mem`, where there is one), the room left, free memory.
-function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
+// ceiling (machineMemory's `mem`, where there is one), the room left, the ready tickets the test lock
+// queue keeps out of that room (`lockHeld`), free memory.
+function machineLine(running, cap, room, avail, drivers = 0, mem = null, lockHeld = 0) {
   const w = weightedRoom(room, mem);
   const fits = w.light && w.room > 0 ? [w.room === 1 ? 'a light worker' : `${w.room} light workers`, BOLD] : [`${w.room} more`, BOLD];
   return segLine([[`● ${running} worker${running === 1 ? '' : 's'} running`, running ? STATE_SGR.running : GREY],
@@ -3147,8 +3152,11 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
     ...(cap == null ? [['no machine cap (/desk-setup writes a machine profile)', GREY]] : [['machine cap ', GREY], [String(cap), BOLD]]),
     ...(mem ? [[' · ', GREY], [`${mem.used} of ${mem.ceiling} GB`, mem.used >= mem.ceiling ? WARN : BOLD]] : []),
     [' · ', GREY], ['room for ', GREY], fits, ...(w.light && w.room > 0 ? [[` (${mem.light} GB)`, GREY]] : []),
+    ...(lockHeld ? [[' · ', GREY], [`${lockHeld} ready held by the test lock queue`, WARN]] : []),
     BAR, [`${avail.toFixed(1)} GiB`, BOLD], [' free', GREY]]);
 }
+
+const machineLockHeld = (repos) => repos.reduce((a, r) => a + lockHeldReady(r), 0);
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
 // (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
@@ -4383,7 +4391,7 @@ function throttleNote(rs) {
   }
   const qs = [...byLock.values()];
   const queue = qs.length
-    ? `${andList(qs.map((q) => `${q.waiting} run${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos.`
+    ? `${andList(qs.map((q) => `${q.waiting} ${q.runs == null ? 'run' : 'worker'}${s(q.waiting)} waiting for ${q.slots} ${q.lock ?? 'test'} slot${s(q.slots)}`))}, shared by all repos.`
     : 'Each pass starts only so many test runs, shared by all repos.';
   const tickets = [...new Set(rs.flatMap((r) => r.stall.hold.tickets ?? []))];
   const over = overrunLines(qs);
@@ -4647,7 +4655,7 @@ function homeNeeds(repos, now) {
 function overviewHead(repos, list, { now = Date.now(), solid = false, avail = availableGiB(), cap = machineCap(), gate = gateGiB(repos), perWorker = workerGB(), pinUsage = false, levers = null, count = needsCount } = {}) {
   const running = machineRunning(repos);
   const each = byRepo(list);
-  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap })), ...(levers ? [levers] : []),
+  return [...list.flatMap(bandsOf), needsLine(each, now, count), machineLine(running, cap, headroom({ running, cap, avail, gate, perWorker }), avail, machineDrivers(repos, now), machineMemory(repos, { cap }), machineLockHeld(repos)), ...(levers ? [levers] : []),
     ...(pinUsage ? [] : usageLines(usageOf(repos, now, each), { now, solid }))];
 }
 
@@ -4820,6 +4828,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   if (!lay.slot) for (const r of ok.filter((x) => unslotted(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${unslotted(r)} ready with no free slot: ${unslotted(r) === 1 ? 'it starts' : 'they start'} as its running workers finish.`, null]] });
   // The ready tickets a free slot starts name that wait, whatever the table's width.
   for (const r of ok.filter((x) => nextPassReady(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${nextPassReady(r)} ready with a free slot: ${nextPassReady(r) === 1 ? 'it starts' : 'they start'} at the ${nextPassAt(r)}.`, null]] });
+  for (const r of ok.filter((x) => lockHeldReady(x) > 0)) notes.push({ tag: `  ${r.name}`, sgr: GREY, text: [[`${lockHeldReady(r)} ready, held by the test lock queue: ${lockHeldReady(r) === 1 ? 'it starts' : 'they start'} as test runs finish.`, null]] });
   notes.push(...leases.trial);
   const you = [...needs.values()].reduce((a, y) => a + y.shown, 0);
   if (you && needsYouSkill()) notes.push({ tag: '◆ needs you', sgr: YOU, text: [['/desk-needs-you', BOLD], [`, in a Claude session, asks you about ${you === 1 ? 'the 1 ticket' : `all ${you}`}.`, null]] });
@@ -5122,9 +5131,14 @@ function passSpawnHold(r, key) {
   const every = h && (why === 'memory' ? ['memory', 'harm'].includes(h.cause) : why === 'other' && !CAP_HOLDS.has(h.cause) && heldText(h));
   return { kind: why === 'memory' ? 'memory' : 'pass', text: every ? `held with every spawn by ${capWhy(h)}` : `${PASS_HOLD_WORDS[why]} (the last pass held it there)` };
 }
+// Whether the last pass held ticket `key` on the test lock queue while a run waited on it. Its metrics
+// line counts such a ticket under slots, so it is read from the line's own list. One held only because
+// that pass's own starts took the room is not: the next pass starts it.
+const onTestLock = (r, key) => r.passLine?.test_lock_waiting === true && (r.passLine.test_lock ?? []).includes(key);
 // As { kind, text }: `slot` a worker or machine slot alone holds it, `cloud` a cloud session, `files` a
 // collision, `archive` a cloud session the person has to archive first, `config` a row or count of 0,
-// `memory` or `pass` a spawn hold the last pass recorded on it (passSpawnHold).
+// `memory` or `pass` a spawn hold the last pass recorded on it (passSpawnHold), `test-lock` the test lock
+// queue (onTestLock).
 export function startHold(r, t) {
   // A fix try that writes to a cloud PR's branch waits, whatever slot is free, until the person archives
   // that PR's session (spawn-loop's archiveWait). One the pass held on shared files too names those
@@ -5154,6 +5168,7 @@ export function startHold(r, t) {
   const spawn = passSpawnHold(r, t.key);
   if (spawn) return spawn;
   if (r.workers === 0) return { kind: 'config', text: 'workers set to 0' };
+  if (onTestLock(r, t.key)) return { kind: 'test-lock', text: 'held by the test lock queue (the last pass held it there)' };
   // The last pass's hold on every spawn (capNow) on a slot holds it whatever slot is free. The pass
   // records that as slots, so a memory hold on every spawn is named only from its held_by, above.
   const h = r.live ? r.stall?.hold : null;
@@ -5222,7 +5237,7 @@ export const slotPlan = (r) => {
 };
 const localAhead = (r, t) => {
   const rows = r.rows ?? [], at = rows.findIndex((x) => x.t === t || x.t.key === t.key);
-  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !passSpawnHold(r, x.t.key) && !archiveSession(r, x.t)).length;
+  return rows.slice(0, Math.max(0, at)).filter((x) => x.k === 'ready' && !startsInCloud(x.t) && !heldWords(r, x.t.key) && !passSpawnHold(r, x.t.key) && !onTestLock(r, x.t.key) && !archiveSession(r, x.t)).length;
 };
 const startWait = (r, t) => startHold(r, t)?.text ?? null;
 // Why a ready ticket has not started: startWait, or the pass that will start it.
@@ -6710,7 +6725,7 @@ function repoFigures(r, needs, now, checkin) {
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
     running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: waitingCount(r, needs),
     needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
-    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: passCap(r)?.effective ?? null, cap_why: passCap(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)) },
+    workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: passCap(r)?.effective ?? null, cap_why: passCap(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)), ready_test_lock: lockHeldReady(r) },
     all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r, needs) ?? null };
 }
 
@@ -6740,7 +6755,7 @@ export function homeJson(repos, { all = false, now = Date.now(), avail = availab
     machine: (() => {
       const mem = machineMemory(repos, { cap });
       const w = weightedRoom(headroom({ running, cap, avail, gate, perWorker }), mem);
-      return { running, cap: cap ?? null, room: w.room, avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
+      return { running, cap: cap ?? null, room: w.room, ready_held_test_lock: machineLockHeld(repos), avail_gib: avail, ...(mem ? { gb_used: mem.used, gb_ceiling: mem.ceiling, room_light: w.light } : {}) };
     })(),
     levers: leversJson(levers, now, { personHeld: shown.some(personHeld) }),
     usage: usageJson(usage),

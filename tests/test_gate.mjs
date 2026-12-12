@@ -754,6 +754,30 @@ rmSync(gtmp, { recursive: true, force: true });
   t('a deep queue whose runs cannot be placed gives no room, and says so', `${q('b', null).room} ${q('b', null).line.includes('whose runs they are is unknown')}`, '0 true');
   t('below the hold, unplaced runs still give the hold less those waiting', q('b', null, 2).room, 4);
 }
+// DS-1618: the hold counts the workers waiting, not their queued runs. Three workers of repo a have ten
+// runs waiting between them, one of which also holds a slot with an eleventh.
+{
+  const { lockWaiters, lockWaitingWorkers, lockRunsByRepo, lockQueue } = await import('../desk/bin/suite-wait.mjs');
+  const w = (pid) => ({ pid, ppid: 1, args: 'bash /h/.claude/desk/bin/with-lock.sh test --cwd . -- pnpm test' });
+  const tree = { 1: [11, 21, 22, 23, 24], 2: [31, 32, 33], 3: [41, 42, 43] };
+  const procs = Object.values(tree).flat().map(w);
+  const cwds = Object.entries(tree).flatMap(([n, pids]) => pids.map((pid, i) => ({ pid, cwd: `/u/a-wt/A-${n}${i % 2 ? '/apps/api' : ''}` })));
+  const holders = new Set([11]), held = [{ pid: 11, cwd: '/u/a-wt/A-1', args: procs[0].args, seconds: 60 }];
+  const repos = [{ name: 'a', dirs: ['/u/a', '/u/a-wt'], worktrees: '/u/a-wt' }, { name: 'b', dirs: ['/u/b', '/u/b-wt'], worktrees: '/u/b-wt' }];
+  const waiting = lockWaitingWorkers(repos, { procs, holders, cwds }), runs = lockWaiters({ procs, holders });
+  const counts = lockRunsByRepo(repos, { procs, holders, cwds, held });
+  t('DS-1618 AC4 ten runs waiting that belong to three workers are three waiting workers', `${runs} ${waiting}`, '10 3');
+  t('DS-1618 AC4 a worker holding a slot with more runs waiting is one of its repo\'s', JSON.stringify([...counts]), JSON.stringify([['a', 3]]));
+  const q = lockQueue({ waiting, runs, slots: 5, factor: 2, counts, self: 'a' });
+  t('DS-1618 AC4 so a hold at 5 x 2 does not hold', `${q.holds} ${q.room} ${q.line}`,
+    'false 7 test lock queue: 3 worker(s), with 10 run(s), waiting on its 5 slot(s), under the hold at 5 x 2 = 10; workers by repo: a 3');
+  t('DS-1618 AC5 more waiting workers than the hold allows still holds, naming the queue', ((x) => `${x.holds} ${x.line}`)(lockQueue({ waiting, runs, slots: 1, factor: 2, counts, self: 'a' })),
+    "true test lock queue: 3 worker(s), with 10 run(s), waiting on its 1 slot(s), at or over the hold at 1 x 2 = 2; workers by repo: a 3; this repo's share ceil(2 / 1) = 2, 3 its own");
+  const main = [{ pid: 51, cwd: '/u/a' }, { pid: 52, cwd: '/u/a' }];
+  t('DS-1618 runs in a main checkout, which sessions share, each count', lockWaitingWorkers(repos, { procs: [w(51), w(52)], holders: new Set(), cwds: main }), 2);
+  t('DS-1618 with no working directory read, every run counts', lockWaitingWorkers(repos, { procs, holders, cwds: null }), 10);
+  t('DS-1618 and with ps unreadable, none can', lockWaitingWorkers(repos, { procs: null, holders, cwds }), null);
+}
 // A repo whose suites take the light lock is gated on the light lock's queue as well as the test lock's,
 // each against its own current slots x factor; a heavy repo on the test lock's alone.
 {

@@ -62,9 +62,10 @@ and on WSL its figure counts page cache; neither it nor `vmmem` is a reason to s
 line; a count below the user's with `avail` above it reads "memory did not lower it", and goes back
 to the user's number.
 
-**The test lock's queue holds spawns too, by each repo's share.** Each pass counts the runs waiting on
-the test lock machine-wide (`with-lock.sh test` and `tsc`, from every repo and session), and the runs
-holding or waiting by repo: a run is a repo's when it works in that repo's main checkout or worktrees
+**The test lock's queue holds spawns too, by each repo's share.** Each pass counts the workers waiting on
+the test lock machine-wide (`with-lock.sh test` and `tsc`, from every repo and session), and the workers
+holding or waiting by repo. A worktree's runs are one worker however many are queued, since each waits
+behind the last; a run in a main checkout, or outside any configured repo, counts on its own. A run is a repo's when it works in that repo's main checkout or worktrees
 directory, and runs in no configured repo count as one, `other`. Repos are named as desk-q names them,
 so two of one name under different owners are two. A repo whose §4 Suite weight is light is read
 against the light lock's queue (`with-lock.sh light`) as well, each queue against its own hold point,
@@ -77,10 +78,10 @@ starts at triage, takes none of a queue's room, as its first suite is counted wh
 is held only while the test lock's queue already has no room for this repo, and so is the sync try of
 the PR next to merge, so no new worker starts ahead of that try. At or over the hold, each repo with a
 run on the lock, this one always counted, gets a share of ceil(hold / active repos), and the pass starts
-at most its share less its own runs; below it, at most the hold less the runs waiting. That room covers
+at most its share less its own workers; below it, at most the hold less the workers waiting. That room covers
 other fix tries, handoffs to 4b, resumes of a worker or a requeued round last at Stage 4
 or 4b, and a base try (conflict fix, epic review, promotion checks), which takes its unit first; the
-ones past it are held, and the STALLED line names the queue depth, each repo's runs and the share. A
+ones past it are held, and the STALLED line names the queue depth, each repo's workers and the share. A
 resume at any other stage goes ahead. So
 one busy repo's queue holds that repo, not every other. Where ps cannot be read, the pass starts workers
 as it would without the gate, and says the queue was not read; where the runs' working directories

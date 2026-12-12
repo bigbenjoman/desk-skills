@@ -353,6 +353,17 @@ printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$T/state/supervisor.tick.lock"
 old A.11.json; ( sleep 2; rm -f "$EX/A.11.json" ) &
 out=$(tick); wait
 check "DS-695 AC2: a tick woken while another runs its rounds waits, and passes nothing that one consumed" '[ "$(count "$T/pass.calls")" = $((before + 4)) ] && [ ! -e "$T/state/supervisor.tick.lock" ]'
+# DS-1618 AC3: one tick waits at a time. A worker exiting while one does starts a tick that ends at once,
+# and the waiting tick passes that exit.
+HOLDER=$(sh -c 'sleep 5 >/dev/null 2>&1 & echo $!')
+printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$T/state/supervisor.tick.lock"
+old A.21.json; tick >/dev/null & WAITER=$!
+i=0; while [ ! -e "$T/state/supervisor.tick.wait" ] && [ $i -lt 40 ]; do sleep 0.1; i=$((i + 1)); done
+old A.22.json; out=$(tick)
+check "DS-1618 AC3: a tick woken while another waits ends at once, leaving the exit to it" 'kill -0 "$HOLDER" 2>/dev/null && kill -0 "$WAITER" 2>/dev/null && [ -e "$EX/A.22.json" ] && [ "$(count "$T/pass.calls")" = $((before + 4)) ]'
+wait "$WAITER"
+check "DS-1618 AC3: the waiting tick then handles both exits in one round" '[ "$(count "$T/pass.calls")" = $((before + 5)) ] && [ -z "$(ls -A "$EX")" ] && [ ! -e "$T/state/supervisor.tick.wait" ] && [ ! -e "$T/state/supervisor.tick.lock" ]'
+before=$((before + 1)); rm -f "$WAKE"
 # The same, with a push landing while it waits: the push's lines still get their pass.
 HOLDER=$(sh -c 'sleep 4 >/dev/null 2>&1 & echo $!')
 printf '{"pid":%s,"since":"x"}\n' "$HOLDER" > "$T/state/supervisor.tick.lock"
@@ -969,6 +980,43 @@ mkdir -p "$SS/merge-driver.lock.d"; echo "$HOLDER" > "$SS/merge-driver.lock.d/pi
 out=$(mtick); waitlines "$T/driver.batches" 1
 check "DS-972: a session's driver on the standing batch does not stop the repo's one driver starting for X-1" '[ "$(cat "$T/driver.batches")" = "- --all-batches --log" ]'
 kill "$HOLDER" 2>/dev/null; wait "$HOLDER" 2>/dev/null; rm -rf "$SS/merge-driver.lock.d"
+# ---- DS-1618: a round passes what can start first, and skips a batch nothing changed in -------------
+READY='{"R1":{"key":"R1","state":"triaged"}}'
+HELD='{"H1":{"key":"H1","state":"parked","held_by":"H0","park":{"question":"held by orchestrator: blocked by H0"}}}'
+order(){ cut -d" " -f1 "$T/pass.batches" | tr '\n' ' '; }
+fresh(){ rm -f "$SS/supervisor.json" "$XS/supervisor.json" "$YS/supervisor.json" "$SS/supervisor.wake"; : > "$T/pass.batches"; }
+fresh; bq "$SQ" s1 true "$READY"; bq "$XQ" X-1 true "$HELD" feat/x; bq "$YQ" Y-1 true "$HELD" feat/y
+out=$(mtick)
+check "DS-1618 AC1: the standing batch with a ready ticket passes before batches with nothing eligible" '[ "$(order)" = "- X-1 Y-1 " ]'
+fresh; bq "$SQ" s1 true "$HELD"; bq "$YQ" Y-1 true "$READY" feat/y
+out=$(mtick)
+check "DS-1618 AC1: a named batch with a ready ticket passes before the standing one with none" '[ "$(order)" = "Y-1 - X-1 " ] && grep -q "^intake: nothing new" "$SS/supervisor.log" && ! grep -q "^intake:" "$YS/supervisor.log"'
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1618 AC2: the next round skips the unchanged batches, saying so, and passes the one with a ready ticket" '[ "$(order)" = "Y-1 " ] && tail -3 "$XS/supervisor.log" | grep -q "skipped as unchanged" && grep -q "skipped as unchanged" "$SS/supervisor.log" && ! grep -q "skipped as unchanged" "$YS/supervisor.log"'
+python3 - "$XQ" <<'PY'
+import json, sys
+q = json.load(open(sys.argv[1])); q["version"] = 9; q["pass"] = {"at": "2026-12-12T10:00:00.000Z"}; json.dump(q, open(sys.argv[1], "w"))
+PY
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1618 AC2: a queue whose version and pass record alone moved is still unchanged" '[ "$(order)" = "Y-1 " ]'
+bq "$XQ" X-1 true '{"H1":{"key":"H1","state":"parked","held_by":"H0|H9","park":{"question":"held by orchestrator: blocked by H0"}}}' feat/x
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1618 AC2: a change to a ticket the state alone does not show ends the skip" '[ "$(order)" = "Y-1 X-1 " ]'
+: > "$T/pass.batches"; out=$(DESK_IDLE_RECHECK_MS=1 mtick)
+check "DS-1618: an unchanged batch still passes once the recheck interval is up" '[ "$(order)" = "Y-1 - X-1 " ]'
+# A blocker another batch holds moves: the batch held behind it passes, its own queue untouched.
+bq "$XQ" X-1 true '{"H1":{"key":"H1","state":"parked","held_by":"R1","park":{"question":"held by orchestrator: blocked by R1"}}}' feat/x
+out=$(mtick); : > "$T/pass.batches"; out=$(mtick); was=$(order)
+bq "$YQ" Y-1 true '{"R1":{"key":"R1","state":"done"}}' feat/y
+: > "$T/pass.batches"; out=$(mtick)
+check "DS-1618: a blocker moving in another batch ends the skip of the batch held behind it" '[ "$was" = "Y-1 " ] && order | grep -q "X-1"'
+# Never skipped: a running worker, a ticket a pass left unfinished work on, or a pass that failed.
+fresh; bq "$SQ" s1 true "$HELD"; bq "$XQ" X-1 true "$XRUN" feat/x; bq "$YQ" Y-1 true "$HELD" feat/y
+printf '{"status":"nothing_yet","code":10,"message":"left some","unfinished":true}\n' > "$T/verdict.Y-1.json"
+out=$(mtick); : > "$T/pass.batches"; out=$(mtick)
+check "DS-1618: a batch with a worker running, or whose pass left work to the next one, is passed every round" '[ "$(order)" = "X-1 Y-1 " ]'
+rm -f "$T/verdict.Y-1.json"; rm -rf "$(dirname "$YQ")" "$YS"; fresh
+bq "$SQ" s1 true "$RUNNING"; bq "$XQ" X-1 true "$XRUN" feat/x
 # ---- DS-972: a tick moves a named batch's own driver on old code to the installed code -----------
 sleep 300 & REPOHOLD=$!; mkdir -p "$SS/merge-driver/repo.lock.d"; echo "$REPOHOLD" > "$SS/merge-driver/repo.lock.d/pid"; echo new1 > "$SS/merge-driver/repo.lock.d/version"
 echo loop > "$T/driver.mode"; rm -rf "$XS/merge-driver.lock.d"
