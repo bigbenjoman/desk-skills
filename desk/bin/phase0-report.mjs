@@ -39,6 +39,7 @@ import { pinDisagrees } from './lever-pin.mjs';
 import { ticketRework, ticketStarts, stage7Of, reworkSummary } from './rework.mjs';
 import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
+import { isBaseRedRepair } from './queue-states.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
 
@@ -367,9 +368,10 @@ const repoOrNull = () => { try { return E.ghRepo(); } catch { return null; } };
 
 // ---- one row per admitted ticket -----------------------------------------------------------------
 // The levers pin a ticket was admitted with (its queue `levers` object), as the set, arm per trial,
-// trial ids and the lever code fingerprints at admission; null for a ticket admitted with no pin.
+// trial ids, the value it runs each valued lever on (where it has any) and the lever code fingerprints at
+// admission; null for a ticket admitted with no pin.
 const pinOf = (l) => (l && typeof l === 'object' && !Array.isArray(l)
-  ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, fp: l.fp ?? null } : null);
+  ? { set: l.set ?? null, arms: l.arms ?? null, trial_ids: l.trial_ids ?? null, ...(l.values ? { values: l.values } : {}), fp: l.fp ?? null } : null);
 
 // An admitted ticket's facts from its joining the queue on. A cloud worker leaves no log here, so its run
 // is read from the queue entry; a ticket moved local after its session went idle keeps that session's
@@ -429,6 +431,8 @@ export function ticketRow({ q, state, slug, batch = null, t, records, ciRuns = n
     slug, batch, key: t.key, type: t.type ?? null, lane: t.lane ?? null, size: size === 'unknown' ? null : size,
     admitted_at: t.added_at, merged_at: t.merged_at ?? null, state: t.state ?? null,
     reworked: liveReworked(q, t),
+    // A red base's repair: work on the base, not a ticket, so no lever's sample counts it.
+    ...(isBaseRedRepair(t) ? { base_red_repair: true } : {}),
     cost: x.cost, cost_complete: costComplete(x), input: x.input, output: x.output,
     // Where it ran, and its tokens by kind with the model, a cloud session's unread (worker-cost.mjs tokenRecord).
     location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
