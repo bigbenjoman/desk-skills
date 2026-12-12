@@ -50,6 +50,7 @@ import { endpointStartWhy } from '../worker-endpoint.mjs';
 import {
   BUDGET_RESUME_USD,
   fromCloudPr,
+  keysOf,
   reviewOnlyTry,
 } from './shared.mjs';
 import { whyOf } from './spawn-loop.mjs';
@@ -212,6 +213,16 @@ function clearedBrief(t, wt) {
   return `## What cleared your last park\n\n${parked}A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`;
 }
 
+// A ticket whose blockers hold only its merge (merge_after) is built now: the merge driver holds its PR.
+export function mergeGateBrief(t) {
+  const keys = keysOf(t.merge_after);
+  if (!keys.length || t.cleared?.tail) return '';
+  const k = keys.join(', ');
+  const one = keys.length === 1;
+  return `## Your merge is held, not your build\n\n${k} ${one ? 'holds' : 'hold'} only this ticket's merge: the merge driver holds your PR until ${one ? 'it is' : 'they are'} Done. ` +
+    `Build, verify and open your PR now, as for any ticket. Never park because ${k} ${one ? 'is' : 'are'} not done yet: that leaves the change unbuilt until ${one ? 'it closes' : 'they close'}.\n`;
+}
+
 // The briefing carries what a fresh `claude -p` cannot infer: who to ask, what sibling tickets have
 // learnt, and — critically — the answers the user has already given. Compose it, never overwrite the
 // answers: answer.mjs writes into this file, and clobbering it silently sends the worker in without the
@@ -247,6 +258,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrate
     fixBrief(t, reviewRun()),
     baselineBrief(),
     triageBrief(t),
+    mergeGateBrief(t),
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
     fixturesBrief(ctx, t.key, wt),

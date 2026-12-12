@@ -296,7 +296,9 @@ Task whose summary says apply, confirm or sign off, or a blocker one of the tick
 `ben_steps` names by key or quotes its whole summary, is recorded on the ticket at admission as `merge_after`, not as a hold:
 the ticket is built and reviewed as any other, and the merge driver holds its PR until Jira has the
 step Done, when the pass lifts it and the PRs merge in the batch's own order. Needs you lists the
-step once, as `step:<KEY>`, naming every PR and ticket waiting on it.
+step once, as `step:<KEY>`, naming every PR and ticket waiting on it. The worker's briefing says the
+step holds only the merge, and a worker that parks on `ticket <KEY> done` for such a step anyway is
+requeued by the next pass to build through to its PR (lane C and D parks excepted).
 
 **A ticket carrying one of config §4 Person-step labels is the person's step itself.** It is admitted
 parked on it (`the person's step: labelled …`) whatever its lane, so no worker spawns, and requeue

@@ -100,6 +100,19 @@ const BASE_CONTAINS = 'base-contains';
   t('DS-1109 AC4 with none open it is requeued as before', j(types(settles(clears(s, { check: { holds: true }, landed: L(true) })))), j(['requeue', 'set', 'lift-put-off']));
   t('DS-1109 AC4 another condition reads no PRs', clears(clearsSnap(byKey(parked('A', PR_MERGED))), { check: { holds: true }, landed: () => { throw new Error('read'); } }).some((a) => a.type === 'landed'), false);
 }
+// DS-1615 AC2/AC3: a ticket admitted with a person's step holding only its merge (merge_after), parked by
+// its worker on that step not being done, is requeued to build now, with what cleared it for its briefing.
+{
+  const STEP = { kind: 'ticket-done', ticket: 'SV-9' };
+  const gated = (more = {}) => clearsSnap(byKey(parked('A', STEP, { merge_after: 'SV-9', ...more })));
+  const as = clears(gated());
+  const what = 'SV-9 holds only this ticket\'s merge, not its build: build now through to the PR; the merge driver holds the merge until SV-9 is Done';
+  t('DS-1615 AC2 a park only on its merge gate is requeued, not left parked', j([types(settles(as)), sets(as)]), j([['requeue', 'set'], [`cleared=${j({ what })}`]]));
+  t('DS-1615 AC2 and says why', j(lines(as)), j(['A: parked on "SV-9 done", which holds only its merge: requeued']));
+  t('DS-1615 AC2 one whose gate cannot be read is requeued all the same', types(settles(clears(gated(), { check: { error: 'Jira 502' } }))).includes('requeue'), true);
+  t('DS-1615 AC2 a park on a ticket-done that is no merge gate still waits', j(settles(clears(clearsSnap(byKey(parked('A', STEP)))))), '[]');
+  t('DS-1615 AC2 a lane C park on its merge gate is left for a person', types(clears(gated({ lane: 'C' }))).includes('requeue'), false);
+}
 // issue-1724: a park the person answered since it parked is requeued though its check does not hold,
 // since the check usually measures what the answered worker does; with no answer it waits as before.
 {
